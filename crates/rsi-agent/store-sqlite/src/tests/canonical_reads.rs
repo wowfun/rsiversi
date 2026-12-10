@@ -104,7 +104,7 @@ async fn append_conflicts_precede_log_index_decoding() {
     let id = seed_session(&store, "stale-writer").await;
     store
         .with_writer(|db| {
-            db.execute("UPDATE sessions SET session_index=x'01'", [])
+            db.execute("UPDATE sessions SET log_blob=x'01'", [])
                 .map_err(sql_error)?;
             Ok(())
         })
@@ -214,8 +214,8 @@ async fn metadata_reads_use_the_header_while_execution_and_audit_check_streams()
 async fn canonical_pages_ignore_unused_indexes_but_execution_refuses_them() {
     let (_root, store, id) = damaged_store(|_, db, id| {
         db.execute(
-            "INSERT INTO open_turns (session_id, accepted_seq, turn_id) VALUES (?1, 99, 'invented')",
-            [id.as_str()],
+            "INSERT INTO store_records (record_key, payload) VALUES (?1, 'invented')",
+            [format!("ot:{}\x01{:016x}", id.as_str(), 99_u64)],
         )
         .unwrap();
     })

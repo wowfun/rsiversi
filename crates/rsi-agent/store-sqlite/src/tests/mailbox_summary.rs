@@ -128,27 +128,27 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
         .execute_batch("PRAGMA ignore_check_constraints = ON")
         .unwrap();
     for change in [
-        "message_source = 'application'",
-        "root_session_id = 'foreign'",
-        "ready_control_seq = NULL, ready_timestamp_ms = NULL",
-        "ready_timestamp_ms = 17",
-        "ready_control_seq = 18",
-        "accepted_control_seq = 3",
-        "delivery = 'next_step'",
-        "bound_turn_id = 'other-turn'",
-        "accepted_timestamp_ms = 9",
-        "queue_slot_id = 'different'",
-        "queue_timestamp_ms = 9",
-        "queue_control_seq = 2",
-        "has_turn_options = 1",
+        "json_set(payload, '$.src', 'application')",
+        "json_set(payload, '$.r', 'foreign')",
+        "json_remove(payload, '$.rc', '$.rt')",
+        "json_set(payload, '$.rt', 17)",
+        "json_set(payload, '$.rc', 18)",
+        "json_set(payload, '$.ac', 3)",
+        "json_set(payload, '$.d', 'next_step')",
+        "json_set(payload, '$.bt', 'other-turn')",
+        "json_set(payload, '$.at', 9)",
+        "json_set(payload, '$.qs', 'different')",
+        "json_set(payload, '$.qt', 9)",
+        "json_set(payload, '$.qc', 2)",
+        "json_set(payload, '$.o', json('true'))",
     ] {
         let transaction = writer.transaction().unwrap();
         transaction
             .execute(
                 &format!(
-                    "UPDATE pending_messages SET {change} WHERE session_id = ?1 AND message_id = 'pending'"
+                    "UPDATE store_records SET payload = {change} WHERE record_key = ?1"
                 ),
-                [id.as_str()],
+                [format!("pm:{}\x01pending", id.as_str())],
             )
             .unwrap();
         assert!(

@@ -168,7 +168,18 @@ pub struct ExecutorConfig {
     /// Maximum settlement wait after cancellation or during post-terminal retirement.
     #[serde(default = "default_retained_tool_wait_ms")]
     pub retained_tool_wait_ms: u64,
+    /// Minimum newly ingested canonical Facts since the last valid checkpoint before writing `.ckpt.zst`.
+    #[serde(default = "default_checkpoint_min_facts")]
+    pub checkpoint_min_facts: u64,
+    /// Minimum newly ingested canonical Fact bytes since the last valid checkpoint before writing `.ckpt.zst`.
+    #[serde(default = "default_checkpoint_min_bytes")]
+    pub checkpoint_min_bytes: usize,
 }
+
+/// Default minimum newly ingested Fact count before background `.ckpt.zst` persistence.
+pub const DEFAULT_CHECKPOINT_MIN_FACTS: u64 = 1_024;
+/// Default minimum newly ingested canonical Fact bytes before background `.ckpt.zst` persistence.
+pub const DEFAULT_CHECKPOINT_MIN_BYTES: usize = 512 * 1024;
 
 const fn default_optional_tool_evidence_bytes() -> usize {
     32 * 1024
@@ -200,6 +211,14 @@ const fn default_finalization_wait_ms() -> u64 {
 
 const fn default_retained_tool_wait_ms() -> u64 {
     30_000
+}
+
+const fn default_checkpoint_min_facts() -> u64 {
+    DEFAULT_CHECKPOINT_MIN_FACTS
+}
+
+const fn default_checkpoint_min_bytes() -> usize {
+    DEFAULT_CHECKPOINT_MIN_BYTES
 }
 
 impl ExecutorConfig {
@@ -244,6 +263,16 @@ impl ExecutorConfig {
             return Err(ExecutorError::Invalid(format!(
                 "retained_tool_wait_ms must be within 1..={MAXIMUM_RETAINED_TOOL_WAIT_MS}"
             )));
+        }
+        if self.checkpoint_min_facts == 0 {
+            return Err(ExecutorError::Invalid(
+                "checkpoint_min_facts must be at least 1".into(),
+            ));
+        }
+        if self.checkpoint_min_bytes == 0 {
+            return Err(ExecutorError::Invalid(
+                "checkpoint_min_bytes must be at least 1".into(),
+            ));
         }
         Ok(())
     }

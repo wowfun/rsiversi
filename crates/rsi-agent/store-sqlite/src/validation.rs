@@ -171,38 +171,31 @@ fn replay_session_controls(
 
 fn validate_session_lineage(connection: &Connection, header: &SessionHeader) -> Result<()> {
     let session_id = header.session_id();
-    let node = connection
+    let max_payload = i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
+        .expect("bounded catalog payload");
+    let node_raw = connection
         .query_row(
-            "SELECT root_session_id, parent_session_id, path_json, task_name, execution_owner_json
-             FROM agent_nodes WHERE session_id = ?1",
-            [session_id.as_str()],
-            |row| {
-                Ok((
-                    bounded_text(row, 0, 256)?,
-                    bounded_text(row, 1, 256)?,
-                    bounded_text(
-                        row,
-                        2,
-                        rsi_agent_session_protocol::AgentPath::MAXIMUM_JSON_BYTES,
-                    )?,
-                    bounded_text(row, 3, 256)?,
-                    bounded_text(row, 4, super::MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES)?,
-                ))
-            },
+            "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+             FROM store_records WHERE record_key = ?1",
+            params![catalog_records::an_key(session_id.as_str()), max_payload],
+            |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
         )
         .optional()
         .map_err(sql_error)?;
+    let node = node_raw
+        .map(|raw| catalog_records::AgentNodeRecord::decode(raw.as_deref()))
+        .transpose()?;
     match (header.fork_origin(), node) {
         (None, None) => {}
-        (Some(origin), Some((root, parent, path, task_name, owner)))
-            if root == origin.root_session_id.as_str()
-                && parent == origin.parent.session_id().as_str()
-                && decode_json::<rsi_agent_session_protocol::AgentPath>("Agent path", &path)?
+        (Some(origin), Some(node))
+            if node.r == origin.root_session_id.as_str()
+                && node.p == origin.parent.session_id().as_str()
+                && decode_json::<rsi_agent_session_protocol::AgentPath>("Agent path", &node.path)?
                     == origin.path
-                && task_name == origin.task_name
+                && node.t == origin.task_name
                 && Some(&decode_json::<rsi_agent_session_protocol::ExecutionOwner>(
                     "execution owner",
-                    &owner,
+                    &node.o,
                 )?) == header.execution_owner() => {}
         _ => {
             return Err(StoreError::Corrupt(
@@ -215,23 +208,26 @@ fn validate_session_lineage(connection: &Connection, header: &SessionHeader) -> 
         rsi_agent_store_protocol::validate_agent_lineage(header, &parent)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     }
-    let active_parent = connection
+    let active_raw = connection
         .query_row(
-            "SELECT parent_session_id FROM active_activations WHERE session_id = ?1",
-            [session_id.as_str()],
-            |row| optional_text(row, 0, 256),
+            "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+             FROM store_records WHERE record_key = ?1",
+            params![catalog_records::aa_key(session_id.as_str()), max_payload],
+            |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
         )
         .optional()
         .map_err(sql_error)?;
-    if let Some(parent) = active_parent
-        && parent.as_deref()
+    if let Some(raw) = active_raw {
+        let active = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
+        if active.p.as_deref()
             != header
                 .fork_origin()
                 .map(|origin| origin.parent.session_id().as_str())
-    {
-        return Err(StoreError::Corrupt(
-            "active activation parent disagrees with Header lineage".into(),
-        ));
+        {
+            return Err(StoreError::Corrupt(
+                "active activation parent disagrees with Header lineage".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -262,24 +258,22 @@ thread_local! {
 
 pub(super) fn header_projection() -> String {
     format!(
-        "created_at_ms, durable_seq,
+        "created_at_ms,
          CASE WHEN octet_length(header_json) <= {MAXIMUM_SESSION_HEADER_BYTES}
               THEN header_json END,
-         control_seq, coordinates_key, last_activity_ms, directory_control_seq,
-         working_directory, prompt_title"
+         coordinates_key, last_activity_ms,
+         CASE WHEN octet_length(meta_json) <= {}
+              THEN meta_json END",
+        catalog_records::MAXIMUM_SESSION_META_BYTES
     )
 }
 
 pub(super) struct HeaderRow {
-    prompt_title: Option<String>,
-    directory_control_seq: i64,
-    working_directory: Option<String>,
     created_at_ms: i64,
-    durable_seq: i64,
     header_json: Option<String>,
-    control_seq: i64,
     coordinates_key: String,
     last_activity_ms: i64,
+    meta_json: Option<String>,
 }
 
 pub(super) fn read_header_projection(
@@ -287,23 +281,11 @@ pub(super) fn read_header_projection(
     offset: usize,
 ) -> rusqlite::Result<HeaderRow> {
     Ok(HeaderRow {
-        prompt_title: optional_text(
-            row,
-            offset + 8,
-            rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES,
-        )?,
-        directory_control_seq: row.get(offset + 6)?,
-        working_directory: optional_text(
-            row,
-            offset + 7,
-            rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES,
-        )?,
         created_at_ms: row.get(offset)?,
-        durable_seq: row.get(offset + 1)?,
-        header_json: optional_text(row, offset + 2, MAXIMUM_SESSION_HEADER_BYTES)?,
-        control_seq: row.get(offset + 3)?,
-        coordinates_key: bounded_text(row, offset + 4, 128 * 1024)?,
-        last_activity_ms: row.get(offset + 5)?,
+        header_json: optional_text(row, offset + 1, MAXIMUM_SESSION_HEADER_BYTES)?,
+        coordinates_key: bounded_text(row, offset + 2, 128 * 1024)?,
+        last_activity_ms: row.get(offset + 3)?,
+        meta_json: optional_text(row, offset + 4, catalog_records::MAXIMUM_SESSION_META_BYTES)?,
     })
 }
 
@@ -331,7 +313,7 @@ pub(super) fn live_headers(connection: &Connection) -> Result<rusqlite::CachedSt
     static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         format!(
             "SELECT {} FROM sessions WHERE session_id = ?1
-         AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = ?1)",
+         AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
             header_projection()
         )
     });
@@ -357,18 +339,17 @@ pub(super) fn decode_header_projection(
     row: HeaderRow,
 ) -> Result<StoreRecentSession> {
     let HeaderRow {
-        prompt_title,
-        directory_control_seq,
-        working_directory,
         created_at_ms,
-        durable_seq,
         header_json,
-        control_seq,
         coordinates_key,
         last_activity_ms,
+        meta_json,
     } = row;
-    let durable_seq = decode_u64("durable sequence", durable_seq)?;
-    let control_seq = decode_u64("durable control sequence", control_seq)?;
+    let meta = catalog_records::SessionCatalogMeta::decode(meta_json.as_deref())?;
+    let durable_seq = meta.fs;
+    let control_seq = meta.cs;
+    let directory_control_seq = i64::try_from(meta.ds)
+        .map_err(|_| StoreError::Corrupt("directory change exceeds SQLite integer".into()))?;
     let last_activity_ms = decode_u64("activity timestamp", last_activity_ms)?;
     let header: SessionHeader = super::cas::decode_projected_json(
         "session header",
@@ -393,12 +374,12 @@ pub(super) fn decode_header_projection(
         ));
     }
     Ok(StoreRecentSession {
-        prompt_title,
+        prompt_title: meta.t,
         working_directory: indexed_working_directory(
             header.coordinates(),
             control_seq,
             directory_control_seq,
-            working_directory,
+            meta.wd,
         )?,
         header,
         last_activity_ms,
@@ -473,19 +454,31 @@ pub(super) fn validate_turn_index(
     }
     expected_open.sort_unstable_by_key(|(seq, _)| *seq);
 
+    let (ot_lo, ot_hi) = catalog_records::session_prefix_bounds(
+        catalog_records::OT_PREFIX,
+        session_id.as_str(),
+    );
     let mut stmt = connection
         .prepare(
-            "SELECT accepted_seq, turn_id FROM open_turns WHERE session_id = ?1 ORDER BY accepted_seq",
+            "SELECT record_key, payload FROM store_records
+             WHERE record_key >= ?1 AND record_key < ?2
+             ORDER BY record_key",
         )
         .map_err(sql_error)?;
     let actual_open: Vec<(u64, String)> = stmt
-        .query_map([session_id.as_str()], |row| {
-            Ok((row.get::<_, i64>(0)?, bounded_text(row, 1, 256)?))
+        .query_map(params![ot_lo, ot_hi], |row| {
+            Ok((bounded_text(row, 0, 520)?, bounded_text(row, 1, 256)?))
         })
         .map_err(sql_error)?
         .map(|row| {
-            let (seq, id) = row.map_err(sql_error)?;
-            Ok((decode_u64("open-turn acceptance", seq)?, id))
+            let (key, id) = row.map_err(sql_error)?;
+            let (key_session, seq) = catalog_records::parse_ot_key(&key)?;
+            if key_session != session_id.as_str() {
+                return Err(StoreError::Corrupt(
+                    "open_turns record key session mismatch".into(),
+                ));
+            }
+            Ok((seq, id))
         })
         .collect::<Result<Vec<_>>>()?;
     if actual_open != expected_open {
@@ -612,8 +605,9 @@ pub(super) fn validate_database_observed(
     }
     let oversized_agent_tree = connection
         .query_row(
-            "SELECT 1 FROM agent_nodes
-             GROUP BY root_session_id HAVING COUNT(*) >= ?1 LIMIT 1",
+            "SELECT 1 FROM store_records
+             WHERE substr(record_key, 1, 3) = 'an:'
+             GROUP BY json_extract(payload, '$.r') HAVING COUNT(*) >= ?1 LIMIT 1",
             [i64::try_from(MAXIMUM_DURABLE_AGENT_TREE_NODES)
                 .expect("durable Agent-tree bound fits SQLite INTEGER")],
             |_| Ok(()),
@@ -653,26 +647,28 @@ pub(super) fn validate_database_observed(
         }
         cursor = page.last().cloned();
     }
+    validate_store_records_integrity(connection, observer)?;
     let mut expected_total_pages = 0_u64;
     {
         let mut stmt = connection
             .prepare(
-                "SELECT CASE WHEN octet_length(session_index) <= ?1 THEN session_index END
+                "SELECT CASE WHEN octet_length(log_blob) <= ?1 THEN log_blob END
                  FROM sessions",
             )
             .map_err(sql_error)?;
         let mut rows = stmt
             .query(
-                [i64::try_from(session_log::MAXIMUM_SESSION_INDEX_BLOB_BYTES)
-                    .expect("bounded session_index")],
+                [i64::try_from(catalog_records::MAXIMUM_LOG_BLOB_BYTES)
+                    .expect("bounded log_blob")],
             )
             .map_err(sql_error)?;
         while let Some(row) = rows.next().map_err(sql_error)? {
             let blob = row
                 .get::<_, Option<Vec<u8>>>(0)
                 .map_err(sql_error)?
-                .ok_or_else(|| StoreError::Corrupt("session_index exceeds byte bound".into()))?;
-            let idx = session_log::decode_session_index(&blob)?;
+                .ok_or_else(|| StoreError::Corrupt("sessions.log_blob exceeds byte bound".into()))?;
+            let (_, index_blob) = catalog_records::decode_log_blob(&blob)?;
+            let idx = session_log::decode_session_index(index_blob)?;
             expected_total_pages = expected_total_pages
                 .checked_add(idx.page_count)
                 .ok_or_else(|| {
@@ -697,6 +693,158 @@ pub(super) fn validate_database_observed(
     Ok(())
 }
 
+fn validate_store_records_integrity(
+    connection: &Connection,
+    observer: &mut impl CanonicalObserver,
+) -> Result<()> {
+    let max_purge = i64::try_from(catalog_records::MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES)
+        .expect("bounded purge payload");
+    let max_record = i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
+        .expect("bounded record payload");
+    let mut stmt = connection
+        .prepare(
+            "SELECT CASE WHEN octet_length(record_key) <= 520 THEN record_key END,
+                    CASE WHEN substr(record_key, 1, 3) = 'po:'
+                         THEN CASE WHEN octet_length(payload) <= ?1 THEN payload END
+                         ELSE CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                    END
+             FROM store_records
+             ORDER BY record_key",
+        )
+        .map_err(sql_error)?;
+    let mut session_exists = connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)")
+        .map_err(sql_error)?;
+    let mut record_exists = connection
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)")
+        .map_err(sql_error)?;
+    let check_session = |stmt: &mut rusqlite::CachedStatement<'_>, sid: &str| -> Result<()> {
+        let exists: bool = stmt.query_row([sid], |row| row.get(0)).map_err(sql_error)?;
+        if !exists {
+            return Err(StoreError::Corrupt(
+                "store_records references missing session".into(),
+            ));
+        }
+        Ok(())
+    };
+    let check_purge_op = |stmt: &mut rusqlite::CachedStatement<'_>, op: &str| -> Result<()> {
+        let exists: bool = stmt
+            .query_row([catalog_records::po_key(op)], |row| row.get(0))
+            .map_err(sql_error)?;
+        if !exists {
+            return Err(StoreError::Corrupt(
+                "store_records references missing purge operation".into(),
+            ));
+        }
+        Ok(())
+    };
+    let mut rows = stmt.query(params![max_purge, max_record]).map_err(sql_error)?;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        observer.checkpoint()?;
+        let key = optional_text(row, 0, 520)
+            .map_err(sql_error)?
+            .ok_or_else(|| StoreError::Corrupt("store_records key exceeds bound".into()))?;
+        let payload = optional_text(row, 1, catalog_records::MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES)
+            .map_err(sql_error)?
+            .ok_or_else(|| StoreError::Corrupt("store_records payload exceeds bound".into()))?;
+        if key.starts_with(catalog_records::OT_PREFIX) {
+            let (sid, _) = catalog_records::parse_ot_key(&key)?;
+            if payload.is_empty() || payload.len() > 256 {
+                return Err(StoreError::Corrupt("invalid open_turn payload".into()));
+            }
+            check_session(&mut session_exists, sid)?;
+        } else if key.starts_with(catalog_records::PM_PREFIX) {
+            let (sid, mid) = catalog_records::split_session_suffix(&key, catalog_records::PM_PREFIX)?;
+            let rec = catalog_records::PendingMessageRecord::decode(Some(&payload))?;
+            if rec.s != sid || rec.m != mid {
+                return Err(StoreError::Corrupt(
+                    "pending_message record key disagrees with payload".into(),
+                ));
+            }
+            check_session(&mut session_exists, &rec.s)?;
+            check_session(&mut session_exists, &rec.r)?;
+        } else if key.starts_with(catalog_records::AN_PREFIX) {
+            let sid = catalog_records::strip_record_prefix(&key, catalog_records::AN_PREFIX)?;
+            let rec = catalog_records::AgentNodeRecord::decode(Some(&payload))?;
+            if sid.is_empty() || sid.len() > 256 || sid == rec.p || sid == rec.r {
+                return Err(StoreError::Corrupt("invalid agent_node lineage key".into()));
+            }
+            check_session(&mut session_exists, sid)?;
+            check_session(&mut session_exists, &rec.r)?;
+            check_session(&mut session_exists, &rec.p)?;
+        } else if key.starts_with(catalog_records::AA_PREFIX) {
+            let sid = catalog_records::strip_record_prefix(&key, catalog_records::AA_PREFIX)?;
+            let rec = catalog_records::ActiveActivationRecord::decode(Some(&payload))?;
+            if sid.is_empty() || sid.len() > 256 {
+                return Err(StoreError::Corrupt("invalid active_activation key".into()));
+            }
+            check_session(&mut session_exists, sid)?;
+            if let Some(parent) = &rec.p {
+                check_session(&mut session_exists, parent)?;
+            }
+        } else if key.starts_with(catalog_records::DH_PREFIX) {
+            let (sid, domain) =
+                catalog_records::split_session_suffix(&key, catalog_records::DH_PREFIX)?;
+            if sid.is_empty() || sid.len() > 256 || domain.is_empty() || domain.len() > 256 {
+                return Err(StoreError::Corrupt("invalid domain_head key".into()));
+            }
+            catalog_records::DomainHeadRecord::decode(Some(&payload))?;
+            check_session(&mut session_exists, sid)?;
+        } else if key.starts_with(catalog_records::AP_PREFIX) {
+            let (sid, run_id) =
+                catalog_records::split_session_suffix(&key, catalog_records::AP_PREFIX)?;
+            if sid.is_empty()
+                || sid.len() > 256
+                || run_id.is_empty()
+                || run_id.len() > 256
+                || payload.is_empty()
+                || payload.len() > 256
+            {
+                return Err(StoreError::Corrupt("invalid active_program record".into()));
+            }
+            check_session(&mut session_exists, sid)?;
+        } else if key.starts_with(catalog_records::PO_PREFIX) {
+            let op_id = catalog_records::strip_record_prefix(&key, catalog_records::PO_PREFIX)?;
+            if op_id.is_empty() || op_id.len() > 256 {
+                return Err(StoreError::Corrupt("invalid purge_operation key".into()));
+            }
+            catalog_records::PurgeOperationRecord::decode(Some(&payload))?;
+        } else if key.starts_with(catalog_records::ST_PREFIX) {
+            let sid = catalog_records::strip_record_prefix(&key, catalog_records::ST_PREFIX)?;
+            if sid.is_empty() || sid.len() > 256 {
+                return Err(StoreError::Corrupt("invalid session_tombstone key".into()));
+            }
+            let rec = catalog_records::SessionTombstoneRecord::decode(Some(&payload))?;
+            check_purge_op(&mut record_exists, &rec.op)?;
+        } else if key.starts_with(catalog_records::FR_PREFIX) {
+            let (sid, ckpt_gen) = catalog_records::parse_fr_key(&key)?;
+            if sid.is_empty() || sid.len() > 256 || payload.len() > 256 {
+                return Err(StoreError::Corrupt(
+                    "invalid pending_file_reclamation key".into(),
+                ));
+            }
+            if payload.is_empty() {
+                if ckpt_gen == 0 {
+                    return Err(StoreError::Corrupt(
+                        "non-operation file reclamation must target a checkpoint generation".into(),
+                    ));
+                }
+            } else {
+                check_purge_op(&mut record_exists, &payload)?;
+            }
+        } else if key.starts_with(catalog_records::CD_PREFIX) {
+            let op_id = catalog_records::strip_record_prefix(&key, catalog_records::CD_PREFIX)?;
+            if op_id.is_empty() || op_id.len() > 256 {
+                return Err(StoreError::Corrupt("invalid cas_deletion key".into()));
+            }
+            catalog_records::CasDeletionRecord::decode(Some(&payload))?;
+        } else {
+            return Err(StoreError::Corrupt("unknown store_records prefix".into()));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn session_id_page(
     connection: &Connection,
     after: Option<&SessionId>,
@@ -705,11 +853,11 @@ pub(super) fn session_id_page(
         "SELECT CASE WHEN length(CAST(session_id AS BLOB)) <= ?1 THEN session_id END FROM sessions";
     let sql = if after.is_some() {
         format!(
-            "{projection} WHERE NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=sessions.session_id) AND session_id > ?2 ORDER BY session_id LIMIT 256"
+            "{projection} WHERE NOT EXISTS(SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id) AND session_id > ?2 ORDER BY session_id LIMIT 256"
         )
     } else {
         format!(
-            "{projection} WHERE NOT EXISTS(SELECT 1 FROM session_tombstones t WHERE t.session_id=sessions.session_id) ORDER BY session_id LIMIT 256"
+            "{projection} WHERE NOT EXISTS(SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id) ORDER BY session_id LIMIT 256"
         )
     };
     let maximum = i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES)
@@ -954,9 +1102,17 @@ impl MailboxProjection {
             ));
         }
         let pending = i64::try_from(expected_messages.len()).expect("bounded pending mailbox");
+        let (pm_lo, pm_hi) = catalog_records::session_prefix_bounds(
+            catalog_records::PM_PREFIX,
+            selected.as_str(),
+        );
         let surplus = connection
-            .prepare("SELECT 1 FROM pending_messages WHERE session_id = ?1 LIMIT 1 OFFSET ?2")
-            .and_then(|mut rows| rows.exists(params![selected.as_str(), pending]))
+            .prepare(
+                "SELECT 1 FROM store_records
+                 WHERE record_key >= ?1 AND record_key < ?2
+                 LIMIT 1 OFFSET ?3",
+            )
+            .and_then(|mut rows| rows.exists(params![pm_lo, pm_hi, pending]))
             .map_err(sql_error)?;
         if surplus {
             return Err(StoreError::Corrupt(
@@ -1012,37 +1168,44 @@ pub(super) fn validate_indexed_message(
                 ))
             })
             .unzip();
-        let matches: Option<bool> = connection
+        let raw = connection
             .query_row(
-                "SELECT message_source = ?3 AND root_session_id = ?4 AND ready_control_seq IS ?5 AND ready_timestamp_ms IS ?15
-                    AND accepted_control_seq = ?6
-                    AND delivery = ?7 AND bound_turn_id IS ?8
-                    AND accepted_timestamp_ms = ?9 AND queue_slot_id = ?10
-                    AND queue_timestamp_ms = ?11 AND queue_control_seq = ?12
-                    AND has_turn_options = ?13 AND command_key IS ?14
-                 FROM pending_messages WHERE session_id = ?1 AND message_id = ?2",
+                "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                 FROM store_records WHERE record_key = ?1",
                 params![
-                    session_id.as_str(),
-                    expected.message.message_id.as_str(),
-                    super::append::message_source_name(&expected.message.source),
-                    expected.root_session_id.as_str(),
-                    seq.map(|seq| sqlite_u64("ready control", seq)).transpose()?,
-                    sqlite_u64("acceptance control", expected.accepted_control_seq)?,
-                    super::append::message_delivery_name(expected.delivery),
-                    expected.bound_turn_id.as_ref().map(TurnId::as_str),
-                    sqlite_u64("acceptance timestamp", expected.accepted_timestamp_ms)?,
-                    expected.queue_slot.id.as_str(),
-                    sqlite_u64("queue timestamp", expected.queue_slot.timestamp_ms)?,
-                    sqlite_u64("queue control", expected.queue_slot.control_seq)?,
-                    expected_has_options,
-                    command_key,
-                    timestamp.map(|ms| sqlite_u64("ready timestamp", ms)).transpose()?,
+                    catalog_records::pm_key(
+                        session_id.as_str(),
+                        expected.message.message_id.as_str(),
+                    ),
+                    i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
+                        .expect("bounded pending message payload")
                 ],
-                |row| row.get(0),
+                |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
             )
             .optional()
             .map_err(sql_error)?;
-        if matches != Some(true) {
+        let Some(raw) = raw else {
+            return Err(StoreError::Corrupt(
+                "mailbox pending index projection differs from canonical controls".into(),
+            ));
+        };
+        let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
+        let matches = rec.s == session_id.as_str()
+            && rec.m == expected.message.message_id.as_str()
+            && rec.src == super::append::message_source_name(&expected.message.source)
+            && rec.r == expected.root_session_id.as_str()
+            && rec.rc == seq
+            && rec.rt == timestamp
+            && rec.ac == expected.accepted_control_seq
+            && rec.d == super::append::message_delivery_name(expected.delivery)
+            && rec.bt.as_deref() == expected.bound_turn_id.as_ref().map(TurnId::as_str)
+            && rec.at == expected.accepted_timestamp_ms
+            && rec.qs == expected.queue_slot.id.as_str()
+            && rec.qt == expected.queue_slot.timestamp_ms
+            && rec.qc == expected.queue_slot.control_seq
+            && rec.o == expected_has_options
+            && rec.cmd == command_key;
+        if !matches {
             return Err(StoreError::Corrupt(
                 "mailbox pending index projection differs from canonical controls".into(),
             ));
@@ -1052,8 +1215,11 @@ pub(super) fn validate_indexed_message(
 
     let pending_exists: bool = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_messages WHERE session_id = ?1 AND message_id = ?2)",
-            params![session_id.as_str(), expected.message.message_id.as_str()],
+            "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)",
+            [catalog_records::pm_key(
+                session_id.as_str(),
+                expected.message.message_id.as_str(),
+            )],
             |row| row.get(0),
         )
         .map_err(sql_error)?;
@@ -1312,31 +1478,22 @@ impl ActivationProjection {
     fn finish(self, connection: &Connection, selected: &SessionId) -> Result<()> {
         let Self { expected } = self;
         let mut actual = BTreeMap::new();
-        let mut statement = connection
-            .prepare(
-                "SELECT session_id, activation_id, parent_session_id, turn_id, phase,
-                    completion_reserved_bytes, completion_to_program
-             FROM active_activations WHERE session_id = ?1",
+        let raw = connection
+            .query_row(
+                "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                 FROM store_records WHERE record_key = ?1",
+                params![
+                    catalog_records::aa_key(selected.as_str()),
+                    i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
+                        .expect("bounded active activation payload")
+                ],
+                |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
             )
+            .optional()
             .map_err(sql_error)?;
-        let rows = statement
-            .query_map([selected.as_str()], |row| {
-                Ok((
-                    bounded_text(row, 0, 256)?,
-                    bounded_text(row, 1, 256)?,
-                    optional_text(row, 2, 256)?,
-                    optional_text(row, 3, 256)?,
-                    bounded_text(row, 4, 32)?,
-                    row.get::<_, Option<i64>>(5)?,
-                    row.get::<_, bool>(6)?,
-                ))
-            })
-            .map_err(sql_error)?;
-        for row in rows {
-            let row = row.map_err(sql_error)?;
-            let session_id =
-                SessionId::new(row.0).map_err(|error| StoreError::Corrupt(error.to_string()))?;
-            let phase = match row.4.as_str() {
+        if let Some(raw) = raw {
+            let rec = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
+            let phase = match rec.ph.as_str() {
                 "running" => StoreActivationPhase::Running,
                 "parked" => StoreActivationPhase::Parked,
                 "waiting" => StoreActivationPhase::WaitingForDescendants,
@@ -1347,30 +1504,23 @@ impl ActivationProjection {
                 }
             };
             let active = StoreActiveActivation {
-                activation_id: rsi_agent_session_protocol::ActivationId::new(row.1)
+                activation_id: rsi_agent_session_protocol::ActivationId::new(rec.a)
                     .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                parent_session_id: row
-                    .2
+                parent_session_id: rec
+                    .p
                     .map(SessionId::new)
                     .transpose()
                     .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                turn_id: row
-                    .3
+                turn_id: rec
+                    .t
                     .map(TurnId::new)
                     .transpose()
                     .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                 phase,
-                completion_to_program: row.6,
-                completion_reserved_bytes: row
-                    .5
-                    .map(|value| decode_u64("completion reservation", value))
-                    .transpose()?,
+                completion_to_program: rec.prog,
+                completion_reserved_bytes: rec.rb,
             };
-            if actual.insert(session_id, active).is_some() {
-                return Err(StoreError::Corrupt(
-                    "active activation index repeats a session".into(),
-                ));
-            }
+            actual.insert(selected.clone(), active);
         }
         if actual != expected {
             return Err(StoreError::Corrupt(
@@ -1397,25 +1547,10 @@ fn validate_canonical_facts(
         &state.index.segments,
     )?;
 
-    let (ckpt_gen, ckpt_encoded_bytes, indexed_title) = connection
-        .query_row(
-            "SELECT ckpt_gen, ckpt_encoded_bytes, prompt_title FROM sessions WHERE session_id = ?1",
-            [session_id.as_str()],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    optional_text(row, 2, rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES)?,
-                ))
-            },
-        )
-        .map_err(sql_error)?;
-    let ckpt_gen = decode_u64("checkpoint generation", ckpt_gen)?;
-    if ckpt_gen > 0 {
-        let expected_len = ckpt_encoded_bytes
-            .ok_or_else(|| StoreError::Corrupt("missing checkpoint encoded length".into()))
-            .and_then(|v| decode_u64("checkpoint encoded length", v))?;
-        let path = session_log::session_checkpoint_path(root, session_id, ckpt_gen);
+    let session_meta = catalog_records::read_session_meta(connection, session_id.as_str())?
+        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+    if let Some(ck) = &session_meta.ck {
+        let path = session_log::session_checkpoint_path(root, session_id, ck.generation);
         let (_, meta) = cas::open_cas_file(&path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 StoreError::Corrupt("missing session checkpoint file".into())
@@ -1425,12 +1560,13 @@ fn validate_canonical_facts(
                 io_error(error)
             }
         })?;
-        if meta.len() != expected_len {
+        if meta.len() != ck.enc {
             return Err(StoreError::Corrupt(
                 "session checkpoint file length differs from catalog metadata".into(),
             ));
         }
     }
+    let indexed_title = session_meta.t;
 
     let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
     let mut prompt_title = None;
@@ -1758,14 +1894,9 @@ fn validate_agent_indexes_observed(
             "activation counterpart index differs from canonical controls".into(),
         ));
     }
-    let (indexed_settlement, indexed_pause) = connection
-        .query_row(
-            "SELECT last_settled_control_seq, inbox_paused FROM sessions WHERE session_id = ?1",
-            [selected.as_str()],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?)),
-        )
-        .map_err(sql_error)?;
-    if indexed_pause != inbox_paused {
+    let session_meta = catalog_records::read_session_meta(connection, selected.as_str())?
+        .ok_or_else(|| StoreError::NotFound(selected.to_string()))?;
+    if session_meta.p != inbox_paused {
         return Err(StoreError::Corrupt(
             "inbox pause state differs from canonical controls".into(),
         ));
@@ -1791,7 +1922,7 @@ fn validate_agent_indexes_observed(
             "working-directory projection differs from canonical controls".into(),
         ));
     }
-    if last_settled_control_seq != decode_u64("last settlement sequence", indexed_settlement)? {
+    if last_settled_control_seq != session_meta.ls {
         return Err(StoreError::Corrupt(
             "last settlement sequence differs from canonical controls".into(),
         ));

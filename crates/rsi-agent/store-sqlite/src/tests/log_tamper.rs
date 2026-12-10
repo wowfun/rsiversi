@@ -20,18 +20,22 @@ pub(super) fn mutate_index(
 ) {
     let blob: Vec<u8> = connection
         .query_row(
-            "SELECT session_index FROM sessions WHERE session_id = ?1",
+            "SELECT log_blob FROM sessions WHERE session_id = ?1",
             [session_id.as_str()],
             |row| row.get(0),
         )
         .unwrap();
-    let mut index = decode_session_index(&blob).unwrap();
+    let (tail, index_bytes) = crate::catalog_records::decode_log_blob(&blob).unwrap();
+    let tail_owned = tail.map(<[u8]>::to_vec);
+    let mut index = decode_session_index(index_bytes).unwrap();
     f(&mut index);
     let encoded = encode_session_index(&index).unwrap();
+    let new_blob =
+        crate::catalog_records::encode_log_blob(tail_owned.as_deref(), &encoded).unwrap();
     connection
         .execute(
-            "UPDATE sessions SET session_index = ?1 WHERE session_id = ?2",
-            params![encoded, session_id.as_str()],
+            "UPDATE sessions SET log_blob = ?1 WHERE session_id = ?2",
+            params![new_blob, session_id.as_str()],
         )
         .unwrap();
 }
@@ -163,10 +167,14 @@ pub(super) fn rewrite_raw_records(
         index.tail = TailMeta::default();
     }
     let encoded_index = encode_session_index(&index).unwrap();
+    let mut meta = state.meta;
+    meta.lb = log_bytes;
+    let encoded_meta = meta.encode().unwrap();
+    let log_blob = crate::catalog_records::encode_log_blob(None, &encoded_index).unwrap();
     connection
         .execute(
-            "UPDATE sessions SET log_bytes = ?1, session_index = ?2, tail_frame = NULL WHERE session_id = ?3",
-            params![log_bytes as i64, encoded_index, session_id.as_str()],
+            "UPDATE sessions SET meta_json = ?1, log_blob = ?2 WHERE session_id = ?3",
+            params![encoded_meta, log_blob, session_id.as_str()],
         )
         .unwrap();
 }
@@ -244,10 +252,15 @@ pub(super) fn append_raw_control(
         controls: vec![meta],
     });
     let encoded_index = encode_session_index(&state.index).unwrap();
+    let mut meta = state.meta;
+    meta.cs = seq;
+    meta.lb = state.log_bytes;
+    let encoded_meta = meta.encode().unwrap();
+    let log_blob = crate::catalog_records::encode_log_blob(None, &encoded_index).unwrap();
     connection
         .execute(
-            "UPDATE sessions SET control_seq = ?1, log_bytes = ?2, session_index = ?3, tail_frame = NULL WHERE session_id = ?4",
-            params![seq as i64, state.log_bytes as i64, encoded_index, session_id.as_str()],
+            "UPDATE sessions SET meta_json = ?1, log_blob = ?2 WHERE session_id = ?3",
+            params![encoded_meta, log_blob, session_id.as_str()],
         )
         .unwrap();
 }

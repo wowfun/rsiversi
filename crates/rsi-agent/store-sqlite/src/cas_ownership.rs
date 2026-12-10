@@ -63,7 +63,7 @@ impl Ownership {
 pub(super) fn available(connection: &Connection, hash: &str) -> Result<()> {
     let deleting = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM cas_deletions WHERE sha256=?1 AND state='deleting')",
+            "SELECT EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'cd:' AND json_extract(payload, '$.sha') = ?1 AND json_extract(payload, '$.st') = 'deleting')",
             [hash],
             |row| row.get::<_, bool>(0),
         )

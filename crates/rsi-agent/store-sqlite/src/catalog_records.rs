@@ -1,0 +1,736 @@
+//! Schema 71 compact catalog records, prefixed key encoding, and bounded payload helpers.
+
+use super::session_log::{MAXIMUM_SESSION_INDEX_BLOB_BYTES, MAXIMUM_TAIL_FRAME_BLOB_BYTES};
+use super::{
+    Connection, MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES, OptionalExtension, Result, StoreError,
+    params, sql_error,
+};
+use serde::{Deserialize, Serialize};
+
+pub(super) const MAXIMUM_SESSION_META_BYTES: usize = 16 * 1024;
+pub(super) const MAXIMUM_LOG_BLOB_BYTES: usize =
+    4 + MAXIMUM_TAIL_FRAME_BLOB_BYTES + MAXIMUM_SESSION_INDEX_BLOB_BYTES;
+pub(super) const MAXIMUM_RECORD_PAYLOAD_BYTES: usize = 16 * 1024;
+pub(super) const MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES: usize = 1024 * 1024;
+
+pub(super) const OT_PREFIX: &str = "ot:";
+pub(super) const PM_PREFIX: &str = "pm:";
+pub(super) const AN_PREFIX: &str = "an:";
+pub(super) const AA_PREFIX: &str = "aa:";
+pub(super) const DH_PREFIX: &str = "dh:";
+pub(super) const AP_PREFIX: &str = "ap:";
+pub(super) const AP_END: &str = "ap;";
+pub(super) const PO_PREFIX: &str = "po:";
+pub(super) const PO_END: &str = "po;";
+pub(super) const ST_PREFIX: &str = "st:";
+pub(super) const ST_END: &str = "st;";
+pub(super) const FR_PREFIX: &str = "fr:";
+pub(super) const FR_END: &str = "fr;";
+pub(super) const CD_PREFIX: &str = "cd:";
+pub(super) const CD_END: &str = "cd;";
+
+const fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CatalogCheckpointMeta {
+    #[serde(rename = "gen")]
+    pub generation: u64,
+    pub fp: String,
+    pub seq: u64,
+    pub enc: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<u64>,
+}
+
+impl CatalogCheckpointMeta {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.enc == 0 {
+            return Err(StoreError::Corrupt("empty context checkpoint".into()));
+        }
+        if self.generation == 0 || self.seq == 0 || self.fp.len() != 64 {
+            return Err(StoreError::Corrupt(
+                "invalid session checkpoint metadata".into(),
+            ));
+        }
+        if let Some(raw) = self.raw
+            && raw <= self.enc
+        {
+            return Err(StoreError::Corrupt(
+                "checkpoint uncompressed bytes must exceed encoded bytes".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Compact scalar metadata stored in `sessions.meta_json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SessionCatalogMeta {
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub fs: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub cs: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub lb: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub ls: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub p: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub ds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ck: Option<CatalogCheckpointMeta>,
+}
+
+impl SessionCatalogMeta {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.ls > self.cs {
+            return Err(StoreError::Corrupt(
+                "last_settled_control_seq exceeds control_seq".into(),
+            ));
+        }
+        if let Some(title) = &self.t
+            && (title.is_empty()
+                || title.len() > rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES)
+        {
+            return Err(StoreError::Corrupt(
+                "prompt_title exceeds valid byte range".into(),
+            ));
+        }
+        if let Some(wd) = &self.wd
+            && wd.len() > rsi_agent_session_protocol::MAXIMUM_WORKSPACE_PATH_BYTES
+        {
+            return Err(StoreError::Corrupt(
+                "working_directory exceeds byte bound".into(),
+            ));
+        }
+        if let Some(ck) = &self.ck {
+            ck.validate()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode(&self) -> Result<String> {
+        self.validate()?;
+        let encoded = serde_json::to_string(self)
+            .map_err(|error| StoreError::Invalid(format!("encoding session metadata: {error}")))?;
+        if encoded.len() > MAXIMUM_SESSION_META_BYTES {
+            return Err(StoreError::Invalid(
+                "session metadata exceeds byte bound".into(),
+            ));
+        }
+        Ok(encoded)
+    }
+
+    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Err(StoreError::Corrupt(
+                "session metadata exceeds byte bound".into(),
+            ));
+        };
+        let meta: Self = serde_json::from_str(raw)
+            .map_err(|error| StoreError::Corrupt(format!("invalid session metadata JSON: {error}")))?;
+        meta.validate()?;
+        Ok(meta)
+    }
+}
+
+pub(super) fn read_session_meta(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<Option<SessionCatalogMeta>> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END
+             FROM sessions WHERE session_id = ?1",
+        )
+        .map_err(sql_error)?;
+    let raw: Option<Option<String>> = statement
+        .query_row(
+            params![
+                session_id,
+                i64::try_from(MAXIMUM_SESSION_META_BYTES).expect("bounded session meta")
+            ],
+            |row| super::optional_text(row, 0, MAXIMUM_SESSION_META_BYTES),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    match raw {
+        None => Ok(None),
+        Some(text) => SessionCatalogMeta::decode(text.as_deref()).map(Some),
+    }
+}
+
+pub(super) fn write_session_meta(
+    connection: &Connection,
+    session_id: &str,
+    meta: &SessionCatalogMeta,
+) -> Result<()> {
+    let encoded = meta.encode()?;
+    connection
+        .execute(
+            "UPDATE sessions SET meta_json = ?2 WHERE session_id = ?1",
+            params![session_id, encoded],
+        )
+        .map_err(sql_error)?;
+    Ok(())
+}
+
+pub(super) fn encode_log_blob(tail_frame: Option<&[u8]>, index_blob: &[u8]) -> Result<Vec<u8>> {
+    let tail = tail_frame.unwrap_or(&[]);
+    if tail.is_empty() && index_blob.is_empty() {
+        return Ok(Vec::new());
+    }
+    if tail.len() > MAXIMUM_TAIL_FRAME_BLOB_BYTES {
+        return Err(StoreError::Invalid("tail_frame exceeds byte bound".into()));
+    }
+    if index_blob.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
+        return Err(StoreError::Invalid(
+            "session_index exceeds byte bound".into(),
+        ));
+    }
+    let tail_len = u32::try_from(tail.len())
+        .map_err(|_| StoreError::Invalid("tail_frame exceeds u32 length".into()))?;
+    let mut out = Vec::with_capacity(4 + tail.len() + index_blob.len());
+    out.extend_from_slice(&tail_len.to_le_bytes());
+    out.extend_from_slice(tail);
+    out.extend_from_slice(index_blob);
+    Ok(out)
+}
+
+pub(super) fn decode_log_blob(blob: &[u8]) -> Result<(Option<&[u8]>, &[u8])> {
+    if blob.is_empty() {
+        return Ok((None, &[]));
+    }
+    if blob.len() < 4 || blob.len() > MAXIMUM_LOG_BLOB_BYTES {
+        return Err(StoreError::Corrupt(
+            "sessions.log_blob size out of bounds".into(),
+        ));
+    }
+    let tail_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
+    if tail_len > MAXIMUM_TAIL_FRAME_BLOB_BYTES || 4 + tail_len > blob.len() {
+        return Err(StoreError::Corrupt(
+            "sessions.log_blob tail_frame length out of bounds".into(),
+        ));
+    }
+    let tail = if tail_len == 0 {
+        None
+    } else {
+        Some(&blob[4..4 + tail_len])
+    };
+    let index = &blob[4 + tail_len..];
+    if index.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
+        return Err(StoreError::Corrupt(
+            "sessions.log_blob session_index length out of bounds".into(),
+        ));
+    }
+    Ok((tail, index))
+}
+
+pub(super) fn session_prefix_bounds(prefix: &str, session_id: &str) -> (String, String) {
+    (
+        format!("{prefix}{session_id}\x01"),
+        format!("{prefix}{session_id}\x02"),
+    )
+}
+
+pub(super) fn split_session_suffix<'a>(key: &'a str, prefix: &str) -> Result<(&'a str, &'a str)> {
+    let rest = key
+        .strip_prefix(prefix)
+        .ok_or_else(|| StoreError::Corrupt("record key prefix mismatch".into()))?;
+    rest.split_once('\x01')
+        .ok_or_else(|| StoreError::Corrupt("record key missing session separator".into()))
+}
+
+pub(super) fn strip_record_prefix<'a>(key: &'a str, prefix: &str) -> Result<&'a str> {
+    key.strip_prefix(prefix)
+        .ok_or_else(|| StoreError::Corrupt("record key prefix mismatch".into()))
+}
+
+pub(super) fn ot_key(session_id: &str, accepted_seq: u64) -> String {
+    format!("{OT_PREFIX}{session_id}\x01{accepted_seq:016x}")
+}
+
+pub(super) fn parse_ot_key(key: &str) -> Result<(&str, u64)> {
+    let (session, seq_hex) = split_session_suffix(key, OT_PREFIX)?;
+    if seq_hex.len() != 16 {
+        return Err(StoreError::Corrupt("invalid open_turn key sequence".into()));
+    }
+    let seq = u64::from_str_radix(seq_hex, 16)
+        .map_err(|_| StoreError::Corrupt("invalid open_turn key hex".into()))?;
+    if seq == 0 {
+        return Err(StoreError::Corrupt("zero open_turn sequence".into()));
+    }
+    Ok((session, seq))
+}
+
+pub(super) fn pm_key(session_id: &str, message_id: &str) -> String {
+    format!("{PM_PREFIX}{session_id}\x01{message_id}")
+}
+
+pub(super) fn an_key(session_id: &str) -> String {
+    format!("{AN_PREFIX}{session_id}")
+}
+
+pub(super) fn aa_key(session_id: &str) -> String {
+    format!("{AA_PREFIX}{session_id}")
+}
+
+pub(super) fn dh_key(session_id: &str, domain_id: &str) -> String {
+    format!("{DH_PREFIX}{session_id}\x01{domain_id}")
+}
+
+pub(super) fn ap_key(session_id: &str, run_id: &str) -> String {
+    format!("{AP_PREFIX}{session_id}\x01{run_id}")
+}
+
+pub(super) fn po_key(operation_id: &str) -> String {
+    format!("{PO_PREFIX}{operation_id}")
+}
+
+pub(super) fn st_key(session_id: &str) -> String {
+    format!("{ST_PREFIX}{session_id}")
+}
+
+pub(super) fn fr_key(session_id: &str, ckpt_gen: u64) -> String {
+    format!("{FR_PREFIX}{session_id}\x01{ckpt_gen:016x}")
+}
+
+pub(super) fn parse_fr_key(key: &str) -> Result<(&str, u64)> {
+    let (session, gen_hex) = split_session_suffix(key, FR_PREFIX)?;
+    if gen_hex.len() != 16 {
+        return Err(StoreError::Corrupt(
+            "invalid file_reclamation key generation".into(),
+        ));
+    }
+    let generation = u64::from_str_radix(gen_hex, 16)
+        .map_err(|_| StoreError::Corrupt("invalid file_reclamation key hex".into()))?;
+    Ok((session, generation))
+}
+
+pub(super) fn cd_key(operation_id: &str) -> String {
+    format!("{CD_PREFIX}{operation_id}")
+}
+
+pub(super) fn ref_source_key(session_id: &str, stream: &str, seq: u64) -> Result<String> {
+    let code = match stream {
+        "header" => 'h',
+        "fact" => 'f',
+        "control" => 'c',
+        _ => {
+            return Err(StoreError::Invalid(format!(
+                "invalid reference stream `{stream}`"
+            )));
+        }
+    };
+    Ok(format!("{session_id}\x01{code}{seq:016x}"))
+}
+
+pub(super) fn ref_source_session_bounds(session_id: &str) -> (String, String) {
+    (format!("{session_id}\x01"), format!("{session_id}\x02"))
+}
+
+pub(super) fn parse_ref_source_session(source_key: &str) -> Result<&str> {
+    let (session, suffix) = source_key
+        .split_once('\x01')
+        .ok_or_else(|| StoreError::Corrupt("reference source_key missing separator".into()))?;
+    if session.is_empty() || session.len() > 256 || suffix.len() != 17 {
+        return Err(StoreError::Corrupt("invalid reference source_key".into()));
+    }
+    Ok(session)
+}
+
+pub(super) fn ref_target_session(session_id: &str) -> String {
+    format!("0:{session_id}")
+}
+
+pub(super) fn ref_target_cas(sha256: &str) -> String {
+    format!("1:{sha256}")
+}
+
+pub(super) fn parse_ref_target(target_key: &str) -> Result<(&'static str, &str)> {
+    if let Some(session_id) = target_key.strip_prefix("0:") {
+        if session_id.is_empty() || session_id.len() > 256 {
+            return Err(StoreError::Corrupt(
+                "invalid session reference target".into(),
+            ));
+        }
+        Ok(("session", session_id))
+    } else if let Some(sha256) = target_key.strip_prefix("1:") {
+        if sha256.len() != 64 {
+            return Err(StoreError::Corrupt("invalid CAS reference target".into()));
+        }
+        Ok(("cas", sha256))
+    } else {
+        Err(StoreError::Corrupt("unknown reference target kind".into()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PendingMessageRecord {
+    pub s: String,
+    pub m: String,
+    pub ac: u64,
+    pub r: String,
+    pub src: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rc: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rt: Option<u64>,
+    pub d: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bt: Option<String>,
+    pub at: u64,
+    pub qs: String,
+    pub qt: u64,
+    pub qc: u64,
+    pub o: bool,
+}
+
+impl PendingMessageRecord {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.s.is_empty()
+            || self.s.len() > 256
+            || self.m.is_empty()
+            || self.m.len() > 256
+            || self.r.is_empty()
+            || self.r.len() > 256
+            || self.src.is_empty()
+            || self.src.len() > 16
+            || self.cmd.as_ref().is_some_and(|v| v.len() > 256)
+            || self.bt.as_ref().is_some_and(|v| v.len() > 256)
+            || self.qs.is_empty()
+            || self.qs.len() > 256
+            || !matches!(self.d.as_str(), "next_turn" | "next_step" | "steer")
+            || self.ac == 0
+            || self.at == 0
+            || self.qt == 0
+            || self.qc == 0
+            || self.qc > self.ac
+            || self.rc.is_some() != self.rt.is_some()
+            || self.rc == Some(0)
+            || self.rt == Some(0)
+        {
+            return Err(StoreError::Corrupt(
+                "invalid pending message catalog record".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode(&self) -> Result<String> {
+        self.validate()?;
+        let encoded = serde_json::to_string(self)
+            .map_err(|error| StoreError::Invalid(format!("encoding pending message: {error}")))?;
+        if encoded.len() > MAXIMUM_RECORD_PAYLOAD_BYTES {
+            return Err(StoreError::Invalid(
+                "pending message record exceeds byte bound".into(),
+            ));
+        }
+        Ok(encoded)
+    }
+
+    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Err(StoreError::Corrupt(
+                "pending message record exceeds byte bound".into(),
+            ));
+        };
+        let record: Self = serde_json::from_str(raw).map_err(|error| {
+            StoreError::Corrupt(format!("invalid pending message JSON: {error}"))
+        })?;
+        record.validate()?;
+        Ok(record)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AgentNodeRecord {
+    pub r: String,
+    pub p: String,
+    pub path: String,
+    pub t: String,
+    pub o: String,
+}
+
+impl AgentNodeRecord {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.r.is_empty()
+            || self.r.len() > 256
+            || self.p.is_empty()
+            || self.p.len() > 256
+            || self.path.len() > rsi_agent_session_protocol::AgentPath::MAXIMUM_JSON_BYTES
+            || self.t.is_empty()
+            || self.t.len() > 256
+            || self.o.len() > MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES
+        {
+            return Err(StoreError::Corrupt(
+                "invalid agent_node catalog record".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode(&self) -> Result<String> {
+        self.validate()?;
+        let encoded = serde_json::to_string(self)
+            .map_err(|error| StoreError::Invalid(format!("encoding agent node: {error}")))?;
+        if encoded.len() > MAXIMUM_RECORD_PAYLOAD_BYTES {
+            return Err(StoreError::Invalid(
+                "agent node record exceeds byte bound".into(),
+            ));
+        }
+        Ok(encoded)
+    }
+
+    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Err(StoreError::Corrupt(
+                "agent node record exceeds byte bound".into(),
+            ));
+        };
+        let record: Self = serde_json::from_str(raw)
+            .map_err(|error| StoreError::Corrupt(format!("invalid agent node JSON: {error}")))?;
+        record.validate()?;
+        Ok(record)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ActiveActivationRecord {
+    pub a: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t: Option<String>,
+    pub ph: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rb: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prog: bool,
+}
+
+impl ActiveActivationRecord {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.a.is_empty()
+            || self.a.len() > 256
+            || self.p.as_ref().is_some_and(|v| v.len() > 256)
+            || self.t.as_ref().is_some_and(|v| v.len() > 256)
+            || !matches!(self.ph.as_str(), "running" | "parked" | "waiting")
+            || self.rb == Some(0)
+        {
+            return Err(StoreError::Corrupt(
+                "invalid active_activation catalog record".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode(&self) -> Result<String> {
+        self.validate()?;
+        let encoded = serde_json::to_string(self)
+            .map_err(|error| StoreError::Invalid(format!("encoding active activation: {error}")))?;
+        if encoded.len() > MAXIMUM_RECORD_PAYLOAD_BYTES {
+            return Err(StoreError::Invalid(
+                "active activation record exceeds byte bound".into(),
+            ));
+        }
+        Ok(encoded)
+    }
+
+    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Err(StoreError::Corrupt(
+                "active activation record exceeds byte bound".into(),
+            ));
+        };
+        let record: Self = serde_json::from_str(raw).map_err(|error| {
+            StoreError::Corrupt(format!("invalid active activation JSON: {error}"))
+        })?;
+        record.validate()?;
+        Ok(record)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct DomainHeadRecord(pub u64, pub usize, pub u32, pub u64, pub usize);
+
+impl DomainHeadRecord {
+    pub(super) fn validate(self) -> Result<()> {
+        if self.0 == 0 || self.1 >= 64 || self.2 == 0 || self.3 == 0 || self.4 == 0 {
+            return Err(StoreError::Corrupt(
+                "invalid domain_head catalog record".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode(self) -> Result<String> {
+        self.validate()?;
+        serde_json::to_string(&self)
+            .map_err(|error| StoreError::Invalid(format!("encoding domain head: {error}")))
+    }
+
+    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Err(StoreError::Corrupt(
+                "domain head record exceeds byte bound".into(),
+            ));
+        };
+        let record: Self = serde_json::from_str(raw)
+            .map_err(|error| StoreError::Corrupt(format!("invalid domain head JSON: {error}")))?;
+        record.validate()?;
+        Ok(record)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PurgeOperationRecord {
+    pub req: String,
+    pub loc: String,
+    pub sha: String,
+    pub c: u8,
+    pub dr: u64,
+    pub db: u64,
+}
+
+impl PurgeOperationRecord {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.c > 1 || self.sha.len() != 64 || self.loc.len() > 256 * 1024 {
+            return Err(StoreError::Corrupt(
+                "invalid purge_operation catalog record".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode(&self) -> Result<String> {
+        self.validate()?;
+        let encoded = serde_json::to_string(self)
+            .map_err(|error| StoreError::Invalid(format!("encoding purge operation: {error}")))?;
+        if encoded.len() > MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES {
+            return Err(StoreError::Invalid(
+                "purge operation record exceeds byte bound".into(),
+            ));
+        }
+        Ok(encoded)
+    }
+
+    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Err(StoreError::Corrupt(
+                "purge operation record exceeds byte bound".into(),
+            ));
+        };
+        let record: Self = serde_json::from_str(raw).map_err(|error| {
+            StoreError::Corrupt(format!("invalid purge operation JSON: {error}"))
+        })?;
+        record.validate()?;
+        Ok(record)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SessionTombstoneRecord {
+    pub op: String,
+    pub st: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub pf: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub pc: u64,
+}
+
+impl SessionTombstoneRecord {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.op.is_empty()
+            || self.op.len() > 256
+            || !matches!(self.st.as_str(), "retiring" | "purged")
+        {
+            return Err(StoreError::Corrupt(
+                "invalid session_tombstone catalog record".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode(&self) -> Result<String> {
+        self.validate()?;
+        serde_json::to_string(self)
+            .map_err(|error| StoreError::Invalid(format!("encoding session tombstone: {error}")))
+    }
+
+    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Err(StoreError::Corrupt(
+                "session tombstone record exceeds byte bound".into(),
+            ));
+        };
+        let record: Self = serde_json::from_str(raw).map_err(|error| {
+            StoreError::Corrupt(format!("invalid session tombstone JSON: {error}"))
+        })?;
+        record.validate()?;
+        Ok(record)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CasDeletionRecord {
+    pub sha: String,
+    pub len: u64,
+    #[serde(rename = "gen")]
+    pub generation: u64,
+    pub st: String,
+}
+
+impl CasDeletionRecord {
+    pub(super) fn validate(&self) -> Result<()> {
+        if self.sha.len() != 64
+            || self.len == 0
+            || self.generation == 0
+            || !matches!(self.st.as_str(), "deleting" | "deleted")
+        {
+            return Err(StoreError::Corrupt(
+                "invalid cas_deletion catalog record".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode(&self) -> Result<String> {
+        self.validate()?;
+        serde_json::to_string(self)
+            .map_err(|error| StoreError::Invalid(format!("encoding CAS deletion: {error}")))
+    }
+
+    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+        let Some(raw) = raw else {
+            return Err(StoreError::Corrupt(
+                "CAS deletion record exceeds byte bound".into(),
+            ));
+        };
+        let record: Self = serde_json::from_str(raw)
+            .map_err(|error| StoreError::Corrupt(format!("invalid CAS deletion JSON: {error}")))?;
+        record.validate()?;
+        Ok(record)
+    }
+}

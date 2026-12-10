@@ -133,7 +133,7 @@ async fn activation_counterpart_lookup_work_is_independent_of_control_history() 
         });
         connection
             .execute(
-                "UPDATE sessions SET control_seq = ?1 WHERE session_id = ?2",
+                "UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', ?1) WHERE session_id = ?2",
                 params![history as i64, id.as_str()],
             )
             .unwrap();

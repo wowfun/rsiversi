@@ -308,14 +308,18 @@ async fn purging_history_releases_explicit_roots_without_loading_removed_plugins
     drop(store);
     SqliteStore::verify(&root).unwrap();
     let connection = rusqlite::Connection::open(root.join("sessions.sqlite3")).unwrap();
-    for table in ["domain_heads", "sessions"] {
-        let count: i64 = connection
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(count, 0, "{table}");
-    }
+    let dh_count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM store_records WHERE substr(record_key, 1, 3) = 'dh:'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(dh_count, 0, "domain_heads");
+    let session_count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(session_count, 0, "sessions");
     assert!(!log_tamper::session_log_path(&root, "generations").exists());
 }
 

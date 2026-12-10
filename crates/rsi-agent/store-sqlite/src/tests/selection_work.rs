@@ -651,8 +651,7 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                 .unwrap()
                 .join("; ");
             assert!(
-                plan.contains("COVERING INDEX ready_messages_by_root")
-                    && plan.contains("root_session_id>?"),
+                plan.contains("INDEX ready_messages_by_root") && plan.contains("<expr>>?"),
                 "{plan}"
             );
             eprintln!("ready roots statistics={statistics} duplicates={duplicates} plan={plan}");
@@ -718,7 +717,7 @@ static READY_READ_GATE: std::sync::Mutex<
 > = std::sync::Mutex::new(None);
 fn pause_ready_read(event: TraceEvent<'_>) {
     if let TraceEvent::Profile(statement, _) = event
-        && statement.sql().contains("SELECT r.root_session_id")
+        && statement.sql().contains("SELECT json_extract(r.payload, '$.r')")
         && let Some((entered, release)) = READY_READ_GATE.lock().unwrap().take()
     {
         entered.notify_one();

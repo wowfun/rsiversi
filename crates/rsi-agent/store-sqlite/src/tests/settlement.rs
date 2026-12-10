@@ -111,7 +111,7 @@ async fn settlement_projection_is_atomic_persistent_and_validated() {
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
         .execute(
-            "UPDATE sessions SET last_settled_control_seq = 0 WHERE session_id = ?1",
+            "UPDATE sessions SET meta_json = json_set(meta_json, '$.ls', 0) WHERE session_id = ?1",
             [id.as_str()],
         )
         .unwrap();

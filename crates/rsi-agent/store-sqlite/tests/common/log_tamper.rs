@@ -22,14 +22,26 @@ pub fn session_log_path(root: &Path, session_id: &str) -> PathBuf {
     dir.join(format!("{digest}.log.zst"))
 }
 
+const SESSION_LOG_ZSTD_DICT: &[u8] = include_bytes!("../../src/session_log_dict.txt");
+const SESSION_LOG_DICT_MIN_RAW_BYTES: usize = 4 * 1024;
+
 pub fn compress_frame(raw: &[u8]) -> Vec<u8> {
-    let mut enc = zstd::bulk::Compressor::new(3).unwrap();
+    let mut enc = if raw.len() < SESSION_LOG_DICT_MIN_RAW_BYTES {
+        zstd::bulk::Compressor::new(1).unwrap()
+    } else {
+        zstd::bulk::Compressor::with_dictionary(3, SESSION_LOG_ZSTD_DICT).unwrap()
+    };
     enc.include_checksum(true).unwrap();
     enc.compress(raw).unwrap()
 }
 
 pub fn decompress_frame(frame: &[u8], expected_len: usize) -> Vec<u8> {
-    let out = zstd::bulk::decompress(frame, expected_len).unwrap();
+    let mut dec = if expected_len < SESSION_LOG_DICT_MIN_RAW_BYTES {
+        zstd::bulk::Decompressor::new().unwrap()
+    } else {
+        zstd::bulk::Decompressor::with_dictionary(SESSION_LOG_ZSTD_DICT).unwrap()
+    };
+    let out = dec.decompress(frame, expected_len).unwrap();
     assert_eq!(out.len(), expected_len);
     out
 }
@@ -56,15 +68,37 @@ pub fn encode_index_json(val: &serde_json::Value) -> Vec<u8> {
     blob
 }
 
+fn split_log_blob(blob: &[u8]) -> (Option<&[u8]>, &[u8]) {
+    if blob.is_empty() {
+        return (None, &[]);
+    }
+    let tail_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
+    let tail = (tail_len > 0).then(|| &blob[4..4 + tail_len]);
+    (tail, &blob[4 + tail_len..])
+}
+
+fn pack_log_blob(tail: Option<&[u8]>, index_blob: &[u8]) -> Vec<u8> {
+    let tail = tail.unwrap_or(&[]);
+    if tail.is_empty() && index_blob.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(4 + tail.len() + index_blob.len());
+    out.extend_from_slice(&(tail.len() as u32).to_le_bytes());
+    out.extend_from_slice(tail);
+    out.extend_from_slice(index_blob);
+    out
+}
+
 pub fn read_index_json(db: &Connection, session_id: &str) -> serde_json::Value {
     let blob: Vec<u8> = db
         .query_row(
-            "SELECT session_index FROM sessions WHERE session_id = ?1",
+            "SELECT log_blob FROM sessions WHERE session_id = ?1",
             [session_id],
             |row| row.get(0),
         )
         .unwrap();
-    decode_index_json(&blob)
+    let (_, index_blob) = split_log_blob(&blob);
+    decode_index_json(index_blob)
 }
 
 pub fn mutate_index_json(
@@ -72,12 +106,22 @@ pub fn mutate_index_json(
     session_id: &str,
     f: impl FnOnce(&mut serde_json::Value),
 ) {
-    let mut val = read_index_json(db, session_id);
+    let blob: Vec<u8> = db
+        .query_row(
+            "SELECT log_blob FROM sessions WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let (tail, index_blob) = split_log_blob(&blob);
+    let tail_owned = tail.map(<[u8]>::to_vec);
+    let mut val = decode_index_json(index_blob);
     f(&mut val);
-    let blob = encode_index_json(&val);
+    let new_index = encode_index_json(&val);
+    let packed = pack_log_blob(tail_owned.as_deref(), &new_index);
     db.execute(
-        "UPDATE sessions SET session_index = ?1 WHERE session_id = ?2",
-        params![blob, session_id],
+        "UPDATE sessions SET log_blob = ?1 WHERE session_id = ?2",
+        params![packed, session_id],
     )
     .unwrap();
     if db.is_autocommit() {
@@ -111,14 +155,15 @@ pub fn load_raw_records(
     db: &Connection,
     session_id: &str,
 ) -> (Vec<RawFactRow>, Vec<RawControlRow>) {
-    let (log_bytes, index_blob, tail_frame): (i64, Vec<u8>, Option<Vec<u8>>) = db
+    let (log_bytes, log_blob): (i64, Vec<u8>) = db
         .query_row(
-            "SELECT log_bytes, session_index, tail_frame FROM sessions WHERE session_id = ?1",
+            "SELECT COALESCE(json_extract(meta_json, '$.lb'), 0), log_blob FROM sessions WHERE session_id = ?1",
             [session_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    let idx = decode_index_json(&index_blob);
+    let (tail_frame, index_blob) = split_log_blob(&log_blob);
+    let idx = decode_index_json(index_blob);
     let log_data = if log_bytes > 0 {
         std::fs::read(session_log_path(root, session_id)).unwrap()
     } else {
@@ -138,7 +183,7 @@ pub fn load_raw_records(
     if let Some(tail_bytes) = tail_frame {
         let tail = &idx["tail"];
         let raw_len = tail["raw_len"].as_u64().unwrap() as usize;
-        let raw = decompress_frame(&tail_bytes, raw_len);
+        let raw = decompress_frame(tail_bytes, raw_len);
         parse_raw_chunk(&raw, tail, &mut facts, &mut controls);
     }
     (facts, controls)
@@ -261,9 +306,9 @@ pub fn rewrite_raw_records(
         }
         obj.remove("tail");
     }
-    let blob = encode_index_json(&idx);
+    let blob = pack_log_blob(None, &encode_index_json(&idx));
     db.execute(
-        "UPDATE sessions SET log_bytes = ?1, session_index = ?2, tail_frame = NULL WHERE session_id = ?3",
+        "UPDATE sessions SET meta_json = CASE WHEN ?1 = 0 THEN json_remove(meta_json, '$.lb') ELSE json_set(meta_json, '$.lb', ?1) END, log_blob = ?2 WHERE session_id = ?3",
         params![log_bytes as i64, blob, session_id],
     )
     .unwrap();

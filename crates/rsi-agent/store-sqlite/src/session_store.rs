@@ -10,54 +10,83 @@ use rsi_agent_store_protocol::{MailboxRead, admit_page_record};
 use std::ops::ControlFlow;
 
 pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str =
-    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.ready_timestamp_ms,
-            CASE WHEN octet_length(r.message_source) <= 12
-                 THEN r.message_source ELSE '' END
-     FROM pending_messages AS r
-     WHERE r.ready_control_seq IS NOT NULL AND r.root_session_id = ?1
-       AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
-       AND (r.ready_timestamp_ms, r.session_id, r.ready_control_seq) > (?2, ?3, ?4)
-     ORDER BY r.ready_timestamp_ms, r.session_id, r.ready_control_seq LIMIT ?5";
+    "SELECT json_extract(r.payload, '$.s'),
+            json_extract(r.payload, '$.m'),
+            json_extract(r.payload, '$.rc'),
+            json_extract(r.payload, '$.rt'),
+            CASE WHEN octet_length(json_extract(r.payload, '$.src')) <= 12
+                 THEN json_extract(r.payload, '$.src') ELSE '' END
+     FROM store_records AS r
+     WHERE substr(r.record_key, 1, 3) = 'pm:'
+       AND json_extract(r.payload, '$.rc') IS NOT NULL
+       AND json_extract(r.payload, '$.r') = ?1
+       AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
+       AND (printf('%016x', json_extract(r.payload, '$.rt')) || char(1) || json_extract(r.payload, '$.s') || char(1) || printf('%016x', json_extract(r.payload, '$.rc')))
+           > (printf('%016x', ?2) || char(1) || ?3 || char(1) || printf('%016x', ?4))
+     ORDER BY printf('%016x', json_extract(r.payload, '$.rt')) || char(1) || json_extract(r.payload, '$.s') || char(1) || printf('%016x', json_extract(r.payload, '$.rc')) LIMIT ?5";
 
 const LIST_READY_MESSAGES_FIRST_SQL: &str =
-    "SELECT r.session_id, r.message_id, r.ready_control_seq, r.ready_timestamp_ms,
-            CASE WHEN octet_length(r.message_source) <= 12
-                 THEN r.message_source ELSE '' END
-     FROM pending_messages AS r
-     WHERE r.ready_control_seq IS NOT NULL AND r.root_session_id = ?1
-       AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
-     ORDER BY r.ready_timestamp_ms, r.session_id, r.ready_control_seq LIMIT ?5";
+    "SELECT json_extract(r.payload, '$.s'),
+            json_extract(r.payload, '$.m'),
+            json_extract(r.payload, '$.rc'),
+            json_extract(r.payload, '$.rt'),
+            CASE WHEN octet_length(json_extract(r.payload, '$.src')) <= 12
+                 THEN json_extract(r.payload, '$.src') ELSE '' END
+     FROM store_records AS r
+     WHERE substr(r.record_key, 1, 3) = 'pm:'
+       AND json_extract(r.payload, '$.rc') IS NOT NULL
+       AND json_extract(r.payload, '$.r') = ?1
+       AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
+     ORDER BY printf('%016x', json_extract(r.payload, '$.rt')) || char(1) || json_extract(r.payload, '$.s') || char(1) || printf('%016x', json_extract(r.payload, '$.rc')) LIMIT ?5";
 
 pub(super) const LIST_AGENT_CHILDREN_AFTER_SQL: &str =
-    "SELECT session_id, path_json, task_name FROM agent_nodes
-     WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND parent_session_id = ?1 AND session_id > ?2
-     ORDER BY session_id LIMIT ?3";
+    "SELECT substr(record_key, 4),
+            json_extract(payload, '$.path'),
+            json_extract(payload, '$.t')
+     FROM store_records
+     WHERE substr(record_key, 1, 3) = 'an:'
+       AND json_extract(payload, '$.p') = ?1
+       AND record_key > 'an:' || ?2
+       AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || substr(store_records.record_key, 4))
+     ORDER BY record_key LIMIT ?3";
 
 const LIST_AGENT_CHILDREN_FIRST_SQL: &str =
-    "SELECT session_id, path_json, task_name FROM agent_nodes
-     WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND parent_session_id = ?1
-     ORDER BY session_id LIMIT ?3";
+    "SELECT substr(record_key, 4),
+            json_extract(payload, '$.path'),
+            json_extract(payload, '$.t')
+     FROM store_records
+     WHERE substr(record_key, 1, 3) = 'an:'
+       AND json_extract(payload, '$.p') = ?1
+       AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || substr(store_records.record_key, 4))
+     ORDER BY record_key LIMIT ?3";
 
 pub(super) const LIST_WAITING_ACTIVATIONS_AFTER_SQL: &str =
-    "SELECT session_id FROM active_activations
-     WHERE phase = 'waiting' AND session_id > ?1
-     ORDER BY session_id LIMIT ?2";
+    "SELECT substr(record_key, 4) FROM store_records
+     WHERE substr(record_key, 1, 3) = 'aa:'
+       AND json_extract(payload, '$.ph') = 'waiting'
+       AND record_key > 'aa:' || ?1
+     ORDER BY record_key LIMIT ?2";
 
 pub(super) const LIST_WAITING_ACTIVATIONS_FIRST_SQL: &str =
-    "SELECT session_id FROM active_activations
-     WHERE phase = 'waiting'
-     ORDER BY session_id LIMIT ?2";
+    "SELECT substr(record_key, 4) FROM store_records
+     WHERE substr(record_key, 1, 3) = 'aa:'
+       AND json_extract(payload, '$.ph') = 'waiting'
+     ORDER BY record_key LIMIT ?2";
 
 pub(super) const LIST_READY_ROOTS_AFTER_SQL: &str =
-    "SELECT r.root_session_id FROM pending_messages AS r
-     WHERE r.ready_control_seq IS NOT NULL AND r.root_session_id > ?1
-       AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
-     ORDER BY r.root_session_id LIMIT ?2";
+    "SELECT json_extract(r.payload, '$.r') FROM store_records AS r
+     WHERE substr(r.record_key, 1, 3) = 'pm:'
+       AND json_extract(r.payload, '$.rc') IS NOT NULL
+       AND json_extract(r.payload, '$.r') > ?1
+       AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
+     ORDER BY json_extract(r.payload, '$.r') LIMIT ?2";
 
 pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str =
-    "SELECT r.root_session_id FROM pending_messages AS r
-     WHERE r.ready_control_seq IS NOT NULL AND COALESCE((SELECT inbox_paused FROM sessions WHERE session_id = r.session_id), 0) = 0
-     ORDER BY r.root_session_id LIMIT ?2";
+    "SELECT json_extract(r.payload, '$.r') FROM store_records AS r
+     WHERE substr(r.record_key, 1, 3) = 'pm:'
+       AND json_extract(r.payload, '$.rc') IS NOT NULL
+       AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
+     ORDER BY json_extract(r.payload, '$.r') LIMIT ?2";
 
 impl SqliteStore {
     async fn read_summary_row(&self, session_id: &SessionId) -> Result<StoreRecentSession> {
@@ -91,20 +120,26 @@ fn live_watermarks(
     connection: &Connection,
     session_id: SessionId,
 ) -> Result<StoreSessionWatermarks> {
-    let (fact, control) = connection
+    let raw = connection
         .query_row(
-            "SELECT durable_seq, control_seq FROM sessions
-             WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-            [session_id.as_str()],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END FROM sessions
+             WHERE session_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
+            params![
+                session_id.as_str(),
+                i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
+                    .expect("bounded session meta")
+            ],
+            |row| optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES),
         )
         .optional()
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+    let meta = catalog_records::SessionCatalogMeta::decode(raw.as_deref())?;
     Ok(StoreSessionWatermarks {
         session_id,
-        durable_fact_seq: decode_u64("durable Fact sequence", fact)?,
-        durable_control_seq: decode_u64("durable control sequence", control)?,
+        durable_fact_seq: meta.fs,
+        durable_control_seq: meta.cs,
     })
 }
 
@@ -146,7 +181,7 @@ impl SessionStore for SqliteStore {
                         connection
                             .query_row(
                                 "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)
-                                     OR EXISTS(SELECT 1 FROM session_tombstones WHERE session_id = ?1)",
+                                     OR EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
                                 [check_id.as_str()],
                                 |row| row.get::<_, bool>(0),
                             )
@@ -410,22 +445,30 @@ impl SessionStore for SqliteStore {
         let after = after.cloned();
         self.with_reader(move |connection| {
             let sql = if after.is_some() {
-                "SELECT session_id, message_id FROM pending_messages
-                 WHERE session_id NOT IN (SELECT session_id FROM session_tombstones)
-                   AND message_source = 'program'
-                   AND (session_id, message_id) > (?1, ?2)
-                 ORDER BY session_id, message_id LIMIT ?3"
+                "SELECT record_key FROM store_records
+                 WHERE substr(record_key, 1, 3) = 'pm:'
+                   AND json_extract(payload, '$.src') = 'program'
+                   AND record_key > ?1
+                   AND record_key < 'pm;'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM store_records t
+                       WHERE t.record_key = 'st:' || substr(store_records.record_key, 4, instr(substr(store_records.record_key, 4), char(1)) - 1)
+                   )
+                 ORDER BY record_key LIMIT ?2"
             } else {
-                "SELECT session_id, message_id FROM pending_messages
-                 WHERE session_id NOT IN (SELECT session_id FROM session_tombstones)
-                   AND message_source = 'program'
-                 ORDER BY session_id, message_id LIMIT ?1"
+                "SELECT record_key FROM store_records
+                 WHERE substr(record_key, 1, 3) = 'pm:'
+                   AND json_extract(payload, '$.src') = 'program'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM store_records t
+                       WHERE t.record_key = 'st:' || substr(store_records.record_key, 4, instr(substr(store_records.record_key, 4), char(1)) - 1)
+                   )
+                 ORDER BY record_key LIMIT ?1"
             };
             let mut statement = connection.prepare(sql).map_err(sql_error)?;
             let mut rows = if let Some(after) = after {
                 statement.query(params![
-                    after.session_id.as_str(),
-                    after.message_id.as_str(),
+                    catalog_records::pm_key(after.session_id.as_str(), after.message_id.as_str()),
                     sqlite_u64("program notice limit", (limit + 1) as u64)?
                 ])
             } else {
@@ -434,10 +477,13 @@ impl SessionStore for SqliteStore {
             .map_err(sql_error)?;
             let mut notices = Vec::new();
             while let Some(row) = rows.next().map_err(sql_error)? {
+                let key = bounded_text(row, 0, 520).map_err(sql_error)?;
+                let (sid, mid) =
+                    catalog_records::split_session_suffix(&key, catalog_records::PM_PREFIX)?;
                 notices.push(StoreProgramNotice {
-                    session_id: SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
+                    session_id: SessionId::new(sid.to_owned())
                         .map_err(|e| StoreError::Corrupt(e.to_string()))?,
-                    message_id: MessageId::new(bounded_text(row, 1, 256).map_err(sql_error)?)
+                    message_id: MessageId::new(mid.to_owned())
                         .map_err(|e| StoreError::Corrupt(e.to_string()))?,
                 });
             }
@@ -653,7 +699,7 @@ impl SessionStore for SqliteStore {
                         let root = &guard.session_id;
                         let exists = transaction
                             .query_row(
-                                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1)",
+                                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1 AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1))",
                                 [root.as_str()],
                                 |row| row.get::<_, bool>(0),
                             )
@@ -1034,9 +1080,12 @@ impl SessionStore for SqliteStore {
                 let state = session_log::load_live_session_log_state(&transaction, &session)?;
                 let pending_hit: Option<(String, u64)> = transaction
                     .query_row(
-                        "SELECT message_id, accepted_control_seq FROM pending_messages
-                         WHERE session_id = ?1 AND queue_slot_id = ?2
-                         ORDER BY accepted_control_seq DESC LIMIT 1",
+                        "SELECT json_extract(payload, '$.m'), json_extract(payload, '$.ac')
+                         FROM store_records
+                         WHERE substr(record_key, 1, 3) = 'pm:'
+                           AND json_extract(payload, '$.s') = ?1
+                           AND json_extract(payload, '$.qs') = ?2
+                         ORDER BY json_extract(payload, '$.ac') DESC LIMIT 1",
                         params![session.as_str(), slot.as_str()],
                         |row| Ok((bounded_text(row, 0, 256)?, row.get::<_, i64>(1)?)),
                     )
@@ -2130,18 +2179,9 @@ impl SessionStore for SqliteStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let (durable_seq, durable_control_seq) = transaction
-                .query_row(
-                    "SELECT durable_seq, control_seq FROM sessions
-                     WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-                    [session_id.as_str()],
-                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-            let durable_seq = decode_u64("durable sequence", durable_seq)?;
-            let durable_control_seq = decode_u64("control sequence", durable_control_seq)?;
+            let watermarks = live_watermarks(&transaction, session_id.clone())?;
+            let durable_seq = watermarks.durable_fact_seq;
+            let durable_control_seq = watermarks.durable_control_seq;
             if after_accepted_seq > durable_seq {
                 return Err(StoreError::Invalid(
                     "open-turn cursor exceeds the durable tail".into(),
@@ -2150,30 +2190,37 @@ impl SessionStore for SqliteStore {
             let sqlite_limit = i64::try_from(limit + 1)
                 .map_err(|_| StoreError::Invalid("open-turn limit exceeds SQLite".into()))?;
             let page = {
+                let ot_after = catalog_records::ot_key(session_id.as_str(), after_accepted_seq);
+                let (_, ot_upper) = catalog_records::session_prefix_bounds(
+                    catalog_records::OT_PREFIX,
+                    session_id.as_str(),
+                );
                 let mut statement = transaction
                     .prepare(
-                        "SELECT turn_id, accepted_seq FROM open_turns
-                         WHERE session_id = ?1 AND accepted_seq > ?2
-                         ORDER BY accepted_seq LIMIT ?3",
+                        "SELECT payload, record_key FROM store_records
+                         WHERE record_key > ?1 AND record_key < ?2
+                         ORDER BY record_key LIMIT ?3",
                     )
                     .map_err(sql_error)?;
                 let rows = statement
                     .query_map(
-                        params![
-                            session_id.as_str(),
-                            sqlite_u64("open-turn cursor", after_accepted_seq)?,
-                            sqlite_limit,
-                        ],
-                        |row| Ok((bounded_text(row, 0, 256)?, row.get::<_, i64>(1)?)),
+                        params![ot_after, ot_upper, sqlite_limit],
+                        |row| Ok((bounded_text(row, 0, 256)?, bounded_text(row, 1, 520)?)),
                     )
                     .map_err(sql_error)?;
                 let mut turns = Vec::with_capacity(limit + 1);
                 for row in rows {
-                    let (turn_id, accepted_seq) = row.map_err(sql_error)?;
+                    let (turn_id, key) = row.map_err(sql_error)?;
+                    let (key_session, accepted_seq) = catalog_records::parse_ot_key(&key)?;
+                    if key_session != session_id.as_str() {
+                        return Err(StoreError::Corrupt(
+                            "open-turn record key session mismatch".into(),
+                        ));
+                    }
                     turns.push(StoreOpenTurn {
                         turn_id: TurnId::new(turn_id)
                             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        accepted_seq: decode_u64("turn acceptance sequence", accepted_seq)?,
+                        accepted_seq,
                     });
                 }
                 let has_more = turns.len() > limit;
@@ -2228,7 +2275,8 @@ impl SessionStore for SqliteStore {
                 let mut statement = connection
                     .prepare(
                         "SELECT session_id FROM sessions
-                         WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id > ?1 ORDER BY session_id LIMIT ?2",
+                         WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
+                           AND session_id > ?1 ORDER BY session_id LIMIT ?2",
                     )
                     .map_err(sql_error)?;
                 let rows = statement
@@ -2245,7 +2293,11 @@ impl SessionStore for SqliteStore {
                 }
             } else {
                 let mut statement = connection
-                    .prepare("SELECT session_id FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) ORDER BY session_id LIMIT ?1")
+                    .prepare(
+                        "SELECT session_id FROM sessions
+                         WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
+                         ORDER BY session_id LIMIT ?1",
+                    )
                     .map_err(sql_error)?;
                 let rows = statement
                     .query_map([sqlite_limit], |row| bounded_text(row, 0, 256))
@@ -2301,22 +2353,28 @@ impl SessionStore for SqliteStore {
         self.with_reader(move |connection| {
             let sqlite_limit = i64::try_from(limit + 1)
                 .map_err(|_| StoreError::Invalid("session read limit exceeds SQLite".into()))?;
+            let lower = match &after {
+                Some(after) => format!("{}{}\x02", catalog_records::DH_PREFIX, after.as_str()),
+                None => catalog_records::DH_PREFIX.to_owned(),
+            };
             let mut stmt = connection
                 .prepare_cached(
-                    "SELECT session_id FROM domain_heads WHERE session_id > ?1 AND domain_id = ?2
-                 AND revision > 1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)
-                 ORDER BY session_id LIMIT ?3",
+                    "SELECT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
+                     FROM store_records
+                     WHERE record_key >= ?1 AND record_key < 'dh;'
+                       AND substr(record_key, 4 + instr(substr(record_key, 4), char(1))) = ?2
+                       AND json_extract(payload, '$[0]') > 1
+                       AND NOT EXISTS (
+                           SELECT 1 FROM store_records t
+                           WHERE t.record_key = 'st:' || substr(store_records.record_key, 4, instr(substr(store_records.record_key, 4), char(1)) - 1)
+                       )
+                     ORDER BY record_key LIMIT ?3",
                 )
                 .map_err(sql_error)?;
             let rows = stmt
-                .query_map(
-                    params![
-                        after.as_ref().map_or("", SessionId::as_str),
-                        domain,
-                        sqlite_limit
-                    ],
-                    |row| bounded_text(row, 0, 256),
-                )
+                .query_map(params![lower, domain, sqlite_limit], |row| {
+                    bounded_text(row, 0, 256)
+                })
                 .map_err(sql_error)?;
             let mut sessions = Vec::with_capacity(limit + 1);
             for row in rows {
@@ -2465,9 +2523,12 @@ impl SessionStore for SqliteStore {
             if let Some(after) = &after {
                 let mut statement = connection
                     .prepare(
-                        "SELECT DISTINCT session_id FROM open_turns
-                         WHERE session_id > ?1
-                         ORDER BY session_id LIMIT ?2",
+                        "SELECT DISTINCT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
+                         FROM store_records
+                         WHERE substr(record_key, 1, 3) = 'ot:'
+                           AND substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1) > ?1
+                         ORDER BY substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
+                         LIMIT ?2",
                     )
                     .map_err(sql_error)?;
                 let rows = statement
@@ -2484,8 +2545,11 @@ impl SessionStore for SqliteStore {
             } else {
                 let mut statement = connection
                     .prepare(
-                        "SELECT DISTINCT session_id FROM open_turns
-                         ORDER BY session_id LIMIT ?1",
+                        "SELECT DISTINCT substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
+                         FROM store_records
+                         WHERE substr(record_key, 1, 3) = 'ot:'
+                         ORDER BY substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1)
+                         LIMIT ?1",
                     )
                     .map_err(sql_error)?;
                 let rows = statement
@@ -2608,43 +2672,43 @@ impl SessionStore for SqliteStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let (
-                fact_seq,
-                control_seq,
-                inbox_paused,
-                has_open_turn,
-                has_active_activation,
-                has_waking_message,
-            ) = transaction
+            let (meta_raw, has_open_turn, has_active_activation, has_ready_message) = transaction
                 .query_row(
-                    "SELECT durable_seq, control_seq, inbox_paused,
-                       EXISTS(SELECT 1 FROM open_turns WHERE session_id = ?1),
-                       EXISTS(SELECT 1 FROM active_activations WHERE session_id = ?1),
-                       NOT inbox_paused AND EXISTS(SELECT 1 FROM pending_messages WHERE ready_control_seq IS NOT NULL AND session_id = ?1)
+                    "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
+                       EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || ?1 || char(1) AND record_key < 'ot:' || ?1 || char(2)),
+                       EXISTS(SELECT 1 FROM store_records WHERE record_key = 'aa:' || ?1),
+                       EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.rc') IS NOT NULL AND json_extract(payload, '$.s') = ?1)
                      FROM sessions
-                     WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)",
-                    [id.as_str()],
+                     WHERE session_id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
+                    params![
+                        id.as_str(),
+                        i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
+                            .expect("bounded session meta")
+                    ],
                     |row| {
                         Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
+                            optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES)?,
+                            row.get::<_, bool>(1)?,
                             row.get::<_, bool>(2)?,
                             row.get::<_, bool>(3)?,
-                            row.get::<_, bool>(4)?,
-                            row.get::<_, bool>(5)?,
                         ))
                     },
                 )
                 .optional()
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+            let meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
+            let inbox_paused = meta.p;
+            let has_waking_message = !inbox_paused && has_ready_message;
             let mut pending_message_ids = Vec::new();
             if include_pending {
                 let mut statement = transaction
                     .prepare_cached(
-                        "SELECT message_id FROM pending_messages
-                         WHERE session_id = ?1
-                         ORDER BY accepted_control_seq LIMIT ?2",
+                        "SELECT json_extract(payload, '$.m') FROM store_records
+                         WHERE substr(record_key, 1, 3) = 'pm:'
+                           AND json_extract(payload, '$.s') = ?1
+                         ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
                     )
                     .map_err(sql_error)?;
                 let mut rows = statement
@@ -2676,8 +2740,8 @@ impl SessionStore for SqliteStore {
                 }
             }
             let state = rsi_agent_store_protocol::StoreInboxControlState {
-                durable_fact_seq: decode_u64("inbox Fact tail", fact_seq)?,
-                durable_control_seq: decode_u64("inbox control tail", control_seq)?,
+                durable_fact_seq: meta.fs,
+                durable_control_seq: meta.cs,
                 inbox_paused,
                 has_open_turn,
                 has_active_activation,
@@ -2742,23 +2806,15 @@ impl SessionStore for SqliteStore {
             &root,
             move |transaction, tree| {
                 let (header, _) = read_session_header_row(transaction, &session_id)?;
-                let (fact_seq, control_seq) = transaction
-                    .query_row(
-                        "SELECT durable_seq, control_seq FROM sessions
-                         WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-                        [session_id.as_str()],
-                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-                    )
-                    .map_err(sql_error)?;
+                let watermarks = live_watermarks(transaction, session_id.clone())?;
                 let mut statement = transaction
-                    .prepare(
-                        "SELECT message_id, delivery, ready_control_seq IS NOT NULL, bound_turn_id,
-                                accepted_control_seq,
-                                (message_source IN ('completion', 'program') OR delivery = 'steer' AND bound_turn_id IS NOT NULL),
-                                queue_slot_id, queue_timestamp_ms, queue_control_seq, message_source, has_turn_options
-                         FROM pending_messages WHERE session_id = ?1
-                         ORDER BY accepted_control_seq LIMIT ?2",
-                    )
+                    .prepare(&format!(
+                        "SELECT {} FROM store_records
+                         WHERE substr(record_key, 1, 3) = 'pm:'
+                           AND json_extract(payload, '$.s') = ?1
+                         ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
+                        append::PENDING_MESSAGE_PAYLOAD_EXPR
+                    ))
                     .map_err(sql_error)?;
                 let rows = statement
                     .query_map(
@@ -2769,69 +2825,53 @@ impl SessionStore for SqliteStore {
                             )
                             .expect("bounded mailbox")
                         ],
-                        |row| {
-                            Ok((
-                                bounded_text(row, 0, 256)?,
-                                bounded_text(row, 1, 16)?,
-                                row.get::<_, bool>(2)?,
-                                optional_text(row, 3, 256)?,
-                                row.get::<_, i64>(4)?,
-                                row.get::<_, bool>(5)?,
-                                bounded_text(row, 6, 256)?,
-                                row.get::<_, i64>(7)?,
-                                row.get::<_, i64>(8)?,
-                                bounded_text(row, 9, 32)?,
-                                row.get::<_, bool>(10)?,
-                            ))
-                        },
+                        |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
                     )
                     .map_err(sql_error)?;
                 let mut pending = Vec::new();
                 for row in rows {
-                    let (
-                        id,
-                        delivery,
-                        target,
-                        bound,
-                        seq,
-                        permits_promotion,
-                        slot,
-                        time,
-                        order,
-                        source,
-                        has_turn_options,
-                    ) = row.map_err(sql_error)?;
+                    let raw = row.map_err(sql_error)?;
+                    let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
+                    let permits_promotion = matches!(rec.src.as_str(), "completion" | "program")
+                        || (rec.d == "steer" && rec.bt.is_some());
                     pending.push(StorePendingMessage {
                         queue_slot: rsi_agent_session_protocol::QueueSlot {
-                            id: rsi_agent_session_protocol::QueueSlotId::new(slot)
+                            id: rsi_agent_session_protocol::QueueSlotId::new(rec.qs)
                                 .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                            timestamp_ms: decode_u64("queue timestamp", time)?,
-                            control_seq: decode_u64("queue sequence", order)?,
+                            timestamp_ms: rec.qt,
+                            control_seq: rec.qc,
                         },
-                        source_kind: crate::append::decode_message_source(source.as_bytes())?,
-                        has_turn_options,
+                        source_kind: crate::append::decode_message_source(rec.src.as_bytes())?,
+                        has_turn_options: rec.o,
                         permits_promotion,
-                        message_id: MessageId::new(id)
+                        message_id: MessageId::new(rec.m)
                             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        delivery: match delivery.as_str() {
+                        delivery: match rec.d.as_str() {
                             "next_turn" => MessageDelivery::NextTurn,
                             "next_step" => MessageDelivery::NextStep,
                             "steer" => MessageDelivery::Steer,
                             _ => return Err(StoreError::Corrupt("invalid inspected delivery".into())),
                         },
-                        target: super::append::mailbox_target(target),
-                        bound_turn_id: bound
+                        target: super::append::mailbox_target(rec.rc.is_some()),
+                        bound_turn_id: rec
+                            .bt
                             .map(TurnId::new)
                             .transpose()
                             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        accepted_control_seq: decode_u64("inspected message acceptance", seq)?,
+                        accepted_control_seq: rec.ac,
                     });
                 }
                 drop(statement);
+                let (ot_lo, ot_hi) = catalog_records::session_prefix_bounds(
+                    catalog_records::OT_PREFIX,
+                    session_id.as_str(),
+                );
                 let active_turn_id = transaction
                     .query_row(
-                        "SELECT turn_id FROM open_turns WHERE session_id = ?1 ORDER BY accepted_seq LIMIT 1",
-                        [session_id.as_str()],
+                        "SELECT payload FROM store_records
+                         WHERE record_key >= ?1 AND record_key < ?2
+                         ORDER BY record_key LIMIT 1",
+                        params![ot_lo, ot_hi],
                         |row| bounded_text(row, 0, 256),
                     )
                     .optional()
@@ -2839,26 +2879,36 @@ impl SessionStore for SqliteStore {
                     .map(TurnId::new)
                     .transpose()
                     .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                let phase = transaction
+                let active_raw = transaction
                     .query_row(
-                        "SELECT phase FROM active_activations WHERE session_id = ?1",
-                        [session_id.as_str()],
-                        |row| bounded_text(row, 0, 32),
+                        "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                         FROM store_records WHERE record_key = ?1",
+                        params![
+                            catalog_records::aa_key(session_id.as_str()),
+                            i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
+                                .expect("bounded activation payload")
+                        ],
+                        |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
                     )
                     .optional()
                     .map_err(sql_error)?;
-                let activation_phase = phase
-                    .map(|phase| match phase.as_str() {
-                        "running" => Ok(StoreActivationPhase::Running),
-                        "parked" => Ok(StoreActivationPhase::Parked),
-                        "waiting" => Ok(StoreActivationPhase::WaitingForDescendants),
-                        _ => Err(StoreError::Corrupt("invalid inspected activation phase".into())),
+                let activation_phase = active_raw
+                    .map(|raw| {
+                        let rec = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
+                        match rec.ph.as_str() {
+                            "running" => Ok(StoreActivationPhase::Running),
+                            "parked" => Ok(StoreActivationPhase::Parked),
+                            "waiting" => Ok(StoreActivationPhase::WaitingForDescendants),
+                            _ => Err(StoreError::Corrupt(
+                                "invalid inspected activation phase".into(),
+                            )),
+                        }
                     })
                     .transpose()?;
                 let inspection = StoreSessionInspection {
                     header,
-                    durable_fact_seq: decode_u64("inspection Fact tail", fact_seq)?,
-                    durable_control_seq: decode_u64("inspection control tail", control_seq)?,
+                    durable_fact_seq: watermarks.durable_fact_seq,
+                    durable_control_seq: watermarks.durable_control_seq,
                     pending,
                     active_turn_id,
                     activation_phase,
@@ -2935,33 +2985,37 @@ impl SessionStore for SqliteStore {
         let result = self
             .with_reader(move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
-            let (fact_seq, control_seq, inbox_paused, has_ordinary_pending_turn) = transaction
+            let (meta_raw, has_ordinary_pending_turn) = transaction
                 .query_row(
-                    "SELECT durable_seq, control_seq, inbox_paused,
+                    "SELECT CASE WHEN octet_length(meta_json) <= ?3 THEN meta_json END,
                         CASE WHEN ?2 THEN EXISTS (
-                            SELECT 1 FROM pending_messages m
-                            WHERE m.session_id = s.session_id
-                              AND m.ready_control_seq IS NOT NULL
-                              AND m.message_source != 'continuation'
+                            SELECT 1 FROM store_records m
+                            WHERE substr(m.record_key, 1, 3) = 'pm:'
+                              AND json_extract(m.payload, '$.s') = s.session_id
+                              AND json_extract(m.payload, '$.rc') IS NOT NULL
+                              AND json_extract(m.payload, '$.src') != 'continuation'
                         ) ELSE 0 END
                      FROM sessions s
-                     WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)",
+                     WHERE s.session_id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || s.session_id)",
                     params![
                         session_id.as_str(),
-                        matches!(selection, MailboxSelection::Wake(_) | MailboxSelection::Step)
+                        matches!(selection, MailboxSelection::Wake(_) | MailboxSelection::Step),
+                        i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
+                            .expect("bounded session meta"),
                     ],
                     |row| {
                         Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, bool>(2)?,
-                            row.get::<_, bool>(3)?,
+                            optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES)?,
+                            row.get::<_, bool>(1)?,
                         ))
                     },
                 )
                 .optional()
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+            let meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
+            let inbox_paused = meta.p;
             let state = session_log::load_any_session_log_state(&transaction, &session_id)?;
             let selected = selection
                 .message()
@@ -2986,17 +3040,21 @@ impl SessionStore for SqliteStore {
                     _ => None,
                 };
                 let siblings_filter = if command_key.is_some() {
-                    " OR (m.message_source = 'command' AND m.command_key = ?4)"
+                    " OR (json_extract(m.payload, '$.src') = 'command' AND json_extract(m.payload, '$.cmd') = ?4)"
                 } else {
                     ""
                 };
                 let mut statement = transaction
                     .prepare(&format!(
-                        "SELECT m.message_id, m.ready_control_seq IS NOT NULL, m.accepted_control_seq, m.message_source
-                         FROM pending_messages AS m
-                         WHERE m.session_id = ?1
-                           AND (?2 OR m.ready_control_seq IS NULL OR m.message_id = ?3 {siblings_filter})
-                         ORDER BY m.accepted_control_seq LIMIT ?5"
+                        "SELECT json_extract(m.payload, '$.m'),
+                                json_extract(m.payload, '$.rc') IS NOT NULL,
+                                json_extract(m.payload, '$.ac'),
+                                json_extract(m.payload, '$.src')
+                         FROM store_records AS m
+                         WHERE substr(m.record_key, 1, 3) = 'pm:'
+                           AND json_extract(m.payload, '$.s') = ?1
+                           AND (?2 OR json_extract(m.payload, '$.rc') IS NULL OR json_extract(m.payload, '$.m') = ?3 {siblings_filter})
+                         ORDER BY json_extract(m.payload, '$.ac') LIMIT ?5"
                     ))
                     .map_err(sql_error)?;
                 let waking = match &selection {
@@ -3048,8 +3106,8 @@ impl SessionStore for SqliteStore {
                 has_ordinary_pending_turn,
                 selected,
                 pending,
-                durable_fact_seq: decode_u64("claim Fact tail", fact_seq)?,
-                durable_control_seq: decode_u64("claim control tail", control_seq)?,
+                durable_fact_seq: meta.fs,
+                durable_control_seq: meta.cs,
             };
             result.validate()?;
             transaction.commit().map_err(sql_error)?;
@@ -3093,16 +3151,22 @@ impl SessionStore for SqliteStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let inbox_paused: bool = transaction
+            let meta_raw = transaction
                 .query_row(
-                    "SELECT inbox_paused FROM sessions
-                     WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-                    [session_id.as_str()],
-                    |row| row.get(0),
+                    "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END FROM sessions
+                     WHERE session_id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
+                    params![
+                        session_id.as_str(),
+                        i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
+                            .expect("bounded session meta")
+                    ],
+                    |row| optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES),
                 )
                 .optional()
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+            let inbox_paused = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?.p;
             let state = session_log::load_any_session_log_state(&transaction, &session_id)?;
             let durable_fact_seq = state.durable_seq;
             let durable_control_seq = state.control_seq;
@@ -3115,8 +3179,11 @@ impl SessionStore for SqliteStore {
             let pending_rows: Vec<append::PendingRowData> = {
                 let mut stmt = transaction
                     .prepare(&format!(
-                        "SELECT {} FROM pending_messages WHERE session_id = ?1 ORDER BY accepted_control_seq",
-                        append::PENDING_MESSAGE_COLUMNS
+                        "SELECT {} FROM store_records
+                         WHERE substr(record_key, 1, 3) = 'pm:'
+                           AND json_extract(payload, '$.s') = ?1
+                         ORDER BY json_extract(payload, '$.ac')",
+                        append::PENDING_MESSAGE_PAYLOAD_EXPR
                     ))
                     .map_err(sql_error)?;
                 let mut rows = stmt.query([session_id.as_str()]).map_err(sql_error)?;
@@ -3197,49 +3264,33 @@ impl SessionStore for SqliteStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let (
-                durable_fact_seq,
-                durable_control_seq,
-                pending_count,
-                inbox_paused,
-                first_step_source,
-                injected_commands,
-            ) = transaction
+            let meta_raw = transaction
                 .query_row(
-                    "SELECT s.durable_seq, s.control_seq, COUNT(m.session_id), s.inbox_paused,
-                            (SELECT message_source FROM pending_messages
-                             WHERE session_id = ?1 AND ready_control_seq IS NULL
-                             ORDER BY accepted_control_seq LIMIT 1),
-                            COUNT(*) FILTER (WHERE m.message_source = 'command' AND m.delivery = 'next_step' AND m.ready_control_seq IS NULL)
-                     FROM sessions s LEFT JOIN pending_messages m ON m.session_id = s.session_id
-                     WHERE s.session_id = ?1 AND s.session_id NOT IN (SELECT session_id FROM session_tombstones)
-                     GROUP BY s.session_id",
-                    [session_id.as_str()],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, i64>(2)?,
-                            row.get::<_, bool>(3)?,
-                            optional_text(row, 4, 16)?,
-                            usize::from(row.get::<_, u16>(5)?),
-                        ))
-                    },
+                    "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END
+                     FROM sessions
+                     WHERE session_id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
+                    params![
+                        session_id.as_str(),
+                        i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
+                            .expect("bounded session meta")
+                    ],
+                    |row| optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES),
                 )
                 .optional()
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+            let meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
             let mut statement = transaction
-                .prepare(
-                    "SELECT message_id, message_source = 'continuation' FROM pending_messages
-                     WHERE session_id = ?1
-                       AND (message_source = 'continuation' OR
-                            (ready_control_seq IS NULL AND
-                             (message_source IN ('completion', 'program') OR delivery = 'steer' AND bound_turn_id IS NOT NULL)))
-                     ORDER BY accepted_control_seq LIMIT ?2",
-                )
+                .prepare(&format!(
+                    "SELECT {} FROM store_records
+                     WHERE substr(record_key, 1, 3) = 'pm:'
+                       AND json_extract(payload, '$.s') = ?1
+                     ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
+                    append::PENDING_MESSAGE_PAYLOAD_EXPR
+                ))
                 .map_err(sql_error)?;
-            let identities = statement
+            let rows = statement
                 .query_map(
                     params![
                         session_id.as_str(),
@@ -3248,38 +3299,51 @@ impl SessionStore for SqliteStore {
                         )
                         .expect("pending-message overflow probe fits SQLite INTEGER"),
                     ],
-                    |row| Ok((bounded_text(row, 0, 256)?, row.get::<_, bool>(1)?)),
+                    |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
                 )
                 .map_err(sql_error)?;
+            let mut pending_count = 0_usize;
+            let mut injected_commands = 0_usize;
+            let mut first_pending_step_source = None;
             let mut pending_promotable_message_ids = Vec::new();
             let mut pending_continuation_ids = Vec::new();
-            for row in identities {
-                let (id, continuation) = row.map_err(sql_error)?;
-                let id =
-                    MessageId::new(id).map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                if continuation {
-                    pending_continuation_ids.push(id);
-                } else {
-                    pending_promotable_message_ids.push(id);
+            for row in rows {
+                let raw = row.map_err(sql_error)?;
+                let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
+                pending_count += 1;
+                if rec.rc.is_none() {
+                    if first_pending_step_source.is_none() {
+                        first_pending_step_source =
+                            Some(crate::append::decode_message_source(rec.src.as_bytes())?);
+                    }
+                    if rec.src == "command" && rec.d == "next_step" {
+                        injected_commands += 1;
+                    }
+                }
+                if rec.src == "continuation" {
+                    pending_continuation_ids.push(
+                        MessageId::new(rec.m)
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    );
+                } else if rec.rc.is_none()
+                    && (matches!(rec.src.as_str(), "completion" | "program")
+                        || (rec.d == "steer" && rec.bt.is_some()))
+                {
+                    pending_promotable_message_ids.push(
+                        MessageId::new(rec.m)
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                    );
                 }
             }
             let summary = StoreAgentMailboxSummary {
-                inbox_paused,
+                inbox_paused: meta.p,
                 injected_commands,
-                first_pending_step_source: first_step_source
-                    .as_deref()
-                    .map(|source| crate::append::decode_message_source(source.as_bytes()))
-                    .transpose()?,
-                pending_count: usize::try_from(pending_count).map_err(|_| {
-                    StoreError::Corrupt("mailbox pending count is outside usize".into())
-                })?,
+                first_pending_step_source,
+                pending_count,
                 pending_promotable_message_ids,
                 pending_continuation_ids,
-                durable_control_seq: decode_u64(
-                    "mailbox durable control sequence",
-                    durable_control_seq,
-                )?,
-                durable_fact_seq: decode_u64("mailbox durable Fact sequence", durable_fact_seq)?,
+                durable_control_seq: meta.cs,
+                durable_fact_seq: meta.fs,
             };
             summary.validate()?;
             drop(statement);
@@ -3419,55 +3483,46 @@ impl SessionStore for SqliteStore {
             reference_index::available(&transaction, &session_id)?;
             transaction
                 .query_row(
-                    "SELECT activation_id, parent_session_id, turn_id, phase,
-                            completion_reserved_bytes, completion_to_program
-                     FROM active_activations WHERE session_id = ?1",
-                    [session_id.as_str()],
-                    |row| {
-                        Ok((
-                            bounded_text(row, 0, 256)?,
-                            optional_text(row, 1, 256)?,
-                            optional_text(row, 2, 256)?,
-                            bounded_text(row, 4 - 1, 32)?,
-                            row.get::<_, Option<i64>>(4)?,
-                            row.get::<_, bool>(5)?,
-                        ))
-                    },
+                    "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                     FROM store_records WHERE record_key = ?1",
+                    params![
+                        catalog_records::aa_key(session_id.as_str()),
+                        i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
+                            .expect("bounded active activation payload")
+                    ],
+                    |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
                 )
                 .optional()
                 .map_err(sql_error)?
-                .map(
-                    |(activation_id, parent_session_id, turn_id, phase, reserved, program)| {
-                        Ok(StoreActiveActivation {
-                            activation_id: rsi_agent_session_protocol::ActivationId::new(
-                                activation_id,
-                            )
+                .map(|raw| {
+                    let rec = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
+                    Ok(StoreActiveActivation {
+                        activation_id: rsi_agent_session_protocol::ActivationId::new(rec.a)
                             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                            parent_session_id: parent_session_id
-                                .map(SessionId::new)
-                                .transpose()
-                                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                            turn_id: turn_id
-                                .map(TurnId::new)
-                                .transpose()
-                                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                            phase: match phase.as_str() {
-                                "running" => StoreActivationPhase::Running,
-                                "parked" => StoreActivationPhase::Parked,
-                                "waiting" => StoreActivationPhase::WaitingForDescendants,
-                                _ => {
-                                    return Err(StoreError::Corrupt(
-                                        "active activation phase is invalid".into(),
-                                    ));
-                                }
-                            },
-                            completion_to_program: program,
-                            completion_reserved_bytes: reserved
-                                .map(|value| decode_u64("completion reservation bytes", value))
-                                .transpose()?,
-                        })
-                    },
-                )
+                        parent_session_id: rec
+                            .p
+                            .map(SessionId::new)
+                            .transpose()
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                        turn_id: rec
+                            .t
+                            .map(TurnId::new)
+                            .transpose()
+                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                        phase: match rec.ph.as_str() {
+                            "running" => StoreActivationPhase::Running,
+                            "parked" => StoreActivationPhase::Parked,
+                            "waiting" => StoreActivationPhase::WaitingForDescendants,
+                            _ => {
+                                return Err(StoreError::Corrupt(
+                                    "active activation phase is invalid".into(),
+                                ));
+                            }
+                        },
+                        completion_to_program: rec.prog,
+                        completion_reserved_bytes: rec.rb,
+                    })
+                })
                 .transpose()
         })
         .await;
@@ -3483,11 +3538,15 @@ impl SessionStore for SqliteStore {
         }
         let parent_session_id = parent_session_id.clone();
         self.with_reader(move |connection| {
+            let (ap_lo, ap_hi) = catalog_records::session_prefix_bounds(
+                catalog_records::AP_PREFIX,
+                parent_session_id.as_str(),
+            );
             let count = connection
                 .query_row(
-                    "SELECT (SELECT COUNT(*) FROM active_activations WHERE parent_session_id=?1 AND completion_reserved_bytes IS NOT NULL)
-                          + (SELECT COUNT(*) FROM active_programs WHERE session_id=?1)",
-                    [parent_session_id.as_str()],
+                    "SELECT (SELECT COUNT(*) FROM store_records WHERE substr(record_key, 1, 3) = 'aa:' AND json_extract(payload, '$.p') = ?1 AND json_extract(payload, '$.rb') IS NOT NULL)
+                          + (SELECT COUNT(*) FROM store_records WHERE record_key >= ?2 AND record_key < ?3)",
+                    params![parent_session_id.as_str(), ap_lo, ap_hi],
                     |row| row.get::<_, i64>(0),
                 )
                 .map_err(sql_error)?;
@@ -3633,38 +3692,28 @@ impl SessionStore for SqliteStore {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(sql_error)?;
-            let projection = transaction
+            let (meta_raw, header_json) = transaction
                 .prepare_cached(
-                    "SELECT ckpt_gen, ckpt_header_fingerprint, ckpt_through_seq,
-                            ckpt_encoded_bytes, ckpt_uncompressed_bytes,
-                            CASE WHEN ckpt_through_seq IS NOT NULL AND octet_length(header_json) <= ?2
-                                 THEN header_json END,
-                            durable_seq
+                    "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
+                            CASE WHEN json_extract(meta_json, '$.ck') IS NOT NULL AND octet_length(header_json) <= ?3
+                                 THEN header_json END
                      FROM sessions
-                     WHERE session_id = ?1 AND session_id NOT IN (SELECT session_id FROM session_tombstones)",
+                     WHERE session_id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
                 )
                 .map_err(sql_error)?
                 .query_row(
                     params![
                         session_id.as_str(),
+                        i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
+                            .expect("bounded session meta"),
                         i64::try_from(MAXIMUM_SESSION_HEADER_BYTES)
                             .expect("session header bound fits SQLite INTEGER"),
                     ],
                     |row| {
-                        let ckpt_gen = row.get::<_, i64>(0)?;
-                        let Some(through_seq) = row.get::<_, Option<i64>>(2)? else {
-                            return Ok((ckpt_gen, None));
-                        };
                         Ok((
-                            ckpt_gen,
-                            Some((
-                                bounded_text(row, 1, 64)?,
-                                through_seq,
-                                row.get::<_, u32>(3)?,
-                                row.get::<_, Option<u32>>(4)?,
-                                optional_text(row, 5, MAXIMUM_SESSION_HEADER_BYTES)?,
-                                row.get::<_, i64>(6)?,
-                            )),
+                            optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES)?,
+                            optional_text(row, 1, MAXIMUM_SESSION_HEADER_BYTES)?,
                         ))
                     },
                 )
@@ -3676,22 +3725,21 @@ impl SessionStore for SqliteStore {
                 let _ = entered.send(());
                 let _ = release.recv();
             }
-            let ckpt_gen = decode_u64("checkpoint generation", projection.0)?;
-            let checkpoint = if let Some((
-                header_fingerprint,
-                through_seq,
-                encoded_len,
-                uncompressed_len,
-                header_json,
-                durable_seq,
-            )) = projection.1
-            {
-                if ckpt_gen == 0 {
-                    return Err(StoreError::Corrupt("checkpoint metadata is incomplete".into()));
-                }
-                if encoded_len == 0 {
-                    return Err(StoreError::Corrupt("empty context checkpoint".into()));
-                }
+            let meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
+            let checkpoint = if let Some(ck) = meta.ck {
+                let encoded_len = u32::try_from(ck.enc).map_err(|_| {
+                    StoreError::Corrupt("checkpoint lengths are outside their durable bounds".into())
+                })?;
+                let uncompressed_len = ck
+                    .raw
+                    .map(|raw| {
+                        u32::try_from(raw).map_err(|_| {
+                            StoreError::Corrupt(
+                                "checkpoint lengths are outside their durable bounds".into(),
+                            )
+                        })
+                    })
+                    .transpose()?;
                 let length = uncompressed_len.unwrap_or(encoded_len) as usize;
                 if uncompressed_len.is_some_and(|raw| raw <= encoded_len)
                     || length > MAXIMUM_CONTEXT_CHECKPOINT_BYTES
@@ -3706,26 +3754,21 @@ impl SessionStore for SqliteStore {
                 let bytes = session_log::read_checkpoint_file(
                     &owner.root,
                     &session_id,
-                    ckpt_gen,
+                    ck.generation,
                     encoded_len as usize,
                     uncompressed_len.map(|n| n as usize),
                     reservation,
                 )?;
                 Some(decode_context_checkpoint(
                     cas::ContextCheckpointProjection {
-                        header_fingerprint,
-                        through_seq,
+                        header_fingerprint: ck.fp,
+                        through_seq: sqlite_u64("checkpoint sequence", ck.seq)?,
                         header_json,
-                        durable_seq,
+                        durable_seq: sqlite_u64("durable sequence", meta.fs)?,
                     },
                     bytes,
                 )?)
             } else {
-                if ckpt_gen != 0 {
-                    return Err(StoreError::Corrupt(
-                        "nonzero checkpoint generation lacks metadata".into(),
-                    ));
-                }
                 None
             };
             transaction.commit().map_err(sql_error)?;
@@ -3755,38 +3798,33 @@ impl SessionStore for SqliteStore {
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
                 let promoted = owner.promote_blanks_in_tx(&transaction, &[write.session_id.clone()])?;
-                let (actual, header_json, old_gen) =
-                    transaction
-                        .query_row(
-                            "SELECT durable_seq,
-                                    CASE WHEN octet_length(header_json) <= ?2
-                                         THEN header_json END,
-                                    ckpt_gen
-                             FROM sessions
-                             WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1",
-                            params![
-                                write.session_id.as_str(),
-                                i64::try_from(MAXIMUM_SESSION_HEADER_BYTES)
-                                    .expect("session header bound fits SQLite INTEGER"),
-                            ],
-                            |row| {
-                                Ok((
-                                    row.get::<_, i64>(0)?,
-                                    optional_text(row, 1, MAXIMUM_SESSION_HEADER_BYTES)?,
-                                    row.get::<_, i64>(2)?,
-                                ))
-                            },
-                        )
-                        .optional()
-                        .map_err(sql_error)?
-                        .ok_or_else(|| StoreError::NotFound(write.session_id.to_string()))
-                        .and_then(|(value, header, ckpt_gen)| {
+                let (meta_raw, header_json) = transaction
+                    .query_row(
+                        "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
+                                CASE WHEN octet_length(header_json) <= ?3 THEN header_json END
+                         FROM sessions
+                         WHERE session_id = ?1
+                           AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
+                        params![
+                            write.session_id.as_str(),
+                            i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
+                                .expect("bounded session meta"),
+                            i64::try_from(MAXIMUM_SESSION_HEADER_BYTES)
+                                .expect("session header bound fits SQLite INTEGER"),
+                        ],
+                        |row| {
                             Ok((
-                                decode_u64("durable sequence", value)?,
-                                header,
-                                decode_u64("checkpoint generation", ckpt_gen)?,
+                                optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES)?,
+                                optional_text(row, 1, MAXIMUM_SESSION_HEADER_BYTES)?,
                             ))
-                        })?;
+                        },
+                    )
+                    .optional()
+                    .map_err(sql_error)?
+                    .ok_or_else(|| StoreError::NotFound(write.session_id.to_string()))?;
+                let mut meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
+                let actual = meta.fs;
+                let old_gen = meta.ck.as_ref().map_or(0, |ck| ck.generation);
                 if actual != write.expected_durable_seq {
                     return Err(StoreError::Conflict {
                         expected: write.expected_durable_seq,
@@ -3816,36 +3854,25 @@ impl SessionStore for SqliteStore {
                     next_gen,
                     write.checkpoint.bytes.as_ref(),
                 )?;
+                meta.ck = Some(catalog_records::CatalogCheckpointMeta {
+                    generation: next_gen,
+                    fp: write.checkpoint.header_fingerprint,
+                    seq: write.checkpoint.through_seq,
+                    enc: u64::from(encoded_len),
+                    raw: uncompressed_len.map(u64::from),
+                });
                 let catalog_update = || -> Result<()> {
-                    transaction
-                        .execute(
-                            "UPDATE sessions
-                             SET ckpt_gen = ?2,
-                                 ckpt_header_fingerprint = ?3,
-                                 ckpt_through_seq = ?4,
-                                 ckpt_encoded_bytes = ?5,
-                                 ckpt_uncompressed_bytes = ?6
-                             WHERE session_id = ?1",
-                            params![
-                                write.session_id.as_str(),
-                                sqlite_u64("checkpoint generation", next_gen)?,
-                                write.checkpoint.header_fingerprint,
-                                sqlite_u64("checkpoint sequence", write.checkpoint.through_seq)?,
-                                i64::from(encoded_len),
-                                uncompressed_len.map(i64::from),
-                            ],
-                        )
-                        .map_err(sql_error)?;
+                    catalog_records::write_session_meta(
+                        &transaction,
+                        write.session_id.as_str(),
+                        &meta,
+                    )?;
                     if old_gen > 0 {
                         transaction
                             .execute(
-                                "INSERT OR IGNORE INTO pending_file_reclamations
-                                    (session_id, ckpt_gen, operation_id)
-                                 VALUES (?1, ?2, NULL)",
-                                params![
-                                    write.session_id.as_str(),
-                                    sqlite_u64("superseded checkpoint generation", old_gen)?,
-                                ],
+                                "INSERT OR IGNORE INTO store_records (record_key, payload)
+                                 VALUES (?1, '')",
+                                [catalog_records::fr_key(write.session_id.as_str(), old_gen)],
                             )
                             .map_err(sql_error)?;
                     }
@@ -3895,12 +3922,9 @@ impl SessionStore for SqliteStore {
             self.with_writer(move |connection| {
                 connection
                     .execute(
-                        "DELETE FROM pending_file_reclamations
-                         WHERE session_id = ?1 AND ckpt_gen = ?2 AND operation_id IS NULL",
-                        params![
-                            session_id.as_str(),
-                            sqlite_u64("superseded checkpoint generation", old_gen)?,
-                        ],
+                        "DELETE FROM store_records
+                         WHERE record_key = ?1 AND payload = ''",
+                        [catalog_records::fr_key(session_id.as_str(), old_gen)],
                     )
                     .map_err(sql_error)?;
                 Ok(())
@@ -3955,7 +3979,12 @@ impl SessionStore for SqliteStore {
             } else {
                 connection
                     .execute(
-                        "INSERT INTO cas_objects (sha256, byte_len, generation) VALUES (?1, ?2, (SELECT COALESCE(MAX(generation),0)+1 FROM cas_deletions WHERE sha256=?1))",
+                        "INSERT INTO cas_objects (sha256, byte_len, generation)
+                         VALUES (?1, ?2, (
+                             SELECT COALESCE(MAX(json_extract(payload, '$.gen')), 0) + 1
+                             FROM store_records
+                             WHERE substr(record_key, 1, 3) = 'cd:' AND json_extract(payload, '$.sha') = ?1
+                         ))",
                         params![
                             &reference.sha256,
                             sqlite_u64("CAS byte length", reference.byte_len)?,
@@ -4128,30 +4157,32 @@ pub(super) fn read_agent_subtree(
         .prepare(
             "WITH RECURSIVE subtree(session_id) AS (
                SELECT session_id FROM sessions
-               WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id = ?1
+               WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
+                 AND session_id = ?1
                UNION
-               SELECT child.session_id FROM agent_nodes child JOIN subtree parent
-                 ON child.parent_session_id = parent.session_id
-               WHERE child.session_id NOT IN (SELECT session_id FROM session_tombstones)
+               SELECT substr(child.record_key, 4) FROM store_records child JOIN subtree parent
+                 ON json_extract(child.payload, '$.p') = parent.session_id
+               WHERE substr(child.record_key, 1, 3) = 'an:'
+                 AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || substr(child.record_key, 4))
                LIMIT ?2
              )
              SELECT CASE WHEN length(CAST(subtree.session_id AS BLOB)) <= ?4 THEN subtree.session_id END,
-               CASE WHEN length(CAST(node.parent_session_id AS BLOB)) <= ?4 THEN node.parent_session_id END,
-               CASE WHEN length(CAST(node.path_json AS BLOB)) <= ?3 THEN node.path_json END,
-               CASE WHEN length(CAST(node.task_name AS BLOB)) <= ?4 THEN node.task_name END,
-               session.control_seq,
-               EXISTS(SELECT 1 FROM open_turns WHERE session_id = subtree.session_id),
-               EXISTS(SELECT 1 FROM active_activations WHERE session_id = subtree.session_id),
-               NOT session.inbox_paused AND EXISTS(SELECT 1 FROM pending_messages WHERE ready_control_seq IS NOT NULL AND session_id = subtree.session_id),
+               CASE WHEN length(CAST(json_extract(node.payload, '$.p') AS BLOB)) <= ?4 THEN json_extract(node.payload, '$.p') END,
+               CASE WHEN length(CAST(json_extract(node.payload, '$.path') AS BLOB)) <= ?3 THEN json_extract(node.payload, '$.path') END,
+               CASE WHEN length(CAST(json_extract(node.payload, '$.t') AS BLOB)) <= ?4 THEN json_extract(node.payload, '$.t') END,
+               CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.cs'), 0) END,
+               EXISTS(SELECT 1 FROM store_records ot WHERE ot.record_key >= 'ot:' || subtree.session_id || char(1) AND ot.record_key < 'ot:' || subtree.session_id || char(2)),
+               EXISTS(SELECT 1 FROM store_records aa WHERE aa.record_key = 'aa:' || subtree.session_id),
+               COALESCE(json_extract(session.meta_json, '$.p'), 0) = 0 AND EXISTS(SELECT 1 FROM store_records pm WHERE substr(pm.record_key, 1, 3) = 'pm:' AND json_extract(pm.payload, '$.rc') IS NOT NULL AND json_extract(pm.payload, '$.s') = subtree.session_id),
                CASE WHEN subtree.session_id = ?1 THEN
-                 EXISTS(SELECT 1 FROM subtree ancestry WHERE ancestry.session_id = node.parent_session_id)
+                 EXISTS(SELECT 1 FROM subtree ancestry WHERE ancestry.session_id = json_extract(node.payload, '$.p'))
                  ELSE 0 END,
-               session.last_settled_control_seq,
-               EXISTS(SELECT 1 FROM active_programs WHERE session_id = subtree.session_id),
-               CASE WHEN octet_length(node.execution_owner_json) <= ?5 THEN node.execution_owner_json END,
-               session.inbox_paused
+               CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.ls'), 0) END,
+               EXISTS(SELECT 1 FROM store_records ap WHERE ap.record_key >= 'ap:' || subtree.session_id || char(1) AND ap.record_key < 'ap:' || subtree.session_id || char(2)),
+               CASE WHEN octet_length(json_extract(node.payload, '$.o')) <= ?5 THEN json_extract(node.payload, '$.o') END,
+               CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.p'), 0) != 0 END
              FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id
-             LEFT JOIN agent_nodes node ON node.session_id = subtree.session_id
+             LEFT JOIN store_records node ON node.record_key = 'an:' || subtree.session_id
              ORDER BY subtree.session_id",
         )
         .map_err(sql_error)?;

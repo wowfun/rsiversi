@@ -120,7 +120,10 @@ async fn cuts_keep_per_item_corruption_separate_from_valid_sessions() {
         let mut slot = store.test_catalog().writer.lock().unwrap();
         slot.as_mut()
             .unwrap()
-            .execute("DELETE FROM open_turns WHERE session_id=?1", [bad.as_str()])
+            .execute(
+                "DELETE FROM store_records WHERE record_key >= ?1 AND record_key < ?2",
+                params![format!("ot:{}\x01", bad.as_str()), format!("ot:{}\x02", bad.as_str())],
+            )
             .unwrap();
     }
     *store.inner.validated_sessions.lock().unwrap() = ValidatedSessionCache::default();

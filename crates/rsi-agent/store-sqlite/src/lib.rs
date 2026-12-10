@@ -79,141 +79,125 @@ const MAXIMUM_ORPHANED_CAS_STAGING_FILES: usize = 64;
 const VALIDATED_SESSION_CACHE_CAPACITY: usize = 256;
 const FORK_BOUNDARY_CACHE_CAPACITY: usize = 256;
 
-const EXPECTED_TABLES: [(&str, &str); 14] = [
+const EXPECTED_TABLES: [(&str, &str); 5] = [
     (
         "sessions",
-        "CREATE TABLE sessions (session_id TEXT PRIMARY KEY NOT NULL, created_at_ms INTEGER NOT NULL CHECK (created_at_ms > 0), header_json TEXT NOT NULL, prompt_title TEXT CHECK (octet_length(prompt_title) BETWEEN 1 AND 40), coordinates_key TEXT NOT NULL, last_activity_ms INTEGER NOT NULL CHECK (last_activity_ms >= created_at_ms), durable_seq INTEGER NOT NULL CHECK (durable_seq >= 0), control_seq INTEGER NOT NULL CHECK (control_seq >= 0), inbox_paused INTEGER NOT NULL DEFAULT 0 CHECK (inbox_paused IN (0, 1)), directory_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (directory_control_seq >= 0), working_directory TEXT, last_settled_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (last_settled_control_seq >= 0 AND last_settled_control_seq <= control_seq), log_bytes INTEGER NOT NULL DEFAULT 0 CHECK (log_bytes >= 0), session_index BLOB NOT NULL DEFAULT X'', tail_frame BLOB, ckpt_gen INTEGER NOT NULL DEFAULT 0 CHECK (ckpt_gen >= 0), ckpt_header_fingerprint TEXT, ckpt_through_seq INTEGER CHECK (ckpt_through_seq > 0), ckpt_encoded_bytes INTEGER CHECK (ckpt_encoded_bytes > 0), ckpt_uncompressed_bytes INTEGER CHECK (ckpt_uncompressed_bytes > ckpt_encoded_bytes), CHECK ((ckpt_gen = 0) = (ckpt_through_seq IS NULL)), CHECK ((ckpt_through_seq IS NULL) = (ckpt_header_fingerprint IS NULL AND ckpt_encoded_bytes IS NULL))) STRICT, WITHOUT ROWID",
+        "CREATE TABLE sessions(session_id TEXT PRIMARY KEY NOT NULL,coordinates_key TEXT NOT NULL,created_at_ms INTEGER NOT NULL CHECK(created_at_ms>0),last_activity_ms INTEGER NOT NULL CHECK(last_activity_ms>=created_at_ms),header_json TEXT NOT NULL,meta_json TEXT NOT NULL,log_blob BLOB NOT NULL DEFAULT X'')STRICT,WITHOUT ROWID",
     ),
     (
         "session_index_pages",
-        "CREATE TABLE session_index_pages (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, page_seq INTEGER NOT NULL CHECK (page_seq >= 0), first_fact_seq INTEGER NOT NULL CHECK (first_fact_seq >= 0), end_fact_seq INTEGER NOT NULL CHECK (end_fact_seq >= first_fact_seq), first_control_seq INTEGER NOT NULL CHECK (first_control_seq >= 0), end_control_seq INTEGER NOT NULL CHECK (end_control_seq >= first_control_seq), page_blob BLOB NOT NULL, PRIMARY KEY (session_id, page_seq)) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "open_turns",
-        "CREATE TABLE open_turns (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, accepted_seq INTEGER NOT NULL CHECK (accepted_seq > 0), turn_id TEXT NOT NULL, PRIMARY KEY (session_id, accepted_seq), UNIQUE (session_id, turn_id)) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "pending_messages",
-        "CREATE TABLE pending_messages (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, message_id TEXT NOT NULL, accepted_control_seq INTEGER NOT NULL CHECK (accepted_control_seq > 0), root_session_id TEXT NOT NULL, message_source TEXT NOT NULL, command_key TEXT, ready_control_seq INTEGER CHECK (ready_control_seq > 0), ready_timestamp_ms INTEGER CHECK (ready_timestamp_ms > 0) CHECK ((ready_control_seq IS NULL) = (ready_timestamp_ms IS NULL)), delivery TEXT NOT NULL CHECK (delivery IN ('next_turn', 'next_step', 'steer')), bound_turn_id TEXT, accepted_timestamp_ms INTEGER NOT NULL CHECK (accepted_timestamp_ms > 0), queue_slot_id TEXT NOT NULL, queue_timestamp_ms INTEGER NOT NULL CHECK (queue_timestamp_ms > 0), queue_control_seq INTEGER NOT NULL CHECK (queue_control_seq > 0 AND queue_control_seq <= accepted_control_seq), has_turn_options INTEGER NOT NULL CHECK (has_turn_options IN (0, 1)), PRIMARY KEY (session_id, message_id), UNIQUE (session_id, accepted_control_seq)) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "agent_nodes",
-        "CREATE TABLE agent_nodes (session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, root_session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, parent_session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, path_json TEXT NOT NULL, task_name TEXT NOT NULL, execution_owner_json TEXT NOT NULL, UNIQUE (parent_session_id, task_name)) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "active_activations",
-        "CREATE TABLE active_activations (session_id TEXT PRIMARY KEY NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, activation_id TEXT NOT NULL, parent_session_id TEXT, turn_id TEXT, phase TEXT NOT NULL CHECK (phase IN ('running', 'parked', 'waiting')), completion_reserved_bytes INTEGER CHECK (completion_reserved_bytes > 0), completion_to_program INTEGER NOT NULL DEFAULT 0 CHECK (completion_to_program IN (0, 1))) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "domain_heads",
-        "CREATE TABLE domain_heads (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, domain_id TEXT NOT NULL, control_seq INTEGER NOT NULL CHECK (control_seq > 0), update_index INTEGER NOT NULL CHECK (update_index >= 0 AND update_index < 64), codec_version INTEGER NOT NULL CHECK (codec_version > 0), revision INTEGER NOT NULL CHECK (revision > 0), snapshot_bytes INTEGER NOT NULL CHECK (snapshot_bytes > 0), PRIMARY KEY (session_id, domain_id)) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "active_programs",
-        "CREATE TABLE active_programs (session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE RESTRICT, run_id TEXT NOT NULL, creator_turn_id TEXT NOT NULL, PRIMARY KEY (session_id, run_id), UNIQUE (session_id, creator_turn_id)) STRICT, WITHOUT ROWID",
+        "CREATE TABLE session_index_pages(session_id TEXT NOT NULL REFERENCES sessions(session_id)ON DELETE RESTRICT,page_seq INTEGER NOT NULL CHECK(page_seq>=0),page_blob BLOB NOT NULL,PRIMARY KEY(session_id,page_seq))STRICT,WITHOUT ROWID",
     ),
     (
         "reference_edges",
-        "CREATE TABLE reference_edges (session_id TEXT NOT NULL, stream TEXT NOT NULL CHECK (stream IN ('header','fact','control')), seq INTEGER NOT NULL CHECK(seq >= 0), target_kind TEXT NOT NULL CHECK (target_kind IN ('session', 'cas')), target_id TEXT NOT NULL, target_bytes INTEGER NOT NULL CHECK (target_bytes >= 0), PRIMARY KEY (session_id, stream, seq, target_kind DESC, target_id)) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "purge_operations",
-        "CREATE TABLE purge_operations (operation_id TEXT PRIMARY KEY NOT NULL, request_json TEXT NOT NULL, locations_json TEXT NOT NULL, locations_sha256 TEXT NOT NULL, complete INTEGER NOT NULL CHECK (complete IN (0, 1)), deleted_records INTEGER NOT NULL CHECK (deleted_records >= 0), deleted_payload_bytes INTEGER NOT NULL CHECK (deleted_payload_bytes >= 0)) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "session_tombstones",
-        "CREATE TABLE session_tombstones (session_id TEXT PRIMARY KEY NOT NULL, operation_id TEXT NOT NULL REFERENCES purge_operations(operation_id) ON DELETE RESTRICT, state TEXT NOT NULL CHECK (state IN ('retiring', 'purged')), purged_fact_seq INTEGER NOT NULL DEFAULT 0 CHECK (purged_fact_seq >= 0), purged_control_seq INTEGER NOT NULL DEFAULT 0 CHECK (purged_control_seq >= 0)) STRICT, WITHOUT ROWID",
-    ),
-    (
-        "pending_file_reclamations",
-        "CREATE TABLE pending_file_reclamations (session_id TEXT NOT NULL, ckpt_gen INTEGER NOT NULL CHECK (ckpt_gen >= 0), operation_id TEXT REFERENCES purge_operations(operation_id) ON DELETE RESTRICT, PRIMARY KEY (session_id, ckpt_gen), CHECK (ckpt_gen > 0 OR operation_id IS NOT NULL)) STRICT, WITHOUT ROWID",
+        "CREATE TABLE reference_edges(source_key TEXT NOT NULL,target_key TEXT NOT NULL,target_bytes INTEGER NOT NULL CHECK(target_bytes>=0),PRIMARY KEY(source_key,target_key))STRICT,WITHOUT ROWID",
     ),
     (
         "cas_objects",
-        "CREATE TABLE cas_objects (generation INTEGER NOT NULL DEFAULT 1 CHECK (generation > 0), sha256 TEXT PRIMARY KEY NOT NULL, byte_len INTEGER NOT NULL CHECK (byte_len > 0)) STRICT",
+        "CREATE TABLE cas_objects(generation INTEGER NOT NULL DEFAULT 1 CHECK(generation>0),sha256 TEXT PRIMARY KEY NOT NULL,byte_len INTEGER NOT NULL CHECK(byte_len>0))STRICT",
     ),
     (
-        "cas_deletions",
-        "CREATE TABLE cas_deletions (operation_id TEXT PRIMARY KEY NOT NULL, sha256 TEXT NOT NULL, byte_len INTEGER NOT NULL CHECK (byte_len > 0), generation INTEGER NOT NULL CHECK (generation > 0), state TEXT NOT NULL CHECK (state IN ('deleting', 'deleted')), UNIQUE (sha256, generation)) STRICT, WITHOUT ROWID",
+        "store_records",
+        "CREATE TABLE store_records(record_key TEXT PRIMARY KEY NOT NULL,payload TEXT NOT NULL)STRICT,WITHOUT ROWID",
     ),
 ];
 
-const EXPECTED_INDEXES: [(&str, &str); 19] = [
+const EXPECTED_INDEXES: [(&str, &str); 24] = [
     (
         "purge_operations_pending",
-        "CREATE INDEX purge_operations_pending ON purge_operations(operation_id) WHERE complete=0",
+        "CREATE INDEX purge_operations_pending ON store_records(record_key)WHERE substr(record_key,1,3)='po:' AND json_extract(payload,'$.c')=0",
     ),
     (
         "cas_deletions_pending",
-        "CREATE INDEX cas_deletions_pending ON cas_deletions(operation_id) WHERE state='deleting'",
+        "CREATE INDEX cas_deletions_pending ON store_records(record_key)WHERE substr(record_key,1,3)='cd:' AND json_extract(payload,'$.st')='deleting'",
+    ),
+    (
+        "cas_deletions_by_target",
+        "CREATE UNIQUE INDEX cas_deletions_by_target ON store_records(json_extract(payload,'$.sha'),json_extract(payload,'$.gen'))WHERE substr(record_key,1,3)='cd:'",
     ),
     (
         "operation_tombstones",
-        "CREATE INDEX operation_tombstones ON session_tombstones(operation_id, session_id)",
+        "CREATE INDEX operation_tombstones ON store_records(json_extract(payload,'$.op'),record_key)WHERE substr(record_key,1,3)='st:'",
     ),
     (
         "incoming_references",
-        "CREATE INDEX incoming_references ON reference_edges(target_kind, target_id, session_id)",
+        "CREATE INDEX incoming_references ON reference_edges(target_key,source_key)",
     ),
     (
         "sessions_by_location_created",
-        "CREATE INDEX sessions_by_location_created ON sessions (json_extract(coordinates_key, '$.location'), created_at_ms DESC, session_id DESC)",
+        "CREATE INDEX sessions_by_location_created ON sessions(json_extract(coordinates_key,'$.l'),created_at_ms DESC,session_id DESC)",
     ),
     (
         "sessions_by_location_activity",
-        "CREATE INDEX sessions_by_location_activity ON sessions (json_extract(coordinates_key, '$.location'), last_activity_ms DESC, session_id DESC)",
+        "CREATE INDEX sessions_by_location_activity ON sessions(json_extract(coordinates_key,'$.l'),last_activity_ms DESC,session_id DESC)",
     ),
     (
         "sessions_by_location_id",
-        "CREATE INDEX sessions_by_location_id ON sessions (json_extract(coordinates_key, '$.location'), session_id)",
+        "CREATE INDEX sessions_by_location_id ON sessions(json_extract(coordinates_key,'$.l'),session_id)",
     ),
     (
         "sessions_by_activity",
-        "CREATE INDEX sessions_by_activity ON sessions (last_activity_ms DESC, session_id DESC)",
+        "CREATE INDEX sessions_by_activity ON sessions(last_activity_ms DESC,session_id DESC)",
     ),
     (
         "sessions_by_coordinates_activity",
-        "CREATE INDEX sessions_by_coordinates_activity ON sessions (coordinates_key, last_activity_ms DESC, session_id DESC)",
+        "CREATE INDEX sessions_by_coordinates_activity ON sessions(coordinates_key,last_activity_ms DESC,session_id DESC)",
     ),
     (
         "sessions_by_coordinates_id",
-        "CREATE INDEX sessions_by_coordinates_id ON sessions (coordinates_key, session_id)",
+        "CREATE INDEX sessions_by_coordinates_id ON sessions(coordinates_key,session_id)",
     ),
     (
         "sessions_by_created_at",
-        "CREATE INDEX sessions_by_created_at ON sessions (created_at_ms DESC, session_id DESC)",
+        "CREATE INDEX sessions_by_created_at ON sessions(created_at_ms DESC,session_id DESC)",
+    ),
+    (
+        "open_turns_by_turn_id",
+        "CREATE UNIQUE INDEX open_turns_by_turn_id ON store_records(substr(record_key,4,instr(substr(record_key,4),char(1))-1),payload)WHERE substr(record_key,1,3)='ot:'",
+    ),
+    (
+        "pending_messages_by_accepted",
+        "CREATE UNIQUE INDEX pending_messages_by_accepted ON store_records(json_extract(payload,'$.s'),json_extract(payload,'$.ac'))WHERE substr(record_key,1,3)='pm:'",
     ),
     (
         "pending_program_notices",
-        "CREATE INDEX pending_program_notices ON pending_messages(session_id, message_id) WHERE message_source = 'program'",
+        "CREATE INDEX pending_program_notices ON store_records(record_key)WHERE substr(record_key,1,3)='pm:' AND json_extract(payload,'$.src')='program'",
     ),
     (
         "pending_messages_by_slot",
-        "CREATE INDEX pending_messages_by_slot ON pending_messages (session_id, queue_slot_id, accepted_control_seq DESC)",
+        "CREATE INDEX pending_messages_by_slot ON store_records(json_extract(payload,'$.s'),json_extract(payload,'$.qs'),json_extract(payload,'$.ac')DESC)WHERE substr(record_key,1,3)='pm:'",
     ),
     (
         "active_activations_waiting",
-        "CREATE INDEX active_activations_waiting ON active_activations (session_id) WHERE phase = 'waiting'",
+        "CREATE INDEX active_activations_waiting ON store_records(record_key)WHERE substr(record_key,1,3)='aa:' AND json_extract(payload,'$.ph')='waiting'",
     ),
     (
         "active_activations_by_parent",
-        "CREATE INDEX active_activations_by_parent ON active_activations (parent_session_id, session_id) WHERE completion_reserved_bytes IS NOT NULL",
+        "CREATE INDEX active_activations_by_parent ON store_records(json_extract(payload,'$.p'),record_key)WHERE substr(record_key,1,3)='aa:' AND json_extract(payload,'$.rb')IS NOT NULL",
     ),
     (
         "ready_messages_by_sequence",
-        "CREATE UNIQUE INDEX ready_messages_by_sequence ON pending_messages (session_id, ready_control_seq) WHERE ready_control_seq IS NOT NULL",
+        "CREATE UNIQUE INDEX ready_messages_by_sequence ON store_records(json_extract(payload,'$.s'),json_extract(payload,'$.rc'))WHERE substr(record_key,1,3)='pm:' AND json_extract(payload,'$.rc')IS NOT NULL",
     ),
     (
         "ready_messages_by_root",
-        "CREATE INDEX ready_messages_by_root ON pending_messages (root_session_id, ready_timestamp_ms, session_id, ready_control_seq) WHERE ready_control_seq IS NOT NULL",
+        "CREATE INDEX ready_messages_by_root ON store_records(json_extract(payload,'$.r'),printf('%016x',json_extract(payload,'$.rt'))||char(1)||json_extract(payload,'$.s')||char(1)||printf('%016x',json_extract(payload,'$.rc')))WHERE substr(record_key,1,3)='pm:' AND json_extract(payload,'$.rc')IS NOT NULL",
+    ),
+    (
+        "agent_nodes_by_parent_task",
+        "CREATE UNIQUE INDEX agent_nodes_by_parent_task ON store_records(json_extract(payload,'$.p'),json_extract(payload,'$.t'))WHERE substr(record_key,1,3)='an:'",
     ),
     (
         "agent_nodes_by_parent",
-        "CREATE INDEX agent_nodes_by_parent ON agent_nodes (parent_session_id, session_id)",
+        "CREATE INDEX agent_nodes_by_parent ON store_records(json_extract(payload,'$.p'),record_key)WHERE substr(record_key,1,3)='an:'",
     ),
     (
         "agent_nodes_by_root_path",
-        "CREATE UNIQUE INDEX agent_nodes_by_root_path ON agent_nodes (root_session_id, path_json)",
+        "CREATE UNIQUE INDEX agent_nodes_by_root_path ON store_records(json_extract(payload,'$.r'),json_extract(payload,'$.path'))WHERE substr(record_key,1,3)='an:'",
+    ),
+    (
+        "active_programs_by_creator",
+        "CREATE UNIQUE INDEX active_programs_by_creator ON store_records(substr(record_key,4,instr(substr(record_key,4),char(1))-1),payload)WHERE substr(record_key,1,3)='ap:'",
     ),
 ];
 
@@ -443,7 +427,7 @@ impl StoreInner {
         self.namespace.sync_all().map_err(io_error)?;
         let retired = writer_connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM session_tombstones)",
+                "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'st:' AND record_key < 'st;')",
                 [],
                 |row| row.get(0),
             )
@@ -554,9 +538,9 @@ impl Drop for StoreInner {
                 if sealed > 0 || drained > 0 || writer.total_changes() > 0 {
                     let has_pending_retirements = writer
                         .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM purge_operations WHERE complete=0)
-                                 OR EXISTS(SELECT 1 FROM cas_deletions WHERE state='deleting')
-                                 OR EXISTS(SELECT 1 FROM pending_file_reclamations)",
+                            "SELECT EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'po:' AND json_extract(payload, '$.c') = 0)
+                                 OR EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'cd:' AND json_extract(payload, '$.st') = 'deleting')
+                                 OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'fr:' AND record_key < 'fr;')",
                             [],
                             |row| row.get::<_, bool>(0),
                         )
@@ -571,6 +555,50 @@ impl Drop for StoreInner {
                 let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
             }
             drop(writer);
+            #[cfg(unix)]
+            if !std::thread::panicking() {
+                use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+                let db_path = self.root.join("sessions.sqlite3");
+                let wal_path = self.root.join("sessions.sqlite3-wal");
+                if !wal_path.exists()
+                    && let Ok(meta) = fs::symlink_metadata(&db_path)
+                    && meta.file_type().is_file()
+                {
+                    let len = meta.len();
+                    let rounded = len.saturating_add(4095) & !4095;
+                    if len > 0
+                        && len <= 256 * 1024
+                        && meta.blocks().saturating_mul(512) > rounded
+                        && let Ok(bytes) = fs::read(&db_path)
+                        && bytes.len() as u64 == len
+                    {
+                        let tmp_path = self.root.join(format!(
+                            "sessions.sqlite3.compact.{}",
+                            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+                        ));
+                        let written = OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .mode(0o600)
+                            .open(&tmp_path)
+                            .and_then(|mut file| {
+                                file.write_all(&bytes)?;
+                                file.sync_all()
+                            });
+                        if written.is_ok() {
+                            if fs::rename(&tmp_path, &db_path).is_ok() {
+                                if let Ok(dir) = File::open(&*self.root) {
+                                    let _ = dir.sync_all();
+                                }
+                            } else {
+                                let _ = fs::remove_file(&tmp_path);
+                            }
+                        } else {
+                            let _ = fs::remove_file(&tmp_path);
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1110,6 +1138,7 @@ mod activity;
 mod append;
 mod backup;
 mod blanks;
+mod catalog_records;
 pub use backup::{StoreFootprint, backup_closed_store, store_footprint};
 mod cas;
 mod cas_gc;

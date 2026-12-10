@@ -1,5 +1,8 @@
 //! Paged historical `SessionIndexPage` spilling, bounded SQL loading, and `O(log S)` / range cursors.
 
+use super::catalog_records::{
+    ActiveActivationRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, aa_key,
+};
 use super::session_log::{
     ControlEntryMeta, FactEntryMeta, IndexedCommandFact, IndexedDomainRequest,
     IndexedDomainVersion, IndexedProgramRun, IndexedTurn, LogSegmentMeta,
@@ -8,8 +11,8 @@ use super::session_log::{
     locate_in_segments_fact,
 };
 use super::{
-    Connection, OptionalExtension, Result, SessionId, StoreError, TurnId, bounded_text, decode_u64,
-    params, sql_error, sqlite_u64,
+    Connection, OptionalExtension, Result, SessionId, StoreError, TurnId, decode_u64,
+    optional_text, params, sql_error, sqlite_u64,
 };
 use rsi_agent_session_protocol::{
     DomainIdentity, DomainRevision, MAXIMUM_SESSION_DOMAINS, ProgramRunId,
@@ -18,6 +21,10 @@ use rsi_agent_store_protocol::StoreDomainHead;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::ControlFlow;
+
+const PAGE_BOUNDS_HEADER_BYTES: usize = 32;
+const MAXIMUM_INDEX_PAGE_BLOB_BYTES: usize =
+    PAGE_BOUNDS_HEADER_BYTES + MAXIMUM_SESSION_INDEX_BLOB_BYTES;
 
 /// Uncompressed JSON threshold above which immutable historical `SessionIndex` prefixes spill
 /// into `session_index_pages`.
@@ -108,7 +115,10 @@ pub(super) struct SessionIndexPage {
     pub command_facts: Vec<IndexedCommandFact>,
 }
 
-pub(super) fn encode_index_page(page: &SessionIndexPage) -> Result<Vec<u8>> {
+pub(super) fn encode_index_page(
+    bounds: (u64, u64, u64, u64),
+    page: &SessionIndexPage,
+) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(page)
         .map_err(|error| StoreError::Invalid(format!("encoding session index page: {error}")))?;
     if json.is_empty() || json.len() > MAXIMUM_SESSION_INDEX_RAW_BYTES {
@@ -119,33 +129,48 @@ pub(super) fn encode_index_page(page: &SessionIndexPage) -> Result<Vec<u8>> {
     let raw_len = u32::try_from(json.len())
         .map_err(|_| StoreError::Invalid("session index page exceeds u32 byte bound".into()))?;
     let compressed = compress_frame(&json)?;
-    let total_len = 4_usize.saturating_add(compressed.len());
-    if total_len > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
+    let body_len = 4_usize.saturating_add(compressed.len());
+    if body_len > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
         return Err(StoreError::Invalid(
             "session index page exceeds 2 MiB compressed byte bound".into(),
         ));
     }
-    let mut blob = Vec::with_capacity(total_len);
+    let mut blob = Vec::with_capacity(PAGE_BOUNDS_HEADER_BYTES + body_len);
+    blob.extend_from_slice(&bounds.0.to_le_bytes());
+    blob.extend_from_slice(&bounds.1.to_le_bytes());
+    blob.extend_from_slice(&bounds.2.to_le_bytes());
+    blob.extend_from_slice(&bounds.3.to_le_bytes());
     blob.extend_from_slice(&raw_len.to_le_bytes());
     blob.extend_from_slice(&compressed);
     Ok(blob)
 }
 
-pub(super) fn decode_index_page(blob: &[u8]) -> Result<SessionIndexPage> {
-    if blob.len() < 5 || blob.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
+pub(super) fn decode_index_page(blob: &[u8]) -> Result<((u64, u64, u64, u64), SessionIndexPage)> {
+    if blob.len() < PAGE_BOUNDS_HEADER_BYTES + 5 || blob.len() > MAXIMUM_INDEX_PAGE_BLOB_BYTES {
         return Err(StoreError::Corrupt(
             "session_index_pages blob size out of bounds".into(),
         ));
     }
-    let raw_len = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
+    let ff = u64::from_le_bytes(blob[0..8].try_into().unwrap());
+    let ef = u64::from_le_bytes(blob[8..16].try_into().unwrap());
+    let fc = u64::from_le_bytes(blob[16..24].try_into().unwrap());
+    let ec = u64::from_le_bytes(blob[24..32].try_into().unwrap());
+    if ef < ff || ec < fc {
+        return Err(StoreError::Corrupt(
+            "session_index_pages header bounds out of order".into(),
+        ));
+    }
+    let raw_len = u32::from_le_bytes([blob[32], blob[33], blob[34], blob[35]]) as usize;
     if raw_len == 0 || raw_len > MAXIMUM_SESSION_INDEX_RAW_BYTES {
         return Err(StoreError::Corrupt(
             "session_index_pages uncompressed length out of bounds".into(),
         ));
     }
-    let decoded = decompress_frame(&blob[4..], raw_len)?;
-    serde_json::from_slice(&decoded)
-        .map_err(|error| StoreError::Corrupt(format!("invalid session_index_pages JSON: {error}")))
+    let decoded = decompress_frame(&blob[36..], raw_len)?;
+    let page = serde_json::from_slice(&decoded).map_err(|error| {
+        StoreError::Corrupt(format!("invalid session_index_pages JSON: {error}"))
+    })?;
+    Ok(((ff, ef, fc, ec), page))
 }
 
 fn hot_max_domain_seq(index: &SessionIndex) -> u64 {
@@ -372,14 +397,21 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
     let spilled_activations = if index.activation_controls.is_empty() {
         BTreeMap::new()
     } else {
+        let key = aa_key(session_id.as_str());
         let active: Option<String> = tx
             .query_row(
-                "SELECT activation_id FROM active_activations WHERE session_id = ?1",
-                [session_id.as_str()],
-                |row| bounded_text(row, 0, 256),
+                "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                 FROM store_records WHERE record_key = ?1",
+                params![
+                    &key,
+                    i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded activation record")
+                ],
+                |row| optional_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES),
             )
             .optional()
-            .map_err(sql_error)?;
+            .map_err(sql_error)?
+            .map(|raw| ActiveActivationRecord::decode(raw.as_deref()).map(|rec| rec.a))
+            .transpose()?;
         index
             .activation_controls
             .extract_if(.., |id, seqs| {
@@ -422,23 +454,25 @@ fn spill_one_page(tx: &Connection, session_id: &SessionId, index: &mut SessionIn
         message_feedback: spilled_feedback,
         command_facts: spilled_commands,
     };
-    let page_blob = encode_index_page(&page)?;
+    let page_bounds = (
+        first_fact_col,
+        end_fact_col,
+        first_ctrl_col,
+        end_ctrl_col,
+    );
+    let page_blob = encode_index_page(page_bounds, &page)?;
     let page_seq = index.page_count;
     tx.execute(
-        "INSERT INTO session_index_pages
-            (session_id, page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq, page_blob)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO session_index_pages (session_id, page_seq, page_blob)
+         VALUES (?1, ?2, ?3)",
         params![
             session_id.as_str(),
             sqlite_u64("session index page sequence", page_seq)?,
-            sqlite_u64("page first Fact sequence", first_fact_col)?,
-            sqlite_u64("page end Fact sequence", end_fact_col)?,
-            sqlite_u64("page first control sequence", first_ctrl_col)?,
-            sqlite_u64("page end control sequence", end_ctrl_col)?,
             page_blob,
         ],
     )
     .map_err(sql_error)?;
+    index.page_bounds.push(page_bounds);
     index.base_fact_seq = new_base_fact;
     index.base_control_seq = new_base_control;
     index.page_count = page_seq
@@ -522,7 +556,7 @@ impl PagedIndexCache {
             pseq
         } else {
             let (pseq, bounds, page) =
-                query_page_covering_fact(connection, session_id, index.page_count, seq)?;
+                query_page_covering_fact(connection, session_id, index, seq)?;
             self.insert_page(pseq, bounds, page);
             pseq
         };
@@ -557,7 +591,7 @@ impl PagedIndexCache {
             pseq
         } else {
             let (pseq, bounds, page) =
-                query_page_covering_control(connection, session_id, index.page_count, seq)?;
+                query_page_covering_control(connection, session_id, index, seq)?;
             self.insert_page(pseq, bounds, page);
             pseq
         };
@@ -584,17 +618,31 @@ impl PagedIndexCache {
         if index.page_count == 0 {
             return Err(StoreError::Corrupt("Fact turn ordinal out of range".into()));
         }
-        for (_, (_, _, _, _, page)) in &self.pages {
-            let start = page.first_turn_ord as usize;
-            if global_ord >= start && global_ord < start.saturating_add(page.turns.len()) {
-                return Ok(page.turns[global_ord - start].turn_id == actual.as_str());
-            }
-        }
-        // Binary search `0..index.page_count` for the page owning `global_ord`.
         let mut lo = 0_u64;
         let mut hi = index.page_count;
+        let mut raised_lo = false;
+        for (&pseq, (_, _, _, _, page)) in &self.pages {
+            let start = page.first_turn_ord as usize;
+            let end = start.saturating_add(page.turns.len());
+            if global_ord >= start && global_ord < end {
+                return Ok(page.turns[global_ord - start].turn_id == actual.as_str());
+            }
+            if global_ord >= end && pseq + 1 > lo {
+                lo = pseq + 1;
+                raised_lo = true;
+            } else if global_ord < start && pseq < hi {
+                hi = pseq;
+            }
+        }
+        // Adjacent straddling turns almost always land on `lo`; probe it once before binary search.
+        let mut probe_lo_first = raised_lo;
         while lo < hi {
-            let mid = lo + (hi - lo) / 2;
+            let mid = if probe_lo_first {
+                probe_lo_first = false;
+                lo
+            } else {
+                lo + (hi - lo) / 2
+            };
             let page =
                 self.get_or_load_page_by_seq(connection, session_id, index.page_count, mid)?;
             let start = page.first_turn_ord as usize;
@@ -611,15 +659,20 @@ impl PagedIndexCache {
     }
 }
 
+fn verified_page_bounds(index: &SessionIndex) -> Result<&[(u64, u64, u64, u64)]> {
+    if index.page_bounds.len() as u64 != index.page_count {
+        return Err(StoreError::Corrupt(
+            "session_index page_bounds length disagrees with page_count".into(),
+        ));
+    }
+    Ok(&index.page_bounds)
+}
+
 fn decode_page_row(
     row: &rusqlite::Row<'_>,
 ) -> Result<(u64, (u64, u64, u64, u64), SessionIndexPage)> {
     let pseq = decode_u64("page_seq", row.get(0).map_err(sql_error)?)?;
-    let ff = decode_u64("first_fact_seq", row.get(1).map_err(sql_error)?)?;
-    let ef = decode_u64("end_fact_seq", row.get(2).map_err(sql_error)?)?;
-    let fc = decode_u64("first_control_seq", row.get(3).map_err(sql_error)?)?;
-    let ec = decode_u64("end_control_seq", row.get(4).map_err(sql_error)?)?;
-    let blob = match row.get_ref(5).map_err(sql_error)? {
+    let blob = match row.get_ref(1).map_err(sql_error)? {
         rusqlite::types::ValueRef::Blob(bytes) => bytes,
         rusqlite::types::ValueRef::Null => {
             return Err(StoreError::Corrupt(
@@ -632,8 +685,8 @@ fn decode_page_row(
             ));
         }
     };
-    let page = decode_index_page(blob)?;
-    Ok((pseq, (ff, ef, fc, ec), page))
+    let (bounds, page) = decode_index_page(blob)?;
+    Ok((pseq, bounds, page))
 }
 
 fn query_single_page_by_seq(
@@ -643,8 +696,7 @@ fn query_single_page_by_seq(
 ) -> Result<(u64, u64, u64, u64, SessionIndexPage)> {
     let mut stmt = connection
         .prepare_cached(
-            "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                    CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
+            "SELECT page_seq, CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
              FROM session_index_pages
              WHERE session_id = ?1 AND page_seq = ?2",
         )
@@ -653,7 +705,7 @@ fn query_single_page_by_seq(
         .query(params![
             session_id.as_str(),
             sqlite_u64("page_seq", page_seq)?,
-            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
+            i64::try_from(MAXIMUM_INDEX_PAGE_BLOB_BYTES).expect("bounded page blob"),
         ])
         .map_err(sql_error)?;
     let row = rows
@@ -664,74 +716,47 @@ fn query_single_page_by_seq(
     Ok((bounds.0, bounds.1, bounds.2, bounds.3, page))
 }
 
+fn query_single_page_checked(
+    connection: &Connection,
+    session_id: &SessionId,
+    page_seq: u64,
+    expected_bounds: (u64, u64, u64, u64),
+) -> Result<(u64, (u64, u64, u64, u64), SessionIndexPage)> {
+    let (ff, ef, fc, ec, page) = query_single_page_by_seq(connection, session_id, page_seq)?;
+    if (ff, ef, fc, ec) != expected_bounds {
+        return Err(StoreError::Corrupt(
+            "session_index_pages bounds disagree with session_index directory".into(),
+        ));
+    }
+    Ok((page_seq, expected_bounds, page))
+}
+
 fn query_page_covering_fact(
     connection: &Connection,
     session_id: &SessionId,
-    page_count: u64,
+    index: &SessionIndex,
     seq: u64,
 ) -> Result<(u64, (u64, u64, u64, u64), SessionIndexPage)> {
-    let mut stmt = connection
-        .prepare_cached(
-            "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                    CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
-             FROM session_index_pages
-             WHERE session_id = ?1
-               AND page_seq < ?2
-               AND first_fact_seq > 0
-               AND first_fact_seq <= ?3
-               AND end_fact_seq >= ?3
-             ORDER BY page_seq
-             LIMIT 1",
-        )
-        .map_err(sql_error)?;
-    let mut rows = stmt
-        .query(params![
-            session_id.as_str(),
-            sqlite_u64("page_count", page_count)?,
-            sqlite_u64("Fact sequence", seq)?,
-            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
-        ])
-        .map_err(sql_error)?;
-    let row = rows
-        .next()
-        .map_err(sql_error)?
+    let bounds = verified_page_bounds(index)?;
+    let pseq = bounds
+        .iter()
+        .position(|&(ff, ef, _, _)| ff > 0 && ff <= seq && seq <= ef)
         .ok_or_else(|| StoreError::Corrupt("missing canonical Fact in paged index".into()))?;
-    decode_page_row(row)
+    query_single_page_checked(connection, session_id, pseq as u64, bounds[pseq])
 }
 
 fn query_page_covering_control(
     connection: &Connection,
     session_id: &SessionId,
-    page_count: u64,
+    index: &SessionIndex,
     seq: u64,
 ) -> Result<(u64, (u64, u64, u64, u64), SessionIndexPage)> {
-    let mut stmt = connection
-        .prepare_cached(
-            "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                    CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
-             FROM session_index_pages
-             WHERE session_id = ?1
-               AND page_seq < ?2
-               AND first_control_seq > 0
-               AND first_control_seq <= ?3
-               AND end_control_seq >= ?3
-             ORDER BY page_seq
-             LIMIT 1",
-        )
-        .map_err(sql_error)?;
-    let mut rows = stmt
-        .query(params![
-            session_id.as_str(),
-            sqlite_u64("page_count", page_count)?,
-            sqlite_u64("control sequence", seq)?,
-            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
-        ])
-        .map_err(sql_error)?;
-    let row = rows
-        .next()
-        .map_err(sql_error)?
+    let bounds = verified_page_bounds(index)?;
+    let pseq = bounds
+        .iter()
+        .position(|&(_, _, fc, ec)| fc > 0 && fc <= seq && seq <= ec)
         .ok_or_else(|| StoreError::Corrupt("missing canonical control in paged index".into()))?;
-    decode_page_row(row)
+    query_single_page_checked(connection, session_id, pseq as u64, bounds[pseq])
 }
 
 /// Streams `(seq, FactEntryMeta)` in ascending order over `start_seq..=end_seq`, seeking initial
@@ -755,31 +780,15 @@ pub(super) fn visit_fact_metas_forward(
             return Err(StoreError::Corrupt("missing canonical Fact".into()));
         }
         let paged_end = end_seq.min(index.base_fact_seq);
-        let mut stmt = connection
-            .prepare_cached(
-                "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                        CASE WHEN octet_length(page_blob) <= ?5 THEN page_blob END
-                 FROM session_index_pages
-                 WHERE session_id = ?1
-                   AND page_seq < ?2
-                   AND first_fact_seq > 0
-                   AND first_fact_seq <= ?4
-                   AND end_fact_seq >= ?3
-                 ORDER BY page_seq",
-            )
-            .map_err(sql_error)?;
-        let mut rows = stmt
-            .query(params![
-                session_id.as_str(),
-                sqlite_u64("page_count", index.page_count)?,
-                sqlite_u64("start Fact sequence", start_seq)?,
-                sqlite_u64("end Fact sequence", paged_end)?,
-                i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
-            ])
-            .map_err(sql_error)?;
-        while let Some(row) = rows.next().map_err(sql_error)? {
+        let page_bounds = verified_page_bounds(index)?;
+        for (pseq, &bounds) in page_bounds.iter().enumerate() {
+            let (ff, ef, _, _) = bounds;
+            if ff == 0 || ff > paged_end || ef < start_seq {
+                continue;
+            }
             super::cold_validation::check()?;
-            let (pseq, bounds, page) = decode_page_row(row)?;
+            let (pseq, bounds, page) =
+                query_single_page_checked(connection, session_id, pseq as u64, bounds)?;
             let broken =
                 visit_segments_fact_slice(&page.segments, &mut expected, paged_end, &mut visit)?;
             cache.insert_page(pseq, bounds, page);
@@ -903,29 +912,15 @@ pub(super) fn visit_fact_metas_backward(
         if index.page_count == 0 {
             return Err(StoreError::Corrupt("missing canonical Fact".into()));
         }
-        let mut stmt = connection
-            .prepare_cached(
-                "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                        CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
-                 FROM session_index_pages
-                 WHERE session_id = ?1
-                   AND page_seq < ?2
-                   AND first_fact_seq > 0
-                   AND first_fact_seq <= ?3
-                 ORDER BY page_seq DESC",
-            )
-            .map_err(sql_error)?;
-        let mut rows = stmt
-            .query(params![
-                session_id.as_str(),
-                sqlite_u64("page_count", index.page_count)?,
-                sqlite_u64("cursor Fact sequence", cursor)?,
-                i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
-            ])
-            .map_err(sql_error)?;
-        while let Some(row) = rows.next().map_err(sql_error)? {
+        let page_bounds = verified_page_bounds(index)?;
+        for (pseq, &bounds) in page_bounds.iter().enumerate().rev() {
+            let (ff, _, _, _) = bounds;
+            if ff == 0 || ff > cursor {
+                continue;
+            }
             super::cold_validation::check()?;
-            let (pseq, bounds, page) = decode_page_row(row)?;
+            let (pseq, bounds, page) =
+                query_single_page_checked(connection, session_id, pseq as u64, bounds)?;
             let floor = bounds.0.saturating_sub(1);
             let broken =
                 visit_segments_fact_slice_rev(&page.segments, &mut cursor, floor, &mut visit)?;
@@ -1004,31 +999,15 @@ pub(super) fn visit_control_metas_forward(
             return Err(StoreError::Corrupt("missing canonical control".into()));
         }
         let paged_end = end_seq.min(index.base_control_seq);
-        let mut stmt = connection
-            .prepare_cached(
-                "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                        CASE WHEN octet_length(page_blob) <= ?5 THEN page_blob END
-                 FROM session_index_pages
-                 WHERE session_id = ?1
-                   AND page_seq < ?2
-                   AND first_control_seq > 0
-                   AND first_control_seq <= ?4
-                   AND end_control_seq >= ?3
-                 ORDER BY page_seq",
-            )
-            .map_err(sql_error)?;
-        let mut rows = stmt
-            .query(params![
-                session_id.as_str(),
-                sqlite_u64("page_count", index.page_count)?,
-                sqlite_u64("start control sequence", start_seq)?,
-                sqlite_u64("end control sequence", paged_end)?,
-                i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
-            ])
-            .map_err(sql_error)?;
-        while let Some(row) = rows.next().map_err(sql_error)? {
+        let page_bounds = verified_page_bounds(index)?;
+        for (pseq, &bounds) in page_bounds.iter().enumerate() {
+            let (_, _, fc, ec) = bounds;
+            if fc == 0 || fc > paged_end || ec < start_seq {
+                continue;
+            }
             super::cold_validation::check()?;
-            let (pseq, bounds, page) = decode_page_row(row)?;
+            let (pseq, bounds, page) =
+                query_single_page_checked(connection, session_id, pseq as u64, bounds)?;
             let broken =
                 visit_segments_control_slice(&page.segments, &mut expected, paged_end, &mut visit)?;
             cache.insert_page(pseq, bounds, page);
@@ -1117,14 +1096,12 @@ pub(super) fn stream_index_pages(
         return Ok(());
     }
     let sql = if descending {
-        "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
+        "SELECT page_seq, CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
          FROM session_index_pages
          WHERE session_id = ?1 AND page_seq < ?2
          ORDER BY page_seq DESC"
     } else {
-        "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
+        "SELECT page_seq, CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
          FROM session_index_pages
          WHERE session_id = ?1 AND page_seq < ?2
          ORDER BY page_seq"
@@ -1134,7 +1111,7 @@ pub(super) fn stream_index_pages(
         .query(params![
             session_id.as_str(),
             sqlite_u64("page_count", page_count)?,
-            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
+            i64::try_from(MAXIMUM_INDEX_PAGE_BLOB_BYTES).expect("bounded page blob"),
         ])
         .map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
@@ -1235,29 +1212,14 @@ pub(super) fn previous_intent_seq(
     if index.page_count == 0 {
         return Ok(None);
     }
-    let mut stmt = connection
-        .prepare_cached(
-            "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                    CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
-             FROM session_index_pages
-             WHERE session_id = ?1
-               AND page_seq < ?2
-               AND first_fact_seq > 0
-               AND first_fact_seq <= ?3
-             ORDER BY page_seq DESC",
-        )
-        .map_err(sql_error)?;
-    let mut rows = stmt
-        .query(params![
-            session_id.as_str(),
-            sqlite_u64("page_count", index.page_count)?,
-            sqlite_u64("intent horizon", upper)?,
-            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
-        ])
-        .map_err(sql_error)?;
-    while let Some(row) = rows.next().map_err(sql_error)? {
+    let page_bounds = verified_page_bounds(index)?;
+    for (pseq, &bounds) in page_bounds.iter().enumerate().rev() {
+        let (ff, _, _, _) = bounds;
+        if ff == 0 || ff > upper {
+            continue;
+        }
         super::cold_validation::check()?;
-        let (_, _, page) = decode_page_row(row)?;
+        let (_, _, page) = query_single_page_checked(connection, session_id, pseq as u64, bounds)?;
         let slice = if is_compaction {
             &page.compaction_intents
         } else {
@@ -1471,29 +1433,14 @@ pub(super) fn find_feedback_control_seq(
     if index.page_count == 0 {
         return Ok(None);
     }
-    let mut stmt = connection
-        .prepare_cached(
-            "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                    CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
-             FROM session_index_pages
-             WHERE session_id = ?1
-               AND page_seq < ?2
-               AND first_control_seq > 0
-               AND first_control_seq <= ?3
-             ORDER BY page_seq DESC",
-        )
-        .map_err(sql_error)?;
-    let mut rows = stmt
-        .query(params![
-            session_id.as_str(),
-            sqlite_u64("page_count", index.page_count)?,
-            sqlite_u64("feedback horizon", through)?,
-            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
-        ])
-        .map_err(sql_error)?;
-    while let Some(row) = rows.next().map_err(sql_error)? {
+    let page_bounds = verified_page_bounds(index)?;
+    for (pseq, &bounds) in page_bounds.iter().enumerate().rev() {
+        let (_, _, fc, _) = bounds;
+        if fc == 0 || fc > through {
+            continue;
+        }
         super::cold_validation::check()?;
-        let (_, _, page) = decode_page_row(row)?;
+        let (_, _, page) = query_single_page_checked(connection, session_id, pseq as u64, bounds)?;
         if let Some(positions) = page.message_feedback.get(&message_seq)
             && let Some(&seq) = positions.iter().rev().find(|&&seq| seq <= through)
         {
@@ -1575,36 +1522,21 @@ pub(super) fn turn_domain_usage(
 fn query_pages_through_control_desc<T>(
     connection: &Connection,
     session_id: &SessionId,
-    page_count: u64,
+    index: &SessionIndex,
     horizon: u64,
     mut visit: impl FnMut(&SessionIndexPage) -> Result<ControlFlow<T>>,
 ) -> Result<Option<T>> {
-    if page_count == 0 || horizon == 0 {
+    if index.page_count == 0 || horizon == 0 {
         return Ok(None);
     }
-    let mut stmt = connection
-        .prepare_cached(
-            "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                    CASE WHEN octet_length(page_blob) <= ?4 THEN page_blob END
-             FROM session_index_pages
-             WHERE session_id = ?1
-               AND page_seq < ?2
-               AND first_control_seq > 0
-               AND first_control_seq <= ?3
-             ORDER BY page_seq DESC",
-        )
-        .map_err(sql_error)?;
-    let mut rows = stmt
-        .query(params![
-            session_id.as_str(),
-            sqlite_u64("page_count", page_count)?,
-            sqlite_u64("control horizon", horizon)?,
-            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
-        ])
-        .map_err(sql_error)?;
-    while let Some(row) = rows.next().map_err(sql_error)? {
+    let page_bounds = verified_page_bounds(index)?;
+    for (pseq, &bounds) in page_bounds.iter().enumerate().rev() {
+        let (_, _, fc, _) = bounds;
+        if fc == 0 || fc > horizon {
+            continue;
+        }
         super::cold_validation::check()?;
-        let (_, _, page) = decode_page_row(row)?;
+        let (_, _, page) = query_single_page_checked(connection, session_id, pseq as u64, bounds)?;
         if let ControlFlow::Break(value) = visit(&page)? {
             return Ok(Some(value));
         }
@@ -1630,7 +1562,7 @@ pub(super) fn read_domain_version_at(
         best_ver = query_pages_through_control_desc(
             connection,
             session_id,
-            index.page_count,
+            index,
             horizon,
             |page| {
                 if let Some(versions) = page.domain_versions.get(id) {
@@ -1659,7 +1591,7 @@ pub(super) fn read_domain_version_at(
         if let Some(rseq) = query_pages_through_control_desc(
             connection,
             session_id,
-            index.page_count,
+            index,
             horizon,
             |page| {
                 if let Some(removals) = page.domain_removals.get(id) {
@@ -1710,7 +1642,7 @@ pub(super) fn read_domain_membership_at(
         query_pages_through_control_desc(
             connection,
             session_id,
-            index.page_count,
+            index,
             horizon,
             |page| {
                 let p = page
@@ -1752,7 +1684,7 @@ pub(super) fn read_generation_position_at(
     if pos > 0 {
         return Ok(Some(index.generation_selections[pos - 1]));
     }
-    query_pages_through_control_desc(connection, session_id, index.page_count, horizon, |page| {
+    query_pages_through_control_desc(connection, session_id, index, horizon, |page| {
         let p = page
             .generation_selections
             .partition_point(|&seq| seq <= horizon);
@@ -1790,7 +1722,7 @@ pub(super) fn max_domain_seq_at(
         let _ = query_pages_through_control_desc(
             connection,
             session_id,
-            index.page_count,
+            index,
             cap,
             |page| {
                 let mut page_best = 0_u64;
@@ -1963,12 +1895,18 @@ pub(super) fn load_merged_session_index(
             || hot.base_fact_seq != 0
             || hot.base_control_seq != 0
             || hot.spilled_queue_mutations != 0
+            || !hot.page_bounds.is_empty()
         {
             return Err(StoreError::Corrupt(
                 "unpaged session_index carries nonzero spill offsets".into(),
             ));
         }
         return Ok(hot);
+    }
+    if hot.page_bounds.len() as u64 != hot.page_count {
+        return Err(StoreError::Corrupt(
+            "session_index page_bounds length disagrees with page_count".into(),
+        ));
     }
 
     let lookahead = hot
@@ -1977,8 +1915,7 @@ pub(super) fn load_merged_session_index(
         .ok_or_else(|| StoreError::Corrupt("session index page_count overflow".into()))?;
     let mut stmt = connection
         .prepare_cached(
-            "SELECT page_seq, first_fact_seq, end_fact_seq, first_control_seq, end_control_seq,
-                    CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
+            "SELECT page_seq, CASE WHEN octet_length(page_blob) <= ?3 THEN page_blob END
              FROM session_index_pages
              WHERE session_id = ?1
              ORDER BY page_seq
@@ -1989,7 +1926,7 @@ pub(super) fn load_merged_session_index(
         .query(params![
             session_id.as_str(),
             sqlite_u64("page lookahead", lookahead)?,
-            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded page blob"),
+            i64::try_from(MAXIMUM_INDEX_PAGE_BLOB_BYTES).expect("bounded page blob"),
         ])
         .map_err(sql_error)?;
 
@@ -2043,7 +1980,10 @@ pub(super) fn load_merged_session_index(
         } else {
             (0, 0)
         };
-        if (ff, ef) != expected_ff_ef || (fc, ec) != expected_fc_ec {
+        if (ff, ef) != expected_ff_ef
+            || (fc, ec) != expected_fc_ec
+            || hot.page_bounds[pseq as usize] != (ff, ef, fc, ec)
+        {
             return Err(StoreError::Corrupt(
                 "session_index_pages SQL bounds disagree with page segments".into(),
             ));

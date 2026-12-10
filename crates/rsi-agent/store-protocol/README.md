@@ -635,3 +635,9 @@ A trusted creator can register an unseeded child before its first prompt. The
 writer verifies the captured parent Header and immediate path, then publishes
 the child and its tree entry together. An exact retry keeps the same Header.
 The saved child binds its preset and permission ceiling at creation.
+
+## Store schema version
+
+`AGENT_STORE_SCHEMA_VERSION` is `71`, matching the 5-table (`18`-column)
+compact SQLite catalog layout owned by `rsi-agent-store-sqlite`. Earlier
+schemas are refused during read-only preflight without automatic migration.

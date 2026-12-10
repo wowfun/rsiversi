@@ -1,43 +1,42 @@
 //! Explicit one-hash GC. The operation identity never authorizes a later generation.
+use super::catalog_records::{
+    self, CasDeletionRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, cd_key, ref_target_cas,
+};
 use super::{
     CasObjectRef, Connection, OptionalExtension, Result, SqliteStore, StoreError,
-    TransactionBehavior, bounded_text, cas, cas_ownership, decode_u64, params, sql_error,
-    sqlite_u64,
+    TransactionBehavior, bounded_text, cas, cas_ownership, decode_u64, optional_text, params,
+    sql_error, sqlite_u64,
 };
 use rsi_agent_store_protocol::{CasGcReceipt, CasGcTarget, MaintenanceOperationId};
 fn status(connection: &Connection, operation: &str) -> Result<Option<CasGcReceipt>> {
+    let key = cd_key(operation);
     connection
         .query_row(
-            "SELECT sha256,byte_len,generation,state FROM cas_deletions WHERE operation_id=?1",
-            [operation],
-            |row| {
-                Ok((
-                    bounded_text(row, 0, 64)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    bounded_text(row, 3, 8)?,
-                ))
-            },
+            "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+             FROM store_records WHERE record_key = ?1",
+            params![
+                key,
+                i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded CAS deletion")
+            ],
+            |row| optional_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES),
         )
         .optional()
         .map_err(sql_error)?
-        .map(|(sha256, bytes, generation, state)| {
+        .map(|raw| {
+            let record = CasDeletionRecord::decode(raw.as_deref())?;
             let object = CasObjectRef {
-                sha256,
-                byte_len: decode_u64("CAS deletion bytes", bytes)?,
+                sha256: record.sha,
+                byte_len: record.len,
             };
             object.validate()?;
-            if !matches!(state.as_str(), "deleting" | "deleted") {
-                return Err(StoreError::Corrupt("invalid CAS deletion state".into()));
-            }
             Ok(CasGcReceipt {
                 operation_id: MaintenanceOperationId::new(operation)
                     .map_err(|error| StoreError::Corrupt(error.to_string()))?,
                 target: CasGcTarget {
                     object,
-                    generation: decode_u64("CAS generation", generation)?,
+                    generation: record.generation,
                 },
-                complete: state == "deleted",
+                complete: record.st == "deleted",
             })
         })
         .transpose()
@@ -57,7 +56,7 @@ impl SqliteStore {
         }
         self.validate_references().await?;
         self.with_reader(move |connection| {
-            let mut statement = connection.prepare("SELECT sha256,byte_len,generation FROM cas_objects WHERE NOT EXISTS(SELECT 1 FROM reference_edges WHERE target_kind='cas' AND target_id=sha256) AND NOT EXISTS(SELECT 1 FROM cas_deletions d WHERE d.sha256=cas_objects.sha256 AND d.state='deleting') ORDER BY sha256 LIMIT ?1").map_err(sql_error)?;
+            let mut statement = connection.prepare("SELECT sha256,byte_len,generation FROM cas_objects WHERE NOT EXISTS(SELECT 1 FROM reference_edges WHERE target_key='1:' || sha256) AND NOT EXISTS(SELECT 1 FROM store_records d WHERE substr(d.record_key, 1, 3) = 'cd:' AND json_extract(d.payload, '$.sha') = cas_objects.sha256 AND json_extract(d.payload, '$.st') = 'deleting') ORDER BY sha256 LIMIT ?1").map_err(sql_error)?;
             let mut rows = statement.query([i64::try_from(limit).expect("bounded CAS preview limit")]).map_err(sql_error)?; let mut targets=Vec::new();
             while let Some(row)=rows.next().map_err(sql_error)? {
                 let object=CasObjectRef { sha256:bounded_text(row,0,64).map_err(sql_error)?,byte_len:decode_u64("CAS length",row.get(1).map_err(sql_error)?)? }; object.validate()?;
@@ -118,9 +117,16 @@ impl SqliteStore {
             cas_ownership::available(&transaction,&selected.object.sha256)?;
             let current=transaction.query_row("SELECT byte_len,generation FROM cas_objects WHERE sha256=?1",[&selected.object.sha256],|row| Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))).optional().map_err(sql_error)?.ok_or_else(|| StoreError::NotFound(selected.object.sha256.clone()))?;
             if decode_u64("CAS bytes",current.0)?!=selected.object.byte_len || decode_u64("CAS generation",current.1)?!=selected.generation { return Err(StoreError::Invalid("CAS publication changed".into())); }
-            let referenced=transaction.query_row("SELECT EXISTS(SELECT 1 FROM reference_edges WHERE target_kind='cas' AND target_id=?1)",[&selected.object.sha256],|row| row.get::<_,bool>(0)).map_err(sql_error)?;
+            let target_key = ref_target_cas(&selected.object.sha256);
+            let referenced=transaction.query_row("SELECT EXISTS(SELECT 1 FROM reference_edges WHERE target_key=?1)",[&target_key],|row| row.get::<_,bool>(0)).map_err(sql_error)?;
             if referenced { return Err(StoreError::Invalid("CAS object is referenced".into())); }
-            transaction.execute("INSERT INTO cas_deletions(operation_id,sha256,byte_len,generation,state) VALUES(?1,?2,?3,?4,'deleting')",params![id,selected.object.sha256,sqlite_u64("CAS bytes",selected.object.byte_len)?,sqlite_u64("CAS generation",selected.generation)?]).map_err(sql_error)?;
+            let record = CasDeletionRecord {
+                sha: selected.object.sha256.clone(),
+                len: selected.object.byte_len,
+                generation: selected.generation,
+                st: "deleting".into(),
+            };
+            transaction.execute("INSERT INTO store_records(record_key,payload) VALUES(?1,?2)",params![cd_key(&id), record.encode()?]).map_err(sql_error)?;
             transaction.commit().map_err(sql_error)?;
             Ok(())
         }).await?;
@@ -151,10 +157,16 @@ impl SqliteStore {
                     "CAS deletion publication changed".into(),
                 ));
             }
+            let completed = CasDeletionRecord {
+                sha: target.object.sha256,
+                len: target.object.byte_len,
+                generation: target.generation,
+                st: "deleted".into(),
+            };
             transaction
                 .execute(
-                    "UPDATE cas_deletions SET state='deleted' WHERE operation_id=?1",
-                    [&operation],
+                    "UPDATE store_records SET payload=?2 WHERE record_key=?1",
+                    params![catalog_records::cd_key(&operation), completed.encode()?],
                 )
                 .map_err(sql_error)?;
             let receipt = status(&transaction, &operation)?

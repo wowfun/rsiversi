@@ -139,6 +139,7 @@ async fn opening_a_locked_database_fails_before_the_driver_busy_timeout() {
     let journal = Journal::open(root.path().to_owned(), Limits::default())
         .await
         .unwrap();
+    create(&journal).await;
     journal.close().await.unwrap();
     let connection = rusqlite::Connection::open(root.path().join("observed.sqlite3")).unwrap();
     connection.execute_batch("BEGIN EXCLUSIVE").unwrap();
@@ -478,13 +479,22 @@ async fn symlink_and_hardlinked_journals_are_rejected() {
     let journal = Journal::open(root.path().to_owned(), Limits::default())
         .await
         .unwrap();
-    drop(journal);
     let alias = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(
         root.path().join("observed.sqlite3"),
         alias.path().join("observed.sqlite3"),
     )
     .unwrap();
+    // Dangling symlink must be rejected before lazy open skips validation.
+    assert_eq!(
+        Journal::open(alias.path().to_owned(), Limits::default())
+            .await
+            .unwrap_err(),
+        Error::Input
+    );
+    create(&journal).await;
+    journal.close().await.unwrap();
+    // Live symlink to the materialized private database must also be rejected.
     assert_eq!(
         Journal::open(alias.path().to_owned(), Limits::default())
             .await

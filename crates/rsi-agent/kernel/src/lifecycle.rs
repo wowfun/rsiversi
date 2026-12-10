@@ -1647,17 +1647,16 @@ impl DurabilityWait {
 }
 
 fn message_turn_id(session: &SessionId, control_seq: u64) -> TurnId {
-    const PREFIX: &str = "message-";
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use sha2::{Digest as _, Sha256};
     let mut hash = Sha256::new();
-    hash.update(b"rsi.message-turn.v1\0");
+    hash.update(b"rsi.message-turn.v2\0");
     hash.update(session.as_str().as_bytes());
-    hash.update(control_seq.to_le_bytes());
-    let mut id = String::with_capacity(PREFIX.len() + 43);
-    id.push_str(PREFIX);
-    URL_SAFE_NO_PAD.encode_string(hash.finalize(), &mut id);
-    TurnId::new(id).expect("bounded digest identity")
+    let digest = hash.finalize();
+    let tag = u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    TurnId::new(format!("message-{tag:016x}-{control_seq}"))
+        .expect("bounded session-tagged turn identity")
 }
 
 #[cfg(test)]
@@ -1666,14 +1665,14 @@ mod message_identity_tests {
     fn message_turns_remain_distinct_across_parent_and_child_control_sequences() {
         let parent = rsi_agent_session_protocol::SessionId::new("parent").unwrap();
         let child = rsi_agent_session_protocol::SessionId::new("child").unwrap();
-        assert_eq!(
-            super::message_turn_id(&parent, 3).as_str(),
-            "message-80juPMrTKDScYI7GnIprkzEplALjYDoFOQSuNsdYRgA"
-        );
-        assert_ne!(
-            super::message_turn_id(&parent, 3),
-            super::message_turn_id(&child, 3)
-        );
+        let parent_3 = super::message_turn_id(&parent, 3);
+        let parent_4 = super::message_turn_id(&parent, 4);
+        assert_eq!(parent_3, super::message_turn_id(&parent, 3));
+        assert!(parent_3.as_str().starts_with("message-"));
+        assert!(parent_3.as_str().ends_with("-3"));
+        assert_eq!(parent_3.as_str().len(), "message-".len() + 16 + "-3".len());
+        assert_eq!(&parent_3.as_str()[..25], &parent_4.as_str()[..25]);
+        assert_ne!(parent_3, super::message_turn_id(&child, 3));
         assert_ne!(
             super::message_turn_id(&child, 3),
             super::message_turn_id(&child, 4)

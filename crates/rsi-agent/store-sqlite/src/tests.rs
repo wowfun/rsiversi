@@ -317,12 +317,12 @@ async fn control_fact_cuts_survive_reopen_and_reject_corrupt_anchors() {
                 }
                 6 => {
                     connection
-                        .execute("UPDATE sessions SET control_seq = 2", [])
+                        .execute("UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', 2)", [])
                         .unwrap();
                 }
                 7 => {
                     connection
-                        .execute("UPDATE sessions SET control_seq = 4", [])
+                        .execute("UPDATE sessions SET meta_json = json_set(meta_json, '$.cs', 4)", [])
                         .unwrap();
                 }
                 _ => {
@@ -380,7 +380,7 @@ async fn cold_control_replay_scans_canonical_rows_once() {
     static SCANS: AtomicU64 = AtomicU64::new(0);
     fn trace(event: TraceEvent<'_>) {
         if let TraceEvent::Profile(statement, _) = event
-            && statement.sql().contains("session_index")
+            && statement.sql().contains("log_blob")
         {
             SCANS.fetch_add(1, Ordering::Relaxed);
         }
@@ -904,7 +904,7 @@ async fn offline_validation_pages_every_session_and_rejects_late_corruption() {
 #[test]
 fn offline_identity_pages_bound_retention_and_do_not_skip_invalid_rows() {
     let db = Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY); CREATE TABLE session_tombstones(session_id TEXT PRIMARY KEY)")
+    db.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY); CREATE TABLE store_records(record_key TEXT PRIMARY KEY, payload TEXT)")
         .unwrap();
     for index in 0..513 {
         db.execute(
@@ -944,7 +944,7 @@ fn offline_identity_pages_classify_non_text_and_invalid_utf8_as_corruption() {
         "INSERT INTO sessions VALUES (NULL)",
     ] {
         let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY); CREATE TABLE session_tombstones(session_id TEXT PRIMARY KEY)")
+        db.execute_batch("CREATE TABLE sessions (session_id TEXT PRIMARY KEY); CREATE TABLE store_records(record_key TEXT PRIMARY KEY, payload TEXT)")
             .unwrap();
         db.execute_batch(sql).unwrap();
         let result = crate::validation::session_id_page(&db, None);
@@ -1236,9 +1236,10 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
         )
         .unwrap();
     assert!(
-        ready_messages.contains("ready_timestamp_ms,session_id,ready_control_seq)>(?,?,?)"),
+        ready_messages.contains("INDEX ready_messages_by_root (<expr>=? AND <expr>>?)"),
         "{ready_messages}"
     );
+    assert!(!ready_messages.contains("TEMP B-TREE"), "{ready_messages}");
 
     let children = connection
         .query_row(
@@ -1248,7 +1249,7 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
         )
         .unwrap();
     assert!(
-        children.contains("parent_session_id=? AND session_id>?"),
+        children.contains("INDEX agent_nodes_by_parent (<expr>=? AND record_key>?)"),
         "{children}"
     );
 
@@ -1259,7 +1260,10 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
             |row| row.get::<_, String>(3),
         )
         .unwrap();
-    assert!(waiting.contains("session_id>?"), "{waiting}");
+    assert!(
+        waiting.contains("INDEX active_activations_waiting (record_key>?)"),
+        "{waiting}"
+    );
 
     let ready_roots = connection
         .query_row(
@@ -1268,7 +1272,10 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
             |row| row.get::<_, String>(3),
         )
         .unwrap();
-    assert!(ready_roots.contains("root_session_id>?"), "{ready_roots}");
+    assert!(
+        ready_roots.contains("INDEX ready_messages_by_root (<expr>>?)"),
+        "{ready_roots}"
+    );
 }
 
 #[tokio::test]
@@ -1664,9 +1671,7 @@ async fn missing_subtree_session_is_corruption() {
         .await
         .unwrap();
     store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute_batch(
-        "PRAGMA foreign_keys=OFF;
-         INSERT INTO agent_nodes VALUES ('missing-session', 'orphan-root', 'orphan-root', '[1]', 'child', '{}');
-         PRAGMA foreign_keys=ON;"
+        r#"INSERT INTO store_records (record_key, payload) VALUES ('an:missing-session', '{"r":"orphan-root","p":"orphan-root","path":"[1]","t":"child","o":"{}"}');"#
     ).unwrap();
     assert!(matches!(
         store.read_agent_subtree_snapshot(header.session_id()).await,
@@ -1678,7 +1683,7 @@ async fn missing_subtree_session_is_corruption() {
 #[cfg(unix)]
 fn schema_literals_are_compared_without_normalization() {
     for (kind, name, literal) in [
-        ("table", "active_activations", "running"),
+        ("index", "active_activations_waiting", "waiting"),
         ("index", "cas_deletions_pending", "deleting"),
     ] {
         for replacement in [
@@ -1723,7 +1728,7 @@ fn schema_literals_are_compared_without_normalization() {
 #[allow(clippy::too_many_lines)] // One cold-open scenario proves every guarded projection and transaction rollback.
 #[cfg(unix)]
 async fn cold_subtree_and_quiescence_reject_a_descendant_missing_its_indexes() {
-    for table in ["open_turns", "pending_messages", "active_activations"] {
+    for prefix in ["ot:", "pm:", "aa:"] {
         let root = private_tempdir();
         let parent = test_header("cold-proof-parent");
         let child_id = SessionId::new("cold-proof-child").unwrap();
@@ -1805,12 +1810,24 @@ async fn cold_subtree_and_quiescence_reject_a_descendant_missing_its_indexes() {
         connection
             .pragma_update(None, "foreign_keys", false)
             .unwrap();
-        connection
-            .execute(
-                &format!("DELETE FROM {table} WHERE session_id=?1"),
-                [child_id.as_str()],
-            )
-            .unwrap();
+        if prefix == "aa:" {
+            connection
+                .execute(
+                    "DELETE FROM store_records WHERE record_key = ?1",
+                    [format!("aa:{}", child_id.as_str())],
+                )
+                .unwrap();
+        } else {
+            connection
+                .execute(
+                    "DELETE FROM store_records WHERE record_key >= ?1 AND record_key < ?2",
+                    params![
+                        format!("{prefix}{}\x01", child_id.as_str()),
+                        format!("{prefix}{}\x02", child_id.as_str()),
+                    ],
+                )
+                .unwrap();
+        }
         drop(connection);
         let store = SqliteStore::open(root.path()).unwrap();
         assert!(store.header(&child_id).await.is_ok());
@@ -1879,24 +1896,24 @@ async fn subtree_snapshot_rejects_cycles_and_oversized_lineage_fields() {
         1
     );
     for (field, value) in [
-        ("task_name", "x".repeat(257)),
-        ("task_name", "invalid name".into()),
-        ("path_json", " ".repeat(4096)),
-        ("execution_owner_json", " ".repeat(4097)),
+        ("$.t", "x".repeat(257)),
+        ("$.t", "invalid name".into()),
+        ("$.path", " ".repeat(4096)),
+        ("$.o", " ".repeat(4097)),
     ] {
         let original: String = {
             let mut slot = store.test_catalog().writer.lock().unwrap();
             let writer = slot.as_mut().unwrap();
             let original = writer
                 .query_row(
-                    &format!("SELECT {field} FROM agent_nodes WHERE session_id='subtree-child'"),
+                    "SELECT payload FROM store_records WHERE record_key='an:subtree-child'",
                     [],
                     |row| row.get(0),
                 )
                 .unwrap();
             writer
                 .execute(
-                    &format!("UPDATE agent_nodes SET {field}=?1 WHERE session_id='subtree-child'"),
+                    &format!("UPDATE store_records SET payload=json_set(payload, '{field}', ?1) WHERE record_key='an:subtree-child'"),
                     [&value],
                 )
                 .unwrap();
@@ -1914,13 +1931,13 @@ async fn subtree_snapshot_rejects_cycles_and_oversized_lineage_fields() {
             .as_ref()
             .unwrap()
             .execute(
-                &format!("UPDATE agent_nodes SET {field}=?1 WHERE session_id='subtree-child'"),
+                "UPDATE store_records SET payload=?1 WHERE record_key='an:subtree-child'",
                 [&original],
             )
             .unwrap();
     }
     store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute(
-        "INSERT INTO agent_nodes VALUES ('subtree-root', 'subtree-root', 'subtree-child', '[2]', 'root', '{}')",
+        r#"INSERT INTO store_records (record_key, payload) VALUES ('an:subtree-root', '{"r":"subtree-root","p":"subtree-child","path":"[2]","t":"root","o":"{}"}');"#,
         [],
     ).unwrap();
     assert!(matches!(
@@ -2535,19 +2552,31 @@ async fn cold_control_replay_decodes_each_record_once() {
     for count in [1, 125, 250] {
         let database = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         database
-            .execute_batch("PRAGMA foreign_keys = ON; DELETE FROM pending_messages")
+            .execute_batch("PRAGMA foreign_keys = ON; DELETE FROM store_records WHERE substr(record_key, 1, 3) = 'pm:'")
             .unwrap();
         database
             .execute(
                 "WITH RECURSIVE cnt(seq) AS (
                      SELECT 1 UNION ALL SELECT seq + 2 FROM cnt WHERE seq + 2 <= 500
                  )
-                 INSERT INTO pending_messages (
-                    session_id, message_id, accepted_control_seq, root_session_id, message_source,
-                    ready_control_seq, ready_timestamp_ms, delivery, accepted_timestamp_ms,
-                    queue_slot_id, queue_timestamp_ms, queue_control_seq, has_turn_options)
-                 SELECT ?1, printf('excess-%04d', seq), seq, ?1, 'human', seq, seq,
-                        'next_turn', seq, printf('slot-%d', seq), seq, seq, 0 FROM cnt LIMIT ?2",
+                 INSERT INTO store_records (record_key, payload)
+                 SELECT 'pm:' || ?1 || char(1) || printf('excess-%04d', seq),
+                        json_object(
+                            's', ?1,
+                            'm', printf('excess-%04d', seq),
+                            'ac', seq,
+                            'r', ?1,
+                            'src', 'human',
+                            'rc', seq,
+                            'rt', seq,
+                            'd', 'next_turn',
+                            'at', seq,
+                            'qs', printf('slot-%d', seq),
+                            'qt', seq,
+                            'qc', seq,
+                            'o', json('false')
+                        )
+                 FROM cnt LIMIT ?2",
                 params![id.as_str(), count],
             )
             .unwrap();
@@ -3492,7 +3521,14 @@ async fn warm_subtree_reads_no_full_headers_and_cold_owner_corruption_is_rejecte
     );
     drop(store);
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    connection.execute("UPDATE agent_nodes SET execution_owner_json=json_set(execution_owner_json,'$.turn_id','forged')", []).unwrap();
+    connection
+        .execute(
+            "UPDATE store_records
+             SET payload = json_set(payload, '$.o', json_set(json_extract(payload, '$.o'), '$.turn_id', 'forged'))
+             WHERE substr(record_key, 1, 3) = 'an:'",
+            [],
+        )
+        .unwrap();
     drop(connection);
     let store = SqliteStore::open(root.path()).unwrap();
     assert!(matches!(
@@ -3752,7 +3788,7 @@ async fn live_index_reads_and_checkpoint_writes_use_the_session_row_for_retireme
         if let TraceEvent::Stmt(statement, _) = event
             && statement
                 .sql()
-                .starts_with("SELECT EXISTS(SELECT 1 FROM session_tombstones")
+                .starts_with("SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:'")
         {
             PROBES.fetch_add(1, Ordering::Relaxed);
         }
@@ -3810,7 +3846,7 @@ async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
     let connection = Connection::open(&database).unwrap();
     let (stored, decoded): (u32, u32) = connection
         .query_row(
-            "SELECT ckpt_encoded_bytes, ckpt_uncompressed_bytes FROM sessions WHERE session_id=?1",
+            "SELECT json_extract(meta_json, '$.ck.enc'), json_extract(meta_json, '$.ck.raw') FROM sessions WHERE session_id=?1",
             [id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -3832,9 +3868,14 @@ async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
         let (encoded_len, uncompressed_len) =
             session_log::write_checkpoint_file(&writer_root, &selected, 2, b"replacement").unwrap();
         let writer = Connection::open(database).unwrap();
+        let sql = if uncompressed_len.is_some() {
+            "UPDATE sessions SET meta_json = json_set(meta_json, '$.ck.gen', 2, '$.ck.enc', ?1, '$.ck.raw', ?2) WHERE session_id=?3"
+        } else {
+            "UPDATE sessions SET meta_json = json_remove(json_set(meta_json, '$.ck.gen', 2, '$.ck.enc', ?1), '$.ck.raw') WHERE session_id=?3"
+        };
         writer
             .execute(
-                "UPDATE sessions SET ckpt_gen=2, ckpt_encoded_bytes=?1, ckpt_uncompressed_bytes=?2 WHERE session_id=?3",
+                sql,
                 params![i64::from(encoded_len), uncompressed_len.map(i64::from), selected.as_str()],
             )
             .unwrap();
@@ -3864,7 +3905,7 @@ async fn checkpoint_length_and_body_share_a_snapshot_across_admission() {
         .unwrap();
     connection
         .execute(
-            "UPDATE sessions SET ckpt_encoded_bytes=0 WHERE session_id=?1",
+            "UPDATE sessions SET meta_json = json_set(meta_json, '$.ck.enc', 0) WHERE session_id=?1",
             [id.as_str()],
         )
         .unwrap();
@@ -3890,7 +3931,7 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
     for length in [1023, 1025] {
         connection
             .execute(
-                "UPDATE sessions SET ckpt_uncompressed_bytes=?1 WHERE session_id=?2",
+                "UPDATE sessions SET meta_json = json_set(meta_json, '$.ck.raw', ?1) WHERE session_id=?2",
                 params![length, id.as_str()],
             )
             .unwrap();
@@ -3908,7 +3949,7 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
     ] {
         connection
             .execute(
-                "UPDATE sessions SET ckpt_uncompressed_bytes=?1 WHERE session_id=?2",
+                "UPDATE sessions SET meta_json = json_set(meta_json, '$.ck.raw', ?1) WHERE session_id=?2",
                 params![length, id.as_str()],
             )
             .unwrap();
@@ -3922,7 +3963,7 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
     }
     let ckpt_gen: i64 = connection
         .query_row(
-            "SELECT ckpt_gen FROM sessions WHERE session_id=?1",
+            "SELECT json_extract(meta_json, '$.ck.gen') FROM sessions WHERE session_id=?1",
             [id.as_str()],
             |row| row.get(0),
         )
@@ -3931,7 +3972,7 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
     std::fs::write(&ckpt_path, [0x12, 0x34]).unwrap();
     connection
         .execute(
-            "UPDATE sessions SET ckpt_encoded_bytes=2, ckpt_uncompressed_bytes=1024 WHERE session_id=?1",
+            "UPDATE sessions SET meta_json = json_set(meta_json, '$.ck.enc', 2, '$.ck.raw', 1024) WHERE session_id=?1",
             [id.as_str()],
         )
         .unwrap();
@@ -3944,7 +3985,7 @@ async fn checkpoint_codec_rejects_damaged_frames_and_clears_encoding_on_raw_repl
     write_test_checkpoint(&store, &id, b"raw").await;
     let (next_gen, encoded_len, length): (i64, i64, Option<i64>) = connection
         .query_row(
-            "SELECT ckpt_gen, ckpt_encoded_bytes, ckpt_uncompressed_bytes FROM sessions WHERE session_id=?1",
+            "SELECT json_extract(meta_json, '$.ck.gen'), json_extract(meta_json, '$.ck.enc'), json_extract(meta_json, '$.ck.raw') FROM sessions WHERE session_id=?1",
             [id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -4116,7 +4157,10 @@ async fn atomic_append_reads_retirement_and_session_head_once() {
             let sql = statement.sql();
             if sql.trim_start().starts_with("SELECT") {
                 let mut reads = READS.get();
-                reads[0] += usize::from(sql.contains("FROM session_tombstones"));
+                reads[0] += usize::from(
+                    sql.contains("record_key = 'st:'")
+                        || (sql.contains("FROM store_records") && sql.contains("WHERE record_key=?1")),
+                );
                 reads[1] += usize::from(sql.contains("FROM sessions"));
                 reads[2] += usize::from(sql.contains("header_json"));
                 READS.set(reads);
@@ -4169,7 +4213,9 @@ async fn domain_reads_query_only_the_selected_keys_and_reuse_their_common_contro
     }
     fn trace(event: TraceEvent<'_>) {
         if let TraceEvent::Stmt(statement, _) = event
-            && statement.sql().contains("FROM domain_heads")
+            && statement.sql().contains("FROM store_records")
+            && (statement.sql().contains("record_key >= ?1")
+                || statement.sql().contains("record_key = ?1"))
         {
             HEAD_QUERIES.set(HEAD_QUERIES.get() + 1);
         }
@@ -4780,4 +4826,20 @@ async fn closed_45_turn_session_store_root_stays_under_80_kib_budget() {
         total_bytes < 80 * 1024,
         "45-turn closed Store root ({total_bytes} B) must stay strictly < 80 KiB"
     );
+}
+
+#[test]
+fn schema_71_has_18_total_sqlite_columns() {
+    let root = private_tempdir();
+    drop(SqliteStore::initialize(root.path()).unwrap());
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let total_columns: i64 = db
+        .query_row(
+            "SELECT SUM(ncol) FROM pragma_table_list
+             WHERE type IN ('table', 'virtual') AND name NOT LIKE 'sqlite_%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(total_columns, 18);
 }

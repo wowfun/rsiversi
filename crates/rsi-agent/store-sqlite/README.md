@@ -65,20 +65,22 @@ validated against the opened no-follow file's exact metadata identity
 cold restart, or CAS deletion evicts the entry and forces a full SHA-256
 disk verification.
 
-Schema 69 uses a hybrid durable layout combining concatenated checksummed
+Schema 71 uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints
 (`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`) and a slim `512 B`-page
-WAL SQLite catalog (`sessions.sqlite3`, using `PRAGMA synchronous = NORMAL`
-during live steps with explicit tail-seal and `PRAGMA wal_checkpoint(TRUNCATE)`
-barriers on close and maintenance). Frame 0 of each Session log stores the
-immutable `SessionHeader` as one JSON line. Each subsequent frame contains
-newline-terminated compact JSON records. Event range reads and ordinary
-appends project the log state without loading the immutable Header. Both
-append paths read the session head once in the writer transaction and
-check the expected sequences before decoding the compressed index. Fact-only
-appends require the Fact sequence. Atomic Agent appends also require the
-control sequence. The writer fetches the Header when it needs to emit Frame 0.
+WAL SQLite catalog (`sessions.sqlite3`, 5 tables totaling `18` columns under
+`PRAGMA table_list`, keeping `sessions.sqlite3` + `history.sqlite3` at `38`
+total columns, using `PRAGMA synchronous = NORMAL` during live steps with
+explicit tail-seal and `PRAGMA wal_checkpoint(TRUNCATE)` barriers on close and
+maintenance). Frame 0 of each Session log stores the immutable `SessionHeader`
+as one JSON line. Each subsequent frame contains newline-terminated compact JSON
+records. Event range reads and ordinary appends project the log state without
+loading the immutable Header. Both append paths read the session head once in
+the writer transaction and check the expected sequences before decoding the
+compressed index. Fact-only appends require the Fact sequence. Atomic Agent
+appends also require the control sequence. The writer fetches the Header when it
+needs to emit Frame 0.
 Offline verification compares that frame with the exact catalog bytes. A Fact carries
 `k` ("f"), `s` (sequence), `ms` (timestamp) and `d` (the typed body). A control carries
 `k` ("c"), `s`, `fs` (its Fact watermark), `ms` and `d`. Writers use this key
@@ -92,38 +94,57 @@ counts reconstructed protocol bytes. The control index counts stored bytes
 excluding compact envelope overhead, including any JSON body whitespace used
 by the reader's page and replay limits.
 Intra-turn appends stage small records in a
-crash-safe compressed `tail_frame` on `sessions` and seal multi-record
-checksummed Zstandard frames (`~32 KiB` uncompressed) into `.log.zst`, sharing
-an LZ77 window across repeated protocol keys while isolating large records into
-dedicated frames. Sealed log extensions and newly created checkpoints sync file
-data and newly created shard directory entries before their byte offsets or
-checkpoint generations commit in SQLite; aborted transactions and exclusive
-reopen reconcile any uncommitted log suffix from `sessions/staging`.
+crash-safe compressed `tail_frame` packed ahead of `session_index` in
+`sessions.log_blob` (`[u32_le tail_len][tail_frame][session_index]`, empty `X''`
+when both are absent) and seal multi-record checksummed Zstandard frames
+(`~512 KiB` uncompressed, using plain level `1` Zstandard below `4 KiB` raw,
+level `3` with the crate's static UTF-8 protocol/tool-schema dictionary
+`session_log_dict.txt` for hot live `tail_frame`/`session_index` blobs `>= 4 KiB`
+raw, and level `12` with `session_log_dict.txt` for cold sealed `.log.zst` frames
+`>= 4 KiB` raw) into `.log.zst`, sharing an LZ77 window across repeated
+protocol keys while isolating large records (`>= 36 KiB`) into dedicated frames. Sealed log
+extensions and newly created checkpoints sync file data and newly created shard
+directory entries before their byte offsets or checkpoint generations commit in
+SQLite; aborted transactions and exclusive reopen reconcile any uncommitted log
+suffix from `sessions/staging`. On clean Store drop on Unix after
+`PRAGMA incremental_vacuum`, `PRAGMA wal_checkpoint(TRUNCATE)`, and closing all
+SQLite connections while still holding the exclusive OS writer lease, if
+`sessions.sqlite3` is a regular file of at most `256 KiB` with no WAL present
+and its allocated filesystem blocks exceed the 4 KiB-rounded ceiling for its
+logical length (e.g., `ext4` delayed-preallocation overshoot), the Store rewrites
+the exact closed bytes via a private `0o600` sibling file (`sync_all` + atomic
+`rename`) so excess blocks are released without altering SQLite pages or rowids.
 Unix log and checkpoint creation writes through the exclusively created file
 descriptor. Store checks of an open file and its named regular entry compare
 their device and inode on Unix.
 
-Active cross-Session scheduling tables (`open_turns`, `pending_messages`,
-`active_activations`, `active_programs`, `domain_heads`,
-`agent_nodes`) hold only live operational rows. Per-Session active boundaries,
-recent mailbox metadata, Domain versions and frame-offset directories live in a
-bounded compressed `session_index` blob on `sessions` (`16 MiB` raw / `2 MiB`
-compressed symmetric admission), spilling immutable historical prefixes above
-`128 KiB` raw into `session_index_pages` so conversation length is not bounded
-by a single row. Spills move complete historical entries into a page and keep
-current activation controls in the live index. A history with no indexed
-activation controls needs no current-activation lookup to spill. Header and
-execution-owner JSON projections check the stored
-byte length in SQLite before returning the text for decoding. Page and frame
-admission validate physical extents before allocating buffers, and metadata
-batches read validated catalog scalars without
+Schema 71 maps every durable recovery and scheduling state 1-to-1 across five
+`STRICT` tables (`18` columns total):
+- `sessions` (`7` cols, `WITHOUT ROWID`): `(session_id, coordinates_key, created_at_ms, last_activity_ms, header_json, meta_json, log_blob)`. `coordinates_key` uses compact canonical JSON (`{"l":"L"|"S:<target>","p":"<path>"}`) so index entries stay inline on 512-byte SQLite pages; `header_json` stays a direct bounded column for SQLite `BYTELENARG` size checks; `meta_json` (`<= 8 KiB`) stores compact JSON scalars (`fs`, `cs`, `lb`, `ls`, `p`, `t`, `ds`, `wd`, `ck`) so metadata, activity, readiness and checkpoint-head queries never touch `log_blob`.
+- `session_index_pages` (`3` cols, `WITHOUT ROWID`): `(session_id, page_seq, page_blob)` with `FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE RESTRICT`. Each `page_blob` begins with a 32-byte little-endian `[first_fact_seq, end_fact_seq, first_control_seq, end_control_seq]` header mirrored in `SessionIndex.page_bounds` so historical Fact/control seeks resolve in `O(log P)` in memory followed by a primary-key point lookup. Settled-message index entries omit redundant default/equal queue metadata fields on write and reconstruct them on read.
+- `reference_edges` (`3` cols, `WITHOUT ROWID`): `(source_key, target_key, target_bytes)` plus `incoming_references(target_key, source_key)`. `source_key` encodes `{session_id}\x01{h|f|c}{seq:016x}` (using ASCII `0x01` / `char(1)` with `0x02` / `char(2)` exclusive upper bound so SQLite `substr()`/`instr()` never truncate on NUL); `target_key` encodes `0:{target_session_id}` (session) or `1:{sha256}` (CAS), preserving session-before-CAS lexical ordering and prefix-bounded session deletion.
+- `cas_objects` (`3` cols, with `rowid`): `(generation, sha256, byte_len)`, preserving `rowid`-cursor pagination (including negative rowids) and SQLite `BYTELENARG` checks on `octet_length(sha256)` during offline CAS inspection.
+- `store_records` (`2` cols, `WITHOUT ROWID`): `(record_key, payload)` storing active cross-Session scheduling and maintenance records under fixed 3-byte kind prefixes (`ot:` open turns, `pm:` pending messages, `an:` agent nodes, `aa:` active activations, `dh:` domain heads, `ap:` active programs, `po:` purge operations, `st:` session tombstones, `fr:` pending file reclamations, `cd:` CAS deletions) with dedicated partial/expression indexes (`WHERE substr(record_key, 1, 3) = '...'`) enforcing every uniqueness constraint and O(page) cursor seek without `TEMP B-TREE` sorts. Every `payload` read bounds `octet_length(payload)` in SQL before decoding; purge deletes Session-owned edges, pages and `store_records` rows before deleting the `sessions` row, and cold/offline validation checks that no orphaned `store_records` rows exist.
+
+Per-Session active boundaries, recent mailbox metadata, Domain versions and
+frame-offset directories live in the bounded compressed `session_index` inside
+`sessions.log_blob` (`16 MiB` raw / `2 MiB` compressed symmetric admission),
+spilling immutable historical prefixes above `128 KiB` raw into
+`session_index_pages` so conversation length is not bounded by a single row.
+Spills move complete historical entries into a page and keep current activation
+controls in the live index. A history with no indexed activation controls needs
+no current-activation lookup to spill. Header and execution-owner JSON
+projections check the stored byte length in SQLite before returning the text
+for decoding. Page and frame admission validate physical extents before
+allocating buffers, and metadata batches read validated catalog scalars without
 opening dormant Session logs. Purge and checkpoint replacement record retired
-external files in `pending_file_reclamations` under a synced catalog barrier and
-drain reader snapshot epochs before idempotent physical removal. Each row
-names one Session and file generation. Generation zero identifies the Session
-log during purge. Positive generations identify checkpoints. Under the exclusive
-writer lease, recovery removes superseded checkpoints and then clears their
-rows together. A purge acknowledges only the files selected for its operation.
+external files under `fr:` records in `store_records` under a synced catalog
+barrier and drain reader snapshot epochs before idempotent physical removal.
+Each record names one Session and file generation. Generation zero identifies
+the Session log during purge. Positive generations identify checkpoints. Under
+the exclusive writer lease, recovery removes superseded checkpoints and then
+clears their records together. A purge acknowledges only the files selected for
+its operation.
 
 Each Session row points to its latest working-directory control. The path lives
 in the canonical control. Reading a Session with a change fetches its path by
@@ -603,7 +624,7 @@ index range constraint rather than hiding it behind a nullable `OR` predicate.
 Ready-root pages seek one distinct root at a time inside one deferred reader
 transaction, reusing prepared statements for at most the page limit plus lookahead.
 Each continuation seeks the partial `ready_messages_by_root` index on
-`pending_messages` with `root_session_id > cursor`. A next-Step row has no
+`store_records` (`pm:` pending messages) with `root_session_id > cursor`. A next-Step row has no
 ready cursor. A next-Turn row stores the ready timestamp and control sequence.
 Initial delivery and promoted steering keep the original queue slot order.
 Other eligible promotions take their promotion order. Claim and discard remove

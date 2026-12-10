@@ -91,7 +91,7 @@ pub fn validate_feedback_append(
 }
 
 /// Exact `SQLite` and in-memory Store schema version.
-pub const AGENT_STORE_SCHEMA_VERSION: u32 = 70;
+pub const AGENT_STORE_SCHEMA_VERSION: u32 = 71;
 /// Maximum Facts in one atomic append.
 pub const MAXIMUM_STORE_BATCH_FACTS: usize = 512;
 /// Maximum encoded bytes in one atomic append.

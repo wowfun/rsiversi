@@ -18,9 +18,9 @@ pub struct CompactReceipt {
 pub(super) fn require_settled(connection: &Connection) -> Result<()> {
     let pending = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM purge_operations WHERE complete=0)
-                 OR EXISTS(SELECT 1 FROM cas_deletions WHERE state='deleting')
-                 OR EXISTS(SELECT 1 FROM pending_file_reclamations)",
+            "SELECT EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'po:' AND json_extract(payload, '$.c') = 0)
+                 OR EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'cd:' AND json_extract(payload, '$.st') = 'deleting')
+                 OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'fr:' AND record_key < 'fr;')",
             [],
             |row| row.get::<_, bool>(0),
         )

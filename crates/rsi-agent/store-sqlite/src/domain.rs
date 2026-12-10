@@ -1,5 +1,9 @@
 //! Canonical domain positions, revision admission and bounded historical reads.
 
+use super::catalog_records::{
+    DH_PREFIX, DomainHeadRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, dh_key, session_prefix_bounds,
+    split_session_suffix,
+};
 use super::session_index_pages::{
     PagedIndexCache, find_domain_request, max_domain_seq_at, read_domain_membership_at,
     read_domain_version_at, read_generation_position_at, turn_domain_usage,
@@ -9,7 +13,7 @@ use super::session_log::{
 };
 use super::{
     AgentControlRecord, AgentControlRecordBody, Connection, Path, Result, SessionId, StoreError,
-    decode_u64, params, sql_error, sqlite_u64,
+    params, sql_error,
 };
 use rsi_agent_session_protocol::{
     DomainIdentity, DomainRequestId, DomainRevision, DomainStateCommit,
@@ -21,55 +25,52 @@ use rsi_agent_store_protocol::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-type HeadRow = (Option<String>, i64, i64, i64, i64, i64);
-
-fn head_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HeadRow> {
-    Ok((
-        super::optional_text(row, 0, 256)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-    ))
-}
-
-fn decode_head(row: HeadRow) -> Result<StoreDomainHead> {
-    let version = u32::try_from(row.3)
-        .map_err(|_| StoreError::Corrupt("invalid domain codec version".into()))?;
-    Ok(StoreDomainHead {
-        identity: DomainIdentity::new(
-            row.0.ok_or_else(|| {
-                StoreError::Corrupt("domain identity exceeds its stored byte bound".into())
-            })?,
-            version,
-        )
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-        control_seq: decode_u64("domain control sequence", row.1)?,
-        update_index: usize::try_from(row.2)
-            .map_err(|_| StoreError::Corrupt("invalid domain update index".into()))?,
-        revision: DomainRevision::new(decode_u64("domain revision", row.4)?),
-        snapshot_bytes: usize::try_from(row.5)
-            .map_err(|_| StoreError::Corrupt("invalid domain snapshot size".into()))?,
-    })
-}
-
 pub(super) fn read_heads(
     connection: &Connection,
     session: &SessionId,
 ) -> Result<Vec<StoreDomainHead>> {
+    let (lower, upper) = session_prefix_bounds(DH_PREFIX, session.as_str());
     let mut statement = connection
-        .prepare(
-            "SELECT CASE WHEN length(CAST(domain_id AS BLOB)) <= 256 THEN domain_id END,
-                    control_seq, update_index, codec_version, revision, snapshot_bytes
-             FROM domain_heads WHERE session_id = ?1 ORDER BY domain_id LIMIT 65",
+        .prepare_cached(
+            "SELECT CASE WHEN octet_length(record_key) <= 516 THEN record_key END,
+                    CASE WHEN octet_length(payload) <= ?3 THEN payload END
+             FROM store_records
+             WHERE record_key >= ?1 AND record_key < ?2
+             ORDER BY record_key LIMIT 65",
         )
         .map_err(sql_error)?;
-    let heads = statement
-        .query_map([session.as_str()], head_row)
-        .map_err(sql_error)?
-        .map(|row| decode_head(row.map_err(sql_error)?))
-        .collect::<Result<Vec<_>>>()?;
+    let mut rows = statement
+        .query(params![
+            lower,
+            upper,
+            i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded domain head")
+        ])
+        .map_err(sql_error)?;
+    let mut heads = Vec::new();
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let key = super::optional_text(row, 0, 516)
+            .map_err(sql_error)?
+            .ok_or_else(|| {
+                StoreError::Corrupt("domain identity exceeds its stored byte bound".into())
+            })?;
+        let (_, domain_id) = split_session_suffix(&key, DH_PREFIX)?;
+        if domain_id.len() > 256 {
+            return Err(StoreError::Corrupt(
+                "domain identity exceeds its stored byte bound".into(),
+            ));
+        }
+        let payload = super::optional_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)
+            .map_err(sql_error)?;
+        let record = DomainHeadRecord::decode(payload.as_deref())?;
+        heads.push(StoreDomainHead {
+            identity: DomainIdentity::new(domain_id.to_owned(), record.2)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+            control_seq: record.0,
+            update_index: record.1,
+            revision: DomainRevision::new(record.3),
+            snapshot_bytes: record.4,
+        });
+    }
     if heads.len() > MAXIMUM_SESSION_DOMAINS {
         return Err(StoreError::Corrupt(
             "domain head count exceeds its bound".into(),
@@ -417,8 +418,8 @@ pub(super) fn insert(
     for removed in commit.removed() {
         connection
             .execute(
-                "DELETE FROM domain_heads WHERE session_id = ?1 AND domain_id = ?2",
-                params![session.as_str(), removed.id()],
+                "DELETE FROM store_records WHERE record_key = ?1",
+                [dh_key(session.as_str(), removed.id())],
             )
             .map_err(sql_error)?;
         index
@@ -439,26 +440,20 @@ pub(super) fn insert(
                 revision: head.revision.get(),
                 snapshot_bytes: head.snapshot_bytes,
             });
+        let encoded = DomainHeadRecord(
+            head.control_seq,
+            head.update_index,
+            head.identity.version(),
+            head.revision.get(),
+            head.snapshot_bytes,
+        )
+        .encode()?;
         connection
             .execute(
-                "INSERT INTO domain_heads
-                     (session_id, domain_id, control_seq, update_index, codec_version, revision, snapshot_bytes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(session_id, domain_id) DO UPDATE SET
-                     control_seq = excluded.control_seq,
-                     update_index = excluded.update_index,
-                     codec_version = excluded.codec_version,
-                     revision = excluded.revision,
-                     snapshot_bytes = excluded.snapshot_bytes",
-                params![
-                    session.as_str(),
-                    head.identity.id(),
-                    sqlite_u64("domain control sequence", head.control_seq)?,
-                    i64::try_from(head.update_index).unwrap(),
-                    i64::from(head.identity.version()),
-                    sqlite_u64("domain revision", head.revision.get())?,
-                    i64::try_from(head.snapshot_bytes).unwrap(),
-                ],
+                "INSERT INTO store_records (record_key, payload)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(record_key) DO UPDATE SET payload = excluded.payload",
+                params![dh_key(session.as_str(), head.identity.id()), encoded],
             )
             .map_err(sql_error)?;
     }

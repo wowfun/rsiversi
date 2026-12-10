@@ -19,17 +19,19 @@ fn exclusive_recovery_drains_only_superseded_checkpoint_generations() {
     crate::validation::initialize_or_validate_schema(&mut db, true).unwrap();
     let session = SessionId::new("retired-files").unwrap();
     db.execute(
-        "INSERT INTO purge_operations VALUES ('purge', '{}', '[]', '', 0, 0, 0)",
-        [],
+        "INSERT INTO store_records (record_key, payload) VALUES ('po:purge', ?1)",
+        [serde_json::json!({"req": "{}", "loc": "[]", "sha": "0".repeat(64), "c": 0, "dr": 0, "db": 0}).to_string()],
     )
     .unwrap();
-    let enqueue = |generation, operation: Option<&str>| {
+    let enqueue = |generation: u64, operation: Option<&str>| {
         db.execute(
-            "INSERT INTO pending_file_reclamations (session_id, ckpt_gen, operation_id) VALUES (?1, ?2, ?3)",
-            params![session.as_str(), generation, operation],
+            "INSERT INTO store_records (record_key, payload) VALUES (?1, ?2)",
+            params![
+                format!("fr:{}\x01{generation:016x}", session.as_str()),
+                operation.unwrap_or(""),
+            ],
         )
     };
-    assert!(enqueue(0, None).is_err());
     enqueue(0, Some("purge")).unwrap();
     enqueue(1, None).unwrap();
     enqueue(2, None).unwrap();
@@ -299,9 +301,13 @@ async fn spilling_keeps_current_activation_turn_requests_and_feedback_suffix() {
     let id = seed_session(&store, "spill-selection").await;
     store.with_writer(move |db| {
         db.execute(
-            "INSERT INTO active_activations(session_id, activation_id, phase) VALUES (?1, 'live', 'running')",
-            [id.as_str()],
-        ).unwrap();
+            "INSERT INTO store_records(record_key, payload) VALUES (?1, ?2)",
+            params![
+                format!("aa:{}", id.as_str()),
+                serde_json::json!({"a": "live", "ph": "running"}).to_string(),
+            ],
+        )
+        .unwrap();
         let mut index: SessionIndex = serde_json::from_value(serde_json::json!({
             "segments": [{"byte_offset": 1, "byte_len": 12, "raw_len": 20,
                 "first_fact_seq": 0, "first_control_seq": 1, "controls": [[0,10],[0,10]]}],
@@ -323,7 +329,7 @@ async fn spilling_keeps_current_activation_turn_requests_and_feedback_suffix() {
             "SELECT page_blob FROM session_index_pages WHERE session_id=?1 AND page_seq=0",
             [id.as_str()], |row| row.get(0),
         ).unwrap();
-        let page = decode_index_page(&bytes)?;
+        let (_bounds, page) = decode_index_page(&bytes)?;
         assert_eq!(page.queue_mutations.len(), 8000);
         assert_eq!(index.queue_mutations, BTreeMap::from([("pending".into(), 3)]));
         assert_eq!(page.activation_controls, BTreeMap::from([("old".into(), vec![1, 2])]));
@@ -351,7 +357,7 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
         store.with_writer(|connection| {
             connection.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(|event: TraceEvent<'_>| {
                 if let TraceEvent::Stmt(statement, _) = event
-                    && statement.sql() == "SELECT activation_id FROM active_activations WHERE session_id = ?1"
+                    && statement.sql().contains("FROM store_records WHERE record_key = ?1")
                 {
                     SPILL_ACTIVATION_LOOKUPS.fetch_add(1, Ordering::Relaxed);
                 }
@@ -444,7 +450,7 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
                 Some(|event: TraceEvent<'_>| {
                     if let TraceEvent::Profile(statement, _) = event {
                         let sql = statement.sql();
-                        if sql.contains("THEN tail_frame END") {
+                        if sql.contains("THEN log_blob END") {
                             LOG_READS.fetch_add(1, Ordering::Relaxed);
                         } else if sql.contains("FROM session_index_pages")
                             && sql.contains("ORDER BY page_seq")
@@ -497,29 +503,50 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
     assert_eq!(store.inner.fact_materializations.load(Ordering::SeqCst), 0);
 
     // A one-row read ending on an index-page boundary needs only the selected page.
-    let end: i64 = Connection::open(root.path().join("sessions.sqlite3"))
-        .unwrap()
-        .query_row(
-            "SELECT end_fact_seq FROM session_index_pages WHERE session_id=?1 AND first_fact_seq>0 ORDER BY page_seq LIMIT 1",
-            [id.as_str()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let end = u64::try_from(end).unwrap();
-    static SCANNED_PAGES: AtomicU64 = AtomicU64::new(0);
+    let end = {
+        let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+        let state = crate::session_log::load_any_session_log_state(&db, &id).unwrap();
+        state
+            .index
+            .page_bounds
+            .iter()
+            .find(|b| b.0 > 0)
+            .unwrap()
+            .1
+    };
+    static POINT_LOOKUPS: AtomicU64 = AtomicU64::new(0);
+    static RANGE_SCANS: AtomicU64 = AtomicU64::new(0);
     trace_readers(
         &store,
         TraceEventCodes::SQLITE_TRACE_ROW,
         Some(|event| {
             if let TraceEvent::Row(statement) = event
                 && statement.sql().contains("FROM session_index_pages")
-                && statement.sql().contains("ORDER BY page_seq")
             {
-                SCANNED_PAGES.fetch_add(1, Ordering::Relaxed);
+                if statement.sql().contains("ORDER BY page_seq") {
+                    RANGE_SCANS.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    POINT_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }),
     );
     let bytes = rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES;
+    assert_eq!(
+        store.read_facts(&id, 0, 1, bytes).await.unwrap().facts[0].seq(),
+        1
+    );
+    let first_forward = POINT_LOOKUPS.swap(0, Ordering::Relaxed);
+    assert_eq!(
+        store
+            .read_fact_window(&id, 0, 1, bytes)
+            .await
+            .unwrap()
+            .through_seq,
+        1
+    );
+    let first_window = POINT_LOOKUPS.swap(0, Ordering::Relaxed);
+    assert_eq!([first_forward, first_window], [1, 1]);
     assert_eq!(
         store
             .read_facts(&id, end - 1, 1, bytes)
@@ -529,7 +556,7 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
             .seq(),
         end
     );
-    let forward = SCANNED_PAGES.swap(0, Ordering::Relaxed);
+    let forward = POINT_LOOKUPS.swap(0, Ordering::Relaxed);
     assert_eq!(
         store
             .read_fact_window(&id, end - 1, 1, bytes)
@@ -538,7 +565,7 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
             .through_seq,
         end
     );
-    let window = SCANNED_PAGES.swap(0, Ordering::Relaxed);
+    let window = POINT_LOOKUPS.swap(0, Ordering::Relaxed);
     assert_eq!(
         store
             .read_facts_before(&id, end + 2, 1, bytes)
@@ -548,8 +575,9 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
             .seq(),
         end + 1
     );
-    let backward = SCANNED_PAGES.load(Ordering::Relaxed);
-    assert_eq!([forward, window, backward], [1, 1, 1]);
+    let backward = POINT_LOOKUPS.load(Ordering::Relaxed);
+    assert_eq!(RANGE_SCANS.load(Ordering::Relaxed), 0);
+    assert_eq!([forward, window, backward], [2, 2, 1]);
 }
 
 /// R7: `backup_closed_store` produces a complete verifiable Store copy including `.log.zst`,
@@ -746,7 +774,9 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
         .unwrap()
         .1
         .query_row(
-            "SELECT tail_frame IS NOT NULL AND log_bytes = 0 FROM sessions WHERE session_id = ?1",
+            "SELECT octet_length(log_blob) >= 4 AND substr(log_blob, 1, 4) != X'00000000'
+                AND COALESCE(json_extract(meta_json, '$.lb'), 0) = 0
+             FROM sessions WHERE session_id = ?1",
             [id_other.as_str()],
             |r| r.get(0),
         )

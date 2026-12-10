@@ -317,7 +317,7 @@ impl BlankStore {
         let mut stmt = connection
             .prepare(
                 "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)
-                     OR EXISTS(SELECT 1 FROM session_tombstones WHERE session_id = ?1)",
+                     OR EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
             )
             .map_err(sql_error)?;
         for id in ids {

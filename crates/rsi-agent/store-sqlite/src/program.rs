@@ -1,5 +1,8 @@
 //! Mechanical run membership and budget indexes; Kernel interprets lifecycle semantics.
 
+use super::catalog_records::{
+    AP_END, AP_PREFIX, ap_key, session_prefix_bounds, split_session_suffix,
+};
 use super::session_index_pages::{
     PagedIndexCache, find_program_for_creator, find_program_run, visit_program_runs_reverse,
 };
@@ -17,24 +20,28 @@ use rsi_agent_store_protocol::{
 use std::ops::ControlFlow;
 
 const OCCUPIED_MAILBOX_SQL: &str = "SELECT (SELECT COUNT(*)
-    FROM pending_messages
-    WHERE session_id=?1)
+    FROM store_records
+    WHERE record_key >= 'pm:' || ?1 || char(1)
+      AND record_key < 'pm:' || ?1 || char(2))
     + (SELECT COUNT(*)
-    FROM active_activations
-    WHERE parent_session_id=?1
-    AND completion_reserved_bytes IS NOT NULL)";
+    FROM store_records
+    WHERE substr(record_key, 1, 3) = 'aa:'
+      AND json_extract(payload, '$.p') = ?1
+      AND json_extract(payload, '$.rb') IS NOT NULL)";
 const HAS_ACTIVE_RUN_SQL: &str = "SELECT EXISTS(SELECT 1
-    FROM active_programs
-    WHERE session_id=?1)";
-const ACTIVE_RUNS_AFTER_SQL: &str = "SELECT session_id, run_id
-    FROM active_programs
-    WHERE (session_id, run_id) > (?1, ?2)
-    ORDER BY session_id, run_id
+    FROM store_records
+    WHERE record_key >= 'ap:' || ?1 || char(1)
+      AND record_key < 'ap:' || ?1 || char(2))";
+const ACTIVE_RUNS_AFTER_SQL: &str = "SELECT record_key
+    FROM store_records
+    WHERE record_key > ?1 AND record_key < ?2
+    ORDER BY record_key
     LIMIT ?3";
-const ACTIVE_RUNS_FIRST_SQL: &str = "SELECT session_id, run_id
-    FROM active_programs
-    ORDER BY session_id, run_id
-    LIMIT ?1";
+const ACTIVE_RUNS_FIRST_SQL: &str = "SELECT record_key
+    FROM store_records
+    WHERE record_key >= ?1 AND record_key < ?2
+    ORDER BY record_key
+    LIMIT ?3";
 
 fn validate_head(run: &ProgramRunId, head: &StoreProgramHead) -> Result<()> {
     if &head.run_id != run
@@ -108,8 +115,8 @@ pub(super) fn insert(
         if !next.terminal {
             connection
                 .execute(
-                    "INSERT INTO active_programs(session_id, run_id, creator_turn_id) VALUES (?1, ?2, ?3)",
-                    params![session.as_str(), run_id.as_str(), next.creator_turn_id.as_str()],
+                    "INSERT INTO store_records(record_key, payload) VALUES (?1, ?2)",
+                    params![ap_key(session.as_str(), run_id.as_str()), next.creator_turn_id.as_str()],
                 )
                 .map_err(sql_error)?;
         }
@@ -123,8 +130,8 @@ pub(super) fn insert(
         if next.terminal {
             connection
                 .execute(
-                    "DELETE FROM active_programs WHERE session_id = ?1 AND run_id = ?2",
-                    params![session.as_str(), run_id.as_str()],
+                    "DELETE FROM store_records WHERE record_key = ?1",
+                    [ap_key(session.as_str(), run_id.as_str())],
                 )
                 .map_err(sql_error)?;
         }
@@ -249,33 +256,29 @@ impl SqliteStore {
             };
             let mut statement = connection.prepare(sql).map_err(sql_error)?;
             let mut rows = if let Some(after) = after {
+                let cursor = ap_key(after.session_id.as_str(), after.run_id.as_str());
                 statement.query(params![
-                    after.session_id.as_str(),
-                    after.run_id.as_str(),
+                    cursor,
+                    AP_END,
                     sqlite_u64("program index bound", (limit + 1) as u64)?
                 ])
             } else {
-                statement.query([sqlite_u64("program index bound", (limit + 1) as u64)?])
+                statement.query(params![
+                    AP_PREFIX,
+                    AP_END,
+                    sqlite_u64("program index bound", (limit + 1) as u64)?
+                ])
             }
             .map_err(sql_error)?;
             let mut runs = Vec::new();
+            let max_key = 4 + 2 * rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
             while let Some(row) = rows.next().map_err(sql_error)? {
-                let session = bounded_text(
-                    row,
-                    0,
-                    rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
-                )
-                .map_err(sql_error)?;
-                let run = bounded_text(
-                    row,
-                    1,
-                    rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES,
-                )
-                .map_err(sql_error)?;
+                let key = bounded_text(row, 0, max_key).map_err(sql_error)?;
+                let (session, run) = split_session_suffix(&key, AP_PREFIX)?;
                 runs.push(StoreProgramCursor {
-                    session_id: SessionId::new(session)
+                    session_id: SessionId::new(session.to_owned())
                         .map_err(|e| StoreError::Corrupt(e.to_string()))?,
-                    run_id: ProgramRunId::new(run)
+                    run_id: ProgramRunId::new(run.to_owned())
                         .map_err(|e| StoreError::Corrupt(e.to_string()))?,
                 });
             }
@@ -338,8 +341,8 @@ impl SqliteStore {
                 let sum_bytes: u64 = entry.records.iter().map(|&(_, b)| b).sum();
                 let active_in_sql: bool = tx
                     .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM active_programs WHERE session_id=?1 AND run_id=?2)",
-                        params![session.as_str(), entry.head.run_id.as_str()],
+                        "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)",
+                        [ap_key(session.as_str(), entry.head.run_id.as_str())],
                         |row| row.get(0),
                     )
                     .map_err(sql_error)?;
@@ -420,18 +423,22 @@ impl Projection {
                 "program history index differs from canonical controls".into(),
             ));
         }
+        let (lower, upper) = session_prefix_bounds(AP_PREFIX, session.as_str());
         let mut statement = connection
             .prepare(
-                "SELECT run_id, creator_turn_id FROM active_programs WHERE session_id = ?1 ORDER BY run_id",
+                "SELECT record_key, payload FROM store_records
+                 WHERE record_key >= ?1 AND record_key < ?2
+                 ORDER BY record_key",
             )
             .map_err(sql_error)?;
-        let actual: Vec<(String, String)> = statement
-            .query_map([session.as_str()], |row| {
-                Ok((bounded_text(row, 0, 256)?, bounded_text(row, 1, 256)?))
-            })
-            .map_err(sql_error)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sql_error)?;
+        let mut rows = statement.query(params![lower, upper]).map_err(sql_error)?;
+        let mut actual = Vec::new();
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let key = bounded_text(row, 0, 520).map_err(sql_error)?;
+            let (_, run_id) = split_session_suffix(&key, AP_PREFIX)?;
+            let creator = bounded_text(row, 1, 256).map_err(sql_error)?;
+            actual.push((run_id.to_owned(), creator));
+        }
         let expected: Vec<(String, String)> = self
             .active
             .into_iter()

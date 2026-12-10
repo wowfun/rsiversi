@@ -6,9 +6,10 @@ impl Cache {
     pub(crate) async fn remember(&self, scope: Scope, stop: CancellationToken) -> Result<()> {
         self.run(stop, move |db| {
             let source_key = key(&scope);
+            let state_key = catalog_key(&source_key);
             if db
                 .connection
-                .query_row("SELECT 1 FROM catalog WHERE key=?1", [&source_key], |_| {
+                .query_row("SELECT 1 FROM state WHERE key=?1", [&state_key], |_| {
                     Ok(())
                 })
                 .optional()
@@ -21,7 +22,7 @@ impl Cache {
             let (count, bytes): (i64, i64) = db
                 .connection
                 .query_row(
-                    "SELECT count(*),coalesce(sum(length(CAST(scope AS BLOB))),0) FROM catalog",
+                    "SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM state WHERE key>='c:' AND key<'c;'",
                     [],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -34,20 +35,11 @@ impl Cache {
             }
             let tx = db.connection.transaction().map_err(sql)?;
             tx.execute(
-                "INSERT INTO catalog VALUES(?1,?2)",
-                params![source_key, encoded],
+                "INSERT INTO state(key,value) VALUES(?1,?2)",
+                params![state_key, encoded],
             )
             .map_err(sql)?;
-            if tx
-                .execute(
-                    "UPDATE meta SET revision=revision+1 WHERE revision<9223372036854775807",
-                    [],
-                )
-                .map_err(sql)?
-                != 1
-            {
-                return Err(ApiError::Capacity);
-            }
+            bump_meta(&tx, None)?;
             tx.commit().map_err(sql)?;
             Ok(())
         })
@@ -61,7 +53,7 @@ impl Cache {
         self.run(stop,move|db|{
             let mut retained=0usize;let mut count=0usize;
             let mut scopes=Vec::new();
-            let mut statement=db.connection.prepare("SELECT length(CAST(scope AS BLOB)),CASE WHEN length(CAST(scope AS BLOB))<=8192 THEN scope END FROM catalog ORDER BY key LIMIT 4097").map_err(sql)?;
+            let mut statement=db.connection.prepare("SELECT length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB))<=8192 THEN value END FROM state WHERE key>='c:' AND key<'c;' ORDER BY key LIMIT 4097").map_err(sql)?;
             let mut rows=statement.query([]).map_err(sql)?;
             while let Some(row)=rows.next().map_err(sql)? {
                 let length=usize::try_from(row.get::<_,i64>(0).map_err(sql)?).map_err(invalid)?;
@@ -89,8 +81,7 @@ impl Cache {
         stop: CancellationToken,
     ) -> Result<Reply> {
         self.run(stop,move|db|{
-            let revision:i64=db.connection.query_row("SELECT revision FROM meta",[],|r|r.get(0)).map_err(sql)?;
-            if revision<0{return Err(invalid("invalid content revision"));}
+            let (_, revision) = read_meta(&db.connection)?;
             let visibility=hex::encode(Sha256::digest(serde_json::to_vec(&sources.iter().map(|s|(&s.scope,&s.coverage.source,s.reference_allowed)).collect::<Vec<_>>()).map_err(invalid)?));
             let start=if let Some(cursor)=after {
                 if cursor.generation!=db.generation || cursor.revision!=revision.to_string() || cursor.caller!=caller || cursor.visibility!=visibility {return Ok(Reply::Stale{reason:"History content or visibility changed; search again".into()});}

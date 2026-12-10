@@ -7,9 +7,9 @@ mod records;
 use super::session_index_pages::PagedIndexCache;
 use super::{
     AgentControlRecord, AgentMessage, Connection, MAXIMUM_CONTEXT_CHECKPOINT_BYTES,
-    MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path, PathBuf,
-    Result, SessionFact, SessionFactBody, SessionId, StepId, StoreError, TurnId, cas, decode_u64,
-    filesystem, fs, io_error, params, sql_error, sqlite_u64,
+    MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_CONTROL_PAGE_BYTES, Path, PathBuf, Result,
+    SessionFact, SessionFactBody, SessionId, StepId, StoreError, TurnId, cas, filesystem, fs,
+    io_error, params, sql_error,
 };
 use records::{FrameRecord, iter_frame_records};
 pub(super) use records::{RawLogRecord, fact_line};
@@ -24,17 +24,17 @@ use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 
 /// Target uncompressed byte threshold at which active tail records coalesce into a sealed `.log.zst` frame.
-pub(super) const SESSION_LOG_SEAL_BYTES: usize = 32 * 1024;
+pub(super) const SESSION_LOG_SEAL_BYTES: usize = 512 * 1024;
 /// Individual records at or above this size are isolated into their own dedicated `.log.zst` frame
 /// so byte-admitted window/suffix reads never decompress an unadmitted large payload.
-pub(super) const SESSION_LOG_ISOLATE_RECORD_BYTES: usize = 8 * 1024;
+pub(super) const SESSION_LOG_ISOLATE_RECORD_BYTES: usize = 36 * 1024;
 
 /// Maximum compressed `sessions.session_index` or `session_index_pages.page_blob` size (`2 MiB`).
 pub(super) const MAXIMUM_SESSION_INDEX_BLOB_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum uncompressed `SessionIndex` or `SessionIndexPage` JSON size (`16 MiB`).
 pub(super) const MAXIMUM_SESSION_INDEX_RAW_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum compressed `sessions.tail_frame` blob size (`64 KiB`; raw tail is `<= 32 KiB`).
-const MAXIMUM_TAIL_FRAME_BLOB_BYTES: usize = 64 * 1024;
+/// Maximum compressed `sessions.tail_frame` blob size (`512 KiB`; raw tail is `<= 512 KiB`).
+pub(super) const MAXIMUM_TAIL_FRAME_BLOB_BYTES: usize = 512 * 1024;
 /// Maximum uncompressed size of any single sealed segment (`32 MiB`).
 // An oversized record is sealed alone, so one maximum Fact plus framing must fit.
 const MAXIMUM_SEGMENT_RAW_BYTES: usize = MAXIMUM_SESSION_FACT_BYTES + 64 * 1024;
@@ -162,12 +162,12 @@ pub(super) struct IndexedTurn {
 
 /// Settled (claimed or discarded) mailbox entry retained per session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SettledMessageEntryWire", into = "SettledMessageEntryWire")]
 pub(super) struct SettledMessageEntry {
     pub message_id: String,
     pub accepted_control_seq: u64,
     pub accepted_timestamp_ms: u64,
     pub delivery: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound_turn_id: Option<String>,
     pub queue_slot_id: String,
     pub queue_timestamp_ms: u64,
@@ -177,8 +177,91 @@ pub(super) struct SettledMessageEntry {
     pub has_turn_options: bool,
     pub target: MessageTarget,
     pub settled_control_seq: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discarded_reason: Option<MessageDiscardReason>,
+}
+
+fn is_default_delivery(value: &Option<String>) -> bool {
+    value.is_none()
+}
+
+#[derive(Serialize, Deserialize)]
+struct SettledMessageEntryWire {
+    message_id: String,
+    accepted_control_seq: u64,
+    accepted_timestamp_ms: u64,
+    #[serde(default, skip_serializing_if = "is_default_delivery")]
+    delivery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bound_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_slot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_timestamp_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_control_seq: Option<u64>,
+    root_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    message_source: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    has_turn_options: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<MessageTarget>,
+    settled_control_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    discarded_reason: Option<MessageDiscardReason>,
+}
+
+impl From<SettledMessageEntry> for SettledMessageEntryWire {
+    fn from(entry: SettledMessageEntry) -> Self {
+        let queue_slot_id = (entry.queue_slot_id != entry.message_id).then_some(entry.queue_slot_id);
+        let queue_timestamp_ms =
+            (entry.queue_timestamp_ms != entry.accepted_timestamp_ms).then_some(entry.queue_timestamp_ms);
+        let queue_control_seq =
+            (entry.queue_control_seq != entry.accepted_control_seq).then_some(entry.queue_control_seq);
+        let delivery = (entry.delivery != "next_turn").then_some(entry.delivery);
+        let message_source = (entry.message_source != "human").then_some(entry.message_source);
+        let target = (entry.target != MessageTarget::NextTurn).then_some(entry.target);
+        Self {
+            message_id: entry.message_id,
+            accepted_control_seq: entry.accepted_control_seq,
+            accepted_timestamp_ms: entry.accepted_timestamp_ms,
+            delivery,
+            bound_turn_id: entry.bound_turn_id,
+            queue_slot_id,
+            queue_timestamp_ms,
+            queue_control_seq,
+            root_session_id: entry.root_session_id,
+            message_source,
+            has_turn_options: entry.has_turn_options,
+            target,
+            settled_control_seq: entry.settled_control_seq,
+            discarded_reason: entry.discarded_reason,
+        }
+    }
+}
+
+impl From<SettledMessageEntryWire> for SettledMessageEntry {
+    fn from(wire: SettledMessageEntryWire) -> Self {
+        let queue_slot_id = wire.queue_slot_id.unwrap_or_else(|| wire.message_id.clone());
+        let queue_timestamp_ms = wire.queue_timestamp_ms.unwrap_or(wire.accepted_timestamp_ms);
+        let queue_control_seq = wire.queue_control_seq.unwrap_or(wire.accepted_control_seq);
+        Self {
+            message_id: wire.message_id,
+            accepted_control_seq: wire.accepted_control_seq,
+            accepted_timestamp_ms: wire.accepted_timestamp_ms,
+            delivery: wire.delivery.unwrap_or_else(|| "next_turn".to_owned()),
+            bound_turn_id: wire.bound_turn_id,
+            queue_slot_id,
+            queue_timestamp_ms,
+            queue_control_seq,
+            root_session_id: wire.root_session_id,
+            message_source: wire.message_source.unwrap_or_else(|| "human".to_owned()),
+            has_turn_options: wire.has_turn_options,
+            target: wire.target.unwrap_or(MessageTarget::NextTurn),
+            settled_control_seq: wire.settled_control_seq,
+            discarded_reason: wire.discarded_reason,
+        }
+    }
 }
 
 /// Historical domain version metadata.
@@ -222,6 +305,8 @@ pub(super) struct IndexedCommandFact {
 pub(super) struct SessionIndex {
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub page_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_bounds: Vec<(u64, u64, u64, u64)>,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub first_turn_ord: u32,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
@@ -575,13 +660,106 @@ fn validate_record_extents(
     Ok(())
 }
 
+const SESSION_LOG_ZSTD_DICT: &[u8] = include_bytes!("session_log_dict.txt");
+const SESSION_LOG_DICT_MIN_RAW_BYTES: usize = 4 * 1024;
+
+fn encoder_dict() -> &'static zstd::dict::EncoderDictionary<'static> {
+    static DICT: std::sync::OnceLock<zstd::dict::EncoderDictionary<'static>> =
+        std::sync::OnceLock::new();
+    DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(SESSION_LOG_ZSTD_DICT, 3))
+}
+
+fn sealed_encoder_dict() -> &'static zstd::dict::EncoderDictionary<'static> {
+    static DICT: std::sync::OnceLock<zstd::dict::EncoderDictionary<'static>> =
+        std::sync::OnceLock::new();
+    DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(SESSION_LOG_ZSTD_DICT, 12))
+}
+
+fn decoder_dict() -> &'static zstd::dict::DecoderDictionary<'static> {
+    static DICT: std::sync::OnceLock<zstd::dict::DecoderDictionary<'static>> =
+        std::sync::OnceLock::new();
+    DICT.get_or_init(|| zstd::dict::DecoderDictionary::copy(SESSION_LOG_ZSTD_DICT))
+}
+
+thread_local! {
+    static THREAD_PLAIN_COMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Compressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+    static THREAD_PLAIN_DECOMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+    static THREAD_DICT_COMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Compressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+    static THREAD_SEALED_DICT_COMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Compressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+    static THREAD_DICT_DECOMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(super) fn compress_frame(raw: &[u8]) -> Result<Vec<u8>> {
-    zstd::bulk::Compressor::new(3)
-        .and_then(|mut encoder| {
-            encoder.include_checksum(true)?;
-            encoder.compress(raw)
-        })
-        .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))
+    if raw.len() < SESSION_LOG_DICT_MIN_RAW_BYTES {
+        return THREAD_PLAIN_COMPRESSOR.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let encoder = match guard.as_mut() {
+                Some(existing) => existing,
+                None => {
+                    let mut created = zstd::bulk::Compressor::new(1).map_err(|error| {
+                        StoreError::Io(format!("compressing session frame: {error}"))
+                    })?;
+                    created.include_checksum(true).map_err(|error| {
+                        StoreError::Io(format!("compressing session frame: {error}"))
+                    })?;
+                    guard.insert(created)
+                }
+            };
+            encoder
+                .compress(raw)
+                .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))
+        });
+    }
+    THREAD_DICT_COMPRESSOR.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let encoder = match guard.as_mut() {
+            Some(existing) => existing,
+            None => {
+                let mut created =
+                    zstd::bulk::Compressor::with_prepared_dictionary(encoder_dict()).map_err(
+                        |error| StoreError::Io(format!("compressing session frame: {error}")),
+                    )?;
+                created
+                    .include_checksum(true)
+                    .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))?;
+                guard.insert(created)
+            }
+        };
+        encoder
+            .compress(raw)
+            .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))
+    })
+}
+
+fn compress_sealed_frame(raw: &[u8]) -> Result<Vec<u8>> {
+    if raw.len() < SESSION_LOG_DICT_MIN_RAW_BYTES {
+        return compress_frame(raw);
+    }
+    THREAD_SEALED_DICT_COMPRESSOR.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let encoder = match guard.as_mut() {
+            Some(existing) => existing,
+            None => {
+                let mut created =
+                    zstd::bulk::Compressor::with_prepared_dictionary(sealed_encoder_dict())
+                        .map_err(|error| {
+                            StoreError::Io(format!("compressing session frame: {error}"))
+                        })?;
+                created
+                    .include_checksum(true)
+                    .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))?;
+                guard.insert(created)
+            }
+        };
+        encoder
+            .compress(raw)
+            .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))
+    })
 }
 
 pub(super) fn decompress_frame(frame: &[u8], expected_len: usize) -> Result<Vec<u8>> {
@@ -591,9 +769,44 @@ pub(super) fn decompress_frame(frame: &[u8], expected_len: usize) -> Result<Vec<
             "Zstandard session frame exceeds bounded allocation limit".into(),
         ));
     }
-    let decoded = zstd::bulk::decompress(frame, expected_len).map_err(|error| {
-        StoreError::Corrupt(format!("invalid Zstandard session frame: {error}"))
-    })?;
+    let decoded = if expected_len < SESSION_LOG_DICT_MIN_RAW_BYTES {
+        THREAD_PLAIN_DECOMPRESSOR.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let decoder = match guard.as_mut() {
+                Some(existing) => existing,
+                None => {
+                    let created = zstd::bulk::Decompressor::new().map_err(|error| {
+                        StoreError::Corrupt(format!("invalid Zstandard session frame: {error}"))
+                    })?;
+                    guard.insert(created)
+                }
+            };
+            decoder.decompress(frame, expected_len).map_err(|error| {
+                StoreError::Corrupt(format!("invalid Zstandard session frame: {error}"))
+            })
+        })?
+    } else {
+        THREAD_DICT_DECOMPRESSOR.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let decoder = match guard.as_mut() {
+                Some(existing) => existing,
+                None => {
+                    let created =
+                        zstd::bulk::Decompressor::with_prepared_dictionary(decoder_dict()).map_err(
+                            |error| {
+                                StoreError::Corrupt(format!(
+                                    "invalid Zstandard session frame: {error}"
+                                ))
+                            },
+                        )?;
+                    guard.insert(created)
+                }
+            };
+            decoder.decompress(frame, expected_len).map_err(|error| {
+                StoreError::Corrupt(format!("invalid Zstandard session frame: {error}"))
+            })
+        })?
+    };
     if decoded.len() != expected_len {
         return Err(StoreError::Corrupt(
             "Zstandard session frame decoded length differs from metadata".into(),
@@ -1029,17 +1242,9 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
                 "staged session log intent digest disagrees with session_id".into(),
             ));
         }
-        let committed_log_bytes = connection
-            .query_row(
-                "SELECT log_bytes FROM sessions WHERE session_id = ?1",
-                [session_id.as_str()],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(sql_error)?
-            .map(|val| decode_u64("session log_bytes", val))
-            .transpose()?
-            .unwrap_or(0);
+        let committed_log_bytes =
+            super::catalog_records::read_session_meta(connection, session_id.as_str())?
+                .map_or(0, |meta| meta.lb);
 
         let shard = &expected_digest[..2];
         let shard_path = root.join("sessions").join(shard);
@@ -1109,6 +1314,7 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
 
 #[derive(Clone, Debug)]
 pub(super) struct SessionLogState {
+    pub meta: super::catalog_records::SessionCatalogMeta,
     pub needs_prompt_title: bool,
     pub durable_seq: u64,
     pub control_seq: u64,
@@ -1146,13 +1352,11 @@ pub(super) fn query_session_log_state(
     require_live: bool,
     check_head: impl FnOnce(u64, u64) -> Result<()>,
 ) -> Result<Option<SessionLogState>> {
-    const SQL: &str = "SELECT durable_seq, control_seq,
-            log_bytes, CASE WHEN octet_length(session_index) <= ?2 THEN session_index END,
-            tail_frame IS NOT NULL,
-            CASE WHEN octet_length(tail_frame) <= ?3 THEN tail_frame END, prompt_title IS NULL
+    const SQL: &str = "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
+            CASE WHEN octet_length(log_blob) <= ?3 THEN log_blob END
         FROM sessions WHERE session_id = ?1";
     static LIVE_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        format!("{SQL} AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = ?1)")
+        format!("{SQL} AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)")
     });
     let mut statement = connection
         .prepare_cached(if require_live { &LIVE_SQL } else { SQL })
@@ -1160,35 +1364,40 @@ pub(super) fn query_session_log_state(
     let mut rows = statement
         .query(params![
             session_id.as_str(),
-            i64::try_from(MAXIMUM_SESSION_INDEX_BLOB_BYTES).expect("bounded session index"),
-            i64::try_from(MAXIMUM_TAIL_FRAME_BLOB_BYTES).expect("bounded tail frame"),
+            i64::try_from(super::catalog_records::MAXIMUM_SESSION_META_BYTES)
+                .expect("bounded session meta"),
+            i64::try_from(super::catalog_records::MAXIMUM_LOG_BLOB_BYTES)
+                .expect("bounded log blob"),
         ])
         .map_err(sql_error)?;
     let Some(row) = rows.next().map_err(sql_error)? else {
         return Ok(None);
     };
-    let durable_seq = decode_u64("durable sequence", row.get(0).map_err(sql_error)?)?;
-    let control_seq = decode_u64("control sequence", row.get(1).map_err(sql_error)?)?;
-    check_head(durable_seq, control_seq)?;
-    let index = match row.get_ref(3).map_err(sql_error)? {
-        rusqlite::types::ValueRef::Blob(bytes) => decode_session_index(bytes)?,
+    let meta = super::catalog_records::SessionCatalogMeta::decode(
+        super::optional_text(row, 0, super::catalog_records::MAXIMUM_SESSION_META_BYTES)
+            .map_err(sql_error)?
+            .as_deref(),
+    )?;
+    check_head(meta.fs, meta.cs)?;
+    let log_blob = match row.get_ref(1).map_err(sql_error)? {
+        rusqlite::types::ValueRef::Blob(bytes) => bytes,
         rusqlite::types::ValueRef::Null => {
             return Err(StoreError::Corrupt(
-                "session_index exceeds byte bound".into(),
+                "sessions.log_blob exceeds byte bound".into(),
             ));
         }
-        _ => return Err(StoreError::Corrupt("session_index is not BLOB".into())),
+        _ => return Err(StoreError::Corrupt("sessions.log_blob is not BLOB".into())),
     };
-    let tail_frame = row.get::<_, Option<Vec<u8>>>(5).map_err(sql_error)?;
-    if tail_frame.is_none() && row.get::<_, bool>(4).map_err(sql_error)? {
-        return Err(StoreError::Corrupt("tail_frame exceeds byte bound".into()));
-    }
+    let (tail_slice, index_slice) = super::catalog_records::decode_log_blob(log_blob)?;
+    let index = decode_session_index(index_slice)?;
+    let tail_frame = tail_slice.map(<[u8]>::to_vec);
     validate_tail_meta(&index.tail, tail_frame.as_deref())?;
     Ok(Some(SessionLogState {
-        durable_seq,
-        control_seq,
-        log_bytes: decode_u64("session log byte watermark", row.get(2).map_err(sql_error)?)?,
-        needs_prompt_title: row.get(6).map_err(sql_error)?,
+        durable_seq: meta.fs,
+        control_seq: meta.cs,
+        log_bytes: meta.lb,
+        needs_prompt_title: meta.t.is_none(),
+        meta,
         index,
         tail_frame,
     }))
@@ -1388,12 +1597,12 @@ fn prepare_sealed_chunks_in_memory(
     let prev_log_bytes = *log_bytes;
     let mut frames = Vec::with_capacity(chunks.len() + usize::from(prev_log_bytes == 0));
     if *log_bytes == 0 {
-        let frame0 = compress_frame(&read_header_frame(connection, session_id)?)?;
+        let frame0 = compress_sealed_frame(&read_header_frame(connection, session_id)?)?;
         *log_bytes = frame0.len() as u64;
         frames.push(frame0);
     }
     for chunk in chunks {
-        let compressed = compress_frame(&chunk.raw)?;
+        let compressed = compress_sealed_frame(&chunk.raw)?;
         let byte_len = u32::try_from(compressed.len())
             .map_err(|_| StoreError::Invalid("compressed segment exceeds u32".into()))?;
         let raw_len = u32::try_from(chunk.raw.len())
@@ -1594,13 +1803,14 @@ fn seal_one_session_in_tx(
         session_id,
         &mut state.index,
     )?;
+    let mut meta = super::catalog_records::read_session_meta(tx, session_id.as_str())?
+        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+    meta.lb = state.log_bytes;
+    let encoded_meta = meta.encode()?;
+    let log_blob = super::catalog_records::encode_log_blob(None, &encoded_index)?;
     tx.execute(
-        "UPDATE sessions SET log_bytes = ?2, session_index = ?3, tail_frame = NULL WHERE session_id = ?1",
-        params![
-            session_id.as_str(),
-            sqlite_u64("session log bytes", state.log_bytes)?,
-            encoded_index,
-        ],
+        "UPDATE sessions SET meta_json = ?2, log_blob = ?3 WHERE session_id = ?1",
+        params![session_id.as_str(), encoded_meta, log_blob],
     )
     .map_err(sql_error)?;
     if let Some(write) = pending_write {
@@ -1622,7 +1832,9 @@ pub(super) fn seal_all_open_tails(connection: &mut Connection, root: &Path) -> R
                 .prepare(
                     "SELECT CASE WHEN length(CAST(session_id AS BLOB)) <= ?2 THEN session_id END
                      FROM sessions
-                     WHERE tail_frame IS NOT NULL AND session_id > ?1
+                     WHERE octet_length(log_blob) >= 4
+                       AND substr(log_blob, 1, 4) != X'00000000'
+                       AND session_id > ?1
                      ORDER BY session_id
                      LIMIT 64",
                 )
@@ -2710,26 +2922,41 @@ pub(super) fn pending_reclamations(
     connection: &Connection,
     operation: Option<&str>,
 ) -> Result<Vec<(SessionId, u64)>> {
-    let max_id = i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES)
-        .expect("identifier bound fits SQLite INTEGER");
+    let max_key = i64::try_from(
+        3 + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 1 + 16,
+    )
+    .expect("identifier bound fits SQLite INTEGER");
+    let op_match = operation.unwrap_or("");
     let mut statement = connection
         .prepare_cached(
-            "SELECT CASE WHEN octet_length(session_id) <= ?2 THEN session_id END, ckpt_gen
-         FROM pending_file_reclamations WHERE operation_id IS ?1 ORDER BY session_id, ckpt_gen",
+            "SELECT CASE WHEN octet_length(record_key) <= ?4 THEN record_key END
+             FROM store_records
+             WHERE record_key >= ?1 AND record_key < ?2 AND payload = ?3
+             ORDER BY record_key",
         )
         .map_err(sql_error)?;
     let mut rows = statement
-        .query(params![operation, max_id])
+        .query(params![
+            super::catalog_records::FR_PREFIX,
+            super::catalog_records::FR_END,
+            op_match,
+            max_key,
+        ])
         .map_err(sql_error)?;
     let mut pending = Vec::new();
     while let Some(row) = rows.next().map_err(sql_error)? {
-        let raw_id = row
+        let raw_key = row
             .get::<_, Option<String>>(0)
             .map_err(sql_error)?
             .ok_or_else(|| StoreError::Corrupt("session_id exceeds byte bound".into()))?;
-        let session =
-            SessionId::new(raw_id).map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        let generation = decode_u64("ckpt_gen", row.get(1).map_err(sql_error)?)?;
+        let (session_str, generation) = super::catalog_records::parse_fr_key(&raw_key)?;
+        if generation == 0 && op_match.is_empty() {
+            return Err(StoreError::Corrupt(
+                "file reclamation generation zero requires an operation_id".into(),
+            ));
+        }
+        let session = SessionId::new(session_str.to_owned())
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
         pending.push((session, generation));
     }
     Ok(pending)
@@ -2749,8 +2976,11 @@ pub(super) fn drain_null_operation_reclamations(
     }
     connection
         .execute(
-            "DELETE FROM pending_file_reclamations WHERE operation_id IS NULL",
-            [],
+            "DELETE FROM store_records WHERE record_key >= ?1 AND record_key < ?2 AND payload = ''",
+            params![
+                super::catalog_records::FR_PREFIX,
+                super::catalog_records::FR_END,
+            ],
         )
         .map_err(sql_error)
 }

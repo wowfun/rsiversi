@@ -1,17 +1,24 @@
+use super::catalog_records::{
+    MAXIMUM_RECORD_PAYLOAD_BYTES, PO_END, PO_PREFIX, ST_END, ST_PREFIX, SessionTombstoneRecord,
+    parse_ref_target, po_key, ref_source_key, ref_target_cas, ref_target_session, st_key,
+    strip_record_prefix,
+};
 use super::session_log;
 use super::{
     AgentControlRecord, Connection, MAXIMUM_STORE_CONTROL_PAGE_BYTES, OptionalExtension, Path,
     Result, SessionFact, SessionHeader, SessionId, StoreError, bounded_text, cas_ownership,
-    decode_u64, maintenance, params, read_session_header_row, sql_error, sqlite_u64, validation,
+    decode_u64, maintenance, optional_text, params, read_session_header_row, sql_error, sqlite_u64,
+    validation,
 };
 use rsi_agent_session_protocol::{DurableReference, ReferenceCollector};
 use rsi_agent_store_protocol::{control_references, fact_references, header_references};
 
 pub(super) fn available(connection: &Connection, id: &SessionId) -> Result<()> {
+    let key = st_key(id.as_str());
     let retired = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_tombstones WHERE session_id=?1)",
-            [id.as_str()],
+            "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key=?1)",
+            [&key],
             |row| row.get::<_, bool>(0),
         )
         .map_err(sql_error)?;
@@ -39,11 +46,12 @@ fn write(
     refs: Result<ReferenceCollector>,
 ) -> Result<()> {
     let refs = refs?;
+    let source = ref_source_key(id.as_str(), stream, seq)?;
     for edge in outgoing(id, &refs) {
-        let (kind, target, bytes) = match edge {
+        let (target_key, bytes) = match edge {
             DurableReference::Session(target) => {
                 available(connection, target)?;
-                ("session", target.as_str(), 0)
+                (ref_target_session(target.as_str()), 0)
             }
             DurableReference::Cas { sha256, byte_len } => {
                 cas_ownership::available(connection, sha256)?;
@@ -59,21 +67,14 @@ fn write(
                 if decode_u64("CAS reference bytes", stored)? != *byte_len {
                     return Err(StoreError::Corrupt("canonical CAS length differs".into()));
                 }
-                ("cas", sha256.as_str(), *byte_len)
+                (ref_target_cas(sha256), *byte_len)
             }
         };
         connection
             .execute(
-                "INSERT INTO reference_edges(session_id,stream,seq,target_kind,target_id,target_bytes)
-                 VALUES(?1,?2,?3,?4,?5,?6)",
-                params![
-                    id.as_str(),
-                    stream,
-                    sqlite_u64("reference sequence", seq)?,
-                    kind,
-                    target,
-                    sqlite_u64("reference bytes", bytes)?
-                ],
+                "INSERT INTO reference_edges(source_key,target_key,target_bytes)
+                 VALUES(?1,?2,?3)",
+                params![&source, &target_key, sqlite_u64("reference bytes", bytes)?],
             )
             .map_err(sql_error)?;
     }
@@ -133,19 +134,14 @@ fn verify(
     if expected.peek().is_none() {
         return Ok(0);
     }
+    let source = ref_source_key(id.as_str(), stream, seq)?;
     let mut statement = connection
         .prepare_cached(
-            "SELECT target_kind,target_id,target_bytes FROM reference_edges
-             WHERE session_id=?1 AND stream=?2 AND seq=?3 ORDER BY target_kind DESC,target_id",
+            "SELECT target_key,target_bytes FROM reference_edges
+             WHERE source_key=?1 ORDER BY target_key",
         )
         .map_err(sql_error)?;
-    let mut rows = statement
-        .query(params![
-            id.as_str(),
-            stream,
-            sqlite_u64("reference sequence", seq)?
-        ])
-        .map_err(sql_error)?;
+    let mut rows = statement.query([&source]).map_err(sql_error)?;
     let mut count = 0;
     for reference in expected {
         let (kind, target, bytes) = match reference {
@@ -156,9 +152,11 @@ fn verify(
             .next()
             .map_err(sql_error)?
             .ok_or_else(|| StoreError::Corrupt("missing canonical reference edge".into()))?;
-        if super::text::borrowed_text(row, 0, 7).map_err(sql_error)? != kind
-            || super::text::borrowed_text(row, 1, 256).map_err(sql_error)? != target
-            || decode_u64("reference bytes", row.get(2).map_err(sql_error)?)? != bytes
+        let raw_target = super::text::borrowed_text(row, 0, 260).map_err(sql_error)?;
+        let (actual_kind, actual_target) = parse_ref_target(raw_target)?;
+        if actual_kind != kind
+            || actual_target != target
+            || decode_u64("reference bytes", row.get(1).map_err(sql_error)?)? != bytes
         {
             return Err(StoreError::Corrupt(
                 "canonical reference edge differs from its source".into(),
@@ -211,7 +209,7 @@ pub(super) fn validate_all(root: &Path, connection: &Connection) -> Result<()> {
     let mut statement = connection
         .prepare(
             "SELECT session_id FROM sessions
-             WHERE session_id NOT IN (SELECT session_id FROM session_tombstones)
+             WHERE NOT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || sessions.session_id)
              ORDER BY session_id",
         )
         .map_err(sql_error)?;
@@ -300,26 +298,33 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
     validate_retirement_bindings(connection, None)?;
     let mut statement = connection
         .prepare(
-            "SELECT t.session_id, t.purged_fact_seq, t.purged_control_seq
-             FROM session_tombstones t
-             JOIN sessions s ON s.session_id = t.session_id
-             WHERE t.state = 'retiring'
-             ORDER BY t.session_id",
+            "SELECT s.session_id,
+                    CASE WHEN octet_length(t.payload) <= ?3 THEN t.payload END
+             FROM store_records t
+             JOIN sessions s ON t.record_key = 'st:' || s.session_id
+             WHERE t.record_key >= ?1 AND t.record_key < ?2
+               AND json_extract(t.payload, '$.st') = 'retiring'
+             ORDER BY t.record_key",
         )
         .map_err(sql_error)?;
-    let mut rows = statement.query([]).map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![
+            ST_PREFIX,
+            ST_END,
+            i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded tombstone")
+        ])
+        .map_err(sql_error)?;
     let mut edges = 0_u64;
     while let Some(row) = rows.next().map_err(sql_error)? {
         let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
             .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        let purged_fact = decode_u64(
-            "retiring purged Fact cursor",
-            row.get(1).map_err(sql_error)?,
+        let tombstone = SessionTombstoneRecord::decode(
+            optional_text(row, 1, MAXIMUM_RECORD_PAYLOAD_BYTES)
+                .map_err(sql_error)?
+                .as_deref(),
         )?;
-        let purged_control = decode_u64(
-            "retiring purged control cursor",
-            row.get(2).map_err(sql_error)?,
-        )?;
+        let purged_fact = tombstone.pf;
+        let purged_control = tombstone.pc;
         let state = session_log::load_any_session_log_state(connection, &id)?;
         let mut cache = super::session_index_pages::PagedIndexCache::default();
         let header = session_log::read_header_json(connection, &id)?;
@@ -450,26 +455,64 @@ pub(super) fn validate_retirement_bindings(
     connection: &Connection,
     operation: Option<&str>,
 ) -> Result<()> {
-    let sql = if operation.is_some() {
-        "SELECT operation_id FROM purge_operations WHERE operation_id=?1"
+    let operation_ids: Vec<String> = if let Some(operation) = operation {
+        let key = po_key(operation);
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)",
+                [&key],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
+        if exists {
+            vec![operation.to_owned()]
+        } else {
+            Vec::new()
+        }
     } else {
-        "SELECT operation_id FROM purge_operations WHERE ?1 IS NULL ORDER BY operation_id"
+        let mut operations = connection
+            .prepare(
+                "SELECT record_key FROM store_records
+                 WHERE record_key >= ?1 AND record_key < ?2
+                 ORDER BY record_key",
+            )
+            .map_err(sql_error)?;
+        let mut rows = operations.query(params![PO_PREFIX, PO_END]).map_err(sql_error)?;
+        let mut list = Vec::new();
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            let key = bounded_text(row, 0, 260).map_err(sql_error)?;
+            list.push(strip_record_prefix(&key, PO_PREFIX)?.to_owned());
+        }
+        list
     };
-    let mut operations = connection.prepare(sql).map_err(sql_error)?;
-    let mut rows = operations.query([operation]).map_err(sql_error)?;
-    while let Some(row) = rows.next().map_err(sql_error)? {
-        let operation = bounded_text(row, 0, 256).map_err(sql_error)?;
+    for operation in operation_ids {
         let request = maintenance::operation_request(connection, &operation)?
             .ok_or_else(|| StoreError::Corrupt("missing retirement binding".into()))?;
+        let op_key = po_key(&operation);
         let invalid: bool = connection
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM session_tombstones t JOIN purge_operations p USING(operation_id)
-                               WHERE t.operation_id=?1 AND (t.state='purged') != (p.complete=1))
-                     OR EXISTS(SELECT 1 FROM session_tombstones t JOIN sessions s USING(session_id)
-                               WHERE t.operation_id=?1 AND t.state='purged')
-                     OR EXISTS(SELECT 1 FROM pending_file_reclamations r JOIN purge_operations p USING(operation_id)
-                               WHERE r.operation_id=?1 AND p.complete=1)",
-                [&operation],
+                "SELECT EXISTS(
+                    SELECT 1 FROM store_records t
+                    JOIN store_records p ON p.record_key = ?2
+                    WHERE substr(t.record_key, 1, 3) = 'st:'
+                      AND json_extract(t.payload, '$.op') = ?1
+                      AND (json_extract(t.payload, '$.st') = 'purged') != (json_extract(p.payload, '$.c') = 1)
+                 )
+                 OR EXISTS(
+                    SELECT 1 FROM store_records t
+                    JOIN sessions s ON t.record_key = 'st:' || s.session_id
+                    WHERE substr(t.record_key, 1, 3) = 'st:'
+                      AND json_extract(t.payload, '$.op') = ?1
+                      AND json_extract(t.payload, '$.st') = 'purged'
+                 )
+                 OR EXISTS(
+                    SELECT 1 FROM store_records r
+                    JOIN store_records p ON p.record_key = ?2
+                    WHERE r.record_key >= 'fr:' AND r.record_key < 'fr;'
+                      AND r.payload = ?1
+                      AND json_extract(p.payload, '$.c') = 1
+                 )",
+                params![&operation, &op_key],
                 |row| row.get(0),
             )
             .map_err(sql_error)?;
@@ -480,7 +523,8 @@ pub(super) fn validate_retirement_bindings(
         }
         let count = connection
             .query_row(
-                "SELECT COUNT(*) FROM session_tombstones WHERE operation_id=?1",
+                "SELECT COUNT(*) FROM store_records
+                 WHERE substr(record_key, 1, 3) = 'st:' AND json_extract(payload, '$.op') = ?1",
                 [&operation],
                 |row| row.get::<_, i64>(0),
             )
@@ -490,10 +534,14 @@ pub(super) fn validate_retirement_bindings(
         }
         let locations = maintenance::operation_locations(connection, &request)?;
         for (target, location) in request.targets.into_iter().zip(locations) {
+            let tomb_key = st_key(target.session_id.as_str());
             let bound = connection
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM session_tombstones WHERE operation_id=?1 AND session_id=?2)",
-                    params![operation, target.session_id.as_str()],
+                    "SELECT EXISTS(
+                        SELECT 1 FROM store_records
+                        WHERE record_key = ?1 AND json_extract(payload, '$.op') = ?2
+                    )",
+                    params![&tomb_key, &operation],
                     |row| row.get::<_, bool>(0),
                 )
                 .map_err(sql_error)?;

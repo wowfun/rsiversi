@@ -30,7 +30,11 @@ Malformed source bodies instead leave that source unavailable without advancing
 its confirmed horizon; repairing durable truth belongs to the source owner.
 
 The index has a 1 GiB page ceiling and bounded SQLite VM work. It uses DELETE
-journaling; no second writer or database is permitted in its dedicated directory.
+journaling and a compact two-table layout (`state(key, value)` STRICT WITHOUT
+ROWID for generation/revision, catalog scopes and source coverage alongside the
+`documents` FTS5 table, `user_version = 4`, 20 total SQLite columns including
+FTS5 hidden and shadow tables); no second writer or database is permitted in its
+dedicated directory.
 Source identity participates in the FTS index, so scoped searches and resets do
 not scan unrelated documents. A reset first invalidates coverage and cursors,
 then commits deletion in batches of at most 128 documents, each with its own VM

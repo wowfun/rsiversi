@@ -108,9 +108,9 @@ async fn indexed_message_reads_query_pending_once_and_reject_a_missing_canonical
 #[tokio::test]
 async fn inspection_rejects_corrupt_scalar_text_without_filtering_pending_messages() {
     for corruption in [
-        "UPDATE pending_messages SET message_id = printf('%1000000s', '') WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET delivery = printf('%1000000s', '') WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET bound_turn_id = printf('%1000000s', '') WHERE message_id = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.m', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.d', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.bt', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
@@ -141,10 +141,10 @@ async fn inspection_rejects_corrupt_scalar_text_without_filtering_pending_messag
 #[tokio::test]
 async fn replay_rejects_missing_misrouted_or_reordered_mailbox_entries() {
     for corruption in [
-        "DELETE FROM pending_messages WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET root_session_id = 'other-root' WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET ready_timestamp_ms = NULL, ready_control_seq = NULL WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET ready_timestamp_ms = 99 WHERE message_id = 'message-2'",
+        "DELETE FROM store_records WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.r', 'other-root') WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "UPDATE store_records SET payload = json_remove(payload, '$.rt', '$.rc') WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.rt', 99) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
@@ -167,10 +167,9 @@ async fn replay_rejects_missing_misrouted_or_reordered_mailbox_entries() {
 #[tokio::test]
 async fn ready_projection_bounds_source_and_rejects_corrupt_lookahead_without_filtering() {
     for corruption in [
-        "UPDATE pending_messages SET message_source = 'unknown' WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET message_source = printf('%1000000s', '') WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET message_source = CAST(X'ff' AS TEXT) WHERE message_id = 'message-2'",
-        "UPDATE pending_messages SET ready_control_seq = -1 WHERE message_id = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.src', 'unknown') WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.src', printf('%1000000s', '')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
+        "UPDATE store_records SET payload = json_set(payload, '$.rc', -1) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-2'",
     ] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
@@ -213,7 +212,10 @@ async fn ready_projection_classifies_metadata_without_reading_message_bodies() {
         ("continuation", AgentMessageSourceKind::Continuation),
     ] {
         database
-            .execute("UPDATE pending_messages SET message_source = ?1", [encoded])
+            .execute(
+                "UPDATE store_records SET payload = json_set(payload, '$.src', ?1) WHERE substr(record_key, 1, 3) = 'pm:'",
+                [encoded],
+            )
             .unwrap();
         let page = store.list_ready_messages(&id, None, 2).await.unwrap();
         assert!(page.has_more);
@@ -250,7 +252,7 @@ async fn ready_projection_classifies_metadata_without_reading_message_bodies() {
 fn exact_schema_rejects_missing_or_changed_waiting_predicate() {
     for replacement in [
         "",
-        "CREATE INDEX active_activations_waiting ON active_activations (session_id) WHERE phase = 'running'",
+        "CREATE INDEX active_activations_waiting ON store_records (record_key) WHERE substr(record_key, 1, 3) = 'aa:' AND json_extract(payload, '$.ph') = 'running'",
     ] {
         let root = private_tempdir();
         drop(SqliteStore::initialize(root.path()).unwrap());

@@ -212,20 +212,50 @@ pub(super) fn prepare_tool_effect(
     ))
 }
 
+static EFFECT_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static EFFECT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn effect_seed() -> Result<u64> {
+    let existing = EFFECT_SEED.load(std::sync::atomic::Ordering::Acquire);
+    if existing != 0 {
+        return Ok(existing);
+    }
+    let mut entropy = [0_u8; 8];
+    getrandom::fill(&mut entropy)
+        .map_err(|error| ExecutorError::Invalid(format!("OS entropy failed: {error}")))?;
+    let candidate = match u64::from_le_bytes(entropy) {
+        0 => 1,
+        value => value,
+    };
+    match EFFECT_SEED.compare_exchange(
+        0,
+        candidate,
+        std::sync::atomic::Ordering::AcqRel,
+        std::sync::atomic::Ordering::Acquire,
+    ) {
+        Ok(_) => Ok(candidate),
+        Err(winner) => Ok(winner),
+    }
+}
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
 pub(super) fn next_effect_id() -> Result<EffectId> {
     next_effect_id_with_sample().map(|(id, _)| id)
 }
 
 pub(super) fn next_effect_id_with_sample() -> Result<(EffectId, u32)> {
-    let mut entropy = [0_u8; 16];
-    getrandom::fill(&mut entropy)
-        .map_err(|error| ExecutorError::Invalid(format!("OS entropy failed: {error}")))?;
-    let id = EffectId::new(format!("effect-{:032x}", u128::from_le_bytes(entropy)))
+    let seed = effect_seed()?;
+    let seq = EFFECT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = EffectId::new(format!("effect-{seed:016x}-{seq}"))
         .map_err(|error| ExecutorError::Invalid(error.to_string()))?;
-    Ok((
-        id,
-        u32::from_le_bytes([entropy[0], entropy[1], entropy[2], entropy[3]]),
-    ))
+    let sample = (splitmix64(seed ^ seq) >> 32) as u32;
+    Ok((id, sample))
 }
 
 pub(super) fn should_retry(

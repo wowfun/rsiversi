@@ -127,30 +127,36 @@ async fn cold_domain_reads_and_offline_verify_reject_corrupted_canonical_indexes
             0 => {
                 connection
                     .execute_batch(
-                        "UPDATE domain_heads SET snapshot_bytes = snapshot_bytes + 1 WHERE domain_id = 'a'",
+                        "UPDATE store_records SET payload = json_set(payload, '$[4]', json_extract(payload, '$[4]') + 1) WHERE record_key = 'dh:domains' || char(1) || 'a'",
                     )
                     .unwrap();
             }
             1 => {
                 connection
                     .execute_batch(
-                        "UPDATE domain_heads SET codec_version = 2 WHERE domain_id = 'a'",
+                        "UPDATE store_records SET payload = json_set(payload, '$[2]', 2) WHERE record_key = 'dh:domains' || char(1) || 'a'",
                     )
                     .unwrap();
             }
             2 => {
                 connection
-                    .execute_batch("UPDATE domain_heads SET update_index = 1 WHERE domain_id = 'a'")
+                    .execute_batch(
+                        "UPDATE store_records SET payload = json_set(payload, '$[1]', 1) WHERE record_key = 'dh:domains' || char(1) || 'a'",
+                    )
                     .unwrap();
             }
             3 => {
                 connection
-                    .execute_batch("UPDATE domain_heads SET revision = 3 WHERE domain_id = 'a'")
+                    .execute_batch(
+                        "UPDATE store_records SET payload = json_set(payload, '$[0]', 3) WHERE record_key = 'dh:domains' || char(1) || 'a'",
+                    )
                     .unwrap();
             }
             4 => {
                 connection
-                    .execute_batch("DELETE FROM domain_heads WHERE domain_id = 'a'")
+                    .execute_batch(
+                        "DELETE FROM store_records WHERE record_key = 'dh:domains' || char(1) || 'a'",
+                    )
                     .unwrap();
             }
             5 => super::log_tamper::mutate_index_json(&connection, "domains", |idx| {
@@ -232,7 +238,7 @@ async fn cold_domain_reads_and_offline_verify_reject_corrupted_canonical_indexes
             _ => {
                 connection
                     .execute_batch(
-                        "UPDATE domain_heads SET domain_id = printf('%0500000d', 1) WHERE domain_id = 'a'",
+                        "UPDATE store_records SET record_key = 'dh:domains' || char(1) || printf('%0500000d', 1) WHERE record_key = 'dh:domains' || char(1) || 'a'",
                     )
                     .unwrap();
             }

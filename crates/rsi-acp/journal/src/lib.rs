@@ -59,7 +59,12 @@ impl Journal {
         limits.validate()?;
         tokio::task::spawn_blocking(move || {
             let (path, lease) = filesystem::prepare(&root)?;
-            let connection = if path.try_exists().map_err(|_| Error::Io)? {
+            let exists = match std::fs::symlink_metadata(&path) {
+                Ok(_) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(_) => return Err(Error::Io),
+            };
+            let connection = if exists {
                 let (existing, initialized) = store::open(&path, limits)?;
                 initialized.then_some(existing)
             } else {

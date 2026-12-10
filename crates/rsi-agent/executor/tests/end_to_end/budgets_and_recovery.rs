@@ -770,7 +770,12 @@ async fn context_checkpoint_reads_only_suffix_and_corruption_falls_back_equivale
     let language_fiber = stack
         .activate_language("test.language.context-checkpoint", fixture.clone())
         .await;
-    let executor_fiber = stack.activate_executor("executor-context-checkpoint").await;
+    let executor_fiber = stack
+        .activate_executor_with_config(serde_json::json!({
+            "executor_id": "executor-context-checkpoint",
+            "checkpoint_min_facts": 1
+        }))
+        .await;
 
     let (first, first_outcome) = stack.submit_and_wait("first").await;
     assert_eq!(first_outcome, TurnOutcome::Completed);
@@ -882,7 +887,10 @@ async fn checkpoint_read_capacity_is_explicit_and_does_not_dispatch_after_histor
             .activate_language("test.language.restore-pressure", fixture.clone())
             .await;
         let executor = stack
-            .activate_executor("executor-restore-pressure-first")
+            .activate_executor_with_config(serde_json::json!({
+                "executor_id": "executor-restore-pressure-first",
+                "checkpoint_min_facts": 1,
+            }))
             .await;
         let input = if read_pressure {
             "first".to_owned()

@@ -156,7 +156,7 @@ async fn queued_claims_store_one_body_and_preserve_every_logical_reader() {
         assert_eq!(total_copies, 1);
         let sqlite_bytes: i64 = db
             .query_row(
-                "SELECT length(session_index) + COALESCE(length(tail_frame), 0) FROM sessions WHERE session_id = ?1",
+                "SELECT length(log_blob) FROM sessions WHERE session_id = ?1",
                 [header.session_id().as_str()],
                 |row| row.get(0),
             )

@@ -91,12 +91,39 @@ fn prepared_executor_charge_includes_inline_and_dynamic_config_state() {
         durability_wait_ms: default_durability_wait_ms(),
         finalization_wait_ms: default_finalization_wait_ms(),
         retained_tool_wait_ms: default_retained_tool_wait_ms(),
+        checkpoint_min_facts: default_checkpoint_min_facts(),
+        checkpoint_min_bytes: default_checkpoint_min_bytes(),
     };
 
     assert_eq!(
         executor_config_retained_bytes(&config).unwrap(),
         std::mem::size_of::<ExecutorConfig>() + config.executor_id.len()
     );
+}
+
+#[test]
+fn executor_checkpoint_thresholds_are_validated_at_their_config_owner() {
+    let defaults: ExecutorConfig = serde_json::from_value(serde_json::json!({
+        "executor_id": "executor",
+    }))
+    .unwrap();
+    assert_eq!(defaults.checkpoint_min_facts, DEFAULT_CHECKPOINT_MIN_FACTS);
+    assert_eq!(defaults.checkpoint_min_bytes, DEFAULT_CHECKPOINT_MIN_BYTES);
+    defaults.validate().unwrap();
+
+    for invalid in [
+        serde_json::json!({
+            "executor_id": "executor",
+            "checkpoint_min_facts": 0,
+        }),
+        serde_json::json!({
+            "executor_id": "executor",
+            "checkpoint_min_bytes": 0,
+        }),
+    ] {
+        let config: ExecutorConfig = serde_json::from_value(invalid).unwrap();
+        assert!(matches!(config.validate(), Err(ExecutorError::Invalid(_))));
+    }
 }
 
 #[test]
@@ -848,6 +875,8 @@ async fn terminal_publication_delegates_durable_ending_to_kernel() {
         durability_wait_ms: 1_000,
         finalization_wait_ms: 1_000,
         retained_tool_wait_ms: 1_000,
+        checkpoint_min_facts: default_checkpoint_min_facts(),
+        checkpoint_min_bytes: default_checkpoint_min_bytes(),
     };
 
     publish_terminal(&turns, &config, &claim, TurnOutcome::Completed)
@@ -882,6 +911,8 @@ async fn terminal_publication_treats_kernel_shutdown_as_driver_stop() {
         durability_wait_ms: 1_000,
         finalization_wait_ms: 1_000,
         retained_tool_wait_ms: 1_000,
+        checkpoint_min_facts: default_checkpoint_min_facts(),
+        checkpoint_min_bytes: default_checkpoint_min_bytes(),
     };
 
     assert!(matches!(
@@ -924,6 +955,8 @@ async fn nonterminal_publication_flushes_the_live_tail_when_the_fold_lags() {
         durability_wait_ms: 1_000,
         finalization_wait_ms: 1_000,
         retained_tool_wait_ms: 1_000,
+        checkpoint_min_facts: default_checkpoint_min_facts(),
+        checkpoint_min_bytes: default_checkpoint_min_bytes(),
     };
 
     let facts = publish_nonterminal_with_capacity_retry(
@@ -1087,6 +1120,8 @@ async fn checkpoint_writer_drains_a_coalesced_request_after_close() {
         ContextLimits::default(),
         context_pin(),
         rsi_agent_context::ContextBudget::default(),
+        1,
+        1,
     );
     scheduler.schedule(request.clone());
     scheduler.schedule(request.clone());
@@ -1185,6 +1220,8 @@ async fn first_fork_checkpoint_includes_the_terminal_parent_prefix() {
         ContextLimits::default(),
         context_pin(),
         rsi_agent_context::ContextBudget::default(),
+        1,
+        1,
     ));
     let checkpoint_task = tokio::spawn(run_checkpoint_writer(turns, Arc::clone(&scheduler)));
     scheduler.close();
@@ -1844,6 +1881,8 @@ async fn checkpoint_writer_preserves_failure_phase_and_declines() {
             ContextLimits::default(),
             context_pin(),
             rsi_agent_context::ContextBudget::default(),
+            1,
+            1,
         );
         assert_eq!(
             checkpoint::save_checkpoint(&turns, &request).await,
@@ -1863,6 +1902,8 @@ async fn checkpoint_writer_skips_an_unsettled_model_in_the_following_turn() {
         ContextLimits::default(),
         context_pin(),
         rsi_agent_context::ContextBudget::default(),
+        1,
+        1,
     );
     let mut facts = completed_turn_facts(prior.turn_id().clone(), "prior task");
     facts.push(Arc::new(
@@ -1886,6 +1927,244 @@ async fn checkpoint_writer_skips_an_unsettled_model_in_the_following_turn() {
         let turns: Arc<dyn TurnExecution> = fixture.clone();
         checkpoint::save_checkpoint(&turns, &request).await.unwrap();
         assert_eq!(fixture.writes.lock().unwrap().len(), expected_writes);
+    }
+}
+
+#[tokio::test]
+async fn checkpoint_writer_skips_short_histories_until_fact_or_byte_threshold_is_crossed() {
+    let (claim, _) = claim_turn("threshold-turn");
+    let facts = completed_turn_facts(claim.turn_id().clone(), "short task");
+    let total_bytes: usize = facts.iter().map(|fact| fact.encoded_len()).sum();
+    let fixture = Arc::new(CheckpointFixture {
+        facts: facts.clone(),
+        fork_facts: vec![],
+        writes: Mutex::new(vec![]),
+        fault: 0,
+    });
+    let turns: Arc<dyn TurnExecution> = fixture.clone();
+
+    // Below both default thresholds (1,024 facts / 512 KiB): no `.ckpt.zst` write.
+    let default_request = CheckpointRequest::new(
+        claim.clone(),
+        ContextLimits::default(),
+        context_pin(),
+        rsi_agent_context::ContextBudget::default(),
+        DEFAULT_CHECKPOINT_MIN_FACTS,
+        DEFAULT_CHECKPOINT_MIN_BYTES,
+    );
+    checkpoint::save_checkpoint(&turns, &default_request)
+        .await
+        .unwrap();
+    assert!(
+        fixture.writes.lock().unwrap().is_empty(),
+        "short session below fact and byte thresholds must not emit a checkpoint"
+    );
+
+    // Crossing the fact threshold writes a checkpoint even when byte threshold is higher.
+    let fact_threshold_request = CheckpointRequest::new(
+        claim.clone(),
+        ContextLimits::default(),
+        context_pin(),
+        rsi_agent_context::ContextBudget::default(),
+        facts.len() as u64,
+        total_bytes + 1,
+    );
+    checkpoint::save_checkpoint(&turns, &fact_threshold_request)
+        .await
+        .unwrap();
+    assert_eq!(fixture.writes.lock().unwrap().len(), 1);
+
+    // Clearing prior write: crossing the byte threshold writes even when fact threshold is higher.
+    fixture.writes.lock().unwrap().clear();
+    let byte_threshold_request = CheckpointRequest::new(
+        claim,
+        ContextLimits::default(),
+        context_pin(),
+        rsi_agent_context::ContextBudget::default(),
+        facts.len() as u64 + 1,
+        total_bytes,
+    );
+    checkpoint::save_checkpoint(&turns, &byte_threshold_request)
+        .await
+        .unwrap();
+    assert_eq!(fixture.writes.lock().unwrap().len(), 1);
+}
+
+#[test]
+#[ignore = "empirical cold ModelContextState recovery benchmark for checkpoint threshold calibration"]
+fn empirical_cold_context_recovery_benchmark() {
+    fn build_corpus(turns: usize) -> (SessionHeader, Vec<Arc<SessionFact>>, usize) {
+        let (claim, _) = claim_turn("bench-turn-0");
+        let header = claim.header().clone();
+        let mut facts = Vec::with_capacity(turns * 6);
+        let mut seq = 1_u64;
+        for turn in 0..turns {
+            let turn_id = TurnId::new(format!("bench-turn-{turn}")).unwrap();
+            let effect_id = EffectId::new(format!("bench-effect-{turn}")).unwrap();
+            let accepted_seq = seq;
+            facts.push(Arc::new(
+                SessionFact::new(
+                    seq,
+                    seq,
+                    SessionFactBody::TurnAccepted {
+                        reasoning_effort: None,
+                        turn_id: turn_id.clone(),
+                        text: format!("Storage corpus turn {:03}", turn + 1),
+                        model: None,
+                        sandbox: SandboxMode::WorkspaceWrite,
+                        require_approval: false,
+                    },
+                )
+                .unwrap(),
+            ));
+            seq += 1;
+            facts.push(Arc::new(entered_input_fact(turn_id.clone(), seq, accepted_seq)));
+            seq += 1;
+            facts.push(Arc::new(
+                SessionFact::new(
+                    seq,
+                    seq,
+                    SessionFactBody::ModelIntent {
+                        evidence: rsi_agent_session_protocol::RequestEvidence::Unavailable {
+                            reason: rsi_agent_session_protocol::EvidenceUnavailable::NotCaptured,
+                        },
+                        price_quote: None,
+                        purpose: rsi_agent_session_protocol::ModelPurpose::Conversation,
+                        turn_id: turn_id.clone(),
+                        effect_id: effect_id.clone(),
+                        snapshot: PreparedCallSnapshot {
+                            language_settings: None,
+                            call_id: format!("call-{turn}"),
+                            deployment_id: "test".into(),
+                            provider_family: "test".into(),
+                            capability: rsi_ai_protocol::AiCapability::Language,
+                            model: "model".into(),
+                            protocol: "test".into(),
+                            transport: "memory".into(),
+                            endpoint_fingerprint: "endpoint".into(),
+                            config_generation: 1,
+                            credential_source: None,
+                            retry_policy: rsi_ai_protocol::RetryPolicy::default(),
+                        },
+                    },
+                )
+                .unwrap(),
+            ));
+            seq += 1;
+            facts.push(Arc::new(
+                SessionFact::new(
+                    seq,
+                    seq,
+                    SessionFactBody::ModelStarted {
+                        turn_id: turn_id.clone(),
+                        effect_id: effect_id.clone(),
+                    },
+                )
+                .unwrap(),
+            ));
+            seq += 1;
+            let answer = format!(
+                "Reviewed: Storage corpus turn {:03}. Summary of workspace checks and verified file state for step {turn}.",
+                turn + 1
+            );
+            facts.push(Arc::new(
+                SessionFact::new(
+                    seq,
+                    seq,
+                    SessionFactBody::ModelAttemptSettled {
+                        turn_id: turn_id.clone(),
+                        effect_id,
+                        purpose: rsi_agent_session_protocol::ModelEventPurpose::Conversation,
+                        attempt: rsi_agent_session_protocol::ModelAttemptLog::from_events(
+                            [
+                                LanguageEvent::ContentStarted {
+                                    index: 0,
+                                    content: rsi_ai_protocol::ContentStart::Text,
+                                },
+                                LanguageEvent::ContentDelta {
+                                    index: 0,
+                                    delta: rsi_ai_protocol::ContentDelta::Text(answer),
+                                },
+                                LanguageEvent::ContentFinished { index: 0 },
+                                LanguageEvent::Finished {
+                                    reason: FinishReason::Stop,
+                                    replay: None,
+                                },
+                            ]
+                            .into_iter()
+                            .map(|event| (0, event)),
+                            true,
+                        )
+                        .unwrap(),
+                    },
+                )
+                .unwrap(),
+            ));
+            seq += 1;
+            facts.push(Arc::new(
+                SessionFact::new(
+                    seq,
+                    seq,
+                    SessionFactBody::TurnTerminal {
+                        turn_id,
+                        outcome: TurnOutcome::Completed,
+                        result: None,
+                    },
+                )
+                .unwrap(),
+            ));
+            seq += 1;
+        }
+        let encoded_bytes: usize = facts.iter().map(|fact| fact.encoded_len()).sum();
+        (header, facts, encoded_bytes)
+    }
+
+    let builder = context_pin().context_builder();
+    for turns in [45_usize, 240_usize] {
+        let (header, facts, encoded_bytes) = build_corpus(turns);
+        let mut replay_us = Vec::new();
+        let mut replay_peak_bytes = 0_usize;
+        let mut ckpt_bytes = None;
+        for _ in 0..7 {
+            let budget = rsi_agent_context::ContextBudget::default();
+            let start = std::time::Instant::now();
+            let mut state =
+                ModelContextState::open(builder.clone(), header.clone(), ContextLimits::default(), budget.clone())
+                    .unwrap();
+            state.ingest(ContextPage::Canonical(&facts)).unwrap();
+            let elapsed = start.elapsed().as_micros();
+            replay_peak_bytes = replay_peak_bytes.max(budget.used());
+            replay_us.push(elapsed);
+            if ckpt_bytes.is_none() {
+                ckpt_bytes = Some(state.checkpoint().unwrap());
+            }
+        }
+        replay_us.sort_unstable();
+        let ckpt = ckpt_bytes.unwrap();
+        let mut restore_us = Vec::new();
+        let mut restore_peak_bytes = 0_usize;
+        for _ in 0..7 {
+            let budget = rsi_agent_context::ContextBudget::default();
+            let start = std::time::Instant::now();
+            let mut state =
+                ModelContextState::open(builder.clone(), header.clone(), ContextLimits::default(), budget.clone())
+                    .unwrap();
+            state.restore(&ckpt).unwrap();
+            let elapsed = start.elapsed().as_micros();
+            restore_peak_bytes = restore_peak_bytes.max(budget.used());
+            restore_us.push(elapsed);
+        }
+        restore_us.sort_unstable();
+        eprintln!(
+            "COLD_RECOVERY turns={turns} facts={} encoded_bytes={} replay_median_us={} replay_peak_bytes={} ckpt_raw_bytes={} restore_median_us={} restore_peak_bytes={}",
+            facts.len(),
+            encoded_bytes,
+            replay_us[replay_us.len() / 2],
+            replay_peak_bytes,
+            ckpt.len(),
+            restore_us[restore_us.len() / 2],
+            restore_peak_bytes
+        );
     }
 }
 

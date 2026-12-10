@@ -2399,6 +2399,8 @@ impl Driver {
             self.context_limits(),
             composition.clone(),
             self.context_budget.clone(),
+            self.config.checkpoint_min_facts,
+            self.config.checkpoint_min_bytes,
         ));
     }
 

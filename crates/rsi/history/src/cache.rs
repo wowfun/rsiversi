@@ -80,9 +80,66 @@ fn initial(source: ReferenceSource) -> Coverage {
         has_more: true,
     }
 }
+const STATE_META_KEY: &str = "m";
+
+fn catalog_key(source_key: &str) -> String {
+    format!("c:{source_key}")
+}
+
+fn source_state_key(source_key: &str) -> String {
+    format!("s:{source_key}")
+}
+
+fn read_meta(connection: &Connection) -> Result<(String, i64)> {
+    let encoded: Option<String> = connection
+        .query_row(
+            "SELECT CASE WHEN length(CAST(value AS BLOB))<=128 THEN value END FROM state WHERE key=?1",
+            [STATE_META_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?
+        .flatten();
+    let Some(encoded) = encoded else {
+        return Err(invalid("invalid cache generation record"));
+    };
+    let (generation, revision): (String, i64) = serde_json::from_str(&encoded).map_err(invalid)?;
+    if revision < 0 {
+        return Err(invalid("invalid cache revision"));
+    }
+    if generation.len() != 32
+        || !generation
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(invalid("invalid cache generation"));
+    }
+    Ok((generation, revision))
+}
+
+fn write_meta(connection: &Connection, generation: &str, revision: i64) -> Result<()> {
+    let encoded = serde_json::to_string(&(generation, revision)).map_err(invalid)?;
+    connection
+        .execute(
+            "INSERT INTO state(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![STATE_META_KEY, encoded],
+        )
+        .map_err(sql)?;
+    Ok(())
+}
+
+fn bump_meta(connection: &Connection, next_generation: Option<&str>) -> Result<String> {
+    let (current_generation, revision) = read_meta(connection)?;
+    let next_revision = revision.checked_add(1).ok_or(ApiError::Capacity)?;
+    let generation = next_generation.unwrap_or(&current_generation);
+    write_meta(connection, generation, next_revision)?;
+    Ok(generation.to_owned())
+}
+
 fn load(connection: &Connection, key: &str, source: ReferenceSource) -> Result<Coverage> {
+    let state_key = source_state_key(key);
     let row: Option<(i64, Option<String>)> = connection.query_row(
-        "SELECT length(CAST(coverage AS BLOB)),CASE WHEN length(CAST(coverage AS BLOB)) BETWEEN 1 AND 8192 THEN coverage END FROM sources WHERE key=?1", [key], |row| Ok((row.get(0)?, row.get(1)?))).optional().map_err(sql)?;
+        "SELECT length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB)) BETWEEN 1 AND 8192 THEN value END FROM state WHERE key=?1", [&state_key], |row| Ok((row.get(0)?, row.get(1)?))).optional().map_err(sql)?;
     let Some((length, bytes)) = row else {
         return Ok(initial(source));
     };
@@ -126,15 +183,13 @@ fn open(path: &Path) -> Result<Connection> {
         .map_err(sql)?;
     Ok(connection)
 }
-const SCHEMA: &str = "CREATE TABLE meta(generation TEXT NOT NULL,revision INTEGER NOT NULL);CREATE TABLE catalog(key TEXT PRIMARY KEY,scope TEXT NOT NULL CHECK(length(CAST(scope AS BLOB))<=8192));CREATE TABLE sources(key TEXT PRIMARY KEY,coverage TEXT NOT NULL CHECK(length(coverage)<=8192));CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=3;";
+const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=4;";
 
 fn schema(connection: &Connection) -> Result<String> {
     let transaction = connection.unchecked_transaction().map_err(sql)?;
     transaction.execute_batch(SCHEMA).map_err(sql)?;
     let generation = generation()?;
-    transaction
-        .execute("INSERT INTO meta VALUES (?1,0)", [&generation])
-        .map_err(sql)?;
+    write_meta(&transaction, &generation, 0)?;
     transaction.commit().map_err(sql)?;
     Ok(generation)
 }
@@ -148,7 +203,7 @@ fn valid(connection: &Connection) -> Result<String> {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(sql)?;
-    if version != 3 {
+    if version != 4 {
         return Err(invalid("obsolete history cache"));
     }
     // Inspect only bounded schema metadata, never the FTS contents on startup.
@@ -166,26 +221,7 @@ fn valid(connection: &Connection) -> Result<String> {
     if layout(connection)? != layout(&expected)? {
         return Err(invalid("obsolete history cache schema"));
     }
-    let revision: i64 = connection
-        .query_row("SELECT revision FROM meta LIMIT 1", [], |row| row.get(0))
-        .map_err(sql)?;
-    if revision < 0 {
-        return Err(invalid("invalid cache revision"));
-    }
-    let generations = connection.prepare("SELECT CASE WHEN length(CAST(generation AS BLOB))=32 THEN generation END FROM meta LIMIT 2").map_err(sql)?
-        .query_map([], |row| row.get::<_, Option<String>>(0)).map_err(sql)?
-        .collect::<std::result::Result<Vec<_>, _>>().map_err(sql)?;
-    let [Some(generation)] = generations.as_slice() else {
-        return Err(invalid("invalid cache generation record"));
-    };
-    let generation = generation.clone();
-    if generation.len() != 32
-        || !generation
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(invalid("invalid cache generation"));
-    }
+    let (generation, _) = read_meta(connection)?;
     Ok(generation)
 }
 fn source_match(key: &str) -> String {
@@ -193,19 +229,11 @@ fn source_match(key: &str) -> String {
 }
 fn clear_source(db: &mut Database, key: &str, stop: &CancellationToken) -> Result<()> {
     let next = generation()?;
+    let state_key = source_state_key(key);
     let tx = db.connection.transaction().map_err(sql)?;
-    tx.execute("DELETE FROM sources WHERE key=?1", [key])
+    tx.execute("DELETE FROM state WHERE key=?1", [&state_key])
         .map_err(sql)?;
-    if tx
-        .execute(
-            "UPDATE meta SET generation=?1,revision=revision+1 WHERE revision<9223372036854775807",
-            [&next],
-        )
-        .map_err(sql)?
-        != 1
-    {
-        return Err(ApiError::Capacity);
-    }
+    bump_meta(&tx, Some(&next))?;
     tx.commit().map_err(sql)?;
     db.generation = next;
     loop {
@@ -412,11 +440,12 @@ impl Cache {
         for document in batch.documents {tx.execute("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)",params![document.text,key,serde_json::to_string(&document.hit).map_err(invalid)?]).map_err(sql)?;}
         let coverage=Coverage{source:previous.source.clone(),indexed_through:batch.through.to_string(),observed_through:batch.horizon.to_string(),omissions:rsi_history_api::decimal(&previous.omissions)?.checked_add(batch.omissions).ok_or_else(||invalid("history omission count exhausted"))?.to_string(),has_more:batch.has_more};coverage.validate()?;
         if !has_documents && coverage == previous { return Ok(Reply::Coverage { coverage }); }
-        let count:i64=tx.query_row("SELECT count(*) FROM sources",[],|row|row.get(0)).map_err(invalid)?;
-        if count>=4096 && tx.query_row("SELECT 1 FROM sources WHERE key=?1",[&key],|_|Ok(())).optional().map_err(invalid)?.is_none(){return Err(ApiError::Capacity);}
-        tx.execute("INSERT INTO sources(key,coverage) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET coverage=excluded.coverage",params![key,serde_json::to_string(&coverage).map_err(invalid)?]).map_err(sql)?;
+        let state_key = source_state_key(&key);
+        let count:i64=tx.query_row("SELECT count(*) FROM state WHERE key>='s:' AND key<'s;'",[],|row|row.get(0)).map_err(invalid)?;
+        if count>=4096 && tx.query_row("SELECT 1 FROM state WHERE key=?1",[&state_key],|_|Ok(())).optional().map_err(invalid)?.is_none(){return Err(ApiError::Capacity);}
+        tx.execute("INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![state_key,serde_json::to_string(&coverage).map_err(invalid)?]).map_err(sql)?;
         let next=generation()?;
-        if tx.execute("UPDATE meta SET generation=?1,revision=revision+1 WHERE revision<9223372036854775807",[&next]).map_err(sql)?!=1{return Err(ApiError::Capacity);}
+        bump_meta(&tx, Some(&next))?;
         tx.commit().map_err(sql)?;db.generation=next;Ok(Reply::Coverage{coverage})
     }).await
     }
@@ -740,10 +769,10 @@ mod tests {
             let pages:i64=db.connection.pragma_query_value(None,"page_count",|row|row.get(0)).map_err(invalid)?;
             db.connection.pragma_update(None,"max_page_count",pages+2).map_err(invalid)?;
             let tx=db.connection.transaction().map_err(sql)?;
-            tx.execute("INSERT INTO sources VALUES('quota','pending')",[]).map_err(invalid)?;
+            tx.execute("INSERT INTO state VALUES('s:quota','pending')",[]).map_err(invalid)?;
             assert!(tx.execute("INSERT INTO documents(body,source,metadata) VALUES(hex(zeroblob(1048576)),'quota','{}')",[]).is_err());
             drop(tx);
-            let count:i64=db.connection.query_row("SELECT count(*) FROM sources WHERE key='quota'",[],|row|row.get(0)).map_err(invalid)?;
+            let count:i64=db.connection.query_row("SELECT count(*) FROM state WHERE key='s:quota'",[],|row|row.get(0)).map_err(invalid)?;
             assert_eq!(count,0,"failed index mutation must not advance durable coverage");
             Ok(())
         }).await.unwrap();
@@ -792,5 +821,64 @@ mod tests {
         rebuilt.close().await;
         let connection = Connection::open(path.join("history.sqlite3")).unwrap();
         assert!(valid(&connection).is_ok());
+    }
+
+    #[tokio::test]
+    async fn schema_uses_20_total_sqlite_columns_and_rebuilds_version_3_caches() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cache");
+        // Establish the private 0o700 cache directory and 0o600 database file first.
+        let initial = Cache::open(path.clone()).await.unwrap();
+        initial
+            .run(CancellationToken::new(), |db| valid(&db.connection))
+            .await
+            .unwrap();
+        initial.close().await;
+        // Overwrite with a legacy user_version=3 cache and confirm automatic rebuild to user_version=4.
+        {
+            let legacy = Connection::open(path.join("history.sqlite3")).unwrap();
+            legacy
+                .execute_batch(
+                    "DROP TABLE state; DROP TABLE documents; PRAGMA page_size=4096; CREATE TABLE meta(generation TEXT NOT NULL,revision INTEGER NOT NULL); INSERT INTO meta VALUES('00000000000000000000000000000000',0); PRAGMA user_version=3;",
+                )
+                .unwrap();
+        }
+        let cache = Cache::open(path.clone()).await.unwrap();
+        let (version, visible_cols, total_cols) = cache
+            .run(CancellationToken::new(), |db| {
+                let version: u32 = db
+                    .connection
+                    .pragma_query_value(None, "user_version", |row| row.get(0))
+                    .map_err(sql)?;
+                let mut stmt = db
+                    .connection
+                    .prepare(
+                        "SELECT type, ncol FROM pragma_table_list WHERE type IN ('table','virtual','shadow') AND name NOT LIKE 'sqlite_%'",
+                    )
+                    .map_err(sql)?;
+                let (mut visible, mut total) = (0_i64, 0_i64);
+                let mut rows = stmt.query([]).map_err(sql)?;
+                while let Some(row) = rows.next().map_err(sql)? {
+                    let kind: String = row.get(0).map_err(sql)?;
+                    let ncol: i64 = row.get(1).map_err(sql)?;
+                    total += ncol;
+                    if kind != "shadow" {
+                        visible += ncol;
+                    }
+                }
+                Ok((version, visible, total))
+            })
+            .await
+            .unwrap();
+        assert_eq!(version, 4);
+        assert_eq!(
+            visible_cols, 7,
+            "history.sqlite3 must have 7 table/virtual columns (state=2 + documents FTS5=5)"
+        );
+        assert_eq!(
+            total_cols, 20,
+            "history.sqlite3 must have 20 total columns including FTS5 shadow tables"
+        );
+        cache.close().await;
     }
 }

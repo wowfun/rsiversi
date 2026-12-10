@@ -91,7 +91,10 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     let connection = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     let corrupt = "x".repeat(OVERSIZED);
     connection
-        .execute("UPDATE open_turns SET turn_id = ?1", [&corrupt])
+        .execute(
+            "UPDATE store_records SET payload = ?1 WHERE substr(record_key, 1, 3) = 'ot:'",
+            [&corrupt],
+        )
         .unwrap();
     drop(corrupt);
     drop(connection);
@@ -299,19 +302,31 @@ async fn excessive_ready_rows_do_not_grow_aggregate_peak() {
     for count in [1, 125, 250] {
         let database = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         database
-            .execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM pending_messages")
+            .execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM store_records WHERE substr(record_key, 1, 3) = 'pm:'")
             .unwrap();
         database
             .execute(
                 "WITH RECURSIVE cnt(seq) AS (
                      SELECT 1 UNION ALL SELECT seq + 2 FROM cnt WHERE seq + 2 <= 500
                  )
-                 INSERT INTO pending_messages (
-                    session_id, message_id, accepted_control_seq, root_session_id, message_source,
-                    ready_control_seq, ready_timestamp_ms, delivery, accepted_timestamp_ms,
-                    queue_slot_id, queue_timestamp_ms, queue_control_seq, has_turn_options)
-                 SELECT ?1, printf('excess-%04d', seq), seq, ?1, 'human', seq, seq,
-                        'next_turn', seq, printf('slot-%d', seq), seq, seq, 0 FROM cnt LIMIT ?2",
+                 INSERT INTO store_records (record_key, payload)
+                 SELECT 'pm:' || ?1 || char(1) || printf('excess-%04d', seq),
+                        json_object(
+                            's', ?1,
+                            'm', printf('excess-%04d', seq),
+                            'ac', seq,
+                            'r', ?1,
+                            'src', 'human',
+                            'rc', seq,
+                            'rt', seq,
+                            'd', 'next_turn',
+                            'at', seq,
+                            'qs', printf('slot-%d', seq),
+                            'qt', seq,
+                            'qc', seq,
+                            'o', json('false')
+                        )
+                 FROM cnt LIMIT ?2",
                 rusqlite::params![id.as_str(), count],
             )
             .unwrap();

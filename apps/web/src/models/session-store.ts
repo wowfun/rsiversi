@@ -712,6 +712,8 @@ export class WorkbenchController {
   #unsubBridgeClose: (() => void) | null = null;
   #activeDesktopExportToken: string | null = null;
   #wasDisconnected = false;
+  readonly #clientMessageTag = randomHex(8);
+  #nextMessageSeq = 0;
 
   constructor(mux: MuxClient = new MuxClient(), bootPreferences?: ClientPreferenceSnapshot) {
     this.mux = mux;
@@ -2028,7 +2030,7 @@ export class WorkbenchController {
       if (hasText) content.push({kind:"text", text});
       for (const file of attachments) content.push({kind:"file", file});
       input = {
-        origin: "user", delivery, message_id: `msg_${randomHex(16)}`, content,
+        origin: "user", delivery, message_id: `msg_${this.#clientMessageTag}_${++this.#nextMessageSeq}`, content,
         model: override?.model ?? null, reasoning_effort: override?.reasoning_effort ?? null,
         sandbox: snap.sandboxMode || null,
       };

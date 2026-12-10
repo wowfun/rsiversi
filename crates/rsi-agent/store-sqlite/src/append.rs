@@ -1,4 +1,8 @@
-use super::bounded_text;
+use super::catalog_records::{
+    AP_PREFIX, ActiveActivationRecord, AgentNodeRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, OT_PREFIX,
+    PM_PREFIX, PendingMessageRecord, SessionCatalogMeta, aa_key, an_key, encode_log_blob, ot_key,
+    pm_key, session_prefix_bounds,
+};
 use super::session_log::{
     self, FactEntryMeta, IndexedCommandFact, IndexedTurn, RawLogRecord, SessionIndex,
     SessionLogState, SettledMessageEntry,
@@ -6,30 +10,58 @@ use super::session_log::{
 use super::{
     ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageSource,
     AppendBatch, AtomicAgentCommit, AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES,
-    MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId, MessageTarget, Path, Result,
-    SessionFact, SessionFactBody, SessionHeader, SessionId, StepId, StoreAgentMessage,
-    StoreAgentMessageState, StoreAgentSubtreeSnapshot, StoreError, StoreFactTurnRole,
-    StoreSessionWatermarks, Transaction, TurnId, decode_u64, encode_json, optional_text, params,
-    read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
+    MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId, MessageTarget,
+    OptionalExtension, Path, Result, SessionFact, SessionFactBody, SessionHeader, SessionId,
+    StepId, StoreAgentMessage, StoreAgentMessageState, StoreAgentSubtreeSnapshot, StoreError,
+    StoreFactTurnRole, StoreSessionWatermarks, Transaction, TurnId, encode_json, optional_text,
+    params, read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+
+fn read_active_activation(
+    connection: &Connection,
+    session_id: &SessionId,
+) -> Result<Option<ActiveActivationRecord>> {
+    let key = aa_key(session_id.as_str());
+    connection
+        .query_row(
+            "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+             FROM store_records WHERE record_key = ?1",
+            params![
+                &key,
+                i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded activation")
+            ],
+            |row| optional_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES),
+        )
+        .optional()
+        .map_err(sql_error)?
+        .map(|raw| ActiveActivationRecord::decode(raw.as_deref()))
+        .transpose()
+}
+
+fn write_active_activation(
+    connection: &Connection,
+    session_id: &SessionId,
+    record: &ActiveActivationRecord,
+) -> Result<()> {
+    connection
+        .execute(
+            "INSERT INTO store_records (record_key, payload) VALUES (?1, ?2)
+             ON CONFLICT(record_key) DO UPDATE SET payload = excluded.payload",
+            params![aa_key(session_id.as_str()), record.encode()?],
+        )
+        .map_err(sql_error)?;
+    Ok(())
+}
 
 pub(super) fn validate_sqlite_activation_guards(
     transaction: &Transaction<'_>,
     commit: &AtomicAgentCommit,
 ) -> Result<()> {
     for guard in &commit.required_active_activations {
-        let matches = transaction
-            .query_row(
-                "SELECT EXISTS(
-                   SELECT 1 FROM active_activations
-                   WHERE session_id = ?1 AND activation_id = ?2
-                 )",
-                params![guard.session_id.as_str(), guard.activation_id.as_str()],
-                |row| row.get::<_, bool>(0),
-            )
-            .map_err(sql_error)?;
+        let matches = read_active_activation(transaction, &guard.session_id)?
+            .is_some_and(|rec| rec.a == guard.activation_id.as_str());
         if !matches {
             return Err(StoreError::ActivationGuardConflict {
                 session: guard.session_id.to_string(),
@@ -168,14 +200,15 @@ fn validate_and_record_compaction_fact(
                 && entry.stage == pred_stage
         })
     } else {
+        let (ot_lower, ot_upper) = session_prefix_bounds(OT_PREFIX, session_id.as_str());
         matches!(
             event,
             rsi_agent_session_protocol::ManualCompactionEvent::Prepared(prepared)
                 if &prepared.plan.session == session_id
         ) && !transaction
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM open_turns WHERE session_id=?1)",
-                [session_id.as_str()],
+                "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key >= ?1 AND record_key < ?2)",
+                params![&ot_lower, &ot_upper],
                 |row| row.get::<_, bool>(0),
             )
             .map_err(sql_error)?
@@ -225,6 +258,7 @@ fn admit_session_append(
         (None, Some(header)) => {
             insert_session(transaction, header, references)?;
             Ok(SessionLogState {
+                meta: SessionCatalogMeta::default(),
                 needs_prompt_title: true,
                 durable_seq: 0,
                 control_seq: 0,
@@ -372,18 +406,22 @@ pub(super) fn apply_atomic_sqlite_append(
     let mut claimed_acceptances = Vec::new();
     let mut directory_change = None;
     let mut settled_seq = None;
+    let mut inbox_paused_update: Option<bool> = None;
 
     for (index, record) in append.controls.iter().enumerate() {
         let staged = &append.controls[..index];
         match record.body() {
             AgentControlRecordBody::WorkingDirectoryChanged { cwd } => {
-                directory_change = Some((
-                    sqlite_u64("working-directory control", record.seq())?,
-                    cwd.as_str(),
-                ));
+                directory_change = Some((record.seq(), cwd.as_str()));
             }
             AgentControlRecordBody::ActivationSettled { .. } => {
-                settled_seq = Some(sqlite_u64("settlement control sequence", record.seq())?);
+                settled_seq = Some(record.seq());
+            }
+            AgentControlRecordBody::InboxPaused => {
+                inbox_paused_update = Some(true);
+            }
+            AgentControlRecordBody::InboxResumed => {
+                inbox_paused_update = Some(false);
             }
             _ => {}
         }
@@ -498,34 +536,40 @@ pub(super) fn apply_atomic_sqlite_append(
         &append.session_id,
         &mut state.index,
     )?;
+    let mut meta = state.meta;
+    if meta.fs != append.expected_fact_seq || meta.cs != append.expected_control_seq {
+        return Err(StoreError::Corrupt(
+            "SQLite lost an atomic Agent commit predicate".into(),
+        ));
+    }
+    meta.fs = durable_fact_seq;
+    meta.cs = durable_control_seq;
+    meta.lb = state.log_bytes;
+    if let Some(seq) = settled_seq {
+        meta.ls = seq;
+    }
+    if let Some((seq, cwd)) = directory_change {
+        meta.ds = seq;
+        meta.wd = Some(cwd.to_owned());
+    }
+    if let Some(paused) = inbox_paused_update {
+        meta.p = paused;
+    }
+    if meta.t.is_none()
+        && let Some(title) = prompt_title
+    {
+        meta.t = Some(title);
+    }
+    let encoded_meta = meta.encode()?;
+    let log_blob = encode_log_blob(state.tail_frame.as_deref(), &encoded_index)?;
 
     let changed = transaction
         .execute(
             "UPDATE sessions
-             SET durable_seq = ?1,
-                 control_seq = ?2,
-                 last_settled_control_seq = COALESCE(?6, last_settled_control_seq),
-                 directory_control_seq = COALESCE(?7, directory_control_seq),
-                 working_directory = COALESCE(?8, working_directory),
-                 log_bytes = ?9,
-                 session_index = ?10,
-                 tail_frame = ?11,
-                 prompt_title = COALESCE(?12, prompt_title)
-             WHERE session_id = ?3 AND durable_seq = ?4 AND control_seq = ?5",
-            params![
-                sqlite_u64("durable sequence", durable_fact_seq)?,
-                sqlite_u64("control sequence", durable_control_seq)?,
-                append.session_id.as_str(),
-                sqlite_u64("expected sequence", append.expected_fact_seq)?,
-                sqlite_u64("expected control sequence", append.expected_control_seq)?,
-                settled_seq,
-                directory_change.map(|(seq, _)| seq),
-                directory_change.map(|(_, cwd)| cwd),
-                sqlite_u64("session log bytes", state.log_bytes)?,
-                encoded_index,
-                state.tail_frame,
-                prompt_title,
-            ],
+             SET meta_json = ?1,
+                 log_blob = ?2
+             WHERE session_id = ?3",
+            params![encoded_meta, log_blob, append.session_id.as_str()],
         )
         .map_err(sql_error)?;
     if changed != 1 {
@@ -612,16 +656,17 @@ impl ControlIndexer<'_, '_> {
                 rsi_agent_store_protocol::validate_program_completion_sink(
                     &header, run_id, *ordinal,
                 )?;
-                let changed = self
-                    .transaction
-                    .execute(
-                        "UPDATE active_activations SET completion_to_program=1
-                         WHERE session_id=?1 AND activation_id=?2
-                           AND completion_reserved_bytes IS NULL AND completion_to_program=0",
-                        params![self.session_id.as_str(), activation_id.as_str()],
-                    )
-                    .map_err(sql_error)?;
-                ensure_changed(changed, "program sink is already reserved or mismatched")?;
+                let mut active = read_active_activation(self.transaction, self.session_id)?
+                    .ok_or_else(|| {
+                        StoreError::Corrupt("program sink is already reserved or mismatched".into())
+                    })?;
+                if active.a != activation_id.as_str() || active.rb.is_some() || active.prog {
+                    return Err(StoreError::Corrupt(
+                        "program sink is already reserved or mismatched".into(),
+                    ));
+                }
+                active.prog = true;
+                write_active_activation(self.transaction, self.session_id, &active)?;
                 self.state
                     .index
                     .activation_controls
@@ -644,18 +689,7 @@ impl ControlIndexer<'_, '_> {
                 self.record,
                 commit,
             ),
-            AgentControlRecordBody::InboxPaused | AgentControlRecordBody::InboxResumed => {
-                self.transaction
-                    .execute(
-                        "UPDATE sessions SET inbox_paused = ?2 WHERE session_id = ?1",
-                        params![
-                            self.session_id.as_str(),
-                            matches!(self.record.body(), AgentControlRecordBody::InboxPaused)
-                        ],
-                    )
-                    .map_err(sql_error)?;
-                Ok(())
-            }
+            AgentControlRecordBody::InboxPaused | AgentControlRecordBody::InboxResumed => Ok(()),
             AgentControlRecordBody::TurnBoundaryRecorded { .. } => Ok(()),
             AgentControlRecordBody::MessageAccepted {
                 message,
@@ -752,14 +786,12 @@ impl ControlIndexer<'_, '_> {
     ) -> Result<()> {
         let expected_root = derived_session_root(self.transaction, self.session_id)?;
         if let Some(bound) = bound_turn_id {
-            let active = self
-                .transaction
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM active_activations WHERE session_id = ?1 AND turn_id = ?2 AND phase IN ('running', 'parked'))",
-                    params![self.session_id.as_str(), bound.as_str()],
-                    |row| row.get::<_, bool>(0),
-                )
-                .map_err(sql_error)?;
+            let active = read_active_activation(self.transaction, self.session_id)?.is_some_and(
+                |rec| {
+                    rec.t.as_deref() == Some(bound.as_str())
+                        && matches!(rec.ph.as_str(), "running" | "parked")
+                },
+            );
             if !active {
                 return Err(StoreError::Invalid(
                     "steering binding requires the current activation Turn".into(),
@@ -781,20 +813,22 @@ impl ControlIndexer<'_, '_> {
                 "mailbox index repeats a message identity".into(),
             ));
         }
+        let (pm_lower, pm_upper) = session_prefix_bounds(PM_PREFIX, self.session_id.as_str());
         let pending = self
             .transaction
             .query_row(
-                "SELECT COUNT(*) FROM pending_messages WHERE session_id = ?1",
-                [self.session_id.as_str()],
+                "SELECT COUNT(*) FROM store_records WHERE record_key >= ?1 AND record_key < ?2",
+                params![&pm_lower, &pm_upper],
                 |row| row.get::<_, i64>(0),
             )
             .map_err(sql_error)?;
+        let (ap_lower, ap_upper) = session_prefix_bounds(AP_PREFIX, self.session_id.as_str());
         let reservations = self
             .transaction
             .query_row(
-                "SELECT (SELECT COUNT(*) FROM active_activations WHERE parent_session_id = ?1 AND completion_reserved_bytes IS NOT NULL)
-                      + (SELECT COUNT(*) FROM active_programs WHERE session_id = ?1)",
-                [self.session_id.as_str()],
+                "SELECT (SELECT COUNT(*) FROM store_records WHERE substr(record_key, 1, 3) = 'aa:' AND json_extract(payload, '$.p') = ?1 AND json_extract(payload, '$.rb') IS NOT NULL)
+                      + (SELECT COUNT(*) FROM store_records WHERE record_key >= ?2 AND record_key < ?3)",
+                params![self.session_id.as_str(), &ap_lower, &ap_upper],
                 |row| row.get::<_, i64>(0),
             )
             .map_err(sql_error)?;
@@ -823,32 +857,29 @@ impl ControlIndexer<'_, '_> {
             _ => None,
         };
         let ready = target == MessageTarget::NextTurn;
-        let queue_seq = sqlite_u64("queue control", slot.control_seq)?;
-        let queue_time = sqlite_u64("queue timestamp", slot.timestamp_ms)?;
+        let record = PendingMessageRecord {
+            s: self.session_id.to_string(),
+            m: message.message_id.to_string(),
+            ac: self.record.seq(),
+            r: root_session_id.to_string(),
+            src: message_source_name(&message.source).to_owned(),
+            cmd: command_key,
+            rc: ready.then_some(slot.control_seq),
+            rt: ready.then_some(slot.timestamp_ms),
+            d: message_delivery_name(delivery).to_owned(),
+            bt: bound_turn_id.map(ToString::to_string),
+            at: self.record.timestamp_ms(),
+            qs: slot.id.to_string(),
+            qt: slot.timestamp_ms,
+            qc: slot.control_seq,
+            o: message.options != rsi_agent_session_protocol::MessageOptions::default(),
+        };
         self.transaction
             .execute(
-                "INSERT INTO pending_messages
-                    (session_id, message_id, accepted_control_seq, root_session_id,
-                     message_source, command_key, ready_control_seq, ready_timestamp_ms,
-                     delivery, bound_turn_id, accepted_timestamp_ms, queue_slot_id,
-                     queue_timestamp_ms, queue_control_seq, has_turn_options)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                "INSERT INTO store_records (record_key, payload) VALUES (?1, ?2)",
                 params![
-                    self.session_id.as_str(),
-                    message.message_id.as_str(),
-                    sqlite_u64("accepted control sequence", self.record.seq())?,
-                    root_session_id.as_str(),
-                    message_source_name(&message.source),
-                    command_key,
-                    ready.then_some(queue_seq),
-                    ready.then_some(queue_time),
-                    message_delivery_name(delivery),
-                    bound_turn_id.map(TurnId::as_str),
-                    sqlite_u64("acceptance timestamp", self.record.timestamp_ms())?,
-                    slot.id.as_str(),
-                    queue_time,
-                    queue_seq,
-                    message.options != rsi_agent_session_protocol::MessageOptions::default(),
+                    pm_key(self.session_id.as_str(), message.message_id.as_str()),
+                    record.encode()?,
                 ],
             )
             .map_err(sql_error)?;
@@ -876,18 +907,36 @@ impl ControlIndexer<'_, '_> {
                 "mailbox promotion requires eligible pending next-Step input".into(),
             ));
         }
+        let key = pm_key(self.session_id.as_str(), message_id.as_str());
+        let raw = self
+            .transaction
+            .query_row(
+                "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                 FROM store_records WHERE record_key = ?1",
+                params![
+                    &key,
+                    i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded pending message")
+                ],
+                |row| optional_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES),
+            )
+            .optional()
+            .map_err(sql_error)?
+            .ok_or_else(|| {
+                StoreError::Corrupt("message promotion disagrees with the mailbox index".into())
+            })?;
+        let mut record = PendingMessageRecord::decode(raw.as_deref())?;
+        if record.rc.is_some() {
+            return Err(StoreError::Corrupt(
+                "message promotion disagrees with the mailbox index".into(),
+            ));
+        }
+        record.rt = Some(timestamp_ms);
+        record.rc = Some(control_seq);
         let changed = self
             .transaction
             .execute(
-                "UPDATE pending_messages SET ready_timestamp_ms = ?3, ready_control_seq = ?4
-                 WHERE session_id = ?1 AND message_id = ?2
-                   AND ready_control_seq IS NULL",
-                params![
-                    self.session_id.as_str(),
-                    message_id.as_str(),
-                    sqlite_u64("promotion ready timestamp", timestamp_ms)?,
-                    sqlite_u64("promotion ready control", control_seq)?,
-                ],
+                "UPDATE store_records SET payload = ?2 WHERE record_key = ?1",
+                params![&key, record.encode()?],
             )
             .map_err(sql_error)?;
         ensure_changed(
@@ -939,8 +988,8 @@ impl ControlIndexer<'_, '_> {
         let changed = self
             .transaction
             .execute(
-                "DELETE FROM pending_messages WHERE session_id = ?1 AND message_id = ?2",
-                params![self.session_id.as_str(), message_id.as_str()],
+                "DELETE FROM store_records WHERE record_key = ?1",
+                [pm_key(self.session_id.as_str(), message_id.as_str())],
             )
             .map_err(sql_error)?;
         ensure_changed(changed, "message claim disagrees with the mailbox index")?;
@@ -948,23 +997,19 @@ impl ControlIndexer<'_, '_> {
             .index
             .settled_messages
             .push(pending_row.into_settled(self.record.seq(), None));
-        let changed = self
-            .transaction
-            .execute(
-                "UPDATE active_activations SET turn_id = ?1
-                 WHERE session_id = ?2 AND activation_id = ?3
-                   AND (turn_id IS NULL OR turn_id = ?1)",
-                params![
-                    turn_id.as_str(),
-                    self.session_id.as_str(),
-                    activation_id.as_str()
-                ],
-            )
-            .map_err(sql_error)?;
-        ensure_changed(
-            changed,
-            "message claim disagrees with its active activation",
-        )?;
+        let mut active =
+            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
+                StoreError::Corrupt("message claim disagrees with its active activation".into())
+            })?;
+        if active.a != activation_id.as_str()
+            || active.t.as_deref().is_some_and(|t| t != turn_id.as_str())
+        {
+            return Err(StoreError::Corrupt(
+                "message claim disagrees with its active activation".into(),
+            ));
+        }
+        active.t = Some(turn_id.to_string());
+        write_active_activation(self.transaction, self.session_id, &active)?;
         Ok((claimed_fact_seq, accepted_control_seq))
     }
 
@@ -980,8 +1025,8 @@ impl ControlIndexer<'_, '_> {
         let changed = self
             .transaction
             .execute(
-                "DELETE FROM pending_messages WHERE session_id = ?1 AND message_id = ?2",
-                params![self.session_id.as_str(), message_id.as_str()],
+                "DELETE FROM store_records WHERE record_key = ?1",
+                [pm_key(self.session_id.as_str(), message_id.as_str())],
             )
             .map_err(sql_error)?;
         ensure_changed(changed, "message discard disagrees with the mailbox index")?;
@@ -1000,8 +1045,8 @@ impl ControlIndexer<'_, '_> {
         let active = self
             .transaction
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM active_activations WHERE session_id = ?1)",
-                [self.session_id.as_str()],
+                "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)",
+                [aa_key(self.session_id.as_str())],
                 |row| row.get::<_, bool>(0),
             )
             .map_err(sql_error)?;
@@ -1010,34 +1055,32 @@ impl ControlIndexer<'_, '_> {
                 "activation start follows an unsettled activation".into(),
             ));
         }
-        self.transaction
-            .execute(
-                "INSERT INTO active_activations
-                    (session_id, activation_id, parent_session_id, turn_id, phase, completion_reserved_bytes)
-                 VALUES (?1, ?2, ?3, NULL, 'running', NULL)",
-                params![
-                    self.session_id.as_str(),
-                    activation_id.as_str(),
-                    parent_session_id.map(SessionId::as_str),
-                ],
-            )
-            .map_err(sql_error)?;
-        Ok(())
+        write_active_activation(
+            self.transaction,
+            self.session_id,
+            &ActiveActivationRecord {
+                a: activation_id.to_string(),
+                p: parent_session_id.map(ToString::to_string),
+                t: None,
+                ph: "running".into(),
+                rb: None,
+                prog: false,
+            },
+        )
     }
 
     fn insert_activation_waiting(&self, activation_id: &ActivationId) -> Result<()> {
-        let changed = self
-            .transaction
-            .execute(
-                "UPDATE active_activations SET phase = 'waiting'
-                 WHERE session_id = ?1 AND activation_id = ?2 AND phase = 'running'",
-                params![self.session_id.as_str(), activation_id.as_str()],
-            )
-            .map_err(sql_error)?;
-        ensure_changed(
-            changed,
-            "activation wait does not match a running activation",
-        )
+        let mut active =
+            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
+                StoreError::Corrupt("activation wait does not match a running activation".into())
+            })?;
+        if active.a != activation_id.as_str() || active.ph != "running" {
+            return Err(StoreError::Corrupt(
+                "activation wait does not match a running activation".into(),
+            ));
+        }
+        active.ph = "waiting".into();
+        write_active_activation(self.transaction, self.session_id, &active)
     }
 
     fn insert_completion_reserved(
@@ -1046,14 +1089,16 @@ impl ControlIndexer<'_, '_> {
         parent_session_id: &SessionId,
         maximum_bytes: u64,
     ) -> Result<()> {
+        let (pm_lower, pm_upper) = session_prefix_bounds(PM_PREFIX, parent_session_id.as_str());
+        let (ap_lower, ap_upper) = session_prefix_bounds(AP_PREFIX, parent_session_id.as_str());
         let occupied = self
             .transaction
             .query_row(
                 "SELECT
-                    (SELECT COUNT(*) FROM pending_messages WHERE session_id = ?1) +
-                    (SELECT COUNT(*) FROM active_activations WHERE parent_session_id = ?1 AND completion_reserved_bytes IS NOT NULL) +
-                    (SELECT COUNT(*) FROM active_programs WHERE session_id = ?1)",
-                [parent_session_id.as_str()],
+                    (SELECT COUNT(*) FROM store_records WHERE record_key >= ?1 AND record_key < ?2) +
+                    (SELECT COUNT(*) FROM store_records WHERE substr(record_key, 1, 3) = 'aa:' AND json_extract(payload, '$.p') = ?3 AND json_extract(payload, '$.rb') IS NOT NULL) +
+                    (SELECT COUNT(*) FROM store_records WHERE record_key >= ?4 AND record_key < ?5)",
+                params![&pm_lower, &pm_upper, parent_session_id.as_str(), &ap_lower, &ap_upper],
                 |row| row.get::<_, i64>(0),
             )
             .map_err(sql_error)?;
@@ -1065,38 +1110,60 @@ impl ControlIndexer<'_, '_> {
                 "parent mailbox has no completion-reservation capacity".into(),
             ));
         }
-        let changed = self
-            .transaction
-            .execute(
-                "UPDATE active_activations SET completion_reserved_bytes = ?1
-                 WHERE session_id = ?2 AND activation_id = ?3
-                   AND parent_session_id = ?4
-                   AND completion_reserved_bytes IS NULL AND completion_to_program = 0",
-                params![
-                    sqlite_u64("completion reservation bytes", maximum_bytes)?,
-                    self.session_id.as_str(),
-                    activation_id.as_str(),
-                    parent_session_id.as_str(),
-                ],
-            )
-            .map_err(sql_error)?;
-        ensure_changed(
-            changed,
-            "completion reservation disagrees with its active child",
-        )
+        let mut active =
+            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
+                StoreError::Corrupt("completion reservation disagrees with its active child".into())
+            })?;
+        if active.a != activation_id.as_str()
+            || active.p.as_deref() != Some(parent_session_id.as_str())
+            || active.rb.is_some()
+            || active.prog
+            || maximum_bytes == 0
+        {
+            return Err(StoreError::Corrupt(
+                "completion reservation disagrees with its active child".into(),
+            ));
+        }
+        active.rb = Some(maximum_bytes);
+        write_active_activation(self.transaction, self.session_id, &active)
     }
 
     fn insert_activation_settled(&self, activation_id: &ActivationId) -> Result<()> {
+        let active =
+            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
+                StoreError::Corrupt(
+                    "activation settlement disagrees with its active reservation".into(),
+                )
+            })?;
+        if active.a != activation_id.as_str() {
+            return Err(StoreError::Corrupt(
+                "activation settlement disagrees with its active reservation".into(),
+            ));
+        }
+        let allowed = active.p.is_none() || active.rb.is_some() || active.prog || {
+            let node_key = an_key(self.session_id.as_str());
+            self.transaction
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM store_records
+                        WHERE record_key = ?1
+                          AND json_extract(json_extract(payload, '$.o'), '$.kind') = 'plugin'
+                     )",
+                    [&node_key],
+                    |row| row.get::<_, bool>(0),
+                )
+                .map_err(sql_error)?
+        };
+        if !allowed {
+            return Err(StoreError::Corrupt(
+                "activation settlement disagrees with its active reservation".into(),
+            ));
+        }
         let changed = self
             .transaction
             .execute(
-                "DELETE FROM active_activations
-                 WHERE session_id = ?1 AND activation_id = ?2
-                   AND (parent_session_id IS NULL
-                        OR completion_reserved_bytes IS NOT NULL OR completion_to_program = 1
-                        OR EXISTS (SELECT 1 FROM agent_nodes WHERE session_id = ?1
-                                   AND json_extract(execution_owner_json,'$.kind') = 'plugin'))",
-                params![self.session_id.as_str(), activation_id.as_str()],
+                "DELETE FROM store_records WHERE record_key = ?1",
+                [aa_key(self.session_id.as_str())],
             )
             .map_err(sql_error)?;
         ensure_changed(
@@ -1106,37 +1173,37 @@ impl ControlIndexer<'_, '_> {
     }
 
     fn insert_wait_parked(&self, activation_id: &ActivationId, turn_id: &TurnId) -> Result<()> {
-        let changed = self
-            .transaction
-            .execute(
-                "UPDATE active_activations SET phase = 'parked'
-                 WHERE session_id = ?1 AND activation_id = ?2
-                   AND turn_id = ?3 AND phase = 'running'",
-                params![
-                    self.session_id.as_str(),
-                    activation_id.as_str(),
-                    turn_id.as_str()
-                ],
-            )
-            .map_err(sql_error)?;
-        ensure_changed(changed, "parked wait disagrees with its running activation")
+        let mut active =
+            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
+                StoreError::Corrupt("parked wait disagrees with its running activation".into())
+            })?;
+        if active.a != activation_id.as_str()
+            || active.t.as_deref() != Some(turn_id.as_str())
+            || active.ph != "running"
+        {
+            return Err(StoreError::Corrupt(
+                "parked wait disagrees with its running activation".into(),
+            ));
+        }
+        active.ph = "parked".into();
+        write_active_activation(self.transaction, self.session_id, &active)
     }
 
     fn insert_wait_resumed(&self, activation_id: &ActivationId, turn_id: &TurnId) -> Result<()> {
-        let changed = self
-            .transaction
-            .execute(
-                "UPDATE active_activations SET phase = 'running'
-                 WHERE session_id = ?1 AND activation_id = ?2
-                   AND turn_id = ?3 AND phase = 'parked'",
-                params![
-                    self.session_id.as_str(),
-                    activation_id.as_str(),
-                    turn_id.as_str()
-                ],
-            )
-            .map_err(sql_error)?;
-        ensure_changed(changed, "resumed wait disagrees with its parked activation")
+        let mut active =
+            read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
+                StoreError::Corrupt("resumed wait disagrees with its parked activation".into())
+            })?;
+        if active.a != activation_id.as_str()
+            || active.t.as_deref() != Some(turn_id.as_str())
+            || active.ph != "parked"
+        {
+            return Err(StoreError::Corrupt(
+                "resumed wait disagrees with its parked activation".into(),
+            ));
+        }
+        active.ph = "running".into();
+        write_active_activation(self.transaction, self.session_id, &active)
     }
 }
 
@@ -1180,44 +1247,44 @@ impl PendingRowData {
     }
 }
 
-pub(super) fn read_pending_row_from_sql(row: &rusqlite::Row<'_>) -> Result<PendingRowData> {
-    Ok(PendingRowData {
-        message_id: bounded_text(row, 0, 256).map_err(sql_error)?,
-        accepted_control_seq: decode_u64(
-            "message acceptance control sequence",
-            row.get(1).map_err(sql_error)?,
-        )?,
-        accepted_timestamp_ms: decode_u64("acceptance timestamp", row.get(2).map_err(sql_error)?)?,
-        delivery: bounded_text(row, 3, 16).map_err(sql_error)?,
-        bound_turn_id: optional_text(row, 4, 256).map_err(sql_error)?,
-        queue_slot_id: bounded_text(row, 5, 256).map_err(sql_error)?,
-        queue_timestamp_ms: decode_u64("queue timestamp", row.get(6).map_err(sql_error)?)?,
-        queue_control_seq: decode_u64("queue control", row.get(7).map_err(sql_error)?)?,
-        root_session_id: bounded_text(row, 8, 256).map_err(sql_error)?,
-        message_source: bounded_text(row, 9, 32).map_err(sql_error)?,
-        has_turn_options: row.get(10).map_err(sql_error)?,
-        target: mailbox_target(row.get(11).map_err(sql_error)?),
-    })
+pub(super) fn read_pending_row_from_record(record: PendingMessageRecord) -> PendingRowData {
+    PendingRowData {
+        message_id: record.m,
+        accepted_control_seq: record.ac,
+        accepted_timestamp_ms: record.at,
+        delivery: record.d,
+        bound_turn_id: record.bt,
+        queue_slot_id: record.qs,
+        queue_timestamp_ms: record.qt,
+        queue_control_seq: record.qc,
+        root_session_id: record.r,
+        message_source: record.src,
+        has_turn_options: record.o,
+        target: mailbox_target(record.rc.is_some()),
+    }
 }
 
-pub(super) const PENDING_MESSAGE_COLUMNS: &str =
-    "message_id, accepted_control_seq, accepted_timestamp_ms, delivery, bound_turn_id,
-     queue_slot_id, queue_timestamp_ms, queue_control_seq, root_session_id, message_source,
-     has_turn_options, ready_control_seq IS NOT NULL";
+pub(super) fn read_pending_row_from_sql(row: &rusqlite::Row<'_>) -> Result<PendingRowData> {
+    let raw = optional_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES).map_err(sql_error)?;
+    let record = PendingMessageRecord::decode(raw.as_deref())?;
+    Ok(read_pending_row_from_record(record))
+}
+
+pub(super) const PENDING_MESSAGE_PAYLOAD_EXPR: &str =
+    "CASE WHEN octet_length(payload) <= 16384 THEN payload END";
 
 pub(super) fn read_pending_row(
     connection: &Connection,
     session_id: &SessionId,
     message_id: &MessageId,
 ) -> Result<Option<PendingRowData>> {
+    let key = pm_key(session_id.as_str(), message_id.as_str());
     let mut stmt = connection
         .prepare_cached(&format!(
-            "SELECT {PENDING_MESSAGE_COLUMNS} FROM pending_messages WHERE session_id = ?1 AND message_id = ?2"
+            "SELECT {PENDING_MESSAGE_PAYLOAD_EXPR} FROM store_records WHERE record_key = ?1"
         ))
         .map_err(sql_error)?;
-    let mut rows = stmt
-        .query(params![session_id.as_str(), message_id.as_str()])
-        .map_err(sql_error)?;
+    let mut rows = stmt.query([&key]).map_err(sql_error)?;
     rows.next()
         .map_err(sql_error)?
         .map(read_pending_row_from_sql)
@@ -1232,8 +1299,8 @@ pub(super) fn message_exists_in_state(
 ) -> Result<bool> {
     let pending: bool = connection
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pending_messages WHERE session_id = ?1 AND message_id = ?2)",
-            params![session_id.as_str(), message_id.as_str()],
+            "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)",
+            [pm_key(session_id.as_str(), message_id.as_str())],
             |row| row.get(0),
         )
         .map_err(sql_error)?;
@@ -1581,17 +1648,19 @@ pub(super) fn insert_session(
     references: &super::reference_index::Writer<'_>,
 ) -> Result<()> {
     let header_json = references.header(header)?;
+    let meta_json = SessionCatalogMeta::default().encode()?;
     transaction
         .execute(
             "INSERT INTO sessions
-                (session_id, created_at_ms, header_json, durable_seq,
-                 control_seq, coordinates_key, last_activity_ms)
-             VALUES (?1, ?2, ?3, 0, 0, ?4, ?2)",
+                (session_id, coordinates_key, created_at_ms, last_activity_ms,
+                 header_json, meta_json, log_blob)
+             VALUES (?1, ?2, ?3, ?3, ?4, ?5, X'')",
             params![
                 header.session_id().as_str(),
+                super::activity::coordinates_key(header.coordinates())?,
                 sqlite_u64("session creation timestamp", header.created_at_ms())?,
                 &header_json,
-                super::activity::coordinates_key(header.coordinates())?,
+                &meta_json,
             ],
         )
         .map_err(sql_error)?;
@@ -1602,7 +1671,8 @@ pub(super) fn insert_session(
     rsi_agent_store_protocol::validate_agent_parent(header, &parent)?;
     let child_count = transaction
         .query_row(
-            "SELECT COUNT(*) FROM agent_nodes WHERE root_session_id = ?1",
+            "SELECT COUNT(*) FROM store_records
+             WHERE substr(record_key, 1, 3) = 'an:' AND json_extract(payload, '$.r') = ?1",
             [origin.root_session_id.as_str()],
             |row| row.get::<_, i64>(0),
         )
@@ -1616,26 +1686,23 @@ pub(super) fn insert_session(
         ));
     }
     let path_json = encode_json("Agent path", &origin.path)?;
+    let owner_json = encode_json(
+        "execution owner",
+        &header
+            .execution_owner()
+            .ok_or_else(|| StoreError::Invalid("child execution owner is absent".into()))?,
+    )?;
+    let node_record = AgentNodeRecord {
+        r: origin.root_session_id.to_string(),
+        p: origin.parent.session_id().to_string(),
+        path: path_json.clone(),
+        t: origin.task_name.clone(),
+        o: owner_json,
+    };
     let inserted = transaction
         .execute(
-            "INSERT INTO agent_nodes
-                (session_id, root_session_id, parent_session_id, path_json, task_name, execution_owner_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(root_session_id, path_json) DO NOTHING
-             ON CONFLICT(parent_session_id, task_name) DO NOTHING",
-            params![
-                header.session_id().as_str(),
-                origin.root_session_id.as_str(),
-                origin.parent.session_id().as_str(),
-                path_json,
-                &origin.task_name,
-                encode_json(
-                    "execution owner",
-                    &header
-                        .execution_owner()
-                        .ok_or_else(|| StoreError::Invalid("child execution owner is absent".into()))?
-                )?,
-            ],
+            "INSERT OR IGNORE INTO store_records (record_key, payload) VALUES (?1, ?2)",
+            params![an_key(header.session_id().as_str()), node_record.encode()?],
         )
         .map_err(sql_error)?;
     if inserted == 1 {
@@ -1643,7 +1710,12 @@ pub(super) fn insert_session(
     }
     let path_exists: bool = transaction
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM agent_nodes WHERE root_session_id=?1 AND path_json=?2)",
+            "SELECT EXISTS(
+                SELECT 1 FROM store_records
+                WHERE substr(record_key, 1, 3) = 'an:'
+                  AND json_extract(payload, '$.r') = ?1
+                  AND json_extract(payload, '$.path') = ?2
+             )",
             params![origin.root_session_id.as_str(), path_json],
             |row| row.get(0),
         )
@@ -1689,13 +1761,9 @@ pub(super) fn update_turn_index(
             }
             let changed = transaction
                 .execute(
-                    "INSERT OR IGNORE INTO open_turns (session_id, accepted_seq, turn_id)
-                     VALUES (?1, ?2, ?3)",
-                    params![
-                        session_id.as_str(),
-                        sqlite_u64("turn acceptance sequence", fact.seq())?,
-                        turn_id.as_str(),
-                    ],
+                    "INSERT OR IGNORE INTO store_records (record_key, payload)
+                     VALUES (?1, ?2)",
+                    params![ot_key(session_id.as_str(), fact.seq()), turn_id.as_str()],
                 )
                 .map_err(sql_error)?;
             if changed != 1 {
@@ -1715,7 +1783,10 @@ pub(super) fn update_turn_index(
         StoreFactTurnRole::Terminal => {
             let changed = transaction
                 .execute(
-                    "DELETE FROM open_turns WHERE session_id = ?1 AND turn_id = ?2",
+                    "DELETE FROM store_records
+                     WHERE substr(record_key, 1, 3) = 'ot:'
+                       AND substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1) = ?1
+                       AND payload = ?2",
                     params![session_id.as_str(), turn_id.as_str()],
                 )
                 .map_err(sql_error)?;
@@ -1731,7 +1802,12 @@ pub(super) fn update_turn_index(
         StoreFactTurnRole::Event => {
             let open_in_sql: bool = transaction
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM open_turns WHERE session_id = ?1 AND turn_id = ?2)",
+                    "SELECT EXISTS(
+                        SELECT 1 FROM store_records
+                        WHERE substr(record_key, 1, 3) = 'ot:'
+                          AND substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1) = ?1
+                          AND payload = ?2
+                     )",
                     params![session_id.as_str(), turn_id.as_str()],
                     |row| row.get(0),
                 )
@@ -1812,24 +1888,28 @@ pub(super) fn append_facts(
         &batch.session_id,
         &mut state.index,
     )?;
+    let mut meta = state.meta;
+    if meta.fs != batch.expected_seq {
+        return Err(StoreError::Corrupt(
+            "SQLite lost a transaction-local append predicate".into(),
+        ));
+    }
+    meta.fs = durable_seq;
+    meta.lb = state.log_bytes;
+    if meta.t.is_none()
+        && let Some(title) = prompt_title
+    {
+        meta.t = Some(title);
+    }
+    let encoded_meta = meta.encode()?;
+    let log_blob = encode_log_blob(state.tail_frame.as_deref(), &encoded_index)?;
     let changed = transaction
         .execute(
             "UPDATE sessions
-             SET durable_seq = ?1,
-                 log_bytes = ?4,
-                 session_index = ?5,
-                 tail_frame = ?6,
-                 prompt_title = COALESCE(?7, prompt_title)
-             WHERE session_id = ?2 AND durable_seq = ?3",
-            params![
-                sqlite_u64("durable sequence", durable_seq)?,
-                batch.session_id.as_str(),
-                sqlite_u64("expected sequence", batch.expected_seq)?,
-                sqlite_u64("session log bytes", state.log_bytes)?,
-                encoded_index,
-                state.tail_frame,
-                prompt_title,
-            ],
+             SET meta_json = ?1,
+                 log_blob = ?2
+             WHERE session_id = ?3",
+            params![encoded_meta, log_blob, batch.session_id.as_str()],
         )
         .map_err(sql_error)?;
     if changed != 1 {

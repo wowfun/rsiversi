@@ -102,7 +102,7 @@ async fn first_human_label_survives_reopen_and_verification_rejects_an_invented_
     drop(store);
     Connection::open(root.path().join("sessions.sqlite3"))
         .unwrap()
-        .execute("UPDATE sessions SET prompt_title = 'invented'", [])
+        .execute("UPDATE sessions SET meta_json = json_set(meta_json, '$.t', 'invented')", [])
         .unwrap();
     assert!(
         matches!(SqliteStore::verify(root.path()), Err(StoreError::Corrupt(message)) if message.contains("prompt title"))
@@ -175,7 +175,7 @@ async fn cold_terminal_index_validation_rejects_missing_and_mismatched_metadata(
                         Vec::new(),
                     );
                     connection
-                        .execute("UPDATE sessions SET control_seq = 0", [])
+                        .execute("UPDATE sessions SET meta_json = json_remove(meta_json, '$.cs')", [])
                         .unwrap();
                 }
                 "marker-turn-wrong" => {
@@ -388,29 +388,39 @@ fn insert_agent_node_without_admission(database: &Path, header: &SessionHeader) 
     connection
         .execute(
             "INSERT INTO sessions
-                 (session_id, created_at_ms, header_json, durable_seq,
-                  control_seq, coordinates_key, last_activity_ms)
-             VALUES (?1, ?2, ?3, 0, 0, ?4, ?2)",
+                 (session_id, coordinates_key, created_at_ms, last_activity_ms,
+                  header_json, meta_json, log_blob)
+             VALUES (?1, ?4, ?2, ?2, ?3, '{}', X'')",
             rusqlite::params![
                 session_id.as_str(),
                 i64::try_from(header.created_at_ms()).unwrap(),
                 serde_json::to_string(header).unwrap(),
-                serde_json::to_string(header.coordinates()).unwrap(),
+                serde_json::json!({
+                    "l": match header.coordinates().location() {
+                        rsi_agent_session_protocol::ExecutionLocation::Local => "L".to_owned(),
+                        rsi_agent_session_protocol::ExecutionLocation::Ssh { target } => {
+                            format!("S:{}", target.as_str())
+                        }
+                    },
+                    "p": header.coordinates().path(),
+                })
+                .to_string(),
             ],
         )
         .unwrap();
     connection
         .execute(
-            "INSERT INTO agent_nodes
-                 (session_id, root_session_id, parent_session_id, path_json, task_name, execution_owner_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO store_records (record_key, payload) VALUES (?1, ?2)",
             rusqlite::params![
-                session_id.as_str(),
-                origin.root_session_id.as_str(),
-                origin.parent.session_id().as_str(),
-                serde_json::to_string(&origin.path).unwrap(),
-                &origin.task_name,
-                serde_json::to_string(header.execution_owner().unwrap()).unwrap(),
+                format!("an:{}", session_id.as_str()),
+                serde_json::json!({
+                    "r": origin.root_session_id.as_str(),
+                    "p": origin.parent.session_id().as_str(),
+                    "path": serde_json::to_string(&origin.path).unwrap(),
+                    "t": &origin.task_name,
+                    "o": serde_json::to_string(header.execution_owner().unwrap()).unwrap(),
+                })
+                .to_string(),
             ],
         )
         .unwrap();
@@ -658,20 +668,19 @@ async fn ready_membership_implies_next_turn_and_rejects_a_nonwaking_pending_mess
         .await
         .unwrap();
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    for (table, redundant) in [
-        ("pending_messages", "target"),
-        ("pending_messages", "wake_required"),
-    ] {
-        let present: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
-                [table, redundant],
-                |row| row.get(0),
-            )
-            .unwrap();
+    let pm_key = format!("pm:{}\x01{}", session.as_str(), message.as_str());
+    let payload: String = connection
+        .query_row(
+            "SELECT payload FROM store_records WHERE record_key = ?1",
+            [&pm_key],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let payload_json: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    for redundant in ["target", "wake_required"] {
         assert!(
-            !present,
-            "{table}.{redundant} duplicates the resolved route"
+            payload_json.get(redundant).is_none(),
+            "pm payload.{redundant} duplicates the resolved route"
         );
     }
     assert!(
@@ -692,14 +701,22 @@ async fn ready_membership_implies_next_turn_and_rejects_a_nonwaking_pending_mess
             .unwrap(),
         0
     );
-    assert!(connection.execute(
-        "UPDATE pending_messages SET ready_control_seq = 1 WHERE session_id = ?1 AND message_id = ?2",
-        rusqlite::params![session.as_str(), message.as_str()],
-    ).is_err());
-    connection.execute(
-        "UPDATE pending_messages SET ready_control_seq = 1, ready_timestamp_ms = 1 WHERE session_id = ?1 AND message_id = ?2",
-        rusqlite::params![session.as_str(), message.as_str()],
-    ).unwrap();
+    connection
+        .execute(
+            "UPDATE store_records SET payload = json_set(payload, '$.rc', 1) WHERE record_key = ?1",
+            [&pm_key],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.inspect_session(&session).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    connection
+        .execute(
+            "UPDATE store_records SET payload = json_set(payload, '$.rc', 1, '$.rt', 1) WHERE record_key = ?1",
+            [&pm_key],
+        )
+        .unwrap();
     drop(connection);
     drop(store);
     assert!(matches!(
@@ -1045,7 +1062,7 @@ async fn checkpoint_reads_reassert_immutable_session_metadata() {
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
         .execute(
-            "UPDATE sessions SET ckpt_header_fingerprint = ?1 WHERE session_id = ?2",
+            "UPDATE sessions SET meta_json = json_set(meta_json, '$.ck.fp', ?1) WHERE session_id = ?2",
             rusqlite::params!["b".repeat(64), session.as_str()],
         )
         .unwrap();
@@ -1058,7 +1075,7 @@ async fn checkpoint_reads_reassert_immutable_session_metadata() {
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
         .execute(
-            "UPDATE sessions SET ckpt_header_fingerprint = ?1, ckpt_through_seq = 2
+            "UPDATE sessions SET meta_json = json_set(meta_json, '$.ck.fp', ?1, '$.ck.seq', 2)
              WHERE session_id = ?2",
             rusqlite::params![session_header.fingerprint().unwrap(), session.as_str()],
         )
@@ -1328,13 +1345,12 @@ fn mailbox_read_rejects_an_oversized_acceptance_before_loading_its_json() {
     );
     connection
         .execute(
-            "UPDATE pending_messages
-             SET queue_slot_id = printf('%.*c', ?1, 'x')
-             WHERE session_id = ?2 AND message_id = ?3",
+            "UPDATE store_records
+             SET payload = json_set(payload, '$.qs', printf('%.*c', ?1, 'x'))
+             WHERE record_key = ?2",
             rusqlite::params![
                 i64::try_from(MAXIMUM_STORE_MAILBOX_PAGE_BYTES + 1).unwrap(),
-                session.as_str(),
-                message.as_str(),
+                format!("pm:{}\x01{}", session.as_str(), message.as_str()),
             ],
         )
         .unwrap();
@@ -1374,23 +1390,33 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
     connection
         .execute_batch(&format!(
             "PRAGMA ignore_check_constraints = ON;
-             UPDATE pending_messages
-             SET message_source = 'completion', ready_control_seq = NULL, ready_timestamp_ms = NULL
-             WHERE session_id = '{session}';
+             UPDATE store_records
+             SET payload = json_remove(json_set(payload, '$.src', 'completion'), '$.rc', '$.rt')
+             WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.s') = '{session}';
 
              WITH RECURSIVE counter(value) AS (
                  SELECT 2 UNION ALL SELECT value + 1 FROM counter WHERE value < {corrupt_count}
              )
-             INSERT INTO pending_messages
-                 (session_id, message_id, accepted_control_seq, root_session_id,
-                  message_source,
-                  delivery, bound_turn_id, accepted_timestamp_ms, queue_slot_id, queue_timestamp_ms, queue_control_seq, has_turn_options)
-             SELECT '{session}',
+             INSERT INTO store_records (record_key, payload)
+             SELECT 'pm:{session}' || char(1) ||
                     CASE WHEN value = {corrupt_count}
                          THEN printf('%.*c', 257, 'x')
                          ELSE printf('completion-%03d', value) END,
-                    value, '{session}', 'completion',
-                    'next_step', NULL, 1, printf('completion-slot-%03d', value), 1, value, 0
+                    json_object(
+                        's', '{session}',
+                        'm', CASE WHEN value = {corrupt_count}
+                                  THEN printf('%.*c', 257, 'x')
+                                  ELSE printf('completion-%03d', value) END,
+                        'ac', value,
+                        'r', '{session}',
+                        'src', 'completion',
+                        'd', 'next_step',
+                        'at', 1,
+                        'qs', printf('completion-slot-%03d', value),
+                        'qt', 1,
+                        'qc', value,
+                        'o', json('false')
+                    )
              FROM counter;",
             session = session.as_str(),
         ))
@@ -1429,8 +1455,8 @@ fn verify_rejects_a_fabricated_claim_for_a_never_claimed_message() {
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
         .execute(
-            "DELETE FROM pending_messages WHERE session_id = ?1 AND message_id = ?2",
-            rusqlite::params![session.as_str(), message.as_str()],
+            "DELETE FROM store_records WHERE record_key = ?1",
+            [format!("pm:{}\x01{}", session.as_str(), message.as_str())],
         )
         .unwrap();
     log_tamper::mutate_index_json(&connection, session.as_str(), |idx| {
@@ -1591,7 +1617,7 @@ fn verify_checks_derived_positions_and_titles_after_a_same_length_fact_edit() {
     SqliteStore::verify(root.path()).unwrap();
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
-        .execute("UPDATE sessions SET prompt_title = 'stale'", [])
+        .execute("UPDATE sessions SET meta_json = json_set(meta_json, '$.t', 'stale')", [])
         .unwrap();
     drop(connection);
     assert!(matches!(
@@ -2010,7 +2036,7 @@ async fn a_missing_fork_terminal_control_position_is_corruption() {
 
 #[tokio::test]
 async fn cold_control_reads_and_unguarded_commits_reject_missing_mailbox_indexes() {
-    for table in ["pending_messages", "active_activations"] {
+    for prefix in ["pm:", "aa:"] {
         let root = tempfile::tempdir().unwrap();
         let session = SessionId::new("missing-mailbox-index").unwrap();
         let store = SqliteStore::open(root.path()).unwrap();
@@ -2067,7 +2093,10 @@ async fn cold_control_reads_and_unguarded_commits_reject_missing_mailbox_indexes
         drop(store);
         let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         connection
-            .execute(&format!("DELETE FROM {table}"), [])
+            .execute(
+                "DELETE FROM store_records WHERE substr(record_key, 1, 3) = ?1",
+                [prefix],
+            )
             .unwrap();
         drop(connection);
         let store = SqliteStore::open(root.path()).unwrap();
@@ -2077,7 +2106,7 @@ async fn cold_control_reads_and_unguarded_commits_reject_missing_mailbox_indexes
                 store.read_agent_subtree_snapshot(&session).await,
                 Err(StoreError::Corrupt(_))
             ),
-            "{table}"
+            "{prefix}"
         );
         assert!(
             matches!(
@@ -2097,7 +2126,7 @@ async fn cold_control_reads_and_unguarded_commits_reject_missing_mailbox_indexes
                     .await,
                 Err(StoreError::Corrupt(_))
             ),
-            "{table}"
+            "{prefix}"
         );
     }
 }
@@ -2141,7 +2170,7 @@ async fn cold_activation_guard_rejects_a_fabricated_owner_outside_the_write_set(
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
         .execute(
-            "UPDATE active_activations SET activation_id = 'fabricated-owner'",
+            "UPDATE store_records SET payload = json_set(payload, '$.a', 'fabricated-owner') WHERE substr(record_key, 1, 3) = 'aa:'",
             [],
         )
         .unwrap();
@@ -2498,7 +2527,7 @@ async fn inbox_pause_survives_reopen_and_rejects_projection_tampering() {
     let connection = Connection::open(temporary.path().join("sessions.sqlite3")).unwrap();
     connection
         .execute(
-            "UPDATE sessions SET inbox_paused = 0 WHERE session_id = ?1",
+            "UPDATE sessions SET meta_json = json_remove(meta_json, '$.p') WHERE session_id = ?1",
             [id.as_str()],
         )
         .unwrap();
@@ -2612,7 +2641,7 @@ async fn pending_option_projection_avoids_payload_reads_and_detects_index_drift_
     );
     connection
         .execute(
-            "UPDATE pending_messages SET has_turn_options=1 WHERE message_id='message-1'",
+            "UPDATE store_records SET payload = json_set(payload, '$.o', json('true')) WHERE substr(record_key, 1, 3) = 'pm:' AND json_extract(payload, '$.m') = 'message-1'",
             [],
         )
         .unwrap();

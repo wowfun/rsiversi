@@ -230,7 +230,12 @@ async fn execution_and_delayed_checkpoint_keep_the_admitted_builder_after_catalo
     let language_fiber = stack
         .activate_language("test.language.selected-builder", language.clone())
         .await;
-    let executor_fiber = stack.activate_executor("executor-selected-builder").await;
+    let executor_fiber = stack
+        .activate_executor_with_config(serde_json::json!({
+            "executor_id": "executor-selected-builder",
+            "checkpoint_min_facts": 1
+        }))
+        .await;
     // A Session may adopt newer code before its first request. Replace the
     // catalog only after this request has captured its builder and started.
     tokio::time::timeout(std::time::Duration::from_secs(2), entered.notified())

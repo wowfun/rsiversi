@@ -744,8 +744,10 @@ checking whether a new claim may start. A resident active Turn prevents a new
 claim, but cannot hide an already committed exact receipt.
 
 Scheduler-created message Turn identities bind both the recipient Session and
-accepted control sequence. New identities encode the full SHA-256 digest as
-unpadded URL-safe Base64 after `message-`. Stored Turn IDs are opaque.
+accepted control sequence. New identities encode a 64-bit SHA-256 session tag
+and the accepted control sequence as `message-{tag:016x}-{control_seq}`,
+sharing the session prefix across turns while keeping parent and child turns
+distinct in forked model context. Stored Turn IDs are opaque.
 A per-Session sequence alone cannot name a Turn in
 forked model context, which retains parent and child history together. Activation
 and Step coordinates remain scoped by their durable Session records.

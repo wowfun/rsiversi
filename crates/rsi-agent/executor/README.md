@@ -417,7 +417,13 @@ turn driver submits a bounded checkpoint request. A single owned background
 writer coalesces the latest request per Session while preserving FIFO across
 Sessions, incrementally rebuilds from the last
 valid cache, encodes queued-turn state, and performs the optional Store write
-outside the turn-critical path. A request that restores a cache already at the
+outside the turn-critical path once newly ingested canonical history since the
+last valid checkpoint reaches `ExecutorConfig::checkpoint_min_facts` (default
+`1,024`) or `ExecutorConfig::checkpoint_min_bytes` (default `512 KiB`). Short
+histories below both thresholds skip writing an external `.ckpt.zst` file and
+recover directly from the canonical `.log.zst` stream; callers configuring
+`checkpoint_min_facts = 1` or issuing explicit `write_context_checkpoint` calls
+persist immediately. A request that restores a cache already at the
 durable end finishes without encoding or writing it again. If a later Turn has
 already started a model request, the default builder defers the optional cache
 until the model settles. This ordinary overlap produces no failure diagnostic.

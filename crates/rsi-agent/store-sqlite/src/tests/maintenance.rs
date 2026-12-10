@@ -2,7 +2,7 @@ use super::*;
 use rsi_agent_session_protocol::TurnOutcome;
 use rsi_agent_store_protocol::{PurgeRequest, PurgeTarget, StoreMaintenance};
 
-const EXTRA_EDGE: &str = "INSERT INTO reference_edges(session_id,stream,seq,target_kind,target_id,target_bytes) VALUES(?1,?2,?3,'session','invented',0)";
+const EXTRA_EDGE: &str = "INSERT INTO reference_edges(source_key,target_key,target_bytes) VALUES(?1 || char(1) || substr(?2, 1, 1) || printf('%016x', ?3),'0:invented',0)";
 
 #[tokio::test]
 async fn refused_maintenance_preserves_sessions_and_cas() {
@@ -92,8 +92,8 @@ async fn corrupted_retirement_location_binding_refuses_recovery() {
         .as_ref()
         .unwrap()
         .execute(
-            "UPDATE purge_operations SET locations_json='[]' WHERE operation_id=?1",
-            [request.operation_id.as_str()],
+            "UPDATE store_records SET payload = json_set(payload, '$.loc', '[]') WHERE record_key = ?1",
+            [format!("po:{}", request.operation_id.as_str())],
         )
         .unwrap();
     assert!(matches!(
@@ -260,12 +260,12 @@ fn pending_recovery_uses_partial_indexes() {
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
     let connection = slot.as_mut().unwrap();
-    for (table, predicate, index) in [
-        ("purge_operations", "complete=0", "purge_operations_pending"),
-        ("cas_deletions", "state='deleting'", "cas_deletions_pending"),
+    for (prefix, predicate, index) in [
+        ("po:", "json_extract(payload, '$.c') = 0", "purge_operations_pending"),
+        ("cd:", "json_extract(payload, '$.st') = 'deleting'", "cas_deletions_pending"),
     ] {
-        let plan = connection.prepare(&format!("EXPLAIN QUERY PLAN SELECT operation_id FROM {table} WHERE {predicate} AND operation_id>?1 ORDER BY operation_id LIMIT 256")).unwrap()
-            .query_map([""], |row| row.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
+        let plan = connection.prepare(&format!("EXPLAIN QUERY PLAN SELECT record_key FROM store_records WHERE substr(record_key, 1, 3) = '{prefix}' AND {predicate} AND record_key > ?1 ORDER BY record_key LIMIT 256")).unwrap()
+            .query_map([prefix], |row| row.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
         assert!(plan.contains(index), "{plan}");
     }
 }
@@ -478,28 +478,14 @@ fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
     let connection = slot.as_mut().unwrap();
-    for (table, subkey, length, expected) in [
-        (
-            "domain_heads",
-            "domain_id",
-            "length(domain_id)",
-            "USING PRIMARY KEY",
-        ),
-        (
-            "pending_messages",
-            "message_id",
-            "length(message_id)",
-            "USING",
-        ),
-        ("open_turns", "turn_id", "length(turn_id)", "USING"),
-        (
-            "session_index_pages",
-            "page_seq",
-            "octet_length(page_blob)",
-            "USING PRIMARY KEY",
-        ),
+    for (kind, multi, alias, expected) in [
+        ("dh:", true, "r", "USING PRIMARY KEY"),
+        ("pm:", true, "r", "USING PRIMARY KEY"),
+        ("ot:", true, "r", "USING PRIMARY KEY"),
+        ("aa:", false, "r", "USING PRIMARY KEY"),
+        ("session_index_pages", true, "p", "USING PRIMARY KEY"),
     ] {
-        let sql = crate::maintenance::secondary_deletion_sql(table, subkey, length);
+        let sql = crate::maintenance::secondary_deletion_sql(kind, multi);
         let mut statement = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .unwrap();
@@ -510,7 +496,7 @@ fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
             .unwrap()
             .join("\n");
         assert!(
-            plan.contains(&format!("SEARCH {table} {expected}")),
+            plan.contains(&format!("SEARCH {alias} {expected}")),
             "{plan}"
         );
         assert!(plan.contains("operation_tombstones"), "{plan}");
@@ -778,7 +764,7 @@ async fn purge_refuses_changed_versions_and_extra_reference_edges_before_retirem
             .blockers
             .is_empty()
     );
-    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute("INSERT INTO reference_edges(session_id,stream,seq,target_kind,target_id,target_bytes) VALUES('changed-purge','header',0,'session','invented',0)",[]).unwrap();
+    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute("INSERT INTO reference_edges(source_key,target_key,target_bytes) VALUES('changed-purge' || char(1) || 'h0000000000000000','0:invented',0)",[]).unwrap();
     assert!(matches!(
         store.begin_purge(request.clone()).await,
         Err(StoreError::Corrupt(_))
@@ -962,7 +948,7 @@ async fn interrupted_cas_deletion_rejects_readers_and_publishers_and_resumes_aft
     let prepared = store.put_cas(bytes.clone()).await.unwrap();
     drop(prepared);
     let target = store.preview_cas_gc(8).await.unwrap().remove(0);
-    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute("INSERT INTO cas_deletions(operation_id,sha256,byte_len,generation,state) VALUES('interrupted',?1,?2,?3,'deleting')",params![target.object.sha256,i64::try_from(target.object.byte_len).unwrap(),i64::try_from(target.generation).unwrap()]).unwrap();
+    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute("INSERT INTO store_records(record_key,payload) VALUES('cd:interrupted',?1)",[serde_json::json!({"sha": target.object.sha256, "len": target.object.byte_len, "gen": target.generation, "st": "deleting"}).to_string()]).unwrap();
     seed(&store, "unrelated-gc", 1).await;
     store
         .test_catalog()
@@ -1193,7 +1179,7 @@ async fn mixed_program_references_validate_rebuild_and_preserve_cas_roots() {
     .await;
     let header = store.header(&id).await.unwrap();
     let self_edges: u32 = store.test_catalog().writer.lock().unwrap().as_ref().unwrap().query_row(
-        "SELECT COUNT(*) FROM reference_edges WHERE target_kind='session' AND target_id=session_id",
+        "SELECT COUNT(*) FROM reference_edges WHERE substr(target_key, 1, 2) = '0:' AND substr(target_key, 3) = substr(source_key, 1, instr(source_key, char(1)) - 1)",
         [], |row| row.get(0),
     ).unwrap();
     assert_eq!(self_edges, 0, "the owner cannot block its own purge");
@@ -1216,7 +1202,7 @@ async fn mixed_program_references_validate_rebuild_and_preserve_cas_roots() {
         let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         assert!(
             connection
-                .execute("DELETE FROM reference_edges WHERE target_kind='cas'", [])
+                .execute("DELETE FROM reference_edges WHERE substr(target_key, 1, 2) = '1:'", [])
                 .unwrap()
                 > 0
         );
@@ -1333,7 +1319,7 @@ async fn batches_defer_unselected_corruption_and_failed_barriers_preserve_sessio
         .as_ref()
         .unwrap()
         .execute(
-            "DELETE FROM reference_edges WHERE session_id='bounded-verification' AND stream='header' AND target_id='invented'",
+            "DELETE FROM reference_edges WHERE source_key = 'bounded-verification' || char(1) || 'h0000000000000000' AND target_key = '0:invented'",
             [],
         )
         .unwrap();
@@ -1400,16 +1386,16 @@ fn tombstone_not_in_uses_the_existing_primary_key_without_materialization() {
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
     let connection = slot.as_mut().unwrap();
-    let mut statement = connection.prepare("EXPLAIN QUERY PLAN SELECT durable_seq FROM sessions WHERE session_id NOT IN (SELECT session_id FROM session_tombstones) AND session_id=?1").unwrap();
+    let mut statement = connection.prepare("EXPLAIN QUERY PLAN SELECT meta_json FROM sessions WHERE session_id=?1 AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)").unwrap();
     let plan = statement
         .query_map(["selected"], |row| row.get::<_, String>(3))
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap()
         .join("\n");
-    assert!(plan.contains("FOR IN-OPERATOR"), "{plan}");
+    assert!(plan.contains("USING PRIMARY KEY (record_key=?)"), "{plan}");
     assert!(
-        !plan.contains("SCAN session_tombstones") && !plan.contains("LIST SUBQUERY"),
+        !plan.contains("SCAN store_records") && !plan.contains("LIST SUBQUERY"),
         "{plan}"
     );
     println!("{plan}");
@@ -1429,7 +1415,7 @@ async fn pending_operations_can_be_discovered_paged_and_resumed_after_restart() 
         .unwrap()
         .reference()
         .clone();
-    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute("INSERT INTO cas_deletions(operation_id,sha256,byte_len,generation,state) VALUES('lost-gc',?1,?2,1,'deleting')", params![object.sha256, i64::try_from(object.byte_len).unwrap()]).unwrap();
+    store.test_catalog().writer.lock().unwrap().as_ref().unwrap().execute("INSERT INTO store_records(record_key,payload) VALUES('cd:lost-gc',?1)", [serde_json::json!({"sha": object.sha256, "len": object.byte_len, "gen": 1, "st": "deleting"}).to_string()]).unwrap();
     drop(store);
     let store = SqliteStore::open(root.path()).unwrap();
     for limit in [0, 257] {
@@ -1491,8 +1477,19 @@ async fn batch_rejects_tombstone_receipt_disagreement_before_mutation() {
         .unwrap()
         .as_ref()
         .unwrap()
-        .execute("UPDATE session_tombstones SET state='purged'", [])
+        .execute(
+            "UPDATE store_records SET payload = json_set(payload, '$.st', 'purged') WHERE substr(record_key, 1, 3) = 'st:'",
+            [],
+        )
         .unwrap();
+    let before = store
+        .purge_status(request.operation_id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.complete, original.complete);
+    assert_eq!(before.deleted_records, original.deleted_records);
+    assert_eq!(before.deleted_payload_bytes, original.deleted_payload_bytes);
     assert!(matches!(
         store.purge_batch(request.operation_id.as_str()).await,
         Err(StoreError::Corrupt(_))
@@ -1503,7 +1500,7 @@ async fn batch_rejects_tombstone_receipt_disagreement_before_mutation() {
             .await
             .unwrap()
             .unwrap(),
-        original
+        before
     );
 }
 

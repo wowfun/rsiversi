@@ -59,7 +59,11 @@ async fn offline_inspection_includes_unloaded_domain_cas_references() {
     fs::remove_file(root.path().join("cas").join(&digest)).unwrap();
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     let targets: Vec<String> = connection
-        .prepare("SELECT target_id FROM reference_edges WHERE session_id='domain-inspection' AND stream='control' AND seq=1 ORDER BY target_kind DESC")
+        .prepare(
+            "SELECT substr(target_key, 3) FROM reference_edges
+             WHERE source_key = 'domain-inspection' || char(1) || 'c0000000000000001'
+             ORDER BY target_key ASC",
+        )
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()
