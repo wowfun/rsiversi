@@ -192,7 +192,7 @@ interface PendingBinaryAssembly {
   jsonText: string;
   expectedBytes: number;
   receivedBytes: number;
-  buffer: Uint8Array<ArrayBuffer>;
+  buffer: Uint8Array<ArrayBuffer> | null;
 }
 
 export class MuxClient {
@@ -456,7 +456,7 @@ export class MuxClient {
       jsonText,
       expectedBytes: binaryLen,
       receivedBytes: 0,
-      buffer: new Uint8Array(binaryLen),
+      buffer: null,
     });
   }
 
@@ -473,7 +473,27 @@ export class MuxClient {
         this.#inBin.delete(muxId);
         return;
       }
-      pending.buffer.set(slice, pending.receivedBytes);
+      if (pending.receivedBytes === 0 && next === pending.expectedBytes) {
+        this.#inBin.delete(muxId);
+        let binaryBytes: Uint8Array;
+        if (pending.kind === MuxFrameKind.StreamItem) {
+          binaryBytes = slice;
+        } else {
+          const tight = new Uint8Array(slice.byteLength);
+          tight.set(slice);
+          binaryBytes = tight;
+        }
+        this.#handleFrame({
+          kind: pending.kind,
+          muxId,
+          jsonText: pending.jsonText,
+          jsonBytes: emptyPayload,
+          binaryBytes,
+        });
+        return;
+      }
+      const buffer = (pending.buffer ??= new Uint8Array(pending.expectedBytes));
+      buffer.set(slice, pending.receivedBytes);
       pending.receivedBytes = next;
       if (next === pending.expectedBytes) {
         this.#inBin.delete(muxId);
@@ -482,7 +502,7 @@ export class MuxClient {
           muxId,
           jsonText: pending.jsonText,
           jsonBytes: emptyPayload,
-          binaryBytes: pending.buffer,
+          binaryBytes: buffer,
         });
       }
       return;

@@ -45,6 +45,7 @@ def main():
     workloads.add_argument("--trajectory-switch", action="store_true", help="measure switching from Chat to Trajectory in a 240-turn conversation")
     workloads.add_argument("--cold-workflow", action="store_true", help="measure cold launch through preview during a streamed turn")
     workloads.add_argument("--browser-operations", action="store_true", help="count browser API calls during the paired workflow")
+    workloads.add_argument("--terminal-throughput", action="store_true", help="measure 1 MiB and 5 MiB live PTY-to-paint throughput and screen parity")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--assets", type=Path)
     parser.add_argument("--screenshots", type=Path, help="retain browser captures for the selected workload")
@@ -57,9 +58,11 @@ def main():
         revision = reference_revision(reference, source)
     except ValueError as error:
         parser.error(str(error))
-    if args.shell or args.session_storage or args.shell_visual or args.conversation_open or args.trajectory_switch or args.cold_workflow or args.browser_operations:
+    if args.shell or args.session_storage or args.shell_visual or args.conversation_open or args.trajectory_switch or args.cold_workflow or args.browser_operations or args.terminal_throughput:
         if args.cold_workflow or args.browser_operations:
             from cold_workflow import benchmark
+        elif args.terminal_throughput:
+            from terminal_throughput import benchmark
         elif args.shell:
             from process_family import benchmark
         elif args.shell_visual:

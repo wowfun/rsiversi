@@ -31,6 +31,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::CancelWorkflow => false,
             Operation::Export
             | Operation::Terminal
+            | Operation::TerminalShells
             | Operation::TerminalOutput
             | Operation::TerminalInput
             | Operation::Attach

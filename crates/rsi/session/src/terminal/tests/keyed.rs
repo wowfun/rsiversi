@@ -42,7 +42,15 @@ async fn close_during_allocation_rejects_original_duplicate_and_late_creates() {
         rows: 24,
         columns: 80,
     };
-    let create = || registry.create_keyed(key.clone(), size, launch(size));
+    let create = || {
+        registry.create_keyed(
+            key.clone(),
+            size,
+            String::from("bash"),
+            Some(String::from("Build")),
+            launch(size),
+        )
+    };
     let original = create();
     let duplicate = create();
     let close = registry.close_keyed(key.clone());

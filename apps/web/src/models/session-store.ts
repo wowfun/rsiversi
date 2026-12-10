@@ -23,6 +23,7 @@ import {
   type LanguageModelDescriptionWire,
   type ModelSelectionWire,
 } from "./setup-store.ts";
+import { Vt100Screen } from "../features/terminal/vt100.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
 type WorkspaceCoordinates = { path: string; location: WorkspaceLocation };
@@ -285,6 +286,38 @@ export interface BrowserExportWritable {
 
 export type SandboxMode = "" | "read-only" | "workspace-write" | "danger-full-access";
 
+export interface TerminalShellOption {
+  id: string;
+  label: string;
+  program: string;
+  arguments: string[];
+  isDefault: boolean;
+}
+
+export interface TerminalCatalogView {
+  location: WorkspaceLocation;
+  sandbox: SandboxMode;
+  program: string;
+  arguments: string[];
+  cwd: string;
+  shells: TerminalShellOption[];
+}
+
+export interface TerminalTabView {
+  key: string;
+  terminalId: string;
+  shell: string;
+  title: string | null;
+  phase: "running" | "exited" | "failed";
+  sandbox: SandboxMode;
+  hasControl: boolean;
+  cols: number;
+  rows: number;
+  notice: string | null;
+}
+
+export const MAX_TERMINAL_TABS = 8;
+
 export interface WorkbenchModelState {
   connected: boolean;
   workspaces: WorkspaceItem[];
@@ -323,10 +356,13 @@ export interface WorkbenchModelState {
   reviewHunks: ParsedDiffHunk[];
   terminalOpen: boolean;
   terminalOutput: string;
+  terminalCatalog: TerminalCatalogView | null;
+  terminalTabs: TerminalTabView[];
+  activeTerminalKey: string | null;
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/56";
+export const SESSION_API = "rsi-session-api/57";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 export const FILES_API = "rsi-session-files/9";
@@ -339,7 +375,7 @@ export function completeWorkspacePaths(
 }
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
-export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/5/directory-picker";
+export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/6/directory-picker";
 const REVIEW_API = "rsi-workspace-review-api/7";
 
 const utf8Encoder = new TextEncoder();
@@ -594,11 +630,21 @@ interface ActiveTerminalBinding {
   key: string;
   terminalId: string;
   attachmentId: string;
+  shell: string;
+  title: string | null;
+  phase: "running" | "exited" | "failed";
+  sandbox: SandboxMode;
+  hasControl: boolean;
   epoch: number;
   streamEpoch: number;
   cursor: number;
   sequence: number;
-  ansiPending: string;
+  notice: string | null;
+  screen: Vt100Screen;
+  serverCols: number;
+  serverRows: number;
+  pendingResize: { cols: number; rows: number } | null;
+  controlChain: Promise<void>;
 }
 
 function sessionErrorMessage(error: unknown): string {
@@ -701,6 +747,9 @@ export class WorkbenchController {
     reviewHunks: [],
     terminalOpen: false,
     terminalOutput: "",
+    terminalCatalog: null,
+    terminalTabs: [],
+    activeTerminalKey: null,
     lastError: null,
   });
 
@@ -725,7 +774,10 @@ export class WorkbenchController {
   #stopSurfaces?: () => void;
   #durableTurnRunning = false;
   #lastTerminalTurn?: string;
-  #terminal: ActiveTerminalBinding | null = null;
+  #terminals: ActiveTerminalBinding[] = [];
+  #activeTerminalKey: string | null = null;
+  #terminalCatalogSessionId: string | null = null;
+  #terminalScreenListeners = new Set<() => void>();
   #composerKey: string | null = null;
   #inactiveComposers = new Map<string, ComposerDraft>();
   #modelEdit = 0;
@@ -766,7 +818,9 @@ export class WorkbenchController {
       this.#watchWorkspacePlugins();
       if (this.#wasDisconnected && activeSessionId) {
         void this.#attachSession(activeSessionId);
-        if (this.#terminal?.sessionId === activeSessionId) this.#observeTerminal(this.#terminal);
+        for (const tab of this.#terminals) {
+          if (tab.sessionId === activeSessionId) this.#observeTerminal(tab);
+        }
       }
       this.#wasDisconnected = false;
     }
@@ -1153,8 +1207,7 @@ export class WorkbenchController {
       this.#selectionSeq += 1;
       this.#disposeSessionStreams();
       this.#attachedWorkspace = undefined;
-      this.#terminal?.stopObserving?.();
-      this.#terminal = null;
+      this.#clearTerminals();
       const unassigned = !snap.activeSessionId && !snap.activeWorkspaceId ? snap.draft : undefined;
       const draft = this.#selectComposer(`workspace:${workspaceId ?? ""}`, unassigned);
       this.store.setState(s => ({
@@ -1165,6 +1218,9 @@ export class WorkbenchController {
         activeSummary: undefined,
         terminalOpen: false,
         terminalOutput: "",
+        terminalCatalog: null,
+        terminalTabs: [],
+        activeTerminalKey: null,
         draft,
         lastError: draft.error,
         historyLoaded: false,
@@ -1533,9 +1589,12 @@ export class WorkbenchController {
     const toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
     this.#toolIntentsByEffect = toolIntentsByEffect;
 
-    if (this.#terminal && this.#terminal.sessionId !== sessionId) {
-      this.#terminal.stopObserving?.();
-      this.#terminal = null;
+    if (this.#terminals.some(tab => tab.sessionId !== sessionId)) {
+      this.#clearTerminals();
+    }
+    const keepTerminals = this.#terminals.length > 0 && this.#terminals[0]!.sessionId === sessionId;
+    if (this.#terminalCatalogSessionId !== sessionId) {
+      this.#terminalCatalogSessionId = null;
     }
 
     if (sessionId !== this.store.getSnapshot().activeSessionId) this.#attachedWorkspace = undefined;
@@ -1617,8 +1676,11 @@ export class WorkbenchController {
         liveSurfaces: [],
         approvals: [],
         questions: [],
-        terminalOpen: Boolean(this.#terminal && this.#terminal.sessionId === sessionId),
-        terminalOutput: this.#terminal?.sessionId === sessionId ? s.terminalOutput : "",
+        terminalOpen: keepTerminals,
+        terminalOutput: keepTerminals ? s.terminalOutput : "",
+        terminalCatalog: this.#terminalCatalogSessionId === sessionId ? s.terminalCatalog : null,
+        terminalTabs: keepTerminals ? this.#snapshotTerminalTabs() : [],
+        activeTerminalKey: keepTerminals ? this.#activeTerminalKey : null,
       }));
       if (wsChanged) this.#watchWorkspacePlugins();
     } else {
@@ -1657,8 +1719,11 @@ export class WorkbenchController {
         liveSurfaces: [],
         approvals: [],
         questions: [],
-        terminalOpen: Boolean(this.#terminal && this.#terminal.sessionId === sessionId),
-        terminalOutput: this.#terminal?.sessionId === sessionId ? s.terminalOutput : "",
+        terminalOpen: keepTerminals,
+        terminalOutput: keepTerminals ? s.terminalOutput : "",
+        terminalCatalog: this.#terminalCatalogSessionId === sessionId ? s.terminalCatalog : null,
+        terminalTabs: keepTerminals ? this.#snapshotTerminalTabs() : [],
+        activeTerminalKey: keepTerminals ? this.#activeTerminalKey : null,
       }));
       if (preWsChanged) this.#watchWorkspacePlugins();
 
@@ -2456,32 +2521,179 @@ export class WorkbenchController {
     }
   }
 
-  async openTerminal(cols = 80, rows = 24): Promise<boolean> {
+  #clearTerminals(): void {
+    for (const tab of this.#terminals) {
+      tab.stopObserving?.();
+    }
+    this.#terminals = [];
+    this.#activeTerminalKey = null;
+    this.#terminalCatalogSessionId = null;
+  }
+
+  #activeTerminal(key?: string): ActiveTerminalBinding | null {
+    if (key) return this.#terminals.find(tab => tab.key === key) ?? null;
+    if (this.#activeTerminalKey) {
+      const exact = this.#terminals.find(tab => tab.key === this.#activeTerminalKey);
+      if (exact) return exact;
+    }
+    return this.#terminals[0] ?? null;
+  }
+
+  #snapshotTerminalTabs(): TerminalTabView[] {
+    return this.#terminals.map(tab => ({
+      key: tab.key,
+      terminalId: tab.terminalId,
+      shell: tab.shell,
+      title: tab.title,
+      phase: tab.phase,
+      sandbox: tab.sandbox,
+      hasControl: tab.hasControl,
+      cols: tab.screen.cols,
+      rows: tab.screen.rows,
+      notice: tab.notice,
+    }));
+  }
+
+  #syncTerminalState(updateOutput = false): void {
+    const active = this.#activeTerminal();
+    this.#activeTerminalKey = active?.key ?? null;
+    const tabs = this.#snapshotTerminalTabs();
+    const open = tabs.length > 0;
+    this.store.setState(s => ({
+      ...s,
+      terminalOpen: open,
+      terminalTabs: tabs,
+      activeTerminalKey: this.#activeTerminalKey,
+      ...(updateOutput ? { terminalOutput: active ? active.screen.readVisibleText() : "" } : {}),
+    }));
+  }
+
+  #notifyTerminalPaint(): void {
+    for (const listener of this.#terminalScreenListeners) {
+      listener();
+    }
+  }
+
+  getActiveTerminalScreen(key?: string): Vt100Screen | null {
+    return this.#activeTerminal(key)?.screen ?? null;
+  }
+
+  onTerminalScreenPaint(listener: () => void): () => void {
+    this.#terminalScreenListeners.add(listener);
+    return () => {
+      this.#terminalScreenListeners.delete(listener);
+    };
+  }
+
+  async refreshTerminalCatalog(sessionIdOverride?: string): Promise<TerminalCatalogView | null> {
+    const target = sessionIdOverride ?? this.store.getSnapshot().activeSessionId;
+    if (!target) return null;
+    try {
+      const { body } = await this.mux.call<{
+        body: {
+          location: WorkspaceLocation;
+          sandbox: SandboxMode;
+          program: string;
+          arguments: string[];
+          cwd: string;
+          shells: Array<{ id: string; label: string; program: string; arguments: string[]; is_default: boolean }>;
+          bindings: Array<{ key: string; shell: string; title?: string | null; terminal: { id: string } }>;
+        };
+      }>(`/api/v2/${SESSION_API}/session/terminal-shells/1/read`, { target, input: null });
+      if (!body || !Array.isArray(body.shells) || this.store.getSnapshot().activeSessionId !== target) {
+        return null;
+      }
+      const catalog: TerminalCatalogView = {
+        location: body.location,
+        sandbox: body.sandbox,
+        program: body.program,
+        arguments: Array.isArray(body.arguments) ? body.arguments : [],
+        cwd: body.cwd,
+        shells: body.shells.map(option => ({
+          id: option.id,
+          label: option.label,
+          program: option.program,
+          arguments: Array.isArray(option.arguments) ? option.arguments : [],
+          isDefault: Boolean(option.is_default),
+        })),
+      };
+      this.#terminalCatalogSessionId = target;
+      // Synchronize existing tab metadata (shell/title) from authoritative catalog bindings.
+      let metadataChanged = false;
+      if (Array.isArray(body.bindings)) {
+        for (const row of body.bindings) {
+          const existing = this.#terminals.find(tab => tab.key === row.key);
+          if (existing) {
+            const nextTitle = typeof row.title === "string" ? row.title : null;
+            if (existing.shell !== row.shell || existing.title !== nextTitle) {
+              existing.shell = row.shell;
+              existing.title = nextTitle;
+              metadataChanged = true;
+            }
+          }
+        }
+      }
+      this.store.setState(s => ({
+        ...s,
+        terminalCatalog: catalog,
+        ...(metadataChanged ? { terminalTabs: this.#snapshotTerminalTabs() } : {}),
+      }));
+      return catalog;
+    } catch {
+      return null;
+    }
+  }
+
+  async openTerminal(
+    cols = 80,
+    rows = 24,
+    options?: { shell?: string; title?: string; createNew?: boolean },
+  ): Promise<boolean> {
     let { activeSessionId } = this.store.getSnapshot();
     if (!activeSessionId) {
       activeSessionId = await this.createSession();
     }
     if (!activeSessionId) return false;
-    if (this.#terminal && this.#terminal.sessionId === activeSessionId) {
-      this.store.setState(s => ({ ...s, terminalOpen: true }));
+    const createNew = Boolean(options?.createNew);
+    if (!createNew && this.#terminals.length > 0 && this.#terminals[0]!.sessionId === activeSessionId) {
+      this.#syncTerminalState();
       return true;
+    }
+    if (this.#terminals.length >= MAX_TERMINAL_TABS && this.#terminals[0]?.sessionId === activeSessionId) {
+      this.store.setState(s => ({ ...s, lastError: t("terminal.limitReached") }));
+      return false;
     }
 
     const key = `term_${randomHex(8)}`;
     const target = activeSessionId;
+    const reqInput: Record<string, unknown> = {
+      type: "create",
+      key,
+      size: { columns: cols, rows },
+    };
+    if (options?.shell) reqInput.shell = options.shell;
+    if (options?.title?.trim()) reqInput.title = options.title.trim();
+
     try {
       const { body } = await this.mux.call<{
-        body: {type: "attached"; value: {id: string; stream_epoch: number; terminal: {id: string; controller_epoch: number}}};
+        body: {
+          type: "attached";
+          value: {
+            id: string;
+            stream_epoch: number;
+            terminal: {
+              id: string;
+              controller?: string | null;
+              controller_epoch: number;
+              sandbox?: SandboxMode;
+              size?: { rows: number; columns: number };
+              phase?: { state?: "running" | "exited" | "failed" };
+            };
+          };
+        };
       }>(
-        `/api/v2/${SESSION_API}/session/terminal/3/mutation`,
-        {
-          target,
-          input: {
-            type: "create",
-            key,
-            size: { columns: cols, rows },
-          },
-        },
+        `/api/v2/${SESSION_API}/session/terminal/4/mutation`,
+        { target, input: reqInput },
       );
       const attached = body?.value;
       if (body?.type !== "attached" || !attached?.id || !attached.terminal?.id ||
@@ -2489,24 +2701,46 @@ export class WorkbenchController {
           !Number.isSafeInteger(attached.terminal.controller_epoch) || attached.terminal.controller_epoch < 1) {
         throw new Error("PTY terminal attachment missing live coordinates");
       }
-      if (this.store.getSnapshot().activeSessionId !== activeSessionId || this.#terminal) {
+      if (
+        this.store.getSnapshot().activeSessionId !== activeSessionId ||
+        (!createNew && this.#terminals.some(tab => tab.sessionId === activeSessionId)) ||
+        this.#terminals.length >= MAX_TERMINAL_TABS
+      ) {
         await this.#closeTerminalKey(target, key);
-        return this.#terminal?.sessionId === activeSessionId;
+        return this.#terminals.some(tab => tab.sessionId === activeSessionId);
       }
+      const catalog = this.store.getSnapshot().terminalCatalog;
+      const defaultShellId = options?.shell ?? catalog?.shells[0]?.id ?? "shell";
+      const termCols = attached.terminal.size?.columns ?? cols;
+      const termRows = attached.terminal.size?.rows ?? rows;
       const binding: ActiveTerminalBinding = {
         sessionId: activeSessionId,
         key,
         terminalId: attached.terminal.id,
         attachmentId: attached.id,
+        shell: defaultShellId,
+        title: options?.title?.trim() || null,
+        phase: attached.terminal.phase?.state ?? "running",
+        sandbox: attached.terminal.sandbox ?? catalog?.sandbox ?? this.store.getSnapshot().sandboxMode,
+        hasControl: attached.terminal.controller === undefined || attached.terminal.controller === attached.id,
         epoch: attached.terminal.controller_epoch,
         streamEpoch: attached.stream_epoch,
         cursor: 0,
         sequence: 1,
-        ansiPending: "",
+        notice: null,
+        screen: new Vt100Screen(termCols, termRows),
+        serverCols: termCols,
+        serverRows: termRows,
+        pendingResize: null,
+        controlChain: Promise.resolve(),
       };
-      this.#terminal = binding;
-      this.store.setState(s => ({ ...s, terminalOpen: true, terminalOutput: "" }));
+      this.#terminals.push(binding);
+      this.#activeTerminalKey = binding.key;
+      this.#syncTerminalState(true);
       this.#observeTerminal(binding);
+      if (this.#terminalCatalogSessionId !== activeSessionId) {
+        void this.refreshTerminalCatalog(activeSessionId);
+      }
       return true;
     } catch (err) {
       this.store.setState(s => ({
@@ -2517,25 +2751,182 @@ export class WorkbenchController {
     }
   }
 
+  selectTerminalTab(key: string): void {
+    const found = this.#terminals.find(tab => tab.key === key);
+    if (!found || this.#activeTerminalKey === key) return;
+    this.#activeTerminalKey = key;
+    this.#syncTerminalState(true);
+    this.#notifyTerminalPaint();
+  }
+
+  async renameTerminalTab(key: string, title: string): Promise<boolean> {
+    const tab = this.#terminals.find(item => item.key === key);
+    const trimmed = title.trim();
+    if (!tab || !trimmed || trimmed.length > 120) return false;
+    try {
+      await this.mux.call(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, {
+        target: tab.sessionId,
+        input: { type: "rename", key, title: trimmed },
+      });
+      tab.title = trimmed;
+      this.#syncTerminalState();
+      return true;
+    } catch (err) {
+      this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
+      return false;
+    }
+  }
+
+  #enqueueTerminalControl<T>(binding: ActiveTerminalBinding, task: () => Promise<T>): Promise<T> {
+    const run = binding.controlChain.then(task, task);
+    binding.controlChain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  async takeoverTerminal(key?: string): Promise<boolean> {
+    const tab = this.#activeTerminal(key);
+    if (!tab) return false;
+    return this.#enqueueTerminalControl(tab, async () => {
+      if (!this.#terminals.includes(tab)) return false;
+      try {
+        const { body } = await this.mux.call<{
+          body: {
+            type: "terminal";
+            value: {
+              id: string;
+              controller?: string | null;
+              controller_epoch: number;
+              phase?: { state?: "running" | "exited" | "failed" };
+              sandbox?: SandboxMode;
+            };
+          };
+        }>(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, {
+          target: tab.sessionId,
+          input: {
+            type: "operate",
+            operation: {
+              type: "takeover",
+              terminal: tab.terminalId,
+              attachment: tab.attachmentId,
+            },
+          },
+        });
+        const updated = body?.value;
+        if (body?.type !== "terminal" || !updated || updated.id !== tab.terminalId) {
+          throw new Error("Invalid terminal takeover reply");
+        }
+        tab.epoch = updated.controller_epoch;
+        tab.sequence = 1;
+        tab.hasControl = updated.controller === tab.attachmentId;
+        tab.notice = null;
+        if (updated.phase?.state) tab.phase = updated.phase.state;
+        if (updated.sandbox) tab.sandbox = updated.sandbox;
+        this.#syncTerminalState();
+        return tab.hasControl;
+      } catch (err) {
+        this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
+        return false;
+      }
+    });
+  }
+
+  async resizeTerminal(cols: number, rows: number, key?: string): Promise<void> {
+    const tab = this.#activeTerminal(key);
+    if (!tab || !tab.hasControl) return;
+    if (cols < 1 || cols > 500 || rows < 1 || rows > 200) return;
+    if (tab.pendingResize === null && cols === tab.serverCols && rows === tab.serverRows) {
+      if (tab.screen.cols !== cols || tab.screen.rows !== rows) {
+        tab.screen.resize(cols, rows);
+      }
+      return;
+    }
+    tab.screen.resize(cols, rows);
+    tab.pendingResize = { cols, rows };
+    await this.#enqueueTerminalControl(tab, async () => {
+      const next = tab.pendingResize;
+      tab.pendingResize = null;
+      if (!next || !this.#terminals.includes(tab) || !tab.hasControl) return;
+      if (next.cols === tab.serverCols && next.rows === tab.serverRows) return;
+      try {
+        const { body } = await this.mux.call<{
+          body: { type: "terminal"; value: { size?: { columns: number; rows: number } } };
+        }>(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, {
+          target: tab.sessionId,
+          input: {
+            type: "operate",
+            operation: {
+              type: "resize",
+              terminal: tab.terminalId,
+              attachment: tab.attachmentId,
+              epoch: tab.epoch,
+              size: { columns: next.cols, rows: next.rows },
+            },
+          },
+        });
+        if (body?.type === "terminal" && body.value?.size) {
+          tab.serverCols = body.value.size.columns;
+          tab.serverRows = body.value.size.rows;
+          if (tab.pendingResize === null) {
+            tab.screen.resize(tab.serverCols, tab.serverRows);
+          }
+        } else {
+          tab.serverCols = next.cols;
+          tab.serverRows = next.rows;
+        }
+        this.#syncTerminalState();
+      } catch (err) {
+        if (err instanceof MuxCallError && err.kind === "domain") {
+          const detail = err.detail as { code?: string; error?: { type?: string } } | null;
+          if (detail?.code === "terminal" && detail.error?.type === "stale_controller") {
+            tab.hasControl = false;
+            this.#syncTerminalState();
+            return;
+          }
+        }
+      }
+    });
+  }
+
   #observeTerminal(binding: ActiveTerminalBinding): void {
     const target = binding.sessionId;
-    const decoder = new TextDecoder("utf-8", {fatal:true});
     type Page = {
       target: typeof target;
-      body: { terminal: {id: string}; attachment: string; cursor: number; next_cursor: number; stream_epoch: number; reset: boolean };
+      body: {
+        terminal: {
+          id: string;
+          controller?: string | null;
+          controller_epoch?: number;
+          phase?: { state?: "running" | "exited" | "failed" };
+          sandbox?: SandboxMode;
+          size?: { rows: number; columns: number };
+        };
+        attachment: string;
+        cursor: number;
+        next_cursor: number;
+        stream_epoch: number;
+        reset: boolean;
+      };
     };
+    const isSyncEnv = typeof requestAnimationFrame !== "function";
     binding.stopObserving = this.mux.subscribe<Page>(
       `/api/v2/${SESSION_API}/session/terminal-output/4/stream`,
       {
         target,
-        input: { type: "operate", operation: {
-          type: "read", terminal: binding.terminalId, attachment: binding.attachmentId,
-          stream_epoch: binding.streamEpoch, cursor: binding.cursor, wait_for_output: true,
-        } },
+        input: {
+          type: "operate",
+          operation: {
+            type: "read",
+            terminal: binding.terminalId,
+            attachment: binding.attachmentId,
+            stream_epoch: binding.streamEpoch,
+            cursor: binding.cursor,
+            wait_for_output: true,
+          },
+        },
       },
       {
         onItem: (page, _json, bytes) => {
-          if (this.#terminal !== binding) return;
+          if (!this.#terminals.includes(binding)) return;
           const output = page.body;
           if (page.target !== binding.sessionId ||
               output.terminal.id !== binding.terminalId || output.attachment !== binding.attachmentId ||
@@ -2545,18 +2936,46 @@ export class WorkbenchController {
               output.next_cursor - output.cursor !== bytes.length) {
             throw new Error("Invalid terminal output coordinates");
           }
-          const stripped = stripTerminalAnsiChunk(output.reset ? "" : binding.ansiPending, decoder.decode(bytes));
-          binding.ansiPending = stripped.pending;
+          if (output.reset) binding.screen.reset();
+          if (output.terminal.size) {
+            binding.serverCols = output.terminal.size.columns;
+            binding.serverRows = output.terminal.size.rows;
+            if (binding.pendingResize === null) {
+              binding.screen.resize(binding.serverCols, binding.serverRows);
+            }
+          }
+          if (bytes.length > 0) {
+            binding.screen.writeBytes(bytes);
+          }
           binding.cursor = output.next_cursor;
           binding.streamEpoch = output.stream_epoch;
-          if (stripped.visible || output.reset) {
-            this.store.setState(s => ({
-              ...s, terminalOutput: ((output.reset ? "" : s.terminalOutput) + stripped.visible).slice(-65_536),
-            }));
+
+          let metaChanged = false;
+          if (output.terminal.controller !== undefined) {
+            const nextControl = output.terminal.controller === binding.attachmentId;
+            if (nextControl !== binding.hasControl) {
+              binding.hasControl = nextControl;
+              metaChanged = true;
+            }
+          }
+          if (output.terminal.phase?.state && output.terminal.phase.state !== binding.phase) {
+            binding.phase = output.terminal.phase.state;
+            metaChanged = true;
+          }
+          if (output.terminal.sandbox && output.terminal.sandbox !== binding.sandbox) {
+            binding.sandbox = output.terminal.sandbox;
+            metaChanged = true;
+          }
+
+          if (binding.key === this.#activeTerminalKey) {
+            this.#notifyTerminalPaint();
+          }
+          if (metaChanged || (isSyncEnv && binding.key === this.#activeTerminalKey && (bytes.length > 0 || output.reset))) {
+            this.#syncTerminalState(isSyncEnv);
           }
         },
         onError: error => {
-          if (this.#terminal === binding) {
+          if (this.#terminals.includes(binding)) {
             this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(error) }));
           }
         },
@@ -2564,52 +2983,141 @@ export class WorkbenchController {
     );
   }
 
-  async sendTerminalCommand(commandLine: string): Promise<void> {
-    if (!this.#terminal) {
+  async sendTerminalBytes(rawBytes: Uint8Array, key?: string): Promise<boolean> {
+    if (rawBytes.length === 0) return true;
+    let binding = this.#activeTerminal(key);
+    if (!binding) {
       const opened = await this.openTerminal();
-      if (!opened) return;
+      if (!opened) return false;
+      binding = this.#activeTerminal(key);
     }
-    const binding = this.#terminal;
-    if (!binding) return;
-    const target = binding.sessionId;
-    const bytes = Array.from(utf8Encoder.encode(commandLine.replace(/\r?\n$|\r$/, "") + "\r"));
-    const seq = binding.sequence++;
+    if (!binding || !binding.hasControl) return false;
+    const activeBinding = binding;
 
-    try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/terminal-input/1/mutation`, {
-        target,
-        input: {
-          type: "operate",
-          operation: {
-            type: "input",
-            terminal: binding.terminalId,
-            attachment: binding.attachmentId,
-            epoch: binding.epoch,
-            sequence: seq,
-            bytes,
-          },
-        },
-      });
-    } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastError: sessionErrorMessage(err),
-      }));
+    return this.#enqueueTerminalControl(activeBinding, async () => {
+      if (!this.#terminals.includes(activeBinding) || !activeBinding.hasControl) return false;
+      const target = activeBinding.sessionId;
+      const maxChunk = 64 * 1024;
+      let offset = 0;
+      let capacityRetried = false;
+
+      while (offset < rawBytes.length) {
+        const slice = rawBytes.subarray(offset, Math.min(rawBytes.length, offset + maxChunk));
+        const seq = activeBinding.sequence;
+        activeBinding.sequence = seq + 1;
+        const bytes = Array.from(slice);
+        try {
+          const res = await this.mux.call<{
+            body?: {
+              type?: "input";
+              value?: {
+                epoch?: number;
+                sequence?: number;
+                result?:
+                  | { state: "accepted"; bytes: number }
+                  | { state: "pending" }
+                  | { state: "unknown" };
+              };
+            };
+          }>(`/api/v2/${SESSION_API}/session/terminal-input/1/mutation`, {
+            target,
+            input: {
+              type: "operate",
+              operation: {
+                type: "input",
+                terminal: activeBinding.terminalId,
+                attachment: activeBinding.attachmentId,
+                epoch: activeBinding.epoch,
+                sequence: seq,
+                bytes,
+              },
+            },
+          });
+          const receipt = res?.body?.type === "input" ? res.body.value : undefined;
+          const outcome = receipt?.result;
+          if (!outcome) {
+            // Mock transports returning `{}` assume full acceptance.
+            offset += slice.length;
+            capacityRetried = false;
+            continue;
+          }
+          if (outcome.state === "accepted") {
+            const accepted = Math.max(0, Math.min(slice.length, outcome.bytes));
+            if (accepted === 0) {
+              activeBinding.notice = t("terminal.inputUnknown");
+              this.#syncTerminalState();
+              return false;
+            }
+            offset += accepted;
+            capacityRetried = false;
+            continue;
+          }
+          // Unknown or pending: never blindly replay an unconfirmed sequence.
+          activeBinding.notice = t("terminal.inputUnknown");
+          this.#syncTerminalState();
+          return false;
+        } catch (err) {
+          if (err instanceof MuxCallError) {
+            const detail = err.detail as { code?: string; error?: { type?: string } } | null;
+            if (detail?.code === "terminal" && detail.error?.type === "capacity" && !capacityRetried) {
+              capacityRetried = true;
+              activeBinding.sequence = seq;
+              await new Promise(resolve => setTimeout(resolve, 15));
+              continue;
+            }
+            if (detail?.code === "terminal" && detail.error?.type === "stale_controller") {
+              activeBinding.hasControl = false;
+              this.#syncTerminalState();
+              return false;
+            }
+            if (
+              err.kind === "outcome_unknown" ||
+              (detail?.code === "terminal" && detail.error?.type === "outcome_unknown")
+            ) {
+              activeBinding.notice = t("terminal.inputUnknown");
+              this.#syncTerminalState();
+              return false;
+            }
+          }
+          this.store.setState(s => ({ ...s, lastError: sessionErrorMessage(err) }));
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  async sendTerminalCommand(commandLine: string): Promise<void> {
+    const encoded = utf8Encoder.encode(commandLine.replace(/\r?\n$|\r$/, "") + "\r");
+    await this.sendTerminalBytes(encoded);
+  }
+
+  async closeTerminalTab(key: string): Promise<void> {
+    const idx = this.#terminals.findIndex(tab => tab.key === key);
+    if (idx < 0) return;
+    const [binding] = this.#terminals.splice(idx, 1);
+    binding!.stopObserving?.();
+    if (this.#activeTerminalKey === key) {
+      this.#activeTerminalKey = this.#terminals[Math.min(idx, this.#terminals.length - 1)]?.key ?? null;
     }
+    this.#syncTerminalState(true);
+    this.#notifyTerminalPaint();
+    await this.#closeTerminalKey(binding!.sessionId, binding!.key);
   }
 
   async closeTerminal(): Promise<void> {
-    const binding = this.#terminal;
-    binding?.stopObserving?.();
-    this.#terminal = null;
-    this.store.setState(s => ({ ...s, terminalOpen: false }));
-    if (binding) await this.#closeTerminalKey(binding.sessionId, binding.key);
+    const active = this.#activeTerminal();
+    if (!active) {
+      this.#syncTerminalState(true);
+      return;
+    }
+    await this.closeTerminalTab(active.key);
   }
 
   async #closeTerminalKey(target: string, key: string): Promise<void> {
     try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/terminal/3/mutation`, {
-        target, input: {type:"close_key", key},
+      await this.mux.call(`/api/v2/${SESSION_API}/session/terminal/4/mutation`, {
+        target, input: { type: "close_key", key },
       });
     } catch {
       // Best-effort close on session/dock teardown.
@@ -2937,8 +3445,8 @@ export class WorkbenchController {
 
   dispose(): void {
     this.preferences.disconnect();
-    this.#terminal?.stopObserving?.();
-    this.#terminal = null;
+    this.#clearTerminals();
+    this.#terminalScreenListeners.clear();
     const token = this.#activeDesktopExportToken;
     this.#activeDesktopExportToken = null;
     if (token && this.#bridge) {

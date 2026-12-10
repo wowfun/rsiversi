@@ -136,7 +136,10 @@ pub(super) fn failure(
         Failure::Terminal { error } => {
             matches!(
                 operation,
-                Operation::Terminal | Operation::TerminalOutput | Operation::TerminalInput
+                Operation::Terminal
+                    | Operation::TerminalShells
+                    | Operation::TerminalOutput
+                    | Operation::TerminalInput
             ) && error.validate().is_ok()
         }
         Failure::Invalid { message } => message.len() <= 4096,
@@ -577,6 +580,17 @@ impl SessionHandle for Handle {
         self.call(Operation::ReleaseReference, &snapshot).await
     }
 
+    async fn terminal_catalog(
+        &self,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::Catalog> {
+        let catalog: rsi_session_protocol::terminal::Catalog =
+            self.call(Operation::TerminalShells, &()).await?;
+        catalog
+            .validate()
+            .map_err(|_| malformed(Operation::TerminalShells))?;
+        Ok(catalog)
+    }
+
     async fn terminal(
         &self,
         request: rsi_session_protocol::terminal::Request,
@@ -598,6 +612,20 @@ impl SessionHandle for Handle {
             .validate_reply(&reply)
             .map_err(|_| malformed(operation))?;
         Ok(reply)
+    }
+
+    async fn observe_terminal_output(
+        &self,
+        request: rsi_session_protocol::terminal::Request,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::TerminalOutputStream> {
+        request.validate()?;
+        if !request.is_output() {
+            return Err(rsi_session_protocol::terminal::PtyError::Invalid(
+                "terminal output observation accepts only read operations".into(),
+            )
+            .into());
+        }
+        crate::client_stream::observe_terminal_output(self, &request).await
     }
 
     async fn capture_reference(

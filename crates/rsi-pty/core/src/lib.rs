@@ -199,6 +199,8 @@ struct TermState {
     screen_size: Size,
     status: Terminal,
     parser: vt100::Parser,
+    unparsed: VecDeque<Arc<str>>,
+    unparsed_bytes: usize,
     filter: filter::Filter,
     screen: OwnedSemaphorePermit,
     followers: BTreeMap<String, Follower>,
@@ -208,6 +210,12 @@ struct TermState {
     receipts: VecDeque<Record>,
 }
 impl TermState {
+    fn sync_parser(&mut self) {
+        while let Some(chunk) = self.unparsed.pop_front() {
+            self.parser.process(chunk.as_bytes());
+        }
+        self.unparsed_bytes = 0;
+    }
     fn reclaim_followers(&mut self, now: std::time::Instant) {
         self.followers.retain(|_, follower| {
             follower.reading.available_permits() == 0
@@ -439,6 +447,8 @@ impl Scope {
                 screen_size: size,
                 status: status.clone(),
                 parser,
+                unparsed: VecDeque::new(),
+                unparsed_bytes: 0,
                 filter: filter::Filter::default(),
                 screen,
                 followers: BTreeMap::from([(

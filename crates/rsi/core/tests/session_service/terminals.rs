@@ -70,6 +70,8 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
             rows: 24,
             columns: 80,
         },
+        shell: None,
+        title: None,
     };
     assert!(matches!(
         handle.terminal(request.clone()).await,
@@ -85,6 +87,8 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
         let create = Request::Create {
             key: key.into(),
             size,
+            shell: None,
+            title: None,
         };
         let close = Request::CloseKey { key: key.into() };
         if key == "racing-close" {
@@ -117,7 +121,7 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
     let Reply::Attached(writer) = first.unwrap() else {
         panic!()
     };
-    let Request::Create { key, size } = request.clone() else {
+    let Request::Create { key, size, .. } = request.clone() else {
         unreachable!()
     };
     assert!(matches!(
@@ -127,7 +131,9 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
                 size: Size {
                     columns: size.columns + 1,
                     ..size
-                }
+                },
+                shell: None,
+                title: None,
             })
             .await,
         Err(SessionError::Terminal(PtyError::Invalid(_)))
@@ -274,6 +280,8 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
         .terminal(Request::Create {
             key: "replacement-shell".into(),
             size,
+            shell: None,
+            title: None,
         })
         .await
         .unwrap()

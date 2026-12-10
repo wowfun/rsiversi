@@ -854,6 +854,66 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
     assert_eq!(remote.output.used(), 0);
 }
 
+#[tokio::test]
+async fn terminal_catalog_and_rename_validate_wire_contract() {
+    use rsi_session_protocol::terminal::{
+        Binding, Catalog, Phase, Reply, Request, ShellOption, Size, Terminal,
+    };
+    let (remote, _, handle) = fixture().await;
+    let catalog = Catalog {
+        location: rsi_workspace_protocol::ExecutionLocation::Local,
+        sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+        program: "/bin/bash".into(),
+        arguments: vec!["--noprofile".into(), "--norc".into(), "-i".into()],
+        cwd: "/workspace".into(),
+        shells: vec![ShellOption {
+            id: "bash".into(),
+            label: "Bash".into(),
+            program: "/bin/bash".into(),
+            arguments: vec!["--noprofile".into(), "--norc".into(), "-i".into()],
+            is_default: true,
+        }],
+        bindings: vec![Binding {
+            key: "tab-1".into(),
+            shell: "bash".into(),
+            title: Some("Dev".into()),
+            terminal: Terminal {
+                sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+                id: "pty-1".into(),
+                size: Size {
+                    rows: 24,
+                    columns: 80,
+                },
+                phase: Phase::Running,
+                controller: Some("writer".into()),
+                controller_epoch: 1,
+            },
+        }],
+    };
+    remote.reply(&envelope(serde_json::to_value(&catalog).unwrap()));
+    assert_eq!(handle.terminal_catalog().await.unwrap(), catalog);
+    assert_eq!(
+        remote.requests.lock().unwrap().last().unwrap().0,
+        Operation::TerminalShells.spec()
+    );
+    remote.reply(&envelope(serde_json::to_value(Reply::Done).unwrap()));
+    assert_eq!(
+        handle
+            .terminal(Request::Rename {
+                key: "tab-1".into(),
+                title: "Build".into(),
+            })
+            .await
+            .unwrap(),
+        Reply::Done
+    );
+    assert_eq!(
+        remote.requests.lock().unwrap().last().unwrap().0,
+        Operation::Terminal.spec()
+    );
+    assert_eq!(remote.output.used(), 0);
+}
+
 #[derive(Debug)]
 struct LocalIngress(Arc<dyn SessionService>);
 #[async_trait]

@@ -138,6 +138,8 @@ fn fixture_with_process(
                 ),
             )]),
             parser,
+            unparsed: VecDeque::new(),
+            unparsed_bytes: 0,
             filter: filter::Filter::default(),
             screen: reserve(&shared.screens, screen_bytes(size).unwrap()).unwrap(),
             next_input: 1,
@@ -455,20 +457,22 @@ async fn maximum_styled_screen_snapshot_stays_within_preallocation_bound() {
 async fn output_page_coalesces_small_native_chunks_without_splitting_utf8() {
     let (scope, term, _) = fixture();
     let initial = term.read("writer", 1, 0, false).await.unwrap();
-    for _ in 0..8193 {
+    let first_chars = MAXIMUM_OUTPUT_PAGE_BYTES / 3;
+    let rest_chars = 100;
+    for _ in 0..(first_chars + rest_chars) {
         term.feed("界".as_bytes()).unwrap();
     }
     let page = term
         .read("writer", 1, initial.next_cursor, false)
         .await
         .unwrap();
-    assert_eq!(page.text.len(), 16383);
-    assert_eq!(page.text, "界".repeat(5461));
+    assert_eq!(page.text.len(), first_chars * 3);
+    assert_eq!(page.text, "界".repeat(first_chars));
     let rest = term
         .read("writer", 1, page.next_cursor, false)
         .await
         .unwrap();
-    assert_eq!(rest.text, "界".repeat(2732));
+    assert_eq!(rest.text, "界".repeat(rest_chars));
     scope.retire().await.unwrap();
 }
 
@@ -1202,5 +1206,52 @@ async fn unattended_terminal_skips_follower_delivery_and_snapshots_on_later_atta
         .await
         .unwrap();
     assert_eq!(live.text, "live-after");
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn lazy_parser_defers_live_emulation_until_attach_or_resize() {
+    let (scope, term, _) = fixture();
+    term.feed("\x1b[32mLINE-1\x1b[0m\r\n中文 界\r\n".as_bytes())
+        .unwrap();
+    {
+        let state = lock(&term.inner);
+        assert!(
+            !state.unparsed.is_empty(),
+            "active feed below 2 MiB defers server-side vt100 emulation"
+        );
+        assert_eq!(state.parser.screen().contents(), "");
+    }
+    let second = term.attach().unwrap();
+    {
+        let state = lock(&term.inner);
+        assert!(state.unparsed.is_empty());
+        assert!(state.parser.screen().contents().contains("LINE-1"));
+        assert!(state.parser.screen().contents().contains("中文 界"));
+    }
+    let snap = term.read(&second.id, 1, 0, false).await.unwrap();
+    let mut restored = vt100::Parser::new(24, 80, 0);
+    restored.process(snap.text.as_bytes());
+    assert!(restored.screen().contents().contains("LINE-1"));
+    assert!(restored.screen().contents().contains("中文 界"));
+
+    term.feed(b"AFTER-ATTACH\r\n").unwrap();
+    assert!(!lock(&term.inner).unparsed.is_empty());
+    term.resize(
+        "writer",
+        1,
+        Size {
+            rows: 30,
+            columns: 100,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    {
+        let state = lock(&term.inner);
+        assert!(state.unparsed.is_empty());
+        assert!(state.parser.screen().contents().contains("AFTER-ATTACH"));
+    }
     scope.retire().await.unwrap();
 }

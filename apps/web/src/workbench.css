@@ -1760,7 +1760,226 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   font-family: var(--rsi-code-font); font-size: var(--rsi-code-font-size);
 }
 .rsi-md-codeblock pre code, .rsi-surface-code code { font: inherit; }
-.rsi-terminal-view { font-family: var(--rsi-terminal-font); font-size: var(--rsi-terminal-font-size); }
+.rsi-terminal-viewport {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 220px;
+}
+.rsi-terminal-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 220px;
+  overflow: auto;
+  font-family: var(--rsi-terminal-font);
+  font-size: var(--rsi-terminal-font-size);
+  line-height: 1.35;
+  background: var(--rsi-surface-canvas);
+  color: var(--rsi-text-primary);
+  border: 1px solid var(--rsi-border);
+  border-radius: 8px;
+  outline: none;
+  white-space: pre;
+}
+.rsi-terminal-view:focus-visible {
+  box-shadow: 0 0 0 2px var(--rsi-accent);
+}
+.rsi-term-probe {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: pre;
+  font-family: var(--rsi-terminal-font);
+  font-size: var(--rsi-terminal-font-size);
+  line-height: 1.35;
+}
+.rsi-term-rows {
+  display: flex;
+  flex-direction: column;
+  min-width: max-content;
+}
+.rsi-term-row {
+  min-height: 1.35em;
+  white-space: pre;
+}
+.rsi-terminal-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+.rsi-terminal-tabbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rsi-terminal-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.rsi-terminal-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  border: 1px solid var(--rsi-border);
+  background: var(--rsi-surface-muted);
+  max-width: 180px;
+}
+.rsi-terminal-tab.is-active {
+  background: var(--rsi-surface-elevated);
+  border-color: var(--rsi-accent);
+}
+.rsi-terminal-tab-btn {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 2px 4px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rsi-terminal-tab-icon {
+  border: 0;
+  background: transparent;
+  color: var(--rsi-text-muted);
+  cursor: pointer;
+  padding: 2px 4px;
+  font-size: 0.8rem;
+  line-height: 1;
+}
+.rsi-terminal-rename-input {
+  width: 120px;
+  padding: 2px 6px;
+  font-size: 0.82rem;
+}
+.rsi-terminal-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rsi-terminal-shell-select {
+  max-width: 140px;
+  font-size: 0.82rem;
+}
+.rsi-terminal-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+.rsi-terminal-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--rsi-surface-muted);
+  border: 1px solid var(--rsi-border);
+  color: var(--rsi-text-secondary);
+}
+.rsi-terminal-badge.is-warning {
+  color: var(--rsi-warning, #d29922);
+  border-color: var(--rsi-warning, #d29922);
+}
+.rsi-terminal-badge.is-confined {
+  color: var(--rsi-success, #3fb950);
+  border-color: var(--rsi-success, #3fb950);
+}
+.rsi-terminal-authority {
+  color: var(--rsi-text-muted);
+  margin-inline-start: auto;
+}
+.rsi-terminal-notice {
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--rsi-warning, #d29922);
+  background: var(--rsi-surface-muted);
+  font-size: 0.84rem;
+}
+.rsi-term-bold { font-weight: 600; }
+.rsi-term-dim { opacity: 0.65; }
+.rsi-term-italic { font-style: italic; }
+.rsi-term-underline { text-decoration: underline; }
+.rsi-term-strike { text-decoration: line-through; }
+.rsi-term-underline.rsi-term-strike { text-decoration: underline line-through; }
+.rsi-term-inv { background: var(--rsi-text-primary); color: var(--rsi-surface-canvas); }
+.rsi-term-cursor { outline: 1px solid var(--rsi-accent); }
+.rsi-term-cursor.is-focused { background: var(--rsi-accent); color: var(--rsi-surface-canvas); }
+.rsi-term-fg-0 { color: #1c1f24; }
+.rsi-term-fg-1 { color: #d9534f; }
+.rsi-term-fg-2 { color: #3fb950; }
+.rsi-term-fg-3 { color: #d29922; }
+.rsi-term-fg-4 { color: #4c8bf5; }
+.rsi-term-fg-5 { color: #b36ae2; }
+.rsi-term-fg-6 { color: #39c5cf; }
+.rsi-term-fg-7 { color: #d0d7de; }
+.rsi-term-fg-8 { color: #6e7681; }
+.rsi-term-fg-9 { color: #ff7b72; }
+.rsi-term-fg-10 { color: #56d364; }
+.rsi-term-fg-11 { color: #e3b341; }
+.rsi-term-fg-12 { color: #79c0ff; }
+.rsi-term-fg-13 { color: #d2a8ff; }
+.rsi-term-fg-14 { color: #56d4dd; }
+.rsi-term-fg-15 { color: #f0f6fc; }
+.rsi-term-bg-0 { background: #1c1f24; }
+.rsi-term-bg-1 { background: #d9534f; }
+.rsi-term-bg-2 { background: #3fb950; }
+.rsi-term-bg-3 { background: #d29922; }
+.rsi-term-bg-4 { background: #4c8bf5; }
+.rsi-term-bg-5 { background: #b36ae2; }
+.rsi-term-bg-6 { background: #39c5cf; }
+.rsi-term-bg-7 { background: #d0d7de; }
+.rsi-term-bg-8 { background: #6e7681; }
+.rsi-term-bg-9 { background: #ff7b72; }
+.rsi-term-bg-10 { background: #56d364; }
+.rsi-term-bg-11 { background: #e3b341; }
+.rsi-term-bg-12 { background: #79c0ff; }
+.rsi-term-bg-13 { background: #d2a8ff; }
+.rsi-term-bg-14 { background: #56d4dd; }
+.rsi-term-bg-15 { background: #f0f6fc; }
+.rsi-open-in-split {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.rsi-open-in-split[hidden] { display: none; }
+.rsi-open-in-primary {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.rsi-open-in-caret {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  border-inline-start: 0;
+  padding-inline: 6px;
+}
+.rsi-open-in-menu {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-width: 160px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--rsi-border);
+  background: var(--rsi-surface-elevated);
+  box-shadow: var(--rsi-shadow-md, 0 8px 24px rgba(0, 0, 0, 0.25));
+}
+.rsi-open-in-menu[hidden] { display: none; }
 
 .rsi-md-table {
   max-width: 100%;

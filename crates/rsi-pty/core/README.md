@@ -15,8 +15,12 @@ visible cell plus 16 KiB before serialization, capped at 16 MiB.
 Each follower retains at most 2 MiB of live output plus its admitted snapshot.
 The generation admits at most 32 followers; detached shells need no follower
 reservation. Follower reclamation follows the [family lease contract](../README.md).
-Pages coalesce consecutive native chunks into at most 16 KiB of UTF-8 bytes;
-one-byte echoes do not require one remote request each. Finite reads wait at most
+Pages coalesce consecutive ready native chunks into at most 64 KiB of UTF-8
+bytes without artificial timer delays; one-byte echoes do not require one remote
+request each. Server-side `vt100`
+screen emulation catches up lazily from a bounded 2 MiB unparsed queue before
+snapshot serialization or resize so active live output streams do not pay eager
+double-emulation under the state lock. Finite reads wait at most
 200 ms. A follower can wait for the next change and holds the attachment's single
 reader permit while waiting. Overflow starts a new snapshot stream
 epoch; neither transcript acknowledgements nor a browser's claimed controller

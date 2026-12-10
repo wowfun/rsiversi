@@ -17,6 +17,8 @@ import { openRenameSession } from "./rename-session.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import { createUserMessagePrefixReader, createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
+import { mountOpenInAppButton } from "../features/open-in-app/open-in-app.ts";
+import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { createInspectorDivider } from "../primitives/inspector-divider.ts";
@@ -896,6 +898,16 @@ export function mountWorkbenchApp(
     }
   };
 
+  const sessionOpenInApp = mountOpenInAppButton({
+    doc,
+    mux: controller.mux,
+    getTargetPath: () => controller.localSessionWorkspace ?? null,
+    isLocalTarget: () => Boolean(controller.store.getSnapshot().activeSessionId && controller.localSessionWorkspace),
+    onStatus: message => {
+      if (message) controller.store.setState(s => ({ ...s, lastError: message }));
+    },
+  });
+
   const renderTopbar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -992,7 +1004,10 @@ export function mountWorkbenchApp(
         const nowOpen = dock.store.getSnapshot().rightOpen;
         if (!nowOpen) return;
         if (builtin === "review") void controller.loadDiffReview();
-        else if (builtin === "terminal") void controller.openTerminal();
+        else if (builtin === "terminal") {
+          const fitted = readPane?.tab === "terminal" ? readPane.fit?.() : undefined;
+          void controller.openTerminal(fitted?.cols, fitted?.rows);
+        }
       });
       dockToggles.appendChild(btn);
     }
@@ -1025,7 +1040,12 @@ export function mountWorkbenchApp(
     tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
     dockToggles.firstElementChild?.setAttribute("autofocus", "");
     tools.popoverTargetElement = dockToggles;
-    topbar.append(tools, dockToggles);
+    if (state.activeSessionId) {
+      sessionOpenInApp.refresh();
+      topbar.append(sessionOpenInApp.element, tools, dockToggles);
+    } else {
+      topbar.append(tools, dockToggles);
+    }
   };
 
   const renderSubmission = () => {
@@ -1724,8 +1744,8 @@ export function mountWorkbenchApp(
   const renderInteractions = createInteractionCards(interactionZone, controller);
 
   let readPane: {
-    tab: "files" | "tasks"; sessionId: string | null; locale: LocaleCode;
-    dispose: () => void; focusFiles?: () => void; offerFileManager?: (workspace: string) => void;
+    tab: "files" | "tasks" | "terminal"; sessionId: string | null; locale: LocaleCode;
+    dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number }; focusFiles?: () => void; offerFileManager?: (workspace: string) => void;
   } | undefined;
   function syncFileManager() {
     const path = controller.localSessionWorkspace;
@@ -1734,11 +1754,6 @@ export function mountWorkbenchApp(
       delete readPane.offerFileManager;
     }
   }
-  const labelTerminalButton = (button: HTMLButtonElement, open: boolean) => {
-    button.className = open ? "rsi-btn rsi-btn-danger" : "rsi-btn rsi-btn-primary";
-    button.dataset.action = open ? "close-terminal" : "open-terminal";
-    button.textContent = open ? t("terminal.close") : t("terminal.open");
-  };
   const renderRightDock = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -1934,48 +1949,15 @@ export function mountWorkbenchApp(
         renderReviewLines(content, state.reviewHunks);
       }
     } else if (activeBuiltinTab === "terminal") {
-      content.dataset.terminalPane = "";
-      const termToolbar = doc.createElement("div");
-      termToolbar.className = "rsi-composer-group";
-      const toggleTermBtn = doc.createElement("button");
-      toggleTermBtn.type = "button";
-      labelTerminalButton(toggleTermBtn, state.terminalOpen);
-      toggleTermBtn.addEventListener("click", () => {
-        if (controller.store.getSnapshot().terminalOpen) {
-          void controller.closeTerminal();
-        } else {
-          void controller.openTerminal();
-        }
-      });
-      termToolbar.appendChild(toggleTermBtn);
-
-      const pre = doc.createElement("pre");
-      pre.className = "rsi-terminal-view";
-      pre.dataset.testid = "terminal-output";
-      pre.textContent = state.terminalOutput;
-
-      const cmdForm = doc.createElement("form");
-      cmdForm.className = "rsi-terminal-form";
-      const cmdInput = doc.createElement("input");
-      cmdInput.type = "text";
-      cmdInput.className = "rsi-input";
-      cmdInput.name = "terminal-command";
-      cmdInput.placeholder = t("terminal.placeholder");
-      cmdInput.setAttribute("aria-label", t("terminal.placeholder"));
-      const runBtn = doc.createElement("button");
-      runBtn.type = "submit";
-      runBtn.className = "rsi-btn rsi-btn-primary";
-      runBtn.textContent = t("terminal.send");
-      cmdForm.append(cmdInput, runBtn);
-      cmdForm.addEventListener("submit", ev => {
-        ev.preventDefault();
-        const cmd = cmdInput.value;
-        if (!cmd.trim()) return;
-        cmdInput.value = "";
-        void controller.sendTerminalCommand(cmd);
-      });
-
-      content.append(termToolbar, pre, cmdForm);
+      const pane = mountTerminalPane(content, controller);
+      readPane = {
+        tab: "terminal",
+        sessionId: state.activeSessionId,
+        locale: localeStore.getSnapshot(),
+        sync: pane.sync,
+        fit: pane.fit,
+        dispose: pane.dispose,
+      };
     } else {
       const { activeSessionId: sessionId } = state;
       readPane = {
@@ -2032,6 +2014,9 @@ export function mountWorkbenchApp(
     if (sessionChanged) renderTopbar();
     else {
       if (next.activeSessionId && (next.sessions !== prevModel.sessions || next.activeSummary !== prevModel.activeSummary)) renderConversationTitle();
+      if (next.activeSessionId && (next.activeWorkspace !== prevModel.activeWorkspace || next.activeWorkspaceId !== prevModel.activeWorkspaceId)) {
+        sessionOpenInApp.refresh();
+      }
       if (next.viewMode !== prevModel.viewMode) selectViewTab();
     }
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
@@ -2088,13 +2073,14 @@ export function mountWorkbenchApp(
         (tab === "review" && reviewChanged)) {
       renderRightDock();
     } else if (tab === "terminal") {
-      if (next.terminalOutput !== prevModel.terminalOutput) {
-        const output = rightAside.querySelector(".rsi-terminal-view");
-        if (output) output.textContent = next.terminalOutput;
-      }
-      if (next.terminalOpen !== prevModel.terminalOpen) {
-        const button = rightAside.querySelector<HTMLButtonElement>('[data-action="open-terminal"], [data-action="close-terminal"]');
-        if (button) labelTerminalButton(button, next.terminalOpen);
+      if (
+        next.terminalOpen !== prevModel.terminalOpen ||
+        next.terminalOutput !== prevModel.terminalOutput ||
+        next.terminalCatalog !== prevModel.terminalCatalog ||
+        next.terminalTabs !== prevModel.terminalTabs ||
+        next.activeTerminalKey !== prevModel.activeTerminalKey
+      ) {
+        readPane?.sync?.();
       }
     }
     prevModel = next;
@@ -2482,6 +2468,7 @@ export function mountWorkbenchApp(
       pluginWorkspace?.dispose();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();
+      sessionOpenInApp.dispose();
       readPane?.dispose();
       unsubInspectorSlots();
       sessionSurfacesView.dispose();

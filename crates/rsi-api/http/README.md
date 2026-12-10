@@ -225,8 +225,10 @@ carries JSON control/call/reply/stream envelopes as native WebSocket Text frames
 (eliminating browser `TextEncoder`/`TextDecoder` churn) and splits outbound payloads
 exceeding 64 KiB into bounded `<= 64 KiB` Text (`0x90`/`0x91`/`0x92`) and Binary
 (`0x8a`) chunks while draining and flushing high-priority Control frames between
-chunks, flushes ready Data/Subscription frames immediately without artificial timer
-coalescing delays, cancels all active calls and subscriptions immediately if the
+chunks, flushes ready Data/Subscription frames `<= 64 KiB` (including
+single-chunk binary attachments) in coalesced `<= 64 KiB` batches without
+intermediate per-part flushes or artificial timer delays, cancels all active
+calls and subscriptions immediately if the
 writer exits, cancels incomplete pre-dispatch calls on `AbortPending` while
 reporting post-dispatch lost mutations as `OutcomeUnknown`, and carries raw UTF-8
 JSON and binary slices verbatim.

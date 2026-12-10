@@ -131,3 +131,20 @@ document from initialization. A launcher document replaced during navigation,
 workers, frames and Host processes are outside these counters. The report
 keeps individual platform API counts and records unavailable APIs as null.
 These instrumented runs have no elapsed-time acceptance result.
+
+Use `--terminal-throughput --binary PATH --assets DIRECTORY` to measure live
+interactive PTY-to-paint latency across deterministic `1 MiB` (`1,048,576 B`)
+and `5 MiB` (`5,242,880 B`) ANSI, UTF-8, and CJK double-width streams in both
+products. Each product runs an identical workspace-staged PTY emitter inside its
+live interactive shell so OS shell prompts do not skew the rendered viewport.
+Both `1 MiB` and `5 MiB` sub-modes are independently gated against the 10×
+feature target (five timed samples after warm-up) and must produce identical
+final visible screen lines across both products. A separate instrumented pass
+records browser ceremony counts across the eight tracked categories without
+affecting timing samples. After receiving `"quit"` (outside all timed bursts),
+the staged PTY emitter writes `driver-timings.json` with per-sample in-driver
+`stdout.write` durations (`WriteConsoleW` on Windows ConPTY or `write(1)` on
+POSIX PTY), which `terminal_throughput.py` surfaces under `diagnostics`
+(`driver_write_median_1mib_ms`, `driver_write_median_5mib_ms`,
+`post_write_overhead_1mib_ms`, `post_write_overhead_5mib_ms`) strictly separate
+from the formal `passed` gate.

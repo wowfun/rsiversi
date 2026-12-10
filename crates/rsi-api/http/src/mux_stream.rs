@@ -1014,23 +1014,32 @@ fn cleanup_stream(session: &MuxSession, mux_id: u32, mux_permit: OwnedSemaphoreP
     drop(mux_permit);
 }
 
-async fn feed_small_text_frame(
+async fn feed_small_frame(
     sink: &mut futures_util::stream::SplitSink<Socket, Message>,
     frame: OutFrame,
     retained: &mut Vec<ApiAdmission>,
 ) -> Result<usize> {
     let (json, binary) = frame.parts();
-    debug_assert!(json.len() <= MUX_CHUNK_BYTES && binary.is_empty());
+    debug_assert!(json.len() <= MUX_CHUNK_BYTES && binary.len() <= MUX_CHUNK_BYTES);
     let json_str = std::str::from_utf8(json)
         .map_err(|_| ApiError::Invalid("mux JSON slice must be valid UTF-8".into()))?;
-    let text = encode_mux_text_frame(frame.kind, frame.mux_id, json_str, 0)?;
-    let len = text.len();
-    if let Some(admission) = frame.admission {
-        retained.push(admission);
-    }
+    let bin_len =
+        u32::try_from(binary.len()).map_err(|_| ApiError::Invalid("mux binary exceeds u32".into()))?;
+    let text = encode_mux_text_frame(frame.kind, frame.mux_id, json_str, bin_len)?;
+    let mut len = text.len();
     sink.feed(Message::Text(text.into()))
         .await
         .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
+    if !binary.is_empty() {
+        let raw = encode_mux_binary_chunk(frame.mux_id, binary)?;
+        len = len.saturating_add(raw.len());
+        sink.feed(Message::Binary(raw.into()))
+            .await
+            .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
+    }
+    if let Some(admission) = frame.admission {
+        retained.push(admission);
+    }
     Ok(len)
 }
 
@@ -1119,9 +1128,11 @@ async fn send_chunked_data_frame(
         sink.feed(Message::Text(text.into()))
             .await
             .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
-        sink.flush()
-            .await
-            .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
+        if binary.is_empty() {
+            sink.flush()
+                .await
+                .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
+        }
     } else {
         let chunks = split_utf8_chunks(json_str, MUX_CHUNK_BYTES);
         let last = chunks.len() - 1;
@@ -1144,8 +1155,10 @@ async fn send_chunked_data_frame(
                 .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
         }
     }
-    for chunk in binary.chunks(MUX_CHUNK_BYTES) {
-        drain_priority_control(sink, control_rx, ping_rx, retained).await?;
+    for (idx, chunk) in binary.chunks(MUX_CHUNK_BYTES).enumerate() {
+        if idx > 0 {
+            drain_priority_control(sink, control_rx, ping_rx, retained).await?;
+        }
         let raw = encode_mux_binary_chunk(frame.mux_id, chunk)?;
         sink.feed(Message::Binary(raw.into()))
             .await
@@ -1161,9 +1174,9 @@ async fn send_chunked_data_frame(
     Ok(())
 }
 
-fn is_small_text_only(frame: &OutFrame) -> bool {
+fn is_small_coalesceable(frame: &OutFrame) -> bool {
     let (json, binary) = frame.parts();
-    json.len() <= MUX_CHUNK_BYTES && binary.is_empty()
+    json.len() <= MUX_CHUNK_BYTES && binary.len() <= MUX_CHUNK_BYTES
 }
 
 struct StopOnDrop(CancellationToken);
@@ -1215,7 +1228,7 @@ async fn writer_loop(
                 retained.clear();
             }
             Some(first) = data_rx.recv() => {
-                if !is_small_text_only(&first) {
+                if !is_small_coalesceable(&first) {
                     if send_chunked_data_frame(
                         &mut sink,
                         first,
@@ -1230,13 +1243,13 @@ async fn writer_loop(
                     }
                     continue;
                 }
-                let Ok(mut batch_bytes) = feed_small_text_frame(&mut sink, first, &mut retained).await else {
+                let Ok(mut batch_bytes) = feed_small_frame(&mut sink, first, &mut retained).await else {
                     return;
                 };
                 // Coalesce only immediately ready small frames up to 64 KiB; flush immediately with 0ms sleep.
                 while batch_bytes < MUX_COALESCE_BYTES && control_rx.is_empty() {
                     let Ok(next) = data_rx.try_recv() else { break };
-                    if !is_small_text_only(&next) {
+                    if !is_small_coalesceable(&next) {
                         if sink.flush().await.is_err() {
                             return;
                         }
@@ -1255,7 +1268,7 @@ async fn writer_loop(
                         }
                         break;
                     }
-                    let Ok(len) = feed_small_text_frame(&mut sink, next, &mut retained).await else {
+                    let Ok(len) = feed_small_frame(&mut sink, next, &mut retained).await else {
                         return;
                     };
                     batch_bytes = batch_bytes.saturating_add(len);

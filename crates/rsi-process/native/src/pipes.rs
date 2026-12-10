@@ -36,7 +36,7 @@ pub enum PipeDirection {
     Write,
 }
 
-/// Creates a connected, local-only pair with an 8 KiB native buffer.
+/// Creates a connected, local-only pair with a 64 KiB native buffer.
 /// Both endpoints are non-inheritable; a launcher explicitly duplicates child endpoints.
 pub async fn async_pipe(direction: PipeDirection) -> io::Result<(NamedPipeServer, File)> {
     let mut random = [0; 16];
@@ -52,8 +52,8 @@ pub async fn async_pipe(direction: PipeDirection) -> io::Result<(NamedPipeServer
         .reject_remote_clients(true)
         .access_inbound(read)
         .access_outbound(!read)
-        .in_buffer_size(8192)
-        .out_buffer_size(8192)
+        .in_buffer_size(65536)
+        .out_buffer_size(65536)
         .create(&name)?;
     let child = OpenOptions::new().read(!read).write(read).open(&name)?;
     server.connect().await?;

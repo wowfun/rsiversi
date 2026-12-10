@@ -11,7 +11,7 @@ use rsi_api_protocol::{
 use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
 use rsi_directory_picker_api::{
     AtLocation, CreateRequest, Created, ExecutionLocation, Failure, ListRequest, Listing,
-    Operation, Status,
+    LocalApp, OpenAppRequest, Operation, Status,
 };
 use rsi_execution::{ExecutionResolver, ExecutionResolverContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
@@ -389,6 +389,63 @@ impl PluginFactory for DirectoryPickerFactory {
                 }),
             )
             .map_err(|error| MetaError::Activation(error.to_string()))?;
+        let apps_owner = owner.clone();
+        let apps = registrar
+            .register(
+                Operation::Apps.spec(),
+                json_handler(move |context, (): ()| {
+                    let owner = apps_owner.clone();
+                    async move {
+                        if !owner
+                            .devices
+                            .owns_managed_slot(owner.browser_slot, &context.origin)?
+                        {
+                            return Ok(Ok::<Vec<LocalApp>, Failure>(Vec::new()));
+                        }
+                        Ok(Ok::<Vec<LocalApp>, Failure>(desktop::apps()))
+                    }
+                }),
+            )
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
+        let open_app_owner = owner.clone();
+        let open_app = registrar
+            .register(
+                Operation::OpenApp.spec(),
+                json_handler(move |context, request: OpenAppRequest| {
+                    let owner = open_app_owner.clone();
+                    async move {
+                        if !owner
+                            .devices
+                            .owns_managed_slot(owner.browser_slot, &context.origin)?
+                        {
+                            return Err(ApiError::Unauthorized);
+                        }
+                        if !desktop::apps_available() {
+                            return Ok(Err(Failure::DesktopUnavailable));
+                        }
+                        if let Err(failure) =
+                            rsi_directory_picker_api::validate_app_id(&request.app_id)
+                                .and_then(|()| rsi_directory_picker_api::validate_path(&request.path))
+                        {
+                            return Ok(Err(failure));
+                        }
+                        #[cfg(any(unix, windows))]
+                        {
+                            owner
+                                .work
+                                .run_async(Some(Failure::RevealUnknown), move |stop| {
+                                    desktop::open_app(request, stop)
+                                })
+                                .await
+                        }
+                        #[cfg(not(any(unix, windows)))]
+                        {
+                            Ok(Err(Failure::DesktopUnavailable))
+                        }
+                    }
+                }),
+            )
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
         let status_owner = owner.clone();
         let status = registrar
             .register(
@@ -445,7 +502,7 @@ impl PluginFactory for DirectoryPickerFactory {
             "drain actual directory work",
             Box::new(move || {
                 Box::pin(async move {
-                    drop((status, list, create, desktop, reveal));
+                    drop((status, list, create, desktop, reveal, apps, open_app));
                     #[cfg(any(unix, windows))]
                     owner.work.close().await;
                     drop(owner);

@@ -20,7 +20,7 @@ pub struct Filter {
 }
 impl Filter {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(bytes.len());
         let mut utf8 = std::mem::take(&mut self.utf8);
         // Bound the decoder's transient prefix even when its caller batches output.
         for chunk in bytes.chunks(8192) {
@@ -54,7 +54,26 @@ impl Filter {
         out
     }
     fn text(&mut self, text: &str, out: &mut Vec<u8>) {
-        for character in text.chars() {
+        let raw = text.as_bytes();
+        let mut i = 0;
+        while i < raw.len() {
+            if matches!(self.state, State::Ground) {
+                let mut j = i;
+                while j < raw.len() {
+                    let b = raw[j];
+                    if matches!(b, 0x18 | 0x1a | 0x1b | 0xc2) {
+                        break;
+                    }
+                    j += 1;
+                }
+                if j > i {
+                    out.extend_from_slice(&raw[i..j]);
+                    i = j;
+                    continue;
+                }
+            }
+            let character = text[i..].chars().next().expect("non-empty UTF-8 slice");
+            i += character.len_utf8();
             // Normalize C1 controls so the Rust and browser parsers see the same grammar.
             let replacement = match character {
                 '\u{90}' => Some(b'P'),
@@ -239,6 +258,53 @@ mod tests {
                 output.extend(filter.feed(b"visible"));
                 assert_eq!(output, b"visible", "sequence {sequence:?}, split {split}");
             }
+        }
+    }
+
+    #[test]
+    fn eight_kib_chunk_boundaries_preserve_utf8_cjk_width_csi_and_osc_screen_equivalence() {
+        // Build a >20 KiB payload placing 3-byte CJK, 4-byte emoji, CJK right-margin wrap,
+        // CSI SGR + cursor positioning, and OSC title discard right across 8192-byte boundaries.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&vec![b'A'; 8190]);
+        // 3-byte CJK char ("中") straddling 8192 boundary (2 bytes before, 1 byte after).
+        payload.extend_from_slice("中文宽字符边界😀🚀".as_bytes());
+        // Pad to place a CSI sequence across the next 8192 boundary.
+        while payload.len() < 16381 {
+            payload.push(b'b');
+        }
+        payload.extend_from_slice(b"\x1b[38;5;196;1mRED\x1b[0m");
+        // Place an OSC string across the 24576 boundary.
+        while payload.len() < 24573 {
+            payload.push(b'c');
+        }
+        payload.extend_from_slice(b"\x1b]0;hidden-title-across-8k\x07\r\n");
+        // Exercise CJK double-width wrap on a narrow 10-column screen ("123456789" + "界" wraps cleanly).
+        payload.extend_from_slice("123456789界尾🚀\r\n\x1b[2;1Hrow2-ok".as_bytes());
+
+        let run = |chunk_size: usize| -> (String, (u16, u16)) {
+            let mut filter = Filter::default();
+            let mut parser = vt100::Parser::new(24, 10, 1000);
+            for chunk in payload.chunks(chunk_size) {
+                let cleaned = filter.feed(chunk);
+                parser.process(&cleaned);
+            }
+            (
+                parser.screen().contents(),
+                parser.screen().cursor_position(),
+            )
+        };
+
+        let whole = run(payload.len());
+        assert!(!whole.0.contains("hidden-title-across-8k"));
+        assert!(whole.0.contains("界尾🚀"));
+        assert!(whole.0.contains("row2-ok"));
+        for chunk_size in [1, 7, 1024, 8191, 8192, 8193] {
+            assert_eq!(
+                run(chunk_size),
+                whole,
+                "screen diverged at chunk_size={chunk_size}"
+            );
         }
     }
 }

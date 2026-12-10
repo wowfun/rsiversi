@@ -123,6 +123,14 @@ and enforce the complete client composition contract:
     replace/close/dispose) backed by the `LRU <= 2` pool, drops explicitly
     closed previews from the pool so reopen re-reads Host bytes, and
     `local-preview.js` revokes image `Blob` URLs on load/error/`pagehide`.
+- **Zero-dependency VT100 terminal screen renderer (`apps/web/src/features/terminal/vt100.ts`)**:
+  - Parses streaming UTF-8 and ANSI/VT100 byte/text output directly into a
+    typed-array unified circular primary+scrollback row ring (`Uint32Array`
+    codepoints + packed style attributes, `1..=500` cols × `1..=200` rows,
+    `<= 1,000` scrollback + visible rows for O(1) full-screen scroll, alternate
+    screen buffer, East Asian double-width CJK glyphs, CSI/SGR/DECSTBM, and
+    8 KiB-bounded OSC/DCS discard) with zero-clamp macrotask-coalesced
+    dirty-row DOM projection for high-throughput PTY output.
 The single root slot `sidebar.settings` shows the first ordered settings
 launcher below the footer actions. It receives `{wide}` and remounts when the
 sidebar switches between expanded and rail width. Closing the compact drawer

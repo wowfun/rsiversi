@@ -39,25 +39,70 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     page.on('pageerror', error => errors.push(error.message));
     page.on('websocket', socket => {
       let outputId;
+      let pendingItem;
+      const recordItem = (body, binaryLength) => {
+        if (Object.hasOwn(body, 'text') || body.next_cursor - body.cursor !== binaryLength) {
+          errors.push('terminal frame did not carry the exact output bytes');
+        }
+        terminal.pages++;
+        terminal.binaryBytes += binaryLength;
+      };
       socket.on('framesent', ({payload}) => {
-        if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.OpenCall) return;
-        const frame = decodeMuxFrame(payload);
-        const path = JSON.parse(Buffer.from(frame.jsonBytes).toString()).path;
-        if (path.endsWith('/session/terminal-output/4/stream')) {
-          outputId = frame.muxId;
+        let muxId;
+        let path;
+        if (typeof payload === 'string' && payload.startsWith('01:')) {
+          const nl = payload.indexOf('\n');
+          const head = nl === -1 ? payload : payload.slice(0, nl);
+          const second = head.indexOf(':', 3);
+          if (second !== -1) {
+            muxId = Number(head.slice(3, second));
+            path = head.slice(second + 1);
+          }
+        } else if (Buffer.isBuffer(payload) && payload[0] === MuxFrameKind.OpenCall) {
+          const frame = decodeMuxFrame(payload);
+          muxId = frame.muxId;
+          path = JSON.parse(Buffer.from(frame.jsonBytes).toString()).path;
+        }
+        if (path?.endsWith('/session/terminal-output/4/stream')) {
+          outputId = muxId;
           terminal.subscriptions++;
         }
       });
       socket.on('framereceived', ({payload}) => {
-        if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.StreamItem) return;
+        if (typeof payload === 'string') {
+          if (!payload.startsWith('85:')) return;
+          const nl = payload.indexOf('\n');
+          if (nl === -1) return;
+          const rest = payload.slice(3, nl);
+          const colon = rest.indexOf(':');
+          const muxId = Number(colon === -1 ? rest : rest.slice(0, colon));
+          const binaryLen = colon === -1 ? 0 : Number(rest.slice(colon + 1));
+          if (muxId !== outputId) return;
+          const { body } = JSON.parse(payload.slice(nl + 1));
+          if (binaryLen === 0) {
+            recordItem(body, 0);
+          } else {
+            pendingItem = { body, expected: binaryLen, received: 0 };
+          }
+          return;
+        }
+        if (!Buffer.isBuffer(payload)) return;
+        if (payload.length >= 5 && payload[0] === MuxFrameKind.BinaryChunk) {
+          const muxId = payload.readUInt32BE(1);
+          if (muxId !== outputId || !pendingItem) return;
+          pendingItem.received += payload.length - 5;
+          if (pendingItem.received === pendingItem.expected) {
+            const done = pendingItem;
+            pendingItem = undefined;
+            recordItem(done.body, done.received);
+          }
+          return;
+        }
+        if (payload[0] !== MuxFrameKind.StreamItem) return;
         const frame = decodeMuxFrame(payload);
         if (frame.muxId !== outputId) return;
-        const {body} = JSON.parse(Buffer.from(frame.jsonBytes).toString());
-        if (Object.hasOwn(body, 'text') || body.next_cursor - body.cursor !== frame.binaryBytes.length) {
-          errors.push('terminal frame did not carry the exact output bytes');
-        }
-        terminal.pages++;
-        terminal.binaryBytes += frame.binaryBytes.length;
+        const { body } = JSON.parse(Buffer.from(frame.jsonBytes).toString());
+        recordItem(body, frame.binaryBytes.length);
       });
     });
     await page.addInitScript(() => {

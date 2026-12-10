@@ -169,12 +169,20 @@ export async function startService({ binary, assets, report, configure, registra
   let hostProcess; let hostExit;
   let stderr = "";
   const workspace = join(temporary, "workspace");
-  const inherited = Object.fromEntries(["PATH", "LANG", "RUSTUP_HOME", "CARGO_HOME"].filter(key => process.env[key]).map(key => [key, process.env[key]]));
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) =>
+      process.platform === 'win32'
+        ? /^(PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|LANG|RUSTUP_HOME|CARGO_HOME)$/i.test(key)
+        : ['PATH', 'LANG', 'RUSTUP_HOME', 'CARGO_HOME'].includes(key),
+    ),
+  );
   const env = { ...inherited, ...networkEnvironment, HOME: join(temporary, "home"), XDG_CONFIG_HOME: join(temporary, "config"), XDG_DATA_HOME: join(temporary, "data"), XDG_STATE_HOME: join(temporary, "state"), XDG_CACHE_HOME: join(temporary, "cache"), XDG_RUNTIME_DIR: join(temporary, "runtime"), DBUS_SESSION_BUS_ADDRESS: `unix:path=${temporary}/absent-session-bus`, RSI_OPENAI_COMPATIBLE_API_KEY: "isolated-fixture-secret" };
   if (process.platform === 'win32') {
     env.USERPROFILE = env.HOME;
     env.APPDATA = join(env.HOME, 'AppData', 'Roaming');
     env.LOCALAPPDATA = join(env.HOME, 'AppData', 'Local');
+    env.TEMP = join(temporary, 'tmp');
+    env.TMP = env.TEMP;
   }
   const run = (args, {input, timeout = 30_000} = {}) => {
     assert(Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 600_000, 'bounded fixture command deadline');
@@ -259,7 +267,7 @@ export async function startService({ binary, assets, report, configure, registra
   try {
     await mkdir(workspace); await mkdir(env.HOME);
     if (process.platform === 'win32') {
-      await Promise.all([env.APPDATA, env.LOCALAPPDATA].map(path => mkdir(path, {recursive:true})));
+      await Promise.all([env.APPDATA, env.LOCALAPPDATA, env.TEMP].map(path => mkdir(path, {recursive:true})));
     }
     const config = join(env.XDG_CONFIG_HOME, "rsiversi");
     await mkdir(config,{recursive:true});

@@ -15,7 +15,7 @@ pub const MAXIMUM_FOLLOWER_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum accepted input request bytes.
 pub const MAXIMUM_INPUT_BYTES: usize = 64 * 1024;
 /// Maximum raw UTF-8 bytes in one output page.
-pub const MAXIMUM_OUTPUT_PAGE_BYTES: usize = 16 * 1024;
+pub const MAXIMUM_OUTPUT_PAGE_BYTES: usize = 64 * 1024;
 
 /// Closed live-terminal failure taxonomy.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error, Serialize, Deserialize)]

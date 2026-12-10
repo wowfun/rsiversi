@@ -23,8 +23,9 @@ leaves the exact suspended child available for termination and reaping.
 Argument quoting follows Rust's ordinary Windows `Command` encoding, including
 bare switches and quoted empty arguments; pipe and console children share it.
 
-Parent pipe endpoints use overlapped named-pipe I/O on Tokio's I/O driver;
-child endpoints remain synchronous standard streams. Waiting for the direct
+Parent pipe endpoints use overlapped named-pipe I/O with 64 KiB local kernel
+buffers on Tokio's I/O driver; child endpoints remain synchronous standard
+streams. Waiting for the direct
 child uses a one-shot Windows wait registration, joined before its callback
 state or process handle is released. Neither pipe I/O nor process waiting
 borrows a Tokio blocking worker. These mechanics require an enabled Tokio I/O
@@ -36,7 +37,13 @@ Other platforms expose no Windows primitives. This library adds no Process
 capability or admission authority; the consuming owner supplies those contracts.
 
 Windows ConPTY creation accepts an exact executable, arguments, environment and
-directory. It creates the client suspended, assigns the retained Job and resumes
+directory. When both `<exe_dir>/conpty/conpty.dll` and
+`<exe_dir>/conpty/OpenConsole.exe` are co-packaged regular files adjacent to the
+running executable, ConPTY loads `conpty.dll` via `LoadLibraryExW`
+(`LOAD_WITH_ALTERED_SEARCH_PATH`) on that verified absolute path (never searching
+`PATH` or `cwd`) and dispatches `CreatePseudoConsole`, `ResizePseudoConsole`, and
+`ClosePseudoConsole` through it; otherwise it falls back to the operating
+system's `CreatePseudoConsole`. It creates the client suspended, assigns the retained Job and resumes
 the returned primary thread. Non-inherited pipes carry input and output; resize
 and close serialize access to the console handle. The caller drains output while
 closing the console, waits for the client and observes an empty Job before

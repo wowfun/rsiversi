@@ -370,12 +370,31 @@ selector. Adding or removing an attachment preserves the controls for the
 other files, including keyboard focus. Changing the right dock also preserves
 these composer controls.
 
-The terminal pane displays output received from its terminal. Output and
+The terminal pane provides interactive multi-tab VT100 emulation (up to 8 live
+tabs per Session) over a typed-array screen grid with 1,000-row scrollback,
+CJK double-width handling, SGR 16/256/24-bit color, alternate screen support,
+and adaptive character-grid `Fit` via `ResizeObserver`. Its toolbar shows
+honest execution-target (`Local` vs `SSH`) and actual OS sandbox badges
+(explicitly distinguishing unconfined current-user permissions from restricted
+`Bubblewrap` sandboxes), a `+` shell selector populated from
+`session/terminal-shells/1/read`, inline tab renaming (`1..=120` chars via
+`session/terminal/4/mutation` `rename`), read-only / **Take control**
+controller-epoch transfer, partial byte-prefix continuation, explicit
+non-replayed unconfirmed-input notices on `Unknown` receipts, and clean screen
+reset on slow-follower snapshot recovery. Output and
 background task updates preserve the partially typed command, caret and focus.
 When the Host declines a terminal operation, the pane reports its typed reason.
 Submitting a command sends the line followed by the terminal Enter key (CR).
 An open terminal follows output before, during and after command execution.
 Switching sessions or closing the terminal releases its observation.
+
+For Local sessions where the caller holds Host desktop authority and the Host
+exposes verified installed applications (`directory-picker/apps/1/read`), both
+the Session Header and the Files/Preview Header mount an **Open in** split
+button (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
+terminals) remembering the last successful directory choice under
+`rsi.open-in-app.choice`. Remote browser sessions, SSH workspaces, and Hosts
+launched over SSH hide/disable **Open in** and never trigger native launches.
 
 The Files pane opens the attached workspace and reads directories one page at
 a time. The primary modifier with P on Desktop, or Alt+P with the primary

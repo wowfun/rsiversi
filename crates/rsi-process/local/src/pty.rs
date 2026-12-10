@@ -177,7 +177,11 @@ mod native {
         }
         async fn read(&self) -> Result<PtyRead> {
             let mut output = self.output.try_lock().map_err(|_| ProcessError::Capacity)?;
-            if let Some(bytes) = output.recv().await {
+            if let Some(mut bytes) = output.recv().await {
+                while bytes.len() + CHUNK <= MAXIMUM_PTY_IO_BYTES {
+                    let Ok(more) = output.try_recv() else { break };
+                    bytes.extend_from_slice(&more);
+                }
                 Ok(PtyRead { bytes, eof: false })
             } else {
                 // A failing native drain remains a failure after its buffered prefix.

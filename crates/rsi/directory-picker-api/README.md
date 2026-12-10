@@ -1,11 +1,19 @@
 # rsi-directory-picker-api
 
 The Host desktop operations use the actual authenticated credential. The local
-operator and the Host's managed local-web credential can reveal an existing
-local directory. A regular paired device keeps ordinary browsing access under
-the picker grants below. The desktop status reports whether this caller can
-use the serving Host's file manager. Reveal takes a local directory path and
-acknowledges the native handoff. It produces no durable record.
+operator and the Host's managed local-web credential can query verified local
+launchers (`apps` v1 Read), open an existing local workspace directory or file
+in a verified launcher (`open-app` v1 Mutation), or reveal an existing
+local directory (`reveal` v1 Mutation). A regular paired device keeps ordinary
+browsing access under the picker grants below and receives `desktop: false`,
+an empty `apps` catalog, and `ApiError::Unauthorized` on `open-app` / `reveal`.
+When the Host's inherited launch environment carries a non-empty `SSH_CONNECTION`
+or `SSH_TTY`, `apps` returns empty and `open-app` returns `DesktopUnavailable`.
+Installed applications (file managers, VS Code, Cursor, Zed, JetBrains IDEs, and
+system terminals) are resolved lazily in-process via filesystem and `PATH` stat
+without spawning registry or shell probes, and `open-app` executes strictly via
+structured `Command::new(bin).args(...)` with a credential-scrubbed environment.
+It produces no durable record.
 Windows and WSL use Explorer, including WSL services that inherit no interactive
 shell variables. A graphical Linux Host opens the parent directory.
 

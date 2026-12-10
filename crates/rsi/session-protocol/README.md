@@ -504,10 +504,14 @@ reject the key without waiting for the pending allocation.
 Repeated closes succeed, and failed cleanup can be retried by the same key.
 Creating with a closed or exited key returns `TerminalKeyRetired`. The service retains
 up to 8192 creation keys per generation, including closed keys.
-The terminal catalog reports the Session's selected shell and live bindings
-for the requesting caller. Each binding joins its original creation key to
-the current terminal status, including size and controller epoch. This lets
-a reconnected application rediscover a shell without allocating one.
+The terminal catalog reports the Session's execution location, actual terminal
+OS sandbox policy, discovered target shell options (default shell first,
+deduplicated case-insensitively without `.exe`), selected default shell, and
+live bindings for the requesting caller. Each binding joins its original
+creation key, selected shell ID, and optional trimmed user title (1–120
+non-control characters) to the current terminal status, including size and
+controller epoch. This lets a reconnected application rediscover shells without
+allocating one.
 An in-process consumer can borrow an attachment for the lifetime of its
 request. Dropping that capability releases only its issued attachment, even
 after revocation. The process survives until an explicit terminal close or
@@ -516,13 +520,19 @@ A retained view can wait for a creation binding to disappear without
 acquiring a writer or an output follower. Native close and generation
 retirement wake waiters.
 
-A persisted Session creates local Windows PowerShell terminals with current-user
-permissions, separately from Agent sandbox settings. Actual terminal permissions
-are returned in status. Linux and SSH Bash terminals require the frozen
-ReadOnly or WorkspaceWrite Bubblewrap policy and canonical workspace. Drafts,
-unsupported platforms/backends and unrestricted Bash return TerminalUnavailable.
-The product selects manual-terminal policy; the client cannot select executable,
-environment or policy. A service generation
+A persisted Session creates local Windows terminals (PowerShell, `pwsh`, `cmd`,
+or Git Bash when installed) with current-user permissions, separately from Agent
+sandbox settings. Actual terminal permissions are returned in status and catalog
+metadata. Local Linux/Unix terminals (Bash default plus installed `zsh`, `fish`,
+or `sh`) and SSH Bash terminals require the frozen ReadOnly or WorkspaceWrite
+Bubblewrap policy and canonical workspace. Drafts, unsupported
+platforms/backends and unrestricted Bash return TerminalUnavailable.
+The product discovers and authorizes the finite shell catalog and terminal
+policy; `Request::Create` may select an optional verified `shell` ID or exact
+discovered program path from that catalog and an optional initial `title`, while
+rejecting arbitrary unverified executables, environments, or policies.
+`Request::Rename` updates a live binding's title (1–120 trimmed characters) for
+the owning caller. A service generation
 retains at most 256 Session scopes, each with the bounds and controller/receipt
 protocol owned by [PTY](../../rsi-pty/README.md). Pane detach and Kernel eviction
 leave these scopes alive; explicit close, service retirement and Host stop reap
@@ -645,3 +655,9 @@ reminder so the manager can disable edits while its delivery is outstanding.
 An active observer subscribes before its initial read and rechecks caller
 visibility on domain edits, retirement, archive and policy changes. It retains a digest
 per page of visible nonempty groups. Identical visible content emits no frames.
+
+`SessionHandle::observe_terminal_output` opens one persistent output stream for a
+`terminal::Request::Operate { operation: Read { .. } }` attachment, advancing the
+stream cursor and epoch across consecutive `OutputPage` items until the terminal
+exits and drains empty. Remote and local-IPC API clients implement this over a
+single `terminal-output` subscription instead of opening one IPC subscription per page.

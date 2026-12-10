@@ -529,6 +529,19 @@ fn build(
         source::executable(&destination)?;
         artifacts.insert(name, hash_file(&destination)?);
     }
+    if target.contains("-windows-")
+        && let Some(conpty_source) = cache.parent().map(|dir| dir.join("conpty"))
+        && conpty_source.join("conpty.dll").is_file()
+        && conpty_source.join("OpenConsole.exe").is_file()
+    {
+        let conpty_dest = bundle.join("conpty");
+        fs::create_dir_all(&conpty_dest)?;
+        for file in ["conpty.dll", "OpenConsole.exe"] {
+            let destination = conpty_dest.join(file);
+            fs::copy(conpty_source.join(file), &destination)?;
+            artifacts.insert(format!("conpty/{file}"), hash_file(&destination)?);
+        }
+    }
     if let Some(target) = &helper_target {
         let destination = bundle.join("rsi-ssh-helper");
         fs::copy(

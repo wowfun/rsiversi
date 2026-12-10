@@ -70,6 +70,50 @@ impl fmt::Display for Failure {
 }
 /// Domain result inside the authenticated transport result.
 pub type Result<T> = std::result::Result<T, Failure>;
+/// Broad launcher category for local desktop application handoff.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalAppCategory {
+    /// Platform file manager.
+    FileManager,
+    /// Code editor or IDE.
+    Editor,
+    /// Standalone terminal emulator.
+    Terminal,
+}
+/// One verified local desktop application available on the serving Host.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalApp {
+    /// Stable lowercase launcher identifier.
+    pub id: String,
+    /// Human-readable application name.
+    pub label: String,
+    /// Launcher category.
+    pub category: LocalAppCategory,
+}
+/// Explicit request to open an existing local path in a verified local application.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenAppRequest {
+    /// Exact launcher ID returned by `apps`.
+    pub app_id: String,
+    /// Existing absolute local directory or file path.
+    pub path: String,
+}
+/// Validates a launcher identifier before dispatch.
+pub fn validate_app_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        Err(Failure::Invalid)
+    } else {
+        Ok(())
+    }
+}
 /// Explicit location selection; the contained data does not confer authority.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,6 +295,10 @@ pub enum Operation {
     Desktop,
     /// Reveal one local directory on the serving desktop.
     Reveal,
+    /// Discover verified local desktop applications for this credential.
+    Apps,
+    /// Open an existing local directory or file in a verified local desktop application.
+    OpenApp,
     /// Platform status.
     Status,
     /// Physical directory window.
@@ -271,32 +319,38 @@ impl Operation {
                 match self {
                     Self::Desktop => "desktop",
                     Self::Reveal => "reveal",
+                    Self::Apps => "apps",
+                    Self::OpenApp => "open-app",
                     Self::Status => "status",
                     Self::List => "list",
                     Self::Create => "create",
                 },
                 match self {
-                    Self::Desktop | Self::Reveal => 1,
+                    Self::Desktop | Self::Reveal | Self::Apps | Self::OpenApp => 1,
                     _ => 2,
                 },
             )
             .expect("static operation"),
             access: match self {
-                Self::Desktop | Self::Reveal => OperationAccess::Credential,
+                Self::Desktop | Self::Reveal | Self::Apps | Self::OpenApp => {
+                    OperationAccess::Credential
+                }
                 _ => OperationAccess::Authenticated,
             },
             class: OperationClass::Data,
             effect: match self {
-                Self::Create | Self::Reveal => OperationEffect::Mutation,
+                Self::Create | Self::Reveal | Self::OpenApp => OperationEffect::Mutation,
                 _ => OperationEffect::Read,
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
-                Self::Desktop => 16,
+                Self::Desktop | Self::Apps => 16,
+                Self::OpenApp => 32 * 1024,
                 _ => 128 * 1024,
             },
             maximum_response_bytes: match self {
-                Self::Desktop | Self::Reveal => 4096,
+                Self::Desktop | Self::Reveal | Self::OpenApp => 4096,
+                Self::Apps => 64 * 1024,
                 _ => MAXIMUM_REPLY,
             },
         }
@@ -334,6 +388,34 @@ impl Client {
             return Ok(Err(error));
         }
         self.call(Operation::Reveal, &path).await
+    }
+    /// Lists verified local desktop applications available to the calling credential.
+    pub async fn apps(&self) -> rsi_api_protocol::Result<Result<Vec<LocalApp>>> {
+        let result: Result<Vec<LocalApp>> = self.call(Operation::Apps, &()).await?;
+        if let Ok(apps) = &result {
+            if apps.len() > 64 {
+                return Err(ApiError::Invalid("Oversized local app catalog".into()));
+            }
+            for app in apps {
+                if validate_app_id(&app.id).is_err()
+                    || app.label.is_empty()
+                    || app.label.len() > 128
+                    || app.label.chars().any(char::is_control)
+                {
+                    return Err(ApiError::Invalid("Invalid local app entry".into()));
+                }
+            }
+        }
+        Ok(result)
+    }
+    /// Opens an existing absolute local directory or file in a verified local application.
+    pub async fn open_app(&self, request: OpenAppRequest) -> rsi_api_protocol::Result<Result<()>> {
+        if let Err(error) =
+            validate_app_id(&request.app_id).and_then(|()| validate_path(&request.path))
+        {
+            return Ok(Err(error));
+        }
+        self.call(Operation::OpenApp, &request).await
     }
     /// Reads directory browsing support and grant status without filesystem access.
     pub async fn status(
@@ -578,6 +660,24 @@ mod tests {
         assert_eq!(value.validate(&request), Ok(()));
         value.entries.last_mut().unwrap().path.push('x');
         assert_eq!(value.validate(&request), Err(Failure::Invalid));
+    }
+    #[test]
+    fn local_app_operations_validate_ids_and_use_credential_access() {
+        assert_eq!(validate_app_id("vscode"), Ok(()));
+        assert_eq!(validate_app_id("file-manager"), Ok(()));
+        for invalid in ["", "VSCode", "bad/id", "bad id", &"a".repeat(65)] {
+            assert_eq!(validate_app_id(invalid), Err(Failure::Invalid));
+        }
+        let apps = Operation::Apps.spec();
+        assert_eq!(apps.id.name(), "apps");
+        assert_eq!(apps.id.version(), 1);
+        assert_eq!(apps.access, OperationAccess::Credential);
+        assert_eq!(apps.effect, OperationEffect::Read);
+        let open = Operation::OpenApp.spec();
+        assert_eq!(open.id.name(), "open-app");
+        assert_eq!(open.id.version(), 1);
+        assert_eq!(open.access, OperationAccess::Credential);
+        assert_eq!(open.effect, OperationEffect::Mutation);
     }
 }
 /// Nominal client capability.

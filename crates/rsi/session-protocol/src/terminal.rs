@@ -4,27 +4,122 @@ pub use rsi_pty_protocol::{
     Operation, OutputPage, Phase, PtyError, Reply, Size, Terminal,
 };
 use serde::{Deserialize, Serialize};
+/// Persistent output stream over one live terminal attachment.
+pub type TerminalOutputStream =
+    std::pin::Pin<Box<dyn futures_util::Stream<Item = crate::Result<OutputPage>> + Send>>;
+/// One product-authorized shell option available on the Session's execution target.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShellOption {
+    /// Stable lowercase shell identifier (for example `bash`, `zsh`, `powershell`, `pwsh`, `cmd`, `git-bash`).
+    pub id: String,
+    /// Human-readable label shown in shell pickers.
+    pub label: String,
+    /// Actual executable on the execution target.
+    pub program: std::path::PathBuf,
+    /// Default startup arguments for this manual shell.
+    pub arguments: Vec<String>,
+    /// Whether this shell is the default target choice.
+    pub is_default: bool,
+}
 /// One live terminal visible under its creator's Session key.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
     /// Original client-generated creation identity.
     pub key: String,
+    /// Selected shell identifier for this live terminal.
+    pub shell: String,
+    /// Optional trimmed user title (1–120 non-control characters).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Current native screen and control coordinates.
     pub terminal: Terminal,
 }
-/// Selected manual shell and this caller's current live terminals.
+/// Selected manual shell, target policy, discovered shells, and this caller's current live terminals.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Catalog {
-    /// Actual executable on the execution target.
+    /// Execution location (`Local` or `Ssh`) for this Session.
+    pub location: rsi_workspace_protocol::ExecutionLocation,
+    /// Actual terminal OS sandbox policy on this target.
+    pub sandbox: rsi_sandbox::SandboxMode,
+    /// Actual default executable on the execution target.
     pub program: std::path::PathBuf,
-    /// Arguments used by the manual shell.
+    /// Arguments used by the default manual shell.
     pub arguments: Vec<String>,
     /// Canonical Session workspace on that target.
     pub cwd: std::path::PathBuf,
+    /// Discovered product-authorized shell options, default first.
+    pub shells: Vec<ShellOption>,
     /// Active records in stable creation-key order.
     pub bindings: Vec<Binding>,
+}
+/// Validates and trims a terminal tab title (1–120 non-control Unicode scalars).
+pub fn normalize_title(title: &str) -> rsi_pty_protocol::Result<String> {
+    let trimmed = title.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 120
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(PtyError::Invalid("invalid terminal title".into()));
+    }
+    Ok(trimmed.to_owned())
+}
+fn validate_key(key: &str) -> rsi_pty_protocol::Result<()> {
+    if key.is_empty()
+        || key.len() > 128
+        || !key
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    {
+        return Err(PtyError::Invalid("invalid terminal creation key".into()));
+    }
+    Ok(())
+}
+fn validate_shell_selector(shell: &str) -> rsi_pty_protocol::Result<()> {
+    if shell.is_empty() || shell.len() > 512 || shell.chars().any(char::is_control) {
+        return Err(PtyError::Invalid("invalid terminal shell selector".into()));
+    }
+    Ok(())
+}
+impl Catalog {
+    /// Validates remote catalog bounds and item invariants before presentation.
+    pub fn validate(&self) -> rsi_pty_protocol::Result<()> {
+        if self.shells.is_empty() || self.shells.len() > 16 || self.bindings.len() > 64 {
+            return Err(PtyError::Invalid("invalid terminal catalog bounds".into()));
+        }
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for option in &self.shells {
+            if option.id.is_empty()
+                || option.id.len() > 64
+                || !option
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                || option.label.is_empty()
+                || option.label.len() > 120
+                || option.label.chars().any(char::is_control)
+                || option.program.as_os_str().is_empty()
+                || option.arguments.len() > 16
+                || !seen_ids.insert(option.id.as_str())
+            {
+                return Err(PtyError::Invalid("invalid terminal shell option".into()));
+            }
+        }
+        for binding in &self.bindings {
+            validate_key(&binding.key)?;
+            validate_shell_selector(&binding.shell)?;
+            if let Some(title) = &binding.title {
+                let normalized = normalize_title(title)?;
+                if normalized != *title {
+                    return Err(PtyError::Invalid("untrimmed terminal title".into()));
+                }
+            }
+            binding.terminal.validate()?;
+        }
+        Ok(())
+    }
 }
 /// A process-local owner of exactly one attachment. Drop relinquishes the
 /// attachment, independent of the shell's lifetime and of transport authority.
@@ -32,16 +127,29 @@ pub trait AttachmentLease: std::fmt::Debug + Send + Sync {
     /// Original native attachment receipt.
     fn receipt(&self) -> &Attachment;
 }
-/// A Session selects its manual shell and policy; callers cannot supply a program or environment.
+/// A Session selects its manual shell and policy; callers may pick only from discovered shells.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    /// Creates a manual shell and initial writer: restricted Bash or local Windows user access.
+    /// Creates a manual shell and initial writer: restricted Unix shell or local Windows user access.
     Create {
         /// Caller-minted idempotency key for this allocation.
         key: String,
         /// Initial character dimensions.
         size: Size,
+        /// Optional verified shell ID or exact discovered program path from the catalog.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell: Option<String>,
+        /// Optional initial display title (1–120 trimmed non-control characters).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+    },
+    /// Updates the display title of a live terminal owned by the caller's creation key.
+    Rename {
+        /// The same caller-minted identity used by create.
+        key: String,
+        /// New trimmed display title (1–120 non-control characters).
+        title: String,
     },
     /// Retires the caller's creation key and closes any allocation it owns.
     CloseKey {
@@ -58,22 +166,31 @@ pub enum Request {
 impl Request {
     /// Validates domain framing before dispatch.
     pub fn validate(&self) -> rsi_pty_protocol::Result<()> {
-        let key = match self {
-            Self::Operate { operation } => return operation.validate(),
-            Self::Create { key, .. } | Self::CloseKey { key } => key,
-        };
-        if key.is_empty()
-            || key.len() > 128
-            || !key
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        {
-            return Err(PtyError::Invalid("invalid terminal creation key".into()));
+        match self {
+            Self::Operate { operation } => operation.validate(),
+            Self::CloseKey { key } => validate_key(key),
+            Self::Rename { key, title } => {
+                validate_key(key)?;
+                normalize_title(title)?;
+                Ok(())
+            }
+            Self::Create {
+                key,
+                size,
+                shell,
+                title,
+            } => {
+                validate_key(key)?;
+                size.validate()?;
+                if let Some(shell) = shell {
+                    validate_shell_selector(shell)?;
+                }
+                if let Some(title) = title {
+                    normalize_title(title)?;
+                }
+                Ok(())
+            }
         }
-        if let Self::Create { size, .. } = self {
-            size.validate()?;
-        }
-        Ok(())
     }
     /// Byte-array input has its own bounded data admission.
     #[must_use]
@@ -189,6 +306,7 @@ impl Request {
             }
             (
                 Self::CloseKey { .. }
+                | Self::Rename { .. }
                 | Self::Operate {
                     operation:
                         Operation::Detach { .. } | Operation::Close { .. } | Operation::CloseAll,
@@ -346,5 +464,74 @@ mod tests {
         ] {
             assert!(request.validate_reply(&Reply::Input(changed)).is_err());
         }
+    }
+
+    #[test]
+    fn rename_and_create_validate_shell_and_title_bounds() {
+        let rename = Request::Rename {
+            key: "tab-1".into(),
+            title: "  Build logs  ".into(),
+        };
+        assert!(rename.validate().is_ok());
+        assert!(rename.validate_reply(&Reply::Done).is_ok());
+        assert!(rename.validate_reply(&Reply::List(vec![])).is_err());
+        assert_eq!(normalize_title("  Build logs  ").unwrap(), "Build logs");
+        for bad in ["", "   ", "bad\nline", &"a".repeat(121)] {
+            assert!(
+                Request::Rename {
+                    key: "tab-1".into(),
+                    title: bad.into(),
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        assert!(
+            Request::Create {
+                key: "tab-2".into(),
+                size: Size {
+                    rows: 24,
+                    columns: 80
+                },
+                shell: Some("bash".into()),
+                title: Some("Server".into()),
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            Request::Create {
+                key: "tab-2".into(),
+                size: Size {
+                    rows: 24,
+                    columns: 80
+                },
+                shell: Some(String::new()),
+                title: None,
+            }
+            .validate()
+            .is_err()
+        );
+        let catalog = Catalog {
+            location: rsi_workspace_protocol::ExecutionLocation::Local,
+            sandbox: rsi_sandbox::SandboxMode::WorkspaceWrite,
+            program: "/bin/bash".into(),
+            arguments: vec!["--noprofile".into(), "--norc".into(), "-i".into()],
+            cwd: "/workspace".into(),
+            shells: vec![ShellOption {
+                id: "bash".into(),
+                label: "Bash".into(),
+                program: "/bin/bash".into(),
+                arguments: vec!["--noprofile".into(), "--norc".into(), "-i".into()],
+                is_default: true,
+            }],
+            bindings: vec![Binding {
+                key: "tab-1".into(),
+                shell: "bash".into(),
+                title: Some("Server".into()),
+                terminal: terminal(),
+            }],
+        };
+        assert!(catalog.validate().is_ok());
     }
 }

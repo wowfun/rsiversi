@@ -115,18 +115,12 @@ pub(super) async fn scheduled_tasks(
     }))
 }
 
-pub(super) async fn terminal_output(
-    handle: &Handle,
-    request: &rsi_session_protocol::terminal::Request,
-) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::Reply> {
-    let operation = Operation::TerminalOutput;
-    let (session, mut source) = open(handle, operation, request).await?;
-    let message = source
-        .next()
-        .await
-        .ok_or_else(|| client::malformed(operation))?
-        .map_err(|error| stream_error(operation, error))?;
-    let page: wire::TerminalPage = decode(&session.target, operation, &message)?;
+fn decode_terminal_page(
+    target: &SessionId,
+    operation: Operation,
+    message: &ApiMessage,
+) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::OutputPage> {
+    let page: wire::TerminalPage = decode(target, operation, message)?;
     let bytes = message
         .binary
         .as_ref()
@@ -139,17 +133,52 @@ pub(super) async fn terminal_output(
     let text = std::str::from_utf8(bytes)
         .map_err(|_| client::malformed(operation))?
         .to_owned();
-    Ok(rsi_session_protocol::terminal::Reply::Output(
-        rsi_session_protocol::terminal::OutputPage {
-            terminal: page.terminal,
-            attachment: page.attachment,
-            stream_epoch: page.stream_epoch,
-            reset: page.reset,
-            cursor: page.cursor,
-            next_cursor: page.next_cursor,
-            text,
-        },
-    ))
+    let page = rsi_session_protocol::terminal::OutputPage {
+        terminal: page.terminal,
+        attachment: page.attachment,
+        stream_epoch: page.stream_epoch,
+        reset: page.reset,
+        cursor: page.cursor,
+        next_cursor: page.next_cursor,
+        text,
+    };
+    let reply = rsi_session_protocol::terminal::Reply::Output(page);
+    reply.validate().map_err(|_| client::malformed(operation))?;
+    let rsi_session_protocol::terminal::Reply::Output(page) = reply else {
+        unreachable!();
+    };
+    Ok(page)
+}
+
+pub(super) async fn terminal_output(
+    handle: &Handle,
+    request: &rsi_session_protocol::terminal::Request,
+) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::Reply> {
+    let operation = Operation::TerminalOutput;
+    let (session, mut source) = open(handle, operation, request).await?;
+    let message = source
+        .next()
+        .await
+        .ok_or_else(|| client::malformed(operation))?
+        .map_err(|error| stream_error(operation, error))?;
+    let page = decode_terminal_page(&session.target, operation, &message)?;
+    Ok(rsi_session_protocol::terminal::Reply::Output(page))
+}
+
+pub(super) async fn observe_terminal_output(
+    handle: &Handle,
+    request: &rsi_session_protocol::terminal::Request,
+) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::TerminalOutputStream> {
+    let operation = Operation::TerminalOutput;
+    let (session, mut source) = open(handle, operation, request).await?;
+    Ok(Box::pin(async_stream::try_stream! {
+        while let Some(message) = source.next().await {
+            let message = message.map_err(|error| stream_error(operation, error))?;
+            let page = decode_terminal_page(&session.target, operation, &message)?;
+            drop(message);
+            yield page;
+        }
+    }))
 }
 
 pub(super) async fn background_output(

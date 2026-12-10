@@ -866,6 +866,17 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
                 .into(),
         )
     }
+    /// Opens one persistent output stream for a terminal read request.
+    async fn observe_terminal_output(
+        &self,
+        request: terminal::Request,
+    ) -> Result<terminal::TerminalOutputStream> {
+        let _ = request;
+        Err(
+            terminal::PtyError::Unavailable("this Session service has no terminal stream".into())
+                .into(),
+        )
+    }
     /// Reads one recorded reference in this Session or its actual inherited parent interval.
     async fn read_recorded_reference(
         &self,

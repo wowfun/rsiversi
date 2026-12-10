@@ -277,6 +277,9 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
             GoalControl,
             |owner, request: rsi_goal::GoalControl| async move { owner.control_goal(request).await }
         ),
+        add!(TerminalShells, |owner, (): ()| async move {
+            owner.terminal_catalog().await
+        }),
         add!(
             Terminal,
             |owner, request: rsi_session_protocol::terminal::Request| async move {

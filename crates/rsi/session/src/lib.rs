@@ -1555,6 +1555,69 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_session_protocol::terminal::Reply> {
         self.terminal_request(request).await
     }
+    async fn observe_terminal_output(
+        &self,
+        request: rsi_session_protocol::terminal::Request,
+    ) -> Result<rsi_session_protocol::terminal::TerminalOutputStream> {
+        use rsi_session_protocol::terminal::{Operation as PtyOperation, Phase, Request};
+        let _admission = self.admit()?;
+        let _activity = self.begin_read()?;
+        request.validate()?;
+        if self.projection_stopped.is_cancelled() {
+            return Err(SessionError::ShuttingDown);
+        }
+        let Request::Operate {
+            operation:
+                PtyOperation::Read {
+                    terminal,
+                    attachment,
+                    mut stream_epoch,
+                    mut cursor,
+                    mut wait_for_output,
+                },
+        } = request
+        else {
+            return Err(rsi_session_protocol::terminal::PtyError::Invalid(
+                "terminal output observation accepts only read operations".into(),
+            )
+            .into());
+        };
+        let terminals = self
+            .terminals
+            .as_ref()
+            .ok_or_else(|| {
+                rsi_session_protocol::terminal::PtyError::Unavailable(
+                    "terminal provider is absent".into(),
+                )
+            })?
+            .clone();
+        let session_id = self.session_id.clone();
+        let stopped = self.projection_stopped.clone();
+        Ok(self.guard_stream(async_stream::try_stream! {
+            loop {
+                let page = tokio::select! {
+                    biased;
+                    () = stopped.cancelled() => Err(SessionError::ShuttingDown),
+                    page = terminals.read_output(
+                        &session_id,
+                        &terminal,
+                        &attachment,
+                        stream_epoch,
+                        cursor,
+                        wait_for_output,
+                    ) => page,
+                }?;
+                let done = page.text.is_empty() && !matches!(page.terminal.phase, Phase::Running);
+                cursor = page.next_cursor;
+                stream_epoch = page.stream_epoch;
+                wait_for_output = true;
+                yield page;
+                if done {
+                    break;
+                }
+            }
+        }))
+    }
     async fn terminal_catalog(&self) -> Result<rsi_session_protocol::terminal::Catalog> {
         self.read_until_retired(self.read_terminal_catalog()).await
     }

@@ -4,9 +4,12 @@ use std::{
     ffi::OsString,
     fs::File,
     io,
-    os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::{
+        ffi::OsStrExt,
+        io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle},
+    },
     path::Path,
-    sync::Mutex,
+    sync::{Mutex, OnceLock},
 };
 use windows_sys::Win32::System::{
     Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole},
@@ -17,6 +20,84 @@ use windows_sys::Win32::System::{
         WaitForSingleObject,
     },
 };
+
+const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(lp_lib_file_name: *const u16, h_file: isize, dw_flags: u32) -> isize;
+    fn GetProcAddress(h_module: isize, lp_proc_name: *const u8) -> *const core::ffi::c_void;
+}
+
+type CreatePseudoConsoleFn = unsafe extern "system" fn(
+    COORD,
+    windows_sys::Win32::Foundation::HANDLE,
+    windows_sys::Win32::Foundation::HANDLE,
+    u32,
+    *mut isize,
+) -> i32;
+type ResizePseudoConsoleFn = unsafe extern "system" fn(isize, COORD) -> i32;
+type ClosePseudoConsoleFn = unsafe extern "system" fn(isize);
+
+struct ConptyApi {
+    create: CreatePseudoConsoleFn,
+    resize: ResizePseudoConsoleFn,
+    close: ClosePseudoConsoleFn,
+}
+
+fn bundled_conpty() -> Option<&'static ConptyApi> {
+    static API: OnceLock<Option<ConptyApi>> = OnceLock::new();
+    API.get_or_init(|| {
+        let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        let conpty_dir = exe_dir.join("conpty");
+        let dll_path = conpty_dir.join("conpty.dll");
+        let host_path = conpty_dir.join("OpenConsole.exe");
+        if !dll_path.is_file() || !host_path.is_file() {
+            return None;
+        }
+        let wide: Vec<u16> = dll_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 absolute path to an existing regular file
+        // co-packaged under `<exe_dir>/conpty/conpty.dll`. `LOAD_WITH_ALTERED_SEARCH_PATH`
+        // resolves adjacent dependencies without searching `cwd` or `PATH`. The loaded module
+        // remains resident for the process lifetime so resolved function pointers stay valid.
+        let module = unsafe { LoadLibraryExW(wide.as_ptr(), 0, LOAD_WITH_ALTERED_SEARCH_PATH) };
+        if module == 0 {
+            return None;
+        }
+        // SAFETY: `module` is a live HMODULE returned by `LoadLibraryExW` and each symbol name is
+        // a static NUL-terminated ASCII C string matching the documented Windows ConPTY ABI.
+        let (create_ptr, resize_ptr, close_ptr) = unsafe {
+            (
+                GetProcAddress(module, b"CreatePseudoConsole\0".as_ptr()),
+                GetProcAddress(module, b"ResizePseudoConsole\0".as_ptr()),
+                GetProcAddress(module, b"ClosePseudoConsole\0".as_ptr()),
+            )
+        };
+        if create_ptr.is_null() || resize_ptr.is_null() || close_ptr.is_null() {
+            return None;
+        }
+        // SAFETY: All three pointers are non-null exports from the verified `conpty.dll` module
+        // matching the exact `stdcall` (`extern "system"`) Windows ConPTY signatures.
+        Some(unsafe {
+            ConptyApi {
+                create: std::mem::transmute::<*const core::ffi::c_void, CreatePseudoConsoleFn>(
+                    create_ptr,
+                ),
+                resize: std::mem::transmute::<*const core::ffi::c_void, ResizePseudoConsoleFn>(
+                    resize_ptr,
+                ),
+                close: std::mem::transmute::<*const core::ffi::c_void, ClosePseudoConsoleFn>(
+                    close_ptr,
+                ),
+            }
+        })
+    })
+    .as_ref()
+}
 
 /// One console handle, serialized against resize and close.
 #[derive(Debug)]
@@ -29,15 +110,28 @@ impl Console {
         let mut handle = 0;
         // SAFETY: The borrowed pipe handles remain live for this call. The writable
         // handle slot is initialized; no cursor-inheritance handshake is requested.
-        hresult(unsafe {
-            CreatePseudoConsole(
-                size,
-                input.as_raw_handle(),
-                output.as_raw_handle(),
-                0,
-                &raw mut handle,
-            )
-        })?;
+        let hr = if let Some(api) = bundled_conpty() {
+            unsafe {
+                (api.create)(
+                    size,
+                    input.as_raw_handle(),
+                    output.as_raw_handle(),
+                    0,
+                    &raw mut handle,
+                )
+            }
+        } else {
+            unsafe {
+                CreatePseudoConsole(
+                    size,
+                    input.as_raw_handle(),
+                    output.as_raw_handle(),
+                    0,
+                    &raw mut handle,
+                )
+            }
+        };
+        hresult(hr)?;
         Ok(Self(Mutex::new(Some(handle))))
     }
     /// Starts an exact native executable suspended and assigns its Job before resume.
@@ -139,7 +233,12 @@ impl Console {
             .map_err(|_| io::Error::other("console lock poisoned"))?;
         let handle = guard.ok_or_else(|| io::Error::other("console closed"))?;
         // SAFETY: The mutex retains this live console against concurrent close.
-        hresult(unsafe { ResizePseudoConsole(handle, size) })
+        let hr = if let Some(api) = bundled_conpty() {
+            unsafe { (api.resize)(handle, size) }
+        } else {
+            unsafe { ResizePseudoConsole(handle, size) }
+        };
+        hresult(hr)
     }
     /// Closes once. The caller must concurrently drain output to avoid pipe deadlock.
     pub fn close(&self) {
@@ -150,7 +249,11 @@ impl Console {
             .take();
         if let Some(handle) = handle {
             // SAFETY: Taking the handle transfers its sole close obligation here.
-            unsafe { ClosePseudoConsole(handle) };
+            if let Some(api) = bundled_conpty() {
+                unsafe { (api.close)(handle) };
+            } else {
+                unsafe { ClosePseudoConsole(handle) };
+            }
         }
     }
 }

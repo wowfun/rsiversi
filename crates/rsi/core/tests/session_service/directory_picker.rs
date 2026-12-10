@@ -219,6 +219,27 @@ async fn directory_discovery_and_single_creation_require_actual_configuration_gr
         .await,
         Err(ApiError::Unauthorized)
     ));
+    assert_eq!(
+        wire_at(
+            &running,
+            origin.clone(),
+            Operation::Apps.spec(),
+            Value::Null
+        )
+        .await
+        .unwrap(),
+        json!([])
+    );
+    assert!(matches!(
+        wire_at(
+            &running,
+            origin.clone(),
+            Operation::OpenApp.spec(),
+            json!({"app_id":"file-manager","path":fixture.workspace})
+        )
+        .await,
+        Err(ApiError::Unauthorized)
+    ));
     let listing = wire(
         &running,
         origin.clone(),

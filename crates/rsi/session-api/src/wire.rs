@@ -54,6 +54,7 @@ pub enum Operation {
     CancelWorkflow,
     Export,
     Terminal,
+    TerminalShells,
     TerminalOutput,
     TerminalInput,
     Create,
@@ -125,7 +126,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 79] = [
+    pub const ALL: [Self; 80] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -138,6 +139,7 @@ impl Operation {
         Self::CancelWorkflow,
         Self::Export,
         Self::Terminal,
+        Self::TerminalShells,
         Self::TerminalOutput,
         Self::TerminalInput,
         Self::Create,
@@ -227,6 +229,7 @@ impl Operation {
             Self::CancelWorkflow => ("cancel-workflow", Control, Mutation, 8192, 32768),
             Self::Export => ("export", Subscription, Read, 8192, 512 * 1024),
             Self::Terminal => ("terminal", Control, Mutation, 8192, 128 * 1024),
+            Self::TerminalShells => ("terminal-shells", Data, Read, 8192, 64 * 1024),
             Self::TerminalInput => ("terminal-input", Data, Mutation, 512 * 1024, 8192),
             Self::TerminalOutput => ("terminal-output", Subscription, Read, 8192, 128 * 1024),
             Self::Create => ("create", Data, Mutation, 8192, DRAFT_REPLY + 8192),
@@ -377,7 +380,7 @@ impl Operation {
     const fn version(self) -> u16 {
         match self {
             Self::Cancel => 5,
-            Self::TerminalOutput | Self::MessageStatus => 4,
+            Self::Terminal | Self::TerminalOutput | Self::MessageStatus => 4,
             Self::Create => 12,
             Self::SurfaceObserve | Self::ModelObserve => 4,
             Self::Recent => 11,
@@ -386,7 +389,6 @@ impl Operation {
             Self::Submit => 8,
             Self::ReadMessage => 7,
             Self::ExecuteCommand
-            | Self::Terminal
             | Self::Jobs
             | Self::MutateQueue
             | Self::Projections
@@ -786,6 +788,10 @@ mod terminal_admission_tests {
         assert_eq!(spec.class, OperationClass::Subscription);
         assert_eq!(spec.effect, OperationEffect::Read);
         assert_eq!(spec.id.version(), 4);
-        assert_eq!(Operation::Terminal.spec().id.version(), 3);
+        assert_eq!(Operation::Terminal.spec().id.version(), 4);
+        let shells = Operation::TerminalShells.spec();
+        assert_eq!(shells.class, OperationClass::Data);
+        assert_eq!(shells.effect, OperationEffect::Read);
+        assert_eq!(shells.id.version(), 1);
     }
 }

@@ -428,7 +428,7 @@ const mockMux = {
       }
       return {target,body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
     }
-    if (path.includes("session/terminal/3/mutation") && req.input.type === "create") {
+    if (path.includes("session/terminal/4/mutation") && req.input.type === "create") {
       const terminal = {id:"terminal-a", size:req.input.size, phase:"running", controller:"view-a",
         controller_epoch:1, sandbox:"workspace-write"};
       return {target:req.target, body:{type:"attached", value:{terminal, id:"view-a", stream_epoch:1}}};
@@ -1412,11 +1412,11 @@ window.__E2E__ = {
       return {
         focused:document.activeElement === input, value:input.form?.elements['terminal-command'].value,
         selection:[input.selectionStart, input.selectionEnd],
-        output:document.querySelector('.rsi-terminal-view')?.textContent,
+        output:document.querySelector('.rsi-terminal-view')?.textContent?.trim(),
       };
     });
     assert.deepEqual(terminalDraft, {
-      focused:true, value:'echo unfinished', selection:[3,8], output:'actual terminal output\n',
+      focused:true, value:'echo unfinished', selection:[3,8], output:'actual terminal output',
     });
     await command.press('Control+Alt+p');
     const findFile = page.getByRole('searchbox', {name:locale === 'en' ? 'Find files by name' : '按名称查找文件'});

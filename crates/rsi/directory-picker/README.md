@@ -57,3 +57,9 @@ temporary admission failure never masquerades as a missing durable grant.
 The deadline regression starts real blocking work behind explicit entry/release
 barriers, then advances the caller's Tokio clock. It does not depend on an OS
 worker starting within a short wall-clock deadline.
+
+Local `apps` discovery and `open-app` launch share the `desktop` local-operator
+/ managed local-web credential check, suppress discovery when inherited
+`SSH_CONNECTION` or `SSH_TTY` is set, verify existing local file or directory
+targets before launch, and invoke verified executables via structured `argv`
+with a scrubbed non-credential environment (zero shell interpolation).

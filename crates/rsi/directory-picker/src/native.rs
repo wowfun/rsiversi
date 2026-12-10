@@ -70,6 +70,19 @@ pub(super) fn desktop_directory(path: &str, stop: &CancellationToken) -> Result<
     Ok(directory)
 }
 
+pub(super) fn desktop_target(path: &str, stop: &CancellationToken) -> Result<(PathBuf, bool)> {
+    let target = physical(Path::new(path), stop)?;
+    let metadata = std::fs::symlink_metadata(&target).map_err(io)?;
+    if metadata.is_dir() {
+        open_absolute_directory_no_follow(&target).map_err(io)?;
+        Ok((target, true))
+    } else if metadata.is_file() {
+        Ok((target, false))
+    } else {
+        Err(Failure::Invalid)
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;

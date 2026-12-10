@@ -78,6 +78,7 @@ impl SnapshotReplacement {
         }
         let excess = self.permit.num_permits() - self.maximum;
         drop(self.permit.split(excess));
+        state.sync_parser();
         let snapshot = snapshot(&state.parser, self.maximum, self.permit)?;
         for id in self.followers {
             let Some(follower) = state.followers.get_mut(&id) else {
@@ -147,7 +148,10 @@ impl Follower {
         let start = self
             .chunks
             .partition_point(|chunk| chunk.start + chunk.text.len() as u64 <= cursor);
-        let mut page = String::new();
+        let available = usize::try_from(self.end - cursor)
+            .unwrap_or(MAXIMUM_OUTPUT_PAGE_BYTES)
+            .min(MAXIMUM_OUTPUT_PAGE_BYTES);
+        let mut page = String::with_capacity(available);
         for chunk in self.chunks.iter().skip(start) {
             let offset = usize::try_from(cursor.saturating_sub(chunk.start))
                 .expect("cursor lies in an allocated chunk");
@@ -205,11 +209,20 @@ impl Term {
         if bytes.is_empty() {
             return Ok(());
         }
-        state.parser.process(&bytes);
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| PtyError::Io("filtered terminal output is not UTF-8".into()))?;
+        let text: Arc<str> = text.into();
+        state.unparsed_bytes += text.len();
+        state.unparsed.push_back(text.clone());
+        while state.unparsed_bytes > MAXIMUM_FOLLOWER_BYTES {
+            let Some(evicted) = state.unparsed.pop_front() else {
+                state.unparsed_bytes = 0;
+                break;
+            };
+            state.unparsed_bytes = state.unparsed_bytes.saturating_sub(evicted.len());
+            state.parser.process(evicted.as_bytes());
+        }
         if !state.followers.is_empty() {
-            let text: Arc<str> = text.into();
             for follower in state.followers.values_mut() {
                 follower.push(text.clone())?;
             }
@@ -231,6 +244,7 @@ impl Term {
                     return Err(PtyError::Capacity);
                 }
             }
+            state.sync_parser();
             let (queue, snapshot) = match self
                 .shared
                 .follower_resources(&state.parser, state.status.size)
@@ -291,6 +305,25 @@ impl Term {
             text,
         })
     }
+    fn available_window(&self, attachment: &str, epoch: u64, cursor: u64) -> Result<(usize, bool)> {
+        let state = lock(&self.inner);
+        let follower = state.followers.get(attachment).ok_or_else(unavailable)?;
+        if epoch != follower.stream_epoch
+            || !matches!(state.status.phase, Phase::Running)
+            || (cursor >= follower.snapshot.text.len() as u64 && cursor < follower.oldest)
+        {
+            return Ok((MAXIMUM_OUTPUT_PAGE_BYTES, true));
+        }
+        if cursor > follower.end {
+            return Err(PtyError::Invalid(
+                "terminal output cursor exceeds the stream".into(),
+            ));
+        }
+        let available = usize::try_from(follower.end - cursor)
+            .unwrap_or(MAXIMUM_OUTPUT_PAGE_BYTES)
+            .min(MAXIMUM_OUTPUT_PAGE_BYTES);
+        Ok((available, false))
+    }
     pub(super) async fn read(
         &self,
         attachment: &str,
@@ -312,10 +345,22 @@ impl Term {
             .map_err(|_| PtyError::Capacity)?;
         loop {
             let changed = self.changed.notified();
-            let page = self.page(attachment, epoch, cursor)?;
-            if !page.text.is_empty() || page.reset || !matches!(page.terminal.phase, Phase::Running)
-            {
-                return Ok(page);
+            let (available, immediate) = self.available_window(attachment, epoch, cursor)?;
+            if immediate || available >= MAXIMUM_OUTPUT_PAGE_BYTES {
+                return self.page(attachment, epoch, cursor);
+            }
+            if available > 0 {
+                // Allow at most two non-sleeping runtime turns so immediately-ready
+                // pipe chunks land in the follower without incurring OS timer ticks.
+                for _ in 0..2 {
+                    tokio::task::yield_now().await;
+                    let (now_avail, now_imm) =
+                        self.available_window(attachment, epoch, cursor)?;
+                    if now_imm || now_avail >= MAXIMUM_OUTPUT_PAGE_BYTES {
+                        break;
+                    }
+                }
+                return self.page(attachment, epoch, cursor);
             }
             if !wait_for_output {
                 let _ = tokio::time::timeout(Duration::from_millis(200), changed).await;
@@ -360,6 +405,7 @@ impl Term {
             .spawn(async move {
                 process.resize(size.native()).await.map_err(native)?;
                 let mut state = lock(&term.inner);
+                state.sync_parser();
                 state.parser.screen_mut().set_size(size.rows, size.columns);
                 state.status.size = size;
                 state.screen.merge(screen);

@@ -283,7 +283,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/56/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/57/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -323,7 +323,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const client = new MuxClient();
     await client.connect();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/56/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/57/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -629,8 +629,8 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
         queueMicrotask(() => handlers.onItem({
           target:payload.target,
           body: {terminal:{id:"term-live-1"}, attachment:"att-live-1", stream_epoch:2,
-            reset:false, cursor:0, next_cursor:16},
-        }, new Uint8Array(), new TextEncoder().encode("isolated-pty-ok\n")));
+            reset:false, cursor:0, next_cursor:17},
+        }, new Uint8Array(), new TextEncoder().encode("isolated-pty-ok\r\n")));
       }
       return () => { subRequests.at(-1).stopped = true; };
     },
@@ -640,7 +640,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
         target:payload.target, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false},
         coordinates:{location:{kind:"local"}, path:"/work/repo"},
       };
-      if (path.includes("session/terminal/3/mutation") && payload.input.type === "create") {
+      if (path.includes("session/terminal/4/mutation") && payload.input.type === "create") {
         assert.deepEqual(payload.input.size, { columns: 80, rows: 24 });
         return {
           target: payload.target,
@@ -678,7 +678,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
 
   const opened = await controller.openTerminal(80, 24);
   assert.equal(opened, true);
-  assert.equal(controller.store.getSnapshot().terminalOutput, "isolated-pty-ok\n");
+  assert.equal(controller.store.getSnapshot().terminalOutput, "isolated-pty-ok");
   const subscription = subRequests.find(s => s.path.includes("terminal-output"));
   assert.equal(subscription.payload.input.operation.stream_epoch, 2);
   await controller.sendTerminalCommand("echo ready\r\n");
@@ -704,7 +704,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   assert.equal(step2.visible, "bash-5.3$ isolated-pty-ok · 界\n");
   assert.equal(subRequests.filter(s => s.path.includes("terminal-output")).length, 1);
   const later = {target:subscription.payload.target, body:{terminal:{id:"term-live-1"}, attachment:"att-live-1",
-    stream_epoch:2, reset:false, cursor:16, next_cursor:19}};
+    stream_epoch:2, reset:false, cursor:17, next_cursor:20}};
   subscription.handlers.onItem(later, new Uint8Array(), new TextEncoder().encode("界"));
   assert.equal(controller.store.getSnapshot().terminalOutput, "isolated-pty-ok\n界");
   await controller.closeTerminal();
