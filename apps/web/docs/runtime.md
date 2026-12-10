@@ -17,8 +17,12 @@ check these versions during package admission. The launcher embeds the
 [Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v9 descriptor
 from its owning wire declaration.
 
-The workbench bundles the Montserrat font license and third-party notices.
-Both notices are available as plain text beside the document assets.
+The workbench bundles Montserrat Light (`300`), Regular (`400`), and Medium
+(`500`) webfonts alongside the Montserrat font license and third-party notices.
+Both notices are available as plain text beside the document assets. The
+launcher document (`index.html`, `app.js`) localizes its status, recovery, and
+device-receipt login copy across `en` and `zh-CN` from browser language
+preferences.
 
 At launch, `GET /` serves the single-document workbench shell referencing public
 static workbench assets (`/assets/workbench.css`, `/assets/workbench.js`).

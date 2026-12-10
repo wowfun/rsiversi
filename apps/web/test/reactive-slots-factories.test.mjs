@@ -253,7 +253,7 @@ test("CLIENT_SLOT_CATALOG (134) and CLIENT_FACTORY_CATALOG (22) match exact auth
   const byKind = { single: 0, list: 0, keyed: 0, chain: 0, hoc: 0 };
   const byScope = { root: 0, session: 0, "session-maybe": 0 };
   for (const [name, spec] of clientSlots) {
-    assert.ok(!/\b(?:dsh|cordis)\b/i.test(name), `forbidden name in slot catalog: ${name}`);
+    assert.match(name, /^[a-z][a-zA-Z0-9._-]*$/, `invalid slot catalog name: ${name}`);
     byKind[spec.kind] += 1;
     byScope[spec.scope] += 1;
   }
@@ -261,7 +261,7 @@ test("CLIENT_SLOT_CATALOG (134) and CLIENT_FACTORY_CATALOG (22) match exact auth
   assert.deepEqual(byScope, { root: 66, session: 63, "session-maybe": 5 });
 
   for (const name of Object.keys(CLIENT_FACTORY_CATALOG)) {
-    assert.ok(!/\b(?:dsh|cordis)\b/i.test(name), `forbidden name in factory catalog: ${name}`);
+    assert.match(name, /^[a-z][a-zA-Z0-9._-]*$/, `invalid factory catalog name: ${name}`);
   }
 });
 

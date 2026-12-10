@@ -24,7 +24,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The Montserrat Medium brand font is distributed with its SIL Open Font License in Montserrat-OFL.txt.
+The Montserrat brand fonts (Light, Regular, and Medium) are distributed with
+their SIL Open Font License in Montserrat-OFL.txt.
+
+Embedded file-type glyphs adapt artwork from Devicon (MIT License) and Simple
+Icons (CC0-1.0), and embedded external-link site marks use path geometry from
+Simple Icons (CC0-1.0).
 
 The on-demand spreadsheet parser includes Papa Parse, fflate and xmlchars
 under MIT, SheetJS Community Edition under Apache License 2.0, and saxes

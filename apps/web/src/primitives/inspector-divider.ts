@@ -1,3 +1,14 @@
+import {
+  CENTER_MIN,
+  RIGHTBAR_DEFAULT_RATIO,
+  RIGHTBAR_MAX_RATIO,
+  RIGHTBAR_MIN,
+  SIDEBAR_COLLAPSED,
+  SIDEBAR_DEFAULT,
+  clampWidth,
+  computeColumns,
+} from "../kernel/dockkit.ts";
+
 export function createInspectorDivider(shell: HTMLElement, inspector: HTMLElement) {
   const divider = shell.ownerDocument.createElement("div");
   divider.className = "rsi-inspector-divider";
@@ -5,7 +16,7 @@ export function createInspectorDivider(shell: HTMLElement, inspector: HTMLElemen
   divider.setAttribute("role", "separator");
   divider.setAttribute("aria-orientation", "vertical");
   divider.setAttribute("aria-controls", inspector.id);
-  const minimum = 300;
+  const minimum = RIGHTBAR_MIN;
   divider.setAttribute("aria-valuemin", String(minimum));
   let preferred: number;
   let maximum: number;
@@ -18,14 +29,17 @@ export function createInspectorDivider(shell: HTMLElement, inspector: HTMLElemen
   }
 
   function sync(viewport: number, navigationOpen: boolean) {
-    preferred ??= Math.round(viewport * 0.45);
-    maximum = Math.floor(viewport * 0.7);
-    if (viewport >= 1100) maximum = Math.min(maximum, viewport - (navigationOpen ? 280 : 56) - 400);
+    preferred ??= Math.round(viewport * RIGHTBAR_DEFAULT_RATIO);
+    maximum = Math.floor(viewport * RIGHTBAR_MAX_RATIO);
+    if (viewport >= 1100) {
+      const cols = computeColumns(viewport, navigationOpen ? SIDEBAR_DEFAULT : 0, maximum, SIDEBAR_COLLAPSED);
+      maximum = Math.min(maximum, Math.max(minimum, cols.rightbar || (viewport - (navigationOpen ? SIDEBAR_DEFAULT : SIDEBAR_COLLAPSED) - CENTER_MIN)));
+    }
     divider.setAttribute("aria-valuemax", String(maximum));
     apply();
   }
   function set(value: number) {
-    preferred = Math.min(maximum, Math.max(minimum, Math.round(value)));
+    preferred = clampWidth(value, minimum, maximum);
     apply();
   }
   divider.addEventListener("keydown", event => {

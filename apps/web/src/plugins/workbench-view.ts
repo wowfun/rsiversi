@@ -4,7 +4,7 @@ import { singleRootSlot } from "./single-root-slot.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { fileCompletion } from "./file-completion.ts";
-import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
+import { createWorkspaceBrowser, displayWorkspaceName, findSidebarControl } from "./workspace-browser.ts";
 import { sidebarPanels } from "./sidebar-panels.ts";
 import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
@@ -18,6 +18,7 @@ import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
+import { bindInputModality } from "../primitives/input-modality.ts";
 import { createInspectorDivider } from "../primitives/inspector-divider.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
@@ -79,7 +80,7 @@ function fillWorkspaceOptions(select: HTMLSelectElement, workspaces: WorkspaceIt
   for (const workspace of workspaces) {
     const option = select.ownerDocument.createElement("option");
     option.value = workspace.id;
-    option.textContent = workspace.name;
+    option.textContent = displayWorkspaceName(workspace);
     option.title = workspace.location.kind === "ssh" ? `${workspace.location.target}:${workspace.path}` : workspace.path;
     option.selected = workspace.id === selected;
     select.append(option);
@@ -125,8 +126,10 @@ export function mountWorkbenchApp(
 
   const leftAside = doc.createElement("aside");
   leftAside.id = "rsi-navigation";
-  leftAside.className = "rsi-pane-left";
-  leftAside.setAttribute("aria-label", "Primary Navigation");
+  leftAside.className = "rsi-pane-left quiet-scrollbars";
+  leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
+  leftAside.addEventListener("pointerenter", () => leftAside.classList.remove("quiet-scrollbars"));
+  leftAside.addEventListener("pointerleave", () => leftAside.classList.add("quiet-scrollbars"));
 
   const mainArea = doc.createElement("main");
   mainArea.className = "rsi-pane-main";
@@ -140,7 +143,7 @@ export function mountWorkbenchApp(
   const rightAside = doc.createElement("aside");
   rightAside.id = "rsi-inspector";
   rightAside.className = "rsi-pane-right";
-  rightAside.setAttribute("aria-label", "Workspace Inspector");
+  rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
 
   const inspectorSize = createInspectorDivider(shell, rightAside);
   const syncInspectorWidth = () => {
@@ -820,6 +823,15 @@ export function mountWorkbenchApp(
 
     brandBar.append(navigationToggle(true));
 
+    const refreshSessions = doc.createElement("button");
+    refreshSessions.type = "button";
+    refreshSessions.className = "rsi-btn-ghost";
+    refreshSessions.dataset.action = "refresh-sessions";
+    refreshSessions.title = t("tasks.refresh");
+    refreshSessions.setAttribute("aria-label", refreshSessions.title);
+    refreshSessions.append(icon(doc, "sliders"));
+    refreshSessions.addEventListener("click", () => void controller.refreshRecentSessions("first"));
+
     const addWorkspace = doc.createElement("button");
     addWorkspace.type = "button";
     addWorkspace.className = "rsi-btn";
@@ -833,11 +845,14 @@ export function mountWorkbenchApp(
     const heading = doc.createElement("h2");
     heading.className = "rsi-section-label";
     heading.textContent = t("nav.workspaceList");
-    workspaceActions.append(heading, searchBtn, addWorkspace);
+    workspaceActions.append(heading, searchBtn, refreshSessions, addWorkspace);
     workspaceBrowser.render();
     const sessionContainer = workspaceBrowser.root;
 
-    logoutBtn.textContent = t("nav.disconnect");
+    const disconnectLabel = t("nav.disconnect");
+    logoutBtn.title = disconnectLabel;
+    logoutBtn.setAttribute("aria-label", disconnectLabel);
+    logoutBtn.replaceChildren(icon(doc, "sign-out"));
     logoutStatus.textContent = t("nav.logoutFailed");
     footer.append(logoutBtn, logoutStatus);
     leftAside.append(brandBar, newBtn, panels.root, workspaceActions, sessionContainer, footer);
@@ -1524,7 +1539,8 @@ export function mountWorkbenchApp(
       headingText.textContent = t("empty.heading");
       previewLabel.textContent = t("empty.preview");
       heroMark.element.hidden = previewLabel.hidden = Boolean(state.activeSessionId);
-      emptyWorkspace.textContent = state.workspaces.find(ws => ws.id === state.activeWorkspaceId)?.name ?? state.activeWorkspace;
+      const activeWs = state.workspaces.find(ws => ws.id === state.activeWorkspaceId);
+      emptyWorkspace.textContent = activeWs ? displayWorkspaceName(activeWs) : state.activeWorkspace;
       emptyWorkspace.title = state.activeWorkspace;
       chooseWorkspace.textContent = t("workspace.choose");
       emptyWorkspace.hidden = !state.activeSessionId;
@@ -1956,7 +1972,8 @@ export function mountWorkbenchApp(
         next.isCompactViewport !== prevDock.isCompactViewport) syncInspectorWidth();
     if (
       next.leftOpen !== prevDock.leftOpen ||
-      next.isCompactViewport !== prevDock.isCompactViewport
+      next.isCompactViewport !== prevDock.isCompactViewport ||
+      next.isNarrowViewport !== prevDock.isNarrowViewport
     ) {
       renderLeftSidebar();
     }
@@ -1968,6 +1985,8 @@ export function mountWorkbenchApp(
   });
 
   const unsubLocale = localeStore.subscribe(() => {
+    leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
+    rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
     for (const [index, file] of listedFiles.entries()) {
       attachmentStrip.children[index]!.querySelector("button")!.setAttribute("aria-label",
         t("composer.removeAttachment", {name:file.name}));
@@ -2264,6 +2283,7 @@ export function mountWorkbenchApp(
     };
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
+    bindInputModality(doc, listeners.signal);
     window.addEventListener("compositionstart", startComposition, { ...options, capture: true });
     window.addEventListener("compositionend", endComposition, { ...options, capture: true });
     window.addEventListener("keyup", release, { ...options, capture: true });

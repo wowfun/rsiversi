@@ -1,5 +1,6 @@
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 
 import { completeWorkspacePaths, DIRECTORY_PICKER_API, FILES_API } from "../models/session-store.ts";
 
@@ -127,7 +128,7 @@ export function mountWorkspaceFiles(
     const request = new AbortController();
     read = request;
     viewer.hidden = false;
-    const name = opener.textContent;
+    const name = opener.dataset.fileName ?? opener.textContent ?? "";
     heading.textContent = name;
     heading.title = name;
     const status = doc.createElement("p");
@@ -182,7 +183,7 @@ export function mountWorkspaceFiles(
     if (kind === "directory") {
       const details = doc.createElement("details");
       const summary = doc.createElement("summary");
-      summary.textContent = name;
+      summary.append(createFileTypeIcon(doc, { kind: "folder", size: 16 }), doc.createTextNode(name));
       details.append(summary);
       details.addEventListener("toggle", function expand() {
         if (!details.open) return;
@@ -191,8 +192,12 @@ export function mountWorkspaceFiles(
       });
       row.append(details);
     } else {
-      const file = button(name);
+      const file = doc.createElement("button");
+      file.type = "button";
+      file.className = "rsi-btn-ghost";
       file.value = path;
+      file.dataset.fileName = name;
+      file.append(createFileTypeIcon(doc, { path, size: 16 }), doc.createTextNode(name));
       row.append(file);
     }
     list.append(row);

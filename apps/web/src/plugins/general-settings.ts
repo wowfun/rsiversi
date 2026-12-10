@@ -4,7 +4,7 @@ import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, FONT_FAMILIES, fontFamilies, type
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
-import type { ComposerKeys } from "../models/client-preferences.ts";
+import type { ComposerKeys, DisplayPreferences } from "../models/client-preferences.ts";
 
 function applyLabel(el: HTMLElement, key: string) {
   const version = key === "settings.clientVersion" && el.ownerDocument.documentElement.dataset.rsiVersion;
@@ -30,6 +30,13 @@ function mountList(container: HTMLElement, slots: SlotRegistry, name: SlotName) 
     slots.mountContribution(item, host, `${name}:${item.pluginId}:${item.id}`, undefined, "root"), "div");
   show(true);
   return () => show(undefined);
+}
+
+function wrapSettingsSelect(doc: Document, select: HTMLSelectElement) {
+  const wrap = doc.createElement("span");
+  wrap.className = "rsi-select-wrap";
+  wrap.append(select, icon(doc, "chevron-down"));
+  return wrap;
 }
 
 export function renderGeneralSettings(panel: HTMLElement, slots: SlotRegistry) {
@@ -72,6 +79,16 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
     builtins.register({slot:"settings.general.item", id:"language", order:0, render:host => languageRow(host, controller)}),
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:host => appearanceRow(host, controller)}),
     builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:host => fontSizeRow(host, controller)}),
+    displaySelectSetting("default-permission", 10, "default_permission", "settings.permission.title", "settings.permission.description", [
+      ["read-only", "settings.permission.readOnly"],
+      ["workspace-write", "settings.permission.workspaceWrite"],
+      ["danger-full-access", "settings.permission.fullAccess"],
+    ]),
+    builtins.register({slot:"settings.general.group.display.item", id:"transcript-view", order:12, render:host => transcriptViewRows(host, controller)}),
+    displaySelectSetting("performance-usage", 30, "performance_usage", "settings.performance.title", "settings.performance.description", [
+      ["compact", "settings.performance.compact"],
+      ["detailed", "settings.performance.detailed"],
+    ]),
     composerSetting("submit_key", ["enter", "mod_enter"], 0),
     composerSetting("busy_submit", ["queue", "steer"], 10),
     builtins.register({slot:"settings.general.group.interaction.item", id:"shortcuts", order:20, render(host) {
@@ -87,6 +104,21 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
       host.append(text, shortcuts);
     }}),
   ];
+  function displaySelectSetting<K extends keyof DisplayPreferences>(
+    id: string,
+    order: number,
+    key: K,
+    titleKey: string,
+    descKey: string,
+    options: readonly (readonly [DisplayPreferences[K], string])[],
+  ) {
+    return builtins.register({slot:"settings.general.group.display.item", id, order, render(host) {
+      const {field, sync} = buildDisplaySelectField(host.ownerDocument, key, titleKey, descKey, options, controller);
+      host.append(field);
+      sync();
+      return controller.preferences.displayStore.subscribe(sync);
+    }});
+  }
   function composerSetting<K extends keyof ComposerKeys>(key: K, values: ComposerKeys[K][], order: number) {
     return builtins.register({slot:"settings.general.group.interaction.item", id:key, order, render(host) {
       const doc = host.ownerDocument;
@@ -103,7 +135,7 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
         settingLabel(option, "settings." + value);
         select.append(option);
       }
-      field.append(label, select);
+      field.append(label, wrapSettingsSelect(doc, select));
       host.append(field);
       const sync = () => {
         const {web, version} = controller.preferences.store.getSnapshot();
@@ -162,7 +194,7 @@ function languageRow(host: HTMLElement, controller: WorkbenchController) {
   const label = doc.createElement("label");
   label.htmlFor = langSelect.id = "rsi-setting-lang";
   settingLabel(label, "settings.language");
-  field.append(label, langSelect);
+  field.append(label, wrapSettingsSelect(doc, langSelect));
   host.append(field);
   sync();
   const preferences = controller.preferences.store.subscribe(sync);
@@ -316,4 +348,69 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
   const preference = controller.preferences.store.subscribe(sync);
   const access = controller.setup.store.subscribe(sync);
   return () => { preference(); access(); };
+}
+
+function buildDisplaySelectField<K extends keyof DisplayPreferences>(
+  doc: Document,
+  key: K,
+  titleKey: string,
+  descKey: string,
+  options: readonly (readonly [DisplayPreferences[K], string])[],
+  controller: WorkbenchController,
+) {
+  const field = doc.createElement("div");
+  field.className = "rsi-field";
+  const text = doc.createElement("div");
+  text.className = "rsi-field-text";
+  const label = doc.createElement("label");
+  const desc = doc.createElement("small");
+  const select = doc.createElement("select");
+  select.className = "rsi-select";
+  label.htmlFor = select.id = "rsi-setting-display-" + key;
+  settingLabel(label, titleKey);
+  settingLabel(desc, descKey);
+  for (const [value, optKey] of options) {
+    const option = doc.createElement("option");
+    option.value = value;
+    settingLabel(option, optKey);
+    select.append(option);
+  }
+  text.append(label, desc);
+  field.append(text, wrapSettingsSelect(doc, select));
+  const sync = () => {
+    select.value = controller.preferences.displayStore.getSnapshot()[key];
+  };
+  select.onchange = () => {
+    const chosen = options[select.selectedIndex]?.[0];
+    if (chosen !== undefined) controller.preferences.setDisplay(key, chosen);
+    sync();
+  };
+  return {field, sync};
+}
+
+function transcriptViewRows(host: HTMLElement, controller: WorkbenchController) {
+  const doc = host.ownerDocument;
+  const viewRow = buildDisplaySelectField(doc, "transcript_view", "settings.transcript.title", "settings.transcript.description", [
+    ["compact", "settings.transcript.compact"],
+    ["standard", "settings.transcript.standard"],
+    ["detailed", "settings.transcript.detailed"],
+    ["verbose", "settings.transcript.verbose"],
+  ], controller);
+  const collapseRow = buildDisplaySelectField(doc, "collapse_timing", "settings.collapse.title", "settings.collapse.description", [
+    ["completion", "settings.collapse.completion"],
+    ["next-input", "settings.collapse.nextInput"],
+  ], controller);
+  const repliesRow = buildDisplaySelectField(doc, "folded_replies", "settings.foldedReplies.title", "settings.foldedReplies.description", [
+    ["all", "settings.foldedReplies.all"],
+    ["final", "settings.foldedReplies.final"],
+  ], controller);
+  host.append(viewRow.field, collapseRow.field, repliesRow.field);
+  const sync = () => {
+    viewRow.sync();
+    collapseRow.sync();
+    repliesRow.sync();
+    repliesRow.field.hidden = controller.preferences.displayStore.getSnapshot().transcript_view === "verbose";
+  };
+  sync();
+  return controller.preferences.displayStore.subscribe(sync);
 }

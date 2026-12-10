@@ -72,7 +72,10 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
       unmount();
     };
   });
-  choices.append(browse, create, contributions);
+  const choicesScroll = doc.createElement("div");
+  choicesScroll.className = "rsi-panel-choices-scroll";
+  choicesScroll.append(browse, create, contributions);
+  choices.append(choicesScroll);
   root.append(plugins, reminderRow, more, choices);
   choices.addEventListener("keydown", event => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
@@ -128,11 +131,11 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   function setPinned(pinning: boolean) {
     choices.hidePopover();
     if (pinning) more.before(reminderRow);
-    else choices.prepend(reminderRow);
+    else choicesScroll.prepend(reminderRow);
     labelPin();
     (pinning ? schedule : more).focus();
   }
-  pin.onclick = () => setPinned(reminderRow.parentElement === choices);
+  pin.onclick = () => setPinned(reminderRow.parentElement !== root);
   function localize() {
     label(plugins, t("nav.plugins"));
     label(schedule, t("tasks.schedules"));

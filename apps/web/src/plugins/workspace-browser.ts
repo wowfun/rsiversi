@@ -13,6 +13,17 @@ interface Group {
 
 const pageSize = 5;
 
+export function displayWorkspaceName(ws: Pick<WorkspaceItem, "name" | "path" | "location">): string {
+  if (
+    ws.location.kind !== "ssh" &&
+    ws.name === "default-workspace" &&
+    /[/\\]RSIversi[/\\]default-workspace$/i.test(ws.path)
+  ) {
+    return t("workspace.default");
+  }
+  return ws.name;
+}
+
 export function findSidebarControl(root: HTMLElement, control: HTMLElement | null) {
   if (!control) return null;
   const {sessionId, action, workspaceId, archiveSession, pinSession} = control.dataset;
@@ -106,7 +117,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     for (const [key, group] of groups) {
       const ws = group.workspace;
       const target = ws?.location.kind === "ssh" ? ws.location.target : undefined;
-      const name = ws ? (target ? ws.name + " · " + target : ws.name) : t("nav.otherSessions");
+      const baseName = ws ? displayWorkspaceName(ws) : "";
+      const name = ws ? (target ? baseName + " · " + target : baseName) : t("nav.otherSessions");
       const section = doc.createElement("div");
       section.setAttribute("role", "group");
       section.className = "rsi-workspace-group";
@@ -120,11 +132,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       heading.append(toggle);
       const select = ws ? button("select-workspace", name) : doc.createElement("span");
       select.className = "rsi-workspace-name";
+      let folderGlyph: SVGSVGElement | undefined;
       if (ws) {
         const label = doc.createElement("span");
         label.className = "rsi-session-title";
         label.textContent = name;
-        select.replaceChildren(icon(doc, "folder"), label);
+        const expanded = (rowsShown.get(key) ?? (key === activeWorkspaceId || group.hasPin ? pageSize : 0)) > 0;
+        folderGlyph = icon(doc, expanded ? "folder-open" : "folder");
+        select.replaceChildren(folderGlyph, label);
         select.dataset.workspaceId = key;
         select.title = target ? target + ":" + ws.path : ws.path;
         select.setAttribute("aria-description", select.title);
@@ -136,6 +151,29 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         };
       } else select.textContent = name;
       heading.append(select);
+      if (ws) {
+        const rowActions = doc.createElement("span");
+        rowActions.className = "rsi-ws-row-actions";
+        const menuBtn = button("toggle-workspace-menu", "");
+        menuBtn.className = "rsi-btn-ghost";
+        menuBtn.dataset.workspaceId = key;
+        menuBtn.title = t("nav.toggleWorkspace", { workspace: name });
+        menuBtn.setAttribute("aria-label", menuBtn.title);
+        menuBtn.append(icon(doc, "more"));
+        menuBtn.onclick = () => toggle.click();
+        const newWsSession = button("new-workspace-session", "");
+        newWsSession.className = "rsi-btn-ghost";
+        newWsSession.dataset.workspaceId = key;
+        newWsSession.title = `${t("nav.newSession")} · ${name}`;
+        newWsSession.setAttribute("aria-label", newWsSession.title);
+        newWsSession.append(icon(doc, "add"));
+        newWsSession.onclick = () => {
+          navigate();
+          void controller.startNewSession(key);
+        };
+        rowActions.append(menuBtn, newWsSession);
+        heading.append(rowActions);
+      }
       section.append(heading);
       root.append(section);
       let children: HTMLUListElement | undefined;
@@ -143,6 +181,14 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       function draw() {
         const limit = rowsShown.get(key) ?? (key === activeWorkspaceId || !ws || group.hasPin ? pageSize : 0);
         toggle.setAttribute("aria-expanded", String(limit > 0));
+        if (folderGlyph) {
+          const desired = limit > 0 ? "folder-open" : "folder";
+          if (folderGlyph.getAttribute("data-icon") !== desired) {
+            const nextGlyph = icon(doc, desired);
+            folderGlyph.replaceWith(nextGlyph);
+            folderGlyph = nextGlyph;
+          }
+        }
         if (!limit) {
           children?.remove();
           children = undefined;
@@ -163,7 +209,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
           section.append(list);
         }
         if (opening && ws) {
-          const draft = button("workspace-draft", t("empty.heading"));
+          const draft = button("workspace-draft", t("nav.newSession"));
+          draft.setAttribute("role", "treeitem");
           draft.dataset.workspaceId = key;
           draft.className = "rsi-workspace-draft";
           if (key === activeWorkspaceId && !activeSessionId) markCurrent(draft);

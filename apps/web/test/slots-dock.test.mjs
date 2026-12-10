@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CENTER_MIN,
   DEFAULT_RIGHT_DOCK_TAB,
+  RIGHTBAR_MIN,
+  SIDEBAR_AUTO_COLLAPSE,
+  SIDEBAR_COLLAPSED,
+  SIDEBAR_DEFAULT,
+  SIDEBAR_DRAWER_BREAKPOINT,
+  computeColumns,
   createDockStore,
   pluginDockKey,
   rightDockTabEquals,
@@ -145,4 +152,58 @@ test("moving and discarding contributions publish the affected slots together", 
   unwatchInspector();
   registrar.register(entry);
   assert.equal(observed.length, 2);
+});
+
+test("computeColumns and dock breakpoints enforce 1024px auto-collapse rail and 768px drawer", () => {
+  assert.equal(SIDEBAR_AUTO_COLLAPSE, 1024);
+  assert.equal(SIDEBAR_DRAWER_BREAKPOINT, 768);
+  assert.deepEqual(computeColumns(1440, SIDEBAR_DEFAULT, 600), { sidebar: 280, center: 560, rightbar: 600 });
+  assert.deepEqual(computeColumns(1024, SIDEBAR_DEFAULT, 600), { sidebar: 280, center: 400, rightbar: 344 });
+  assert.deepEqual(computeColumns(900, 0, 500), { sidebar: SIDEBAR_COLLAPSED, center: 400, rightbar: 444 });
+  assert.deepEqual(computeColumns(700, 0, 400), { sidebar: SIDEBAR_COLLAPSED, center: 644, rightbar: 0 });
+  assert.ok(computeColumns(1440, SIDEBAR_DEFAULT, 9999).center >= CENTER_MIN);
+  assert.ok(computeColumns(1440, SIDEBAR_DEFAULT, 100).rightbar >= RIGHTBAR_MIN);
+
+  const dock = createDockStore(1440);
+  assert.equal(dock.store.getSnapshot().leftOpen, true);
+  assert.equal(dock.store.getSnapshot().isNarrowViewport, false);
+  assert.equal(dock.store.getSnapshot().isCompactViewport, false);
+
+  // Crossing 1025 -> 1023 auto-collapses left sidebar to 56px rail while preserving wide pref
+  dock.syncViewportWidth(1025);
+  assert.equal(dock.store.getSnapshot().leftOpen, true);
+  dock.syncViewportWidth(1023);
+  assert.equal(dock.store.getSnapshot().isNarrowViewport, true);
+  assert.equal(dock.store.getSnapshot().leftOpen, false);
+  assert.equal(dock.store.getSnapshot().narrowExpanded, false);
+
+  // Manual toggle in narrow band expands via narrowExpanded; opening right dock clears it
+  dock.toggleLeft();
+  assert.equal(dock.store.getSnapshot().leftOpen, true);
+  assert.equal(dock.store.getSnapshot().narrowExpanded, true);
+  dock.selectRightTab({ kind: "builtin", tab: "files" });
+  assert.equal(dock.store.getSnapshot().leftOpen, false);
+  assert.equal(dock.store.getSnapshot().narrowExpanded, false);
+
+  // 769 stays rail; 767 switches to compact drawer and closes right dock
+  dock.syncViewportWidth(769);
+  assert.equal(dock.store.getSnapshot().isNarrowViewport, true);
+  assert.equal(dock.store.getSnapshot().isCompactViewport, false);
+  dock.syncViewportWidth(767);
+  assert.equal(dock.store.getSnapshot().isCompactViewport, true);
+  assert.equal(dock.store.getSnapshot().leftOpen, false);
+  assert.equal(dock.store.getSnapshot().rightOpen, false);
+
+  // 390 opens drawer on toggleLeft and closes on closeCompactDrawers
+  dock.syncViewportWidth(390);
+  dock.toggleLeft();
+  assert.equal(dock.store.getSnapshot().leftOpen, true);
+  dock.closeCompactDrawers();
+  assert.equal(dock.store.getSnapshot().leftOpen, false);
+
+  // Returning to 1440 restores wide preference (expanded)
+  dock.syncViewportWidth(1440);
+  assert.equal(dock.store.getSnapshot().leftOpen, true);
+  assert.equal(dock.store.getSnapshot().isNarrowViewport, false);
+  assert.equal(dock.store.getSnapshot().isCompactViewport, false);
 });

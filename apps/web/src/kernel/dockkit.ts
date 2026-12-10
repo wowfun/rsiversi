@@ -1,5 +1,55 @@
 import { createStore } from "./store.ts";
 
+export interface Columns {
+  sidebar: number;
+  center: number;
+  rightbar: number;
+}
+
+/** Center width protected while the normal right column is open. */
+export const CENTER_MIN = 400;
+/** Sidebar drag clamp floor. */
+export const SIDEBAR_MIN = 264;
+/** Sidebar drag clamp ceiling. */
+export const SIDEBAR_MAX = 420;
+/** Sidebar width before any user drag. */
+export const SIDEBAR_DEFAULT = 280;
+/** Closed-sidebar rail: a 24px icon column between 16px horizontal paddings. */
+export const SIDEBAR_COLLAPSED = 56;
+/** Frame width below which the sidebar overlays the main content without a rail. */
+export const SIDEBAR_DRAWER_BREAKPOINT = 768;
+/** Frame width below which the sidebar auto-collapses to the rail unless manually expanded. */
+export const SIDEBAR_AUTO_COLLAPSE = 1024;
+/** Right column drag clamp floor. */
+export const RIGHTBAR_MIN = 300;
+/** Maximum normal right panel width as a fraction of the frame. */
+export const RIGHTBAR_MAX_RATIO = 0.7;
+/** First-open right panel preference as a fraction of the frame. */
+export const RIGHTBAR_DEFAULT_RATIO = 0.45;
+
+export function clampWidth(px: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(px)));
+}
+
+export function computeColumns(
+  viewport: number,
+  sidebar: number,
+  rightbar: number,
+  collapsedWidth = SIDEBAR_COLLAPSED,
+  centeredSidebar = false,
+): Columns {
+  const s = sidebar === 0
+    ? collapsedWidth
+    : centeredSidebar
+      ? viewport / 2
+      : clampWidth(sidebar, SIDEBAR_MIN, SIDEBAR_MAX);
+  const available = viewport - s - CENTER_MIN;
+  const r = rightbar === 0 || available < RIGHTBAR_MIN
+    ? 0
+    : Math.min(available, clampWidth(rightbar, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO));
+  return { sidebar: s, center: Math.max(0, viewport - s - r), rightbar: r };
+}
+
 export type BuiltinRightDockTab = "files" | "review" | "terminal" | "tasks";
 
 export type RightDockTab =
@@ -42,56 +92,89 @@ export interface DockLayoutState {
   rightTab: RightDockTab;
   rightAutoOpenedByPlugin: boolean;
   isCompactViewport: boolean;
+  isNarrowViewport: boolean;
+  narrowExpanded: boolean;
 }
 
 export function createDockStore(initialViewportWidth = 1440) {
-  const compact = initialViewportWidth < 768;
+  const compact = initialViewportWidth < SIDEBAR_DRAWER_BREAKPOINT;
+  const narrow = !compact && initialViewportWidth < SIDEBAR_AUTO_COLLAPSE;
+  let wideLeftPref = true;
   const store = createStore<DockLayoutState>({
-    leftOpen: !compact,
+    leftOpen: !compact && !narrow,
     rightOpen: false,
     rightTab: DEFAULT_RIGHT_DOCK_TAB,
     rightAutoOpenedByPlugin: false,
     isCompactViewport: compact,
+    isNarrowViewport: narrow,
+    narrowExpanded: false,
   });
 
   return {
     store,
     toggleLeft: () =>
-      store.setState(s => ({
-        ...s,
-        leftOpen: !s.leftOpen,
-        rightOpen: s.isCompactViewport && !s.leftOpen ? false : s.rightOpen,
-      })),
+      store.setState(s => {
+        if (s.isCompactViewport) {
+          const nextOpen = !s.leftOpen;
+          return {
+            ...s,
+            leftOpen: nextOpen,
+            narrowExpanded: nextOpen,
+            rightOpen: nextOpen ? false : s.rightOpen,
+          };
+        }
+        if (s.isNarrowViewport) {
+          const nextExpanded = !s.narrowExpanded;
+          return {
+            ...s,
+            leftOpen: nextExpanded,
+            narrowExpanded: nextExpanded,
+          };
+        }
+        wideLeftPref = !s.leftOpen;
+        return {
+          ...s,
+          leftOpen: wideLeftPref,
+        };
+      }),
     toggleRight: (tab?: RightDockTab) =>
       store.setState(s => {
         const nextTab = tab ?? s.rightTab;
         const nextOpen =
           tab && s.rightOpen && !rightDockTabEquals(s.rightTab, tab) ? true : !s.rightOpen;
+        const collapseLeft = nextOpen && (s.isCompactViewport || s.isNarrowViewport);
         return {
           ...s,
           rightTab: nextTab,
           rightOpen: nextOpen,
           rightAutoOpenedByPlugin: false,
-          leftOpen: s.isCompactViewport && nextOpen ? false : s.leftOpen,
+          leftOpen: collapseLeft ? false : s.leftOpen,
+          narrowExpanded: collapseLeft ? false : s.narrowExpanded,
         };
       }),
     selectRightTab: (tab: RightDockTab) =>
-      store.setState(s => ({
-        ...s,
-        rightTab: tab,
-        rightOpen: true,
-        rightAutoOpenedByPlugin: false,
-        leftOpen: s.isCompactViewport ? false : s.leftOpen,
-      })),
+      store.setState(s => {
+        const collapseLeft = s.isCompactViewport || s.isNarrowViewport;
+        return {
+          ...s,
+          rightTab: tab,
+          rightOpen: true,
+          rightAutoOpenedByPlugin: false,
+          leftOpen: collapseLeft ? false : s.leftOpen,
+          narrowExpanded: collapseLeft ? false : s.narrowExpanded,
+        };
+      }),
     autoOpenPluginTab: (key: string) =>
       store.setState(s => {
         const tab: RightDockTab = { kind: "plugin", key };
+        const collapseLeft = s.isCompactViewport || s.isNarrowViewport;
         return {
           ...s,
           rightTab: tab,
           rightOpen: true,
           rightAutoOpenedByPlugin: !s.rightOpen ? true : s.rightAutoOpenedByPlugin,
-          leftOpen: s.isCompactViewport ? false : s.leftOpen,
+          leftOpen: collapseLeft ? false : s.leftOpen,
+          narrowExpanded: collapseLeft ? false : s.narrowExpanded,
         };
       }),
     reconcilePluginTabs: (availableKeys: Pick<ReadonlySet<string>, "has">) =>
@@ -116,17 +199,20 @@ export function createDockStore(initialViewportWidth = 1440) {
     closeCompactDrawers: () =>
       store.setState(s =>
         s.isCompactViewport
-          ? { ...s, leftOpen: false, rightOpen: false, rightAutoOpenedByPlugin: false }
+          ? { ...s, leftOpen: false, narrowExpanded: false, rightOpen: false, rightAutoOpenedByPlugin: false }
           : s,
       ),
     syncViewportWidth: (width: number) =>
       store.setState(s => {
-        const isCompact = width < 768;
-        if (isCompact === s.isCompactViewport) return s;
+        const isCompact = width < SIDEBAR_DRAWER_BREAKPOINT;
+        const isNarrow = !isCompact && width < SIDEBAR_AUTO_COLLAPSE;
+        if (isCompact === s.isCompactViewport && isNarrow === s.isNarrowViewport) return s;
         return {
           ...s,
           isCompactViewport: isCompact,
-          leftOpen: !isCompact,
+          isNarrowViewport: isNarrow,
+          narrowExpanded: false,
+          leftOpen: !isCompact && !isNarrow ? wideLeftPref : false,
           rightOpen: isCompact ? false : s.rightOpen,
           rightAutoOpenedByPlugin: isCompact ? false : s.rightAutoOpenedByPlugin,
         };

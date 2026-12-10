@@ -598,7 +598,8 @@ window.__E2E__ = {
   const pageErrors = [];
 
   try {
-    const context = await browser.newContext({ locale, viewport: { width: 390, height: 844 } });
+    const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+    const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
     page.on('pageerror', err => pageErrors.push(err.message));
 
@@ -680,7 +681,7 @@ window.__E2E__ = {
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
       for (const scale of [1, 2]) {
-        const visual = await browser.newContext({ locale, deviceScaleFactor: scale, reducedMotion: 'reduce' });
+        const visual = await browser.newContext({ locale, userAgent: webWinUa, deviceScaleFactor: scale, reducedMotion: 'reduce' });
         try {
           const shot = await visual.newPage();
           await shot.goto(`${serverOrigin}/workbench`);
@@ -709,9 +710,19 @@ window.__E2E__ = {
         } finally { await visual.close(); }
       }
     }
-    await page.setViewportSize({ width: 768, height: 844 });
+    await page.setViewportSize({ width: 1025, height: 844 });
     const left = page.locator('.rsi-pane-left');
     await left.waitFor({ state: 'visible' });
+    assert.equal((await left.boundingBox()).width, 280);
+    await page.setViewportSize({ width: 1023, height: 844 });
+    await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isNarrowViewport);
+    assert.equal((await left.boundingBox()).width, 56);
+    await page.setViewportSize({ width: 769, height: 844 });
+    assert.equal((await left.boundingBox()).width, 56);
+    await page.setViewportSize({ width: 768, height: 844 });
+    await left.waitFor({ state: 'visible' });
+    assert.equal((await left.boundingBox()).width, 56);
+    await left.locator('[data-action="toggle-navigation"]').click();
     assert.equal((await left.boundingBox()).width, 280);
     const reconnect = await page.evaluate(() => {
       const {controller, wsA} = window.__E2E__;
@@ -796,7 +807,7 @@ window.__E2E__ = {
     console.info('local title search', JSON.stringify(searchWork));
     assert.deepEqual(searchWork, {blank:32, composing:32, positions:0});
     const newSessionButton = left.locator('[data-action="new-session"]');
-    const newSessionName = locale === 'en' ? 'New Session' : '新建会话';
+    const newSessionName = locale === 'en' ? 'New Session' : '新会话';
     assert.equal(await newSessionButton.getAttribute('aria-keyshortcuts'), 'Control+Alt+N');
     await page.mouse.move(700, 400);
     assert(await newSessionButton.evaluate(button => {
@@ -1575,7 +1586,7 @@ window.__E2E__ = {
     await secretField.press('Control+/');
     const shortcuts = page.locator('dialog.rsi-shortcuts[open]');
     await shortcuts.waitFor();
-    await shortcuts.getByRole('searchbox').press('Control+Alt+Comma');
+    await shortcuts.getByRole('searchbox').press('Control+Comma');
     assert.equal(await shortcuts.isVisible(), true);
     assert.equal(await page.locator('dialog.rsi-modal[open]').isVisible(), true);
     await shortcuts.getByRole('searchbox').press('Control+/');
@@ -1675,8 +1686,8 @@ window.__E2E__ = {
     );
     assert.equal(restoredOpener, true, 'closing Settings must restore focus to opener button');
 
-    await page.keyboard.press('Control+Alt+Comma');
-    await page.locator('#rsi-setting-fontSize').press('Control+Alt+Comma');
+    await page.keyboard.press('Control+Comma');
+    await page.locator('#rsi-setting-fontSize').press('Control+Comma');
     assert.equal(await page.locator('dialog.rsi-modal[open]').isVisible(), false,
       'the Settings binding must dismiss Settings from an editable control');
     assert.equal(await page.evaluate(() => document.activeElement?.dataset.action), 'open-settings');
@@ -2298,7 +2309,7 @@ async function checkBrandSlots(context, origin, locale) {
     const wideLauncher = await launcher.elementHandle();
     assert.equal(await launcher.innerText(), name);
     assert.equal(await sidebar.locator('[data-action="open-settings"]').count(), 0);
-    await page.keyboard.press('Control+Alt+Comma');
+    await page.keyboard.press('Control+Comma');
     const settings = page.getByRole('dialog');
     await settings.waitFor();
     await page.keyboard.press('Escape');
@@ -2521,19 +2532,21 @@ async function checkSettingsSections(page, name) {
   assert.equal(await editShortcuts.count(), 1);
   const description = await editShortcuts.getAttribute('aria-describedby');
   assert.equal(await interaction.locator('#' + description).textContent(),
-    name === 'Notebook' ? 'Find commands and customize their keyboard shortcuts.' : '查找命令并自定义快捷键。');
+    name === 'Notebook' ? 'View and edit available shortcuts and input actions' : '查看和编辑当前可用的快捷键和输入操作');
   await editShortcuts.focus();
   await editShortcuts.press('Enter');
   await page.locator('dialog.rsi-shortcuts[open]').waitFor();
   await page.keyboard.press('Escape');
   assert(await editShortcuts.evaluate(el => el === document.activeElement));
-  const optionalGroups = ['display','notifications','data','updates'];
+  const optionalGroups = ['notifications','data','updates'];
   const names = name === 'Notebook'
-    ? ['Chat experience','Notifications','Data management','Version and updates']
-    : ['会话偏好','通知','数据管理','版本与更新'];
+    ? ['Notifications','Data management','Version and updates']
+    : ['通知','数据管理','版本与更新'];
   const visibleGroups = () => dialog.getByRole('region').evaluateAll(regions =>
     regions.map(region => region.querySelector('h4')?.textContent).filter(label => label));
   const originalGroups = await visibleGroups();
+  assert.ok(originalGroups.includes(name === 'Notebook' ? 'Chat experience' : '会话偏好'),
+    'Chat experience group is populated by default');
   assert.deepEqual(originalGroups.filter(label => names.includes(label)), []);
   await page.evaluate(groups => {
     window.__settingsRows = new Map();

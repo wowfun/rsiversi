@@ -39,7 +39,7 @@ def compare(root, native, reference):
 
 
 def benchmark(directory, reference, binary, assets, screenshots, surface="blank"):
-    with tempfile.TemporaryDirectory(prefix="rsi-shell-visual-") as temp:
+    with tempfile.TemporaryDirectory(prefix="rsi-shell-visual-", ignore_cleanup_errors=True) as temp:
         root = Path(temp)
         captures = (screenshots or root).resolve()
         runs = {}

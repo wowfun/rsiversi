@@ -6,10 +6,30 @@ import { SETTINGS_API, type SettingsVersionWire } from "./setup-store.ts";
 
 export type ComposerKeys = {submit_key: "enter" | "mod_enter"; busy_submit: "queue" | "steer"};
 export type Delivery = "next_turn" | "steer";
+export type DefaultPermissionPreset = "read-only" | "workspace-write" | "danger-full-access";
+export type TranscriptViewMode = "compact" | "standard" | "detailed" | "verbose";
+export type CollapseTiming = "completion" | "next-input";
+export type FoldedReplies = "all" | "final";
+export type PerformanceUsageMode = "compact" | "detailed";
+export interface DisplayPreferences {
+  default_permission: DefaultPermissionPreset;
+  transcript_view: TranscriptViewMode;
+  collapse_timing: CollapseTiming;
+  folded_replies: FoldedReplies;
+  performance_usage: PerformanceUsageMode;
+}
 type Sections = {web: ComposerKeys; appearance: Appearance};
 type Values = Sections & {locale?: LocaleCode | null};
 export type ClientPreferenceSnapshot = SettingsVersionWire & {value: Values};
 const defaults: ComposerKeys = {submit_key: "enter", busy_submit: "queue"};
+const isDesktopCarrier = typeof globalThis !== "undefined" && typeof (globalThis as {__RSI_DESKTOP_INVOKE__?: unknown}).__RSI_DESKTOP_INVOKE__ === "function";
+export const defaultDisplayPreferences: DisplayPreferences = {
+  default_permission: "workspace-write",
+  transcript_view: isDesktopCarrier ? "standard" : "detailed",
+  collapse_timing: "completion",
+  folded_replies: "all",
+  performance_usage: "compact",
+};
 const namespace = "rsi.client";
 
 export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: boolean): Delivery {
@@ -20,6 +40,7 @@ export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: bool
 export function clientPreferences(mux: MuxClient, report: (error: string) => void, boot?: ClientPreferenceSnapshot) {
   const initial = {web: defaults, appearance:defaultAppearance, locale:null, version:null};
   const store = createStore<Values & {version: SettingsVersionWire | null}>(initial);
+  const displayStore = createStore<DisplayPreferences>(defaultDisplayPreferences);
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
   function adopt(snapshot: ClientPreferenceSnapshot) {
@@ -34,6 +55,11 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     if (previous?.scope_id === snapshot.scope_id && previous.revision >= snapshot.revision) return;
     store.setState({web, appearance:snapshot.value.appearance ?? defaultAppearance, locale:snapshot.value.locale ?? null,
       version: {scope_id: snapshot.scope_id, revision: snapshot.revision}});
+  }
+  function setDisplay<K extends keyof DisplayPreferences>(key: K, value: DisplayPreferences[K]) {
+    displayStore.setState(current =>
+      current[key] === value ? current : {...current, [key]: value},
+    );
   }
   function disconnect() {
     stop?.();
@@ -94,5 +120,5 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     });
   }
   if (boot) adopt(boot);
-  return {store, connect, disconnect, save, saveLocale, adjustFontSizes};
+  return {store, displayStore, connect, disconnect, save, saveLocale, setDisplay, adjustFontSizes};
 }

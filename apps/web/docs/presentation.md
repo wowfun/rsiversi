@@ -10,17 +10,32 @@ no Session ID. The sidebar and hero request marks at 24 and 34 CSS pixels
 respectively. An empty slot uses the RSIversi logo or name. Hiding an outlet
 releases its mounted contributor.
 
+The owned workbench uses a nine-layer `--rsi-*` semantic style architecture:
+base reset and window-drag guards, three-weight Montserrat (`300`, `400`, `500`)
+brand typography, `@supports (corner-shape: superellipse(1.5))` concentric corners
+(pairing `corner-shape: round` on circular and capsule controls), light/dark
+static and semantic alias tokens, pointer-vs-keyboard focus-ring suppression via
+`data-input-modality`, onboarding surface styles, registered `@property`
+`5px` fading scrollbars with a mutually exclusive
+`@supports not selector(::-webkit-scrollbar)` `scrollbar-width: thin` fallback,
+hairline elevation shadows with typography delta tokens, and dual-theme Shiki
+syntax token bindings. Standard workbench chrome renders inline dual-weight
+(`regular` / `medium`) SVG icons without an external sprite round trip; file
+rows and cards render the 48 embedded `CodeFileType` glyphs plus 11 traditional
+`FileTypeIcon` categories, and external Markdown links identify 34 well-known
+hosts with `SiteGlyph` marks using longest-suffix host matching.
+
 The owned workbench implements responsive three-pane layout (`leftAside` primary
 navigation, `main` conversation/trajectory surface, and `rightAside` workspace
-inspector dock) across `1440x900` desktop and `390x844` narrow viewports with
-accessible contrast tokens in both light and dark themes, keyed transcript DOM
-reconciliation during streaming model updates, and sanitized GFM Markdown /
-code-block rendering. Right-dock tabs treat built-in views (`files`, `review`,
-`terminal`, `tasks`) and `sidebar.right.tab` plugin contributions as isolated
-peer tabs (`{ kind: "builtin", tab } | { kind: "plugin", key }`) sorted after
-built-in tabs by `(order, pluginId, id)`, truncating labels at 24 characters
-with full `title` tooltips, and falling back to `files` (or closing when
-auto-opened) on unmount. While plugin generations overlap, the first
+inspector dock) across `1440x900` desktop, `1024px` narrow-rail, and `390x844`
+narrow viewports with accessible contrast tokens in both light and dark themes,
+keyed transcript DOM reconciliation during streaming model updates, and sanitized
+GFM Markdown / code-block rendering. Right-dock tabs treat built-in views
+(`files`, `review`, `terminal`, `tasks`) and `sidebar.right.tab` plugin
+contributions as isolated peer tabs (`{ kind: "builtin", tab } | { kind: "plugin", key }`)
+sorted after built-in tabs by `(order, pluginId, id)`, truncating labels at 24
+characters with full `title` tooltips, and falling back to `files` (or closing
+when auto-opened) on unmount. While plugin generations overlap, the first
 contribution in slot order for each plugin and tab ID supplies both the menu
 label and panel. Releasing that registration reveals the next one.
 
@@ -43,16 +58,27 @@ links stay mounted. Tables with four or more columns scroll horizontally
 inside the message and can be reached by keyboard.
 
 The primary sidebar is 280 CSS pixels wide when expanded and 56 pixels wide
-as a rail. Below 768 pixels it opens over the conversation as a drawer.
-The navigation drawer keeps the expanded width where possible and leaves
-at least 48 pixels for dismissing it from the backdrop. Drawers, Settings
-and the shortcut dialog use the same theme-dependent dimming.
+as a rail. Between 768 and 1023 pixels (`SIDEBAR_AUTO_COLLAPSE = 1024`), the
+sidebar auto-collapses to the 56-pixel rail while preserving the wide-viewport
+preference; manually toggling navigation expands it via `narrowExpanded`, and
+crossing 1024 or 768 pixels or opening the right inspector clears that override.
+Below 768 pixels (`SIDEBAR_DRAWER_BREAKPOINT = 768`) it opens over the
+conversation as a drawer. The navigation drawer keeps the 280-pixel expanded
+width where possible and leaves at least 48 pixels for dismissing it from the
+backdrop. Drawers, Settings and the shortcut dialog use the same theme-dependent
+dimming.
 New Session centers its icon and label in the expanded sidebar. Hover or
 keyboard focus shows its current shortcut. The rail keeps the named icon
 button and the same accessible keyboard shortcut.
 Opening Plugins or returning to the conversation changes the current navigation
 row in place. While the sidebar stays open, its workspace rows and mounted
-plugin controls retain their DOM state across that switch.
+plugin controls retain their DOM state across that switch. The built-in local
+`RSIversi/default-workspace` directory displays its localized label
+(`"Default workspace"` / `"默认工作区"`) in workspace selectors and sidebar
+headings while keeping its underlying filesystem path in tooltips and
+descriptions. Registered workspace rows expose quick disclosure and new-session
+actions on hover or touch, and the expanded sidebar footer pairs the Settings
+launcher and Sign Out action on a single compact row.
 Plugins stays in the sidebar. Scheduled reminders can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
 hidden launcher restores its sidebar button and keyboard focus. Unpinning
@@ -66,9 +92,10 @@ grid and plus glyph distinguishes it from the conversation actions menu.
 The More popup opens 4 pixels from its button and uses 288 pixels of width
 where the viewport allows. When contributed actions exceed the available height,
 the menu scrolls within the viewport, including after a resize. A divider groups hidden launchers above the
-plugin actions. Its translucent surface keeps the menu text legible over
-the sidebar. Pointer rows use the compact sidebar layout. Touch targets for
-launchers, menu actions and pin controls are at least 44 CSS pixels high.
+plugin actions. Its translucent surface keeps the menu text legible over the sidebar. Sidebar
+panel launchers and `More` menu rows keep compact row geometry (`32px`/`34px`)
+across viewports with clear hit-target separation while message actions and
+coarse-pointer inputs retain enlarged touch targets where needed.
 More opens the plugin catalog or prepares an editable plugin request in the
 workspace's private composer. Preparing the request preserves existing draft
 text and attachments and leaves submission to the user.
@@ -500,7 +527,7 @@ Opening it explains the Host's reason and offers the current catalog choices.
 The stored selection is preserved until a replacement is chosen. A single-Turn
 override shows its own route and efforts. Option elements exist only while
 the model menu is open.
-Opening Models & Access reads provider deployments and credential status.
+Opening Models reads provider deployments and credential status.
 The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash
 separates them in the displayed route. Model IDs in the editor accept the AI
@@ -547,8 +574,12 @@ request. Selecting a profile retires the previous leaf read and its edits.
 Saving uses the selected leaves' exact targets and the Host epoch from each
 preview. The editor rereads the source after a partial or uncertain save.
 Returning to the conversation preserves
-its draft and open inspector. The sidebar Settings action and keyboard shortcut
-open General with the device shortcuts and the Profile's language and appearance.
+its draft and open inspector. The sidebar Settings action and keyboard shortcut open General with Preferences
+(language, appearance, font size), Chat experience (default session permission,
+work details, collapse timing, folded replies, and performance/usage detail),
+and Interaction and shortcuts (composer submission keys and device shortcuts).
+The unauthenticated launcher shell detects `en` and `zh-CN` from browser
+language preferences.
 All connected windows adopt an accepted language, theme or typography edit.
 Until a language is selected, each window follows its browser's ordered
 languages, falling back to English. A language change updates the open General

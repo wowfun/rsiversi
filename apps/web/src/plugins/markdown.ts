@@ -1,4 +1,5 @@
 import { t } from "../kernel/i18n.ts";
+import { createSiteGlyph } from "../primitives/site-glyph.ts";
 
 /**
  * Safe DOM-constructed Markdown renderer for assistant & user messages.
@@ -65,7 +66,9 @@ function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): v
         a.href = safeHref;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
-        a.textContent = match[2];
+        const glyph = createSiteGlyph(doc, { href: safeHref, size: 14 });
+        if (glyph) a.append(glyph, doc.createTextNode(match[2]));
+        else a.textContent = match[2];
         parent.appendChild(a);
       } else {
         parent.appendChild(doc.createTextNode(token));
