@@ -81,18 +81,19 @@ Purge previews include UncertainWork for missing native settlement evidence.
 The decoder bounds total refusal evidence by the Store protocol limit and checks
 selected identities and uniqueness, without mirroring a per-target server count.
 
-`session/model-observe` v3 carries incremental compact event bytes in the API
-item's binary body. The JSON envelope contains only the target and page metadata.
-`session/surface-observe` v3 uses the same binary body for model updates.
-A status-only page has an empty body. A connection starts at raw offset zero.
-Subsequent revisions append at the
-previous prefix's exact raw byte length. A new attempt or an empty terminal status
-resets that prefix. Each complete API item is at most 256 KiB; metadata fixes Session,
-Turn, effect, revision, page count and event count across all pages. Clients reject
-gaps, mixed revisions, invalid compact streams and incomplete EOF. Decoding reserves
-observation capacity before accumulating a snapshot; delivered clones retain that
-capacity. The decoder retains a charged clone of the last snapshot while waiting
-for its next delta. No live page advances the durable Fact/control cursor.
+`session/model-observe` v4 carries incremental packed UTF-8 JSON `ModelLiveRecord`
+entries inline in `ModelLivePage.records` with no binary attachment, so `rsi-mux-v2`
+delivers live model deltas as pure WebSocket Text frames.
+`session/surface-observe` v4 uses the same pure-JSON model update payload.
+A status-only page has an empty `records` array. A connection starts at event offset
+zero. Subsequent revisions append at the previous prefix's exact event count (`offset`).
+A new attempt or an empty terminal status resets that prefix. Each complete API item
+is at most 256 KiB; metadata fixes Session, Turn, effect, revision, page count and
+event count across all pages. Clients reject gaps, mixed revisions, unexpected binary
+attachments, invalid stream records and incomplete EOF. Decoding reserves observation
+capacity before accumulating a snapshot; delivered clones retain that capacity. The
+decoder retains a charged clone of the last snapshot while waiting for its next delta.
+No live page advances the durable Fact/control cursor.
 
 `session/export` v2 is an authenticated Subscription Read bound to the attached
 Session ID. Requests fit 8 KiB; each JSON stream item fits 512 KiB, including

@@ -1,54 +1,38 @@
-import base64
 import copy
 import json
 import unittest
 from pathlib import Path
 
-from attempt import RAW_BLOCK_BYTES, events, model_events
+from attempt import events, model_events
 
 
 def log(text, reason="stop"):
     """Fixture encoder cross-checked by the shared Rust golden below."""
-
-    def integer(value):
-        result = bytearray()
-        while value >= 128:
-            result.append((value & 127) | 128)
-            value >>= 7
-        result.append(value)
-        return result
-
-    source = [
-        (10, {"type": "content_started", "index": 0, "content": {"type": "text"}}),
-        (
-            12,
-            {
-                "type": "content_delta",
-                "index": 0,
-                "delta": {"type": "text", "value": text},
-            },
-        ),
-        (20, {"type": "content_finished", "index": 0}),
-        (22, {"type": "finished", "reason": reason, "replay": None}),
-    ]
-    raw = bytearray()
-    previous = 0
-    for elapsed, event in source:
-        raw += integer(elapsed - previous)
-        previous = elapsed
-        if event["type"] == "content_delta":
-            raw += b"\x01\x00"
-            data = event["delta"]["value"].encode()
-        else:
-            raw.append(0)
-            data = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode()
-        raw += integer(len(data)) + data
     return {
-        "v": 1,
+        "v": 2,
         "retain_context": True,
-        "chunks": [
-            base64.b64encode(raw[i : i + RAW_BLOCK_BYTES]).decode()
-            for i in range(0, len(raw), RAW_BLOCK_BYTES)
+        "records": [
+            {
+                "k": "event",
+                "t": 10,
+                "e": {"type": "content_started", "index": 0, "content": {"type": "text"}},
+            },
+            {
+                "k": "text",
+                "i": 0,
+                "t0": 12,
+                "s": [text],
+            },
+            {
+                "k": "event",
+                "t": 20,
+                "e": {"type": "content_finished", "index": 0},
+            },
+            {
+                "k": "event",
+                "t": 22,
+                "e": {"type": "finished", "reason": reason, "replay": None},
+            },
         ],
     }
 
@@ -57,7 +41,7 @@ class AttemptEvidence(unittest.TestCase):
     def test_rust_golden_preserves_unicode_clock_and_derived_coordinate(self):
         path = (
             Path(__file__).resolve().parents[3]
-            / "rsi-agent/session-protocol/tests/fixtures/model-attempt-v1.json"
+            / "rsi-agent/session-protocol/tests/fixtures/model-attempt-v2.json"
         )
         golden = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(log("界🦀", "max_tokens"), golden)
@@ -78,29 +62,32 @@ class AttemptEvidence(unittest.TestCase):
         self.assertEqual([record["event_index"] for record in records], list(range(4)))
         self.assertEqual(fact, before)
 
-    def test_cross_block_events_preserve_exact_payload(self):
+    def test_large_text_payload_preserves_exact_unicode(self):
         text = "界🦀" * 40000
         decoded = list(events(log(text)))
         self.assertEqual(decoded[1][1]["delta"]["value"], text)
 
-    def test_invalid_versions_blocks_and_records_fail_closed(self):
+    def test_invalid_versions_runs_and_records_fail_closed(self):
         valid = log("text")
         for change in [
-            dict(v=2),
+            dict(v=1),
             dict(v=True),
-            dict(chunks=[]),
-            dict(chunks=["!"]),
-            dict(chunks=[base64.b64encode(b"\x80\x00").decode()]),
-            dict(chunks=[base64.b64encode(b"\x00\x04").decode()]),
+            dict(records=[]),
+            dict(records=[{"k": "unknown"}]),
+            dict(records=[{"k": "text", "i": 0, "t0": 0, "s": []}]),
+            dict(records=[{"k": "text", "i": 0, "t0": 0, "dt": [1], "s": ["a"]}]),
+            dict(
+                records=[
+                    {"k": "text", "i": 0, "t0": 1, "s": ["a"]},
+                    {"k": "text", "i": 0, "t0": 2, "s": ["b"]},
+                    {"k": "event", "t": 3, "e": {"type": "finished", "reason": "stop", "replay": None}},
+                ]
+            ),
+            dict(records=valid["records"][:-1]),
+            dict(records=valid["records"] + [{"k": "event", "t": 23, "e": {"type": "content_finished", "index": 0}}]),
         ]:
             with self.assertRaises(ValueError):
                 list(events({**valid, **change}))
-        for raw in [
-            base64.b64decode(valid["chunks"][0])[:-1],
-            base64.b64decode(valid["chunks"][0]) + b"\x00",
-        ]:
-            with self.assertRaises(ValueError):
-                list(events({**valid, "chunks": [base64.b64encode(raw).decode()]}))
 
 
 if __name__ == "__main__":

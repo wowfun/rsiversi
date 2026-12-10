@@ -48,12 +48,7 @@ fn decode<T: DeserializeOwned>(
     operation: Operation,
     message: &ApiMessage,
 ) -> rsi_session_protocol::Result<T> {
-    if message.binary.is_some()
-        && !matches!(
-            operation,
-            Operation::ModelObserve | Operation::TerminalOutput
-        )
-    {
+    if message.binary.is_some() && operation != Operation::TerminalOutput {
         return Err(client::malformed(operation));
     }
     let reply: HandleReply<T> = serde_json::from_slice(message.json.as_bytes())
@@ -402,7 +397,7 @@ pub(super) async fn models(
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(operation, error))?;
             let page: rsi_agent_turn_protocol::ModelLivePage = decode(&session.target, operation, &message)?;
-            if let Some(snapshot) = model.page(&session.state, &session.target, page, message.binary.as_ref().map_or(&[][..], |bytes| bytes.as_bytes()))? {
+            if let Some(snapshot) = model.page(&session.state, &session.target, page)? {
                 drop(message);
                 yield snapshot;
             }
@@ -425,7 +420,6 @@ impl Models {
         state: &client::State,
         target: &SessionId,
         page: rsi_agent_turn_protocol::ModelLivePage,
-        bytes: &[u8],
     ) -> rsi_session_protocol::Result<Option<rsi_agent_turn_protocol::ObservedModel>> {
         if &page.session_id != target {
             Err(client::malformed(Operation::ModelObserve))?;
@@ -443,7 +437,7 @@ impl Models {
         }
         if let Some(snapshot) = self
             .decoder
-            .push((page, bytes))
+            .push(page)
             .map_err(|_| client::malformed(Operation::ModelObserve))?
         {
             if self.last.as_ref().is_some_and(|(effect, revision)| {

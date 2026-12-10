@@ -1,9 +1,14 @@
 //! Independent, bounded live model observation.
 use crate::{EffectId, ObservedModel, Result, SessionId, TurnId};
 use futures_util::Stream;
-use rsi_agent_session_protocol::{ModelAttemptPrefix, ModelEventPurpose, ModelPrefixDecoder};
+use rsi_agent_session_protocol::{
+    ModelAttemptPrefix, ModelEventPurpose, ModelLiveRecord, ModelPrefixDecoder,
+};
 use serde::{Deserialize, Serialize};
 use std::{fmt, pin::Pin};
+
+/// Upper bound on pages in one multi-page live snapshot.
+const MAXIMUM_LIVE_PAGES: usize = 512;
 
 /// Terminal status of a transient attempt.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,6 +24,7 @@ pub enum ModelLiveStatus {
     /// Owner disappeared without a committed settlement.
     Abandoned,
 }
+
 /// Stable complete prefix at one revision, independent of durable observation cursors.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModelLiveSnapshot {
@@ -37,14 +43,17 @@ pub struct ModelLiveSnapshot {
     /// Durability or abandonment status.
     pub status: ModelLiveStatus,
 }
+
 impl ModelLiveSnapshot {
     /// Conservative encoded payload credit, including metadata.
     pub fn encoded_len(&self) -> usize {
         self.prefix.encoded_len() + 4096
     }
 }
+
 /// Coalesced model stream; slow readers resynchronize to a complete immutable prefix.
 pub type ModelLiveStream = Pin<Box<dyn Stream<Item = Result<ObservedModel>> + Send + 'static>>;
+
 /// Exclusive publisher for one Session's model attempt through settlement.
 pub trait ModelAttemptLease: fmt::Debug + Send {
     /// Activates the clock after the exact `ModelStarted` has been committed.
@@ -61,7 +70,7 @@ pub trait ModelAttemptLease: fmt::Debug + Send {
     fn committed(&mut self, receipt: &crate::PublishedFacts) -> Result<()>;
 }
 
-/// One bounded page from a stable live snapshot.
+/// One bounded pure-JSON page from a stable live snapshot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLivePage {
@@ -77,8 +86,8 @@ pub struct ModelLivePage {
     pub revision: u64,
     /// Zero-based page offset.
     pub index: usize,
-    /// Exact raw prefix byte length before this revision's delta.
-    pub offset: usize,
+    /// Exact prefix event count before this revision's delta.
+    pub offset: u64,
     /// Number of pages, including an empty status-only snapshot's single page.
     pub count: usize,
     /// Number of original normalized events in the snapshot.
@@ -87,66 +96,76 @@ pub struct ModelLivePage {
     pub encoded_bytes: usize,
     /// Snapshot status.
     pub status: ModelLiveStatus,
+    /// Incremental packed UTF-8 JSON records for this page.
+    #[serde(default)]
+    pub records: Vec<ModelLiveRecord>,
 }
+
 impl ModelLiveSnapshot {
-    /// Splits a frozen prefix, leaving framing headroom within 256 KiB.
-    pub fn pages(&self) -> impl Iterator<Item = (ModelLivePage, &[u8])> + '_ {
+    /// Splits a frozen prefix into pure-JSON pages leaving framing headroom within 256 KiB.
+    pub fn pages(&self) -> impl Iterator<Item = ModelLivePage> + '_ {
         self.pages_from(0)
     }
-    fn pages_from(&self, offset: usize) -> impl Iterator<Item = (ModelLivePage, &[u8])> + '_ {
-        let count = self.prefix.page_count_after(offset).max(1);
-        let mut pages = self.prefix.raw_pages_after(offset);
-        (0..count).map(move |index| {
-            (
-                ModelLivePage {
-                    session_id: self.session_id.clone(),
-                    turn_id: self.turn_id.clone(),
-                    effect_id: self.effect_id.clone(),
-                    purpose: self.purpose,
-                    revision: self.revision,
-                    index,
-                    offset,
-                    count,
-                    events: self.prefix.event_count(),
-                    encoded_bytes: self.encoded_len(),
-                    status: self.status.clone(),
-                },
-                pages.next().unwrap_or_default(),
-            )
-        })
+
+    fn pages_from(&self, offset: u64) -> impl Iterator<Item = ModelLivePage> + '_ {
+        let mut raw_pages = self.prefix.live_pages_after(offset);
+        if raw_pages.is_empty() {
+            raw_pages.push(Vec::new());
+        }
+        let count = raw_pages.len();
+        raw_pages
+            .into_iter()
+            .enumerate()
+            .map(move |(index, records)| ModelLivePage {
+                session_id: self.session_id.clone(),
+                turn_id: self.turn_id.clone(),
+                effect_id: self.effect_id.clone(),
+                purpose: self.purpose,
+                revision: self.revision,
+                index,
+                offset,
+                count,
+                events: self.prefix.event_count(),
+                encoded_bytes: self.encoded_len(),
+                status: self.status.clone(),
+                records,
+            })
     }
 }
-/// Per-connection delta cursor; stores identity and byte count, never accumulated payload.
+
+/// Per-connection delta cursor; stores identity and event count, never accumulated payload.
 #[derive(Debug, Default)]
 pub struct ModelLiveEncoder {
-    last: Option<(SessionId, TurnId, EffectId, ModelEventPurpose, usize)>,
+    last: Option<(SessionId, TurnId, EffectId, ModelEventPurpose, u64)>,
 }
+
 impl ModelLiveEncoder {
-    /// Emits an initial prefix or only bytes appended since the last delivered revision.
+    /// Emits an initial prefix or only events appended since the last delivered revision.
     pub fn pages<'a>(
         &mut self,
         snapshot: &'a ModelLiveSnapshot,
-    ) -> impl Iterator<Item = (ModelLivePage, &'a [u8])> + 'a {
+    ) -> impl Iterator<Item = ModelLivePage> + 'a {
         let identity = (
             snapshot.session_id.clone(),
             snapshot.turn_id.clone(),
             snapshot.effect_id.clone(),
             snapshot.purpose,
         );
-        let raw = snapshot.prefix.raw_len();
+        let events = snapshot.prefix.event_count();
         let offset = self
             .last
             .as_ref()
-            .filter(|(session, turn, effect, purpose, length)| {
+            .filter(|(session, turn, effect, purpose, count)| {
                 (&identity.0, &identity.1, &identity.2, identity.3)
                     == (session, turn, effect, *purpose)
-                    && *length <= raw
+                    && *count <= events
             })
             .map_or(0, |last| last.4);
-        self.last = Some((identity.0, identity.1, identity.2, identity.3, raw));
+        self.last = Some((identity.0, identity.1, identity.2, identity.3, events));
         snapshot.pages_from(offset)
     }
 }
+
 /// One bounded, ordered snapshot decode; incomplete EOF is a protocol failure.
 #[derive(Debug, Default)]
 pub struct ModelLiveDecoder {
@@ -162,16 +181,14 @@ pub struct ModelLiveDecoder {
         ModelLiveStatus,
     )>,
 }
+
 impl ModelLiveDecoder {
-    /// Receives one page without mixing effects or revisions.
-    pub fn push(
-        &mut self,
-        (mut page, data): (ModelLivePage, &[u8]),
-    ) -> Result<Option<ModelLiveSnapshot>> {
+    /// Receives one pure-JSON page without mixing effects or revisions.
+    pub fn push(&mut self, mut page: ModelLivePage) -> Result<Option<ModelLiveSnapshot>> {
         let invalid = || crate::TurnError::Invalid("invalid live model snapshot pages".into());
         if page.revision == 0
             || page.count == 0
-            || page.count > 256
+            || page.count > MAXIMUM_LIVE_PAGES
             || page.index != self.pages
             || page.encoded_bytes > 32 * 1024 * 1024 + 4096
             || matches!(page.status, ModelLiveStatus::Committed { fact_seq: 0 })
@@ -204,22 +221,22 @@ impl ModelLiveDecoder {
                     return Err(invalid());
                 }
                 self.prefix = ModelPrefixDecoder::default();
-            } else if page.offset != self.prefix.raw_len() {
+            } else if page.offset != self.prefix.event_count() {
                 return Err(invalid());
             }
         }
-        if self.prefix.raw_len() + data.len() > page.encoded_bytes {
-            return Err(invalid());
-        }
+        let records = std::mem::take(&mut page.records);
         page.index = 0;
         if self.header.as_ref().is_some_and(|header| header != &page) {
             return Err(invalid());
         }
         let header = self.header.get_or_insert(page);
-        if data.is_empty() && header.count != 1 {
+        if records.is_empty() && header.count != 1 {
             return Err(invalid());
         }
-        self.prefix.append(data).map_err(|_| invalid())?;
+        self.prefix
+            .append(&records, header.encoded_bytes)
+            .map_err(|_| invalid())?;
         self.pages += 1;
         if self.pages != header.count {
             return Ok(None);
@@ -249,6 +266,7 @@ impl ModelLiveDecoder {
         ));
         Ok(Some(snapshot))
     }
+
     /// Verifies EOF did not cut a multi-page snapshot in half.
     pub fn finish(&self) -> Result<()> {
         if self.header.is_some() {
@@ -266,6 +284,7 @@ mod tests {
     use super::*;
     use rsi_agent_session_protocol::ModelAttemptBuilder;
     use rsi_ai_protocol::{ContentDelta, ContentStart, LanguageEvent};
+
     fn snapshot() -> ModelLiveSnapshot {
         let mut builder = ModelAttemptBuilder::new();
         builder
@@ -298,6 +317,7 @@ mod tests {
             status: ModelLiveStatus::Streaming,
         }
     }
+
     #[test]
     fn delta_pages_are_linear_resumable_and_reject_rewrites() {
         let mut builder = ModelAttemptBuilder::new();
@@ -313,7 +333,7 @@ mod tests {
         let mut value = snapshot();
         let mut encoder = ModelLiveEncoder::default();
         let mut decoder = ModelLiveDecoder::default();
-        let mut transferred = 0;
+        let mut transferred_records = 0_usize;
         for revision in 1..=160 {
             builder
                 .push(
@@ -328,21 +348,23 @@ mod tests {
             value.prefix = builder.prefix();
             let mut restored = None;
             for page in encoder.pages(&value) {
-                transferred += page.1.len();
-                assert!(serde_json::to_vec(&page.0).unwrap().len() + page.1.len() < 256 * 1024);
+                transferred_records += page.records.len();
+                assert!(serde_json::to_vec(&page).unwrap().len() < 256 * 1024);
                 restored = decoder.push(page).unwrap();
             }
             assert_eq!(restored.unwrap(), value);
         }
-        assert_eq!(transferred, value.prefix.raw_len());
+        // Only the initial event + 160 incremental single-record delta pushes were sent.
+        assert_eq!(transferred_records, 161);
         let mut reconnected = ModelLiveDecoder::default();
         let mut restored = None;
         for page in ModelLiveEncoder::default().pages(&value) {
+            assert!(serde_json::to_vec(&page).unwrap().len() < 256 * 1024);
             restored = reconnected.push(page).unwrap();
         }
         assert_eq!(restored.unwrap(), value);
         let mut rewrite = value.pages().next().unwrap();
-        rewrite.0.revision += 1;
+        rewrite.revision += 1;
         assert!(decoder.push(rewrite).is_err());
         value.revision += 1;
         value.prefix = ModelAttemptPrefix::default();
@@ -357,12 +379,13 @@ mod tests {
         let mut decoder = ModelLiveDecoder::default();
         let mut restored = None;
         for page in original.pages() {
-            assert!(serde_json::to_vec(&page.0).unwrap().len() + page.1.len() < 256 * 1024);
+            assert!(serde_json::to_vec(&page).unwrap().len() < 256 * 1024);
             restored = decoder.push(page).unwrap();
         }
         assert_eq!(restored.unwrap(), original);
         decoder.finish().unwrap();
     }
+
     #[test]
     fn rejects_gap_mixed_snapshot_false_count_and_incomplete_eof() {
         let original = snapshot();
@@ -372,12 +395,12 @@ mod tests {
         let mut decoder = ModelLiveDecoder::default();
         assert!(decoder.push(pages[0].clone()).unwrap().is_none());
         assert!(decoder.finish().is_err());
-        pages[1].0.revision += 1;
+        pages[1].revision += 1;
         assert!(decoder.push(pages[1].clone()).is_err());
         let mut decoder = ModelLiveDecoder::default();
         let mut result = Ok(None);
         for mut page in original.pages() {
-            page.0.events += 1;
+            page.events += 1;
             result = decoder.push(page);
             if result.is_err() {
                 break;
@@ -385,6 +408,7 @@ mod tests {
         }
         assert!(result.is_err());
     }
+
     #[test]
     fn observer_decode_capacity_follows_final_clone() {
         let value = snapshot();

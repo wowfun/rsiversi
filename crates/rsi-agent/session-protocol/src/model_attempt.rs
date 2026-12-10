@@ -1,10 +1,9 @@
 //! Canonical bounded evidence for one model attempt, independent of transport framing.
 
 use crate::{Result, SessionError};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rsi_ai_protocol::{ContentDelta, LanguageEvent, LanguageStreamValidator};
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, cell::Cell, collections::BTreeMap, sync::Arc};
+use std::{cell::Cell, collections::BTreeMap, io, sync::Arc};
 
 thread_local! {
     static TRUSTED_DURABLE_DECODE: Cell<bool> = const { Cell::new(false) };
@@ -20,7 +19,7 @@ impl Drop for DurableDecodeGuard {
 
 /// Runs `f` with trusted durable-store decoding active on the current thread so
 /// already-validated persisted [`ModelAttemptLog`] records skip redundant
-/// canonical-JSON event re-serialization.
+/// grammar re-validation on read.
 pub fn with_trusted_durable_decode<R>(f: impl FnOnce() -> R) -> R {
     let previous = TRUSTED_DURABLE_DECODE.with(|flag| flag.replace(true));
     let _guard = DurableDecodeGuard(previous);
@@ -35,45 +34,368 @@ fn in_trusted_durable_decode() -> bool {
 pub const MAXIMUM_MODEL_ATTEMPT_BYTES: usize = 32 * 1024 * 1024;
 /// Bytes kept available for terminal evidence after accepting a prefix.
 pub const MODEL_ATTEMPT_TERMINAL_RESERVE: usize = 64 * 1024;
-/// Maximum encoded block, including its JSON string framing and separator.
-pub const MODEL_ATTEMPT_CHUNK_BYTES: usize = 256 * 1024;
-const RAW_CHUNK_BYTES: usize = (192 * 1024 - 4) / 4 * 3;
 const STREAM_BYTES: usize = MAXIMUM_MODEL_ATTEMPT_BYTES - 4096;
+/// `{"v":2,"retain_context":false,"records":[]}` exact JSON byte length.
+const STREAM_ENVELOPE_BASE_BYTES: usize = 43;
+/// Seal active in-process delta runs at 32 KiB JSON or 256 fragments so `prefix()` shares `Arc`s.
+const MAX_OPEN_RUN_BYTES: usize = 32 * 1024;
+const MAX_OPEN_RUN_FRAGMENTS: usize = 256;
+/// Maximum JSON bytes of `records` packed into one `ModelLivePage` (leaving 64 KiB below 256 KiB).
+const MAX_LIVE_PAGE_RECORD_BYTES: usize = 192 * 1024;
+/// Maximum escaped JSON bytes of a single delta fragment before splitting into `*Part` records.
+const MAX_LIVE_FRAGMENT_JSON_BYTES: usize = 160 * 1024;
 
 fn invalid(reason: impl Into<String>) -> SessionError {
     SessionError::Invalid(format!("model attempt: {}", reason.into()))
 }
 
-#[derive(schemars::JsonSchema, Clone, Debug, PartialEq)]
-#[schemars(with = "String")]
-struct Chunk(Arc<[u8]>);
-
-fn encoded_stream_len(raw_bytes: usize) -> usize {
-    raw_bytes.div_ceil(3) * 4 + raw_bytes.div_ceil(RAW_CHUNK_BYTES) * 3 + 64
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DeltaKind {
+    Text,
+    Reasoning,
+    ToolArgs,
 }
 
-impl Serialize for Chunk {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.collect_str(&base64::display::Base64Display::new(&self.0, &STANDARD))
+impl DeltaKind {
+    const fn run_prefix_len(self) -> usize {
+        match self {
+            // `{"k":"text","i":`
+            Self::Text => 16,
+            // `{"k":"reasoning","i":` or `{"k":"tool_args","i":`
+            Self::Reasoning | Self::ToolArgs => 21,
+        }
+    }
+
+    const fn part_prefix_len(self) -> usize {
+        match self {
+            // `{"k":"text_part","i":`
+            Self::Text => 21,
+            // `{"k":"reasoning_part","i":` or `{"k":"tool_args_part","i":`
+            Self::Reasoning | Self::ToolArgs => 26,
+        }
+    }
+
+    fn into_delta(self, text: String) -> ContentDelta {
+        match self {
+            Self::Text => ContentDelta::Text(text),
+            Self::Reasoning => ContentDelta::Reasoning(text),
+            Self::ToolArgs => ContentDelta::ToolArguments(text),
+        }
+    }
+
+    fn into_stream_record(
+        self,
+        i: u32,
+        t0: u64,
+        dt: Vec<u64>,
+        s: Vec<String>,
+    ) -> ModelStreamRecord {
+        match self {
+            Self::Text => ModelStreamRecord::Text { i, t0, dt, s },
+            Self::Reasoning => ModelStreamRecord::Reasoning { i, t0, dt, s },
+            Self::ToolArgs => ModelStreamRecord::ToolArgs { i, t0, dt, s },
+        }
+    }
+
+    fn into_live_record(self, i: u32, t0: u64, dt: Vec<u64>, s: Vec<String>) -> ModelLiveRecord {
+        match self {
+            Self::Text => ModelLiveRecord::Text { i, t0, dt, s },
+            Self::Reasoning => ModelLiveRecord::Reasoning { i, t0, dt, s },
+            Self::ToolArgs => ModelLiveRecord::ToolArgs { i, t0, dt, s },
+        }
+    }
+
+    fn into_live_part(self, i: u32, t: u64, s: String, more: bool) -> ModelLiveRecord {
+        match self {
+            Self::Text => ModelLiveRecord::TextPart { i, t, s, more },
+            Self::Reasoning => ModelLiveRecord::ReasoningPart { i, t, s, more },
+            Self::ToolArgs => ModelLiveRecord::ToolArgsPart { i, t, s, more },
+        }
     }
 }
-impl<'de> Deserialize<'de> for Chunk {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let text = String::deserialize(d)?;
-        if text.len() + 3 > MODEL_ATTEMPT_CHUNK_BYTES {
-            return Err(serde::de::Error::custom(
-                "model attempt block exceeds 256 KiB",
-            ));
-        }
-        let bytes = STANDARD.decode(text).map_err(serde::de::Error::custom)?;
-        if bytes.is_empty() || bytes.len() > RAW_CHUNK_BYTES {
-            return Err(serde::de::Error::custom("noncanonical model attempt block"));
-        }
-        Ok(Self(bytes.into()))
+
+struct CountingWriter(usize);
+
+impl io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_add(buf.len())
+            .ok_or_else(|| io::Error::other("json length overflow"))?;
+        Ok(buf.len())
     }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn compact_json_len<T: Serialize>(value: &T) -> Result<usize> {
+    let mut counter = CountingWriter(0);
+    serde_json::to_writer(&mut counter, value).map_err(|error| invalid(error.to_string()))?;
+    Ok(counter.0)
+}
+
+const fn u64_decimal_len(value: u64) -> usize {
+    if value == 0 {
+        1
+    } else {
+        (value.ilog10() + 1) as usize
+    }
+}
+
+/// Exact byte length of `serde_json::to_string(text)` without allocating.
+fn json_escaped_str_len(text: &str) -> usize {
+    let mut len = 2; // opening and closing quotes
+    for byte in text.bytes() {
+        len += match byte {
+            b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        };
+    }
+    len
+}
+
+const fn char_json_len(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\x08' | '\x0c' | '\n' | '\r' | '\t' => 2,
+        '\x00'..='\x1f' => 6,
+        _ => ch.len_utf8(),
+    }
+}
+
+fn delta_run_json_len(kind: DeltaKind, index: u32, t0: u64, dt: &[u64], s: &[String]) -> usize {
+    let mut len = kind.run_prefix_len()
+        + u64_decimal_len(u64::from(index))
+        + 6 // `,"t0":`
+        + u64_decimal_len(t0);
+    if !dt.is_empty() {
+        len += 7 + 1 + dt.len().saturating_sub(1); // `,"dt":[` + commas + `]`
+        for &gap in dt {
+            len += u64_decimal_len(gap);
+        }
+    }
+    len += 6 + 2 + s.len().saturating_sub(1); // `,"s":[` + commas + `]}`
+    for frag in s {
+        len += json_escaped_str_len(frag);
+    }
+    len
+}
+
+fn live_part_json_len(kind: DeltaKind, index: u32, t: u64, text: &str, more: bool) -> usize {
+    kind.part_prefix_len()
+        + u64_decimal_len(u64::from(index))
+        + 5 // `,"t":`
+        + u64_decimal_len(t)
+        + 5 // `,"s":`
+        + json_escaped_str_len(text)
+        + 8 // `,"more":`
+        + if more { 4 } else { 5 }
+        + 1 // `}`
+}
+
+fn event_record_json_len(t: u64, event: &LanguageEvent) -> Result<usize> {
+    // `{"k":"event","t":` (17) + t + `,"e":` (5) + event + `}` (1)
+    Ok(17 + u64_decimal_len(t) + 5 + compact_json_len(event)? + 1)
+}
+
+/// One packed UTF-8 JSON record inside a version-2 durable or prefix model stream.
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "k", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ModelStreamRecord {
+    /// Consecutive text deltas for one content block index.
+    Text {
+        /// Content block index.
+        i: u32,
+        /// Elapsed milliseconds of the first fragment in `s`.
+        t0: u64,
+        /// Elapsed millisecond gaps for `s[1..]`; omitted when `s.len() == 1`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dt: Vec<u64>,
+        /// Non-empty ordered UTF-8 text fragments preserving exact stream boundaries.
+        s: Vec<String>,
+    },
+    /// Consecutive reasoning deltas for one content block index.
+    Reasoning {
+        /// Content block index.
+        i: u32,
+        /// Elapsed milliseconds of the first fragment in `s`.
+        t0: u64,
+        /// Elapsed millisecond gaps for `s[1..]`; omitted when `s.len() == 1`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dt: Vec<u64>,
+        /// Non-empty ordered UTF-8 reasoning fragments preserving exact stream boundaries.
+        s: Vec<String>,
+    },
+    /// Consecutive tool-argument deltas for one content block index.
+    ToolArgs {
+        /// Content block index.
+        i: u32,
+        /// Elapsed milliseconds of the first fragment in `s`.
+        t0: u64,
+        /// Elapsed millisecond gaps for `s[1..]`; omitted when `s.len() == 1`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dt: Vec<u64>,
+        /// Non-empty ordered UTF-8 argument fragments preserving exact stream boundaries.
+        s: Vec<String>,
+    },
+    /// One non-delta structural `LanguageEvent` and its elapsed millisecond offset.
+    Event {
+        /// Elapsed milliseconds of this event.
+        t: u64,
+        /// Normalized non-delta language event.
+        e: LanguageEvent,
+    },
+}
+
+impl ModelStreamRecord {
+    fn delta_parts(&self) -> Option<(DeltaKind, u32, u64, &[u64], &[String])> {
+        match self {
+            Self::Text { i, t0, dt, s } => Some((DeltaKind::Text, *i, *t0, dt, s)),
+            Self::Reasoning { i, t0, dt, s } => Some((DeltaKind::Reasoning, *i, *t0, dt, s)),
+            Self::ToolArgs { i, t0, dt, s } => Some((DeltaKind::ToolArgs, *i, *t0, dt, s)),
+            Self::Event { .. } => None,
+        }
+    }
+
+    fn delta_key(&self) -> Option<(DeltaKind, u32)> {
+        match self {
+            Self::Text { i, .. } => Some((DeltaKind::Text, *i)),
+            Self::Reasoning { i, .. } => Some((DeltaKind::Reasoning, *i)),
+            Self::ToolArgs { i, .. } => Some((DeltaKind::ToolArgs, *i)),
+            Self::Event { .. } => None,
+        }
+    }
+
+    fn event_count(&self) -> usize {
+        match self {
+            Self::Text { s, .. } | Self::Reasoning { s, .. } | Self::ToolArgs { s, .. } => s.len(),
+            Self::Event { .. } => 1,
+        }
+    }
+
+    fn json_len(&self) -> Result<usize> {
+        match self {
+            Self::Text { i, t0, dt, s } => Ok(delta_run_json_len(DeltaKind::Text, *i, *t0, dt, s)),
+            Self::Reasoning { i, t0, dt, s } => {
+                Ok(delta_run_json_len(DeltaKind::Reasoning, *i, *t0, dt, s))
+            }
+            Self::ToolArgs { i, t0, dt, s } => {
+                Ok(delta_run_json_len(DeltaKind::ToolArgs, *i, *t0, dt, s))
+            }
+            Self::Event { t, e } => event_record_json_len(*t, e),
+        }
+    }
+
+    fn to_live_record(&self) -> ModelLiveRecord {
+        match self {
+            Self::Text { i, t0, dt, s } => ModelLiveRecord::Text {
+                i: *i,
+                t0: *t0,
+                dt: dt.clone(),
+                s: s.clone(),
+            },
+            Self::Reasoning { i, t0, dt, s } => ModelLiveRecord::Reasoning {
+                i: *i,
+                t0: *t0,
+                dt: dt.clone(),
+                s: s.clone(),
+            },
+            Self::ToolArgs { i, t0, dt, s } => ModelLiveRecord::ToolArgs {
+                i: *i,
+                t0: *t0,
+                dt: dt.clone(),
+                s: s.clone(),
+            },
+            Self::Event { t, e } => ModelLiveRecord::Event {
+                t: *t,
+                e: e.clone(),
+            },
+        }
+    }
+}
+
+/// One typed UTF-8 JSON record carried inline inside a live `ModelLivePage`.
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "k", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ModelLiveRecord {
+    /// Complete consecutive text deltas for one content block index.
+    Text {
+        /// Content block index.
+        i: u32,
+        /// Elapsed milliseconds of the first fragment in `s`.
+        t0: u64,
+        /// Elapsed millisecond gaps for `s[1..]`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dt: Vec<u64>,
+        /// Non-empty ordered UTF-8 text fragments.
+        s: Vec<String>,
+    },
+    /// Complete consecutive reasoning deltas for one content block index.
+    Reasoning {
+        /// Content block index.
+        i: u32,
+        /// Elapsed milliseconds of the first fragment in `s`.
+        t0: u64,
+        /// Elapsed millisecond gaps for `s[1..]`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dt: Vec<u64>,
+        /// Non-empty ordered UTF-8 reasoning fragments.
+        s: Vec<String>,
+    },
+    /// Complete consecutive tool-argument deltas for one content block index.
+    ToolArgs {
+        /// Content block index.
+        i: u32,
+        /// Elapsed milliseconds of the first fragment in `s`.
+        t0: u64,
+        /// Elapsed millisecond gaps for `s[1..]`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dt: Vec<u64>,
+        /// Non-empty ordered UTF-8 argument fragments.
+        s: Vec<String>,
+    },
+    /// One UTF-8 piece of a single oversized text delta split across live pages.
+    TextPart {
+        /// Content block index.
+        i: u32,
+        /// Elapsed milliseconds of the original fragment.
+        t: u64,
+        /// UTF-8 slice of the original fragment.
+        s: String,
+        /// True until the final piece of the original fragment.
+        more: bool,
+    },
+    /// One UTF-8 piece of a single oversized reasoning delta split across live pages.
+    ReasoningPart {
+        /// Content block index.
+        i: u32,
+        /// Elapsed milliseconds of the original fragment.
+        t: u64,
+        /// UTF-8 slice of the original fragment.
+        s: String,
+        /// True until the final piece of the original fragment.
+        more: bool,
+    },
+    /// One UTF-8 piece of a single oversized tool-argument delta split across live pages.
+    ToolArgsPart {
+        /// Content block index.
+        i: u32,
+        /// Elapsed milliseconds of the original fragment.
+        t: u64,
+        /// UTF-8 slice of the original fragment.
+        s: String,
+        /// True until the final piece of the original fragment.
+        more: bool,
+    },
+    /// One non-delta structural `LanguageEvent` and its elapsed millisecond offset.
+    Event {
+        /// Elapsed milliseconds of this event.
+        t: u64,
+        /// Normalized non-delta language event.
+        e: LanguageEvent,
+    },
 }
 
 #[derive(schemars::JsonSchema, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,7 +405,7 @@ struct StreamData {
     retain_context: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scheduled_retry: Option<ScheduledModelRetry>,
-    chunks: Vec<Chunk>,
+    records: Vec<ModelStreamRecord>,
 }
 
 /// Decision made by the executor before waiting for a provider retry.
@@ -98,13 +420,15 @@ pub struct ScheduledModelRetry {
     pub delay_ms: u64,
 }
 
-/// Validated complete attempt. Clones share immutable encoded blocks.
+/// Validated complete attempt. Clones share immutable packed records.
 #[derive(schemars::JsonSchema, Clone, Debug, PartialEq)]
 #[schemars(with = "StreamData")]
 pub struct ModelAttemptLog {
     data: Arc<StreamData>,
+    starts: Arc<[u64]>,
     terminal: Arc<LanguageEvent>,
 }
+
 impl Serialize for ModelAttemptLog {
     fn serialize<S: serde::Serializer>(
         &self,
@@ -113,93 +437,155 @@ impl Serialize for ModelAttemptLog {
         self.data.serialize(serializer)
     }
 }
+
 impl<'de> Deserialize<'de> for ModelAttemptLog {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         Self::validate_data(StreamData::deserialize(d)?, !in_trusted_durable_decode())
             .map_err(serde::de::Error::custom)
     }
 }
+
 impl ModelAttemptLog {
-    fn validate_data(data: StreamData, check_canonical_json: bool) -> Result<Self> {
-        if data.v != 1 {
+    fn validate_data(data: StreamData, check_grammar: bool) -> Result<Self> {
+        if data.v != 2 {
             return Err(invalid("unsupported version"));
         }
-        let (tail, sealed) = data
-            .chunks
-            .split_last()
-            .ok_or_else(|| invalid("empty evidence"))?;
-        if sealed.iter().any(|block| block.0.len() != RAW_CHUNK_BYTES) {
-            return Err(invalid("noncanonical block"));
+        if data.records.is_empty() {
+            return Err(invalid("empty evidence"));
         }
-        if sealed.len() > STREAM_BYTES / RAW_CHUNK_BYTES
-            || encoded_stream_len(sealed.len() * RAW_CHUNK_BYTES + tail.0.len()) > STREAM_BYTES
-        {
-            return Err(invalid("encoded evidence exceeds 32 MiB"));
-        }
-        let mut terminal = None;
-        if check_canonical_json {
-            let mut validator = LanguageStreamValidator::new();
-            for event in Events::new(&data.chunks).checking_canonical_json() {
-                let (_, event) = event?;
-                validator
-                    .push(&event)
-                    .map_err(|error| invalid(error.to_string()))?;
-                if is_terminal(&event) {
-                    terminal = Some(event);
-                }
+        let mut encoded = STREAM_ENVELOPE_BASE_BYTES
+            - usize::from(data.retain_context)
+            + match &data.scheduled_retry {
+                // `,"scheduled_retry":` (19)
+                Some(retry) => 19 + compact_json_len(retry)?,
+                None => 0,
+            };
+        let mut starts = Vec::with_capacity(data.records.len());
+        let mut validator = check_grammar.then(LanguageStreamValidator::new);
+        let mut terminal: Option<LanguageEvent> = None;
+        let mut elapsed = 0_u64;
+        let mut event_total = 0_u64;
+        let mut previous_delta_key: Option<(DeltaKind, u32)> = None;
+
+        for (record_idx, record) in data.records.iter().enumerate() {
+            if record_idx > 0 {
+                encoded = encoded
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("size overflow"))?;
             }
+            let record_len = record.json_len()?;
+            encoded = encoded
+                .checked_add(record_len)
+                .ok_or_else(|| invalid("size overflow"))?;
+            if encoded > STREAM_BYTES {
+                return Err(invalid("encoded evidence exceeds 32 MiB"));
+            }
+            starts.push(event_total);
+
+            if let Some((kind, index, t0, dt, s)) = record.delta_parts() {
+                if previous_delta_key == Some((kind, index)) {
+                    return Err(invalid("noncanonical uncoalesced delta run"));
+                }
+                if s.is_empty() || dt.len() != s.len() - 1 {
+                    return Err(invalid("malformed delta run"));
+                }
+                if terminal.is_some() || t0 < elapsed {
+                    return Err(invalid("event follows terminal or clock moved backwards"));
+                }
+                elapsed = t0;
+                for (frag_idx, frag) in s.iter().enumerate() {
+                    if frag_idx > 0 {
+                        elapsed = elapsed
+                            .checked_add(dt[frag_idx - 1])
+                            .ok_or_else(|| invalid("clock overflow"))?;
+                    }
+                    if let Some(validator) = validator.as_mut() {
+                        let event = LanguageEvent::ContentDelta {
+                            index,
+                            delta: kind.into_delta(frag.clone()),
+                        };
+                        validator
+                            .push(&event)
+                            .map_err(|error| invalid(error.to_string()))?;
+                    }
+                }
+                event_total = event_total
+                    .checked_add(s.len() as u64)
+                    .ok_or_else(|| invalid("event count overflow"))?;
+                previous_delta_key = Some((kind, index));
+            } else if let ModelStreamRecord::Event { t, e } = record {
+                if matches!(e, LanguageEvent::ContentDelta { .. }) {
+                    return Err(invalid("content delta must use a packed delta run"));
+                }
+                if terminal.is_some() || *t < elapsed {
+                    return Err(invalid("event follows terminal or clock moved backwards"));
+                }
+                elapsed = *t;
+                if let Some(validator) = validator.as_mut() {
+                    e.validate().map_err(|error| invalid(error.to_string()))?;
+                    validator
+                        .push(e)
+                        .map_err(|error| invalid(error.to_string()))?;
+                }
+                if is_terminal(e) {
+                    terminal = Some(e.clone());
+                }
+                event_total = event_total
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("event count overflow"))?;
+                previous_delta_key = None;
+            }
+        }
+        if let Some(validator) = validator {
             validator
                 .finish()
                 .map_err(|error| invalid(error.to_string()))?;
-        } else {
-            for event in Events::new(&data.chunks) {
-                let (_, event) = event?;
-                if is_terminal(&event) {
-                    terminal = Some(event);
-                }
-            }
         }
-        Self::from_validated_stream(data, terminal)
+        Self::from_validated_stream(data, starts, terminal)
     }
 
     /// Extracts visible assistant text and reasoning in ascending content-block
-    /// index order in one pass without intermediate Base64 or JSON re-encoding.
+    /// index order in one pass directly from packed UTF-8 records.
     pub fn extract_visible_text_and_reasoning(&self) -> Result<(String, String)> {
         enum BlockKind {
             Text,
             Reasoning,
         }
         let mut blocks: BTreeMap<u32, (BlockKind, String)> = BTreeMap::new();
-        for event in Events::new(&self.data.chunks) {
-            let (_, event) = event?;
-            match event {
-                LanguageEvent::ContentStarted { index, content } => match content {
+        for record in &self.data.records {
+            match record {
+                ModelStreamRecord::Text { i, s, .. } => {
+                    let target = &mut blocks
+                        .entry(*i)
+                        .or_insert_with(|| (BlockKind::Text, String::new()))
+                        .1;
+                    for frag in s {
+                        target.push_str(frag);
+                    }
+                }
+                ModelStreamRecord::Reasoning { i, s, .. } => {
+                    let target = &mut blocks
+                        .entry(*i)
+                        .or_insert_with(|| (BlockKind::Reasoning, String::new()))
+                        .1;
+                    for frag in s {
+                        target.push_str(frag);
+                    }
+                }
+                ModelStreamRecord::ToolArgs { .. } => {}
+                ModelStreamRecord::Event {
+                    e: LanguageEvent::ContentStarted { index, content },
+                    ..
+                } => match content {
                     rsi_ai_protocol::ContentStart::Text => {
-                        blocks.insert(index, (BlockKind::Text, String::new()));
+                        blocks.insert(*index, (BlockKind::Text, String::new()));
                     }
                     rsi_ai_protocol::ContentStart::Reasoning => {
-                        blocks.insert(index, (BlockKind::Reasoning, String::new()));
+                        blocks.insert(*index, (BlockKind::Reasoning, String::new()));
                     }
                     rsi_ai_protocol::ContentStart::ToolCall { .. } => {}
                 },
-                LanguageEvent::ContentDelta { index, delta } => match delta {
-                    ContentDelta::Text(chunk) => {
-                        blocks
-                            .entry(index)
-                            .or_insert_with(|| (BlockKind::Text, String::new()))
-                            .1
-                            .push_str(&chunk);
-                    }
-                    ContentDelta::Reasoning(chunk) => {
-                        blocks
-                            .entry(index)
-                            .or_insert_with(|| (BlockKind::Reasoning, String::new()))
-                            .1
-                            .push_str(&chunk);
-                    }
-                    ContentDelta::ToolArguments(_) => {}
-                },
-                _ => {}
+                ModelStreamRecord::Event { .. } => {}
             }
         }
         let mut text = String::new();
@@ -213,7 +599,11 @@ impl ModelAttemptLog {
         Ok((text, reasoning))
     }
 
-    fn from_validated_stream(data: StreamData, terminal: Option<LanguageEvent>) -> Result<Self> {
+    fn from_validated_stream(
+        data: StreamData,
+        starts: Vec<u64>,
+        terminal: Option<LanguageEvent>,
+    ) -> Result<Self> {
         let terminal = terminal.ok_or_else(|| invalid("missing terminal event"))?;
         if let Some(retry) = &data.scheduled_retry
             && (data.retain_context
@@ -225,13 +615,14 @@ impl ModelAttemptLog {
         }
         Ok(Self {
             data: Arc::new(data),
+            starts: Arc::from(starts),
             terminal: Arc::new(terminal),
         })
     }
 
     /// Iterates the lossless normalized events without expanding the whole log.
     pub fn events(&self) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + '_ {
-        Events::new(&self.data.chunks)
+        RecordEvents::new(RecordSlice::Direct(&self.data.records))
     }
 
     /// Resumes without rescanning previously delivered original events.
@@ -239,7 +630,11 @@ impl ModelAttemptLog {
         &'a self,
         cursor: &'a mut ModelEventCursor,
     ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
-        events_after(&self.data.chunks, cursor)
+        events_after(
+            RecordSlice::Direct(&self.data.records),
+            &self.starts,
+            cursor,
+        )
     }
 
     /// The exact final event, cached at validation without a second persisted copy.
@@ -273,91 +668,437 @@ impl ModelAttemptLog {
 /// Local replay cursor bound by the consumer to one exact attempt.
 #[derive(Clone, Debug, Default)]
 pub struct ModelEventCursor {
-    raw_offset: usize,
     elapsed: u64,
     count: u64,
 }
+
 impl ModelEventCursor {
     /// Original events already consumed.
     pub fn event_count(&self) -> u64 {
         self.count
     }
 }
+
+#[derive(Clone, Copy)]
+enum RecordSlice<'a> {
+    Direct(&'a [ModelStreamRecord]),
+    Shared(&'a [Arc<ModelStreamRecord>]),
+}
+
+impl<'a> RecordSlice<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Direct(slice) => slice.len(),
+            Self::Shared(slice) => slice.len(),
+        }
+    }
+
+    fn get(self, index: usize) -> Option<&'a ModelStreamRecord> {
+        match self {
+            Self::Direct(slice) => slice.get(index),
+            Self::Shared(slice) => slice.get(index).map(Arc::as_ref),
+        }
+    }
+}
+
+struct RecordEvents<'a> {
+    records: RecordSlice<'a>,
+    record_idx: usize,
+    frag_idx: usize,
+    elapsed: u64,
+    failed: bool,
+}
+
+impl<'a> RecordEvents<'a> {
+    fn new(records: RecordSlice<'a>) -> Self {
+        Self {
+            records,
+            record_idx: 0,
+            frag_idx: 0,
+            elapsed: 0,
+            failed: false,
+        }
+    }
+
+    fn at(records: RecordSlice<'a>, starts: &[u64], cursor: &ModelEventCursor) -> Self {
+        if records.len() == 0 {
+            return Self::new(records);
+        }
+        let pos = starts.partition_point(|&start| start <= cursor.count);
+        if pos == 0 {
+            return Self::new(records);
+        }
+        let record_idx = pos - 1;
+        let Some(record) = records.get(record_idx) else {
+            return Self {
+                records,
+                record_idx: records.len(),
+                frag_idx: 0,
+                elapsed: cursor.elapsed,
+                failed: false,
+            };
+        };
+        let offset = (cursor.count - starts[record_idx]) as usize;
+        if offset >= record.event_count() {
+            Self {
+                records,
+                record_idx: record_idx + 1,
+                frag_idx: 0,
+                elapsed: cursor.elapsed,
+                failed: false,
+            }
+        } else {
+            Self {
+                records,
+                record_idx,
+                frag_idx: offset,
+                elapsed: cursor.elapsed,
+                failed: false,
+            }
+        }
+    }
+}
+
+impl Iterator for RecordEvents<'_> {
+    type Item = Result<(u64, LanguageEvent)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let record = self.records.get(self.record_idx)?;
+        match record {
+            ModelStreamRecord::Event { t, e } => {
+                self.elapsed = *t;
+                self.record_idx += 1;
+                self.frag_idx = 0;
+                Some(Ok((*t, e.clone())))
+            }
+            _ => {
+                let (kind, index, t0, dt, s) = record.delta_parts()?;
+                let elapsed = if self.frag_idx == 0 {
+                    t0
+                } else {
+                    match self.elapsed.checked_add(dt[self.frag_idx - 1]) {
+                        Some(next) => next,
+                        None => {
+                            self.failed = true;
+                            return Some(Err(invalid("clock overflow")));
+                        }
+                    }
+                };
+                self.elapsed = elapsed;
+                let text = s[self.frag_idx].clone();
+                self.frag_idx += 1;
+                if self.frag_idx >= s.len() {
+                    self.record_idx += 1;
+                    self.frag_idx = 0;
+                }
+                Some(Ok((
+                    elapsed,
+                    LanguageEvent::ContentDelta {
+                        index,
+                        delta: kind.into_delta(text),
+                    },
+                )))
+            }
+        }
+    }
+}
+
 fn events_after<'a>(
-    chunks: &'a [Chunk],
+    records: RecordSlice<'a>,
+    starts: &[u64],
     cursor: &'a mut ModelEventCursor,
 ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
-    let mut events = Events::at(chunks, cursor);
+    let mut iter = RecordEvents::at(records, starts, cursor);
     std::iter::from_fn(move || {
-        let next = events.next()?;
-        if next.is_ok() {
-            events.advance(cursor);
+        let next = iter.next()?;
+        if let Ok((elapsed, _)) = &next {
+            cursor.elapsed = *elapsed;
+            cursor.count += 1;
         }
         Some(next)
     })
 }
 
-/// Immutable event-aligned live prefix. Encoded blocks are shared with the accumulator.
-#[derive(schemars::JsonSchema, Clone, Debug, Default, PartialEq, Serialize)]
-pub struct ModelAttemptPrefix {
-    chunks: Vec<Chunk>,
-    events: u64,
-}
-impl ModelAttemptPrefix {
-    /// Raw compact bytes, including the current unsealed tail.
-    pub fn raw_len(&self) -> usize {
-        self.chunks.split_last().map_or(0, |(tail, sealed)| {
-            sealed.len() * RAW_CHUNK_BYTES + tail.0.len()
-        })
-    }
-
-    /// Borrows raw blocks beginning at an exact byte offset in this prefix.
-    ///
-    /// # Panics
-    /// The offset must be within [`Self::raw_len`].
-    pub fn raw_pages_after(&self, offset: usize) -> impl Iterator<Item = &[u8]> {
-        assert!(offset <= self.raw_len(), "raw suffix offset exceeds prefix");
-        self.chunks[offset / RAW_CHUNK_BYTES..]
-            .iter()
-            .enumerate()
-            .filter_map(move |(i, chunk)| {
-                let skip = if i == 0 { offset % RAW_CHUNK_BYTES } else { 0 };
-                let bytes = &chunk.0[skip..];
-                (!bytes.is_empty()).then_some(bytes)
-            })
-    }
-
-    /// Number of nonempty pages required for a raw suffix.
-    ///
-    /// # Panics
-    /// The caller must supply an offset within this prefix's [`Self::raw_len`].
-    pub fn page_count_after(&self, offset: usize) -> usize {
-        let length = self.raw_len();
-        assert!(offset <= length, "raw suffix offset exceeds prefix");
-        if offset == length {
-            0
+fn split_live_fragment(text: &str, max_json_bytes: usize) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut current_json = 2; // quotes
+    for (idx, ch) in text.char_indices() {
+        let add = char_json_len(ch);
+        if idx > start && current_json + add > max_json_bytes {
+            parts.push(text[start..idx].to_owned());
+            start = idx;
+            current_json = 2 + add;
         } else {
-            self.chunks.len() - offset / RAW_CHUNK_BYTES
+            current_json += add;
         }
     }
-    /// Original event count, used to suppress duplicate snapshot delivery.
+    if start < text.len() || parts.is_empty() {
+        parts.push(text[start..].to_owned());
+    }
+    parts
+}
+
+/// Immutable event-aligned live prefix. Sealed packed records are shared via `Arc`.
+#[derive(schemars::JsonSchema, Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ModelAttemptPrefix {
+    records: Vec<Arc<ModelStreamRecord>>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    starts: Vec<u64>,
+    events: u64,
+    #[serde(skip)]
+    #[schemars(skip)]
+    records_json_bytes: usize,
+}
+
+impl ModelAttemptPrefix {
+    /// Packs every event at or after `event_offset` into bounded `<= 192 KiB` JSON pages.
+    ///
+    /// # Panics
+    /// The caller must supply an `event_offset <= self.event_count()`.
+    pub fn live_pages_after(&self, event_offset: u64) -> Vec<Vec<ModelLiveRecord>> {
+        assert!(
+            event_offset <= self.events,
+            "live suffix event offset exceeds prefix"
+        );
+        if event_offset == self.events {
+            return Vec::new();
+        }
+        let pos = self.starts.partition_point(|&start| start <= event_offset);
+        debug_assert!(pos > 0);
+        let first_record_idx = pos - 1;
+        let first_frag_offset = (event_offset - self.starts[first_record_idx]) as usize;
+
+        let mut pages: Vec<Vec<ModelLiveRecord>> = Vec::new();
+        let mut current: Vec<ModelLiveRecord> = Vec::new();
+        let mut current_bytes: usize = 0;
+
+        let flush_page = |pages: &mut Vec<Vec<ModelLiveRecord>>,
+                          current: &mut Vec<ModelLiveRecord>,
+                          current_bytes: &mut usize| {
+            if !current.is_empty() {
+                pages.push(std::mem::take(current));
+                *current_bytes = 0;
+            }
+        };
+
+        let push_live_record = |pages: &mut Vec<Vec<ModelLiveRecord>>,
+                                current: &mut Vec<ModelLiveRecord>,
+                                current_bytes: &mut usize,
+                                record: ModelLiveRecord,
+                                record_bytes: usize| {
+            let sep = usize::from(!current.is_empty());
+            if !current.is_empty() && *current_bytes + sep + record_bytes > MAX_LIVE_PAGE_RECORD_BYTES
+            {
+                flush_page(pages, current, current_bytes);
+            }
+            let sep = usize::from(!current.is_empty());
+            current.push(record);
+            *current_bytes += sep + record_bytes;
+        };
+
+        for (offset_idx, record) in self.records[first_record_idx..].iter().enumerate() {
+            let start_frag = if offset_idx == 0 {
+                first_frag_offset
+            } else {
+                0
+            };
+            if start_frag == 0 {
+                let record_bytes = record
+                    .json_len()
+                    .expect("validated prefix record has bounded JSON size");
+                if record_bytes <= MAX_LIVE_PAGE_RECORD_BYTES {
+                    push_live_record(
+                        &mut pages,
+                        &mut current,
+                        &mut current_bytes,
+                        record.to_live_record(),
+                        record_bytes,
+                    );
+                    continue;
+                }
+            }
+            match record.as_ref() {
+                ModelStreamRecord::Event { t, e } => {
+                    let record_bytes = event_record_json_len(*t, e)
+                        .expect("validated prefix event has bounded JSON size");
+                    push_live_record(
+                        &mut pages,
+                        &mut current,
+                        &mut current_bytes,
+                        ModelLiveRecord::Event {
+                            t: *t,
+                            e: e.clone(),
+                        },
+                        record_bytes,
+                    );
+                }
+                _ => {
+                    let (kind, index, t0, dt, s) = record.delta_parts().expect("delta record");
+                    let mut elapsed = t0;
+                    for &gap in &dt[..start_frag] {
+                        elapsed += gap;
+                    }
+                    let mut run_t0 = 0_u64;
+                    let mut run_last_t = 0_u64;
+                    let mut run_dt: Vec<u64> = Vec::new();
+                    let mut run_s: Vec<String> = Vec::new();
+                    let mut run_bytes = 0_usize;
+
+                    let flush_run = |pages: &mut Vec<Vec<ModelLiveRecord>>,
+                                     current: &mut Vec<ModelLiveRecord>,
+                                     current_bytes: &mut usize,
+                                     run_t0: u64,
+                                     run_dt: &mut Vec<u64>,
+                                     run_s: &mut Vec<String>,
+                                     run_bytes: &mut usize| {
+                        if !run_s.is_empty() {
+                            let rec = kind.into_live_record(
+                                index,
+                                run_t0,
+                                std::mem::take(run_dt),
+                                std::mem::take(run_s),
+                            );
+                            let bytes = *run_bytes;
+                            *run_bytes = 0;
+                            push_live_record(pages, current, current_bytes, rec, bytes);
+                        }
+                    };
+
+                    for frag_idx in start_frag..s.len() {
+                        if frag_idx > start_frag {
+                            elapsed += dt[frag_idx - 1];
+                        }
+                        let frag = &s[frag_idx];
+                        let frag_json = json_escaped_str_len(frag);
+                        if frag_json > MAX_LIVE_FRAGMENT_JSON_BYTES {
+                            flush_run(
+                                &mut pages,
+                                &mut current,
+                                &mut current_bytes,
+                                run_t0,
+                                &mut run_dt,
+                                &mut run_s,
+                                &mut run_bytes,
+                            );
+                            let parts = split_live_fragment(frag, MAX_LIVE_FRAGMENT_JSON_BYTES);
+                            let last_part = parts.len() - 1;
+                            for (part_idx, part) in parts.into_iter().enumerate() {
+                                let more = part_idx < last_part;
+                                let part_bytes =
+                                    live_part_json_len(kind, index, elapsed, &part, more);
+                                push_live_record(
+                                    &mut pages,
+                                    &mut current,
+                                    &mut current_bytes,
+                                    kind.into_live_part(index, elapsed, part, more),
+                                    part_bytes,
+                                );
+                            }
+                            continue;
+                        }
+                        let next_run_bytes = if run_s.is_empty() {
+                            kind.run_prefix_len()
+                                + u64_decimal_len(u64::from(index))
+                                + 6
+                                + u64_decimal_len(elapsed)
+                                + 6
+                                + frag_json
+                                + 2
+                        } else {
+                            let gap = elapsed - run_last_t;
+                            let dt_add = if run_dt.is_empty() {
+                                8 + u64_decimal_len(gap)
+                            } else {
+                                1 + u64_decimal_len(gap)
+                            };
+                            run_bytes + dt_add + 1 + frag_json
+                        };
+                        let sep = usize::from(!current.is_empty());
+                        if !run_s.is_empty()
+                            && (current_bytes + sep + next_run_bytes > MAX_LIVE_PAGE_RECORD_BYTES)
+                        {
+                            flush_run(
+                                &mut pages,
+                                &mut current,
+                                &mut current_bytes,
+                                run_t0,
+                                &mut run_dt,
+                                &mut run_s,
+                                &mut run_bytes,
+                            );
+                        }
+                        if run_s.is_empty() {
+                            let single_bytes = kind.run_prefix_len()
+                                + u64_decimal_len(u64::from(index))
+                                + 6
+                                + u64_decimal_len(elapsed)
+                                + 6
+                                + frag_json
+                                + 2;
+                            if !current.is_empty()
+                                && current_bytes + 1 + single_bytes > MAX_LIVE_PAGE_RECORD_BYTES
+                            {
+                                flush_page(&mut pages, &mut current, &mut current_bytes);
+                            }
+                            run_t0 = elapsed;
+                            run_last_t = elapsed;
+                            run_s.push(frag.clone());
+                            run_bytes = single_bytes;
+                        } else {
+                            let gap = elapsed - run_last_t;
+                            let dt_add = if run_dt.is_empty() {
+                                8 + u64_decimal_len(gap)
+                            } else {
+                                1 + u64_decimal_len(gap)
+                            };
+                            run_dt.push(gap);
+                            run_s.push(frag.clone());
+                            run_last_t = elapsed;
+                            run_bytes += dt_add + 1 + frag_json;
+                        }
+                    }
+                    flush_run(
+                        &mut pages,
+                        &mut current,
+                        &mut current_bytes,
+                        run_t0,
+                        &mut run_dt,
+                        &mut run_s,
+                        &mut run_bytes,
+                    );
+                }
+            }
+        }
+        flush_page(&mut pages, &mut current, &mut current_bytes);
+        pages
+    }
+
+    /// Original event count, used to anchor incremental live deltas and suppress duplicates.
     pub fn event_count(&self) -> u64 {
         self.events
     }
-    /// Encoded storage charged to observers.
+
+    /// Encoded JSON payload size charged to observers.
     pub fn encoded_len(&self) -> usize {
-        encoded_stream_len(self.raw_len())
+        STREAM_ENVELOPE_BASE_BYTES + self.records_json_bytes
     }
+
     /// Lossless normalized events in their original order.
     pub fn events(&self) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + '_ {
-        Events::new(&self.chunks)
+        RecordEvents::new(RecordSlice::Shared(&self.records))
     }
+
     /// Resumes at a previously delivered event boundary in this same attempt.
     pub fn events_after<'a>(
         &'a self,
         cursor: &'a mut ModelEventCursor,
     ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
-        events_after(&self.chunks, cursor)
+        events_after(RecordSlice::Shared(&self.records), &self.starts, cursor)
     }
 }
 
@@ -365,76 +1106,224 @@ impl ModelAttemptPrefix {
 #[derive(Debug, Default)]
 pub struct ModelPrefixDecoder {
     builder: ModelAttemptBuilder,
-    cursor: ModelEventCursor,
+    partial: Option<(DeltaKind, u32, u64, String)>,
+    failed: bool,
 }
+
 impl ModelPrefixDecoder {
-    /// Number of accepted raw bytes, for exact transport continuity checks.
-    pub fn raw_len(&self) -> usize {
-        self.builder.raw_bytes
+    /// Number of accepted original normalized events, for exact transport continuity checks.
+    pub fn event_count(&self) -> u64 {
+        self.builder.events
     }
 
-    /// Appends one canonical bounded wire page; grammar is checked at the revision boundary.
-    pub fn append(&mut self, bytes: &[u8]) -> Result<()> {
-        if bytes.len() > RAW_CHUNK_BYTES {
-            return Err(invalid("noncanonical prefix page"));
+    /// Appends one bounded live JSON page; validates stream grammar incrementally.
+    pub fn append(&mut self, records: &[ModelLiveRecord], max_encoded_bytes: usize) -> Result<()> {
+        if self.failed {
+            return Err(invalid("decoder previously failed"));
         }
-        let total = self
-            .builder
-            .raw_bytes
-            .checked_add(bytes.len())
-            .ok_or_else(|| invalid("prefix overflow"))?;
-        if encoded_stream_len(total) > STREAM_BYTES {
-            return Err(invalid("prefix capacity exceeded"));
+        let result = self.append_inner(records, max_encoded_bytes);
+        if result.is_err() {
+            self.failed = true;
         }
-        let mut remaining = bytes;
-        while !remaining.is_empty() {
-            let take = remaining
-                .len()
-                .min(RAW_CHUNK_BYTES - self.builder.pending.len());
-            self.builder.pending.extend_from_slice(&remaining[..take]);
-            remaining = &remaining[take..];
-            if self.builder.pending.len() == RAW_CHUNK_BYTES {
-                self.builder.seal();
+        result
+    }
+
+    fn append_inner(&mut self, records: &[ModelLiveRecord], max_encoded_bytes: usize) -> Result<()> {
+        for record in records {
+            match record {
+                ModelLiveRecord::TextPart { i, t, s, more } => {
+                    self.append_part(DeltaKind::Text, *i, *t, s, *more, max_encoded_bytes)?;
+                }
+                ModelLiveRecord::ReasoningPart { i, t, s, more } => {
+                    self.append_part(DeltaKind::Reasoning, *i, *t, s, *more, max_encoded_bytes)?;
+                }
+                ModelLiveRecord::ToolArgsPart { i, t, s, more } => {
+                    self.append_part(DeltaKind::ToolArgs, *i, *t, s, *more, max_encoded_bytes)?;
+                }
+                ModelLiveRecord::Text { i, t0, dt, s } => {
+                    self.append_run(DeltaKind::Text, *i, *t0, dt, s, max_encoded_bytes)?;
+                }
+                ModelLiveRecord::Reasoning { i, t0, dt, s } => {
+                    self.append_run(DeltaKind::Reasoning, *i, *t0, dt, s, max_encoded_bytes)?;
+                }
+                ModelLiveRecord::ToolArgs { i, t0, dt, s } => {
+                    self.append_run(DeltaKind::ToolArgs, *i, *t0, dt, s, max_encoded_bytes)?;
+                }
+                ModelLiveRecord::Event { t, e } => {
+                    if self.partial.is_some() {
+                        return Err(invalid("unterminated delta part before event"));
+                    }
+                    if matches!(e, LanguageEvent::ContentDelta { .. }) {
+                        return Err(invalid("content delta must use a packed delta run"));
+                    }
+                    self.push_bounded(*t, e, max_encoded_bytes)?;
+                }
             }
         }
-        self.builder.raw_bytes = total;
         Ok(())
     }
 
-    /// Checks only the new event suffix, then shares the complete validated prefix.
-    pub fn prefix(&mut self, expected_events: u64) -> Result<ModelAttemptPrefix> {
-        let mut prefix = self.builder.prefix();
-        let mut events = Events::at(&prefix.chunks, &self.cursor).checking_canonical_json();
-        while let Some(item) = events.next() {
-            self.builder
-                .validator
-                .push(&item?.1)
-                .map_err(|error| invalid(error.to_string()))?;
-            events.advance(&mut self.cursor);
+    fn append_part(
+        &mut self,
+        kind: DeltaKind,
+        index: u32,
+        t: u64,
+        slice: &str,
+        more: bool,
+        max_encoded_bytes: usize,
+    ) -> Result<()> {
+        if slice.is_empty() {
+            return Err(invalid("empty delta part"));
         }
-        if self.cursor.event_count() != expected_events {
+        let buf = match &mut self.partial {
+            Some((cur_kind, cur_index, cur_t, buf)) => {
+                if (*cur_kind, *cur_index, *cur_t) != (kind, index, t) {
+                    return Err(invalid("mismatched delta part continuation"));
+                }
+                buf
+            }
+            slot @ None => {
+                *slot = Some((kind, index, t, String::new()));
+                &mut slot.as_mut().expect("just inserted").3
+            }
+        };
+        if buf.len().saturating_add(slice.len()) > STREAM_BYTES
+            || self
+                .builder
+                .encoded_len()
+                .saturating_add(buf.len())
+                .saturating_add(slice.len())
+                > max_encoded_bytes
+        {
+            return Err(invalid("prefix capacity exceeded"));
+        }
+        buf.push_str(slice);
+        if !more {
+            let (kind, index, t, full) = self.partial.take().expect("active partial");
+            let event = LanguageEvent::ContentDelta {
+                index,
+                delta: kind.into_delta(full),
+            };
+            self.push_bounded(t, &event, max_encoded_bytes)?;
+        }
+        Ok(())
+    }
+
+    fn append_run(
+        &mut self,
+        kind: DeltaKind,
+        index: u32,
+        t0: u64,
+        dt: &[u64],
+        s: &[String],
+        max_encoded_bytes: usize,
+    ) -> Result<()> {
+        if self.partial.is_some() {
+            return Err(invalid("unterminated delta part before delta run"));
+        }
+        if s.is_empty() || dt.len() != s.len() - 1 {
+            return Err(invalid("malformed live delta run"));
+        }
+        let mut elapsed = t0;
+        for (frag_idx, frag) in s.iter().enumerate() {
+            if frag_idx > 0 {
+                elapsed = elapsed
+                    .checked_add(dt[frag_idx - 1])
+                    .ok_or_else(|| invalid("clock overflow"))?;
+            }
+            let event = LanguageEvent::ContentDelta {
+                index,
+                delta: kind.into_delta(frag.clone()),
+            };
+            self.push_bounded(elapsed, &event, max_encoded_bytes)?;
+        }
+        Ok(())
+    }
+
+    fn push_bounded(
+        &mut self,
+        elapsed_ms: u64,
+        event: &LanguageEvent,
+        max_encoded_bytes: usize,
+    ) -> Result<()> {
+        self.builder.push(elapsed_ms, event)?;
+        if self.builder.encoded_len() > max_encoded_bytes {
+            return Err(invalid("prefix capacity exceeded"));
+        }
+        Ok(())
+    }
+
+    /// Verifies complete fragment reassembly and exact event count, then shares the prefix.
+    pub fn prefix(&mut self, expected_events: u64) -> Result<ModelAttemptPrefix> {
+        if self.failed {
+            return Err(invalid("decoder previously failed"));
+        }
+        if self.partial.is_some() {
+            self.failed = true;
+            return Err(invalid("unterminated delta part at snapshot boundary"));
+        }
+        if self.builder.events != expected_events {
+            self.failed = true;
             return Err(invalid("prefix event count differs"));
         }
-        prefix.events = expected_events;
-        Ok(prefix)
+        Ok(self.builder.prefix())
+    }
+}
+
+#[derive(Debug)]
+struct OpenDeltaRun {
+    kind: DeltaKind,
+    index: u32,
+    start_event: u64,
+    t0: u64,
+    last_t: u64,
+    dt: Vec<u64>,
+    s: Vec<String>,
+    json_bytes: usize,
+}
+
+impl OpenDeltaRun {
+    fn to_record(&self) -> ModelStreamRecord {
+        self.kind
+            .into_stream_record(self.index, self.t0, self.dt.clone(), self.s.clone())
+    }
+
+    fn into_record(self) -> ModelStreamRecord {
+        self.kind
+            .into_stream_record(self.index, self.t0, self.dt, self.s)
     }
 }
 
 /// An admitted attempt's compact accumulator. Capacity refusal leaves the accepted prefix intact.
 #[derive(Debug, Default)]
 pub struct ModelAttemptBuilder {
-    chunks: Vec<Chunk>,
-    pending: Vec<u8>,
-    raw_bytes: usize,
+    sealed: Vec<Arc<ModelStreamRecord>>,
+    sealed_starts: Vec<u64>,
+    sealed_json_bytes: usize,
+    open: Option<OpenDeltaRun>,
     elapsed_ms: u64,
     terminal: Option<LanguageEvent>,
     validator: LanguageStreamValidator,
     events: u64,
 }
+
 impl ModelAttemptBuilder {
     /// Starts an empty admitted attempt.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn current_records_json_bytes(&self) -> usize {
+        match &self.open {
+            Some(open) => {
+                self.sealed_json_bytes + usize::from(!self.sealed.is_empty()) + open.json_bytes
+            }
+            None => self.sealed_json_bytes,
+        }
+    }
+
+    fn encoded_len(&self) -> usize {
+        STREAM_ENVELOPE_BASE_BYTES + self.current_records_json_bytes()
     }
 
     /// Appends exactly one original event and its clock offset.
@@ -442,94 +1331,180 @@ impl ModelAttemptBuilder {
         if self.terminal.is_some() || elapsed_ms < self.elapsed_ms {
             return Err(invalid("event follows terminal or clock moved backwards"));
         }
-        // Two u64 varints, one u32 varint and one tag.
-        let mut header = [0; 26];
-        let mut header_len = 0;
-        let mut put = |byte| {
-            header[header_len] = byte;
-            header_len += 1;
-        };
-        put_varint(elapsed_ms - self.elapsed_ms, &mut put);
-        let value: std::borrow::Cow<'_, [u8]> = match event {
-            LanguageEvent::ContentDelta { index, delta } => {
-                let (tag, value) = match delta {
-                    ContentDelta::Text(text) => (1, text),
-                    ContentDelta::Reasoning(text) => (2, text),
-                    ContentDelta::ToolArguments(text) => (3, text),
-                };
-                put(tag);
-                put_varint(u64::from(*index), &mut put);
-                std::borrow::Cow::Borrowed(value.as_bytes())
-            }
-            event => {
-                // Limit structured fields before allocating their encoded JSON.
-                event
-                    .validate()
-                    .map_err(|error| invalid(error.to_string()))?;
-                put(0);
-                std::borrow::Cow::Owned(
-                    serde_json::to_vec(event).map_err(|error| invalid(error.to_string()))?,
-                )
-            }
-        };
-        put_varint(value.len() as u64, put);
-        let header = &header[..header_len];
-        let raw_bytes = self
-            .raw_bytes
-            .checked_add(header.len())
-            .and_then(|bytes| bytes.checked_add(value.len()))
-            .ok_or_else(|| invalid("size overflow"))?;
-        let encoded = encoded_stream_len(raw_bytes);
         let maximum = STREAM_BYTES
             - if is_terminal(event) {
                 0
             } else {
                 MODEL_ATTEMPT_TERMINAL_RESERVE
             };
-        if encoded > maximum {
-            return Err(SessionError::TooLarge {
-                kind: "model_output.capacity",
-                maximum,
-                actual: encoded,
-            });
-        }
-        self.validator
-            .push(event)
-            .map_err(|error| invalid(error.to_string()))?;
-        for mut remaining in [header, value.as_ref()] {
-            while !remaining.is_empty() {
-                let take = remaining.len().min(RAW_CHUNK_BYTES - self.pending.len());
-                self.pending.extend_from_slice(&remaining[..take]);
-                remaining = &remaining[take..];
-                if self.pending.len() == RAW_CHUNK_BYTES {
-                    self.seal();
+
+        match event {
+            LanguageEvent::ContentDelta { index, delta } => {
+                let (kind, text) = match delta {
+                    ContentDelta::Text(text) => (DeltaKind::Text, text),
+                    ContentDelta::Reasoning(text) => (DeltaKind::Reasoning, text),
+                    ContentDelta::ToolArguments(text) => (DeltaKind::ToolArgs, text),
+                };
+                let frag_json = json_escaped_str_len(text);
+                let extends_open = self.open.as_ref().is_some_and(|open| {
+                    open.kind == kind
+                        && open.index == *index
+                        && open.json_bytes < MAX_OPEN_RUN_BYTES
+                        && open.s.len() < MAX_OPEN_RUN_FRAGMENTS
+                });
+                let next_records_bytes = if extends_open {
+                    let open = self.open.as_ref().expect("checked");
+                    let gap = elapsed_ms - open.last_t;
+                    let dt_add = if open.dt.is_empty() {
+                        8 + u64_decimal_len(gap)
+                    } else {
+                        1 + u64_decimal_len(gap)
+                    };
+                    self.current_records_json_bytes()
+                        .checked_add(dt_add)
+                        .and_then(|n| n.checked_add(1))
+                        .and_then(|n| n.checked_add(frag_json))
+                        .ok_or_else(|| invalid("size overflow"))?
+                } else {
+                    let new_run_bytes = kind.run_prefix_len()
+                        + u64_decimal_len(u64::from(*index))
+                        + 6
+                        + u64_decimal_len(elapsed_ms)
+                        + 6
+                        + frag_json
+                        + 2;
+                    let has_existing = !self.sealed.is_empty() || self.open.is_some();
+                    self.current_records_json_bytes()
+                        .checked_add(usize::from(has_existing))
+                        .and_then(|n| n.checked_add(new_run_bytes))
+                        .ok_or_else(|| invalid("size overflow"))?
+                };
+                let next_encoded = STREAM_ENVELOPE_BASE_BYTES
+                    .checked_add(next_records_bytes)
+                    .ok_or_else(|| invalid("size overflow"))?;
+                if next_encoded > maximum {
+                    return Err(SessionError::TooLarge {
+                        kind: "model_output.capacity",
+                        maximum,
+                        actual: next_encoded,
+                    });
+                }
+                self.validator
+                    .push(event)
+                    .map_err(|error| invalid(error.to_string()))?;
+
+                if extends_open {
+                    let open = self.open.as_mut().expect("checked");
+                    let gap = elapsed_ms - open.last_t;
+                    let dt_add = if open.dt.is_empty() {
+                        8 + u64_decimal_len(gap)
+                    } else {
+                        1 + u64_decimal_len(gap)
+                    };
+                    open.dt.push(gap);
+                    open.s.push(text.clone());
+                    open.last_t = elapsed_ms;
+                    open.json_bytes += dt_add + 1 + frag_json;
+                    if open.json_bytes >= MAX_OPEN_RUN_BYTES || open.s.len() >= MAX_OPEN_RUN_FRAGMENTS
+                    {
+                        self.seal_open();
+                    }
+                } else {
+                    self.seal_open();
+                    let run_bytes = kind.run_prefix_len()
+                        + u64_decimal_len(u64::from(*index))
+                        + 6
+                        + u64_decimal_len(elapsed_ms)
+                        + 6
+                        + frag_json
+                        + 2;
+                    self.open = Some(OpenDeltaRun {
+                        kind,
+                        index: *index,
+                        start_event: self.events,
+                        t0: elapsed_ms,
+                        last_t: elapsed_ms,
+                        dt: Vec::new(),
+                        s: vec![text.clone()],
+                        json_bytes: run_bytes,
+                    });
+                    if run_bytes >= MAX_OPEN_RUN_BYTES {
+                        self.seal_open();
+                    }
+                }
+            }
+            event => {
+                // Bound structured fields before computing their compact JSON length.
+                event
+                    .validate()
+                    .map_err(|error| invalid(error.to_string()))?;
+                let record_bytes = event_record_json_len(elapsed_ms, event)?;
+                let has_existing = !self.sealed.is_empty() || self.open.is_some();
+                let next_records_bytes = self
+                    .current_records_json_bytes()
+                    .checked_add(usize::from(has_existing))
+                    .and_then(|n| n.checked_add(record_bytes))
+                    .ok_or_else(|| invalid("size overflow"))?;
+                let next_encoded = STREAM_ENVELOPE_BASE_BYTES
+                    .checked_add(next_records_bytes)
+                    .ok_or_else(|| invalid("size overflow"))?;
+                if next_encoded > maximum {
+                    return Err(SessionError::TooLarge {
+                        kind: "model_output.capacity",
+                        maximum,
+                        actual: next_encoded,
+                    });
+                }
+                self.validator
+                    .push(event)
+                    .map_err(|error| invalid(error.to_string()))?;
+                self.seal_open();
+                let sep = usize::from(!self.sealed.is_empty());
+                self.sealed.push(Arc::new(ModelStreamRecord::Event {
+                    t: elapsed_ms,
+                    e: event.clone(),
+                }));
+                self.sealed_starts.push(self.events);
+                self.sealed_json_bytes += sep + record_bytes;
+                if is_terminal(event) {
+                    self.terminal = Some(event.clone());
                 }
             }
         }
-        self.raw_bytes = raw_bytes;
         self.elapsed_ms = elapsed_ms;
-        if is_terminal(event) {
-            self.terminal = Some(event.clone());
-        }
         self.events += 1;
         Ok(())
     }
 
-    /// Takes a stable prefix while sharing every sealed block.
-    pub fn prefix(&self) -> ModelAttemptPrefix {
-        let mut chunks = self.chunks.clone();
-        if !self.pending.is_empty() {
-            chunks.push(Chunk(Arc::from(self.pending.as_slice())));
-        }
-        ModelAttemptPrefix {
-            chunks,
-            events: self.events,
-        }
+    fn seal_open(&mut self) {
+        let Some(open) = self.open.take() else {
+            return;
+        };
+        let sep = usize::from(!self.sealed.is_empty());
+        let bytes = open.json_bytes;
+        let start = open.start_event;
+        self.sealed.push(Arc::new(open.into_record()));
+        self.sealed_starts.push(start);
+        self.sealed_json_bytes += sep + bytes;
     }
 
-    fn seal(&mut self) {
-        self.chunks.push(Chunk(Arc::from(self.pending.as_slice())));
-        self.pending.clear();
+    /// Takes a stable prefix while sharing every sealed record via `Arc`.
+    pub fn prefix(&self) -> ModelAttemptPrefix {
+        let mut records = Vec::with_capacity(self.sealed.len() + usize::from(self.open.is_some()));
+        records.extend(self.sealed.iter().cloned());
+        let mut starts =
+            Vec::with_capacity(self.sealed_starts.len() + usize::from(self.open.is_some()));
+        starts.extend_from_slice(&self.sealed_starts);
+        if let Some(open) = &self.open {
+            records.push(Arc::new(open.to_record()));
+            starts.push(open.start_event);
+        }
+        ModelAttemptPrefix {
+            records,
+            starts,
+            events: self.events,
+            records_json_bytes: self.current_records_json_bytes(),
+        }
     }
 
     /// Seals an incrementally validated stream for durable publication.
@@ -537,22 +1512,89 @@ impl ModelAttemptBuilder {
         self.finish_with_retry(retain_context, None)
     }
 
-    /// Seals the terminal event and the executor's retry decision atomically.
+    /// Seals the terminal event and the executor's retry decision atomically,
+    /// coalescing adjacent same-`(kind, index)` delta runs for compact durable storage.
     pub fn finish_with_retry(
         mut self,
         retain_context: bool,
         scheduled_retry: Option<ScheduledModelRetry>,
     ) -> Result<ModelAttemptLog> {
-        if !self.pending.is_empty() {
-            self.seal();
+        self.seal_open();
+        let mut coalesced: Vec<ModelStreamRecord> = Vec::with_capacity(self.sealed.len());
+        let mut starts: Vec<u64> = Vec::with_capacity(self.sealed.len());
+        let mut last_elapsed = 0_u64;
+        let mut event_total = 0_u64;
+
+        for arc_rec in self.sealed {
+            let rec = Arc::unwrap_or_clone(arc_rec);
+            let rec_events = rec.event_count() as u64;
+            let merged = match (coalesced.last_mut(), &rec) {
+                (Some(prev), next)
+                    if prev.delta_key().is_some() && prev.delta_key() == next.delta_key() =>
+                {
+                    true
+                }
+                _ => false,
+            };
+            if merged {
+                let prev = coalesced.last_mut().expect("checked");
+                match (prev, rec) {
+                    (
+                        ModelStreamRecord::Text { dt: p_dt, s: p_s, .. },
+                        ModelStreamRecord::Text {
+                            t0: n_t0,
+                            dt: mut n_dt,
+                            s: mut n_s,
+                            ..
+                        },
+                    )
+                    | (
+                        ModelStreamRecord::Reasoning { dt: p_dt, s: p_s, .. },
+                        ModelStreamRecord::Reasoning {
+                            t0: n_t0,
+                            dt: mut n_dt,
+                            s: mut n_s,
+                            ..
+                        },
+                    )
+                    | (
+                        ModelStreamRecord::ToolArgs { dt: p_dt, s: p_s, .. },
+                        ModelStreamRecord::ToolArgs {
+                            t0: n_t0,
+                            dt: mut n_dt,
+                            s: mut n_s,
+                            ..
+                        },
+                    ) => {
+                        let join_gap = n_t0 - last_elapsed;
+                        last_elapsed = n_t0 + n_dt.iter().copied().sum::<u64>();
+                        p_dt.push(join_gap);
+                        p_dt.append(&mut n_dt);
+                        p_s.append(&mut n_s);
+                    }
+                    _ => unreachable!("matching delta kinds"),
+                }
+            } else {
+                last_elapsed = match &rec {
+                    ModelStreamRecord::Event { t, .. } => *t,
+                    _ => {
+                        let (_, _, t0, dt, _) = rec.delta_parts().expect("delta record");
+                        t0 + dt.iter().copied().sum::<u64>()
+                    }
+                };
+                starts.push(event_total);
+                coalesced.push(rec);
+            }
+            event_total += rec_events;
         }
         ModelAttemptLog::from_validated_stream(
             StreamData {
-                v: 1,
+                v: 2,
                 retain_context,
                 scheduled_retry,
-                chunks: self.chunks,
+                records: coalesced,
             },
+            starts,
             self.terminal,
         )
     }
@@ -564,192 +1606,110 @@ fn is_terminal(event: &LanguageEvent) -> bool {
         LanguageEvent::Finished { .. } | LanguageEvent::Failed { .. }
     )
 }
-fn put_varint(mut value: u64, mut put: impl FnMut(u8)) {
-    loop {
-        let byte = (value & 0x7f) as u8;
-        value >>= 7;
-        put(byte | if value == 0 { 0 } else { 0x80 });
-        if value == 0 {
-            break;
-        }
-    }
-}
-
-struct Events<'a> {
-    chunks: std::slice::Iter<'a, Chunk>,
-    decoded: &'a [u8],
-    offset: usize,
-    elapsed: u64,
-    failed: bool,
-    raw_offset: usize,
-    initial_skip: usize,
-    check_canonical_json: bool,
-}
-impl<'a> Events<'a> {
-    fn new(chunks: &'a [Chunk]) -> Self {
-        Self {
-            chunks: chunks.iter(),
-            decoded: &[],
-            offset: 0,
-            elapsed: 0,
-            failed: false,
-            raw_offset: 0,
-            initial_skip: 0,
-            check_canonical_json: false,
-        }
-    }
-    fn checking_canonical_json(mut self) -> Self {
-        self.check_canonical_json = true;
-        self
-    }
-    fn at(chunks: &'a [Chunk], cursor: &ModelEventCursor) -> Self {
-        let mut reader = Self::new(
-            chunks
-                .get(cursor.raw_offset / RAW_CHUNK_BYTES..)
-                .unwrap_or_default(),
-        );
-        reader.raw_offset = cursor.raw_offset;
-        reader.elapsed = cursor.elapsed;
-        reader.initial_skip = cursor.raw_offset % RAW_CHUNK_BYTES;
-        reader
-    }
-    fn advance(&self, cursor: &mut ModelEventCursor) {
-        cursor.raw_offset = self.raw_offset;
-        cursor.elapsed = self.elapsed;
-        cursor.count += 1;
-    }
-    fn available(&mut self) -> Result<bool> {
-        if self.offset == self.decoded.len() {
-            let Some(chunk) = self.chunks.next() else {
-                return Ok(false);
-            };
-            let skip = std::mem::take(&mut self.initial_skip);
-            self.decoded = chunk
-                .0
-                .get(skip..)
-                .ok_or_else(|| invalid("invalid block offset"))?;
-            self.offset = 0;
-            return Ok(!self.decoded.is_empty());
-        }
-        Ok(true)
-    }
-    fn byte(&mut self) -> Result<Option<u8>> {
-        if !self.available()? {
-            return Ok(None);
-        }
-        let byte = self.decoded[self.offset];
-        self.offset += 1;
-        self.raw_offset += 1;
-        Ok(Some(byte))
-    }
-    fn required_byte(&mut self) -> Result<u8> {
-        self.byte()?.ok_or_else(|| invalid("truncated record"))
-    }
-    fn take_bytes(&mut self, maximum: usize) -> Result<&'a [u8]> {
-        if !self.available()? && maximum != 0 {
-            return Err(invalid("truncated record"));
-        }
-        let end = (self.offset + maximum).min(self.decoded.len());
-        let bytes = &self.decoded[self.offset..end];
-        self.offset = end;
-        self.raw_offset += bytes.len();
-        Ok(bytes)
-    }
-    fn varint(&mut self, first: Option<u8>) -> Result<u64> {
-        let mut byte = match first {
-            Some(byte) => byte,
-            None => self.required_byte()?,
-        };
-        let mut value = 0_u64;
-        for shift in (0..70).step_by(7) {
-            if shift == 63 && byte > 1 {
-                return Err(invalid("integer overflow"));
-            }
-            value |= u64::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                if shift != 0 && byte == 0 {
-                    return Err(invalid("noncanonical integer"));
-                }
-                return Ok(value);
-            }
-            byte = self.required_byte()?;
-        }
-        Err(invalid("invalid integer"))
-    }
-    fn record(&mut self, first: u8) -> Result<(u64, LanguageEvent)> {
-        let delta = self.varint(Some(first))?;
-        self.elapsed = self
-            .elapsed
-            .checked_add(delta)
-            .ok_or_else(|| invalid("clock overflow"))?;
-        let tag = self.required_byte()?;
-        let index = if tag == 0 {
-            0
-        } else {
-            u32::try_from(self.varint(None)?).map_err(|_| invalid("index overflow"))?
-        };
-        let length = usize::try_from(self.varint(None)?).map_err(|_| invalid("length overflow"))?;
-        if length > STREAM_BYTES {
-            return Err(invalid("record too large"));
-        }
-        let first = self.take_bytes(length)?;
-        let data = if first.len() == length {
-            Cow::Borrowed(first)
-        } else {
-            let mut data = Vec::with_capacity(length);
-            data.extend_from_slice(first);
-            while data.len() < length {
-                data.extend_from_slice(self.take_bytes(length - data.len())?);
-            }
-            Cow::Owned(data)
-        };
-        let event = if tag == 0 {
-            let event: LanguageEvent =
-                serde_json::from_slice(&data).map_err(|error| invalid(error.to_string()))?;
-            if self.check_canonical_json
-                && (matches!(event, LanguageEvent::ContentDelta { .. })
-                    || serde_json::to_vec(&event)
-                        .map_err(|error| invalid(error.to_string()))?
-                        .as_slice()
-                        != data.as_ref())
-            {
-                return Err(invalid("noncanonical event"));
-            }
-            event
-        } else {
-            let text =
-                String::from_utf8(data.into_owned()).map_err(|_| invalid("invalid UTF-8"))?;
-            let delta = match tag {
-                1 => ContentDelta::Text(text),
-                2 => ContentDelta::Reasoning(text),
-                3 => ContentDelta::ToolArguments(text),
-                _ => return Err(invalid("unknown event tag")),
-            };
-            LanguageEvent::ContentDelta { index, delta }
-        };
-        Ok((self.elapsed, event))
-    }
-}
-impl Iterator for Events<'_> {
-    type Item = Result<(u64, LanguageEvent)>;
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.failed {
-            return None;
-        }
-        let result = match self.byte() {
-            Ok(None) => return None,
-            Ok(Some(first)) => self.record(first),
-            Err(error) => Err(error),
-        };
-        self.failed = result.is_err();
-        Some(result)
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_ai_protocol::{ContentStart, FinishReason};
+    use rsi_ai_protocol::{AiError, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason};
+
+    #[test]
+    fn json_escaped_str_len_and_record_len_match_serde_json_exactly() {
+        let samples = [
+            "",
+            "hello",
+            "\"quoted\\path\"\n\r\t\x08\x0c",
+            "\x00\x01\x1f",
+            "界🦀こんにちは世界",
+            "line1\n\x07\x1b[31mred\x1b[0m",
+        ];
+        for sample in samples {
+            assert_eq!(
+                json_escaped_str_len(sample),
+                serde_json::to_string(sample).unwrap().len(),
+                "sample={sample:?}"
+            );
+        }
+        let records = [
+            ModelStreamRecord::Text {
+                i: 0,
+                t0: 0,
+                dt: vec![],
+                s: vec!["a".into()],
+            },
+            ModelStreamRecord::Reasoning {
+                i: 12,
+                t0: 100,
+                dt: vec![0, 5, 1024],
+                s: vec!["x".into(), "\"y\"".into(), "\x01".into(), "界🦀".into()],
+            },
+            ModelStreamRecord::ToolArgs {
+                i: 3,
+                t0: 7,
+                dt: vec![1],
+                s: vec!["{\"a\":".into(), "1}".into()],
+            },
+            ModelStreamRecord::Event {
+                t: 99,
+                e: LanguageEvent::ContentFinished { index: 0 },
+            },
+        ];
+        for record in &records {
+            assert_eq!(
+                record.json_len().unwrap(),
+                serde_json::to_vec(record).unwrap().len()
+            );
+        }
+        let data = StreamData {
+            v: 2,
+            retain_context: false,
+            scheduled_retry: None,
+            records: records.to_vec(),
+        };
+        let mut builder = ModelAttemptBuilder::new();
+        builder
+            .push(
+                0,
+                &LanguageEvent::ContentStarted {
+                    index: 0,
+                    content: ContentStart::Text,
+                },
+            )
+            .unwrap();
+        builder
+            .push(
+                10,
+                &LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Text("hello\n\"界\"".into()),
+                },
+            )
+            .unwrap();
+        builder
+            .push(
+                15,
+                &LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Text("\x00🦀".into()),
+                },
+            )
+            .unwrap();
+        builder
+            .push(20, &LanguageEvent::ContentFinished { index: 0 })
+            .unwrap();
+        builder
+            .push(
+                25,
+                &LanguageEvent::Finished {
+                    reason: FinishReason::Stop,
+                    replay: None,
+                },
+            )
+            .unwrap();
+        let expected_prefix_len = builder.encoded_len();
+        let log = builder.finish(false).unwrap();
+        assert_eq!(serde_json::to_vec(&log).unwrap().len(), expected_prefix_len);
+        assert!(serde_json::to_vec(&data).unwrap().len() > STREAM_ENVELOPE_BASE_BYTES);
+    }
 
     #[test]
     fn prefix_and_durable_admission_reject_the_same_block_type_violation() {
@@ -765,8 +1725,8 @@ mod tests {
             .unwrap();
         let mut decoder = ModelPrefixDecoder::default();
         let first = builder.prefix();
-        for page in first.raw_pages_after(0) {
-            decoder.append(page).unwrap();
+        for page in first.live_pages_after(0) {
+            decoder.append(&page, MAXIMUM_MODEL_ATTEMPT_BYTES).unwrap();
         }
         assert_eq!(decoder.prefix(1).unwrap().events().count(), 1);
         let mismatch = LanguageEvent::ContentDelta {
@@ -782,21 +1742,29 @@ mod tests {
         );
         assert_eq!(builder.prefix(), first);
 
-        // Independent wire input: dt=1, reasoning delta, text block 0, one byte.
-        let wrong = [1, 2, 0, 1, b'x'];
-        decoder.append(&wrong).unwrap();
+        let wrong = ModelLiveRecord::Reasoning {
+            i: 0,
+            t0: 1,
+            dt: vec![],
+            s: vec!["x".into()],
+        };
         assert!(
             decoder
-                .prefix(2)
+                .append(&[wrong], MAXIMUM_MODEL_ATTEMPT_BYTES)
                 .unwrap_err()
                 .to_string()
                 .contains("block type")
         );
         assert!(decoder.prefix(2).is_err());
-        let mut raw = first.raw_pages_after(0).next().unwrap().to_vec();
-        raw.extend(wrong);
+
         let durable = serde_json::json!({
-            "v": 1, "retain_context": true, "chunks": [STANDARD.encode(raw)]
+            "v": 2,
+            "retain_context": true,
+            "records": [
+                {"k": "event", "t": 0, "e": {"type": "content_started", "index": 0, "content": {"type": "text"}}},
+                {"k": "reasoning", "i": 0, "t0": 1, "s": ["x"]},
+                {"k": "event", "t": 2, "e": {"type": "finished", "reason": "stop", "replay": null}}
+            ]
         });
         assert!(
             serde_json::from_value::<ModelAttemptLog>(durable)
@@ -819,20 +1787,15 @@ mod tests {
             )
             .unwrap();
         let prefix = builder.prefix();
-        assert_eq!(prefix.page_count_after(0), 1);
-        assert_eq!(prefix.page_count_after(prefix.raw_len()), 0);
-        assert_eq!(prefix.raw_pages_after(prefix.raw_len()).count(), 0);
+        assert_eq!(prefix.live_pages_after(0).len(), 1);
+        assert!(prefix.live_pages_after(prefix.event_count()).is_empty());
         assert!(
-            std::panic::catch_unwind(|| prefix.page_count_after(prefix.raw_len() + 1)).is_err()
-        );
-        assert!(
-            std::panic::catch_unwind(|| prefix.raw_pages_after(prefix.raw_len() + 1).count())
-                .is_err()
+            std::panic::catch_unwind(|| prefix.live_pages_after(prefix.event_count() + 1)).is_err()
         );
     }
 
     #[test]
-    fn suffix_pages_match_raw_bytes_at_unaligned_offsets_and_across_a_seal() {
+    fn oversized_fragment_splits_across_live_pages_and_reassembles_identically() {
         let mut builder = ModelAttemptBuilder::new();
         builder
             .push(
@@ -843,225 +1806,82 @@ mod tests {
                 },
             )
             .unwrap();
-        builder
-            .push(
-                1,
-                &LanguageEvent::ContentDelta {
-                    index: 0,
-                    delta: ContentDelta::Text("界🦀".repeat(RAW_CHUNK_BYTES / 7 + 20)),
-                },
-            )
-            .unwrap();
-        let prefix = builder.prefix();
-        let raw: Vec<_> = prefix.raw_pages_after(0).flatten().copied().collect();
-        assert_eq!(prefix.raw_len(), raw.len());
-        for offset in (0..4)
-            .chain(RAW_CHUNK_BYTES - 4..=RAW_CHUNK_BYTES + 4)
-            .chain(raw.len() - 4..=raw.len())
-        {
-            let pages: Vec<_> = prefix.raw_pages_after(offset).collect();
-            assert_eq!(pages.len(), prefix.page_count_after(offset));
-            let decoded: Vec<_> = pages.into_iter().flatten().copied().collect();
-            assert_eq!(decoded, raw[offset..]);
-        }
-    }
-
-    #[test]
-    fn durable_decoder_rejects_oversized_final_chunk_and_invalid_index() {
-        let log = ModelAttemptLog::from_events(
-            [
-                (
-                    0,
-                    LanguageEvent::ContentStarted {
-                        index: 0,
-                        content: ContentStart::Text,
-                    },
-                ),
-                (
-                    1,
-                    LanguageEvent::ContentDelta {
-                        index: 0,
-                        delta: ContentDelta::Text("x".repeat(RAW_CHUNK_BYTES)),
-                    },
-                ),
-                (2, LanguageEvent::ContentFinished { index: 0 }),
-                (
-                    3,
-                    LanguageEvent::Finished {
-                        reason: FinishReason::Stop,
-                        replay: None,
-                    },
-                ),
-            ],
-            true,
-        )
-        .unwrap();
-        let bytes: Vec<_> = log
-            .data
-            .chunks
-            .iter()
-            .flat_map(|chunk| chunk.0.iter().copied())
-            .collect();
-        assert!(bytes.len() > RAW_CHUNK_BYTES);
-        let mut wire = serde_json::to_value(&log).unwrap();
-        wire["chunks"] = serde_json::json!([STANDARD.encode(bytes)]);
-        assert!(serde_json::from_value::<ModelAttemptLog>(wire).is_err());
-
-        let mut bytes = Vec::new();
-        for event in [
-            LanguageEvent::ContentStarted {
-                index: 65_536,
-                content: ContentStart::Text,
-            },
-            LanguageEvent::Finished {
-                reason: FinishReason::MaxTokens,
-                replay: None,
-            },
-        ] {
-            let payload = serde_json::to_vec(&event).unwrap();
-            bytes.extend([0, 0]);
-            put_varint(payload.len() as u64, |byte| bytes.push(byte));
-            bytes.extend(payload);
-        }
-        assert!(
-            serde_json::from_value::<ModelAttemptLog>(serde_json::json!({
-                "v": 1, "retain_context": true, "chunks": [STANDARD.encode(bytes)]
-            }))
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn durable_and_live_admission_reject_noncanonical_structural_json() {
-        let terminal = LanguageEvent::Finished {
-            reason: FinishReason::Stop,
-            replay: None,
+        let big = "界🦀".repeat(MAX_LIVE_PAGE_RECORD_BYTES * 3 / 7 + 1);
+        let event = LanguageEvent::ContentDelta {
+            index: 0,
+            delta: ContentDelta::Text(big),
         };
-        let mut payload = serde_json::to_vec(&terminal).unwrap();
-        payload.push(b' ');
-        let mut raw = vec![0, 0];
-        put_varint(payload.len() as u64, |byte| raw.push(byte));
-        raw.extend(payload);
-        let wire =
-            serde_json::json!({"v": 1, "retain_context": true, "chunks": [STANDARD.encode(&raw)]});
-        assert!(
-            serde_json::from_value::<ModelAttemptLog>(wire)
-                .unwrap_err()
-                .to_string()
-                .contains("noncanonical event")
-        );
+        builder.push(127, &event).unwrap();
+        let prefix = builder.prefix();
+        let pages = prefix.live_pages_after(0);
+        assert!(pages.len() > 3);
         let mut decoder = ModelPrefixDecoder::default();
-        decoder.append(&raw).unwrap();
-        assert!(
+        for page in &pages {
+            assert!(serde_json::to_vec(page).unwrap().len() <= MAX_LIVE_PAGE_RECORD_BYTES + 128);
             decoder
-                .prefix(1)
-                .unwrap_err()
-                .to_string()
-                .contains("noncanonical event")
-        );
-    }
-
-    #[test]
-    fn durable_and_prefix_decoders_reject_noncanonical_base64() {
-        for text_length in 1..=3 {
-            let log = ModelAttemptLog::from_events(
-                [
-                    (
-                        0,
-                        LanguageEvent::ContentStarted {
-                            index: 0,
-                            content: ContentStart::Text,
-                        },
-                    ),
-                    (
-                        1,
-                        LanguageEvent::ContentDelta {
-                            index: 0,
-                            delta: ContentDelta::Text("x".repeat(text_length)),
-                        },
-                    ),
-                    (2, LanguageEvent::ContentFinished { index: 0 }),
-                    (
-                        3,
-                        LanguageEvent::Finished {
-                            reason: FinishReason::Stop,
-                            replay: None,
-                        },
-                    ),
-                ],
-                true,
-            )
-            .unwrap();
-            let wire = serde_json::to_value(&log).unwrap();
-            let canonical = wire["chunks"][0].as_str().unwrap();
-            let mut malformed = vec![format!("{canonical}="), format!("{canonical}\n")];
-            if canonical.ends_with('=') {
-                malformed.push(canonical.trim_end_matches('=').into());
-                let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-                let mut bits = canonical.as_bytes().to_vec();
-                let last = bits.iter().rposition(|byte| *byte != b'=').unwrap();
-                let value = alphabet
-                    .iter()
-                    .position(|byte| *byte == bits[last])
-                    .unwrap();
-                bits[last] = alphabet[value | 1];
-                malformed.push(String::from_utf8(bits).unwrap());
-            }
-            for encoded in malformed {
-                let mut invalid = wire.clone();
-                invalid["chunks"][0] = encoded.clone().into();
-                assert!(serde_json::from_value::<ModelAttemptLog>(invalid).is_err());
-            }
-            let mut decoder = ModelPrefixDecoder::default();
-            decoder
-                .append(&STANDARD.decode(canonical).unwrap())
+                .append(page, MAXIMUM_MODEL_ATTEMPT_BYTES + 4096)
                 .unwrap();
-            assert_eq!(
-                decoder
-                    .prefix(4)
-                    .unwrap()
-                    .events()
-                    .collect::<Result<Vec<_>>>()
-                    .unwrap(),
-                log.events().collect::<Result<Vec<_>>>().unwrap()
-            );
-            assert_eq!(
-                serde_json::from_value::<ModelAttemptLog>(wire).unwrap(),
-                log
-            );
+        }
+        assert_eq!(decoder.prefix(2).unwrap(), prefix);
+
+        // Unterminated part fails closed at snapshot boundary.
+        let mut partial = ModelPrefixDecoder::default();
+        partial
+            .append(&pages[0], MAXIMUM_MODEL_ATTEMPT_BYTES + 4096)
+            .unwrap();
+        if pages[0].iter().any(|r| matches!(r, ModelLiveRecord::TextPart { more: true, .. })) {
+            assert!(partial.prefix(2).is_err());
         }
     }
 
     #[test]
-    fn durable_decoder_rejects_empty_and_short_interior_blocks() {
-        let log = ModelAttemptLog::from_events(
-            [(
-                0,
-                LanguageEvent::Finished {
-                    reason: FinishReason::MaxTokens,
-                    replay: None,
-                },
-            )],
-            false,
-        )
-        .unwrap();
-        let wire = serde_json::to_value(&log).unwrap();
-        let encoded = wire["chunks"][0].as_str().unwrap();
-        let raw = STANDARD.decode(encoded).unwrap();
-        for chunks in [
-            vec![String::new()],
-            vec![String::new(), encoded.into()],
-            vec![encoded.into(), String::new()],
-            vec![STANDARD.encode(&raw[..3]), STANDARD.encode(&raw[3..])],
-        ] {
-            let mut invalid = wire.clone();
-            invalid["chunks"] = serde_json::json!(chunks);
-            assert!(serde_json::from_value::<ModelAttemptLog>(invalid).is_err());
-        }
+    fn durable_decoder_rejects_uncoalesced_runs_delta_events_and_invalid_version() {
+        let uncoalesced = serde_json::json!({
+            "v": 2,
+            "retain_context": true,
+            "records": [
+                {"k": "event", "t": 0, "e": {"type": "content_started", "index": 0, "content": {"type": "text"}}},
+                {"k": "text", "i": 0, "t0": 1, "s": ["a"]},
+                {"k": "text", "i": 0, "t0": 2, "s": ["b"]},
+                {"k": "event", "t": 3, "e": {"type": "content_finished", "index": 0}},
+                {"k": "event", "t": 4, "e": {"type": "finished", "reason": "stop", "replay": null}}
+            ]
+        });
+        assert!(serde_json::from_value::<ModelAttemptLog>(uncoalesced).is_err());
+
+        let delta_in_event = serde_json::json!({
+            "v": 2,
+            "retain_context": true,
+            "records": [
+                {"k": "event", "t": 0, "e": {"type": "content_started", "index": 0, "content": {"type": "text"}}},
+                {"k": "event", "t": 1, "e": {"type": "content_delta", "index": 0, "delta": {"type": "text", "value": "a"}}},
+                {"k": "event", "t": 2, "e": {"type": "finished", "reason": "stop", "replay": null}}
+            ]
+        });
+        assert!(serde_json::from_value::<ModelAttemptLog>(delta_in_event).is_err());
+
+        let old_v1 = serde_json::json!({
+            "v": 1,
+            "retain_context": true,
+            "records": [
+                {"k": "event", "t": 0, "e": {"type": "finished", "reason": "stop", "replay": null}}
+            ]
+        });
+        assert!(serde_json::from_value::<ModelAttemptLog>(old_v1).is_err());
+
+        let bad_index = serde_json::json!({
+            "v": 2,
+            "retain_context": true,
+            "records": [
+                {"k": "event", "t": 0, "e": {"type": "content_started", "index": 65536, "content": {"type": "text"}}},
+                {"k": "event", "t": 1, "e": {"type": "finished", "reason": "max_tokens", "replay": null}}
+            ]
+        });
+        assert!(serde_json::from_value::<ModelAttemptLog>(bad_index).is_err());
     }
 
     #[test]
-    fn payload_crossing_multiple_chunks_preserves_unicode_and_cursor() {
+    fn payload_crossing_multiple_pages_preserves_unicode_and_cursor() {
         let mut builder = ModelAttemptBuilder::new();
         builder
             .push(
@@ -1076,11 +1896,11 @@ mod tests {
         assert_eq!(builder.prefix().events_after(&mut cursor).count(), 1);
         let event = LanguageEvent::ContentDelta {
             index: 0,
-            delta: ContentDelta::Text("界🦀".repeat(RAW_CHUNK_BYTES * 3 / 7 + 1)),
+            delta: ContentDelta::Text("界🦀".repeat(MAX_LIVE_PAGE_RECORD_BYTES * 3 / 7 + 1)),
         };
         builder.push(127, &event).unwrap();
         let prefix = builder.prefix();
-        assert!(prefix.chunks.len() > 3);
+        assert!(prefix.live_pages_after(0).len() > 3);
         assert_eq!(
             prefix
                 .events_after(&mut cursor)
@@ -1119,7 +1939,7 @@ mod tests {
     }
 
     #[test]
-    fn prefix_cursor_resumes_across_tail_growth_and_chunk_sealing() {
+    fn prefix_cursor_resumes_across_tail_growth_sealing_and_durable_coalescing() {
         let mut builder = ModelAttemptBuilder::new();
         builder
             .push(
@@ -1167,6 +1987,8 @@ mod tests {
             )
             .unwrap();
         let log = builder.finish(true).unwrap();
+        // Adjacent runs coalesced into a single Text record plus 3 structural events.
+        assert_eq!(log.data.records.len(), 4);
         assert_eq!(
             log.events_after(&mut cursor)
                 .collect::<Result<Vec<_>>>()
@@ -1211,6 +2033,129 @@ mod tests {
             let log = builder.finish(true).unwrap();
             assert_eq!(log.events().count(), 3);
         }
+    }
+
+    #[test]
+    fn corpus_equivalence_covers_cancel_failed_retry_tool_calls_and_extraction() {
+        // 1. Tool calls + reasoning + text roundtrip and extraction.
+        let tool_events = vec![
+            (
+                0,
+                LanguageEvent::ContentStarted {
+                    index: 0,
+                    content: ContentStart::Reasoning,
+                },
+            ),
+            (
+                5,
+                LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Reasoning("plan ".into()),
+                },
+            ),
+            (
+                9,
+                LanguageEvent::ContentDelta {
+                    index: 0,
+                    delta: ContentDelta::Reasoning("step".into()),
+                },
+            ),
+            (10, LanguageEvent::ContentFinished { index: 0 }),
+            (
+                11,
+                LanguageEvent::ContentStarted {
+                    index: 1,
+                    content: ContentStart::Text,
+                },
+            ),
+            (
+                15,
+                LanguageEvent::ContentDelta {
+                    index: 1,
+                    delta: ContentDelta::Text("Running tool.".into()),
+                },
+            ),
+            (16, LanguageEvent::ContentFinished { index: 1 }),
+            (
+                20,
+                LanguageEvent::ContentStarted {
+                    index: 2,
+                    content: ContentStart::ToolCall {
+                        id: "call_1".into(),
+                        name: "read_file".into(),
+                        kind: rsi_ai_protocol::ToolCallKind::Function,
+                    },
+                },
+            ),
+            (
+                22,
+                LanguageEvent::ContentDelta {
+                    index: 2,
+                    delta: ContentDelta::ToolArguments("{\"path\":".into()),
+                },
+            ),
+            (
+                25,
+                LanguageEvent::ContentDelta {
+                    index: 2,
+                    delta: ContentDelta::ToolArguments("\"README.md\"}".into()),
+                },
+            ),
+            (30, LanguageEvent::ContentFinished { index: 2 }),
+            (
+                35,
+                LanguageEvent::Finished {
+                    reason: FinishReason::ToolCalls,
+                    replay: None,
+                },
+            ),
+        ];
+        let log = ModelAttemptLog::from_events(tool_events.clone(), true).unwrap();
+        assert_eq!(
+            log.extract_visible_text_and_reasoning().unwrap(),
+            ("Running tool.".into(), "plan step".into())
+        );
+        let wire = serde_json::to_vec(&log).unwrap();
+        let decoded: ModelAttemptLog = serde_json::from_slice(&wire).unwrap();
+        let trusted: ModelAttemptLog =
+            with_trusted_durable_decode(|| serde_json::from_slice(&wire).unwrap());
+        assert_eq!(decoded, log);
+        assert_eq!(trusted, log);
+        assert_eq!(
+            decoded.events().collect::<Result<Vec<_>>>().unwrap(),
+            tool_events
+        );
+
+        // 2. Failed attempt with scheduled retry.
+        let mut retry_builder = ModelAttemptBuilder::new();
+        let err = AiError::new(
+            ErrorKind::RateLimited,
+            ErrorPhase::Stream,
+            DispatchStatus::Dispatched,
+            "provider.rate_limit",
+        )
+        .unwrap();
+        retry_builder
+            .push(
+                12,
+                &LanguageEvent::Failed {
+                    error: err,
+                    replay: None,
+                },
+            )
+            .unwrap();
+        let retry = ScheduledModelRetry {
+            effect_id: crate::EffectId::new("attempt-2").unwrap(),
+            number: 1,
+            delay_ms: 500,
+        };
+        let retry_log = retry_builder
+            .finish_with_retry(false, Some(retry.clone()))
+            .unwrap();
+        let retry_decoded: ModelAttemptLog =
+            serde_json::from_slice(&serde_json::to_vec(&retry_log).unwrap()).unwrap();
+        assert_eq!(retry_decoded.scheduled_retry(), Some(&retry));
+        assert!(!retry_decoded.retain_context());
     }
 
     #[test]
@@ -1292,10 +2237,10 @@ mod tests {
         while builder.push(1, &delta).is_ok() {
             accepted += 1;
         }
-        let error = rsi_ai_protocol::AiError::new(
-            rsi_ai_protocol::ErrorKind::OutputValidation,
-            rsi_ai_protocol::ErrorPhase::Assemble,
-            rsi_ai_protocol::DispatchStatus::Dispatched,
+        let error = AiError::new(
+            ErrorKind::OutputValidation,
+            ErrorPhase::Assemble,
+            DispatchStatus::Dispatched,
             "model_output.capacity",
         )
         .unwrap();

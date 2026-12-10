@@ -1,0 +1,42 @@
+{
+  "v": 2,
+  "retain_context": true,
+  "records": [
+    {
+      "k": "event",
+      "t": 10,
+      "e": {
+        "type": "content_started",
+        "index": 0,
+        "content": {
+          "type": "text"
+        }
+      }
+    },
+    {
+      "k": "text",
+      "i": 0,
+      "t0": 12,
+      "s": [
+        "界🦀"
+      ]
+    },
+    {
+      "k": "event",
+      "t": 20,
+      "e": {
+        "type": "content_finished",
+        "index": 0
+      }
+    },
+    {
+      "k": "event",
+      "t": 22,
+      "e": {
+        "type": "finished",
+        "reason": "max_tokens",
+        "replay": null
+      }
+    }
+  ]
+}

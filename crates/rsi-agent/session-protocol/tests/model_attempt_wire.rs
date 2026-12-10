@@ -2,7 +2,7 @@ use rsi_agent_session_protocol::ModelAttemptLog;
 use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
 
 #[test]
-fn compact_v1_golden_is_shared_with_the_offline_evidence_reader() {
+fn compact_v2_golden_is_shared_with_the_offline_evidence_reader() {
     let expected = ModelAttemptLog::from_events(
         [
             (
@@ -32,7 +32,7 @@ fn compact_v1_golden_is_shared_with_the_offline_evidence_reader() {
     )
     .unwrap();
     let golden: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/model-attempt-v1.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/model-attempt-v2.json")).unwrap();
     assert_eq!(serde_json::to_value(&expected).unwrap(), golden);
     let decoded: ModelAttemptLog = serde_json::from_value(golden).unwrap();
     assert_eq!(decoded, expected);
@@ -46,7 +46,7 @@ fn settled_fact_lengths_match_the_exact_wire_at_decimal_boundaries() {
     };
 
     let attempt: ModelAttemptLog =
-        serde_json::from_str(include_str!("fixtures/model-attempt-v1.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/model-attempt-v2.json")).unwrap();
     let effect_id = EffectId::new("settled").unwrap();
     for body in [
         SessionFactBody::ModelAttemptSettled {

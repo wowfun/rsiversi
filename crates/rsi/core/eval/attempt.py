@@ -1,109 +1,109 @@
-"""Read bounded compact attempt evidence without changing canonical Fact bytes."""
+"""Read bounded version-2 packed JSON attempt evidence without changing canonical Fact bytes."""
 
-import base64
 import json
 
-RAW_BLOCK_BYTES = (192 * 1024 - 4) // 4 * 3
 STREAM_BYTES = 32 * 1024 * 1024 - 4096
+STRUCTURAL_TYPES = {
+    "content_started",
+    "content_finished",
+    "usage",
+    "source",
+    "warning",
+    "finished",
+    "failed",
+}
+DELTA_KINDS = {
+    "text": "text",
+    "reasoning": "reasoning",
+    "tool_args": "tool_arguments",
+}
 
 
 def events(attempt):
     if (
         not isinstance(attempt, dict)
-        or set(attempt) != {"v", "retain_context", "chunks"}
+        or not ({"v", "retain_context", "records"} <= set(attempt) <= {"v", "retain_context", "scheduled_retry", "records"})
         or type(attempt["v"]) is not int
-        or attempt["v"] != 1
+        or attempt["v"] != 2
         or type(attempt["retain_context"]) is not bool
-        or not isinstance(attempt["chunks"], list)
-        or not attempt["chunks"]
+        or not isinstance(attempt["records"], list)
+        or not attempt["records"]
     ):
         raise ValueError("invalid compact attempt envelope")
-    size = 64
-    blocks = []
-    for index, chunk in enumerate(attempt["chunks"]):
-        if not isinstance(chunk, str) or len(chunk) + 3 > 256 * 1024:
-            raise ValueError("invalid compact attempt block")
-        size += len(chunk) + 3
-        if size > STREAM_BYTES:
-            raise ValueError("compact attempt exceeds capacity")
-        decoded = base64.b64decode(chunk, validate=True)
-        if (
-            not decoded
-            or base64.b64encode(decoded).decode() != chunk
-            or (index + 1 < len(attempt["chunks"]) and len(decoded) != RAW_BLOCK_BYTES)
-        ):
-            raise ValueError("noncanonical compact attempt block")
-        blocks.append(decoded)
-    data = b"".join(blocks)
-    offset = 0
-
-    def byte():
-        nonlocal offset
-        if offset >= len(data):
-            raise ValueError("truncated attempt record")
-        value = data[offset]
-        offset += 1
-        return value
-
-    def varint():
-        value = 0
-        for shift in range(0, 70, 7):
-            part = byte()
-            if shift == 63 and part > 1:
-                raise ValueError("attempt integer overflow")
-            value |= (part & 127) << shift
-            if part < 128:
-                if shift and not part:
-                    raise ValueError("noncanonical attempt integer")
-                return value
-        raise ValueError("invalid attempt integer")
+    encoded = len(json.dumps(attempt, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    if encoded > STREAM_BYTES:
+        raise ValueError("compact attempt exceeds capacity")
 
     elapsed = 0
     terminal = False
-    while offset < len(data):
-        if terminal:
-            raise ValueError("event follows attempt terminal")
-        elapsed += varint()
-        if elapsed > 2**64 - 1:
-            raise ValueError("attempt clock overflow")
-        tag = byte()
-        if tag not in (0, 1, 2, 3):
-            raise ValueError("unknown attempt tag")
-        index = varint() if tag else 0
-        length = varint()
-        if index > 2**32 - 1 or length > STREAM_BYTES or offset + length > len(data):
-            raise ValueError("invalid attempt record length or index")
-        payload = data[offset : offset + length].decode("utf-8")
-        offset += length
-        if tag:
-            event = {
-                "type": "content_delta",
-                "index": index,
-                "delta": {
-                    "type": ("text", "reasoning", "tool_arguments")[tag - 1],
-                    "value": payload,
-                },
-            }
-        else:
-            event = json.loads(payload)
+    previous_delta_key = None
+
+    for record in attempt["records"]:
+        if not isinstance(record, dict) or not isinstance(record.get("k"), str):
+            raise ValueError("invalid attempt record")
+        kind = record["k"]
+        if kind in DELTA_KINDS:
+            if not ({"k", "i", "t0", "s"} <= set(record) <= {"k", "i", "t0", "dt", "s"}):
+                raise ValueError("invalid delta record fields")
+            index = record["i"]
+            t0 = record["t0"]
+            fragments = record["s"]
+            gaps = record.get("dt", [])
             if (
-                not isinstance(event, dict)
-                or event.get("type")
-                not in {
-                    "content_started",
-                    "content_finished",
-                    "usage",
-                    "source",
-                    "warning",
-                    "finished",
-                    "failed",
+                type(index) is not int
+                or not (0 <= index <= 2**32 - 1)
+                or type(t0) is not int
+                or not (0 <= t0 <= 2**64 - 1)
+                or not isinstance(fragments, list)
+                or not fragments
+                or not isinstance(gaps, list)
+                or len(gaps) != len(fragments) - 1
+            ):
+                raise ValueError("malformed delta run")
+            delta_key = (kind, index)
+            if previous_delta_key == delta_key:
+                raise ValueError("noncanonical uncoalesced delta run")
+            if terminal or t0 < elapsed:
+                raise ValueError("event follows terminal or clock moved backwards")
+            elapsed = t0
+            delta_type = DELTA_KINDS[kind]
+            for frag_idx, text in enumerate(fragments):
+                if not isinstance(text, str):
+                    raise ValueError("delta fragment must be a string")
+                if frag_idx > 0:
+                    gap = gaps[frag_idx - 1]
+                    if type(gap) is not int or gap < 0:
+                        raise ValueError("invalid delta gap")
+                    elapsed += gap
+                    if elapsed > 2**64 - 1:
+                        raise ValueError("attempt clock overflow")
+                yield elapsed, {
+                    "type": "content_delta",
+                    "index": index,
+                    "delta": {"type": delta_type, "value": text},
                 }
-                or json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-                != payload
+            previous_delta_key = delta_key
+        elif kind == "event":
+            if set(record) != {"k", "t", "e"}:
+                raise ValueError("invalid structural record fields")
+            t = record["t"]
+            event = record["e"]
+            if (
+                type(t) is not int
+                or not (0 <= t <= 2**64 - 1)
+                or not isinstance(event, dict)
+                or event.get("type") not in STRUCTURAL_TYPES
             ):
                 raise ValueError("noncanonical attempt event")
-        terminal = event["type"] in ("finished", "failed")
-        yield elapsed, event
+            if terminal or t < elapsed:
+                raise ValueError("event follows terminal or clock moved backwards")
+            elapsed = t
+            terminal = event["type"] in ("finished", "failed")
+            previous_delta_key = None
+            yield elapsed, event
+        else:
+            raise ValueError("unknown attempt record kind")
+
     if not terminal:
         raise ValueError("attempt has no terminal")
 

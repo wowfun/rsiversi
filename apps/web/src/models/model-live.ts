@@ -1,12 +1,16 @@
 /**
- * TypeScript implementation of RSIversi's live and settled model prefix decoders,
- * compact binary `LanguageEvent` decoder, and `LiveTurnReconciler`
- * (`crates/rsi-agent/turn-protocol/src/model_live.rs` and `crates/rsi-agent/session-protocol/src/model_attempt.rs`).
+ * TypeScript implementation of RSIversi's version-2 packed JSON live and settled
+ * model prefix decoders and `LiveTurnReconciler`
+ * (`crates/rsi-agent/turn-protocol/src/model_live.rs` and
+ * `crates/rsi-agent/session-protocol/src/model_attempt.rs`).
+ *
+ * Pure UTF-8 JSON records — zero `TextDecoder`, zero Base64, zero `JSON.stringify`
+ * on live or settled model paths.
  */
 
 export const MAXIMUM_MODEL_ATTEMPT_BYTES = 32 * 1024 * 1024;
 export const STREAM_BYTES = MAXIMUM_MODEL_ATTEMPT_BYTES - 4096;
-export const RAW_CHUNK_BYTES = Math.floor((192 * 1024 - 4) / 4) * 3; // 147453 bytes
+export const MAXIMUM_LIVE_PAGES = 512;
 
 export type ModelEventPurpose = "conversation" | "compaction" | "title" | string;
 
@@ -14,6 +18,15 @@ export type ModelLiveStatus =
   | { state: "streaming" }
   | { state: "committed"; fact_seq: number }
   | { state: "abandoned" };
+
+export type ModelLiveRecord =
+  | { k: "text"; i: number; t0: number; dt?: number[]; s: string[] }
+  | { k: "reasoning"; i: number; t0: number; dt?: number[]; s: string[] }
+  | { k: "tool_args"; i: number; t0: number; dt?: number[]; s: string[] }
+  | { k: "text_part"; i: number; t: number; s: string; more: boolean }
+  | { k: "reasoning_part"; i: number; t: number; s: string; more: boolean }
+  | { k: "tool_args_part"; i: number; t: number; s: string; more: boolean }
+  | { k: "event"; t: number; e: Record<string, unknown> };
 
 export interface ModelLivePage {
   session_id: string;
@@ -27,6 +40,7 @@ export interface ModelLivePage {
   events: number;
   encoded_bytes: number;
   status: ModelLiveStatus;
+  records?: ModelLiveRecord[];
 }
 
 export interface DecodedLiveBlock {
@@ -46,13 +60,9 @@ export interface ModelLiveSnapshot {
   revision: number;
   eventCount: number;
   blocks: DecodedLiveBlock[];
-  rawLength: number;
   encodedBytes: number;
   status: ModelLiveStatus;
 }
-
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
-const DELTA_BLOCK_KINDS = ["text", "reasoning", "tool_call"] as const;
 
 export function decodeBase64Strict(b64: string): Uint8Array {
   if (/\s/.test(b64)) throw new Error("Whitespace in canonical base64 string");
@@ -78,33 +88,22 @@ export function decodeBase64Strict(b64: string): Uint8Array {
   return out;
 }
 
-function readVarint(bytes: Uint8Array, pos: number): { value: number; nextPos: number } {
-  let value = 0;
-  // Eight base-128 digits cover every exact JavaScript integer.
-  for (let scale = 1; scale <= 2 ** 49; scale *= 128) {
-    const byte = bytes[pos++];
-    if (byte === undefined) {
-      throw new Error("Truncated varint in model attempt prefix");
-    }
-    value += (byte & 0x7f) * scale;
-    if ((byte & 0x80) === 0) {
-      if (scale !== 1 && byte === 0) {
-        throw new Error("Noncanonical varint trailing zero byte");
-      }
-      if (!Number.isSafeInteger(value)) {
-        throw new Error("Varint exceeds JS safe integer bound");
-      }
-      return { value, nextPos: pos };
-    }
-  }
-  throw new Error("Varint exceeds JS safe integer bound");
+function deltaBlockKind(k: string): "text" | "reasoning" | "tool_call" | null {
+  if (k === "text" || k === "text_part") return "text";
+  if (k === "reasoning" || k === "reasoning_part") return "reasoning";
+  if (k === "tool_args" || k === "tool_args_part") return "tool_call";
+  return null;
 }
 
-export function computeEncodedLengthFromRaw(rawBytes: number): number {
-  return Math.ceil(rawBytes / 3) * 4 + Math.ceil(rawBytes / RAW_CHUNK_BYTES) * 3 + 64 + 4096;
+function isValidU32(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 
-function applyJsonEvent(blocks: Map<number, DecodedLiveBlock>, ev: Record<string, unknown>): void {
+function isValidElapsed(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function applyStructuralEvent(blocks: Map<number, DecodedLiveBlock>, ev: Record<string, unknown>): void {
   const type = String(ev.type ?? "");
   if (type === "content_started" || "ContentStarted" in ev) {
     const inner = ("ContentStarted" in ev ? ev.ContentStarted : ev) as Record<string, unknown>;
@@ -131,7 +130,7 @@ function applyJsonEvent(blocks: Map<number, DecodedLiveBlock>, ev: Record<string
     return;
   }
   if (type === "content_delta") {
-    throw new Error("Content deltas require a compact binary tag");
+    throw new Error("Content deltas must use packed delta records");
   }
   if (type === "content_finished" || "ContentFinished" in ev) {
     const inner = ("ContentFinished" in ev ? ev.ContentFinished : ev) as Record<string, unknown>;
@@ -141,109 +140,160 @@ function applyJsonEvent(blocks: Map<number, DecodedLiveBlock>, ev: Record<string
   }
 }
 
+function appendBlockDelta(
+  blocks: Map<number, DecodedLiveBlock>,
+  index: number,
+  kind: "text" | "reasoning" | "tool_call",
+  text: string,
+): void {
+  const block = blocks.get(index);
+  if (block) {
+    if (block.kind !== kind) throw new Error("ContentDelta block type mismatch");
+    block.text += text;
+  } else {
+    blocks.set(index, { index, kind, text, finished: false });
+  }
+}
+
+interface ActivePart {
+  kind: "text" | "reasoning" | "tool_call";
+  index: number;
+  t: number;
+}
+
 /**
- * Incremental compact-prefix accumulator: avoids O(n^2) raw buffer reallocation across revisions
- * and retains only active block text + decoded event count rather than historical raw/event copies.
+ * Incremental pure-JSON prefix accumulator: retains only active block text,
+ * decoded event count, and bounded text-length accounting with zero UTF-8/Base64 decoding.
  */
 class PrefixAccumulator {
-  #totalRawBytes = 0;
-  readonly #pendingChunks: Uint8Array[] = [];
   #eventCount = 0;
+  #decodedChars = 0;
+  #lastElapsed = 0;
+  #activePart: ActivePart | null = null;
   readonly #blocks = new Map<number, DecodedLiveBlock>();
 
-  get rawLength(): number {
-    return this.#totalRawBytes;
+  get eventCount(): number {
+    return this.#eventCount;
   }
 
-  appendPage(chunk: Uint8Array, limit = MAXIMUM_MODEL_ATTEMPT_BYTES): number {
-    if (chunk.byteLength > RAW_CHUNK_BYTES) {
-      throw new Error("Noncanonical prefix page exceeds RAW_CHUNK_BYTES");
-    }
-    const nextTotal = this.#totalRawBytes + chunk.byteLength;
-    const encodedBytes = computeEncodedLengthFromRaw(nextTotal);
-    if (encodedBytes > limit) {
-      throw new Error("Model attempt prefix capacity exceeded");
-    }
-    if (chunk.byteLength) this.#pendingChunks.push(chunk);
-    this.#totalRawBytes = nextTotal;
-    return encodedBytes;
-  }
-
-  #drainBuffer(): Uint8Array {
-    if (this.#pendingChunks.length === 0) return new Uint8Array(0);
-    if (this.#pendingChunks.length === 1) {
-      const single = this.#pendingChunks[0]!;
-      this.#pendingChunks.length = 0;
-      return single;
-    }
-    let len = 0;
-    for (const c of this.#pendingChunks) {
-      len += c.byteLength;
-    }
-    const out = new Uint8Array(len);
-    let offset = 0;
-    for (const c of this.#pendingChunks) {
-      out.set(c, offset);
-      offset += c.byteLength;
-    }
-    this.#pendingChunks.length = 0;
-    return out;
-  }
-
-  decodeAvailableBlocks(): IterableIterator<DecodedLiveBlock> {
-    const buf = this.#drainBuffer();
-    let pos = 0;
-    while (pos < buf.byteLength) {
-      const d = readVarint(buf, pos);
-      pos = d.nextPos;
-      const tag = buf[pos];
-      if (tag === undefined) {
-        throw new Error("Truncated event tag in model prefix");
+  appendRecords(records: readonly ModelLiveRecord[], byteLimit = MAXIMUM_MODEL_ATTEMPT_BYTES + 4096): void {
+    for (const record of records) {
+      if (!record || typeof record !== "object") {
+        throw new Error("Invalid ModelLiveRecord entry");
       }
-      pos += 1;
-      let blockIndex = 0;
-      if (tag !== 0) {
-        const idxVar = readVarint(buf, pos);
-        blockIndex = idxVar.value;
-        if (blockIndex > 0xffffffff) throw new Error("Model block index exceeds u32");
-        pos = idxVar.nextPos;
-      }
-      const lenVar = readVarint(buf, pos);
-      const bodyLen = lenVar.value;
-      pos = lenVar.nextPos;
-      if (bodyLen > STREAM_BYTES || pos + bodyLen > buf.byteLength) {
-        throw new Error("Truncated or oversized record body in model prefix");
-      }
-      const slice = buf.subarray(pos, pos + bodyLen);
-      pos += bodyLen;
-
-      const text = utf8Decoder.decode(slice);
-      if (tag === 0) {
-        applyJsonEvent(this.#blocks, JSON.parse(text));
-      } else {
-        const kind = DELTA_BLOCK_KINDS[tag - 1];
-        if (!kind) throw new Error(`Unknown compact model event tag: ${tag}`);
-        const block = this.#blocks.get(blockIndex);
-        if (block) {
-          if (block.kind !== kind) throw new Error("ContentDelta block type mismatch");
-          block.text += text;
-        } else {
-          this.#blocks.set(blockIndex, { index: blockIndex, kind, text, finished: false });
+      const kind = record.k;
+      if (kind === "text_part" || kind === "reasoning_part" || kind === "tool_args_part") {
+        const blockKind = deltaBlockKind(kind)!;
+        if (
+          !isValidU32(record.i) ||
+          !isValidElapsed(record.t) ||
+          typeof record.s !== "string" ||
+          record.s.length === 0 ||
+          typeof record.more !== "boolean"
+        ) {
+          throw new Error("Malformed live delta part record");
         }
+        if (this.#activePart !== null) {
+          if (
+            this.#activePart.kind !== blockKind ||
+            this.#activePart.index !== record.i ||
+            this.#activePart.t !== record.t
+          ) {
+            throw new Error("Mismatched delta part continuation");
+          }
+        } else {
+          if (record.t < this.#lastElapsed) {
+            throw new Error("Model stream clock moved backwards");
+          }
+          this.#activePart = { kind: blockKind, index: record.i, t: record.t };
+        }
+        this.#decodedChars += record.s.length;
+        if (this.#decodedChars > byteLimit) {
+          throw new Error("Model attempt prefix capacity exceeded");
+        }
+        appendBlockDelta(this.#blocks, record.i, blockKind, record.s);
+        if (!record.more) {
+          this.#lastElapsed = record.t;
+          this.#activePart = null;
+          this.#eventCount += 1;
+        }
+        continue;
       }
-      this.#eventCount += 1;
+
+      if (this.#activePart !== null) {
+        throw new Error("Unterminated delta part before next record");
+      }
+
+      if (kind === "text" || kind === "reasoning" || kind === "tool_args") {
+        const blockKind = deltaBlockKind(kind)!;
+        const fragments = record.s;
+        const gaps = record.dt ?? [];
+        if (
+          !isValidU32(record.i) ||
+          !isValidElapsed(record.t0) ||
+          !Array.isArray(fragments) ||
+          fragments.length === 0 ||
+          !Array.isArray(gaps) ||
+          gaps.length !== fragments.length - 1
+        ) {
+          throw new Error("Malformed packed delta run");
+        }
+        if (record.t0 < this.#lastElapsed) {
+          throw new Error("Model stream clock moved backwards");
+        }
+        let elapsed = record.t0;
+        let combined = "";
+        for (let idx = 0; idx < fragments.length; idx++) {
+          const frag = fragments[idx];
+          if (typeof frag !== "string") {
+            throw new Error("Delta fragment must be a string");
+          }
+          if (idx > 0) {
+            const gap = gaps[idx - 1];
+            if (!isValidElapsed(gap)) {
+              throw new Error("Invalid delta timing gap");
+            }
+            elapsed += gap;
+          }
+          combined += frag;
+        }
+        this.#decodedChars += combined.length;
+        if (this.#decodedChars > byteLimit) {
+          throw new Error("Model attempt prefix capacity exceeded");
+        }
+        appendBlockDelta(this.#blocks, record.i, blockKind, combined);
+        this.#lastElapsed = elapsed;
+        this.#eventCount += fragments.length;
+        continue;
+      }
+
+      if (kind === "event") {
+        if (!isValidElapsed(record.t) || !record.e || typeof record.e !== "object") {
+          throw new Error("Malformed structural model record");
+        }
+        if (record.t < this.#lastElapsed) {
+          throw new Error("Model stream clock moved backwards");
+        }
+        applyStructuralEvent(this.#blocks, record.e);
+        this.#lastElapsed = record.t;
+        this.#eventCount += 1;
+        continue;
+      }
+
+      throw new Error(`Unknown model record kind: ${String(kind)}`);
     }
-    return this.#blocks.values();
   }
 
   snapshotBlocks(expectedEvents: number): DecodedLiveBlock[] {
-    const blocks = this.decodeAvailableBlocks();
+    if (this.#activePart !== null) {
+      throw new Error("Unterminated delta part at snapshot boundary");
+    }
     if (this.#eventCount !== expectedEvents) {
       throw new Error(
         `Model prefix event count mismatch: decoded ${this.#eventCount}, expected ${expectedEvents}`,
       );
     }
-    return Array.from(blocks, block => ({...block})).sort(byBlockIndex);
+    return Array.from(this.#blocks.values(), block => ({ ...block })).sort(byBlockIndex);
   }
 }
 
@@ -251,7 +301,10 @@ function byBlockIndex(a: DecodedLiveBlock, b: DecodedLiveBlock) {
   return a.index - b.index;
 }
 
-function appendTranscriptText(message: {text: string; reasoning: string}, blocks: readonly DecodedLiveBlock[]) {
+function appendTranscriptText(
+  message: { text: string; reasoning: string },
+  blocks: readonly DecodedLiveBlock[],
+) {
   for (const block of blocks) {
     if (block.kind === "text") message.text += block.text;
     else if (block.kind === "reasoning") message.reasoning += block.text;
@@ -259,19 +312,36 @@ function appendTranscriptText(message: {text: string; reasoning: string}, blocks
 }
 
 export function decodeSettledAttempt(attempt: unknown): { text: string; reasoning: string } {
-  const message = {text: "", reasoning: ""};
-  const chunks = (attempt as { chunks?: unknown } | null)?.chunks;
-  if (!Array.isArray(chunks) || !chunks.length) return message;
-  const prefix = new PrefixAccumulator();
+  const message = { text: "", reasoning: "" };
+  const data = attempt as { v?: unknown; records?: unknown } | null;
+  if (!data || data.v !== 2 || !Array.isArray(data.records) || data.records.length === 0) {
+    return message;
+  }
+  const blocks = new Map<number, DecodedLiveBlock>();
   try {
-    for (const chunk of chunks) {
-      if (typeof chunk !== "string") continue;
-      if (chunk.length > 192 * 1024) return message;
-      prefix.appendPage(decodeBase64Strict(chunk));
+    for (const record of data.records as ModelLiveRecord[]) {
+      if (!record || typeof record !== "object") return { text: "", reasoning: "" };
+      if (record.k === "text" || record.k === "reasoning" || record.k === "tool_args") {
+        const blockKind = deltaBlockKind(record.k)!;
+        if (!isValidU32(record.i) || !Array.isArray(record.s) || record.s.length === 0) {
+          return { text: "", reasoning: "" };
+        }
+        let combined = "";
+        for (const frag of record.s) {
+          if (typeof frag !== "string") return { text: "", reasoning: "" };
+          combined += frag;
+        }
+        appendBlockDelta(blocks, record.i, blockKind, combined);
+      } else if (record.k === "event") {
+        if (!record.e || typeof record.e !== "object") return { text: "", reasoning: "" };
+        applyStructuralEvent(blocks, record.e);
+      } else {
+        return { text: "", reasoning: "" };
+      }
     }
-    appendTranscriptText(message, Array.from(prefix.decodeAvailableBlocks()).sort(byBlockIndex));
+    appendTranscriptText(message, Array.from(blocks.values()).sort(byBlockIndex));
   } catch {
-    // An unreadable durable prefix has no transcript text.
+    return { text: "", reasoning: "" };
   }
   return message;
 }
@@ -290,10 +360,10 @@ function sameIdentity(
 
 /**
  * Stateful `ModelLivePage` decoder enforcing exact page sequencing, revision monotonicity,
- * raw byte continuity, and EOF completeness.
+ * event-count continuity, and EOF completeness over pure-JSON pages.
  */
 export class ModelLiveDecoder {
-  #header: ModelLivePage | null = null;
+  #header: Omit<ModelLivePage, "records"> | null = null;
   #pages = 0;
   #prefix = new PrefixAccumulator();
   #last: {
@@ -302,6 +372,7 @@ export class ModelLiveDecoder {
     effect_id: string;
     purpose: ModelEventPurpose;
     revision: number;
+    encoded_bytes: number;
     status: ModelLiveStatus;
   } | null = null;
 
@@ -312,13 +383,19 @@ export class ModelLiveDecoder {
     this.#last = null;
   }
 
-  push(page: ModelLivePage, pageData: Uint8Array): ModelLiveSnapshot | null {
+  push(page: ModelLivePage): ModelLiveSnapshot | null {
+    const records = page.records ?? [];
     if (
+      !Array.isArray(records) ||
       page.revision <= 0 ||
       page.count <= 0 ||
-      page.count > 256 ||
+      page.count > MAXIMUM_LIVE_PAGES ||
       page.index !== this.#pages ||
-      page.encoded_bytes > MAXIMUM_MODEL_ATTEMPT_BYTES ||
+      typeof page.encoded_bytes !== "number" ||
+      page.encoded_bytes <= 0 ||
+      page.encoded_bytes > MAXIMUM_MODEL_ATTEMPT_BYTES + 4096 ||
+      typeof page.events !== "number" ||
+      page.events < 0 ||
       (page.status.state === "committed" && page.status.fact_seq <= 0)
     ) {
       throw new Error("Invalid ModelLivePage bounds or sequence");
@@ -337,10 +414,15 @@ export class ModelLiveDecoder {
           throw new Error("Fresh ModelLivePage snapshot must start at offset 0");
         }
         this.#prefix = new PrefixAccumulator();
-      } else if (page.offset !== this.#prefix.rawLength) {
-        throw new Error(
-          `ModelLivePage offset continuity mismatch: got ${page.offset}, expected ${this.#prefix.rawLength}`,
-        );
+      } else {
+        if (page.offset !== this.#prefix.eventCount) {
+          throw new Error(
+            `ModelLivePage offset continuity mismatch: got ${page.offset}, expected ${this.#prefix.eventCount}`,
+          );
+        }
+        if (this.#last !== null && page.encoded_bytes < this.#last.encoded_bytes) {
+          throw new Error("ModelLivePage encoded_bytes shrank within an active attempt");
+        }
       }
     }
 
@@ -353,19 +435,32 @@ export class ModelLiveDecoder {
         this.#header.events !== page.events ||
         this.#header.encoded_bytes !== page.encoded_bytes ||
         this.#header.status.state !== page.status.state ||
-        (this.#header.status.state === "committed" && page.status.state === "committed" &&
+        (this.#header.status.state === "committed" &&
+          page.status.state === "committed" &&
           this.#header.status.fact_seq !== page.status.fact_seq))
     ) {
       throw new Error("Inconsistent multi-page ModelLivePage header");
     }
     if (this.#header === null) {
-      this.#header = page;
+      this.#header = {
+        session_id: page.session_id,
+        turn_id: page.turn_id,
+        effect_id: page.effect_id,
+        purpose: page.purpose,
+        revision: page.revision,
+        index: 0,
+        offset: page.offset,
+        count: page.count,
+        events: page.events,
+        encoded_bytes: page.encoded_bytes,
+        status: page.status,
+      };
     }
-    if (pageData.length === 0 && this.#header.count !== 1) {
-      throw new Error("Empty data page is only permitted on single-page snapshots");
+    if (records.length === 0 && this.#header.count !== 1) {
+      throw new Error("Empty records page is only permitted on single-page snapshots");
     }
 
-    const encodedBytes = this.#prefix.appendPage(pageData, page.encoded_bytes);
+    this.#prefix.appendRecords(records, this.#header.encoded_bytes);
     this.#pages += 1;
     if (this.#pages !== this.#header.count) {
       return null;
@@ -375,12 +470,6 @@ export class ModelLiveDecoder {
     this.#header = null;
     this.#pages = 0;
 
-    if (encodedBytes !== completedHeader.encoded_bytes) {
-      throw new Error(
-        `Encoded byte reservation mismatch: computed ${encodedBytes}, header ${completedHeader.encoded_bytes}`,
-      );
-    }
-
     const snapshot: ModelLiveSnapshot = {
       session_id: completedHeader.session_id,
       turn_id: completedHeader.turn_id,
@@ -389,8 +478,7 @@ export class ModelLiveDecoder {
       revision: completedHeader.revision,
       eventCount: completedHeader.events,
       blocks: this.#prefix.snapshotBlocks(completedHeader.events),
-      rawLength: this.#prefix.rawLength,
-      encodedBytes,
+      encodedBytes: completedHeader.encoded_bytes,
       status: completedHeader.status,
     };
 
@@ -400,6 +488,7 @@ export class ModelLiveDecoder {
       effect_id: snapshot.effect_id,
       purpose: snapshot.purpose,
       revision: snapshot.revision,
+      encoded_bytes: snapshot.encodedBytes,
       status: snapshot.status,
     };
     return snapshot;
@@ -434,14 +523,24 @@ export class LiveTurnReconciler {
 
   /** Apply a conversation snapshot. Only a visible change needs publication. */
   applyLiveSnapshot(snapshot: ModelLiveSnapshot, observedFactSeq: number): boolean {
-    const {effect_id, status} = snapshot;
-    if (status.state === "abandoned" || this.#settledEffects.has(effect_id) ||
-        (status.state === "committed" && status.fact_seq <= observedFactSeq)) {
+    const { effect_id, status } = snapshot;
+    if (
+      status.state === "abandoned" ||
+      this.#settledEffects.has(effect_id) ||
+      (status.state === "committed" && status.fact_seq <= observedFactSeq)
+    ) {
       return this.#liveByEffect.delete(effect_id);
     }
     if (status.state === "committed" && snapshot.eventCount === 0) return false;
-    const message: LiveMessage = {id:`live-${effect_id}`, role:"assistant", streaming:true,
-      effectId:effect_id, turnId:snapshot.turn_id, text:"", reasoning:""};
+    const message: LiveMessage = {
+      id: `live-${effect_id}`,
+      role: "assistant",
+      streaming: true,
+      effectId: effect_id,
+      turnId: snapshot.turn_id,
+      text: "",
+      reasoning: "",
+    };
     appendTranscriptText(message, snapshot.blocks);
     this.#liveByEffect.set(effect_id, message);
     return true;

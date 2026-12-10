@@ -1215,7 +1215,7 @@ window.__E2E__ = {
     await workflows.getByText(locale === 'en' ? 'Completed' : '已完成', {exact:true}).waitFor();
     const jobs = page.locator('[data-section="background-jobs"]');
     const emitJobs = rows => page.evaluate(items => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/3/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
       if (stream.req.input.sources !== 32) throw new Error('Expected a background-jobs-only subscription');
       stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
     }, rows);
@@ -1260,7 +1260,7 @@ window.__E2E__ = {
     assert.equal(await jobs.getByRole('listitem').count(), 5);
     assert.equal(await countOutputs(), 0);
     await page.evaluate(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.endsWith('/session/surface-observe/3/stream')).handlers.onError(new Error('Job service interrupted')));
+      s.path.endsWith('/session/surface-observe/4/stream')).handlers.onError(new Error('Job service interrupted')));
     await jobs.getByText('Job service interrupted').waitFor();
     await jobs.getByRole('button', {name:locale === 'en' ? 'Retry' : '重试'}).click();
     await emitJobs([savedJob]);
@@ -1390,7 +1390,7 @@ window.__E2E__ = {
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].some(s =>
-      s.path.endsWith('/session/surface-observe/3/stream'))), false);
+      s.path.endsWith('/session/surface-observe/4/stream'))), false);
     const command = page.locator('input[name="terminal-command"]');
     await command.fill('echo unfinished');
     const terminalDraft = await command.evaluate(input => {

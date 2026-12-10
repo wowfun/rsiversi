@@ -5,16 +5,12 @@ import {WorkbenchController} from "../src/models/session-store.ts";
 import {
   LiveTurnReconciler,
   ModelLiveDecoder,
-  RAW_CHUNK_BYTES,
-  computeEncodedLengthFromRaw,
   decodeBase64Strict,
   decodeSettledAttempt,
 } from "../src/models/model-live.ts";
 
-const utf8Encoder = new TextEncoder();
-
 test("the transcript hands off each live reply only when its own settlement arrives", async () => {
-  const attempt = JSON.parse(await readFile(new URL("../../../crates/rsi-agent/session-protocol/tests/fixtures/model-attempt-v1.json", import.meta.url)));
+  const attempt = JSON.parse(await readFile(new URL("../../../crates/rsi-agent/session-protocol/tests/fixtures/model-attempt-v2.json", import.meta.url)));
   const settled = (seq, effect_id, purpose, value = attempt) => ({
     seq, type:"model_attempt_settled", turn_id:"t", effect_id, purpose, attempt:value,
   });
@@ -36,24 +32,28 @@ test("the transcript hands off each live reply only when its own settlement arri
   await controller.selectSession("s");
   const state = controller.store.getSnapshot;
   assert.deepEqual(state().entries.map(e => [e.effectId,e.text]), [["reply","界🦀"]]);
-  const raw = Buffer.from(attempt.chunks[0], "base64");
-  function emit(effect_id, purpose, revision, status, bytes) {
-    const [[page, data]] = buildModelLivePages({session_id:"s",turn_id:"t",effect_id,purpose,revision,
-      rawPrefix:bytes,eventCount:bytes.length ? 4 : 0,offset:0,status});
-    live({body:page}, null, data);
+  function emit(effect_id, purpose, revision, status, records) {
+    const [page] = buildModelLivePages({
+      session_id:"s", turn_id:"t", effect_id, purpose, revision,
+      pages: records.length ? [records] : [[]],
+      eventCount: records.length ? 4 : 0,
+      offset: 0,
+      status,
+    });
+    live({body:page});
   }
   const idle = state();
-  emit("background","context_compaction",1,{state:"streaming"},raw);
+  emit("background","context_compaction",1,{state:"streaming"},attempt.records);
   assert.equal(state(),idle);
   for (const [id, seq] of [["a",3],["b",4]]) {
-    emit(id,"conversation",1,{state:"streaming"},raw);
+    emit(id,"conversation",1,{state:"streaming"},attempt.records);
     const beforeMarker = state();
-    emit(id,"conversation",2,{state:"committed",fact_seq:seq},new Uint8Array());
+    emit(id,"conversation",2,{state:"committed",fact_seq:seq},[]);
     assert.equal(state(),beforeMarker);
   }
   observe({body:{kind:"fact",durable_fact_seq:4,fact:settled(3,"a","conversation")}});
   assert.deepEqual(state().liveEntries.map(e => e.effectId),["b"]);
-  observe({body:{kind:"fact",durable_fact_seq:4,fact:settled(4,"b","conversation",{v:1,retain_context:false,chunks:[]})}});
+  observe({body:{kind:"fact",durable_fact_seq:4,fact:settled(4,"b","conversation",{v:2,retain_context:false,records:[]})}});
   assert.deepEqual(state().liveEntries,[]);
   assert.deepEqual(state().entries.map(e => e.effectId),["reply","a"]);
   assert.equal(state().activeSessionRunning,false);
@@ -81,155 +81,95 @@ test("typed-array and legacy decoders accept only canonical padded base64", () =
   }
 });
 
-function writeVarint(value) {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`Invalid non-negative varint: ${value}`);
-  }
-  const out = [];
-  let rem = BigInt(value);
-  while (true) {
-    const low = Number(rem & 0x7fn);
-    rem >>= 7n;
-    out.push(rem === 0n ? low : low | 0x80);
-    if (rem === 0n) break;
-  }
-  return new Uint8Array(out);
-}
-
-function encodeCompactModelEvents(events) {
-  const parts = [];
-  let lastElapsed = 0;
-  for (const item of events) {
-    if (item.elapsedMs < lastElapsed) {
-      throw new RangeError("Event timestamps must be monotonic");
-    }
-    const deltaMs = item.elapsedMs - lastElapsed;
-    lastElapsed = item.elapsedMs;
-    parts.push(writeVarint(deltaMs));
-
-    const ev = item.event;
-    if (ev.type === "content_delta") {
-      const idx = Number(ev.index ?? 0);
-      const delta = ev.delta;
-      if (delta.type === "text") {
-        const body = utf8Encoder.encode(String(delta.text ?? ""));
-        parts.push(new Uint8Array([1]), writeVarint(idx), writeVarint(body.byteLength), body);
-        continue;
-      }
-      if (delta.type === "reasoning") {
-        const body = utf8Encoder.encode(String(delta.text ?? ""));
-        parts.push(new Uint8Array([2]), writeVarint(idx), writeVarint(body.byteLength), body);
-        continue;
-      }
-      if (delta.type === "tool_arguments") {
-        const body = utf8Encoder.encode(String(delta.arguments ?? ""));
-        parts.push(new Uint8Array([3]), writeVarint(idx), writeVarint(body.byteLength), body);
-        continue;
-      }
-    }
-    const jsonBytes = utf8Encoder.encode(JSON.stringify(item.event));
-    parts.push(new Uint8Array([0]), writeVarint(jsonBytes.byteLength), jsonBytes);
-  }
-
-  const total = parts.reduce((acc, p) => acc + p.byteLength, 0);
-  const merged = new Uint8Array(total);
-  let pos = 0;
-  for (const p of parts) {
-    merged.set(p, pos);
-    pos += p.byteLength;
-  }
-  return merged;
-}
-
-test("compact model records preserve exact varints and reserve binary tags for deltas", () => {
-  function read(raw, eventCount = 1) {
-    const pages = buildModelLivePages({
-      revision: 1, offset: 0, status: { state: "streaming" }, rawPrefix: Uint8Array.from(raw), eventCount,
-    });
-    return new ModelLiveDecoder().push(...pages[0]);
-  }
-  for (const elapsed of [0, 127, 128, 0xffffffff, Number.MAX_SAFE_INTEGER]) {
-    const record = [...writeVarint(elapsed), 2, ...writeVarint(0xffffffff), 1, 65];
-    assert.deepEqual(read(record).blocks, [{ index: 0xffffffff, kind: "reasoning", text: "A", finished: false }]);
-  }
-  for (const bad of [[128], [128, 0], [...Array(7).fill(255), 16], Array(10).fill(255)]) {
-    assert.throws(() => read(bad), /varint/i);
-  }
-  const delta = utf8Encoder.encode(JSON.stringify({ type: "content_delta", index: 0, delta: { type: "text", text: "A" } }));
-  assert.throws(() => read([0, 0, ...writeVarint(delta.length), ...delta]), /delta/i);
-  assert.throws(() => read([0, 3, ...writeVarint(0x100000000), 0]), /index/i);
-  assert.throws(() => read([0, 1, 0, 1, 65, 0, 2, 0, 1, 66], 2), /block type mismatch/i);
-});
-
 function buildModelLivePages({
-  session_id,
-  turn_id,
-  effect_id,
+  session_id = "s",
+  turn_id = "t",
+  effect_id = "e",
   purpose = "conversation",
   revision,
-  rawPrefix,
+  pages,
   eventCount,
   offset,
   status,
+  encoded_bytes,
 }) {
-  if (offset > rawPrefix.byteLength) {
-    throw new RangeError("offset exceeds rawPrefix length");
-  }
-  const encoded_bytes = computeEncodedLengthFromRaw(rawPrefix.byteLength);
-  const startChunk = Math.floor(offset / RAW_CHUNK_BYTES);
-  const totalChunks =
-    rawPrefix.byteLength === 0 ? 0 : Math.ceil(rawPrefix.byteLength / RAW_CHUNK_BYTES);
-
-  const dataPages = [];
-  if (offset < rawPrefix.byteLength) {
-    for (let c = startChunk; c < totalChunks; c++) {
-      const chunkStart = c * RAW_CHUNK_BYTES;
-      const chunkEnd = Math.min(rawPrefix.byteLength, (c + 1) * RAW_CHUNK_BYTES);
-      const skip = c === startChunk ? offset - chunkStart : 0;
-      const suffixBytes = rawPrefix.subarray(chunkStart + skip, chunkEnd);
-      if (suffixBytes.byteLength > 0) {
-        dataPages.push(suffixBytes);
-      }
-    }
-  }
-  const count = Math.max(1, dataPages.length);
-  const pages = [];
-  for (let index = 0; index < count; index++) {
-    pages.push([{
-      session_id,
-      turn_id,
-      effect_id,
-      purpose,
-      revision,
-      index,
-      offset,
-      count,
-      events: eventCount,
-      encoded_bytes,
-      status,
-    }, dataPages[index] ?? new Uint8Array()]);
-  }
-  return pages;
+  const list = pages.length ? pages : [[]];
+  const computedBytes = encoded_bytes ?? Math.max(
+    4139,
+    4139 + list.reduce((sum, records) => sum + JSON.stringify(records).length, 0),
+  );
+  return list.map((records, index) => ({
+    session_id,
+    turn_id,
+    effect_id,
+    purpose,
+    revision,
+    index,
+    offset,
+    count: list.length,
+    events: eventCount,
+    encoded_bytes: computedBytes,
+    status,
+    records,
+  }));
 }
 
-test("settled and live transcripts project mixed blocks in index order", () => {
-  const events = [
-    [4,{type:"text",text:"second"}], [1,{type:"reasoning",text:"why"}],
-    [2,{type:"tool_arguments",arguments:"hidden argument"}], [0,{type:"text",text:"first "}],
-  ].map(([index,delta]) => ({elapsedMs:0,event:{type:"content_delta",index,delta}}));
-  const raw = encodeCompactModelEvents(events);
-  const parts = [raw.subarray(0,3), raw.subarray(3)].map(bytes => Buffer.from(bytes).toString("base64"));
-  const expected = {text:"first second",reasoning:"why"};
-  assert.deepEqual(decodeSettledAttempt({chunks:parts}),expected);
-  assert.deepEqual(decodeSettledAttempt({chunks:[...parts,"invalid"]}),{text:"",reasoning:""});
-  const [page] = buildModelLivePages({session_id:"s",turn_id:"t",effect_id:"e",revision:1,
-    offset:0,status:{state:"streaming"},rawPrefix:raw,eventCount:events.length});
-  const reconciler = new LiveTurnReconciler();
-  reconciler.applyLiveSnapshot(new ModelLiveDecoder().push(...page), 0);
-  assert.deepEqual(reconciler.visibleLiveMessages(),[{id:"live-e",role:"assistant",streaming:true,effectId:"e",turnId:"t",...expected}]);
+test("packed JSON model records enforce u32 indices, block types, and delta record discipline", () => {
+  function read(records, eventCount = 1) {
+    const [page] = buildModelLivePages({
+      revision: 1,
+      offset: 0,
+      status: { state: "streaming" },
+      pages: [records],
+      eventCount,
+    });
+    return new ModelLiveDecoder().push(page);
+  }
+  for (const elapsed of [0, 127, 128, 0xffffffff, Number.MAX_SAFE_INTEGER]) {
+    assert.deepEqual(
+      read([{ k: "reasoning", i: 0xffffffff, t0: elapsed, s: ["A"] }]).blocks,
+      [{ index: 0xffffffff, kind: "reasoning", text: "A", finished: false }],
+    );
+  }
+  assert.throws(() => read([{ k: "event", t: 0, e: { type: "content_delta", index: 0, delta: { type: "text", value: "A" } } }]), /packed delta/i);
+  assert.throws(() => read([{ k: "tool_args", i: 0x100000000, t0: 0, s: [""] }]), /malformed/i);
+  assert.throws(() => read([
+    { k: "text", i: 0, t0: 0, s: ["A"] },
+    { k: "reasoning", i: 0, t0: 1, s: ["B"] },
+  ], 2), /block type mismatch/i);
+  assert.throws(() => read([{ k: "text", i: 0, t0: 0, dt: [1], s: ["A"] }]), /malformed/i);
+  assert.throws(() => read([{ k: "text_part", i: 0, t: 0, s: "half", more: true }], 1), /unterminated/i);
 });
 
-test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and reconciles Committed/Abandoned with zero drop or ghosting", () => {
+test("settled and live transcripts project mixed blocks in index order", () => {
+  const records = [
+    { k: "text", i: 4, t0: 0, s: ["second"] },
+    { k: "reasoning", i: 1, t0: 0, s: ["why"] },
+    { k: "tool_args", i: 2, t0: 0, s: ["hidden argument"] },
+    { k: "text", i: 0, t0: 0, s: ["first "] },
+  ];
+  const expected = { text: "first second", reasoning: "why" };
+  assert.deepEqual(decodeSettledAttempt({ v: 2, retain_context: true, records }), expected);
+  assert.deepEqual(decodeSettledAttempt({ v: 1, retain_context: true, records }), { text: "", reasoning: "" });
+  assert.deepEqual(decodeSettledAttempt({ v: 2, retain_context: true, records: [...records, { k: "bad" }] }), { text: "", reasoning: "" });
+  const [page] = buildModelLivePages({
+    session_id: "s",
+    turn_id: "t",
+    effect_id: "e",
+    revision: 1,
+    offset: 0,
+    status: { state: "streaming" },
+    pages: [records],
+    eventCount: records.length,
+  });
+  const reconciler = new LiveTurnReconciler();
+  reconciler.applyLiveSnapshot(new ModelLiveDecoder().push(page), 0);
+  assert.deepEqual(reconciler.visibleLiveMessages(), [
+    { id: "live-e", role: "assistant", streaming: true, effectId: "e", turnId: "t", ...expected },
+  ]);
+});
+
+test("ModelLiveDecoder reassembles multi-page part splits, incremental event offsets, and reconciles Committed/Abandoned with zero drop or ghosting", () => {
   const decoder = new ModelLiveDecoder();
   const reconciler = new LiveTurnReconciler();
 
@@ -237,51 +177,28 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
   const turn_id = "turn-live-1";
   const effect_id = "effect-live-1";
 
-  // 1. Revision 1: Initial chunked streaming events (unaligned length so offset % 3 !== 0!).
-  const eventsRev1 = [
-    {
-      elapsedMs: 5,
-      event: { type: "content_started", index: 0, content: { type: "reasoning" } },
-    },
-    {
-      elapsedMs: 12,
-      event: {
-        type: "content_delta",
-        index: 0,
-        delta: { type: "reasoning", text: "Analyzing invariants..." },
-      },
-    },
-    {
-      elapsedMs: 20,
-      event: { type: "content_finished", index: 0 },
-    },
-    {
-      elapsedMs: 25,
-      event: { type: "content_started", index: 1, content: { type: "text" } },
-    },
-    {
-      elapsedMs: 30,
-      event: {
-        type: "content_delta",
-        index: 1,
-        delta: { type: "text", text: "Hello, world! " },
-      },
-    },
+  // 1. Revision 1: Initial packed JSON streaming events (5 original events).
+  const rev1Records = [
+    { k: "event", t: 5, e: { type: "content_started", index: 0, content: { type: "reasoning" } } },
+    { k: "reasoning", i: 0, t0: 12, s: ["Analyzing invariants..."] },
+    { k: "event", t: 20, e: { type: "content_finished", index: 0 } },
+    { k: "event", t: 25, e: { type: "content_started", index: 1, content: { type: "text" } } },
+    { k: "text", i: 1, t0: 30, s: ["Hello, world! "] },
   ];
-  const rawRev1 = encodeCompactModelEvents(eventsRev1);
   const pagesRev1 = buildModelLivePages({
     session_id,
     turn_id,
     effect_id,
     revision: 1,
-    rawPrefix: rawRev1,
-    eventCount: eventsRev1.length,
+    pages: [rev1Records],
+    eventCount: 5,
     offset: 0,
     status: { state: "streaming" },
+    encoded_bytes: 5000,
   });
   assert.equal(pagesRev1.length, 1);
 
-  const snap1 = decoder.push(...pagesRev1[0]);
+  const snap1 = decoder.push(pagesRev1[0]);
   assert.ok(snap1);
   reconciler.applyLiveSnapshot(snap1, 0);
   assert.deepEqual(reconciler.visibleLiveMessages(), [
@@ -296,53 +213,35 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
     },
   ]);
 
-  // 2. Revision 2: Large multi-page append crossing RAW_CHUNK_BYTES (147,453 bytes) from non-zero offset!
-  const largeDelta = "A".repeat(RAW_CHUNK_BYTES + 2048);
-  const eventsRev2 = [
-    ...eventsRev1,
-    {
-      elapsedMs: 45,
-      event: {
-        type: "content_delta",
-        index: 1,
-        delta: { type: "text", text: largeDelta },
-      },
-    },
-    {
-      elapsedMs: 50,
-      event: { type: "content_finished", index: 1 },
-    },
-    {
-      elapsedMs: 55,
-      event: { type: "finished", reason: "stop" },
-    },
-  ];
-  const rawRev2 = encodeCompactModelEvents(eventsRev2);
+  // 2. Revision 2: Oversized single delta split across 2 pages via `text_part` (`more: true -> false`), anchored at offset=5!
+  const partA = "A".repeat(150_000);
+  const partB = "B".repeat(50_000);
   const pagesRev2 = buildModelLivePages({
     session_id,
     turn_id,
     effect_id,
     revision: 2,
-    rawPrefix: rawRev2,
-    eventCount: eventsRev2.length,
-    offset: rawRev1.byteLength,
+    pages: [
+      [{ k: "text_part", i: 1, t: 45, s: partA, more: true }],
+      [
+        { k: "text_part", i: 1, t: 45, s: partB, more: false },
+        { k: "event", t: 50, e: { type: "content_finished", index: 1 } },
+        { k: "event", t: 55, e: { type: "finished", reason: "stop" } },
+      ],
+    ],
+    eventCount: 8,
+    offset: 5,
     status: { state: "streaming" },
+    encoded_bytes: 210_000,
   });
-  assert.ok(pagesRev2.length >= 2, `expected multi-page suffix, got ${pagesRev2.length}`);
+  assert.equal(pagesRev2.length, 2);
 
-  let snap2 = null;
-  for (let i = 0; i < pagesRev2.length; i++) {
-    const res = decoder.push(...pagesRev2[i]);
-    if (i < pagesRev2.length - 1) {
-      assert.equal(res, null, "intermediate page must not emit partial snapshot");
-    } else {
-      snap2 = res;
-    }
-  }
+  assert.equal(decoder.push(pagesRev2[0]), null, "intermediate page must not emit partial snapshot");
+  const snap2 = decoder.push(pagesRev2[1]);
   assert.ok(snap2);
   assert.equal(snap1.blocks[1].text, "Hello, world! ");
   assert.equal(snap1.blocks[1].finished, false);
-  const expectedFullText = `Hello, world! ${largeDelta}`;
+  const expectedFullText = `Hello, world! ${partA}${partB}`;
   reconciler.applyLiveSnapshot(snap2, 0);
   assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
 
@@ -351,10 +250,16 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
   handoff.applyLiveSnapshot(snap2, 0);
   const [shown] = handoff.visibleLiveMessages();
   const [marker] = buildModelLivePages({
-    session_id, turn_id, effect_id, revision:3, rawPrefix:new Uint8Array(), eventCount:0, offset:0,
-    status:{state:"committed", fact_seq:19},
+    session_id,
+    turn_id,
+    effect_id,
+    revision: 3,
+    pages: [[]],
+    eventCount: 0,
+    offset: 0,
+    status: { state: "committed", fact_seq: 19 },
   });
-  const markerSnapshot = new ModelLiveDecoder().push(...marker);
+  const markerSnapshot = new ModelLiveDecoder().push(marker);
   handoff.applyLiveSnapshot(markerSnapshot, 0);
   assert.strictEqual(handoff.visibleLiveMessages()[0], shown);
   const lateSubscriber = new LiveTurnReconciler();
@@ -363,20 +268,21 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
   handoff.markDurableSettled(effect_id);
   assert.deepEqual(handoff.visibleLiveMessages(), []);
 
-  // 3. Revision 3: Status-only transition to `Committed { fact_seq: 19 }` (0 new bytes, offset === rawRev2.byteLength).
+  // 3. Revision 3: Status-only transition to `Committed { fact_seq: 19 }` (0 new records, offset === 8).
   const pagesRev3 = buildModelLivePages({
     session_id,
     turn_id,
     effect_id,
     revision: 3,
-    rawPrefix: rawRev2,
-    eventCount: eventsRev2.length,
-    offset: rawRev2.byteLength,
+    pages: [[]],
+    eventCount: 8,
+    offset: 8,
     status: { state: "committed", fact_seq: 19 },
+    encoded_bytes: 210_000,
   });
   assert.equal(pagesRev3.length, 1);
-  assert.equal(pagesRev3[0][1].byteLength, 0);
-  const snap3 = decoder.push(...pagesRev3[0]);
+  assert.equal(pagesRev3[0].records.length, 0);
+  const snap3 = decoder.push(pagesRev3[0]);
   assert.ok(snap3);
   reconciler.applyLiveSnapshot(snap3, 0);
 
@@ -395,32 +301,20 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
   // 4. Reconnect mid-attempt + `Abandoned` attempt cleanup (ZERO ghosting!).
   decoder.resetForReconnect();
   const abandonedEffect = "effect-abandoned-2";
-  const partialEvents = [
-    {
-      elapsedMs: 1,
-      event: { type: "content_started", index: 0, content: { type: "text" } },
-    },
-    {
-      elapsedMs: 4,
-      event: {
-        type: "content_delta",
-        index: 0,
-        delta: { type: "text", text: "Transient retry partial..." },
-      },
-    },
-  ];
-  const rawPartial = encodeCompactModelEvents(partialEvents);
   const partialPages = buildModelLivePages({
     session_id,
     turn_id: "turn-2",
     effect_id: abandonedEffect,
     revision: 1,
-    rawPrefix: rawPartial,
-    eventCount: partialEvents.length,
+    pages: [[
+      { k: "event", t: 1, e: { type: "content_started", index: 0, content: { type: "text" } } },
+      { k: "text", i: 0, t0: 4, s: ["Transient retry partial..."] },
+    ]],
+    eventCount: 2,
     offset: 0,
     status: { state: "streaming" },
   });
-  reconciler.applyLiveSnapshot(decoder.push(...partialPages[0]), 19);
+  reconciler.applyLiveSnapshot(decoder.push(partialPages[0]), 19);
   assert.equal(reconciler.visibleLiveMessages().length, 1);
 
   const abandonPages = buildModelLivePages({
@@ -428,12 +322,12 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
     turn_id: "turn-2",
     effect_id: abandonedEffect,
     revision: 2,
-    rawPrefix: new Uint8Array(0),
+    pages: [[]],
     eventCount: 0,
     offset: 0,
     status: { state: "abandoned" },
   });
-  reconciler.applyLiveSnapshot(decoder.push(...abandonPages[0]), 19);
+  reconciler.applyLiveSnapshot(decoder.push(abandonPages[0]), 19);
   assert.equal(
     reconciler.visibleLiveMessages().length,
     0,
@@ -442,55 +336,49 @@ test("ModelLiveDecoder reassembles multi-page chunks, unaligned raw offsets, and
   decoder.finish();
 });
 
-test("live page admission uses the encoded prefix length and requires the final event count", () => {
-  const raw = new Uint8Array([0, 1, 0, 1, 65]);
-  const [first] = buildModelLivePages({session_id:"s", turn_id:"t", effect_id:"e", revision:1,
-    rawPrefix:raw, eventCount:1, offset:0, status:{state:"streaming"}});
-  const [header, bytes] = first;
-  assert.throws(() => new ModelLiveDecoder().push({...header, count:2, encoded_bytes:header.encoded_bytes-1},bytes), /capacity/);
-  assert.throws(() => new ModelLiveDecoder().push({...header, encoded_bytes:header.encoded_bytes+1},bytes), /reservation mismatch/);
-  assert.throws(() => new ModelLiveDecoder().push({...header, events:undefined},bytes), /event count/);
-  for (const size of [0, 1, 2, 3, RAW_CHUNK_BYTES-1, RAW_CHUNK_BYTES, RAW_CHUNK_BYTES+1]) {
-    let encoded = 64 + 4096;
-    for (let offset=0; offset<size; offset+=RAW_CHUNK_BYTES) {
-      const chunk = Buffer.alloc(Math.min(RAW_CHUNK_BYTES, size-offset));
-      encoded += chunk.toString("base64").length + 3;
-    }
-    assert.equal(computeEncodedLengthFromRaw(size), encoded);
-  }
+test("live page admission bounds decoded text against encoded_bytes and requires exact event count", () => {
+  const [first] = buildModelLivePages({
+    session_id: "s",
+    turn_id: "t",
+    effect_id: "e",
+    revision: 1,
+    pages: [[{ k: "text", i: 0, t0: 0, s: ["AAAAAAAAAA"] }]],
+    eventCount: 1,
+    offset: 0,
+    status: { state: "streaming" },
+    encoded_bytes: 5,
+  });
+  assert.throws(() => new ModelLiveDecoder().push(first), /capacity/);
+  assert.throws(() => new ModelLiveDecoder().push({ ...first, encoded_bytes: 5000, events: 2 }), /event count/);
+  assert.throws(() => new ModelLiveDecoder().push({ ...first, encoded_bytes: 5000, events: undefined }), /Invalid ModelLivePage/);
 });
 
 test("ModelLiveDecoder rejects out-of-order pages, non-monotonic revisions, and truncated multi-page EOF", () => {
   const decoder = new ModelLiveDecoder();
-  const events = [
-    { elapsedMs: 0, event: { type: "content_started", index: 0, content: { type: "text" } } },
-    {
-      elapsedMs: 1,
-      event: {
-        type: "content_delta",
-        index: 0,
-        delta: { type: "text", text: "X".repeat(RAW_CHUNK_BYTES + 100) },
-      },
-    },
-  ];
-  const raw = encodeCompactModelEvents(events);
   const pages = buildModelLivePages({
     session_id: "s1",
     turn_id: "t1",
     effect_id: "e1",
     revision: 1,
-    rawPrefix: raw,
-    eventCount: events.length,
+    pages: [
+      [
+        { k: "event", t: 0, e: { type: "content_started", index: 0, content: { type: "text" } } },
+        { k: "text_part", i: 0, t: 1, s: "X".repeat(100_000), more: true },
+      ],
+      [{ k: "text_part", i: 0, t: 1, s: "Y".repeat(60_000), more: false }],
+    ],
+    eventCount: 2,
     offset: 0,
     status: { state: "streaming" },
+    encoded_bytes: 170_000,
   });
   assert.equal(pages.length, 2);
 
   // Pushing page index 1 first is rejected.
-  assert.throws(() => decoder.push(...pages[1]), /Invalid ModelLivePage/);
+  assert.throws(() => decoder.push(pages[1]), /Invalid ModelLivePage/);
 
   // Pushing page 0 then calling finish() before page 1 is rejected as incomplete EOF.
   const partialDecoder = new ModelLiveDecoder();
-  assert.equal(partialDecoder.push(...pages[0]), null);
+  assert.equal(partialDecoder.push(pages[0]), null);
   assert.throws(() => partialDecoder.finish(), /Incomplete multi-page/);
 });

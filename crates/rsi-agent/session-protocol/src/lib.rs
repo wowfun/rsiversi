@@ -42,9 +42,9 @@ pub use permission::{ApprovalPromptPolicy, SessionPermission};
 mod model_attempt;
 mod queue;
 pub use model_attempt::{
-    MAXIMUM_MODEL_ATTEMPT_BYTES, MODEL_ATTEMPT_CHUNK_BYTES, MODEL_ATTEMPT_TERMINAL_RESERVE,
-    ModelAttemptBuilder, ModelAttemptLog, ModelAttemptPrefix, ModelEventCursor, ModelPrefixDecoder,
-    ScheduledModelRetry, with_trusted_durable_decode,
+    MAXIMUM_MODEL_ATTEMPT_BYTES, MODEL_ATTEMPT_TERMINAL_RESERVE, ModelAttemptBuilder,
+    ModelAttemptLog, ModelAttemptPrefix, ModelEventCursor, ModelLiveRecord, ModelPrefixDecoder,
+    ModelStreamRecord, ScheduledModelRetry, with_trusted_durable_decode,
 };
 pub use queue::*;
 mod program;
@@ -142,7 +142,7 @@ pub use resource::{
 };
 
 /// Exact durable format accepted by this pre-release implementation.
-pub const SESSION_FORMAT_VERSION: u32 = 52;
+pub const SESSION_FORMAT_VERSION: u32 = 53;
 /// Maximum bytes in one session, turn, effect, profile, or error-code identity.
 pub const MAXIMUM_AGENT_IDENTIFIER_BYTES: usize = 256;
 /// Maximum bytes in one Agent preset directory-segment identity.

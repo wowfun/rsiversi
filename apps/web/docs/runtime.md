@@ -63,11 +63,13 @@ The HTTP transport supplies serialized JSON directly to Fetch. For a caller
 that supplies encoded bytes, it snapshots the selected byte range once so a
 pre-admission epoch retry sends the original request.
 
-Live model pages and settled prefixes share the [compact event format](../../../crates/rsi-agent/session-protocol/README.md).
-The renderer appends UTF-8 text, reasoning and tool arguments to their indexed
-blocks directly. Initial conversation opens and earlier-page loads request the
+Live model pages and settled attempts share the [packed JSON stream format](../../../crates/rsi-agent/session-protocol/README.md).
+Live model updates travel as pure JSON `ModelLivePage` envelopes (`records`, no binary
+attachments) over `rsi-mux-v2` WebSocket Text frames, eliminating browser `TextDecoder`,
+Base64, and varint parsing while appending UTF-8 text, reasoning and tool arguments to
+their indexed blocks directly. Initial conversation opens and earlier-page loads request the
 server-derived `session/conversation-history/1/read` projection so opening a
-saved session performs zero main-thread Base64 chunk decoding. Session switches
+saved session performs zero main-thread transcript decoding. Session switches
 are fenced by a monotonic attachment generation and `AbortController` so stale
 in-flight replies from superseded sessions are aborted and discarded. In browser
 runtimes, live subscriptions (`interactions`, `model-observe`, `observe`, and
@@ -76,9 +78,8 @@ exact `(durable_seq, durable_control_seq)` watermarks so zero durable or live
 events during the snapshot-to-subscribe window are missed or duplicated, while
 immediate prompt submission and cancellation remain available right after first
 paint. Live snapshots own their blocks. The decoder admits each live page
-against the declared encoded prefix size and uses that same length to check the
-final page. Tag zero carries other events as JSON. The renderer accepts
-minimal unsigned varints within JavaScript's exact integer range.
+against the declared encoded prefix size and event offset and checks the final
+page count and reservation before publishing a snapshot.
 
 The mux retires an export subscription on completion, disconnect or handler
 failure. The export consumer owns cleanup of its file sink or native reservation.

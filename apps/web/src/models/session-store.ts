@@ -326,7 +326,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/55";
+export const SESSION_API = "rsi-session-api/56";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 export const FILES_API = "rsi-session-files/9";
@@ -1556,12 +1556,12 @@ export class WorkbenchController {
         );
         let observedFactSeq = durableSeq;
         this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
-          `/api/v2/${SESSION_API}/session/model-observe/3/stream`,
+          `/api/v2/${SESSION_API}/session/model-observe/4/stream`,
           { target, input: null },
           {
-            onItem: (wrapper, _json, bytes) => {
+            onItem: wrapper => {
               if (seq !== this.#selectionSeq || wrapper.body.purpose !== "conversation") return;
-              const snapshot = liveDecoder.push(wrapper.body, bytes);
+              const snapshot = liveDecoder.push(wrapper.body);
               if (snapshot && reconciler.applyLiveSnapshot(snapshot, observedFactSeq)) {
                 const liveEntries = reconciler.visibleLiveMessages();
                 this.store.setState(s => ({

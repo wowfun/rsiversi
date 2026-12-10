@@ -760,7 +760,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::ReadSummary, 1),
         (Operation::DiscardDraftInputs, 2),
         (Operation::MutateQueue, 3),
-        (Operation::ModelObserve, 3),
+        (Operation::ModelObserve, 4),
         (Operation::MessageStatus, 4),
     ];
     for (operation, version) in versions {

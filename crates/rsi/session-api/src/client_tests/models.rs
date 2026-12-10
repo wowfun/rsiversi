@@ -35,12 +35,11 @@ fn frames() -> Vec<(Value, Vec<u8>)> {
             prefix: builder.prefix(),
             status: ModelLiveStatus::Streaming,
         };
-        frames.extend(encoder.pages(&value).map(|(header, bytes)| {
-            (
-                envelope(serde_json::to_value(header).unwrap()),
-                bytes.to_vec(),
-            )
-        }));
+        frames.extend(
+            encoder
+                .pages(&value)
+                .map(|page| (envelope(serde_json::to_value(page).unwrap()), Vec::new())),
+        );
     }
     frames
 }

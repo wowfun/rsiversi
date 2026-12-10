@@ -233,44 +233,40 @@ loses its checkpoint. Explicit Session edges survive the cut.
 `MAXIMUM_LIVE_TURNS` bounds concurrent nonterminal Turns in one Session. Kernel
 admission and durable timing projections share this cardinality limit.
 
-Live prefix transport appends binary pages at an exact raw byte offset.
-`ModelPrefixDecoder` retains immutable compact blocks and a grammar cursor, validating
+Live prefix transport appends incremental JSON `ModelLiveRecord` pages at an exact
+original-event offset (`offset == prefix.event_count()`).
+`ModelPrefixDecoder` retains immutable packed records and a grammar cursor, validating
 only newly appended events. Each revision ends at an event boundary and declares
 the complete event count; gaps, rewrites, malformed events and overflow fail closed.
 The prefix decoder and complete attempt admission share the AI protocol's
 `LanguageStreamValidator`. Neither assembles a second copy of model content or
-computes the encoded weight of an output it will not retain. Complete admission
+computes Base64 inflation overhead. Complete admission
 still checks terminal grammar, including failed and incomplete evidence.
 
-The version-1 compact attempt stream contains unsigned minimal LEB128 time gaps,
-a byte tag, an index for delta tags, a minimal LEB128 payload length and payload.
-An event header fits in 26 bytes, including ten each for the time gap and
-payload length, five for the 32-bit index and one for the tag.
-Tag 0 carries canonical normalized event JSON; tags 1/2/3 carry UTF-8 text,
-reasoning or Tool-argument deltas. Canonical padded base64 blocks split the raw
-stream at 147,453 bytes; only the final block may be shorter. The durable
-decoder checks canonical padding, trailing bits and chunk boundaries on input.
-In-process attempts share raw immutable blocks. Event cursors and transport
-suffixes borrow those bytes directly at the first unread offset. JSON writers
-encode the requested bytes at the wire or persistence boundary.
-Readers preserve the original event index and elapsed time within its single settlement Fact.
-Durable and live admission check each structural record's canonical JSON.
-Replay decodes the admitted immutable bytes directly. A structural record
-within one block can be parsed from its borrowed slice. A record spanning
-blocks is gathered for decoding. The live admission cursor advances after
-the grammar accepts the record. Cross-language consumers use the Rust-owned fixtures.
+Format 53's version-2 compact attempt stream packs consecutive deltas of the same
+`(kind, index)` into typed UTF-8 JSON runs (`text`, `reasoning`, `tool_args`) carrying
+`i` (content block index), `t0` (first elapsed millisecond offset), optional `dt`
+(elapsed millisecond gaps for subsequent fragments), and `s` (non-empty ordered UTF-8
+fragments preserving exact stream boundaries), while structural non-delta events use
+`event` (`t`, `e`). No Base64 wrapping, custom binary varints, or secondary
+canonical-JSON byte re-serialization is used. In-process attempts share immutable
+`Arc<ModelStreamRecord>` entries across prefix snapshots, and sealing a durable attempt
+coalesces adjacent same-`(kind, index)` runs into minimal packed records for Zstd-friendly
+UTF-8 storage. Readers preserve the original event index and elapsed time within its
+single settlement Fact. Cross-language consumers decode the typed JSON records directly.
 
 The attempt builder checks stream grammar as events enter the accepted prefix.
 Sealing a local attempt reuses that validation. Deserializing an attempt checks
 the complete stored stream, including block order and terminal state.
 
 `ModelAttemptSettled` is the only durable language-output record. Its canonical
-version-1 compact stream preserves every accepted normalized event, original
+version-2 packed JSON stream preserves every accepted normalized event, original
 fragment boundary and elapsed millisecond offset. Text, reasoning and argument
-deltas use tagged UTF-8 records; other events use their exact normalized JSON.
-Unsigned integers use minimal varints. Canonical base64 blocks are at most
-256 KiB including JSON framing and are decoded incrementally. The complete
-settlement body is limited to 32 MiB, including 64 KiB reserved for a terminal
+deltas pack into typed UTF-8 runs; other events use their normalized `LanguageEvent`
+JSON. Live transport splits oversized single delta fragments across bounded `<= 256 KiB`
+UTF-8 JSON pages (`text_part` / `reasoning_part` / `tool_args_part` with `more: true`)
+and reassembles the exact original fragment boundary without binary attachments.
+The complete settlement body is limited to 32 MiB, including 64 KiB reserved for a terminal
 event. Capacity failure cancels the provider and settles the accepted prefix
 with `model_output.capacity`; it never silently drops evidence or authorizes
 tools. The existing 36 MiB Fact and 64 MiB Store transaction bounds remain.

@@ -1,61 +1,114 @@
-// Read-only fixture decoding of the Session protocol's compact v1 evidence.
+// Read-only fixture decoding of the Session protocol's version-2 packed JSON evidence.
 // Derived events never replace canonical Facts in hashes or Store operations.
 import assert from 'node:assert/strict';
-const rawBlock = (192 * 1024 - 4) / 4 * 3;
+
 const maximum = 32 * 1024 * 1024 - 4096;
-const utf8 = new TextDecoder('utf-8', {fatal: true});
+const structuralTypes = new Set([
+  'content_started',
+  'content_finished',
+  'usage',
+  'source',
+  'warning',
+  'finished',
+  'failed',
+]);
+const deltaKinds = {
+  text: 'text',
+  reasoning: 'reasoning',
+  tool_args: 'tool_arguments',
+};
+
 export function* attemptEvents(attempt) {
-  assert.deepEqual(Object.keys(attempt).filter(key => key !== 'scheduled_retry').sort(),
-    ['chunks', 'retain_context', 'v']);
-  assert.equal(attempt.v, 1); assert.equal(typeof attempt.retain_context, 'boolean');
-  assert(Array.isArray(attempt.chunks) && attempt.chunks.length > 0);
-  let size = 64;
-  const chunks = attempt.chunks.map((chunk, index) => {
-    assert.equal(typeof chunk, 'string'); assert(chunk.length + 3 <= 256 * 1024);
-    size += chunk.length + 3; assert(size <= maximum);
-    const data = Buffer.from(chunk, 'base64');
-    assert(data.length > 0); assert.equal(data.toString('base64'), chunk);
-    if (index + 1 < attempt.chunks.length) assert.equal(data.length, rawBlock);
-    return data;
-  });
-  const data = Buffer.concat(chunks); let offset = 0;
-  const byte = () => { assert(offset < data.length, 'truncated attempt'); return data[offset++]; };
-  function integer() {
-    let value = 0n;
-    for (let shift = 0n; shift < 70n; shift += 7n) {
-      const part = byte(); if (shift === 63n) assert(part <= 1);
-      value |= BigInt(part & 127) << shift;
-      if (part < 128) { assert(shift === 0n || part !== 0, 'nonminimal integer'); return value; }
+  assert(attempt && typeof attempt === 'object' && !Array.isArray(attempt));
+  assert.deepEqual(
+    Object.keys(attempt).filter(key => key !== 'scheduled_retry').sort(),
+    ['records', 'retain_context', 'v'],
+  );
+  assert.equal(attempt.v, 2);
+  assert.equal(typeof attempt.retain_context, 'boolean');
+  assert(Array.isArray(attempt.records) && attempt.records.length > 0);
+  assert(Buffer.byteLength(JSON.stringify(attempt), 'utf8') <= maximum);
+
+  let elapsed = 0n;
+  let terminal = false;
+  let previousDeltaKey = null;
+
+  for (const record of attempt.records) {
+    assert(record && typeof record === 'object' && !Array.isArray(record));
+    const kind = record.k;
+    if (kind in deltaKinds) {
+      assert.deepEqual(
+        Object.keys(record).filter(key => key !== 'dt').sort(),
+        ['i', 'k', 's', 't0'],
+      );
+      const { i, t0, s } = record;
+      const dt = record.dt ?? [];
+      assert(Number.isSafeInteger(i) && i >= 0 && i <= 0xffffffff);
+      assert(Number.isSafeInteger(t0) && t0 >= 0);
+      assert(Array.isArray(s) && s.length > 0);
+      assert(Array.isArray(dt) && dt.length === s.length - 1);
+      const deltaKey = `${kind}:${i}`;
+      assert.notEqual(previousDeltaKey, deltaKey, 'noncanonical uncoalesced delta run');
+      assert(!terminal, 'event after terminal');
+      const startElapsed = BigInt(t0);
+      assert(startElapsed >= elapsed, 'clock moved backwards');
+      elapsed = startElapsed;
+      const deltaType = deltaKinds[kind];
+      for (let idx = 0; idx < s.length; idx++) {
+        const text = s[idx];
+        assert.equal(typeof text, 'string');
+        if (idx > 0) {
+          const gap = dt[idx - 1];
+          assert(Number.isSafeInteger(gap) && gap >= 0);
+          elapsed += BigInt(gap);
+          assert(elapsed <= (1n << 64n) - 1n);
+        }
+        yield {
+          elapsed_ms: elapsed.toString(),
+          event: { type: 'content_delta', index: i, delta: { type: deltaType, value: text } },
+        };
+      }
+      previousDeltaKey = deltaKey;
+    } else if (kind === 'event') {
+      assert.deepEqual(Object.keys(record).sort(), ['e', 'k', 't']);
+      const { t, e } = record;
+      assert(Number.isSafeInteger(t) && t >= 0);
+      assert(e && typeof e === 'object' && structuralTypes.has(e.type));
+      assert(!terminal, 'event after terminal');
+      const nextElapsed = BigInt(t);
+      assert(nextElapsed >= elapsed, 'clock moved backwards');
+      elapsed = nextElapsed;
+      terminal = e.type === 'finished' || e.type === 'failed';
+      previousDeltaKey = null;
+      yield { elapsed_ms: elapsed.toString(), event: e };
+    } else {
+      assert.fail(`unknown attempt record kind: ${String(kind)}`);
     }
-    assert.fail('invalid integer');
-  }
-  let elapsed = 0n; let terminal = false;
-  while (offset < data.length) {
-    assert(!terminal, 'event after terminal'); elapsed += integer(); assert(elapsed <= (1n << 64n) - 1n);
-    const tag = byte(); assert(tag <= 3);
-    const index = tag ? integer() : 0n; assert(index <= 0xffffffffn);
-    const length = integer(); assert(length <= BigInt(maximum) && BigInt(offset) + length <= BigInt(data.length));
-    const text = utf8.decode(data.subarray(offset, offset + Number(length))); offset += Number(length);
-    const event = tag ? {type:'content_delta', index:Number(index), delta:{type:['text','reasoning','tool_arguments'][tag-1],value:text}} : JSON.parse(text);
-    if (!tag) {
-      assert(['content_started','content_finished','usage','source','warning','finished','failed'].includes(event.type));
-      // The Rust serializer uses exact u64 values. Do not round unrepresentable evidence.
-      assert.equal(JSON.stringify(event), text, 'noncanonical or inexact JSON event');
-    }
-    terminal = event.type === 'finished' || event.type === 'failed';
-    yield {elapsed_ms: elapsed.toString(), event};
   }
   assert(terminal, 'missing attempt terminal');
 }
+
 export function* modelEvents(facts) {
   for (const fact of facts) {
     if (fact.type !== 'model_attempt_settled') continue;
     let event_index = 0;
     for (const record of attemptEvents(fact.attempt)) {
-      yield {type:'attempt_event', seq:fact.seq, turn_id:fact.turn_id, effect_id:fact.effect_id, purpose:fact.purpose, event_index:event_index++, ...record};
+      yield {
+        type: 'attempt_event',
+        seq: fact.seq,
+        turn_id: fact.turn_id,
+        effect_id: fact.effect_id,
+        purpose: fact.purpose,
+        event_index: event_index++,
+        ...record,
+      };
     }
   }
 }
+
 export function assistantText(facts) {
-  return [...modelEvents(facts)].filter(record => record.purpose === 'conversation' && record.event.type === 'content_delta' && record.event.delta.type === 'text').map(record => record.event.delta.value).join('');
+  return [...modelEvents(facts)]
+    .filter(record => record.purpose === 'conversation' && record.event.type === 'content_delta' && record.event.delta.type === 'text')
+    .map(record => record.event.delta.value)
+    .join('');
 }

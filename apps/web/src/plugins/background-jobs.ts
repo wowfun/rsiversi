@@ -201,7 +201,7 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, target: s
     try {
       // BackgroundJobs is bit 5 in the Session surface view.
       stop = mux.subscribe<{ source: string; stopped?: boolean; body: Job[] }>(
-        `/api/v2/${SESSION_API}/session/surface-observe/3/stream`,
+        `/api/v2/${SESSION_API}/session/surface-observe/4/stream`,
         {target, input:{sources: 1 << 5, cursor:{control_seq:0, fact_seq:0}}},
         {
           onItem: frame => {
