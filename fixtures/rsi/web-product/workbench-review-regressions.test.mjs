@@ -163,7 +163,14 @@ const mockMux = {
       })), incomplete: false}};
     }
     rpcLog.push({ path, req });
-    if (path.endsWith("/session/is-host-owner/1/read")) return {target:req.target, body:true};
+    if (path.endsWith("/session/is-host-owner/1/read")) return {target:req.target, body:window.__E2E__.owner !== false};
+    if (path.endsWith("/session/commands/2/read")) return {target:req.target, body:{revision:{kind:"durable",control_seq:12},
+      commands:[{id:"rsi.plan-policy.command",name:"plan",description:"Plan",draft_safe:true,
+        composer_input:{kind:"text",hint:"[off|message]",attachments:true}}]}};
+    if (path.endsWith("/session/execute-command/3/mutation")) {
+      if (window.__E2E__.rejectCommand) throw new Error("The command revision changed");
+      return {target:req.target, body:{command:req.input.command,request_id:req.input.request_id}};
+    }
     if (path.endsWith("/session/stop-background-job/1/mutation")) return {target:req.target, body:null};
     if (path.endsWith("/mcp-configuration/status/1/read")) return {
       settings_pending: false, fresh_ready: true, fresh_error: null, servers: [],
@@ -1227,7 +1234,7 @@ window.__E2E__ = {
 
     const jobStreamCounts = await page.evaluate(() => {
       const {controller, streams} = window.__E2E__;
-      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/4/stream') && s.req.input.sources === 32).length;
+      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/4/stream')).map(s => s.req.input.sources);
       const previous = controller.store.getSnapshot();
       controller.store.setState(s => ({...s,activeSummary:{...s.activeSummary,draftKind:'local'}}));
       const draft = count();
@@ -1238,10 +1245,66 @@ window.__E2E__ = {
       controller.store.setState(() => previous);
       return [draft, published, offline, count()];
     });
-    assert.deepEqual(jobStreamCounts, [0,1,0,1]);
+    assert.deepEqual(jobStreamCounts, [[8],[40],[],[40]]);
+    const sendPlan = (enabled, cursor = {kind:'durable',control_seq:12,fact_seq:99}) =>
+      page.evaluate(({enabled,cursor}) => {
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
+        stream.handlers.onItem({target:stream.req.target,source:'projections',body:{cursor,entries:[
+          {producer:'rsi.plan-policy.view',content:{kind:'value',value:{enabled}}}]}});
+      }, {enabled,cursor});
+    const planOutlet = page.locator('[data-slot="conversation.input.plan"]');
+    const leavePlan = planOutlet.getByRole('button', {name: locale === 'en' ? 'Leave plan mode' : '退出计划模式'});
+    assert(await planOutlet.isHidden());
+    await sendPlan(true);
+    await leavePlan.waitFor();
+    await page.evaluate(() => {
+      window.__E2E__.removePlan = window.__E2E__.app.slots.forGeneration('mode@1','mode').register({
+        id:'plan',slot:'conversation.input.plan',order:0,render(el) { el.textContent = 'Custom plan'; },
+      });
+    });
+    await planOutlet.getByText('Custom plan').waitFor();
+    await page.evaluate(() => window.__E2E__.removePlan());
+    await leavePlan.focus();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'plan-'+locale+'.png')});
+    await leavePlan.press('Enter');
+    assert.equal(await leavePlan.getAttribute('aria-disabled'), 'true');
+    const invocation = await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req);
+    assert.equal(invocation.target, 'sess_a');
+    assert.deepEqual(invocation.input, {command:'rsi.plan-policy.command', request_id:invocation.input.request_id,
+      expected_revision:{kind:'durable',control_seq:12},arguments:'off'});
+    await sendPlan(false);
+    assert(await planOutlet.isHidden());
+    assert(await prompt.evaluate(el => el === document.activeElement));
+    const setConnected = connected => page.evaluate(value => window.__E2E__.controller.store.setState(s => ({...s,connected:value})), connected);
+    await setConnected(false);
+    await page.evaluate(() => { window.__E2E__.owner = false; });
+    await setConnected(true);
+    await sendPlan(true);
+    await planOutlet.getByText(locale === 'en' ? 'Plan mode' : '计划模式', {exact:true}).filter({visible:true}).waitFor();
+    assert(await leavePlan.isHidden());
+    await setConnected(false);
+    await page.evaluate(() => { window.__E2E__.owner = true; });
+    await setConnected(true);
+
+    await prompt.fill('/plan');
+    await page.getByRole('option', {name:/\/plan\b/}).click();
+    const cmdPill = page.locator('[data-command-pill="plan"]');
+    await cmdPill.waitFor();
+    await prompt.fill('Keep this command');
+    await page.evaluate(() => { window.__E2E__.rejectCommand = true; });
+    const sendCommand = page.locator('[data-action="send-prompt"]');
+    await sendCommand.click();
+    await page.getByText('The command revision changed', {exact:true}).waitFor();
+    assert.equal(await prompt.inputValue(), 'Keep this command');
+    assert(await cmdPill.isVisible());
+    await page.evaluate(() => { window.__E2E__.rejectCommand = false; window.__E2E__.controller.clearError(); });
+    await sendCommand.click();
+    await cmdPill.waitFor({state:'hidden'});
+    assert.equal(await prompt.inputValue(), '');
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req.input.command), 'rsi.plan-policy.command');
     const emitJobs = rows => page.evaluate(items => {
       const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
-      if (stream.req.input.sources !== 32) throw new Error('Expected a background-jobs-only subscription');
+      if (stream.req.input.sources !== 40) throw new Error('Expected a shared projection and job subscription');
       stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
     }, rows);
     const runningJob = {id:'job-progress',origin:'effect-1',name:'Preparing the report',status:'running',started_ms:100,finished_ms:null,output_retained:false};
@@ -1252,7 +1315,7 @@ window.__E2E__ = {
     await badge.press('Enter');
     assert.equal(await page.locator('[data-section="background-jobs"]').evaluate(el => el === document.activeElement), true);
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s =>
-      s.path.endsWith('/session/surface-observe/4/stream') && s.req.input.sources === 32).length), 1);
+      s.path.endsWith('/session/surface-observe/4/stream') && s.req.input.sources === 40).length), 1);
     const schedules = page.getByRole('region', {name:locale === 'en' ? 'Scheduled reminders' : '计划提醒'});
     const workflows = page.getByRole('region', {name:locale === 'en' ? 'Conversation workflows' : '会话工作流'});
     await workflows.getByText('Workflow history is unavailable').waitFor();
@@ -1498,7 +1561,7 @@ window.__E2E__ = {
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.deepEqual(await page.evaluate(() => [...window.__E2E__.streams.values()]
       .filter(s => s.path.endsWith('/session/surface-observe/4/stream'))
-      .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 32]]);
+      .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 40]]);
     const command = page.locator('input[name="terminal-command"]');
     await command.fill('echo unfinished');
     const terminalDraft = await command.evaluate(input => {

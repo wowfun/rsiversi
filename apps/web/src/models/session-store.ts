@@ -772,6 +772,8 @@ class ComposerDraft {
   submitting = 0;
   creating: Promise<string | null> | null = null;
   retry: UncertainSubmission | null = null;
+  uncertainCommand?: {target:string; command:string; text:string; files:readonly PublishedFileRef[];
+    revision:CommandRevisionWire | null; requestId:string};
   error: string | null = null;
 
   get retained() {
@@ -2766,31 +2768,48 @@ export class WorkbenchController {
   }
 
   async executeSessionCommand(
-    commandName: string,
-    argumentsText: string,
+    command: string,
+    text: string,
     expectedRevision: CommandRevisionWire | null,
+    files: readonly PublishedFileRef[] = [],
   ): Promise<boolean> {
-    const snap = this.store.getSnapshot();
-    let target = snap.activeSessionId;
-    if (!target) {
-      target = await this.#materializeDraft(snap.activeWorkspaceId ?? undefined, snap.draft);
-      if (!target) return false;
-    }
+    const {activeSessionId, activeWorkspaceId, draft} = this.store.getSnapshot();
+    const target = activeSessionId ?? await this.#materializeDraft(activeWorkspaceId ?? undefined, draft);
+    if (!target || this.store.getSnapshot().activeSessionId !== target) return false;
+    const revision = expectedRevision ?? this.#commandRevision;
+    const retry = draft.uncertainCommand;
+    const sameCut = retry?.revision === revision || (retry?.revision?.kind === "draft" && revision?.kind === "draft"
+      ? retry.revision.revision === revision.revision : retry?.revision?.kind === "durable" && revision?.kind === "durable"
+        && retry.revision.control_seq === revision.control_seq);
+    const requestId = retry?.target === target && retry.command === command && retry.text === text && sameCut
+      && retry.files.length === files.length && files.every((file, i) => file === retry.files[i])
+      ? retry.requestId : `cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`;
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/execute-command/3/mutation`, {
-        target,
-        input: {
-          command: commandName,
-          request_id: `cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`,
-          expected_revision: expectedRevision ?? this.#commandRevision,
-          arguments: argumentsText,
-        },
+        target, input:{command, request_id:requestId, expected_revision:revision,
+          arguments:files.length ? {text, attachments:files.map(file => ({type:"file", file}))} : text},
       });
-      return true;
-    } catch (err) {
-      this.store.setState(s => ({ ...s, lastError: err instanceof Error ? err.message : String(err) }));
-      return false;
+    } catch (error) {
+      let accepted = false;
+      if (error instanceof MuxCallError && error.kind === "outcome_unknown") {
+        draft.uncertainCommand = {target, command, text, files, revision, requestId};
+        try {
+          const status = await this.mux.call<{body:{request_id:string; command:string} | null}>(
+            `/api/v2/${SESSION_API}/session/command-status/1/read`, {target, input:requestId});
+          accepted = status.body?.request_id === requestId && status.body.command === command;
+        } catch { /* Keep the same invocation for an explicit retry. */ }
+      } else if (draft.uncertainCommand?.requestId === requestId) {
+        delete draft.uncertainCommand;
+      }
+      if (!accepted) {
+        if (this.store.getSnapshot().activeSessionId === target) {
+          this.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
+        }
+        return false;
+      }
     }
+    if (draft.uncertainCommand?.requestId === requestId) delete draft.uncertainCommand;
+    return true;
   }
 
   async compactActiveSession(): Promise<boolean> {

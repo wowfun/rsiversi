@@ -135,6 +135,11 @@ one roster subscription. Opening an individual job observes its output until
 the row closes or leaves the view. The Host owner can request a stop for a
 running job with a current execution origin. Job status comes from the roster.
 
+The composer's session-scoped Plan outlet shows the active Session's projected
+mode. The Host owner can leave Plan mode at the displayed revision. Drafts
+observe projections alone. After publication the same stream carries the job
+roster. A changed or disconnected Session releases its observations.
+
 The Review pane opens the most recently accepted comparison in the active
 conversation. A pending capture shows its status until the user refreshes.
 The pane shows omissions alongside partial file lists. A finished comparison

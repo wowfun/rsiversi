@@ -787,3 +787,9 @@ capability badges (`Vision`, `Reasoning`, `Tools`, context window),
 `overscroll-behavior: contain`, coordinate backdrop light-dismiss fallback, and
 `25%–400%` zoom controls) wired to composer image thumbnails, sent message
 images, and standalone Markdown images.
+
+
+A selected Session command displays its catalog name and invokes its registered
+ID at the catalog revision. Commands accepting files receive the staged file
+references in order. A failed submission preserves the command and its input.
+A successful receipt clears only the submitted attachments and untouched text.

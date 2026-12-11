@@ -1,26 +1,12 @@
-import { createStore } from "../kernel/store.ts";
+import { isActiveJob, type Job, type SessionObservations } from "../models/session-observations.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { decodeBase64Strict } from "../models/model-live.ts";
 import { SESSION_API, stripTerminalAnsiChunk } from "../models/session-store.ts";
 
-interface Job {
-  id: string;
-  origin: string | null;
-  name: string;
-  status: "running" | "stopping" | "completed" | "failed" | "outcome_unknown" | "cancelled";
-  started_ms: number;
-  finished_ms: number | null;
-  output_retained: boolean;
-}
-
 type Tail = {base64: string; truncated: boolean};
 type Sample = {status: Job["status"]; stdout: Tail; stderr: Tail};
 type Row = {node: HTMLLIElement; heading: HTMLElement; name: HTMLElement; state: HTMLElement; job: Job; stop?: HTMLButtonElement};
-
-function live(status: Job["status"]) {
-  return status === "running" || status === "stopping";
-}
 
 function openOutput(row: Row, mux: MuxClient, target: string) {
   const doc = row.node.ownerDocument;
@@ -49,7 +35,7 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
           const stdout = renderTail(body.stdout);
           const stderr = renderTail(body.stderr);
           text.textContent = stdout && stderr && !stdout.endsWith("\n") ? stdout + "\n" + stderr : stdout + stderr;
-          terminal = !live(body.status);
+          terminal = !isActiveJob(body.status);
           notice.textContent = body.stdout.truncated || body.stderr.truncated ? t("tasks.outputGap") :
             text.textContent ? "" : t(terminal ? "tasks.emptyOutput" : "tasks.waitingOutput");
         },
@@ -65,52 +51,8 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
   };
 }
 
-type Roster = {active: Job[]; finished: Job[]; error?: string};
-export function observeSessionJobs(mux: MuxClient, target: string) {
-  const state = createStore<Roster | null>(null);
-  let stop: (() => void) | undefined;
-  const failed = (error: string) => state.setState({active: [], finished: [], error});
-  function connect() {
-    stop?.();
-    state.setState(null);
-    try {
-      stop = mux.subscribe<{source: string; stopped?: boolean; body: Job[]}>(
-        `/api/v2/${SESSION_API}/session/surface-observe/4/stream`,
-        {target, input:{sources: 1 << 5, cursor:{control_seq:0, fact_seq:0}}},
-        {
-          onItem: frame => {
-            if (frame.stopped || frame.source !== "background_jobs") return failed(t("tasks.jobsStopped"));
-            const active: Job[] = [], finished: Job[] = [];
-            for (const job of frame.body) (live(job.status) ? active : finished).push(job);
-            active.sort((a, b) => b.started_ms - a.started_ms);
-            finished.sort((a, b) => (b.finished_ms ?? b.started_ms) - (a.finished_ms ?? a.started_ms));
-            state.setState({active, finished});
-          },
-          onError: error => failed(error.message),
-          onEnd: () => { if (!state.getSnapshot()?.error) failed(t("tasks.jobsStopped")); },
-        },
-      );
-    } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
-  }
-  function disconnect() {
-    stop?.();
-    stop = undefined;
-  }
-  return {target, state, retry: connect, dispose: disconnect,
-    setAvailable(available: boolean) {
-      if (available && !stop) connect();
-      else if (!available && stop) { disconnect(); state.setState(null); }
-    },
-  };
-}
-
-export type SessionJobs = ReturnType<typeof observeSessionJobs>;
-
-export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: SessionJobs) {
+export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: SessionObservations) {
   const {target} = roster;
-  const reads = new AbortController();
-  let canStop: boolean | undefined;
-  let checkingOwner = false;
   const doc = root.ownerDocument;
   const region = doc.createElement("section");
   region.className = "rsi-tasks-section";
@@ -132,7 +74,7 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
     closeOutput = undefined;
   }
   function jobRow(job: Job) {
-    const observable = Boolean(job.origin) && (live(job.status) || job.output_retained);
+    const observable = Boolean(job.origin) && (isActiveJob(job.status) || job.output_retained);
     let row = mounted.get(job.id);
     if (!row || row.job.origin !== job.origin || (row.heading.tagName === "BUTTON") !== observable) {
       if (row) {
@@ -167,7 +109,7 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
     if (row.name.textContent !== job.name) row.name.textContent = job.name;
     const status = t(`tasks.${job.status}`);
     if (row.state.textContent !== status) row.state.textContent = status;
-    if (canStop && job.status === "running" && job.origin) {
+    if (roster.owner.getSnapshot() && job.status === "running" && job.origin) {
       if (!row.stop) {
         const button = doc.createElement("button");
         button.type = "button";
@@ -245,7 +187,7 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
     }
   }
   function refresh() {
-    const snapshot = roster.state.getSnapshot();
+    const snapshot = roster.jobs.getSnapshot();
     const activeJobs = snapshot?.active ?? [];
     const settled = snapshot?.finished ?? [];
     const firstFinished = finished.hidden;
@@ -259,18 +201,11 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: S
     region.setAttribute("aria-busy", String(snapshot === null));
     retry.hidden = !snapshot?.error;
     if (snapshot?.error) notice.textContent = snapshot.error;
-    if (canStop === undefined && !checkingOwner && activeJobs.some(job => job.status === "running" && job.origin)) {
-      checkingOwner = true;
-      void mux.call<{body:boolean}>(`/api/v2/${SESSION_API}/session/is-host-owner/1/read`,
-        {target, input:null}, reads.signal).then(reply => {
-          if (reads.signal.aborted) return;
-          canStop = reply.body;
-          if (canStop) refresh();
-        }).catch(() => {}).finally(() => { checkingOwner = false; });
-    }
+    if (activeJobs.some(job => job.status === "running" && job.origin)) roster.requestOwner();
   }
   retry.onclick = () => { notice.textContent = ""; roster.retry(); };
-  const unsubscribe = roster.state.subscribe(refresh);
+  const unsubscribe = roster.jobs.subscribe(refresh);
+  const unsubscribeOwner = roster.owner.subscribe(refresh);
   refresh();
-  return () => { unsubscribe(); reads.abort(); collapse(); };
+  return () => { unsubscribe(); unsubscribeOwner(); collapse(); };
 }

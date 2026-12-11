@@ -1,7 +1,8 @@
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { SESSION_API } from "../models/session-store.ts";
-import { mountBackgroundJobs, type SessionJobs } from "./background-jobs.ts";
+import { mountBackgroundJobs } from "./background-jobs.ts";
+import type { SessionObservations } from "../models/session-observations.ts";
 
 interface ScheduleGroup {
   archived: boolean;
@@ -21,7 +22,7 @@ interface Run {
 type Cursor = object | null;
 type Rows = { items: { label: string; status: string }[]; next: Cursor };
 
-export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionJobs | undefined) {
+export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObservations | undefined) {
   const target = roster?.target;
   const reads = new AbortController();
   const doc = root.ownerDocument;

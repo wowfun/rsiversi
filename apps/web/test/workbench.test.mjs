@@ -56,6 +56,31 @@ test("sending during an upload retains the draft and publishes the completed fil
   controller.dispose();
 });
 
+test("session commands reconcile lost receipts and keep the exact invocation when retried", async () => {
+  const calls = [];
+  let mode = "missing";
+  const controller = new WorkbenchController({
+    onStatusChange:() => () => {}, close() {},
+    async call(path, req) {
+      if (path.endsWith("/execute-command/3/mutation")) {
+        calls.push(req.input);
+        throw new MuxCallError("outcome_unknown", "Receipt lost");
+      }
+      assert(path.endsWith("/command-status/1/read"));
+      return {body:mode === "accepted" ? {command:"rsi.plan-policy.command",request_id:req.input} : null};
+    },
+  });
+  controller.store.setState(s => ({...s, activeSessionId:"session"}));
+  const file = {id:"a".repeat(64),bytes:1,name:"plan.txt"};
+  const submit = () => controller.executeSessionCommand("rsi.plan-policy.command", "Read", {kind:"draft",revision:3}, [file]);
+  assert.equal(await submit(), false);
+  mode = "accepted";
+  assert.equal(await submit(), true);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.deepEqual(calls[0].arguments, {text:"Read",attachments:[{type:"file",file}]});
+  controller.dispose();
+});
+
 test("rapid composer preference edits use the preceding accepted revision", async () => {
   let observer;
   const writes = [];

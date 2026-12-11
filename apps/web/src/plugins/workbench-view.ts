@@ -14,7 +14,7 @@ import {
 } from "../features/conversation/process-folding.ts";
 import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
 import { createImageLightbox } from "../features/conversation/image-lightbox.ts";
-import { createRichComposer } from "../features/composer/rich-composer.ts";
+import { createRichComposer, type CommandClaim } from "../features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
   serializePromptWithQuotes,
@@ -27,7 +27,7 @@ import { sidebarPanels } from "./sidebar-panels.ts";
 import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
-import { observeSessionJobs, type SessionJobs } from "./background-jobs.ts";
+import { observeSession, type SessionObservations } from "../models/session-observations.ts";
 import { renderReviewLines } from "./review-lines.ts";
 import { mountWorkspaceFiles, type WorkspaceFilesMutationHost } from "./workspace-files.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
@@ -647,6 +647,7 @@ export function mountWorkbenchApp(
 
   let recalledSeq: number | undefined;
   let replacingPrompt = false;
+  let submittingCommand: CommandClaim | undefined;
   let updateSendButton = () => {};
   const edited = () => {
     recalledSeq = undefined;
@@ -701,7 +702,7 @@ export function mountWorkbenchApp(
       }
     },
     onExecuteBareCommand: (cmd, rev) => {
-      void controller.executeSessionCommand(cmd.name, "", rev);
+      void controller.executeSessionCommand(cmd.id, "", rev);
     },
     onEdited: edited,
   });
@@ -712,12 +713,26 @@ export function mountWorkbenchApp(
     const refs = state.draft.references.getSnapshot();
     const hasQuotes = quotePreview.getQuotes().length > 0;
     const hasClaim = Boolean(suggestions.getCommandClaim());
-    sendBtn.disabled = uploading > 0
+    sendBtn.disabled = submittingCommand !== undefined && submittingCommand === suggestions.getCommandClaim() || uploading > 0
       || (!files.length && !refs.length && !hasQuotes && !hasClaim && !/\S/.test(promptInput.value));
     alternateSend.hidden = !state.activeSessionRunning || sendBtn.disabled;
   };
 
+  const planStrip = doc.createElement("div");
+  planStrip.className = "rsi-plan-mode";
+  const planLabel = doc.createElement("span");
+  const leavePlan = doc.createElement("button");
+  leavePlan.type = "button";
+  leavePlan.className = "rsi-plan-chip";
+  const planButtonLabel = doc.createTextNode("");
+  leavePlan.append(planButtonLabel, icon(doc, "close"));
+  planStrip.append(planLabel, leavePlan);
+  const planOutlet = doc.createElement("div");
+  const planSlot = composition.handles["conversation.input.plan"]?.mountOutlet(planOutlet, {fallback:planStrip});
+  if (planSlot) planSlot.show(false);
+  else { planOutlet.append(planStrip); planOutlet.hidden = true; }
   composerForm.append(
+    planOutlet,
     quotePreview.quoteStrip,
     suggestions.tokenBar,
     attachmentStrip,
@@ -979,10 +994,20 @@ export function mountWorkbenchApp(
         }));
         return;
       }
-      const argsText = promptInput.value.trim();
-      suggestions.clearCommandClaim();
-      setDraft("");
-      void controller.executeSessionCommand(claim.name, argsText, claim.revision);
+      const text = promptInput.value;
+      submittingCommand = claim;
+      updateSendButton();
+      void controller.executeSessionCommand(claim.id, text.trim(), claim.revision, files).then(accepted => {
+        if (submittingCommand === claim) submittingCommand = undefined;
+        if (accepted) {
+          if (files.length) state.draft.media.setState(s => ({...s, files:s.files.filter(file => !files.includes(file))}));
+          if (suggestions.getCommandClaim() === claim) {
+            suggestions.clearCommandClaim();
+            if (promptInput.value === text) setDraft("");
+          }
+        }
+        updateSendButton();
+      });
       return;
     }
     const quotes = [...quotePreview.getQuotes()];
@@ -1380,10 +1405,43 @@ export function mountWorkbenchApp(
     dock.selectRightTab({kind:"builtin", tab:"tasks"});
     rightAside.querySelector<HTMLElement>('[data-section="background-jobs"]')?.focus();
   };
-  let jobs: SessionJobs | undefined;
-  let unsubscribeJobs: (() => void) | undefined;
+  let observations: SessionObservations | undefined;
+  let unsubscribeObservations: (() => void) | undefined;
+  let leaving: SessionObservations | undefined;
+  function updatePlanMode() {
+    const active = Boolean(observations?.plan.getSnapshot());
+    if (!active && planOutlet.contains(doc.activeElement)) promptInput.focus();
+    if (active === planOutlet.hidden) {
+      if (planSlot) planSlot.show(active);
+      else planOutlet.hidden = !active;
+    }
+    if (!active) {
+      leaving = undefined;
+      return;
+    }
+    planLabel.textContent = t("composer.planActive");
+    planButtonLabel.data = t("composer.planActive");
+    leavePlan.setAttribute("aria-label", t("composer.leavePlan"));
+    leavePlan.title = t("composer.leavePlan");
+    leavePlan.hidden = observations?.owner.getSnapshot() !== true;
+    planLabel.hidden = !leavePlan.hidden;
+    leavePlan.setAttribute("aria-disabled", String(leaving === observations));
+    observations?.requestOwner();
+  }
+  leavePlan.onclick = async () => {
+    const current = observations;
+    const revision = current?.plan.getSnapshot();
+    if (!current || !revision || leaving === current) return;
+    leaving = current;
+    updatePlanMode();
+    const accepted = await controller.executeSessionCommand("rsi.plan-policy.command", "off", revision);
+    if (!accepted && leaving === current) {
+      leaving = undefined;
+      updatePlanMode();
+    }
+  };
   function updateJobCount() {
-    const count = jobs?.state.getSnapshot()?.active.length ?? 0;
+    const count = observations?.jobs.getSnapshot()?.active.length ?? 0;
     if (!count && doc.activeElement === jobsButton) {
       topbar.querySelector<HTMLButtonElement>('[data-action="conversation-actions"]')?.focus();
     }
@@ -1393,24 +1451,31 @@ export function mountWorkbenchApp(
       if (jobsButton.textContent !== label) jobsButton.textContent = label;
     }
   }
-  function jobsFor(sessionId: string | null) {
-    if ((jobs?.target ?? null) !== sessionId) {
-      unsubscribeJobs?.();
-      jobs?.dispose();
-      jobs = sessionId ? observeSessionJobs(controller.mux, sessionId) : undefined;
-      unsubscribeJobs = jobs?.state.subscribe(updateJobCount);
+  function observationsFor(sessionId: string | null) {
+    if ((observations?.target ?? null) !== sessionId) {
+      unsubscribeObservations?.();
+      observations?.dispose();
+      observations = sessionId ? observeSession(controller.mux, sessionId) : undefined;
+      if (observations) {
+        const stopJobs = observations.jobs.subscribe(updateJobCount);
+        const stopPlan = observations.plan.subscribe(updatePlanMode);
+        const stopOwner = observations.owner.subscribe(updatePlanMode);
+        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopOwner(); };
+      } else unsubscribeObservations = undefined;
+      updatePlanMode();
     }
-    return jobs;
+    return observations;
   }
-  function syncJobs(state: WorkbenchModelState) {
-    jobsFor(state.activeSessionId)?.setAvailable(state.connected && state.historyLoaded && !state.activeSummary?.draftKind);
+  function syncObservations(state: WorkbenchModelState) {
+    const scope = state.activeSummary?.draftKind ? "draft" : state.historyLoaded ? "published" : null;
+    observationsFor(state.activeSessionId)?.setScope(state.connected ? scope : null);
   }
 
   const renderTopbar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
 
-    syncJobs(state);
+    syncObservations(state);
     updateJobCount();
     topbar.replaceChildren();
     const showNavigation = dockState.isCompactViewport && !dockState.leftOpen;
@@ -2925,7 +2990,7 @@ export function mountWorkbenchApp(
       return;
     }
     if (tab.kind === "builtin" && tab.tab === "tasks") {
-      secondaryDispose = mountTasks(container, controller.mux, jobsFor(state.activeSessionId));
+      secondaryDispose = mountTasks(container, controller.mux, observationsFor(state.activeSessionId));
       return;
     }
     if (tab.kind === "builtin" && tab.tab === "files" && state.activeSessionId) {
@@ -3193,7 +3258,7 @@ export function mountWorkbenchApp(
       const { activeSessionId: sessionId } = state;
       readPane = {
         tab: "tasks", sessionId, locale: localeStore.getSnapshot(),
-        dispose: mountTasks(content, controller.mux, jobsFor(sessionId)),
+        dispose: mountTasks(content, controller.mux, observationsFor(sessionId)),
       };
     }
 
@@ -3294,7 +3359,7 @@ export function mountWorkbenchApp(
     if (sessionChanged) renderTopbar();
     else {
       if (next.historyLoaded !== prevModel.historyLoaded || next.connected !== prevModel.connected ||
-          next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind) syncJobs(next);
+          next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind) syncObservations(next);
       if (next.activeSessionId && (next.sessions !== prevModel.sessions || next.activeSummary !== prevModel.activeSummary)) renderConversationTitle();
       if (next.activeSessionId && (next.activeWorkspace !== prevModel.activeWorkspace || next.activeWorkspaceId !== prevModel.activeWorkspaceId)) {
         sessionOpenInApp.refresh();
@@ -3499,6 +3564,7 @@ export function mountWorkbenchApp(
     renderLeftSidebar();
     renderTopbar();
     renderComposerLabels();
+    updatePlanMode();
     renderModelOptions();
     renderAttachments();
     renderErrorBanner();
@@ -3859,8 +3925,9 @@ export function mountWorkbenchApp(
       pluginWorkspace?.dispose();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();
-      unsubscribeJobs?.();
-      jobs?.dispose();
+      unsubscribeObservations?.();
+      observations?.dispose();
+      planSlot?.dispose();
       sessionOpenInApp.dispose();
       readPane?.dispose();
       secondaryDispose?.();

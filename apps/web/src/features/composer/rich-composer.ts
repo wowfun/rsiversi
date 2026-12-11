@@ -26,6 +26,7 @@ export interface FileReferenceCandidate {
 }
 
 export interface CommandClaim {
+  id: string;
   name: string;
   description: string;
   inputHint: string;
@@ -437,6 +438,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
     if (option.inputKind === "text") {
       commandClaim = {
+        id: option.id,
         name: option.name,
         description: option.description,
         inputHint: option.inputHint,

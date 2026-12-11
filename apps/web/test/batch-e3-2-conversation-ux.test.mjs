@@ -1072,6 +1072,7 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
   input.selectionStart = input.selectionEnd = 4;
   await composer.refresh();
   composer.keyDown({ key: "Enter", target: input, preventDefault() {} });
+  assert.equal(composer.getCommandClaim()?.id, "cmd_1");
   assert.equal(composer.getCommandClaim()?.name, "review");
   assert.equal(composer.getCommandClaim()?.acceptsAttachments, false);
   assert.ok(composer.tokenBar.querySelector('[data-command-pill="review"]'));

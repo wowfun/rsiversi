@@ -19,6 +19,10 @@ isolated temporary Service Host homes in Chromium.
   evidence report records it. Both consumers share one calculation.
   A marked publication holds its generation lease through verification and
   child restarts. Caller-owned build directories run without a lease helper.
+- `plan-mode-verify.mjs` exercises the owner composer against an isolated
+  native Host. It enters and leaves Plan mode in a draft, then checks the
+  published mode across reload and exits at the observed revision. Its receipt
+  records the model request count and the draft and published transitions.
 - **Local Launch & Recovery (`local-launch.mjs`)**:
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
   fragment stripping before in-place workbench mount at `/`, `HttpOnly` cookie session reuse

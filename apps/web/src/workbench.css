@@ -3210,6 +3210,32 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 
 /* Batch E3.2: Topbar actions, reading-width handles, SessionPanel, folding, turn rail, virtual sessions, rich composer, lightbox */
+.rsi-plan-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--rsi-text);
+  font-size: 13px;
+}
+.rsi-plan-mode > span, .rsi-plan-chip {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--rsi-surface-muted);
+  font-weight: 600;
+}
+.rsi-plan-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  border: 0;
+  cursor: pointer;
+}
+.rsi-plan-chip svg { width: 12px; height: 12px; }
+.rsi-plan-chip[aria-disabled="true"] { opacity: .6; cursor: default; }
 .rsi-session-jobs { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .rsi-turn-changes { width: fit-content; max-width: 100%; }
 .rsi-topbar-actions {
