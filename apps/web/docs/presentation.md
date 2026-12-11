@@ -211,7 +211,15 @@ or an older page follows the active filter. Clearing it restores the rows and
 their disclosure state. Leaving Trajectory clears the query.
 Trajectory presents message records in compact rows labelled by role. Activating
 a row reveals its full message and actions. Tool rows open their existing
-result disclosure. Assistant summaries use the visible Markdown text, including
+result disclosure. Expanded tool results use recorded output. Shell results
+separate stdout and stderr and show the observed exit or signal. File reads
+show the returned page, searches keep their coverage notes, patch results
+display only the recorded hunks, Web results show the recorded sources, and
+Todo results list their declared states. An unknown tool retains its textual
+or structured result. Opening a result issues no execution, file, or network
+read. The session-scoped `tool.call.toolview` outlet selects by recorded tool
+name while the disclosure is expanded and mounted. Closing or unmounting the
+row releases the view. Assistant summaries use the visible Markdown text, including
 link labels and code, in one line. A user-message summary ends at its first masked value.
 Returning to Chat restores the full messages and preserves their controls.
 Their tab list exposes the current view and labels the transcript panel.

@@ -42,7 +42,9 @@ isolated temporary Service Host homes in Chromium.
 - The opt-in `live.mjs` scenario registers an isolated workspace in the sidebar,
   configures the DeepSeek deployment in Settings and submits through the
   mounted composer. It waits for the saved default model and checks that live
-  model pages carry their compact event bytes in binary mux frames.
+  model observation delivers packed conversation records in JSON, including
+  text deltas, without a binary attachment. It follows the subscription's mux
+  ID so unrelated traffic cannot satisfy the check.
   It verifies the resulting file bytes, assistant response,
   absence of fixture-provider traffic and sign-out.
 - The opt-in `live-session-panel.mjs` scenario sends one arithmetic question

@@ -7,7 +7,7 @@ import {join,resolve} from 'node:path';
 import {chromium,firefox} from 'playwright';
 import {startService, waitUntil} from './service.mjs';
 import {liveLimits,readDeepseekKey} from './live-limits.mjs';
-import {decodeMuxFrame, MuxFrameKind} from '../../../apps/web/src/kernel/mux-client.ts';
+import {observeModelSocket} from './model-stream-probe.mjs';
 
 const envPath=process.env.RSI_LIVE_ENV_FILE, report=process.env.RSI_WEB_REPORT;
 if(!envPath || !report || !process.env.RSI_WEB_ASSETS || !process.env.RSI_LIVE_MODEL) throw new Error('Set explicit RSI_LIVE_ENV_FILE, RSI_LIVE_MODEL, RSI_WEB_REPORT and RSI_WEB_ASSETS');
@@ -19,7 +19,7 @@ const browserName=process.env.RSI_WEB_BROWSER??'chromium';
 assert(['chromium','firefox'].includes(browserName),'Unknown live browser');
 const browser=await ({chromium,firefox})[browserName].launch(launchBrowserOptions());let service,page;
 const errors=[],networkFailures=[];let omittedNetworkFailures=0;const started=Date.now();
-const modelStream = {pages:0, binary_bytes:0};
+const modelStream = {pages:0, records:0, text_records:0};
 const startup = {calls:0, settings_detail_reads:0};
 try {
   service=await startService({binary,assets:process.env.RSI_WEB_ASSETS,report,deepseekKey:key,networkProxy:process.env.RSI_LIVE_PROXY,configure:async({config})=>{
@@ -35,20 +35,13 @@ try {
     if (/\/(?:providers\/read|provider-credentials\/status|configuration\/plugins)\//.test(path)) startup.settings_detail_reads++;
   };
   page.on('request', request => observeStartup(new URL(request.url()).pathname));
-  page.on('websocket', socket => socket.on('framesent', ({payload}) => {
-    if (!settingsOpened && Buffer.isBuffer(payload) && payload[0] === MuxFrameKind.OpenCall) {
-      observeStartup(JSON.parse(Buffer.from(decodeMuxFrame(payload).jsonBytes).toString()).path);
-    }
-  }));
-  page.on('websocket', socket => socket.on('framereceived', ({payload}) => {
-    if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.StreamItem) return;
-    const frame = decodeMuxFrame(payload);
-    const meta = JSON.parse(Buffer.from(frame.jsonBytes).toString()).body;
-    if (!meta?.effect_id || !Object.hasOwn(meta, 'encoded_bytes')) return;
-    if (Object.hasOwn(meta, 'data')) errors.push('Model evidence embedded in JSON');
-    modelStream.pages++;
-    modelStream.binary_bytes += frame.binaryBytes.byteLength;
-  }));
+  page.on('websocket', socket => {
+    const probe = observeModelSocket(modelStream, observeStartup);
+    socket.on('framesent', probe.sent);
+    socket.on('framereceived', frame => {
+      try { probe.received(frame); } catch (error) { errors.push(error.message); }
+    });
+  });
   page.on('requestfailed',request=>{
     if(networkFailures.length===64){omittedNetworkFailures++;return;}
     networkFailures.push({method:request.method().slice(0,32),path:new URL(request.url()).pathname.slice(0,2048),error:request.failure()?.errorText?.slice(0,1024),elapsed_ms:Date.now()-started});
@@ -107,7 +100,7 @@ try {
   const followUp = "Keep the filename and the final confirmation exactly as requested.";
   await page.locator('.rsi-entry-user[data-turn-id]').first().waitFor();
   await input.fill(followUp);
-  await page.locator('[data-action="send-prompt"]').click();
+  await page.getByRole('button', {name:'Steer current turn', exact:true}).click();
   const deadline=Date.now()+420000;let approvals=0;
   while(Date.now()<deadline) {
     assert(await page.locator('.rsi-workbench').isVisible(), 'Live browser connection was lost');
@@ -125,7 +118,7 @@ try {
   const file=join(service.workspace,'milestone.txt');assert((await lstat(file)).isFile());
   const bytes=await readFile(file);assert.equal(bytes.toString(),'rsi-live-ok\n');
   assert.equal(service.provider.requests.length,0,'live scenario must not use the fixture provider');
-  assert(modelStream.binary_bytes > 0, 'Expected compact model bytes in at least one mux item');
+  assert(modelStream.text_records > 0, 'Expected packed text records on the live conversation subscription');
   const referencePath = 'references/cost-$&-账单.txt';
   const referenceDir = join(service.workspace, 'references');
   await mkdir(referenceDir);
@@ -211,7 +204,7 @@ try {
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:join(report,'live-trajectory-records-mobile.png')});
   const results = page.locator('.rsi-tool-result');
-  const tools = await results.locator('summary').allTextContents();
+  const tools = await results.evaluateAll(rows => rows.map(row => row.dataset.toolName));
   assert(tools.length > 0, 'Trajectory must contain a completed tool invocation');
   const trajectoryFilter = page.getByRole('searchbox', {name:'Filter trajectory records'});
   await trajectoryFilter.fill('missing-trajectory-proof-9cd2');
@@ -260,7 +253,7 @@ try {
   await chooseConversationAction(page, '[data-dock-tab="tasks"]');
   await page.getByRole('region', {name:'Scheduled reminders'}).getByText('No scheduled reminders').waitFor();
   await page.getByRole('region', {name:'Conversation workflows'}).getByText('No workflow runs in this conversation').waitFor();
-  const jobs = page.locator('[data-section="background-jobs"]:not([aria-busy])');
+  const jobs = page.locator('[data-section="background-jobs"][aria-busy="false"]');
   await jobs.waitFor({state:'attached'});
   assert.equal(await jobs.isHidden(), true, 'The Host acknowledged an empty background job roster');
   await page.screenshot({path:join(report,'live-task-catalog.png')});

@@ -656,6 +656,7 @@ window.__E2E__ = {
     });
     await checkToolApproval(page, locale);
     await checkClosedReview(page, locale);
+    await checkToolResults(page, locale);
     await checkPromptRecall(page);
     await checkComposerSubmission(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
@@ -3030,6 +3031,108 @@ async function checkComposerSubmission(context, origin, locale) {
   }
 }
 
+async function checkToolResults(page, locale) {
+  const previous = await page.evaluate(() => {
+    const {store} = window.__E2E__.controller;
+    const {entries, viewMode} = store.getSnapshot();
+    const tools = [
+      ['bash', {stdout:{text:'compiled 2 files'}, stderr:{text:'missing export',truncated:true}, exit_code:2}],
+      ['file_read', {path:'src/index.ts',has_more:true}, 'File "src/index.ts", bytes 0–12\nexport {};'],
+      ['grep', {matches:2}, 'src/index.ts:1:export\nsrc/main.ts:3:export\nCoverage: tracked files'],
+      ['apply_patch', {effects:[{path:'main.ts'},{path:'build.dat'}],evidence:{version:1,omitted:true,
+        diffs:[{effect:0,unified_diff:'@@ -1 +1 @@\n-old\n+new'}]}}],
+      ['web_search', {version:1,sources:[{title:'Reference',url:'https://fixture.invalid/docs',text:'Recorded excerpt'},
+        {title:'Unavailable URL',url:'javascript:void(0)'}]}],
+      ['todo_write', {todos:[{status:'in_progress',content:'Review the build'}]}],
+      ['todo_write', {todos:[]}],
+      ['custom_tool', {extra:{count:42}}],
+    ];
+    store.setState(s => ({...s,viewMode:'trajectory',entries:tools.map(([toolName,value,output], i) => ({
+      id:'tool-sample-'+i, factSeq:i+1, effectId:'effect-'+i, role:'tool', text:'', toolName,
+      toolResult:{value,content:output ? [{type:'text',text:output}] : [],is_error:false},
+    }))}));
+    return {entries,viewMode};
+  });
+  const rpcCount = () => page.evaluate(() => window.__E2E__.rpcLog.length);
+  const count = await rpcCount();
+  const external = [];
+  const observe = request => { if (new URL(request.url()).hostname === 'fixture.invalid') external.push(request.url()); };
+  page.on('request', observe);
+  const zh = locale !== 'en';
+  const details = i => page.locator('[data-entry-id="tool-sample-'+i+'"] details');
+  const open = async i => {
+    await details(i).locator('summary').press('Enter');
+    const output = details(i).locator('.rsi-tool-output');
+    await output.waitFor();
+    return output;
+  };
+  const close = async i => {
+    await details(i).locator('summary').press('Space');
+    await details(i).locator('.rsi-tool-output').waitFor({state:'detached'});
+  };
+  try {
+    assert.equal(await page.locator('.rsi-tool-output').count(), 0);
+    const shell = await open(0);
+    assert.match(await details(0).locator('summary').innerText(), zh ? /退出码 2/ : /Exit code 2/);
+    assert.deepEqual(await shell.locator('pre').allTextContents(), ['compiled 2 files','missing export']);
+    assert.match(await shell.innerText(), zh ? /标准错误 已截断/ : /Standard error was truncated/);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'tool-output-'+locale+'.png')});
+    await page.evaluate(() => {
+      const state = window.__toolProbe = {mounts:0, disposals:0};
+      state.remove = window.__E2E__.app.slots.forGeneration('terminal@1','terminal').register({
+        id:'terminal',slot:'tool.call.toolview',key:'bash',order:0,
+        render(el, ctx) {
+          state.mounts++;
+          state.valid = ctx.isActionValid;
+          el.textContent = [ctx.sessionId,ctx.instanceId,ctx.props.effectId,ctx.props.result.value.exit_code].join('/');
+          return () => { state.disposals++; };
+        },
+      });
+    });
+    await details(0).getByText('sess_a/tool-sample-0/effect-0/2', {exact:true}).waitFor();
+    await close(0);
+    await page.waitForFunction(() => !window.__toolProbe.valid() && window.__toolProbe.disposals === 1);
+    await details(0).locator('summary').press('Enter');
+    await page.waitForFunction(() => window.__toolProbe.valid() && window.__toolProbe.mounts === 2);
+    await page.evaluate(() => window.__toolProbe.remove());
+    await shell.waitFor();
+    await close(0);
+    const read = await open(1);
+    assert.equal(await read.locator('pre').innerText(),'export {};');
+    assert.match(await read.innerText(), zh ? /本页之后/ : /More bytes/);
+    await close(1);
+    const search = await open(2);
+    assert.equal(await search.locator('strong').innerText(), zh ? '2 项匹配' : '2 matches');
+    assert.match(await search.locator('pre').innerText(), /Coverage: tracked files/);
+    await close(2);
+    const diff = await open(3);
+    assert.deepEqual(await diff.locator('strong').allTextContents(),['main.ts','build.dat']);
+    assert.equal(await diff.locator('pre').innerText(),'@@ -1 +1 @@\n-old\n+new');
+    assert.match(await diff.innerText(), zh ? /部分改动没有记录差异/ : /no recorded diff/);
+    await close(3);
+    const web = await open(4);
+    assert.deepEqual(await web.getByRole('link').allTextContents(),['Reference']);
+    assert.equal(await web.getByRole('link').getAttribute('href'),'https://fixture.invalid/docs');
+    assert.match(await web.innerText(), /Recorded excerpt/);
+    assert.match(await web.innerText(), /Unavailable URL/);
+    await close(4);
+    const todo = await open(5);
+    assert.equal(await todo.getByRole('listitem').innerText(), (zh ? '进行中' : 'In progress') + ' Review the build');
+    await close(5);
+    assert.match(await (await open(6)).innerText(), zh ? /任务列表已清空/ : /task list was cleared/);
+    await close(6);
+    assert.equal(JSON.parse(await (await open(7)).innerText()).value.extra.count, 42);
+    assert.equal(await rpcCount(), count);
+    assert.deepEqual(external, []);
+  } finally {
+    page.off('request', observe);
+    await page.evaluate(previous => {
+      window.__toolProbe?.remove();
+      window.__E2E__.controller.store.setState(s => ({...s,...previous}));
+    }, previous);
+  }
+}
+
 async function checkPromptRecall(page) {
   const input = page.locator('textarea[name="prompt"]');
   await input.fill('');
@@ -3149,7 +3252,7 @@ https://operator:${password}@example.invalid  `;
   assert.equal(await page.locator('[data-entry-id="live-filter"] .rsi-record-toggle span').last().innerText(),
     'Still running: status let x = 1;');
   const toolOutput = page.locator('[data-entry-id="tool-filter"] pre');
-  assert.equal(await toolOutput.textContent(), '', 'filtering must leave the tool output disclosure lazy');
+  assert.equal(await toolOutput.count(), 0, 'filtering must leave the tool output disclosure unmounted');
   assert(await page.locator('[data-entry-id="tool-filter"]').isVisible());
   assert(await filter.evaluate(el => el === document.activeElement));
   await filter.fill('.*[');

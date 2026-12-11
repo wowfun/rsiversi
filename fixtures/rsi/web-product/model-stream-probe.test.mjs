@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {observeModelSocket} from './model-stream-probe.mjs';
+
+test('only complete conversation records on the observed subscription count', () => {
+  const totals = {pages:0,records:0,text_records:0};
+  const calls = [];
+  const probe = observeModelSocket(totals, path => calls.push(path));
+  const path = '/api/v2/fixture/session/model-observe/4/stream';
+  probe.sent({payload:'01:3:' + path + '\n{}'});
+  assert.deepEqual(calls, [path]);
+  const page = JSON.stringify({body:{effect_id:'a',purpose:'conversation',encoded_bytes:43,records:[{k:'text'}]}});
+  const receive = payload => probe.received({payload});
+  receive('85:4:0\n' + page);
+  receive('85:3:0\n' + page.replace('conversation', 'title'));
+  receive('90:85:3:0\n' + page.slice(0, 10));
+  receive('91:3\n' + page.slice(10, 17));
+  assert.equal(totals.pages, 0);
+  receive('92:3\n' + page.slice(17));
+  receive('85:3:0\n' + page);
+  assert.throws(() => receive('85:3:2\n' + page), /binary attachment/);
+  receive('88:3\n');
+  receive('85:3:0\n' + page);
+  assert.deepEqual(totals, {pages:2,records:2,text_records:2});
+});

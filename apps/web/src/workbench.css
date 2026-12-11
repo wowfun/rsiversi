@@ -3172,6 +3172,22 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-tool-result { border-left: 2px solid var(--rsi-border); padding-inline-start: 12px; }
 .rsi-tool-result summary { cursor: pointer; font-weight: 500; }
 .rsi-tool-result pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rsi-tool-output {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+.rsi-tool-output :is(p, pre, ul) { margin: 0; }
+.rsi-tool-output pre {
+  max-block-size: 45vh;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--rsi-surface-muted);
+}
+.rsi-tool-output li + li, .rsi-tool-output a + p { margin-block-start: 4px; }
 
 .is-managing-plugins :is(.rsi-pane-right, .rsi-inspector-divider) { display: none; }
 [data-action="open-plugins"][aria-current="page"] { background: var(--rsi-surface-muted); }

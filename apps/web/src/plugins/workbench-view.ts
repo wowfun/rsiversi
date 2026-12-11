@@ -4,6 +4,7 @@ import { singleRootSlot } from "./single-root-slot.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
+import { createToolDisclosure } from "../features/conversation/tool-output.ts";
 import { createSessionPanel, type SessionTelemetrySnapshot } from "../features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
@@ -1942,6 +1943,7 @@ export function mountWorkbenchApp(
     detailsSummaryEl?: HTMLElement;
     detailsPreEl?: HTMLPreElement;
     bodyEl?: HTMLElement;
+    tool?: ReturnType<typeof createToolDisclosure>;
   };
   const copyCode = (code: string) => void bridge.copyText(code);
 
@@ -2070,7 +2072,9 @@ export function mountWorkbenchApp(
     row.hydrated = true;
     const prevDetails = row.detailsEl ?? (article.querySelector("details.rsi-reasoning") as HTMLDetailsElement | null);
     const wasOpen = prevDetails?.open ?? false;
-    const toolWasOpen = article.querySelector<HTMLDetailsElement>(".rsi-tool-result")?.open ?? false;
+    const toolWasOpen = row.tool?.element.open ?? false;
+    const toolSummaryFocused = !!row.tool && row.tool.element.firstElementChild === doc.activeElement;
+    row.tool?.setMounted(false);
     const focusedAction = article.contains(doc.activeElement)
       ? (doc.activeElement as HTMLElement).dataset.messageAction : undefined;
     const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
@@ -2151,24 +2155,10 @@ export function mountWorkbenchApp(
       actions.append(copy);
       article.append(actions);
     } else if (entry.role === "tool") {
-      const result = doc.createElement("details");
-      result.className = "rsi-tool-result";
-      result.open = toolWasOpen;
-      const summary = doc.createElement("summary");
-      summary.textContent = (entry.toolName || t("tool.result")) + (entry.isError ? " · " + t("tool.failed") : "");
-      const pre = doc.createElement("pre");
-      const renderOutput = () => {
-        if (!result.open || pre.hasChildNodes()) return;
-        const content = entry.toolResult?.content;
-        const text = Array.isArray(content)
-          ? content.flatMap(block => block?.type === "text" && typeof block.text === "string" ? [block.text] : []).join("\n")
-          : "";
-        pre.textContent = text || entry.text || JSON.stringify(entry.toolResult ?? {}, null, 2);
-      };
-      result.addEventListener("toggle", renderOutput);
-      renderOutput();
-      result.append(summary, pre);
-      body.append(result);
+      row.tool = createToolDisclosure(doc, entry, composition.handles["tool.call.toolview"]);
+      row.tool.element.open = toolWasOpen;
+      body.append(row.tool.element);
+      if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
     } else {
       renderSafeMarkdown(body, entry.text, copyCode);
     }
@@ -2232,6 +2222,10 @@ export function mountWorkbenchApp(
     transcript.append(root);
     const MAX_RETAINED_ROWS = 96;
     const reconciledEntries = new Map<string, TranscriptRow>();
+    const clearRows = () => {
+      for (const row of reconciledEntries.values()) row.tool?.setMounted(false);
+      reconciledEntries.clear();
+    };
     const foldPool = new Map<string, { el: HTMLDivElement; btn: HTMLButtonElement; preview: HTMLParagraphElement }>();
     let previous: ConversationEntry[] | undefined;
     let previousQuery: RegExp | undefined;
@@ -2395,7 +2389,8 @@ export function mountWorkbenchApp(
       overscanPx: mode => (mode === "trajectory" ? 220 : 600),
       getFocusTarget: el =>
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
-      onUnmountItem: () => {
+      onUnmountItem: (_key, el) => {
+        if (el.dataset.entryId) reconciledEntries.get(el.dataset.entryId)?.tool?.setMounted(false);
         if (reconciledEntries.size <= MAX_RETAINED_ROWS) return;
         for (const [k, r] of reconciledEntries) {
           if (!r.el.isConnected) {
@@ -2481,6 +2476,7 @@ export function mountWorkbenchApp(
           buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoningPreview, item.turnNumber);
           reconciledEntries.set(entry.id, row);
         }
+        if (entry.role === "tool") reconciledEntries.get(entry.id)?.tool?.setMounted(true);
         filterRow(el, entry, activeQuery);
         return el;
       },
@@ -2500,7 +2496,7 @@ export function mountWorkbenchApp(
         if (layoutOpts?.resetMeasurements) {
           virtualList.clearMeasurements();
           foldPool.clear();
-          reconciledEntries.clear();
+          clearRows();
         }
         activeLocale = localeStore.getSnapshot();
         if (previous === entries && !modeChanged && !localeChanged && !foldChanged) {
@@ -2553,7 +2549,7 @@ export function mountWorkbenchApp(
       isPinnedToEnd: () => virtualList.isPinnedToEnd(),
       dispose: () => {
         foldPool.clear();
-        reconciledEntries.clear();
+        clearRows();
         virtualList.dispose();
       },
     };
