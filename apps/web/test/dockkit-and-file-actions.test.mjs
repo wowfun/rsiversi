@@ -1,3 +1,4 @@
+import { workspacePathHex, workspacePathText } from "../src/features/files/file-path.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -10,6 +11,14 @@ import {
   DOCK_SPLIT_MIN_WIDTH,
 } from "../src/kernel/dockkit.ts";
 import { createFileTransferManager } from "../src/features/files/file-drag.ts";
+
+test("workspace byte paths round-trip Unicode and preserve the distinction between bytes and text", () => {
+  const path = "\uFEFFDocuments/笔记 1.txt";
+  assert.equal(workspacePathText(workspacePathHex(path)), path);
+  assert.equal(workspacePathText("ff"), null);
+  assert.equal(workspacePathText("6162"), "ab");
+  assert.equal(workspacePathHex("6162"), "36313632");
+});
 
 test("dockkit supports multi-tab browser occurrences, bounded split, clamped float, and fullscreen", () => {
   const dock = createDockStore(1440);

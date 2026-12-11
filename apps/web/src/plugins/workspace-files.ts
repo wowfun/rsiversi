@@ -14,6 +14,7 @@ import {
   saveBytesToDisk,
   type FileActionItem,
 } from "../features/files/file-actions.ts";
+import { workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import { createFileTransferManager, type FileTransferManager } from "../features/files/file-drag.ts";
 import {
   completeWorkspacePaths,
@@ -339,7 +340,7 @@ export function mountWorkspaceFiles(
     input.select();
   }
 
-  function openDeleteConfirm(relPath: string, isDirectory: boolean) {
+  function openDeleteConfirm(relPath: string, pathKey: string, isDirectory: boolean) {
     inlinePrompt.replaceChildren();
     const msg = doc.createElement("span");
     msg.textContent = t("files.deleteConfirm").replace("{path}", relPath);
@@ -362,11 +363,11 @@ export function mountWorkspaceFiles(
         const res = await host.deleteEntry(relPath, isDirectory);
         closeInlinePrompt();
         if (res.ok) {
-          viewerPool.delete(relPath);
-          if (selected?.value === relPath) {
+          viewerPool.delete(pathKey);
+          if (selected?.value === pathKey) {
             closePreviewPane();
           }
-          await refreshDirectories(new Set(["", parentDirOf(relPath)]));
+          await refreshDirectories(new Set([parentDirOf(relPath)]));
         } else if (res.outcomeUnknown) {
           showActionStatus(t("files.deleteUnknown"));
           await refreshAllDirectories();
@@ -428,7 +429,6 @@ export function mountWorkspaceFiles(
   function buildActionsForEntry(entry: TreeEntry): FileActionItem[] {
     const items: FileActionItem[] = [];
     const mutPolicy = host?.canMutate() ?? { allowed: false, reasonKey: "files.readOnlyMutation" };
-    const parent = entry.kind === "directory" ? entry.path : parentDirOf(entry.path);
 
     if (entry.kind === "file") {
       items.push({
@@ -460,7 +460,9 @@ export function mountWorkspaceFiles(
       }
     }
 
-    if (host) {
+    const path = workspacePathText(entry.path);
+    if (host && path !== null) {
+      const parent = entry.kind === "directory" ? path : parentDirOf(path);
       items.push({
         id: "new-file",
         label: t("files.newFile"),
@@ -503,13 +505,13 @@ export function mountWorkspaceFiles(
           showNavigator(true);
           openInlinePrompt(
             t("files.renamePrompt"),
-            entry.path,
+            path,
             t("files.rename"),
             async value => {
-              await host.renameEntry(entry.path, value, false);
+              await host.renameEntry(path, value, false);
               viewerPool.delete(entry.path);
               if (selected?.value === entry.path) closePreviewPane();
-              await refreshDirectories(new Set(["", parentDirOf(entry.path), parentDirOf(value)]));
+              await refreshDirectories(new Set(["", parent, parentDirOf(value)]));
             },
           );
         },
@@ -521,7 +523,7 @@ export function mountWorkspaceFiles(
         danger: true,
         onSelect: () => {
           showNavigator(true);
-          openDeleteConfirm(entry.path, entry.kind === "directory");
+          openDeleteConfirm(path, entry.path, entry.kind === "directory");
         },
       });
     }
@@ -896,13 +898,13 @@ export function mountWorkspaceFiles(
       file.dataset.fileName = name;
       file.draggable = true;
       if (selected?.value === path) file.setAttribute("aria-current", "true");
-      file.append(createFileTypeIcon(doc, { path, size: 16 }), doc.createTextNode(name));
+      file.append(createFileTypeIcon(doc, { path: name, size: 16 }), doc.createTextNode(name));
       file.addEventListener("dragstart", event => {
         const cached = viewerPool.get(path);
         transfers.beginDrag(
           {
             sessionId: target,
-            path,
+            path: workspacePathText(path) ?? "path_hex:" + path,
             name,
             mime: cached?.mime,
             bytes: cached?.bytes,
@@ -1002,7 +1004,7 @@ export function mountWorkspaceFiles(
   async function refreshDirectories(paths: ReadonlySet<string>) {
     const tasks: Promise<void>[] = [];
     for (const dirPath of paths) {
-      const reload = reloaders.get(dirPath);
+      const reload = reloaders.get(workspacePathHex(dirPath));
       if (reload) tasks.push(reload());
     }
     await Promise.allSettled(tasks);
@@ -1018,17 +1020,17 @@ export function mountWorkspaceFiles(
   let stopWatch: (() => void) | undefined;
   if (host?.watchFiles) {
     let pendingFullRescan = false;
-    const dirtyDirs = new Set<string>();
-    const dirtyPaths = new Set<string>();
+    let dirtyDirs = new Set<string>();
+    let dirtyPaths = new Set<string>();
     const flushWatch = () => {
       watchRefreshTimer = undefined;
       if (lifetime.signal.aborted) return;
       const full = pendingFullRescan;
       pendingFullRescan = false;
-      const dirs = new Set(dirtyDirs);
-      dirtyDirs.clear();
-      const paths = new Set(dirtyPaths);
-      dirtyPaths.clear();
+      const dirs = dirtyDirs;
+      const paths = dirtyPaths;
+      dirtyDirs = new Set();
+      dirtyPaths = new Set();
       if (full) {
         viewerPool.clear();
         void refreshAllDirectories();
@@ -1049,7 +1051,7 @@ export function mountWorkspaceFiles(
         pendingFullRescan = true;
       } else {
         for (const ev of events) {
-          dirtyPaths.add(ev.path);
+          dirtyPaths.add(workspacePathHex(ev.path));
           dirtyDirs.add(parentDirOf(ev.path));
           dirtyDirs.add("");
         }
@@ -1105,10 +1107,11 @@ export function mountWorkspaceFiles(
     preview.prepend(notice);
     const joinLocalTarget = () => {
       if (!localWorkspaceRoot) return null;
-      const rel = selected?.value;
-      if (!rel) return localWorkspaceRoot;
+      if (!selected) return localWorkspaceRoot;
+      const rel = workspacePathText(selected.value);
+      if (rel === null) return null;
       const base = localWorkspaceRoot.replace(/[/\\]+$/, "");
-      return `${base}/${rel.replace(/^[/\\]+/, "")}`;
+      return base + "/" + rel;
     };
     openInApp?.dispose();
     openInApp = mountOpenInAppButton({
