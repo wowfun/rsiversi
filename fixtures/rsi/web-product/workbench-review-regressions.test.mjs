@@ -3759,11 +3759,13 @@ async function checkReadingColumn(page) {
   try {
     for (const width of [1440, 1040, 390]) {
       await page.setViewportSize({width, height:900});
-      const sizes = await page.evaluate(() => {
+      const sizes = await page.evaluate(async () => {
+        // ResizeObserver updates the Session panel inset after the viewport changes.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const pane = document.querySelector('.rsi-pane-main');
         const transcript = pane.querySelector('.rsi-transcript');
         const reply = transcript.querySelector('[data-entry-id="wide-code"]');
-        return {pane:pane.clientWidth, gutter:transcript.offsetWidth - transcript.clientWidth,
+        return {pane:pane.clientWidth, docked:transcript.closest('.rsi-conversation-body')?.dataset.panelDocked, gutter:transcript.offsetWidth - transcript.clientWidth,
           text:reply.getBoundingClientRect().width, composer:pane.querySelector('.rsi-composer').getBoundingClientRect().width};
       });
       const preferred = Math.min(880, Math.max(680, sizes.pane * 0.64));
