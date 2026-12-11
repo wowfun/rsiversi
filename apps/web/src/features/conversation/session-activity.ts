@@ -1,16 +1,27 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 
-export interface ActiveSubagent {
+export interface Subagent {
   sessionId: string;
   taskName: string;
-  status: "running" | "waiting";
+  status: "running" | "waiting" | "idle";
+}
+
+export interface SubagentCatalog {
+  byParent: Map<string, Subagent[]>;
+  activeCount: number;
 }
 
 type ActivitySlot = `conversation.session.panel.activity.item.${"status" | "details" | "content"}`;
 export type ActivitySlots = Readonly<Partial<Record<ActivitySlot, SlotAuthorityHandle>>>;
 
-function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, select: (id: string) => void,
+interface ActivityLevel {
+  update(): void;
+  dispose(): void;
+}
+
+function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select: (id: string) => void,
+  mountLevel: (host: HTMLElement, parent: string) => ActivityLevel,
   inspect?: (id: string, label: string) => void) {
   const element = doc.createElement("li");
   const open = doc.createElement("button");
@@ -26,6 +37,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, 
   if (inspect) {
     beside = doc.createElement("button");
     beside.type = "button";
+    beside.className = "rsi-btn-ghost";
     beside.onclick = () => inspect(item.sessionId, open.textContent || item.sessionId);
     disclosure.append(beside);
   }
@@ -45,7 +57,27 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, 
     }
     expanded.length = 0;
   };
+  let childCount = 0;
+  let branch: { host: HTMLUListElement; level: ActivityLevel } | undefined;
+  const releaseBranch = () => {
+    branch?.level.dispose();
+    branch?.host.remove();
+    branch = undefined;
+  };
+  const syncBranch = () => {
+    if (!childCount || !disclosure.open) {
+      releaseBranch();
+      return;
+    }
+    if (!branch) {
+      const host = doc.createElement("ul");
+      disclosure.append(host);
+      branch = { host, level: mountLevel(host, item.sessionId) };
+    }
+    branch.level.update();
+  };
   const toggle = () => {
+    syncBranch();
     clearExpanded();
     if (!disclosure.open) return;
     for (const kind of ["details", "content"] as const) {
@@ -62,19 +94,23 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, 
   disclosure.addEventListener("toggle", toggle);
   return {
     element,
-    update(next: ActiveSubagent) {
+    update(next: Subagent, children: number) {
+      childCount = children;
       open.textContent = next.taskName || next.sessionId;
       if (beside) beside.textContent = t("childChat.openBeside");
       open.title = t("sessionPanel.openSubagent", { name: open.textContent });
-      summary.textContent = t("sessionPanel.itemDetails");
-      summary.setAttribute("aria-label", t("sessionPanel.subagentDetails", { name: open.textContent }));
-      fallback.textContent = t(next.status === "running" ? "sessionPanel.running" : "sessionPanel.waiting");
+      summary.textContent = children ? t("sessionPanel.branch", {count: children}) : t("sessionPanel.itemDetails");
+      const label = t("sessionPanel.subagentDetails", { name: open.textContent });
+      summary.setAttribute("aria-label", children ? label + " · " + summary.textContent : label);
+      fallback.textContent = t("sessionPanel." + next.status);
       if (previousStatus !== next.status) {
         previousStatus = next.status;
         statusSlot?.update({ props: { ...props, status: next.status } });
       }
+      syncBranch();
     },
     dispose() {
+      releaseBranch();
       if (beside) beside.onclick = null;
       open.removeEventListener("click", activate);
       disclosure.removeEventListener("toggle", toggle);
@@ -97,41 +133,56 @@ export function createSessionActivity(doc: Document, slots: ActivitySlots, selec
   const list = doc.createElement("ul");
   list.className = "rsi-panel-subagents";
   element.append(title, turns, subagents, list);
-  let rows = new Map<string, ReturnType<typeof subagentRow>>();
   let session: string | null = null;
-  let previousAgents: readonly ActiveSubagent[] | undefined;
+  let catalog: SubagentCatalog | undefined;
+  let root: ActivityLevel | undefined;
   let previousLocale = localeStore.getSnapshot();
+  function mountLevel(host: HTMLElement, parent: string): ActivityLevel {
+    let rows = new Map<string, ReturnType<typeof subagentRow>>();
+    return {
+      update() {
+        const previous = rows;
+        rows = new Map();
+        catalog?.byParent.get(parent)?.forEach((agent, index) => {
+          const row = previous.get(agent.sessionId) ?? subagentRow(doc, slots, agent, select, mountLevel, inspect);
+          previous.delete(agent.sessionId);
+          rows.set(agent.sessionId, row);
+          row.update(agent, catalog?.byParent.get(agent.sessionId)?.length ?? 0);
+          const before = host.children[index];
+          if (before !== row.element) host.insertBefore(row.element, before ?? null);
+        });
+        for (const row of previous.values()) row.dispose();
+      },
+      dispose() {
+        for (const row of rows.values()) row.dispose();
+        rows.clear();
+      },
+    };
+  }
   const clear = () => {
-    for (const row of rows.values()) row.dispose();
-    rows.clear();
+    root?.dispose();
+    root = undefined;
     session = null;
-    previousAgents = undefined;
+    catalog = undefined;
   };
   return {
     element, clear,
-    update(sessionId: string | null, runningTurns: number, agents: readonly ActiveSubagent[]) {
+    update(sessionId: string | null, runningTurns: number, next: SubagentCatalog | undefined) {
       if (session !== sessionId) clear();
       session = sessionId;
       title.textContent = t("sessionPanel.activity");
       turns.hidden = runningTurns === 0;
       turns.textContent = runningTurns ? t("sessionPanel.activeTurns") : "";
-      list.hidden = !agents.length;
+      list.hidden = !next?.byParent.size;
       subagents.hidden = list.hidden;
       subagents.textContent = t("sessionPanel.subagents");
-      if (agents === previousAgents && localeStore.getSnapshot() === previousLocale) return;
-      previousAgents = agents;
+      if (next === catalog && localeStore.getSnapshot() === previousLocale) return;
+      catalog = next;
       previousLocale = localeStore.getSnapshot();
-      const previous = rows;
-      rows = new Map();
-      agents.forEach((agent, index) => {
-        const row = previous.get(agent.sessionId) ?? subagentRow(doc, slots, agent, select, inspect);
-        previous.delete(agent.sessionId);
-        rows.set(agent.sessionId, row);
-        row.update(agent);
-        const before = list.children[index];
-        if (before !== row.element) list.insertBefore(row.element, before ?? null);
-      });
-      for (const row of previous.values()) row.dispose();
+      if (session && (root || catalog?.byParent.has(session))) {
+        root ??= mountLevel(list, session);
+        root.update();
+      }
     },
   };
 }

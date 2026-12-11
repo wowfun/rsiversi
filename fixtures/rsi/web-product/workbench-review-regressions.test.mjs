@@ -470,7 +470,10 @@ const mockMux = {
     }
     if (path.endsWith("/session/inspect/10/read") && window.__E2E__.childPaneProbe) {
       if (req.target !== "sess_a") throw Error("Incorrect parent read");
-      return {target:req.target,body:{tree:{descendants:window.__E2E__.childRemoved ? [] : [{task_name:"Review",parent_session_id:"sess_a",status:{session_id:"sess_child_1"}}]}}};
+      return {target:req.target,body:{tree:{descendants:window.__E2E__.childRemoved ? [] : [
+        {task_name:"Check evidence", parent_session_id:"sess_child_1", status:{session_id:"proof", has_waking_message:true}},
+        {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
+      ]}}};
     }
     if (path.includes("session/conversation-history/2") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
@@ -3412,6 +3415,28 @@ async function checkToolResults(page, locale) {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'nested-calls-'+locale+'.png')});
     await group.press('Space');
     await children.first().waitFor({state:'detached'});
+
+    await page.evaluate(() => { window.__E2E__.childPaneProbe = true; });
+    const panelToggle = page.locator('[data-action="toggle-session-panel"]');
+    if (await panelToggle.getAttribute('aria-expanded') === 'true') await panelToggle.click();
+    await panelToggle.click();
+    const activity = page.locator('[data-panel-section="activity"]');
+    const branch = activity.locator('li > details').first();
+    await branch.locator('summary').waitFor();
+    assert.equal(await activity.locator('li').count(), 1);
+    assert.equal(await panelToggle.locator('.rsi-session-panel-badge').innerText(), '1');
+    const callsBeforeBranch = await rpcCount();
+    await branch.locator('summary').press('Enter');
+    const nestedRow = branch.locator('ul > li');
+    await nestedRow.getByRole('button',{name:'Check evidence',exact:true}).waitFor();
+    assert.match(await nestedRow.innerText(), zh ? /等待中/ : /Waiting/);
+    await nestedRow.scrollIntoViewIfNeeded();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'subagent-tree-'+locale+'.png')});
+    await branch.locator(':scope > summary').press('Space');
+    await nestedRow.waitFor({state:'detached'});
+    assert.equal(await rpcCount(), callsBeforeBranch);
+    await page.locator('[data-action="close-session-panel"]').click();
+    await page.evaluate(() => { window.__E2E__.childPaneProbe = false; });
 
   } finally {
     page.off('request', observe);

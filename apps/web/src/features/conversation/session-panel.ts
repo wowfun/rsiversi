@@ -1,4 +1,4 @@
-import { createSessionActivity, type ActiveSubagent, type ActivitySlots } from "./session-activity.ts";
+import { createSessionActivity, type SubagentCatalog, type ActivitySlots } from "./session-activity.ts";
 import { sandboxLabels, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 import type { TranscriptViewMode } from "../../models/client-preferences.ts";
@@ -24,7 +24,7 @@ export interface SessionTelemetrySnapshot {
   cachedInputTokens?: number;
   attempts?: number;
   runningTurns?: number;
-  activeSubagents?: ActiveSubagent[];
+  subagents?: SubagentCatalog;
   mcpServersTotal?: number;
   mcpServersReady?: number;
   mcpToolsCount?: number;
@@ -259,7 +259,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       if (contextMeterPill.childNodes.length) contextMeterPill.replaceChildren();
     }
     const activeTurns = lastData.activeSessionRunning ? 1 : lastData.telemetry?.runningTurns ?? 0;
-    const subagents = lastData.telemetry?.activeSubagents?.length ?? 0;
+    const subagents = lastData.telemetry?.subagents?.activeCount ?? 0;
     const totalActive = activeTurns + subagents;
     toggleBadge.hidden = totalActive === 0;
     toggleBadge.textContent = totalActive > 0 ? String(totalActive) : "";
@@ -280,13 +280,13 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       return;
     }
     foldButtons = [];
-    const agents = lastData.telemetry?.activeSubagents;
-    if (activeTurns || agents?.length) {
+    const agents = lastData.telemetry?.subagents;
+    if (activeTurns || agents?.byParent.size) {
       if (!activity) {
         activity = createSessionActivity(doc, options.activitySlots ?? {}, options.onSelectSubagent, options.onInspectSubagent);
         panel.append(activity.element);
       }
-      activity.update(lastData.sessionId, activeTurns, agents ?? []);
+      activity.update(lastData.sessionId, activeTurns, agents);
     } else {
       releaseActivity();
     }

@@ -3607,6 +3607,18 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-panel-subagents details {
   grid-column: 1 / -1;
 }
+.rsi-panel-subagents details > code {
+  display: block;
+  margin-block: 4px;
+  color: var(--rsi-text-muted);
+  font-size: 0.82em;
+}
+.rsi-panel-subagents ul {
+  list-style: none;
+  margin: 4px 0;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--rsi-border);
+}
 .rsi-panel-subagents summary {
   cursor: pointer;
 }

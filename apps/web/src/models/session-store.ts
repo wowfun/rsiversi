@@ -25,6 +25,7 @@ import {
   type ModelSelectionWire,
 } from "./setup-store.ts";
 import { Vt100Screen } from "../features/terminal/vt100.ts";
+import type { SubagentCatalog } from "../features/conversation/session-activity.ts";
 import type { SessionTelemetrySnapshot } from "../features/conversation/session-panel.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
@@ -2716,7 +2717,7 @@ export class WorkbenchController {
       includePanelDetails ? this.mux.call<{
         body?: {
           active_turn_id: string | null;
-          tree: {descendants: Array<{task_name: string; status: {
+          tree: {descendants: Array<{task_name: string; parent_session_id: string; status: {
             session_id: string;
             has_open_turn: boolean; has_active_activation: boolean;
             has_waking_message: boolean; has_active_program: boolean;
@@ -2744,13 +2745,19 @@ export class WorkbenchController {
     const inspect = inspectRes?.body;
     if (inspect) {
       snapshot.runningTurns = inspect.active_turn_id ? 1 : 0;
-      snapshot.activeSubagents = [];
-      for (const {status, task_name} of inspect.tree.descendants) {
+      const catalog: SubagentCatalog = {byParent: new Map(), activeCount: 0};
+      for (const {status, parent_session_id, task_name} of inspect.tree.descendants) {
         const running = status.has_open_turn || status.has_active_activation || status.has_active_program;
-        if (running || status.has_waking_message) snapshot.activeSubagents.push({
-          sessionId: status.session_id, taskName: task_name, status: running ? "running" : "waiting",
-        });
+        const activity = running ? "running" : status.has_waking_message ? "waiting" : "idle";
+        if (activity !== "idle") catalog.activeCount++;
+        let siblings = catalog.byParent.get(parent_session_id);
+        if (!siblings) {
+          siblings = [];
+          catalog.byParent.set(parent_session_id, siblings);
+        }
+        siblings.push({sessionId: status.session_id, taskName: task_name, status: activity});
       }
+      snapshot.subagents = catalog;
     }
     if (mcpRes) {
       snapshot.mcpServersTotal = mcpRes.servers.length;

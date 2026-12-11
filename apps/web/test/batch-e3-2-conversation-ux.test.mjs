@@ -721,7 +721,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
       mcpServersReady: 2,
       mcpToolsCount: 7,
       runningTurns: 1,
-      activeSubagents: [{sessionId: "child", taskName: "Review", status: "running"}],
+      subagents: {byParent: new Map([["sess_1", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1},
     },
   };
   panel.update({...viewData, telemetry: null}, 1400, 760);
@@ -804,7 +804,7 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   doc.body.append(panel.panel);
   const view = {sessionId: "parent", viewMode: "chat", cwd: "/", location: {kind: "local"},
     sandboxMode: "", workspacePluginCount: 0, activeSessionRunning: false, foldMode: "standard",
-    telemetry: {sessionId: "parent", activeSubagents: [{sessionId: "child", taskName: "Review", status: "running"}]}};
+    telemetry: {sessionId: "parent", subagents: {byParent: new Map([["parent", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1}}};
   panel.update(view, 1600, 700);
   const row = panel.panel.querySelector("li");
   const button = row.querySelector("button");
@@ -830,6 +830,39 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   assert.deepEqual(disposed, ["details", "content", "status"]);
   panel.dispose();
   Object.values(handles).forEach(handle => handle.dispose());
+});
+
+test("a collapsed subagent branch retains inactive parents and mounts only visible descendants", () => {
+  setLocale("en");
+  const {doc} = createFakeDoc();
+  const opened = [];
+  const panel = createSessionPanel({doc, storage: null, onSelectSubagent: id => opened.push(id), onSelectFoldMode() {}});
+  const subagents = {activeCount: 1, byParent: new Map([
+    ["review", [{sessionId: "proof", taskName: "Check evidence", status: "waiting"}]],
+    ["parent", [{sessionId: "review", taskName: "Review", status: "idle"}]],
+  ])};
+  const view = {sessionId: "parent", viewMode: "chat", foldMode: "standard", activeSessionRunning: false,
+    location: {kind: "local"}, cwd: "/", sandboxMode: "", workspacePluginCount: 0, telemetry: {sessionId: "parent", subagents}};
+  panel.update(view, 1600, 700);
+  const row = panel.panel.querySelector("li");
+  assert.equal(panel.panel.querySelectorAll("li").length, 1);
+  assert.match(row.textContent, /Inactive/);
+  assert.match(row.querySelector("summary").textContent, /Subagents \(1\)/);
+  const detail = row.querySelector("details");
+  detail.open = true;
+  detail.dispatchEvent({type: "toggle"});
+  const grandchild = detail.querySelector("li");
+  assert.match(grandchild.textContent, /Check evidence.*Waiting/);
+  grandchild.querySelector("button").click();
+  assert.deepEqual(opened, ["proof"]);
+  panel.update({...view, telemetry: {...view.telemetry, subagents: {...subagents}}}, 1590, 700);
+  assert.equal(detail.querySelector("li"), grandchild);
+  detail.open = false;
+  detail.dispatchEvent({type: "toggle"});
+  assert.equal(detail.querySelector("li"), null);
+  grandchild.querySelector("button").click();
+  assert.deepEqual(opened, ["proof"]);
+  panel.dispose();
 });
 
 test("nested calls follow their coordinator and admission order across folds", () => {
@@ -1288,15 +1321,18 @@ test("session telemetry reads the host's model usage, descendant activity and re
       assert.match(path, /\/session\/inspect\/10\/read$/);
       const idle = {has_open_turn: false, has_active_activation: false, has_waking_message: false, has_active_program: false};
       return {body: {active_turn_id: "turn-1", tree: {descendants: [
-        {task_name: "Build", status: {...idle, session_id: "a", has_active_program: true}},
-        {task_name: "Review", status: {...idle, session_id: "b", has_waking_message: true}}, {task_name: "Idle", status: {...idle, session_id: "c"}},
+        {task_name: "Build", parent_session_id: "c", status: {...idle, session_id: "a", has_active_program: true}},
+        {task_name: "Review", parent_session_id: "selected", status: {...idle, session_id: "b", has_waking_message: true}}, {task_name: "Idle", parent_session_id: "selected", status: {...idle, session_id: "c"}},
       ]}}};
     },
   });
   assert.deepEqual(await controller.readSessionTelemetry("selected", signal), {
     sessionId: "selected", attempts: 1, inputTokens: 110, outputTokens: 12, reasoningTokens: 4,
     cachedInputTokens: 92, contextUsedTokens: 110, contextWindowTokens: 8192, runningTurns: 1,
-    activeSubagents: [{sessionId: "a", taskName: "Build", status: "running"}, {sessionId: "b", taskName: "Review", status: "waiting"}], mcpServersTotal: 2, mcpServersReady: 1, mcpToolsCount: 1,
+    subagents: {byParent: new Map([
+      ["c", [{sessionId: "a", taskName: "Build", status: "running"}]],
+      ["selected", [{sessionId: "b", taskName: "Review", status: "waiting"}, {sessionId: "c", taskName: "Idle", status: "idle"}]],
+    ]), activeCount: 2}, mcpServersTotal: 2, mcpServersReady: 1, mcpToolsCount: 1,
   });
   calls.length = 0;
   const usage = await controller.readSessionTelemetry("selected", signal, false);
