@@ -25,6 +25,26 @@ export function sanitizeLinkHref(rawHref: string): string | null {
   }
 }
 
+export function sanitizeImageSrc(rawSrc: string): string | null {
+  const trimmed = rawSrc.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  if (/^data:image\/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "blob:") {
+      return trimmed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** Reads a bounded prefix from the existing message, skipping code-block controls. */
 export function renderedMarkdownPrefix(container: Element, limit: number): string {
   const walker = container.ownerDocument.createTreeWalker(container, NodeFilter.SHOW_TEXT);
@@ -41,7 +61,7 @@ export function renderedMarkdownPrefix(container: Element, limit: number): strin
 }
 
 function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): void {
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[([^\]]+)\]\(([^)]+)\))/g;
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+)\)|!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\))/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
@@ -59,16 +79,54 @@ function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): v
       const strong = doc.createElement("strong");
       strong.textContent = token.slice(2, -2);
       parent.appendChild(strong);
-    } else if (match[2] !== undefined && match[3] !== undefined) {
-      const safeHref = sanitizeLinkHref(match[3]);
+    } else if (match[2] !== undefined && match[3] !== undefined && match[4] !== undefined) {
+      const safeHref = sanitizeLinkHref(match[4]);
+      const safeImg = sanitizeImageSrc(match[3]);
+      if (safeHref && safeImg) {
+        const a = doc.createElement("a");
+        a.href = safeHref;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        const img = doc.createElement("img");
+        img.className = "rsi-md-image";
+        img.src = safeImg;
+        img.alt = match[2];
+        img.loading = "lazy";
+        a.append(img);
+        parent.appendChild(a);
+      } else {
+        parent.appendChild(doc.createTextNode(token));
+      }
+    } else if (match[5] !== undefined && match[6] !== undefined) {
+      const safeImg = sanitizeImageSrc(match[6]);
+      if (safeImg) {
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "rsi-md-image-btn";
+        btn.dataset.action = "open-lightbox";
+        btn.dataset.lightboxSrc = safeImg;
+        btn.dataset.lightboxAlt = match[5];
+        btn.setAttribute("aria-label", match[5] ? `${t("lightbox.open")}: ${match[5]}` : t("lightbox.open"));
+        const img = doc.createElement("img");
+        img.className = "rsi-md-image";
+        img.src = safeImg;
+        img.alt = match[5];
+        img.loading = "lazy";
+        btn.append(img);
+        parent.appendChild(btn);
+      } else {
+        parent.appendChild(doc.createTextNode(token));
+      }
+    } else if (match[7] !== undefined && match[8] !== undefined) {
+      const safeHref = sanitizeLinkHref(match[8]);
       if (safeHref) {
         const a = doc.createElement("a");
         a.href = safeHref;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         const glyph = createSiteGlyph(doc, { href: safeHref, size: 14 });
-        if (glyph) a.append(glyph, doc.createTextNode(match[2]));
-        else a.textContent = match[2];
+        if (glyph) a.append(glyph, doc.createTextNode(match[7]));
+        else a.textContent = match[7];
         parent.appendChild(a);
       } else {
         parent.appendChild(doc.createTextNode(token));
@@ -151,7 +209,7 @@ function openTable(header: Element, source: string, delimiter: string): OpenTabl
   });
   const doc = header.ownerDocument;
   const wrapper = doc.createElement("div");
-  wrapper.className = "rsi-md-table";
+  wrapper.className = cells.length >= 4 ? "rsi-md-table rsi-md-table-wide" : "rsi-md-table";
   if (cells.length >= 4) wrapper.tabIndex = 0;
   const table = doc.createElement("table");
   tableRow(table.createTHead(), "th", cells, align);

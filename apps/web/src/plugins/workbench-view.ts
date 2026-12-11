@@ -3,7 +3,25 @@ import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
-import { fileCompletion } from "./file-completion.ts";
+import { createReadingWidthController } from "../features/conversation/reading-width.ts";
+import { createSessionPanel, type SessionTelemetrySnapshot } from "../features/conversation/session-panel.ts";
+import {
+  assembleConversationTurns,
+  projectFoldedChatItems,
+  type AssembledTurn,
+  type FoldedChatItem,
+  type FoldingPolicy,
+} from "../features/conversation/process-folding.ts";
+import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
+import { createImageLightbox } from "../features/conversation/image-lightbox.ts";
+import { createRichComposer } from "../features/composer/rich-composer.ts";
+import {
+  createQuotePreviewController,
+  serializePromptWithQuotes,
+  splitLeadingBlockquotes,
+} from "../features/composer/quote-preview.ts";
+import { createSearchableModelPicker } from "../features/composer/model-selection.ts";
+import { createPermissionPresets } from "../features/composer/permission-presets.ts";
 import { createWorkspaceBrowser, displayWorkspaceName, findSidebarControl } from "./workspace-browser.ts";
 import { sidebarPanels } from "./sidebar-panels.ts";
 import { slotList } from "./slot-list.ts";
@@ -198,7 +216,7 @@ export function mountWorkbenchApp(
   const topbar = doc.createElement("header");
   topbar.className = "rsi-topbar";
   topbar.dataset.rsiDragRegion = "deep";
-  const unsubTitlebarDrag = bridge.bindTitlebarDrag(topbar);
+  const unsubTitlebarDrag = typeof bridge.bindTitlebarDrag === "function" ? bridge.bindTitlebarDrag(topbar) : () => {};
   const conversationHeading = doc.createElement("h1");
   conversationHeading.id = "rsi-conversation-heading";
   conversationHeading.dir = "auto";
@@ -339,6 +357,16 @@ export function mountWorkbenchApp(
   modelStatus.className = "rsi-muted-note";
   modelStatus.setAttribute("role", "status");
   modelMenu.append(modelStatus);
+  const searchableModelPicker = createSearchableModelPicker({
+    doc,
+    onSelect: ref => {
+      modelSelect.value = modelRouteKey(ref);
+      effortSelect.value = "";
+      applyComposerModelChange();
+      renderModelOptions(true);
+    },
+  });
+  modelMenu.append(searchableModelPicker.container);
   const modelButton = doc.createElement("button");
   modelButton.type = "button";
   modelButton.className = "rsi-btn-ghost rsi-model-trigger";
@@ -443,6 +471,15 @@ export function mountWorkbenchApp(
     prev.dispose();
   };
 
+  const permissionPresets = createPermissionPresets({
+    doc,
+    onApply: sandbox => {
+      sandboxSelect.value = sandbox;
+      controller.store.setState(s => ({ ...s, sandboxMode: sandbox }));
+      syncStagePanels();
+    },
+  });
+
   leftComposerActions.append(
     attachBtn,
     sandboxSelect,
@@ -473,13 +510,270 @@ export function mountWorkbenchApp(
   alternateSend.className = "rsi-btn";
   alternateSend.dataset.action = "alternate-send";
   alternateSend.hidden = true;
-  rightComposerActions.append(modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
-  composerControls.append(leftComposerActions, rightComposerActions);
-  composerForm.append(attachmentStrip, uploadStatus, autocompleteBox, promptInput, composerControls);
+
   const conversationBody = doc.createElement("div");
   conversationBody.className = "rsi-conversation-body";
-  conversationBody.append(transcript, surfaceStrip, interactionZone, composerForm);
+
+  const imageLightbox = createImageLightbox(doc);
+  shell.addEventListener("click", event => {
+    const trigger = event.target instanceof Element
+      ? event.target.closest<HTMLElement>('[data-action="open-lightbox"]')
+      : null;
+    if (!trigger) return;
+    const src = trigger.dataset.lightboxSrc ?? trigger.querySelector("img")?.getAttribute("src") ?? "";
+    if (!src) return;
+    const alt = trigger.dataset.lightboxAlt ?? trigger.querySelector("img")?.getAttribute("alt") ?? "";
+    imageLightbox.open(src, alt);
+  });
+
+  let activeTelemetry: SessionTelemetrySnapshot | null = null;
+  let telemetryAbort: AbortController | undefined;
+  let lastDurableTurns: readonly AssembledTurn[] = [];
+  let syncingStagePanels = false;
+  const manualDisclosures = new Map<string, boolean>();
+  let foldRevision = 0;
+
+  const getStageWidth = () => {
+    const rect = typeof conversationBody.getBoundingClientRect === "function"
+      ? conversationBody.getBoundingClientRect()
+      : null;
+    if (rect && rect.width > 0) return rect.width;
+    return conversationBody.clientWidth || 1200;
+  };
+
+  let refreshActiveTelemetry = async () => {};
+  let syncStagePanels = () => {};
+
+  const readingWidth = createReadingWidthController({
+    doc,
+    stage: conversationBody,
+    scrollPort: transcript,
+    onWidthChange: () => syncStagePanels(),
+  });
+
+  const sessionPanel = createSessionPanel({
+    doc,
+    onSelectFoldMode: mode => {
+      controller.preferences.setDisplay("transcript_view", mode);
+    },
+    onEndInsetChange: inset => {
+      readingWidth.setEndInset(inset);
+      if (inset > 0) conversationBody.dataset.panelDocked = "true";
+      else delete conversationBody.dataset.panelDocked;
+    },
+    onOpenRequest: () => {
+      void refreshActiveTelemetry();
+    },
+  });
+
+  const jumpToTurn = (turn: AssembledTurn) => {
+    const existing = transcript.querySelector<HTMLElement>(
+      `[data-entry-id="${CSS.escape(turn.anchorEntryId)}"]`,
+    );
+    if (existing) {
+      existing.scrollIntoView?.({ block: "start", behavior: "auto" });
+      turnOutline.setActiveTurn(turn.turnNumber);
+      return;
+    }
+    const maxScroll = Math.max(0, transcript.scrollHeight - transcript.clientHeight);
+    if (lastDurableTurns.length > 1 && maxScroll > 0) {
+      const ratio = (turn.turnNumber - 1) / Math.max(1, lastDurableTurns.length - 1);
+      transcript.scrollTop = Math.round(ratio * maxScroll);
+      turnOutline.setActiveTurn(turn.turnNumber);
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          const mounted = transcript.querySelector<HTMLElement>(
+            `[data-entry-id="${CSS.escape(turn.anchorEntryId)}"]`,
+          );
+          mounted?.scrollIntoView?.({ block: "start", behavior: "auto" });
+        });
+      }
+    }
+  };
+
+  const turnOutline = createTurnOutlineRail({
+    doc,
+    stage: conversationBody,
+    onJumpToTurn: jumpToTurn,
+  });
+
+  let turnScrollRaf: number | null = null;
+  const syncActiveTurnFromScroll = () => {
+    if (lastDurableTurns.length < 2 || controller.store.getSnapshot().viewMode !== "chat") return;
+    const tRect = typeof transcript.getBoundingClientRect === "function"
+      ? transcript.getBoundingClientRect()
+      : null;
+    if (!tRect || tRect.height <= 0) return;
+    const nodes = transcript.querySelectorAll<HTMLElement>("[data-turn-number]");
+    let found: number | null = null;
+    for (const node of nodes) {
+      const nRect = node.getBoundingClientRect();
+      if (nRect.bottom >= tRect.top + 24) {
+        const num = Number.parseInt(node.dataset.turnNumber ?? "", 10);
+        if (Number.isFinite(num) && num >= 1) {
+          found = num;
+          break;
+        }
+      }
+    }
+    if (found !== null) turnOutline.setActiveTurn(found);
+  };
+  transcript.addEventListener("scroll", () => {
+    if (lastDurableTurns.length < 2 || controller.store.getSnapshot().viewMode !== "chat") return;
+    if (typeof requestAnimationFrame !== "function") {
+      syncActiveTurnFromScroll();
+      return;
+    }
+    if (turnScrollRaf !== null) return;
+    turnScrollRaf = requestAnimationFrame(() => {
+      turnScrollRaf = null;
+      syncActiveTurnFromScroll();
+    });
+  }, { passive: true });
+
+  const quotePreview = createQuotePreviewController({
+    doc,
+    stage: conversationBody,
+    transcript,
+    onQuotesChange: () => updateSendButton(),
+  });
+
+  rightComposerActions.append(sessionPanel.contextMeterPill, modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
+  composerControls.append(leftComposerActions, rightComposerActions);
+
+  let recalledSeq: number | undefined;
+  let replacingPrompt = false;
+  let updateSendButton = () => {};
+  const edited = () => {
+    recalledSeq = undefined;
+    controller.store.getSnapshot().draft.text = promptInput.value;
+    updateSendButton();
+  };
+  const suggestions = createRichComposer({
+    doc,
+    input: promptInput,
+    list: autocompleteBox,
+    lookupFiles: (query, signal) => controller.completeFileReferenceItems(query, signal),
+    lookupSessions: query => {
+      const snap = controller.store.getSnapshot();
+      const needle = query.trim().toLowerCase();
+      return snap.sessions.filter(item => {
+        if (item.sessionId === snap.activeSessionId || item.archived || item.blank || item.draftKind) {
+          return false;
+        }
+        if (!needle) return true;
+        return Boolean(item.title && item.title.toLowerCase().includes(needle));
+      });
+    },
+    lookupCommands: signal => controller.listSessionCommands(controller.store.getSnapshot().activeSessionId, signal),
+    lookupSkills: signal => controller.listSessionSkills(controller.store.getSnapshot().activeSessionId, signal),
+    getStagedReferences: () => controller.store.getSnapshot().draft.references.getSnapshot(),
+    onCaptureSessionReference: async (sessionId, title) => {
+      await controller.captureSessionReference(sessionId, title);
+      updateSendButton();
+    },
+    onRemoveStagedReference: ref => {
+      controller.removeStagedReference(ref);
+      updateSendButton();
+    },
+    onExecuteBuiltinCommand: builtin => {
+      if (builtin === "model") {
+        if (modelButton.popoverTargetElement) {
+          try {
+            modelMenu.showPopover();
+          } catch {
+            modelButton.click();
+          }
+        } else {
+          modelButton.click();
+        }
+      } else if (builtin === "permission") {
+        permissionPresets.sync(controller.store.getSnapshot().sandboxMode);
+        permissionPresets.openMenu();
+      } else if (builtin === "compact") {
+        void controller.compactActiveSession();
+      } else if (builtin === "clear") {
+        startSession();
+      }
+    },
+    onExecuteBareCommand: (cmd, rev) => {
+      void controller.executeSessionCommand(cmd.name, "", rev);
+    },
+    onEdited: edited,
+  });
+
+  updateSendButton = () => {
+    const state = controller.store.getSnapshot();
+    const {files, uploading} = state.draft.media.getSnapshot();
+    const refs = state.draft.references.getSnapshot();
+    const hasQuotes = quotePreview.getQuotes().length > 0;
+    const hasClaim = Boolean(suggestions.getCommandClaim());
+    sendBtn.disabled = uploading > 0
+      || (!files.length && !refs.length && !hasQuotes && !hasClaim && !/\S/.test(promptInput.value));
+    alternateSend.hidden = !state.activeSessionRunning || sendBtn.disabled;
+  };
+
+  composerForm.append(
+    quotePreview.quoteStrip,
+    suggestions.tokenBar,
+    attachmentStrip,
+    uploadStatus,
+    autocompleteBox,
+    promptInput,
+    composerControls,
+  );
+  conversationBody.append(transcript, surfaceStrip, interactionZone, composerForm, sessionPanel.panel);
   mainArea.append(topbar, errorBanner, trajectoryTools, conversationBody);
+
+  syncStagePanels = () => {
+    if (syncingStagePanels) return;
+    syncingStagePanels = true;
+    try {
+      const state = controller.store.getSnapshot();
+      const hasActive = Boolean(state.activeSessionId);
+      const isChat = hasActive && state.viewMode === "chat" && !mainArea.classList.contains("rsi-new-conversation");
+      readingWidth.setActive(isChat);
+      const stageW = getStageWidth();
+      const summaryItem = state.sessions.find(item => item.sessionId === state.activeSessionId);
+      const activeWs = state.workspaces.find(w => w.id === state.activeWorkspaceId);
+      const location = summaryItem?.workspaceCoordinates?.location ?? activeWs?.location ?? { kind: "local" as const };
+      const cwd = summaryItem?.cwd || state.activeWorkspace || activeWs?.path || "/";
+      sessionPanel.update(
+        {
+          hasActiveSession: hasActive,
+          viewMode: state.viewMode,
+          cwd,
+          location,
+          sandboxMode: state.sandboxMode,
+          workspacePluginCount: state.mountedWorkspacePlugins.length,
+          activeSessionRunning: state.activeSessionRunning,
+          foldMode: controller.preferences.displayStore.getSnapshot().transcript_view,
+          telemetry: activeTelemetry,
+        },
+        stageW,
+        readingWidth.getResolvedWidth(),
+      );
+      turnOutline.update(lastDurableTurns, stageW, isChat);
+    } finally {
+      syncingStagePanels = false;
+    }
+  };
+
+  refreshActiveTelemetry = async () => {
+    const sid = controller.store.getSnapshot().activeSessionId;
+    telemetryAbort?.abort();
+    if (!sid) {
+      activeTelemetry = null;
+      syncStagePanels();
+      return;
+    }
+    const abort = new AbortController();
+    telemetryAbort = abort;
+    const snap = await controller.readSessionTelemetry(sid, abort.signal);
+    if (abort.signal.aborted || controller.store.getSnapshot().activeSessionId !== sid) return;
+    activeTelemetry = snap;
+    syncStagePanels();
+  };
 
   const sessionSurfacesView = createSessionSurfacesCoordinator({
     doc,
@@ -493,25 +787,11 @@ export function mountWorkbenchApp(
     sandboxInitTimeoutMs: options?.sandboxInitTimeoutMs,
   });
 
-  const updateSendButton = () => {
-    const state = controller.store.getSnapshot();
-    const {files, uploading} = state.draft.media.getSnapshot();
-    sendBtn.disabled = uploading > 0 || (!files.length && !/\S/.test(promptInput.value));
-    alternateSend.hidden = !state.activeSessionRunning || sendBtn.disabled;
-  };
-  let recalledSeq: number | undefined;
-  let replacingPrompt = false;
-  const edited = () => {
-    recalledSeq = undefined;
-    controller.store.getSnapshot().draft.text = promptInput.value;
-    updateSendButton();
-  };
-  const suggestions = fileCompletion(promptInput, autocompleteBox,
-    (query, signal) => controller.completeFileReference(query, signal), edited);
   const setDraft = (value: string) => {
     suggestions.close();
     promptInput.value = value;
     edited();
+    suggestions.syncTokens();
   };
   const appendMentionPaths = (paths: readonly string[]) => {
     const clean = paths.map(p => p.trim()).filter(Boolean);
@@ -586,20 +866,22 @@ export function mountWorkbenchApp(
       void controller.attachFile(file);
     }
   });
-  const unsubNativeFileDrop = bridge.onNativeFileDrop(detail => {
-    if (!composerAddressable()) {
+  const unsubNativeFileDrop = typeof bridge.onNativeFileDrop === "function"
+    ? bridge.onNativeFileDrop(detail => {
+      if (!composerAddressable()) {
+        setComposerDropActive(false);
+        return;
+      }
+      if (detail.phase === "enter" || detail.phase === "over") {
+        setComposerDropActive(true);
+        return;
+      }
       setComposerDropActive(false);
-      return;
-    }
-    if (detail.phase === "enter" || detail.phase === "over") {
-      setComposerDropActive(true);
-      return;
-    }
-    setComposerDropActive(false);
-    if (detail.phase === "drop" && detail.entries.length > 0) {
-      appendMentionPaths(detail.entries.map(entry => entry.path));
-    }
-  });
+      if (detail.phase === "drop" && detail.entries.length > 0) {
+        appendMentionPaths(detail.entries.map(entry => entry.path));
+      }
+    })
+    : () => {};
   const attachClipboardImagesOrFallback = (clipboardData: DataTransfer | null): boolean => {
     const files: File[] = [];
     if (clipboardData?.items) {
@@ -616,7 +898,7 @@ export function mountWorkbenchApp(
       return true;
     }
     const hasText = Boolean(clipboardData?.getData("text/plain"));
-    if (!hasText && bridge.isDesktop) {
+    if (!hasText && bridge.isDesktop && typeof bridge.readClipboardImage === "function") {
       void bridge.readClipboardImage().then(img => {
         if (!img || !composerAddressable()) return;
         const buffer = img.bytes.slice().buffer;
@@ -679,18 +961,38 @@ export function mountWorkbenchApp(
   composerForm.addEventListener("submit", ev => {
     ev.preventDefault();
     if (sendBtn.disabled) return;
-    const toSend = promptInput.value;
+    const claim = suggestions.getCommandClaim();
     const state = controller.store.getSnapshot();
+    if (claim) {
+      const { files } = state.draft.media.getSnapshot();
+      if (!claim.acceptsAttachments && files.length > 0) {
+        controller.store.setState(s => ({
+          ...s,
+          lastError: t("composer.commandNoAttachments", { name: claim.name }),
+        }));
+        return;
+      }
+      const argsText = promptInput.value.trim();
+      suggestions.clearCommandClaim();
+      setDraft("");
+      void controller.executeSessionCommand(claim.name, argsText, claim.revision);
+      return;
+    }
+    const quotes = [...quotePreview.getQuotes()];
+    const rawText = promptInput.value;
+    const toSend = serializePromptWithQuotes(quotes, rawText);
     if (!state.activeSessionId && !state.activeWorkspaceId) {
       openWorkspacePicker(shell, controller, "blank", bridge);
       return;
     }
+    quotePreview.clearQuotes();
     setDraft("");
     const delivery = submitDelivery(controller.preferences.store.getSnapshot().web,
       state.activeSessionRunning, ev.submitter === alternateSend);
     void controller.submitPrompt(toSend, delivery).then(outcome => {
       if (outcome.restoreText && controller.store.getSnapshot().draft === state.draft && !promptInput.value) {
-        setDraft(state.draft.text);
+        setDraft(rawText);
+        for (const q of quotes) quotePreview.addQuote(q);
       }
     });
   });
@@ -1251,7 +1553,10 @@ export function mountWorkbenchApp(
     tools.popoverTargetElement = dockToggles;
     if (state.activeSessionId) {
       sessionOpenInApp.refresh();
-      topbar.append(sessionOpenInApp.element, tools, dockToggles);
+      const topbarActions = doc.createElement("div");
+      topbarActions.className = "rsi-topbar-actions";
+      topbarActions.append(sessionOpenInApp.element, sessionPanel.toggleButton, tools);
+      topbar.append(topbarActions, dockToggles);
     } else {
       topbar.append(tools, dockToggles);
     }
@@ -1273,6 +1578,11 @@ export function mountWorkbenchApp(
   const unsubComposer = controller.preferences.store.subscribe(() => {
     syncLocale();
     renderSubmission();
+  });
+  const unsubDisplay = controller.preferences.displayStore.subscribe(() => {
+    foldRevision += 1;
+    renderTranscript();
+    syncStagePanels();
   });
   const renderComposerLabels = () => {
     const state = controller.store.getSnapshot();
@@ -1324,6 +1634,11 @@ export function mountWorkbenchApp(
       if (!open) return;
       modelStatus.textContent = unavailable ?? (empty ? t("composer.model.empty") : "");
       modelStatus.hidden = !modelStatus.textContent;
+      searchableModelPicker.update(
+        configuredModels,
+        unavailable === null ? (effectiveSelection?.model ?? null) : null,
+        ref => controller.setup.cachedDescription(modelRouteKey(ref)),
+      );
       configureModelBtn.hidden = !empty || !setupSnap.allowed;
       configureModelBtn.textContent = t("composer.model.configure");
       modelSelect.hidden = empty;
@@ -1405,6 +1720,7 @@ export function mountWorkbenchApp(
     } else {
       menuRoutes = undefined;
       extraModelOption = undefined;
+      searchableModelPicker.close();
       modelSelect.replaceChildren();
       effortSelect.replaceChildren();
       scopeSelect.replaceChildren();
@@ -1436,6 +1752,21 @@ export function mountWorkbenchApp(
       const chip = doc.createElement("span");
       chip.className = "rsi-chip";
       chip.dataset.fileId = att.id;
+      const previewUrl = controller.getAttachmentPreviewUrl(att.id);
+      if (previewUrl) {
+        const thumbBtn = doc.createElement("button");
+        thumbBtn.type = "button";
+        thumbBtn.className = "rsi-attachment-thumb";
+        thumbBtn.dataset.action = "open-lightbox";
+        thumbBtn.dataset.lightboxSrc = previewUrl;
+        thumbBtn.dataset.lightboxAlt = att.name;
+        thumbBtn.setAttribute("aria-label", `${t("lightbox.open")}: ${att.name}`);
+        const thumbImg = doc.createElement("img");
+        thumbImg.src = previewUrl;
+        thumbImg.alt = att.name;
+        thumbBtn.append(thumbImg);
+        chip.append(thumbBtn);
+      }
       const labelSpan = doc.createElement("span");
       const size = att.bytes < 1024 ? `${att.bytes} B` : `${Math.ceil(att.bytes / 1024)} KiB`;
       labelSpan.textContent = `${att.name} (${size})`;
@@ -1486,6 +1817,7 @@ export function mountWorkbenchApp(
     entry: ConversationEntry;
     stream?: ReturnType<typeof streamMarkdown>;
     hydrated?: boolean;
+    showReasoningPreview?: boolean;
   };
   const copyCode = (code: string) => void bridge.copyText(code);
 
@@ -1552,9 +1884,12 @@ export function mountWorkbenchApp(
     viewMode: "chat" | "trajectory",
     localeChanged = false,
     forceHydrate = false,
+    showReasoningPreview = false,
+    turnNumber = 0,
   ) => {
     const prevTurnId = row.entry.turnId;
     row.entry = entry;
+    row.showReasoningPreview = showReasoningPreview;
     const streaming = viewMode === "chat" && entry.role === "assistant" && entry.streaming && !entry.previewOnly;
     if (row.stream && streaming && !localeChanged && prevTurnId === entry.turnId) {
       row.stream(entry.text);
@@ -1563,6 +1898,11 @@ export function mountWorkbenchApp(
     const article = row.el;
     article.className = `rsi-entry rsi-entry-${entry.role}`;
     article.dataset.entryId = entry.id;
+    if (turnNumber > 0) {
+      article.dataset.turnNumber = String(turnNumber);
+    } else {
+      delete article.dataset.turnNumber;
+    }
     if (entry.turnId) {
       article.dataset.turnId = entry.turnId;
     } else {
@@ -1573,6 +1913,7 @@ export function mountWorkbenchApp(
       row.hydrated = true;
       const body = doc.createElement("div");
       body.className = "rsi-entry-body";
+      body.dataset.textInteractionSource = "true";
       article.replaceChildren(body);
       row.stream = streamMarkdown(body, copyCode);
       row.stream(entry.text);
@@ -1601,10 +1942,11 @@ export function mountWorkbenchApp(
     const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
     article.replaceChildren();
 
-    if (entry.reasoning && viewMode === "trajectory") {
+    const displayView = controller.preferences.displayStore.getSnapshot().transcript_view;
+    if (entry.reasoning && (viewMode === "trajectory" || (viewMode === "chat" && showReasoningPreview))) {
       const details = doc.createElement("details");
       details.className = "rsi-reasoning";
-      details.open = wasOpen;
+      details.open = wasOpen || (viewMode === "chat" && displayView === "verbose");
       const summary = doc.createElement("summary");
       summary.textContent = t("message.reasoning");
       const pre = doc.createElement("pre");
@@ -1615,9 +1957,50 @@ export function mountWorkbenchApp(
 
     const body = doc.createElement("div");
     body.className = "rsi-entry-body";
+    body.dataset.textInteractionSource = "true";
     article.appendChild(body);
     if (entry.role === "user") {
-      renderUserMessage(body, entry.text);
+      const { quotes, body: userText } = viewMode === "chat"
+        ? splitLeadingBlockquotes(entry.text)
+        : { quotes: [] as string[], body: entry.text };
+      if (quotes.length > 0) {
+        for (const q of quotes) {
+          const bq = doc.createElement("blockquote");
+          bq.className = "rsi-user-quote";
+          bq.textContent = q;
+          body.append(bq);
+        }
+        if (userText.trim()) {
+          const textWrap = doc.createElement("div");
+          textWrap.className = "rsi-user-body-text";
+          renderUserMessage(textWrap, userText);
+          body.append(textWrap);
+        }
+      } else {
+        renderUserMessage(body, entry.text);
+      }
+      if (viewMode === "chat") {
+        const seenThumbs = new Set<string>();
+        for (const match of entry.text.matchAll(/\[([^\]\r\n]+)\]/g)) {
+          const name = match[1]!;
+          if (seenThumbs.has(name)) continue;
+          const previewUrl = controller.getAttachmentPreviewByName(name);
+          if (!previewUrl) continue;
+          seenThumbs.add(name);
+          const thumbBtn = doc.createElement("button");
+          thumbBtn.type = "button";
+          thumbBtn.className = "rsi-sent-image-thumb";
+          thumbBtn.dataset.action = "open-lightbox";
+          thumbBtn.dataset.lightboxSrc = previewUrl;
+          thumbBtn.dataset.lightboxAlt = name;
+          thumbBtn.setAttribute("aria-label", `${t("lightbox.open")}: ${name}`);
+          const img = doc.createElement("img");
+          img.src = previewUrl;
+          img.alt = name;
+          thumbBtn.append(img);
+          body.append(thumbBtn);
+        }
+      }
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       clocks.append(actions, entry.timestampMs);
@@ -1691,49 +2074,157 @@ export function mountWorkbenchApp(
 
   };
 
-  const makeTranscriptRows = () => {
+  const currentFoldingPolicy = (): FoldingPolicy => {
+    const pref = controller.preferences.displayStore.getSnapshot();
+    return {
+      viewMode: pref.transcript_view,
+      collapseTiming: pref.collapse_timing,
+      foldedReplies: pref.folded_replies,
+    };
+  };
+
+  const makeTranscriptRows = (rowOptions: { enableFolding?: boolean } = {}) => {
+    const enableFolding = rowOptions.enableFolding === true;
     const root = doc.createElement("div");
     root.className = "rsi-transcript-rows";
     transcript.append(root);
     const reconciledEntries = new Map<string, TranscriptRow>();
     let previous: ConversationEntry[] | undefined;
     let previousQuery: RegExp | undefined;
+    let previousFoldRev = -1;
     let visible = 0;
     let activeLocaleChanged = false;
     let activeModeChanged = false;
     let activeQuery: RegExp | undefined;
+    let lastTurns: readonly AssembledTurn[] = [];
+
+    const projectItems = (
+      entries: ConversationEntry[],
+      mode: "chat" | "trajectory",
+    ): FoldedChatItem[] => {
+      if (mode === "trajectory") {
+        lastTurns = [];
+        return entries.map(entry => ({
+          kind: "entry",
+          key: entry.id,
+          turnNumber: 0,
+          entry,
+          showReasoningPreview: true,
+        }));
+      }
+      if (!enableFolding) {
+        lastTurns = [];
+        return entries
+          .filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
+          .map(entry => ({
+            kind: "entry",
+            key: entry.id,
+            turnNumber: 0,
+            entry,
+            showReasoningPreview: false,
+          }));
+      }
+      const turns = assembleConversationTurns(entries);
+      lastTurns = turns;
+      return projectFoldedChatItems(turns, currentFoldingPolicy(), manualDisclosures);
+    };
+
     const filterRow = (el: HTMLElement, entry: ConversationEntry, query?: RegExp) => {
       el.hidden = query !== undefined && !matchesTrajectory(entry, query);
       return el.hidden ? 0 : 1;
     };
-    const virtualList = createVirtualList<ConversationEntry, "chat" | "trajectory">({
+
+    const renderTurnFoldEl = (
+      item: Extract<FoldedChatItem, { kind: "turn-fold" }>,
+      existingEl?: HTMLElement,
+    ): HTMLElement => {
+      const el = existingEl && existingEl.classList.contains("rsi-turn-fold")
+        ? existingEl
+        : doc.createElement("div");
+      el.className = "rsi-turn-fold";
+      el.dataset.turnKey = item.turnKey;
+      el.dataset.turnNumber = String(item.turnNumber);
+      el.hidden = false;
+
+      let btn = el.querySelector<HTMLButtonElement>('button[data-action="toggle-turn-fold"]');
+      if (!btn) {
+        btn = doc.createElement("button");
+        btn.type = "button";
+        btn.className = "rsi-turn-fold-toggle";
+        btn.dataset.action = "toggle-turn-fold";
+        btn.addEventListener("click", () => {
+          const key = btn!.dataset.turnKey;
+          if (!key) return;
+          const currentlyExpanded = btn!.getAttribute("aria-expanded") === "true";
+          manualDisclosures.set(key, !currentlyExpanded);
+          foldRevision += 1;
+          renderTranscript();
+        });
+        el.prepend(btn);
+      }
+      btn.dataset.turnKey = item.turnKey;
+      btn.setAttribute("aria-expanded", String(item.expanded));
+      btn.classList.toggle("is-error", item.hasError);
+      btn.classList.toggle("is-streaming", item.isStreaming);
+      btn.textContent = item.summaryText;
+
+      let preview = el.querySelector<HTMLParagraphElement>(".rsi-turn-fold-preview");
+      if (item.reasoningPreview && !item.expanded) {
+        if (!preview) {
+          preview = doc.createElement("p");
+          preview.className = "rsi-turn-fold-preview";
+          el.append(preview);
+        }
+        preview.textContent = item.reasoningPreview;
+      } else {
+        preview?.remove();
+      }
+      return el;
+    };
+
+    const virtualList = createVirtualList<FoldedChatItem, "chat" | "trajectory">({
       doc,
       scrollPort: transcript,
       host: root,
-      getKey: entry => entry.id,
-      estimateHeight: (entry, mode) =>
-        mode === "trajectory"
+      getKey: item => item.key,
+      estimateHeight: (item, mode) => {
+        if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
+        return mode === "trajectory"
           ? 37
-          : entry.role === "user"
+          : item.entry.role === "user"
             ? 84
-            : Math.min(480, 96 + Math.floor(entry.text.length / 4)),
+            : Math.min(480, 96 + Math.floor(item.entry.text.length / 4));
+      },
       getGap: mode => (mode === "chat" ? 16 : 0),
       threshold: 160,
       overscanPx: mode => (mode === "trajectory" ? 220 : 600),
       getFocusTarget: el =>
-        el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-tool-result > summary") ?? el,
+        el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
       onUnmountItem: key => {
         reconciledEntries.delete(key);
       },
-      renderItem: (entry, existingEl, mode) => {
+      renderItem: (item, existingEl, mode) => {
+        if (item.kind === "turn-fold") {
+          return renderTurnFoldEl(item, existingEl);
+        }
+        const entry = item.entry;
         const existing = existingEl ? reconciledEntries.get(entry.id) : undefined;
         let el: HTMLElement;
         if (existing) {
           el = existing.el;
-          const changed = existing.entry !== entry;
+          const changed = existing.entry !== entry
+            || (Boolean(entry.reasoning) && existing.showReasoningPreview !== item.showReasoningPreview);
           const needsHydrate = mode === "chat" && !existing.hydrated;
           if (changed || activeLocaleChanged || needsHydrate || (activeModeChanged && (entry.reasoning || entry.streaming))) {
-            buildOrUpdateArticle(existing, entry, mode, activeLocaleChanged, needsHydrate);
+            buildOrUpdateArticle(
+              existing,
+              entry,
+              mode,
+              activeLocaleChanged,
+              needsHydrate,
+              item.showReasoningPreview,
+              item.turnNumber,
+            );
             existing.entry = entry;
           } else if (
             activeModeChanged &&
@@ -1745,7 +2236,7 @@ export function mountWorkbenchApp(
         } else {
           el = doc.createElement("article");
           const row: TranscriptRow = { el, entry };
-          buildOrUpdateArticle(row, entry, mode, activeLocaleChanged);
+          buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoningPreview, item.turnNumber);
           reconciledEntries.set(entry.id, row);
         }
         filterRow(el, entry, activeQuery);
@@ -1762,26 +2253,24 @@ export function mountWorkbenchApp(
         layoutOpts?: { anchorToEnd?: boolean; anchor?: VirtualListAnchor | null; resetMeasurements?: boolean },
       ) {
         const filterChanged = previousQuery !== query;
+        const foldChanged = enableFolding && mode === "chat" && previousFoldRev !== foldRevision;
         previousQuery = query;
         if (layoutOpts?.resetMeasurements) virtualList.clearMeasurements();
-        if (previous === entries && !modeChanged && !localeChanged) {
+        if (previous === entries && !modeChanged && !localeChanged && !foldChanged) {
           if (filterChanged) {
             activeLocaleChanged = false;
             activeModeChanged = false;
             activeQuery = query;
             if (virtualList.isVirtualized() || (query === undefined && entries.length > 160)) {
-              const visibleEntries =
-                mode === "chat"
-                  ? entries.filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
-                  : entries;
-              virtualList.update(visibleEntries, mode, {
+              const items = projectItems(entries, mode);
+              virtualList.update(items, mode, {
                 disableVirtualization: query !== undefined,
                 anchorToEnd: layoutOpts?.anchorToEnd,
                 anchor: layoutOpts?.anchor,
               });
               visible = query
-                ? visibleEntries.reduce((acc, e) => acc + (matchesTrajectory(e, query) ? 1 : 0), 0)
-                : visibleEntries.length;
+                ? items.reduce((acc, item) => acc + (item.kind === "entry" && matchesTrajectory(item.entry, query) ? 1 : 0), 0)
+                : items.length;
             } else {
               visible = 0;
               for (const { el, entry } of reconciledEntries.values()) visible += filterRow(el, entry, query);
@@ -1790,35 +2279,35 @@ export function mountWorkbenchApp(
           return visible;
         }
         previous = entries;
+        previousFoldRev = foldRevision;
         activeLocaleChanged = localeChanged;
         activeModeChanged = modeChanged;
         activeQuery = query;
-        const visibleEntries = mode === "chat"
-          ? entries.filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
-          : entries;
-        virtualList.update(visibleEntries, mode, {
+        const items = projectItems(entries, mode);
+        virtualList.update(items, mode, {
           disableVirtualization: query !== undefined,
-          forceReRender: modeChanged || localeChanged,
+          forceReRender: modeChanged || localeChanged || foldChanged,
           anchorToEnd: layoutOpts?.anchorToEnd,
           anchor: layoutOpts?.anchor,
         });
         if (!query) {
-          visible = visibleEntries.length;
+          visible = items.length;
         } else {
           visible = 0;
-          for (const entry of visibleEntries) {
-            if (matchesTrajectory(entry, query)) visible++;
+          for (const item of items) {
+            if (item.kind === "entry" && matchesTrajectory(item.entry, query)) visible++;
           }
         }
         return visible;
       },
+      getTurns: () => lastTurns,
       captureAnchor: () => virtualList.captureAnchor(),
       isVirtualized: () => virtualList.isVirtualized(),
       isPinnedToEnd: () => virtualList.isPinnedToEnd(),
       dispose: () => virtualList.dispose(),
     };
   };
-  const inheritedRows = makeTranscriptRows();
+  const inheritedRows = makeTranscriptRows({ enableFolding: true });
   const inheritedDivider = doc.createElement("div");
   inheritedDivider.className = "rsi-inherited-divider";
   inheritedDivider.setAttribute("role", "separator");
@@ -1826,8 +2315,8 @@ export function mountWorkbenchApp(
   inheritedCaption.append(icon(doc, "fork"), doc.createElement("span"));
   inheritedDivider.append(inheritedCaption);
   transcript.append(inheritedDivider);
-  const durableRows = makeTranscriptRows();
-  const liveRows = makeTranscriptRows();
+  const durableRows = makeTranscriptRows({ enableFolding: true });
+  const liveRows = makeTranscriptRows({ enableFolding: false });
   let previousTranscriptSessionId: string | null = null;
   let pendingSessionOpenAnchor = true;
 
@@ -1942,6 +2431,8 @@ export function mountWorkbenchApp(
       }
     }
     heroMark.show(empty && !state.activeSessionId && !mainArea.hidden);
+    lastDurableTurns = durableRows.getTurns();
+    syncStagePanels();
   };
   trajectoryFilter.addEventListener("input", () => {
     const text = trajectoryFilter.value.trim();
@@ -2545,6 +3036,10 @@ export function mountWorkbenchApp(
   let prevDock = dock.store.getSnapshot();
 
   let unsubMedia = controller.store.getSnapshot().draft.media.subscribe(renderAttachments);
+  let unsubReferences = controller.store.getSnapshot().draft.references.subscribe(() => {
+    suggestions.syncTokens();
+    updateSendButton();
+  });
   const unsubModel = controller.store.subscribe(() => {
     const next = controller.store.getSnapshot();
     if (next.activeSessionId !== prevModel.activeSessionId) {
@@ -2552,7 +3047,14 @@ export function mountWorkbenchApp(
     }
     if (next.draft !== prevModel.draft) {
       unsubMedia();
+      unsubReferences();
       unsubMedia = next.draft.media.subscribe(renderAttachments);
+      unsubReferences = next.draft.references.subscribe(() => {
+        suggestions.syncTokens();
+        updateSendButton();
+      });
+      suggestions.clearCommandClaim();
+      quotePreview.clearQuotes();
       setDraft(next.draft.text);
       renderAttachments();
     }
@@ -2561,6 +3063,13 @@ export function mountWorkbenchApp(
     if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
       suggestions.close();
+      suggestions.clearCommandClaim();
+      quotePreview.clearQuotes();
+      manualDisclosures.clear();
+      foldRevision += 1;
+      activeTelemetry = null;
+      telemetryAbort?.abort();
+      telemetryAbort = undefined;
       recalledSeq = undefined;
       trajectoryFilter.value = "";
       trajectoryQuery = undefined;
@@ -2569,6 +3078,9 @@ export function mountWorkbenchApp(
       }
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
+      if (next.activeSessionId && sessionPanel.isOpen()) {
+        void refreshActiveTelemetry();
+      }
     }
     if (next.connected !== prevModel.connected) showConnection(next.connected);
     if (
@@ -2588,8 +3100,16 @@ export function mountWorkbenchApp(
       }
       if (next.viewMode !== prevModel.viewMode) selectViewTab();
     }
-    if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
-    if (next.sandboxMode !== prevModel.sandboxMode) sandboxSelect.value = next.sandboxMode;
+    if (next.activeSessionRunning !== prevModel.activeSessionRunning) {
+      renderSubmission();
+      if (!sessionChanged && prevModel.activeSessionRunning && !next.activeSessionRunning && next.activeSessionId) {
+        void refreshActiveTelemetry();
+      }
+    }
+    if (next.sandboxMode !== prevModel.sandboxMode) {
+      sandboxSelect.value = next.sandboxMode;
+      permissionPresets.sync(next.sandboxMode);
+    }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
         next.turnModelOverride !== prevModel.turnModelOverride) {
@@ -2651,6 +3171,17 @@ export function mountWorkbenchApp(
       ) {
         readPane?.sync?.();
       }
+    }
+    if (
+      sessionChanged ||
+      next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
+      next.activeWorkspace !== prevModel.activeWorkspace ||
+      next.sandboxMode !== prevModel.sandboxMode ||
+      next.activeSessionRunning !== prevModel.activeSessionRunning ||
+      next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins ||
+      next.viewMode !== prevModel.viewMode
+    ) {
+      syncStagePanels();
     }
     prevModel = next;
   });
@@ -2738,9 +3269,22 @@ export function mountWorkbenchApp(
     leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
     rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
     for (const [index, file] of listedFiles.entries()) {
-      attachmentStrip.children[index]!.querySelector("button")!.setAttribute("aria-label",
-        t("composer.removeAttachment", {name:file.name}));
+      const chipEl = attachmentStrip.children[index];
+      chipEl?.querySelector("button.rsi-chip-remove")?.setAttribute(
+        "aria-label",
+        t("composer.removeAttachment", { name: file.name }),
+      );
+      chipEl?.querySelector("button.rsi-attachment-thumb")?.setAttribute(
+        "aria-label",
+        `${t("lightbox.open")}: ${file.name}`,
+      );
     }
+    readingWidth.refreshLabels();
+    turnOutline.refreshLabels();
+    suggestions.refreshLabels();
+    quotePreview.refreshLabels();
+    permissionPresets.refreshLabels();
+    imageLightbox.refreshLabels();
     syncPresetSettings();
     preset.sync();
     panels.localize();
@@ -2755,6 +3299,7 @@ export function mountWorkbenchApp(
     sessionSurfacesView.sync();
     renderInteractions(true);
     renderRightDock();
+    syncStagePanels();
     settingsDialog.rerender();
   });
 
@@ -3006,6 +3551,7 @@ export function mountWorkbenchApp(
       const previous = dock.store.getSnapshot();
       dock.syncViewportWidth(window.innerWidth);
       if (dock.store.getSnapshot() === previous) syncInspectorWidth();
+      syncStagePanels();
     };
     const startComposition = () => { composing = true; };
     const endComposition = () => { composing = false; compositionEnded = true; };
@@ -3069,6 +3615,7 @@ export function mountWorkbenchApp(
   sessionSurfacesView.sync();
   renderInteractions();
   renderRightDock();
+  syncStagePanels();
 
   return {
     controller,
@@ -3076,17 +3623,32 @@ export function mountWorkbenchApp(
     dock,
     bridge,
     dispose() {
+      if (turnScrollRaf !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(turnScrollRaf);
+        turnScrollRaf = null;
+      }
+      telemetryAbort?.abort();
       clocks.dispose();
       inheritedRows.dispose();
       durableRows.dispose();
       liveRows.dispose();
+      workspaceBrowser.dispose();
+      readingWidth.dispose();
+      sessionPanel.dispose();
+      turnOutline.dispose();
+      quotePreview.dispose();
+      searchableModelPicker.dispose();
+      permissionPresets.dispose();
+      imageLightbox.dispose();
       if (preset.menu.matches(":popover-open")) preset.menu.hidePopover();
-      suggestions.close();
+      suggestions.dispose();
       settingsDialog.close();
       removePluginSettingsLink();
       removePresetSettings?.();
       removeGeneralSettings();
       unsubComposer();
+      unsubDisplay();
+      unsubReferences();
       pluginWorkspace?.dispose();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();

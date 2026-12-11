@@ -24,6 +24,7 @@ import {
   type ModelSelectionWire,
 } from "./setup-store.ts";
 import { Vt100Screen } from "../features/terminal/vt100.ts";
+import type { SessionTelemetrySnapshot } from "../features/conversation/session-panel.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
 type WorkspaceCoordinates = { path: string; location: WorkspaceLocation };
@@ -77,12 +78,69 @@ export interface SessionSummaryItem {
   sessionId: string;
   title: string | null;
   draftKind?: DraftKind;
+  blank?: boolean;
   cwd: string;
   workspaceCoordinates?: WorkspaceCoordinates;
   workspaceId?: string;
+  lastActivityMs?: number;
   attention: boolean;
   pinned?: boolean;
   archived?: boolean;
+}
+
+export function compareSessionsByRecency(a: SessionSummaryItem, b: SessionSummaryItem): number {
+  const delta = (b.lastActivityMs ?? 0) - (a.lastActivityMs ?? 0);
+  if (delta !== 0) return delta;
+  if (a.sessionId < b.sessionId) return -1;
+  if (a.sessionId > b.sessionId) return 1;
+  return 0;
+}
+
+export function sortSessionsForFlatList(
+  sessions: readonly SessionSummaryItem[],
+  activeSessionId: string | null,
+): SessionSummaryItem[] {
+  const activeBlanks: SessionSummaryItem[] = [];
+  const pinned: SessionSummaryItem[] = [];
+  const ordinary: SessionSummaryItem[] = [];
+  for (const item of sessions) {
+    if (item.archived) continue;
+    if (item.sessionId === activeSessionId && (item.blank || item.draftKind)) {
+      activeBlanks.push(item);
+    } else if (item.pinned) {
+      pinned.push(item);
+    } else {
+      ordinary.push(item);
+    }
+  }
+  pinned.sort(compareSessionsByRecency);
+  ordinary.sort(compareSessionsByRecency);
+  return [...activeBlanks, ...pinned, ...ordinary];
+}
+
+export interface FrozenReferenceWire {
+  id: string;
+  label: string;
+  sourceSessionId?: string;
+  raw: Record<string, unknown>;
+}
+
+export interface SessionCommandDescriptor {
+  id: string;
+  name: string;
+  description: string;
+  draftSafe: boolean;
+  inputKind: "none" | "text";
+  inputHint: string;
+  acceptsAttachments: boolean;
+}
+
+export interface SessionSkillDescriptor {
+  id: string;
+  name: string;
+  description: string;
+  source: string;
+  modelReadable: boolean;
 }
 
 export type ConversationLabel = Pick<SessionSummaryItem, "sessionId" | "title" | "draftKind" | "archived">;
@@ -702,6 +760,7 @@ class ComposerDraft {
   text = "";
   preset: Pick<AgentPresetRow, "id" | "name"> | null = null;
   readonly media = createStore<{files: PublishedFileRef[]; uploading: number}>({files: [], uploading: 0});
+  readonly references = createStore<FrozenReferenceWire[]>([]);
   submitting = 0;
   creating: Promise<string | null> | null = null;
   retry: UncertainSubmission | null = null;
@@ -709,7 +768,16 @@ class ComposerDraft {
 
   get retained() {
     const { files, uploading } = this.media.getSnapshot();
-    return Boolean(this.text || this.preset || files.length || uploading || this.submitting || this.retry || this.error);
+    return Boolean(
+      this.text
+      || this.preset
+      || files.length
+      || uploading
+      || this.references.getSnapshot().length
+      || this.submitting
+      || this.retry
+      || this.error,
+    );
   }
 }
 
@@ -822,6 +890,7 @@ export class WorkbenchController {
   #wasDisconnected = false;
   readonly #clientMessageTag = randomHex(8);
   #nextMessageSeq = 0;
+  readonly #attachmentPreviews = new Map<string, { url: string; name: string }>();
 
   constructor(mux: MuxClient = new MuxClient(), bootPreferences?: ClientPreferenceSnapshot) {
     this.mux = mux;
@@ -840,7 +909,15 @@ export class WorkbenchController {
     if (!connected) {
       this.preferences.disconnect();
       this.#wasDisconnected = true;
-      this.#stopWorkspacePlugins();
+      for (const entry of this.#attachmentPreviews.values()) {
+      try {
+        URL.revokeObjectURL(entry.url);
+      } catch {
+        // Ignore non-browser environments.
+      }
+    }
+    this.#attachmentPreviews.clear();
+    this.#stopWorkspacePlugins();
     } else if (!prevConnected) {
       this.preferences.connect();
       const { activeSessionId } = this.store.getSnapshot();
@@ -986,6 +1063,14 @@ export class WorkbenchController {
   }
 
   #watchWorkspacePlugins(): void {
+    for (const entry of this.#attachmentPreviews.values()) {
+      try {
+        URL.revokeObjectURL(entry.url);
+      } catch {
+        // Ignore non-browser environments.
+      }
+    }
+    this.#attachmentPreviews.clear();
     this.#stopWorkspacePlugins();
     const {activeWorkspaceId: wsId, workspacePluginsSupported} = this.store.getSnapshot();
     if (!wsId || !workspacePluginsSupported) return;
@@ -1279,14 +1364,17 @@ export class WorkbenchController {
     return page;
   }
 
-  async refreshRecentSessions(page: "first" | "next" = "first"): Promise<void> {
+  async refreshRecentSessions(page: "first" | "next" = "first", limit?: number): Promise<void> {
     const after = page === "next" ? this.store.getSnapshot().recentNext : null;
     if (page === "next" && (!after || this.#recentRead)) return;
     this.#recentRead?.abort();
     const read = new AbortController();
     this.#recentRead = read;
     try {
-      const {entries, next, metadata_revision, can_archive} = await readConversations(this.mux, "", after, read.signal);
+      const pageLimit = limit ?? (page === "next" ? 256 : undefined);
+      const {entries, next, metadata_revision, can_archive} = await readConversations(
+        this.mux, "", after, read.signal, false, pageLimit,
+      );
       if (read.signal.aborted) return;
       this.#directoryRevision = after && this.#directoryRevision !== metadata_revision ? null : metadata_revision;
       const rows = new Map<string, SessionSummaryItem>();
@@ -1297,13 +1385,16 @@ export class WorkbenchController {
       }
       for (const entry of entries) {
         if (this.#localDrafts.delete(entry.session)) rows.delete(entry.session);
+        const parsedActivity = entry.last_activity_ms ? Number(entry.last_activity_ms) : 0;
         rows.set(entry.session, {
           sessionId: entry.session,
           title: entry.metadata.title,
           draftKind: entry.blank ? "shared" : undefined,
+          blank: entry.blank === true,
           cwd: entry.working_directory ?? entry.path,
           workspaceCoordinates: {location:entry.location, path:entry.path},
           workspaceId: entry.workspace ?? undefined,
+          lastActivityMs: Number.isFinite(parsedActivity) && parsedActivity > 0 ? parsedActivity : undefined,
           attention: false,
           pinned: entry.metadata.pinned,
         });
@@ -2268,13 +2359,15 @@ export class WorkbenchController {
     this.#flushPendingStreamAttach();
     const draft = snap.draft;
     const {files: attachments, uploading} = draft.media.getSnapshot();
+    const references = draft.references.getSnapshot();
     if (uploading) return {restoreText: text};
-    if (!hasText && attachments.length === 0) return {};
+    if (!hasText && attachments.length === 0 && references.length === 0) return {};
 
     draft.submitting++;
     if (attachments.length) draft.media.setState(s => ({...s, files: []}));
+    if (references.length) draft.references.setState([]);
     try {
-      const outcome = await this.#submitDraft(snap, text, hasText, attachments, delivery);
+      const outcome = await this.#submitDraft(snap, text, hasText, attachments, references, delivery);
       if (outcome.restoreText && !draft.text) draft.text = outcome.restoreText;
       return outcome;
     } finally {
@@ -2287,6 +2380,7 @@ export class WorkbenchController {
     text: string,
     hasText: boolean,
     attachments: PublishedFileRef[],
+    references: FrozenReferenceWire[],
     delivery: Delivery,
   ): Promise<{ restoreText?: string }> {
     this.#flushPendingStreamAttach();
@@ -2297,6 +2391,7 @@ export class WorkbenchController {
       const current = this.store.getSnapshot();
       if (!activeSessionId || current.draft !== draft || current.activeSessionId !== activeSessionId) {
         if (attachments.length) draft.media.setState(s => ({...s, files: [...attachments, ...s.files]}));
+        if (references.length) draft.references.setState(curr => [...references, ...curr]);
         return { restoreText: text };
       }
       historyLoaded = current.historyLoaded;
@@ -2317,6 +2412,7 @@ export class WorkbenchController {
       const content: Array<Record<string, unknown>> = [];
       if (hasText) content.push({kind:"text", text});
       for (const file of attachments) content.push({kind:"file", file});
+      for (const ref of references) content.push({kind:"reference", reference: ref.raw});
       input = {
         origin: "user", delivery, message_id: `msg_${this.#clientMessageTag}_${++this.#nextMessageSeq}`, content,
         model: override?.model ?? null, reasoning_effort: override?.reasoning_effort ?? null,
@@ -2331,7 +2427,15 @@ export class WorkbenchController {
         ...s,
         entries: [
           ...s.entries.filter(e => e.id !== optimisticId),
-          { id: optimisticId, role: "user", text: hasText ? text : attachments.map(a => `[${a.name}]`).join(" ") },
+          {
+            id: optimisticId,
+            role: "user",
+            text: hasText
+              ? text
+              : attachments.length > 0
+                ? attachments.map(a => `[${a.name}]`).join(" ")
+                : references.map(r => `@${r.label}`).join(" "),
+          },
         ],
       }));
     }
@@ -2368,6 +2472,7 @@ export class WorkbenchController {
       }
 
       if (attachments.length) draft.media.setState(s => ({...s, files: [...attachments, ...s.files]}));
+      if (references.length) draft.references.setState(curr => [...references, ...curr]);
       draft.error = err instanceof Error ? err.message : String(err);
       if (selected()) {
         this.store.setState(s => ({
@@ -2411,6 +2516,29 @@ export class WorkbenchController {
         hostEpoch,
         activeSessionId,
       );
+      const isImage =
+        (typeof file.type === "string" && file.type.startsWith("image/"))
+        || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(uploaded.name);
+      if (isImage && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        try {
+          if (!this.#attachmentPreviews.has(uploaded.id)) {
+            if (this.#attachmentPreviews.size >= 64) {
+              const oldest = this.#attachmentPreviews.keys().next().value;
+              if (oldest !== undefined) {
+                const entry = this.#attachmentPreviews.get(oldest);
+                this.#attachmentPreviews.delete(oldest);
+                if (entry) URL.revokeObjectURL(entry.url);
+              }
+            }
+            this.#attachmentPreviews.set(uploaded.id, {
+              url: URL.createObjectURL(file),
+              name: uploaded.name,
+            });
+          }
+        } catch {
+          // Non-browser test mocks may omit object URL support.
+        }
+      }
       draft.media.setState(s => ({files: [...s.files, uploaded], uploading: s.uploading - 1}));
       return uploaded;
     } catch (err) {
@@ -2426,6 +2554,244 @@ export class WorkbenchController {
       ...s,
       files: s.files.filter(candidate => candidate !== file),
     }));
+  }
+
+  getAttachmentPreviewUrl(fileId: string): string | null {
+    return this.#attachmentPreviews.get(fileId)?.url ?? null;
+  }
+
+  getAttachmentPreviewByName(name: string): string | null {
+    for (const entry of this.#attachmentPreviews.values()) {
+      if (entry.name === name) return entry.url;
+    }
+    return null;
+  }
+
+  async captureSessionReference(sourceSessionId: string, label: string): Promise<FrozenReferenceWire | null> {
+    const snap = this.store.getSnapshot();
+    const draft = snap.draft;
+    const currentRefs = draft.references.getSnapshot();
+    if (currentRefs.length >= 4) return null;
+    if (currentRefs.some(r => r.sourceSessionId === sourceSessionId)) return null;
+    let target = snap.activeSessionId;
+    if (!target) {
+      target = await this.#materializeDraft(snap.activeWorkspaceId ?? undefined, draft);
+      if (!target) return null;
+    }
+    try {
+      const response = await this.mux.call<{ body?: Record<string, unknown> }>(
+        `/api/v2/${SESSION_API}/session/reference-capture/1/read`,
+        { target, input: { session_id: sourceSessionId } },
+      );
+      const raw = (response?.body ?? response) as Record<string, unknown> | undefined;
+      if (!raw || typeof raw !== "object") return null;
+      const ref: FrozenReferenceWire = {
+        id: typeof raw.id === "string" ? raw.id : `ref-${sourceSessionId}`,
+        label: label || sourceSessionId,
+        sourceSessionId,
+        raw,
+      };
+      draft.references.setState(list => (list.length >= 4 ? list : [...list, ref]));
+      return ref;
+    } catch (err) {
+      this.store.setState(s => ({ ...s, lastError: err instanceof Error ? err.message : String(err) }));
+      return null;
+    }
+  }
+
+  removeStagedReference(ref: FrozenReferenceWire): void {
+    this.store.getSnapshot().draft.references.setState(list => list.filter(item => item !== ref));
+  }
+
+  async readSessionTelemetry(sessionId: string, signal?: AbortSignal): Promise<SessionTelemetrySnapshot> {
+    const snapshot: SessionTelemetrySnapshot = { sessionId };
+    const [metricsRes, inspectRes, mcpRes] = await Promise.all([
+      this.mux.call<{
+        body?: {
+          summary?: {
+            attempts?: number;
+            tokens?: {
+              input_tokens?: number;
+              output_tokens?: number;
+              reasoning_tokens?: number;
+              cached_input_tokens?: number;
+            };
+            last_context?: {
+              input_tokens?: number;
+              description?: { profile?: { context_window_tokens?: number } };
+            } | null;
+          };
+        };
+      }>(`/api/v2/${SESSION_API}/session/metrics/1/read`, { target: sessionId, input: null }, signal).catch(() => null),
+      this.mux.call<{
+        body?: {
+          active_turns?: unknown[];
+          running_turns?: number;
+          subagents?: unknown[];
+          children?: unknown[];
+        };
+      }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal).catch(() => null),
+      this.mux.call<{
+        servers?: Array<{ status?: string; state?: string; tools?: unknown[] }>;
+      }>("/api/v2/rsi-configuration-api/7/mcp-configuration/status/1/read", {}, signal).catch(() => null),
+    ]);
+
+    const summary = metricsRes?.body?.summary;
+    if (summary) {
+      snapshot.attempts = summary.attempts;
+      snapshot.inputTokens = summary.tokens?.input_tokens;
+      snapshot.outputTokens = summary.tokens?.output_tokens;
+      snapshot.reasoningTokens = summary.tokens?.reasoning_tokens;
+      snapshot.cachedInputTokens = summary.tokens?.cached_input_tokens;
+      const lastCtx = summary.last_context;
+      if (lastCtx) {
+        snapshot.contextUsedTokens = lastCtx.input_tokens;
+        snapshot.contextWindowTokens = lastCtx.description?.profile?.context_window_tokens;
+      }
+    }
+    const inspect = inspectRes?.body;
+    if (inspect) {
+      snapshot.runningTurns = typeof inspect.running_turns === "number"
+        ? inspect.running_turns
+        : Array.isArray(inspect.active_turns)
+          ? inspect.active_turns.length
+          : undefined;
+      snapshot.subagentCount = Array.isArray(inspect.subagents)
+        ? inspect.subagents.length
+        : Array.isArray(inspect.children)
+          ? inspect.children.length
+          : undefined;
+    }
+    if (mcpRes && Array.isArray(mcpRes.servers)) {
+      snapshot.mcpServersTotal = mcpRes.servers.length;
+      snapshot.mcpServersReady = mcpRes.servers.filter(s => s.status === "ready" || s.state === "ready").length;
+      snapshot.mcpToolsCount = mcpRes.servers.reduce(
+        (sum, s) => sum + (Array.isArray(s.tools) ? s.tools.length : 0),
+        0,
+      );
+    }
+    return snapshot;
+  }
+
+  async listSessionCommands(
+    sessionId: string | null,
+    signal?: AbortSignal,
+  ): Promise<{ revision: CommandRevisionWire | null; commands: SessionCommandDescriptor[] }> {
+    if (!sessionId) return { revision: null, commands: [] };
+    try {
+      const res = await this.mux.call<{
+        body?: {
+          revision?: CommandRevisionWire;
+          commands?: Array<{
+            id: string;
+            name: string;
+            description?: string;
+            draft_safe?: boolean;
+            composer_input?: { kind?: string; hint?: string; attachments?: boolean } | null;
+          }>;
+        };
+      }>(`/api/v2/${SESSION_API}/session/commands/2/read`, { target: sessionId, input: null }, signal);
+      const body = res?.body;
+      const commands: SessionCommandDescriptor[] = (body?.commands ?? []).map(cmd => ({
+        id: cmd.id,
+        name: cmd.name,
+        description: cmd.description ?? "",
+        draftSafe: cmd.draft_safe === true,
+        inputKind: cmd.composer_input?.kind === "text" ? "text" : "none",
+        inputHint: cmd.composer_input?.hint ?? "",
+        acceptsAttachments: cmd.composer_input?.attachments === true,
+      }));
+      return { revision: body?.revision ?? null, commands };
+    } catch {
+      return { revision: null, commands: [] };
+    }
+  }
+
+  async executeSessionCommand(
+    commandName: string,
+    argumentsText: string,
+    expectedRevision: CommandRevisionWire | null,
+  ): Promise<boolean> {
+    const snap = this.store.getSnapshot();
+    let target = snap.activeSessionId;
+    if (!target) {
+      target = await this.#materializeDraft(snap.activeWorkspaceId ?? undefined, snap.draft);
+      if (!target) return false;
+    }
+    try {
+      await this.mux.call(`/api/v2/${SESSION_API}/session/execute-command/3/mutation`, {
+        target,
+        input: {
+          command: commandName,
+          request_id: `cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`,
+          expected_revision: expectedRevision ?? this.#commandRevision,
+          arguments: argumentsText,
+        },
+      });
+      return true;
+    } catch (err) {
+      this.store.setState(s => ({ ...s, lastError: err instanceof Error ? err.message : String(err) }));
+      return false;
+    }
+  }
+
+  async compactActiveSession(): Promise<boolean> {
+    const target = this.store.getSnapshot().activeSessionId;
+    if (!target) return false;
+    try {
+      await this.mux.call(`/api/v2/${SESSION_API}/session/compact/2/mutation`, {
+        target,
+        input: null,
+      });
+      return true;
+    } catch (err) {
+      this.store.setState(s => ({ ...s, lastError: err instanceof Error ? err.message : String(err) }));
+      return false;
+    }
+  }
+
+  async listSessionSkills(sessionId: string | null, signal?: AbortSignal): Promise<SessionSkillDescriptor[]> {
+    if (!sessionId) return [];
+    try {
+      const sourcesRes = await this.mux.call<{
+        body?: { kind?: string; sources?: Array<{ id?: string; name?: string } | string> };
+      }>(`/api/v2/${SESSION_API}/session/resource/1/read`, { target: sessionId, input: { kind: "sources" } }, signal);
+      const rawSources = sourcesRes?.body?.sources ?? [];
+      const sourceIds = rawSources
+        .map(s => (typeof s === "string" ? s : s.id ?? s.name ?? ""))
+        .filter(Boolean);
+      const results: SessionSkillDescriptor[] = [];
+      for (const source of sourceIds) {
+        if (signal?.aborted) break;
+        const listRes = await this.mux.call<{
+          body?: {
+            items?: Array<{
+              id: string;
+              name?: string;
+              description?: string;
+              source?: string;
+              model_readable?: boolean;
+            }>;
+          };
+        }>(
+          `/api/v2/${SESSION_API}/session/resource/1/read`,
+          { target: sessionId, input: { kind: "list", source } },
+          signal,
+        ).catch(() => null);
+        for (const item of listRes?.body?.items ?? []) {
+          results.push({
+            id: item.id,
+            name: item.name ?? item.id,
+            description: item.description ?? "",
+            source: item.source ?? source,
+            modelReadable: item.model_readable !== false,
+          });
+        }
+      }
+      return results;
+    } catch {
+      return [];
+    }
   }
 
   feedbackFor({ id, factSeq }: Pick<ConversationEntry, "id" | "factSeq">) {
@@ -2467,12 +2833,25 @@ export class WorkbenchController {
   }
 
   async completeFileReference(query: string, signal?: AbortSignal): Promise<string[]> {
+    const items = await this.completeFileReferenceItems(query, signal);
+    return items.map(item => item.displayPath);
+  }
+
+  async completeFileReferenceItems(
+    query: string,
+    signal?: AbortSignal,
+  ): Promise<Array<{ path: string; displayPath: string; kind: "file" | "directory" }>> {
     const { activeSessionId, draft } = this.store.getSnapshot();
     if (!activeSessionId) return [];
     const target = activeSessionId;
     try {
       const { body } = await completeWorkspacePaths(this.mux, target, query, signal);
-      return this.store.getSnapshot().draft === draft ? body.items.map(item => item.display_path) : [];
+      if (this.store.getSnapshot().draft !== draft) return [];
+      return body.items.map(item => ({
+        path: item.path,
+        displayPath: item.display_path,
+        kind: item.kind,
+      }));
     } catch {
       return [];
     }
@@ -3630,6 +4009,14 @@ export class WorkbenchController {
     }
     this.#unsubBridgeClose?.();
     this.#unsubBridgeClose = null;
+    for (const entry of this.#attachmentPreviews.values()) {
+      try {
+        URL.revokeObjectURL(entry.url);
+      } catch {
+        // Ignore non-browser environments.
+      }
+    }
+    this.#attachmentPreviews.clear();
     this.#stopWorkspacePlugins();
     this.#clearPrefetchedHistory();
     this.#disposeSessionStreams();

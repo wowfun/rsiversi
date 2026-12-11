@@ -1,0 +1,1171 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setLocale } from "../src/kernel/i18n.ts";
+import {
+  CONTENT_MIN,
+  READING_WIDTH_STORAGE_KEY,
+  computeMaxReadingWidth,
+  createReadingWidthController,
+  parseStoredReadingWidth,
+  resolveReadingWidth,
+} from "../src/features/conversation/reading-width.ts";
+import {
+  SESSION_PANEL_STORAGE_KEY,
+  computeContextOccupancy,
+  computeSessionPanelMode,
+  createSessionPanel,
+  formatTokenCount,
+} from "../src/features/conversation/session-panel.ts";
+import {
+  assembleConversationTurns,
+  projectFoldedChatItems,
+} from "../src/features/conversation/process-folding.ts";
+import { createTurnOutlineRail } from "../src/features/conversation/turn-outline.ts";
+import {
+  LIGHTBOX_MAX_ZOOM,
+  LIGHTBOX_MIN_ZOOM,
+  createImageLightbox,
+} from "../src/features/conversation/image-lightbox.ts";
+import {
+  createRichComposer,
+  detectComposerTrigger,
+  extractInlineTokens,
+} from "../src/features/composer/rich-composer.ts";
+import {
+  createQuotePreviewController,
+  serializePromptWithQuotes,
+  splitLeadingBlockquotes,
+} from "../src/features/composer/quote-preview.ts";
+import {
+  createSearchableModelPicker,
+  deriveModelCapabilityBadges,
+  filterModelCandidates,
+} from "../src/features/composer/model-selection.ts";
+import { createPermissionPresets } from "../src/features/composer/permission-presets.ts";
+import { renderSafeMarkdown, sanitizeImageSrc } from "../src/plugins/markdown.ts";
+import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
+import {
+  WorkbenchController,
+  sortSessionsForFlatList,
+} from "../src/models/session-store.ts";
+
+class FakeClassList {
+  #el;
+  constructor(el) {
+    this.#el = el;
+  }
+  #parts() {
+    return new Set(this.#el.className.split(/\s+/).filter(Boolean));
+  }
+  #write(set) {
+    this.#el.className = [...set].join(" ");
+  }
+  add(...names) {
+    const s = this.#parts();
+    for (const n of names) s.add(n);
+    this.#write(s);
+  }
+  remove(...names) {
+    const s = this.#parts();
+    for (const n of names) s.delete(n);
+    this.#write(s);
+  }
+  toggle(name, force) {
+    const s = this.#parts();
+    const on = force === undefined ? !s.has(name) : Boolean(force);
+    if (on) s.add(name);
+    else s.delete(name);
+    this.#write(s);
+    return on;
+  }
+  contains(name) {
+    return this.#parts().has(name);
+  }
+}
+
+class FakeStyle {
+  #props = new Map();
+  setProperty(k, v) {
+    this.#props.set(k, String(v));
+  }
+  getPropertyValue(k) {
+    return this.#props.get(k) ?? "";
+  }
+  removeProperty(k) {
+    this.#props.delete(k);
+  }
+}
+
+class FakeTextNode {
+  constructor(data, doc) {
+    this.nodeType = 3;
+    this.data = String(data);
+    this.ownerDocument = doc;
+    this.parentNode = null;
+  }
+  get parentElement() {
+    return this.parentNode;
+  }
+  get textContent() {
+    return this.data;
+  }
+  set textContent(v) {
+    this.data = String(v);
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+  }
+}
+
+class FakeElement {
+  constructor(tag, doc) {
+    this.tagName = tag.toUpperCase();
+    this.nodeType = 1;
+    this.ownerDocument = doc;
+    this.parentNode = null;
+    this.childNodes = [];
+    this.className = "";
+    this.classList = new FakeClassList(this);
+    this.style = new FakeStyle();
+    this.attrs = new Map();
+    this.dataset = {};
+    this.listeners = new Map();
+    this.hidden = false;
+    this.disabled = false;
+    this.tabIndex = -1;
+    this.id = "";
+    this.type = "";
+    this.title = "";
+    this.value = "";
+    this.placeholder = "";
+    this.src = "";
+    this.alt = "";
+    this.href = "";
+    this.name = "";
+    this.open = false;
+    this.returnValue = "";
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.scrollTop = 0;
+    this.clientWidth = 1200;
+    this.clientHeight = 600;
+    this._rect = null;
+  }
+  get parentElement() {
+    return this.parentNode;
+  }
+  get children() {
+    const els = this.childNodes.filter(n => n.nodeType === 1);
+    els.item = i => els[i] ?? null;
+    return els;
+  }
+  get childElementCount() {
+    return this.children.length;
+  }
+  get firstChild() {
+    return this.childNodes[0] ?? null;
+  }
+  get firstElementChild() {
+    return this.children[0] ?? null;
+  }
+  get lastChild() {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get lastElementChild() {
+    const els = this.children;
+    return els[els.length - 1] ?? null;
+  }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+  }
+  get previousSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx > 0 ? (this.parentNode.childNodes[idx - 1] ?? null) : null;
+  }
+  get isConnected() {
+    let cur = this;
+    while (cur) {
+      if (cur === this.ownerDocument.body) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  get textContent() {
+    return this.childNodes.map(n => n.textContent).join("");
+  }
+  set textContent(v) {
+    this.replaceChildren(v === "" ? [] : [new FakeTextNode(v, this.ownerDocument)]);
+  }
+  get scrollHeight() {
+    let sum = 0;
+    for (const child of this.children) {
+      if (child.hidden) continue;
+      const h = Number.parseFloat(child.style.height || child.style.getPropertyValue("height")) || 34;
+      sum += h;
+    }
+    return sum;
+  }
+  setAttribute(k, v) {
+    this.attrs.set(k, String(v));
+    if (k === "id") this.id = String(v);
+    if (k === "class") this.className = String(v);
+    if (k === "open") this.open = true;
+  }
+  getAttribute(k) {
+    if (k === "id" && this.id) return this.id;
+    if (k === "class" && this.className) return this.className;
+    if (k === "src" && this.src) return this.src;
+    if (k === "alt") return this.alt;
+    return this.attrs.get(k) ?? null;
+  }
+  removeAttribute(k) {
+    this.attrs.delete(k);
+    if (k === "open") this.open = false;
+    if (k === "src") this.src = "";
+  }
+  hasAttribute(k) {
+    return this.attrs.has(k) || (k === "open" && this.open);
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  append(...nodes) {
+    for (const item of nodes) {
+      if (Array.isArray(item)) {
+        for (const sub of item) this.insertBefore(sub, null);
+      } else {
+        this.insertBefore(item, null);
+      }
+    }
+  }
+  appendChild(node) {
+    return this.insertBefore(node, null);
+  }
+  prepend(...nodes) {
+    const first = this.childNodes[0] ?? null;
+    for (const n of nodes) this.insertBefore(n, first);
+  }
+  insertBefore(node, ref) {
+    const child = typeof node === "string" ? new FakeTextNode(node, this.ownerDocument) : node;
+    if (child.parentNode) child.remove();
+    child.parentNode = this;
+    if (!ref) {
+      this.childNodes.push(child);
+    } else {
+      const idx = this.childNodes.indexOf(ref);
+      if (idx < 0) this.childNodes.push(child);
+      else this.childNodes.splice(idx, 0, child);
+    }
+    return child;
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+  replaceWith(node) {
+    if (!this.parentNode) return;
+    this.parentNode.insertBefore(node, this);
+    this.remove();
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  scrollBy(opts) {
+    this.scrollTop += opts?.top ?? 0;
+  }
+  scrollIntoView() {}
+  getBoundingClientRect() {
+    return this._rect ?? { left: 0, top: 0, width: this.clientWidth, height: this.clientHeight, right: this.clientWidth, bottom: this.clientHeight };
+  }
+  setRangeText(replacement, start, end) {
+    this.value = this.value.slice(0, start) + replacement + this.value.slice(end);
+    this.selectionStart = this.selectionEnd = start + replacement.length;
+  }
+  showModal() {
+    this.open = true;
+    this.attrs.set("open", "");
+  }
+  close(ret = "") {
+    if (!this.open) return;
+    this.returnValue = ret;
+    this.open = false;
+    this.attrs.delete("open");
+    this.dispatchEvent({ type: "close", target: this });
+  }
+  showPopover() {
+    this._popoverOpen = true;
+    this.hidden = false;
+  }
+  hidePopover() {
+    this._popoverOpen = false;
+    this.hidden = true;
+  }
+  matches(selector) {
+    if (selector === ":popover-open") return Boolean(this._popoverOpen);
+    if (selector.startsWith(".")) return this.classList.contains(selector.slice(1));
+    if (selector.startsWith("[") && selector.endsWith("]")) {
+      const inner = selector.slice(1, -1);
+      const eq = inner.indexOf("=");
+      if (eq < 0) return this.hasAttribute(inner) || this.#dataMatch(inner, undefined);
+      const k = inner.slice(0, eq);
+      const v = inner.slice(eq + 1).replace(/^["']|["']$/g, "");
+      return this.getAttribute(k) === v || this.#dataMatch(k, v);
+    }
+    return this.tagName === selector.toUpperCase();
+  }
+  #dataMatch(attr, val) {
+    if (!attr.startsWith("data-")) return false;
+    const camel = attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    if (!(camel in this.dataset)) return false;
+    return val === undefined ? true : String(this.dataset[camel]) === val;
+  }
+  closest(selector) {
+    const parts = selector.split(",").map(s => s.trim());
+    let cur = this;
+    while (cur && cur.nodeType === 1) {
+      if (parts.some(p => cur.matches(p))) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    const out = [];
+    const walk = el => {
+      for (const c of el.children) {
+        if (c.matches(selector)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+  createTHead() {
+    const el = this.ownerDocument.createElement("thead");
+    this.append(el);
+    return el;
+  }
+  createTBody() {
+    const el = this.ownerDocument.createElement("tbody");
+    this.append(el);
+    return el;
+  }
+  insertRow() {
+    const row = this.ownerDocument.createElement("tr");
+    this.append(row);
+    return row;
+  }
+  addEventListener(type, fn) {
+    let list = this.listeners.get(type);
+    if (!list) {
+      list = [];
+      this.listeners.set(type, list);
+    }
+    list.push(fn);
+  }
+  removeEventListener(type, fn) {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+  dispatchEvent(ev) {
+    const event = {
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.stopped = true; },
+      defaultPrevented: false,
+      stopped: false,
+      target: this,
+      ...ev,
+    };
+    for (const fn of [...(this.listeners.get(event.type) ?? [])]) {
+      fn.call(this, event);
+    }
+    return event;
+  }
+  click() {
+    const ev = this.dispatchEvent({ type: "click", target: this });
+    if (!ev.defaultPrevented && typeof this.onclick === "function") {
+      this.onclick(ev);
+    }
+  }
+}
+
+function createFakeDoc() {
+  const winListeners = new Map();
+  const win = {
+    addEventListener(type, fn) {
+      let list = winListeners.get(type);
+      if (!list) {
+        list = [];
+        winListeners.set(type, list);
+      }
+      list.push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(ev) {
+      const event = {
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+        ...ev,
+      };
+      for (const fn of [...(winListeners.get(event.type) ?? [])]) fn(event);
+      return event;
+    },
+    getSelection: () => null,
+  };
+  const docListeners = new Map();
+  const doc = {
+    defaultView: win,
+    activeElement: null,
+    createElement(tag) {
+      return new FakeElement(tag, doc);
+    },
+    createElementNS(_ns, tag) {
+      return new FakeElement(tag, doc);
+    },
+    createTextNode(text) {
+      return new FakeTextNode(text, doc);
+    },
+    addEventListener(type, fn) {
+      let list = docListeners.get(type);
+      if (!list) {
+        list = [];
+        docListeners.set(type, list);
+      }
+      list.push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(ev) {
+      const event = {
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+        ...ev,
+      };
+      for (const fn of [...(docListeners.get(event.type) ?? [])]) fn(event);
+      return event;
+    },
+  };
+  doc.body = new FakeElement("body", doc);
+  return { doc, win };
+}
+
+function createMockStorage(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  const writes = [];
+  return {
+    writes,
+    getItem(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      writes.push(["set", k, String(v)]);
+      map.set(k, String(v));
+    },
+    removeItem(k) {
+      writes.push(["remove", k]);
+      map.delete(k);
+    },
+  };
+}
+
+// =========================================================================
+// 1. Reading-Width Handles — All 6 Mandatory Tests
+// =========================================================================
+
+test("reading-width #1: dual-side drag uses 2x symmetric when centered and 1x when panel docked", () => {
+  const { doc } = createFakeDoc();
+  const stage = doc.createElement("div");
+  stage.clientWidth = 1400;
+  const scrollPort = doc.createElement("div");
+  doc.body.append(stage);
+  const storage = createMockStorage();
+
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  rw.setActive(true);
+  // Default width at 1400px: clamp(680, 1400 * 0.64 = 896, 880) = 880
+  assert.equal(rw.getResolvedWidth(), 880);
+  assert.equal(storage.writes.length, 0);
+
+  // Centered right-handle outward drag by +50px => +100px (2x) => 980px
+  rw.rightHandle.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 1, clientX: 500, clientY: 200 });
+  rw.rightHandle.dispatchEvent({ type: "pointermove", pointerId: 1, clientX: 550, clientY: 200 });
+  rw.rightHandle.dispatchEvent({ type: "pointerup", pointerId: 1, clientX: 550, clientY: 200 });
+  assert.equal(rw.getSavedPreference(), 980);
+  assert.equal(rw.getResolvedWidth(), 980);
+  assert.equal(storage.getItem(READING_WIDTH_STORAGE_KEY), "980");
+
+  // Centered left-handle outward drag by -40px => +80px (2x) => 1060px
+  rw.leftHandle.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 2, clientX: 300, clientY: 200 });
+  rw.leftHandle.dispatchEvent({ type: "pointermove", pointerId: 2, clientX: 260, clientY: 200 });
+  rw.leftHandle.dispatchEvent({ type: "pointerup", pointerId: 2, clientX: 260, clientY: 200 });
+  assert.equal(rw.getSavedPreference(), 1060);
+
+  // Docked panel (endInset > 0) switches to 1x locked-edge drag: +40px => 1100px
+  rw.setEndInset(348);
+  rw.rightHandle.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 3, clientX: 600, clientY: 200 });
+  rw.rightHandle.dispatchEvent({ type: "pointermove", pointerId: 3, clientX: 640, clientY: 200 });
+  rw.rightHandle.dispatchEvent({ type: "pointerup", pointerId: 3, clientX: 640, clientY: 200 });
+  assert.equal(rw.getSavedPreference(), 1100);
+  assert.equal(stage.style.getPropertyValue("--rsi-chat-end-inset"), "348px");
+  rw.dispose();
+});
+
+test("reading-width #2: keyboard resize, reset, ARIA separator attributes, and en/zh-CN labels", () => {
+  setLocale("en");
+  const { doc } = createFakeDoc();
+  const stage = doc.createElement("div");
+  const scrollPort = doc.createElement("div");
+  const storage = createMockStorage();
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  rw.setActive(true);
+
+  assert.equal(rw.rightHandle.getAttribute("role"), "separator");
+  assert.equal(rw.rightHandle.getAttribute("aria-orientation"), "vertical");
+  assert.equal(rw.rightHandle.getAttribute("aria-valuemin"), String(CONTENT_MIN));
+  assert.equal(rw.rightHandle.getAttribute("aria-valuemax"), String(computeMaxReadingWidth(1400)));
+  assert.equal(rw.rightHandle.getAttribute("aria-valuenow"), "880");
+  assert.match(rw.leftHandle.getAttribute("aria-label"), /left margin/i);
+
+  // ArrowRight (+16), Shift+ArrowRight (+64), Home (640), End (max), Backspace (reset)
+  rw.rightHandle.dispatchEvent({ type: "keydown", key: "ArrowRight" });
+  assert.equal(rw.getSavedPreference(), 896);
+  rw.rightHandle.dispatchEvent({ type: "keydown", key: "ArrowRight", shiftKey: true });
+  assert.equal(rw.getSavedPreference(), 960);
+  rw.rightHandle.dispatchEvent({ type: "keydown", key: "Home" });
+  assert.equal(rw.getSavedPreference(), CONTENT_MIN);
+  rw.rightHandle.dispatchEvent({ type: "keydown", key: "End" });
+  assert.equal(rw.getSavedPreference(), computeMaxReadingWidth(1400));
+  rw.rightHandle.dispatchEvent({ type: "keydown", key: "Backspace" });
+  assert.equal(rw.getSavedPreference(), null);
+  assert.equal(storage.getItem(READING_WIDTH_STORAGE_KEY), null);
+
+  // dblclick also resets
+  rw.leftHandle.dispatchEvent({ type: "keydown", key: "ArrowLeft" }); // outward on left = +16 => 896
+  assert.equal(rw.getSavedPreference(), 896);
+  rw.leftHandle.dispatchEvent({ type: "dblclick" });
+  assert.equal(rw.getSavedPreference(), null);
+
+  setLocale("zh-CN");
+  rw.refreshLabels();
+  assert.match(rw.rightHandle.getAttribute("aria-label"), /右侧/);
+  setLocale("en");
+  rw.dispose();
+});
+
+test("reading-width #3: Escape cancel mid-drag restores pre-drag width with zero storage writes", () => {
+  const { doc, win } = createFakeDoc();
+  const stage = doc.createElement("div");
+  const scrollPort = doc.createElement("div");
+  const storage = createMockStorage({ [READING_WIDTH_STORAGE_KEY]: "900" });
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  rw.setActive(true);
+  assert.equal(rw.getResolvedWidth(), 900);
+
+  rw.rightHandle.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 1, clientX: 500, clientY: 100 });
+  rw.rightHandle.dispatchEvent({ type: "pointermove", pointerId: 1, clientX: 580, clientY: 100 });
+  win.dispatchEvent({ type: "keydown", key: "Escape" });
+
+  assert.equal(rw.getResolvedWidth(), 900);
+  assert.equal(rw.getSavedPreference(), 900);
+  assert.equal(storage.writes.length, 0);
+  rw.dispose();
+});
+
+test("reading-width #4: click without movement produces zero storage writes", () => {
+  const { doc } = createFakeDoc();
+  const stage = doc.createElement("div");
+  const scrollPort = doc.createElement("div");
+  const storage = createMockStorage();
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  rw.setActive(true);
+
+  rw.rightHandle.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 1, clientX: 500, clientY: 100 });
+  rw.rightHandle.dispatchEvent({ type: "pointerup", pointerId: 1, clientX: 500, clientY: 100 });
+
+  assert.equal(rw.getSavedPreference(), null);
+  assert.equal(storage.writes.length, 0);
+  rw.dispose();
+});
+
+test("reading-width #5: narrow-then-widen clamps visually without mutating saved preference or writing storage", () => {
+  const { doc } = createFakeDoc();
+  const stage = doc.createElement("div");
+  const scrollPort = doc.createElement("div");
+  const storage = createMockStorage({ [READING_WIDTH_STORAGE_KEY]: "1100" });
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  rw.setActive(true);
+  assert.equal(rw.getResolvedWidth(), 1100);
+
+  // Narrow viewport to 860px -> max = 860 - 176 = 684px
+  rw.setColumnWidth(860);
+  assert.equal(rw.getResolvedWidth(), 684);
+  assert.equal(rw.getSavedPreference(), 1100);
+  assert.equal(storage.writes.length, 0);
+
+  // Widen back to 1400px -> restores 1100px
+  rw.setColumnWidth(1400);
+  assert.equal(rw.getResolvedWidth(), 1100);
+  assert.equal(storage.writes.length, 0);
+  rw.dispose();
+});
+
+test("reading-width #6: reopen persistence, blank/trajectory exclusion, and wheel vs Ctrl+wheel", () => {
+  const { doc } = createFakeDoc();
+  const stage = doc.createElement("div");
+  const scrollPort = doc.createElement("div");
+  scrollPort.clientHeight = 500;
+  const storage = createMockStorage({ [READING_WIDTH_STORAGE_KEY]: "1020" });
+
+  assert.equal(parseStoredReadingWidth("1020"), 1020);
+  assert.equal(parseStoredReadingWidth("100"), null);
+  assert.equal(parseStoredReadingWidth("99999"), null);
+  assert.equal(resolveReadingWidth(1400, 1020), 1020);
+
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  // Inactive (blank Hero / Trajectory): handles hidden & no inline override
+  assert.equal(rw.leftHandle.hidden, true);
+  assert.equal(rw.rightHandle.hidden, true);
+  assert.equal(stage.style.getPropertyValue("--rsi-reading-width"), "");
+
+  // Active (Chat session): restored from storage
+  rw.setActive(true);
+  assert.equal(rw.leftHandle.hidden, false);
+  assert.equal(stage.style.getPropertyValue("--rsi-reading-width"), "1020px");
+
+  // Regular vertical wheel scrolls transcript
+  const normalWheel = rw.rightHandle.dispatchEvent({ type: "wheel", deltaY: 120, deltaMode: 0, ctrlKey: false });
+  assert.equal(normalWheel.defaultPrevented, true);
+  assert.equal(scrollPort.scrollTop, 120);
+
+  // Ctrl+wheel (browser zoom) is NOT intercepted
+  const zoomWheel = rw.rightHandle.dispatchEvent({ type: "wheel", deltaY: -120, deltaMode: 0, ctrlKey: true });
+  assert.equal(zoomWheel.defaultPrevented, false);
+  assert.equal(scrollPort.scrollTop, 120);
+  rw.dispose();
+});
+
+// =========================================================================
+// 2. SessionPanel & Context Usage Meter
+// =========================================================================
+
+test("SessionPanel: docked vs overlay mode, environment/context/tools/fold controls, zero-write boot", () => {
+  setLocale("en");
+  assert.equal(formatTokenCount(850), "850");
+  assert.equal(formatTokenCount(12_400), "12.4K");
+  assert.equal(formatTokenCount(1_500_000), "1.5M");
+  assert.deepEqual(computeContextOccupancy(32_000, 128_000), { used: 32_000, window: 128_000, percent: 25 });
+  assert.equal(computeSessionPanelMode(true, 1300, 800), "docked");
+  assert.equal(computeSessionPanelMode(true, 1050, 800), "overlay");
+  assert.equal(computeSessionPanelMode(false, 1300, 800), "closed");
+
+  const { doc } = createFakeDoc();
+  const storage = createMockStorage();
+  const insets = [];
+  const foldModes = [];
+  let openedCount = 0;
+
+  const panel = createSessionPanel({
+    doc,
+    storage,
+    onSelectFoldMode: m => foldModes.push(m),
+    onEndInsetChange: px => insets.push(px),
+    onOpenRequest: () => { openedCount += 1; },
+  });
+  doc.body.append(panel.toggleButton, panel.panel, panel.contextMeterPill);
+  assert.equal(storage.writes.length, 0);
+
+  const viewData = {
+    hasActiveSession: true,
+    viewMode: "chat",
+    cwd: "/workspace/rsiversi",
+    location: { kind: "ssh", target: "devbox" },
+    sandboxMode: "workspace-write",
+    workspacePluginCount: 2,
+    activeSessionRunning: true,
+    foldMode: "standard",
+    telemetry: {
+      sessionId: "sess_1",
+      contextUsedTokens: 64_000,
+      contextWindowTokens: 128_000,
+      inputTokens: 50_000,
+      outputTokens: 14_000,
+      mcpServersTotal: 2,
+      mcpServersReady: 2,
+      mcpToolsCount: 7,
+      runningTurns: 1,
+      subagentCount: 1,
+    },
+  };
+  panel.update(viewData, 1400, 760);
+  assert.equal(panel.getLayoutMode(), "closed");
+  assert.equal(panel.contextMeterPill.hidden, false);
+  assert.match(panel.contextMeterPill.textContent, /50%/);
+
+  // Open in wide stage => docked
+  panel.toggleButton.click();
+  assert.equal(panel.getLayoutMode(), "docked");
+  assert.equal(openedCount, 1);
+  assert.equal(storage.getItem(SESSION_PANEL_STORAGE_KEY), "1");
+  assert.equal(insets.at(-1), 348);
+  assert.match(panel.panel.textContent, /SSH devbox/);
+  assert.match(panel.panel.textContent, /~64K \/ 128K \(50%\)/);
+  assert.match(panel.panel.textContent, /2\/2 MCP servers ready \(7 tools\)/);
+
+  // Click Verbose fold switcher
+  const verboseBtn = panel.panel.querySelector('[data-fold-mode="verbose"]');
+  assert.ok(verboseBtn);
+  verboseBtn.click();
+  assert.deepEqual(foldModes, ["verbose"]);
+
+  // Narrow stage => overlay + Escape closes
+  panel.update(viewData, 1000, 760);
+  assert.equal(panel.getLayoutMode(), "overlay");
+  assert.equal(insets.at(-1), 0);
+  doc.dispatchEvent({ type: "keydown", key: "Escape" });
+  assert.equal(panel.getLayoutMode(), "closed");
+  panel.dispose();
+});
+
+// =========================================================================
+// 3. Process Folding (200 turns) & Virtualized Turn-Outline Rail
+// =========================================================================
+
+test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virtualized rail", () => {
+  setLocale("en");
+  const entries = [];
+  for (let i = 1; i <= 200; i++) {
+    entries.push({ id: `u-${i}`, role: "user", turnId: `t-${i}`, text: `Prompt ${i}` });
+    entries.push({ id: `tool-${i}`, role: "tool", turnId: `t-${i}`, toolName: "read_file", text: "ok" });
+    entries.push({
+      id: `a-${i}`,
+      role: "assistant",
+      turnId: `t-${i}`,
+      reasoning: `Thinking line for turn ${i}`,
+      text: `Answer ${i}`,
+    });
+  }
+
+  const turns1 = assembleConversationTurns(entries);
+  const turns2 = assembleConversationTurns(entries);
+  assert.equal(turns1, turns2, "mode switches must reuse WeakMap-cached AssembledTurn[] without re-folding");
+  assert.equal(turns1.length, 200);
+
+  const manual = new Map();
+  const compactItems = projectFoldedChatItems(turns1, { viewMode: "compact", collapseTiming: "completion", foldedReplies: "all" }, manual);
+  const standardItems = projectFoldedChatItems(turns1, { viewMode: "standard", collapseTiming: "completion", foldedReplies: "all" }, manual);
+  const verboseItems = projectFoldedChatItems(turns1, { viewMode: "verbose", collapseTiming: "completion", foldedReplies: "all" }, manual);
+
+  // Compact & standard fold all 200 turns (user + fold-bar + finalAssistant = 600 items); standard shows reasoning preview while compact hides it.
+  assert.equal(compactItems.length, 600);
+  assert.equal(standardItems.length, 600);
+  assert.equal(compactItems[1].kind, "turn-fold");
+  assert.equal(compactItems[1].reasoningPreview, "");
+  assert.equal(standardItems[1].kind, "turn-fold");
+  assert.equal(standardItems[1].reasoningPreview, "Thinking line for turn 1");
+
+  // Verbose expands all tool entries without fold bars (user + tool + assistant = 600 entry items)
+  assert.equal(verboseItems.filter(i => i.kind === "turn-fold").length, 0);
+  assert.equal(verboseItems.filter(i => i.kind === "entry" && i.entry.role === "tool").length, 200);
+
+  // Manual disclosure expands one turn without touching others
+  manual.set(turns1[0].turnKey, true);
+  const afterToggle = projectFoldedChatItems(turns1, { viewMode: "standard", collapseTiming: "completion", foldedReplies: "all" }, manual);
+  assert.equal(afterToggle.length, 601);
+
+  // Plain turn (no tools/reasoning) emits zero noisy fold chrome
+  const plainTurns = assembleConversationTurns([
+    { id: "pu-1", role: "user", text: "Hi" },
+    { id: "pa-1", role: "assistant", text: "Hello" },
+  ]);
+  const plainProjected = projectFoldedChatItems(plainTurns, { viewMode: "standard", collapseTiming: "completion", foldedReplies: "all" }, new Map());
+  assert.equal(plainProjected.filter(i => i.kind === "turn-fold").length, 0);
+
+  // Virtualized Turn-Outline Rail for 200 turns
+  const { doc } = createFakeDoc();
+  const stage = doc.createElement("div");
+  doc.body.append(stage);
+  const jumped = [];
+  const rail = createTurnOutlineRail({ doc, stage, onJumpToTurn: turn => jumped.push(turn.turnNumber) });
+  rail.nav.querySelector(".rsi-turn-rail-viewport").clientHeight = 420;
+  rail.update(turns1, 1280, true);
+  assert.equal(rail.nav.hidden, false);
+  assert.ok(rail.getVisibleMarkCount() <= 60, `expected virtualized turn marks <= 60, got ${rail.getVisibleMarkCount()}`);
+  rail.setActiveTurn(3);
+  const mark3 = rail.nav.querySelector('[data-turn-number="3"]');
+  assert.ok(mark3);
+  assert.equal(mark3.getAttribute("aria-current"), "true");
+  mark3.dispatchEvent({ type: "pointerenter" });
+  assert.equal(rail.tooltip.hidden, false);
+  assert.match(rail.tooltip.textContent, /Prompt 3/);
+  mark3.click();
+  assert.deepEqual(jumped, [3]);
+
+  // Hidden on narrow viewport <= 900
+  rail.update(turns1, 880, true);
+  assert.equal(rail.nav.hidden, true);
+  rail.dispose();
+});
+
+// =========================================================================
+// 4. Virtualized 3,000-Session Sidebar List
+// =========================================================================
+
+test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows, auto-paging limit 256", async () => {
+  setLocale("en");
+  const { doc } = createFakeDoc();
+  const sample = [
+    { sessionId: "s_ord_old", title: "Old", cwd: "/w", lastActivityMs: 1000, attention: false },
+    { sessionId: "s_pin_b", title: "Pin B", cwd: "/w", lastActivityMs: 5000, pinned: true, attention: false },
+    { sessionId: "s_blank", title: null, draftKind: "local", blank: true, cwd: "/w", lastActivityMs: 500, attention: false },
+    { sessionId: "s_arch", title: "Archived", cwd: "/w", lastActivityMs: 9999, archived: true, attention: false },
+    { sessionId: "s_pin_a", title: "Pin A", cwd: "/w", lastActivityMs: 5000, pinned: true, attention: false },
+    { sessionId: "s_ord_new", title: "New", cwd: "/w", lastActivityMs: 8000, attention: false },
+  ];
+  const ordered = sortSessionsForFlatList(sample, "s_blank").map(s => s.sessionId);
+  assert.deepEqual(ordered, ["s_blank", "s_pin_a", "s_pin_b", "s_ord_new", "s_ord_old"]);
+
+  const pageCalls = [];
+  const fakeMux = {
+    connected: false,
+    onStatusChange() {},
+    subscribe() { return () => {}; },
+    async call(path, req) {
+      pageCalls.push({ path, req });
+      return { entries: [], next: null, can_archive: false };
+    },
+    close() {},
+  };
+  const controller = new WorkbenchController(fakeMux);
+  const sessions3000 = [];
+  for (let i = 0; i < 3000; i++) {
+    sessions3000.push({
+      sessionId: `sess_${String(i).padStart(4, "0")}`,
+      title: `Session #${i}`,
+      cwd: "/workspace/main",
+      workspaceId: "ws_1",
+      lastActivityMs: 1_700_000_000_000 + i * 1000,
+      attention: false,
+    });
+  }
+  controller.store.setState(s => ({
+    ...s,
+    workspaces: [{ id: "ws_1", name: "main", path: "/workspace/main", location: { kind: "local" } }],
+    activeWorkspaceId: "ws_1",
+    activeWorkspace: "/workspace/main",
+    sessions: sessions3000,
+    recentNext: "cursor-next-page",
+  }));
+
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  doc.body.append(browser.root);
+  browser.root.clientHeight = 520;
+  browser.render();
+
+  // Grouping bar appears for >= 64 sessions; switch to flat virtualized view
+  const toggleGroupBtn = browser.root.querySelector('[data-action="toggle-session-grouping"]');
+  assert.ok(toggleGroupBtn, "grouping toggle must appear for >= 64 sessions");
+  toggleGroupBtn.click();
+  assert.equal(browser.getGroupBy(), "flat");
+
+  const mountedRows = browser.root.querySelectorAll("[data-row-key]");
+  assert.ok(mountedRows.length > 0 && mountedRows.length <= 48, `expected <= 48 mounted DOM rows for 3,000 sessions, got ${mountedRows.length}`);
+
+  // Scrolling near bottom triggers passive auto-paging with limit: 256
+  browser.root.scrollTop = 3000 * 34;
+  browser.root.dispatchEvent({ type: "scroll" });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(pageCalls.length, 1);
+  assert.equal(pageCalls[0].req.limit, 256);
+
+  browser.dispose();
+  controller.dispose();
+});
+
+// =========================================================================
+// 5. Rich Composer, QuotePreview, ModelSelection, PermissionPresets
+// =========================================================================
+
+test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $skill, and IME guard", async () => {
+  setLocale("en");
+  assert.equal(detectComposerTrigger("https://example.com/a", 21), null);
+  assert.equal(detectComposerTrigger("See @\"my file.ts\"", 16)?.quoted, true);
+  assert.deepEqual(extractInlineTokens("Check @src/ @src/app.ts $refactor"), {
+    files: ["src/app.ts"],
+    dirs: ["src/"],
+    skills: ["refactor"],
+  });
+
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  doc.body.append(input, list);
+
+  const capturedRefs = [];
+  const builtins = [];
+  const composer = createRichComposer({
+    doc,
+    input,
+    list,
+    lookupFiles: async q =>
+      q === "src/"
+        ? [{ path: "src/index.ts", displayPath: "src/index.ts", kind: "file" }]
+        : [{ path: "src", displayPath: "src", kind: "directory" }],
+    lookupSessions: q =>
+      q.includes("design")
+        ? [{ sessionId: "sess_design", title: "Design Review", cwd: "/w", attention: false }]
+        : [],
+    lookupCommands: async () => ({
+      revision: { kind: "durable", control_seq: 3 },
+      commands: [{ id: "cmd_1", name: "review", description: "Run review", draftSafe: true, inputKind: "text", inputHint: "scope", acceptsAttachments: false }],
+    }),
+    lookupSkills: async () => [{ id: "sk_1", name: "tdd", description: "Test-driven dev", source: "builtin", modelReadable: true }],
+    getStagedReferences: () => capturedRefs,
+    onCaptureSessionReference: async (sid, title) => {
+      capturedRefs.push({ id: `ref-${sid}`, label: title, sourceSessionId: sid, raw: { session_id: sid } });
+    },
+    onRemoveStagedReference: ref => {
+      const idx = capturedRefs.indexOf(ref);
+      if (idx >= 0) capturedRefs.splice(idx, 1);
+    },
+    onExecuteBuiltinCommand: b => builtins.push(b),
+    onExecuteBareCommand: () => {},
+    onEdited: () => {},
+  });
+  doc.body.append(composer.tokenBar);
+
+  // 1. @dir Tab drill -> breadcrumb + child file pick
+  input.value = "@sr";
+  input.selectionStart = input.selectionEnd = 3;
+  await composer.refresh();
+  assert.equal(list.hidden, false);
+  assert.equal(list.getAttribute("aria-label"), "Workspace paths");
+  assert.equal(composer.keyDown({ key: "Tab", target: input, isComposing: true, preventDefault() {} }), false, "IME composition must guard Tab");
+  assert.equal(composer.keyDown({ key: "Tab", target: input, preventDefault() {} }), true);
+  assert.equal(input.value, "@src/");
+  await new Promise(r => setTimeout(r, 10));
+  assert.ok(list.querySelector(".rsi-trigger-breadcrumb"), "drilled path must render folder breadcrumb");
+
+  // 2. Escape dismisses and suppresses immediate re-open on identical trigger
+  assert.equal(composer.keyDown({ key: "Escape", target: input, preventDefault() {} }), true);
+  assert.equal(list.hidden, true);
+  await composer.refresh();
+  assert.equal(list.hidden, true);
+
+  // 3. @session reference capture pill
+  input.value = "@design";
+  input.selectionStart = input.selectionEnd = 7;
+  await composer.refresh();
+  const sessionOpt = list.querySelector('[data-trigger-kind="session"]');
+  assert.ok(sessionOpt);
+  sessionOpt.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(capturedRefs.length, 1);
+  assert.ok(composer.tokenBar.querySelector('[data-reference-pill="session"]'));
+
+  // 4. / command claim pill + builtin /model
+  input.value = "/rev";
+  input.selectionStart = input.selectionEnd = 4;
+  await composer.refresh();
+  composer.keyDown({ key: "Enter", target: input, preventDefault() {} });
+  assert.equal(composer.getCommandClaim()?.name, "review");
+  assert.equal(composer.getCommandClaim()?.acceptsAttachments, false);
+  assert.ok(composer.tokenBar.querySelector('[data-command-pill="review"]'));
+
+  composer.clearCommandClaim();
+  input.value = "/mod";
+  input.selectionStart = input.selectionEnd = 4;
+  await composer.refresh();
+  composer.keyDown({ key: "Enter", target: input, preventDefault() {} });
+  assert.deepEqual(builtins, ["model"]);
+
+  // 5. $skill pill
+  input.value = "$td";
+  input.selectionStart = input.selectionEnd = 3;
+  await composer.refresh();
+  composer.keyDown({ key: "Enter", target: input, preventDefault() {} });
+  assert.equal(input.value, "$tdd ");
+  assert.ok(composer.tokenBar.querySelector('[data-skill-pill="tdd"]'));
+
+  composer.dispose();
+});
+
+test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets risk dialog", () => {
+  setLocale("en");
+  const serialized = serializePromptWithQuotes(["Line 1\nLine 2", "Second quote"], "Explain this");
+  assert.equal(serialized, "> Line 1\n> Line 2\n\n> Second quote\n\nExplain this");
+  assert.deepEqual(splitLeadingBlockquotes(serialized), {
+    quotes: ["Line 1\nLine 2", "Second quote"],
+    body: "Explain this",
+  });
+
+  const { doc, win } = createFakeDoc();
+  const stage = doc.createElement("div");
+  const transcript = doc.createElement("section");
+  const msgBody = doc.createElement("div");
+  msgBody.dataset.textInteractionSource = "true";
+  const textNode = doc.createTextNode("Important invariant");
+  msgBody.append(textNode);
+  transcript.append(msgBody);
+  stage.append(transcript);
+  doc.body.append(stage);
+
+  const qp = createQuotePreviewController({ doc, stage, transcript });
+  doc.body.append(qp.quoteStrip);
+  win.getSelection = () => ({
+    isCollapsed: false,
+    rangeCount: 1,
+    anchorNode: textNode,
+    focusNode: textNode,
+    toString: () => "Important invariant",
+    getRangeAt: () => ({ getBoundingClientRect: () => ({ left: 100, top: 120, width: 120, height: 20, bottom: 140 }) }),
+    removeAllRanges() {},
+  });
+  transcript.dispatchEvent({ type: "pointerup" });
+  assert.equal(qp.floatingAction.hidden, false);
+  qp.floatingAction.click();
+  assert.deepEqual([...qp.getQuotes()], ["Important invariant"]);
+  assert.equal(qp.quoteStrip.querySelectorAll("[data-quote-preview]").length, 1);
+  qp.dispose();
+
+  // Searchable ModelSelection capability badges & empty-catalog hiding
+  const badges = deriveModelCapabilityBadges({
+    model: { deployment: "ds", model: "deepseek-reasoner" },
+    profile: {
+      context_window_tokens: 128_000,
+      default_output_reserve_tokens: 4096,
+      max_output_reserve_tokens: 65_536,
+      tool_dialect: "json",
+      supports_freeform_tools: false,
+      image_tool_result: "base64",
+      accepted_provider_extensions: [],
+      reasoning_efforts: { supported: ["low", "high"], default: "high" },
+    },
+    config_generation: 1,
+    endpoint_fingerprint: "fp",
+    protocol: "responses",
+    transport: "http",
+    provider_family: "deepseek",
+  });
+  assert.deepEqual(badges.map(b => b.kind), ["vision", "reasoning", "tools", "context"]);
+  assert.equal(filterModelCandidates([{ deployment: "ds", model: "deepseek-chat" }, { deployment: "oai", model: "gpt-5" }], "deep").length, 1);
+
+  const picked = [];
+  const picker = createSearchableModelPicker({ doc, onSelect: ref => picked.push(ref) });
+  picker.update([], null, () => undefined);
+  assert.equal(picker.container.hidden, true);
+  assert.equal(picker.listbox.childElementCount, 0);
+  picker.update([{ deployment: "ds", model: "deepseek-chat" }], null, () => undefined);
+  assert.equal(picker.container.hidden, false);
+  picker.listbox.querySelector(".rsi-model-candidate").click();
+  assert.deepEqual(picked, [{ deployment: "ds", model: "deepseek-chat" }]);
+  picker.dispose();
+
+  // PermissionPresets risk confirmation dialog
+  const applied = [];
+  const perms = createPermissionPresets({ doc, onApply: (sandbox, reqApproval) => applied.push({ sandbox, reqApproval }) });
+  perms.selectPreset("read-only");
+  assert.deepEqual(applied, [{ sandbox: "read-only", reqApproval: true }]);
+  assert.equal(perms.riskDialog.open, false);
+
+  perms.selectPreset("danger-full-access");
+  assert.equal(perms.riskDialog.open, true);
+  assert.equal(applied.length, 1, "high-risk preset must wait for explicit dialog confirmation");
+  perms.riskDialog.close("cancel");
+  assert.equal(applied.length, 1, "cancelling risk dialog must leave sandbox unchanged");
+
+  perms.selectPreset("danger-full-access");
+  assert.equal(perms.riskDialog.open, true);
+  perms.riskDialog.close("confirm");
+  assert.deepEqual(applied.at(-1), { sandbox: "danger-full-access", reqApproval: false });
+  perms.dispose();
+});
+
+// =========================================================================
+// 6. Native `<dialog closedby="any">` ImageLightbox & Safe Markdown Images/Tables
+// =========================================================================
+
+test("markdown images/wide-tables & native <dialog closedby=any> ImageLightbox (en & zh-CN)", () => {
+  setLocale("en");
+  assert.equal(sanitizeImageSrc("https://example.com/a.png"), "https://example.com/a.png");
+  assert.equal(sanitizeImageSrc("data:image/png;base64,AAAA"), "data:image/png;base64,AAAA");
+  assert.equal(sanitizeImageSrc("data:image/svg+xml;base64,AAAA"), null);
+  assert.equal(sanitizeImageSrc("javascript:alert(1)"), null);
+
+  const { doc } = createFakeDoc();
+  const mdHost = doc.createElement("div");
+  renderSafeMarkdown(
+    mdHost,
+    [
+      "Standalone ![Chart](https://example.com/chart.png) and linked [![Badge](https://example.com/b.png)](https://example.com/)",
+      "",
+      "| A | B | C | D |",
+      "| - | - | - | - |",
+      "| 1 | 2 | 3 | 4 |",
+    ].join("\n"),
+  );
+  const lightboxBtn = mdHost.querySelector('[data-action="open-lightbox"]');
+  assert.ok(lightboxBtn, "standalone markdown image must render lightbox button");
+  assert.equal(lightboxBtn.dataset.lightboxSrc, "https://example.com/chart.png");
+  assert.equal(mdHost.querySelectorAll('[data-action="open-lightbox"]').length, 1, "linked image must stay a link, not lightbox button");
+  const wideTable = mdHost.querySelector(".rsi-md-table-wide");
+  assert.ok(wideTable, "4-column table must carry rsi-md-table-wide class");
+
+  const lb = createImageLightbox(doc);
+  assert.equal(lb.dialog.getAttribute("closedby"), "any");
+  lb.open("https://example.com/chart.png", "Chart");
+  assert.equal(lb.dialog.open, true);
+  assert.equal(lb.getZoom(), 1);
+
+  lb.dialog.querySelector('[data-action="lightbox-zoom-in"]').click();
+  assert.equal(lb.getZoom(), 1.25);
+  lb.setZoom(10);
+  assert.equal(lb.getZoom(), LIGHTBOX_MAX_ZOOM);
+  lb.setZoom(0.01);
+  assert.equal(lb.getZoom(), LIGHTBOX_MIN_ZOOM);
+
+  // Wheel zoom in
+  lb.dialog.querySelector(".rsi-lightbox-stage").dispatchEvent({ type: "wheel", deltaY: -100 });
+  assert.equal(lb.getZoom(), 0.5);
+
+  // Coordinate-based backdrop light-dismiss fallback (when closedBy is absent in Node)
+  lb.dialog.dispatchEvent({ type: "pointerdown", target: lb.dialog, clientX: 5, clientY: 5 });
+  lb.dialog.dispatchEvent({ type: "pointerup", target: lb.dialog, clientX: 5, clientY: 5 });
+  assert.equal(lb.dialog.open, false);
+
+  setLocale("zh-CN");
+  lb.refreshLabels();
+  assert.equal(lb.dialog.getAttribute("aria-label"), "图片预览");
+  setLocale("en");
+  lb.dispose();
+});

@@ -9,6 +9,8 @@ interface Entry {
   location: WorkspaceLocation;
   working_directory?: string;
   workspace: string | null;
+  created_at_ms?: string;
+  last_activity_ms?: string;
   metadata: { title: string | null; pinned: boolean; archived: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };

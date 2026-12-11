@@ -1,0 +1,539 @@
+import { sandboxLabels, t } from "../../kernel/i18n.ts";
+import { icon } from "../../primitives/icon.ts";
+import type { TranscriptViewMode } from "../../models/client-preferences.ts";
+import type { SandboxMode, WorkspaceLocation } from "../../models/session-store.ts";
+
+export const SESSION_PANEL_STORAGE_KEY = "rsi.sessionPanel.open";
+export const SESSION_PANEL_DOCK_RESERVE = 348;
+export const SESSION_PANEL_START_CLEARANCE = 32;
+
+export interface SessionPanelStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export interface SessionTelemetrySnapshot {
+  sessionId: string;
+  contextUsedTokens?: number;
+  contextWindowTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+  cachedInputTokens?: number;
+  attempts?: number;
+  runningTurns?: number;
+  subagentCount?: number;
+  mcpServersTotal?: number;
+  mcpServersReady?: number;
+  mcpToolsCount?: number;
+}
+
+export interface SessionPanelViewData {
+  hasActiveSession: boolean;
+  viewMode: "chat" | "trajectory";
+  cwd: string;
+  location: WorkspaceLocation;
+  sandboxMode: SandboxMode;
+  workspacePluginCount: number;
+  activeSessionRunning: boolean;
+  foldMode: TranscriptViewMode;
+  telemetry: SessionTelemetrySnapshot | null;
+}
+
+export function formatTokenCount(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return "0";
+  const rounded = Math.round(value);
+  if (rounded < 1_000) return String(rounded);
+  if (rounded < 100_000) return `${(rounded / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  if (rounded < 1_000_000) return `${Math.round(rounded / 1_000)}K`;
+  if (rounded < 100_000_000) return `${(rounded / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  return `${Math.round(rounded / 1_000_000)}M`;
+}
+
+export function computeContextOccupancy(
+  usedTokens: number | undefined,
+  contextWindow: number | undefined,
+): { used: number; window: number; percent: number } | null {
+  if (
+    typeof usedTokens !== "number"
+    || typeof contextWindow !== "number"
+    || !Number.isFinite(usedTokens)
+    || !Number.isFinite(contextWindow)
+    || contextWindow <= 0
+    || usedTokens < 0
+  ) {
+    return null;
+  }
+  const percent = Math.min(100, Math.round((usedTokens / contextWindow) * 100));
+  return { used: Math.round(usedTokens), window: Math.round(contextWindow), percent };
+}
+
+export function computeSessionPanelMode(
+  open: boolean,
+  stageWidth: number,
+  readingWidth: number,
+): "closed" | "docked" | "overlay" {
+  if (!open) return "closed";
+  if (stageWidth >= readingWidth + SESSION_PANEL_DOCK_RESERVE + SESSION_PANEL_START_CLEARANCE) {
+    return "docked";
+  }
+  return "overlay";
+}
+
+function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = doc.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 14 14");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "rsi-context-ring");
+
+  const radius = 5.5;
+  const circumference = 2 * Math.PI * radius;
+  const track = doc.createElementNS(ns, "circle");
+  track.setAttribute("cx", "7");
+  track.setAttribute("cy", "7");
+  track.setAttribute("r", String(radius));
+  track.setAttribute("fill", "none");
+  track.setAttribute("stroke", "currentColor");
+  track.setAttribute("stroke-opacity", "0.2");
+  track.setAttribute("stroke-width", "2");
+
+  const arc = doc.createElementNS(ns, "circle");
+  arc.setAttribute("cx", "7");
+  arc.setAttribute("cy", "7");
+  arc.setAttribute("r", String(radius));
+  arc.setAttribute("fill", "none");
+  arc.setAttribute("stroke", "currentColor");
+  arc.setAttribute("stroke-width", "2");
+  arc.setAttribute("stroke-linecap", "round");
+  arc.setAttribute("transform", "rotate(-90 7 7)");
+  const filled = (circumference * Math.max(0, Math.min(100, percent))) / 100;
+  arc.setAttribute("stroke-dasharray", `${filled.toFixed(2)} ${circumference.toFixed(2)}`);
+
+  svg.append(track, arc);
+  return svg;
+}
+
+function splitCwd(cwd: string): { leaf: string; parent: string } {
+  const normalized = (cwd || "/").replace(/[\\/]+$/, "") || "/";
+  const sep = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  if (sep <= 0) return { leaf: normalized, parent: "" };
+  return {
+    leaf: normalized.slice(sep + 1) || normalized,
+    parent: normalized.slice(0, sep),
+  };
+}
+
+function defaultStorage(): SessionPanelStorage | null {
+  try {
+    return typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SessionPanelController {
+  readonly toggleButton: HTMLButtonElement;
+  readonly panel: HTMLElement;
+  readonly contextMeterPill: HTMLButtonElement;
+  isOpen(): boolean;
+  getLayoutMode(): "closed" | "docked" | "overlay";
+  setOpen(open: boolean, persist?: boolean): void;
+  update(data: SessionPanelViewData, stageWidth: number, readingWidth: number): void;
+  dispose(): void;
+}
+
+export interface SessionPanelOptions {
+  doc: Document;
+  storage?: SessionPanelStorage | null;
+  onSelectFoldMode: (mode: "compact" | "standard" | "verbose") => void;
+  onEndInsetChange?: (insetPx: number) => void;
+  onOpenRequest?: () => void;
+}
+
+export function createSessionPanel(options: SessionPanelOptions): SessionPanelController {
+  const { doc, onSelectFoldMode, onEndInsetChange, onOpenRequest } = options;
+  const storage = options.storage === undefined ? defaultStorage() : options.storage;
+
+  let open = false;
+  try {
+    open = storage?.getItem(SESSION_PANEL_STORAGE_KEY) === "1";
+  } catch {
+    open = false;
+  }
+
+  let layoutMode: "closed" | "docked" | "overlay" = "closed";
+  let lastStageWidth = 1200;
+  let lastReadingWidth = 760;
+  let lastData: SessionPanelViewData = {
+    hasActiveSession: false,
+    viewMode: "chat",
+    cwd: "/",
+    location: { kind: "local" },
+    sandboxMode: "",
+    workspacePluginCount: 0,
+    activeSessionRunning: false,
+    foldMode: "standard",
+    telemetry: null,
+  };
+
+  const toggleButton = doc.createElement("button");
+  toggleButton.type = "button";
+  toggleButton.className = "rsi-btn-ghost rsi-session-panel-toggle";
+  toggleButton.dataset.action = "toggle-session-panel";
+  toggleButton.setAttribute("aria-expanded", "false");
+  toggleButton.hidden = true;
+  const toggleBadge = doc.createElement("span");
+  toggleBadge.className = "rsi-session-panel-badge";
+  toggleBadge.hidden = true;
+  toggleButton.append(icon(doc, "sidebar"));
+
+  const panel = doc.createElement("aside");
+  panel.className = "rsi-session-panel";
+  panel.dataset.sessionPanel = "true";
+  panel.hidden = true;
+
+  const contextMeterPill = doc.createElement("button");
+  contextMeterPill.type = "button";
+  contextMeterPill.className = "rsi-context-meter-pill";
+  contextMeterPill.dataset.contextMeter = "true";
+  contextMeterPill.hidden = true;
+
+  function applyLayout(): void {
+    const canShow = lastData.hasActiveSession && lastData.viewMode === "chat";
+    toggleButton.hidden = !lastData.hasActiveSession;
+    toggleButton.disabled = !canShow;
+    const effectiveOpen = canShow && open;
+    const nextMode = computeSessionPanelMode(effectiveOpen, lastStageWidth, lastReadingWidth);
+    layoutMode = nextMode;
+    toggleButton.setAttribute("aria-expanded", String(effectiveOpen));
+    const toggleLabel = !canShow
+      ? t("sessionPanel.unavailable")
+      : effectiveOpen
+        ? t("sessionPanel.hide")
+        : t("sessionPanel.show");
+    toggleButton.setAttribute("aria-label", toggleLabel);
+    toggleButton.title = toggleLabel;
+    panel.hidden = nextMode === "closed";
+    panel.dataset.mode = nextMode;
+    panel.setAttribute("aria-label", t("sessionPanel.title"));
+    onEndInsetChange?.(nextMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
+  }
+
+  function updateIndicators(): {
+    occupancy: { used: number; window: number; percent: number } | null;
+    activeTurns: number;
+    subagents: number;
+    totalActive: number;
+  } {
+    const occupancy = computeContextOccupancy(
+      lastData.telemetry?.contextUsedTokens,
+      lastData.telemetry?.contextWindowTokens,
+    );
+    if (occupancy) {
+      contextMeterPill.hidden = !lastData.hasActiveSession;
+      contextMeterPill.replaceChildren(
+        createContextRingSvg(doc, occupancy.percent),
+        doc.createTextNode(`${occupancy.percent}%`),
+      );
+      const aria = t("sessionPanel.contextAria", { percent: occupancy.percent });
+      contextMeterPill.setAttribute("aria-label", aria);
+      contextMeterPill.title = `~${formatTokenCount(occupancy.used)} / ${formatTokenCount(occupancy.window)} · ${aria}`;
+    } else {
+      contextMeterPill.hidden = true;
+      if (contextMeterPill.childNodes.length) contextMeterPill.replaceChildren();
+    }
+    const activeTurns = lastData.telemetry?.runningTurns ?? (lastData.activeSessionRunning ? 1 : 0);
+    const subagents = lastData.telemetry?.subagentCount ?? 0;
+    const totalActive = activeTurns + subagents;
+    toggleBadge.hidden = totalActive === 0;
+    toggleBadge.textContent = totalActive > 0 ? String(totalActive) : "";
+    if (totalActive > 0) {
+      if (!toggleBadge.parentNode) toggleButton.append(toggleBadge);
+    } else {
+      toggleBadge.remove();
+    }
+    return { occupancy, activeTurns, subagents, totalActive };
+  }
+
+  function renderPanelBody(): void {
+    const { occupancy, activeTurns, subagents, totalActive } = updateIndicators();
+    if (layoutMode === "closed") {
+      if (panel.childElementCount > 0) panel.replaceChildren();
+      return;
+    }
+    panel.replaceChildren();
+
+    const header = doc.createElement("div");
+    header.className = "rsi-session-panel-head";
+    const heading = doc.createElement("h2");
+    heading.className = "rsi-session-panel-title";
+    heading.textContent = t("sessionPanel.title");
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "rsi-icon-btn";
+    closeBtn.dataset.action = "close-session-panel";
+    closeBtn.setAttribute("aria-label", t("sessionPanel.hide"));
+    closeBtn.append(icon(doc, "close"));
+    closeBtn.addEventListener("click", () => {
+      setOpen(false, true);
+      toggleButton.focus();
+    });
+    header.append(heading, closeBtn);
+    panel.append(header);
+
+    // 1. Environment section
+    const envSection = doc.createElement("section");
+    envSection.className = "rsi-session-panel-section";
+    envSection.dataset.panelSection = "environment";
+    const envTitle = doc.createElement("h3");
+    envTitle.textContent = t("sessionPanel.environment");
+    envSection.append(envTitle);
+
+    const { leaf, parent } = splitCwd(lastData.cwd);
+    const cwdRow = doc.createElement("div");
+    cwdRow.className = "rsi-session-panel-row";
+    cwdRow.title = lastData.cwd;
+    const cwdLabel = doc.createElement("span");
+    cwdLabel.className = "rsi-session-panel-key";
+    cwdLabel.textContent = t("sessionPanel.workingFolder");
+    const cwdVal = doc.createElement("span");
+    cwdVal.className = "rsi-session-panel-val";
+    cwdVal.textContent = parent ? `${leaf} (${parent})` : leaf;
+    cwdRow.append(cwdLabel, cwdVal);
+
+    const targetRow = doc.createElement("div");
+    targetRow.className = "rsi-session-panel-row";
+    const targetLabel = doc.createElement("span");
+    targetLabel.className = "rsi-session-panel-key";
+    targetLabel.textContent = t("sessionPanel.target");
+    const targetVal = doc.createElement("span");
+    targetVal.className = "rsi-session-panel-val";
+    targetVal.dataset.sessionTarget = lastData.location.kind;
+    targetVal.textContent = lastData.location.kind === "ssh"
+      ? t("sessionPanel.targetSsh", { target: lastData.location.target })
+      : t("sessionPanel.targetLocal");
+    targetRow.append(targetLabel, targetVal);
+
+    const sandboxRow = doc.createElement("div");
+    sandboxRow.className = "rsi-session-panel-row";
+    const sandboxLabel = doc.createElement("span");
+    sandboxLabel.className = "rsi-session-panel-key";
+    sandboxLabel.textContent = t("sessionPanel.sandbox");
+    const sandboxVal = doc.createElement("span");
+    sandboxVal.className = "rsi-session-panel-val";
+    sandboxVal.dataset.sessionSandbox = lastData.sandboxMode || "default";
+    sandboxVal.textContent = t(sandboxLabels[lastData.sandboxMode]);
+    sandboxRow.append(sandboxLabel, sandboxVal);
+
+    envSection.append(cwdRow, targetRow, sandboxRow);
+    panel.append(envSection);
+
+    // 2. Context usage meter section
+    const ctxSection = doc.createElement("section");
+    ctxSection.className = "rsi-session-panel-section";
+    ctxSection.dataset.panelSection = "context";
+    const ctxTitle = doc.createElement("h3");
+    ctxTitle.textContent = t("sessionPanel.context");
+    ctxSection.append(ctxTitle);
+
+    if (occupancy) {
+      const meterRow = doc.createElement("div");
+      meterRow.className = "rsi-context-meter-summary";
+      meterRow.dataset.contextPercent = String(occupancy.percent);
+      const ring = createContextRingSvg(doc, occupancy.percent);
+      const text = doc.createElement("span");
+      text.textContent = `~${formatTokenCount(occupancy.used)} / ${formatTokenCount(occupancy.window)} (${occupancy.percent}%)`;
+      meterRow.append(ring, text);
+      ctxSection.append(meterRow);
+
+      const bar = doc.createElement("div");
+      bar.className = "rsi-context-bar";
+      const fill = doc.createElement("span");
+      fill.className = "rsi-context-bar-fill";
+      fill.style.width = `${occupancy.percent}%`;
+      bar.append(fill);
+      ctxSection.append(bar);
+
+      const stats = doc.createElement("div");
+      stats.className = "rsi-context-breakdown";
+      const pairs: Array<[string, number | undefined]> = [
+        [t("sessionPanel.tokensInput"), lastData.telemetry?.inputTokens],
+        [t("sessionPanel.tokensOutput"), lastData.telemetry?.outputTokens],
+        [t("sessionPanel.tokensReasoning"), lastData.telemetry?.reasoningTokens],
+        [t("sessionPanel.tokensCached"), lastData.telemetry?.cachedInputTokens],
+      ];
+      for (const [label, count] of pairs) {
+        if (typeof count !== "number" || count <= 0) continue;
+        const row = doc.createElement("div");
+        row.className = "rsi-session-panel-row";
+        const k = doc.createElement("span");
+        k.className = "rsi-session-panel-key";
+        k.textContent = label;
+        const v = doc.createElement("span");
+        v.className = "rsi-session-panel-val";
+        v.textContent = formatTokenCount(count);
+        row.append(k, v);
+        stats.append(row);
+      }
+      if (stats.childElementCount > 0) ctxSection.append(stats);
+    } else {
+      const empty = doc.createElement("p");
+      empty.className = "rsi-muted-note";
+      empty.textContent = t("sessionPanel.contextEmpty");
+      ctxSection.append(empty);
+    }
+    panel.append(ctxSection);
+
+    // 3. Tools & MCP section
+    const toolsSection = doc.createElement("section");
+    toolsSection.className = "rsi-session-panel-section";
+    toolsSection.dataset.panelSection = "tools";
+    const toolsTitle = doc.createElement("h3");
+    toolsTitle.textContent = t("sessionPanel.toolsMcp");
+    toolsSection.append(toolsTitle);
+
+    const toolsLine = doc.createElement("p");
+    toolsLine.className = "rsi-session-panel-note";
+    toolsLine.textContent = lastData.workspacePluginCount > 0
+      ? `${t("sessionPanel.toolsActive")} · ${t("sessionPanel.pluginsCount", { count: lastData.workspacePluginCount })}`
+      : t("sessionPanel.toolsActive");
+    const mcpLine = doc.createElement("p");
+    mcpLine.className = "rsi-session-panel-note";
+    mcpLine.dataset.mcpSummary = "true";
+    const totalMcp = lastData.telemetry?.mcpServersTotal ?? 0;
+    mcpLine.textContent = totalMcp > 0
+      ? t("sessionPanel.mcpReady", {
+        ready: lastData.telemetry?.mcpServersReady ?? 0,
+        total: totalMcp,
+        tools: lastData.telemetry?.mcpToolsCount ?? 0,
+      })
+      : t("sessionPanel.mcpNone");
+    toolsSection.append(toolsLine, mcpLine);
+    panel.append(toolsSection);
+
+    // 4. Work Details (`Compact | Standard | Verbose`) quick switcher
+    const foldSection = doc.createElement("section");
+    foldSection.className = "rsi-session-panel-section";
+    foldSection.dataset.panelSection = "work-details";
+    const foldTitle = doc.createElement("h3");
+    foldTitle.textContent = t("sessionPanel.workDetails");
+    const foldGroup = doc.createElement("div");
+    foldGroup.className = "rsi-fold-mode-group";
+    foldGroup.dataset.role = "transcript-fold-switcher";
+    const activeNormalized = lastData.foldMode === "detailed" ? "standard" : lastData.foldMode;
+    for (const [mode, labelKey] of [
+      ["compact", "fold.compact"],
+      ["standard", "fold.standard"],
+      ["verbose", "fold.verbose"],
+    ] as const) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "rsi-fold-mode-btn";
+      btn.dataset.foldMode = mode;
+      const isSelected = activeNormalized === mode;
+      btn.classList.toggle("is-active", isSelected);
+      btn.setAttribute("aria-pressed", String(isSelected));
+      btn.textContent = t(labelKey);
+      btn.addEventListener("click", () => onSelectFoldMode(mode));
+      foldGroup.append(btn);
+    }
+    foldSection.append(foldTitle, foldGroup);
+    panel.append(foldSection);
+
+    // 5. Activity section (only when running turns or subagents exist)
+    if (totalActive > 0) {
+      const actSection = doc.createElement("section");
+      actSection.className = "rsi-session-panel-section";
+      actSection.dataset.panelSection = "activity";
+      const actTitle = doc.createElement("h3");
+      actTitle.textContent = t("sessionPanel.activity");
+      actSection.append(actTitle);
+      if (activeTurns > 0) {
+        const line = doc.createElement("p");
+        line.className = "rsi-session-panel-note";
+        line.textContent = t("sessionPanel.activeTurns", { count: activeTurns });
+        actSection.append(line);
+      }
+      if (subagents > 0) {
+        const line = doc.createElement("p");
+        line.className = "rsi-session-panel-note";
+        line.textContent = t("sessionPanel.activeSubagents", { count: subagents });
+        actSection.append(line);
+      }
+      panel.append(actSection);
+    }
+  }
+
+  function setOpen(next: boolean, persist = false): void {
+    const changed = open !== next;
+    open = next;
+    if (persist) {
+      try {
+        storage?.setItem(SESSION_PANEL_STORAGE_KEY, open ? "1" : "0");
+      } catch {
+        // Ignore restricted storage errors.
+      }
+    }
+    applyLayout();
+    renderPanelBody();
+    if (open && changed) {
+      onOpenRequest?.();
+    }
+  }
+
+  toggleButton.addEventListener("click", () => {
+    setOpen(!open, true);
+  });
+
+  contextMeterPill.addEventListener("click", () => {
+    setOpen(!open, true);
+  });
+
+  const onKeyDown = (event: Event) => {
+    const keyEvent = event as KeyboardEvent;
+    if (keyEvent.key !== "Escape" || layoutMode !== "overlay") return;
+    keyEvent.preventDefault?.();
+    keyEvent.stopPropagation?.();
+    setOpen(false, true);
+    toggleButton.focus();
+  };
+
+  const onPointerDown = (event: Event) => {
+    if (layoutMode !== "overlay") return;
+    const target = event.target as Node | null;
+    if (target && (panel.contains(target) || toggleButton.contains(target) || contextMeterPill.contains(target))) {
+      return;
+    }
+    setOpen(false, true);
+  };
+
+  doc.addEventListener("keydown", onKeyDown, true);
+  doc.addEventListener("pointerdown", onPointerDown, true);
+
+  return {
+    toggleButton,
+    panel,
+    contextMeterPill,
+    isOpen: () => open,
+    getLayoutMode: () => layoutMode,
+    setOpen,
+    update(data, stageWidth, readingWidth) {
+      lastData = data;
+      lastStageWidth = stageWidth > 0 ? stageWidth : lastStageWidth;
+      lastReadingWidth = readingWidth > 0 ? readingWidth : lastReadingWidth;
+      applyLayout();
+      renderPanelBody();
+    },
+    dispose() {
+      doc.removeEventListener("keydown", onKeyDown, true);
+      doc.removeEventListener("pointerdown", onPointerDown, true);
+      onEndInsetChange?.(0);
+      panel.remove();
+      toggleButton.remove();
+      contextMeterPill.remove();
+    },
+  };
+}

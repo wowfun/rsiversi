@@ -1,0 +1,277 @@
+import { t } from "../../kernel/i18n.ts";
+import type {
+  CollapseTiming,
+  FoldedReplies,
+  TranscriptViewMode,
+} from "../../models/client-preferences.ts";
+import type { ConversationEntry } from "../../models/session-store.ts";
+
+export interface AssembledTurn {
+  turnNumber: number;
+  turnKey: string;
+  turnId?: string;
+  anchorEntryId: string;
+  promptSnippet: string;
+  replySnippet: string;
+  userEntries: ConversationEntry[];
+  processEntries: ConversationEntry[];
+  finalAssistantEntry: ConversationEntry | null;
+  hasReasoning: boolean;
+  reasoningPreview: string;
+  stepCount: number;
+  isStreaming: boolean;
+  hasError: boolean;
+}
+
+export interface FoldingPolicy {
+  viewMode: TranscriptViewMode;
+  collapseTiming: CollapseTiming;
+  foldedReplies: FoldedReplies;
+}
+
+export type FoldedChatItem =
+  | {
+      kind: "entry";
+      key: string;
+      turnNumber: number;
+      entry: ConversationEntry;
+      showReasoningPreview: boolean;
+    }
+  | {
+      kind: "turn-fold";
+      key: string;
+      turnNumber: number;
+      turnKey: string;
+      stepCount: number;
+      expanded: boolean;
+      isStreaming: boolean;
+      hasError: boolean;
+      summaryText: string;
+      reasoningPreview: string;
+    };
+
+function compactSnippet(text: string | undefined, maxLen: number): string {
+  if (!text) return "";
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxLen) return collapsed;
+  return collapsed.slice(0, Math.max(0, maxLen - 1)) + "…";
+}
+
+function firstReasoningLine(reasoning: string | undefined): string {
+  if (!reasoning) return "";
+  for (const line of reasoning.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) return compactSnippet(trimmed, 140);
+  }
+  return "";
+}
+
+const singleArrayCache = new WeakMap<readonly ConversationEntry[], AssembledTurn[]>();
+
+/**
+ * Groups flat conversation entries into ordered turns in a single O(N) pass.
+ * Memoized by input array reference so Compact / Standard / Verbose switches
+ * never re-fold or re-scan raw entries.
+ */
+export function assembleConversationTurns(
+  entries: readonly ConversationEntry[],
+): AssembledTurn[] {
+  const cached = singleArrayCache.get(entries);
+  if (cached) return cached;
+
+  const turns: AssembledTurn[] = [];
+  let current: {
+    turnId?: string;
+    userEntries: ConversationEntry[];
+    assistantAndTools: ConversationEntry[];
+  } | null = null;
+
+  const flush = () => {
+    if (!current) return;
+    const turnNumber = turns.length + 1;
+    const all = [...current.userEntries, ...current.assistantAndTools];
+    if (all.length === 0) {
+      current = null;
+      return;
+    }
+
+    // Identify the final visible assistant text reply in this turn (if any).
+    let finalAssistantIdx = -1;
+    for (let i = current.assistantAndTools.length - 1; i >= 0; i--) {
+      const candidate = current.assistantAndTools[i]!;
+      if (candidate.role === "assistant" && (candidate.text || candidate.streaming || candidate.historicalSurface)) {
+        finalAssistantIdx = i;
+        break;
+      }
+    }
+
+    const finalAssistantEntry = finalAssistantIdx >= 0 ? current.assistantAndTools[finalAssistantIdx]! : null;
+    const processEntries: ConversationEntry[] = [];
+    let hasReasoning = false;
+    let reasoningPreview = "";
+    let stepCount = 0;
+    let isStreaming = false;
+    let hasError = false;
+
+    for (let i = 0; i < current.assistantAndTools.length; i++) {
+      const item = current.assistantAndTools[i]!;
+      if (item.streaming) isStreaming = true;
+      if (item.isError) hasError = true;
+      if (item.reasoning) {
+        hasReasoning = true;
+        stepCount += 1;
+        if (!reasoningPreview) reasoningPreview = firstReasoningLine(item.reasoning);
+      }
+      if (item.role === "tool") {
+        stepCount += 1;
+        processEntries.push(item);
+      } else if (i !== finalAssistantIdx) {
+        if (item.role === "assistant" || item.role === "system") {
+          stepCount += 1;
+          processEntries.push(item);
+        }
+      }
+    }
+
+    const firstUser = current.userEntries[0];
+    const anchorEntryId = firstUser?.id ?? finalAssistantEntry?.id ?? all[0]!.id;
+    const turnKey = current.turnId ? `turn:${current.turnId}` : `turn:#${turnNumber}:${anchorEntryId}`;
+
+    turns.push({
+      turnNumber,
+      turnKey,
+      turnId: current.turnId,
+      anchorEntryId,
+      promptSnippet: compactSnippet(firstUser?.promptText ?? firstUser?.text, 140),
+      replySnippet: compactSnippet(finalAssistantEntry?.text, 220),
+      userEntries: current.userEntries,
+      processEntries,
+      finalAssistantEntry,
+      hasReasoning,
+      reasoningPreview,
+      stepCount,
+      isStreaming,
+      hasError,
+    });
+    current = null;
+  };
+
+  for (const entry of entries) {
+    if (entry.role === "user") {
+      if (current && (current.assistantAndTools.length > 0 || (entry.turnId && current.turnId && entry.turnId !== current.turnId))) {
+        flush();
+      }
+      if (!current) {
+        current = { turnId: entry.turnId, userEntries: [], assistantAndTools: [] };
+      } else if (!current.turnId && entry.turnId) {
+        current.turnId = entry.turnId;
+      }
+      current.userEntries.push(entry);
+    } else {
+      if (!current) {
+        current = { turnId: entry.turnId, userEntries: [], assistantAndTools: [] };
+      } else if (entry.turnId && current.turnId && entry.turnId !== current.turnId) {
+        flush();
+        current = { turnId: entry.turnId, userEntries: [], assistantAndTools: [] };
+      } else if (!current.turnId && entry.turnId) {
+        current.turnId = entry.turnId;
+      }
+      current.assistantAndTools.push(entry);
+    }
+  }
+  flush();
+
+  singleArrayCache.set(entries, turns);
+  return turns;
+}
+
+/**
+ * Projects assembled turns into a flat virtualizable Chat item list according to
+ * `Compact | Standard | Detailed | Verbose` policy without mutating or re-folding turns.
+ */
+export function projectFoldedChatItems(
+  turns: readonly AssembledTurn[],
+  policy: FoldingPolicy,
+  manualDisclosures: ReadonlyMap<string, boolean>,
+): FoldedChatItem[] {
+  const isVerbose = policy.viewMode === "verbose";
+  const isCompact = policy.viewMode === "compact";
+  const settledReasoningPreview = !isCompact;
+  const items: FoldedChatItem[] = [];
+
+  for (let idx = 0; idx < turns.length; idx++) {
+    const turn = turns[idx]!;
+    const isLastTurn = idx === turns.length - 1;
+
+    for (const userEntry of turn.userEntries) {
+      items.push({
+        kind: "entry",
+        key: userEntry.id,
+        turnNumber: turn.turnNumber,
+        entry: userEntry,
+        showReasoningPreview: false,
+      });
+    }
+
+    const hasProcess = turn.processEntries.length > 0 || turn.hasReasoning;
+    const completed = !turn.isStreaming;
+    const collapseAllowedByTiming = policy.collapseTiming === "next-input" ? !isLastTurn : true;
+    const shouldFoldByDefault =
+      !isVerbose
+      && hasProcess
+      && completed
+      && !turn.hasError
+      && collapseAllowedByTiming;
+
+    const manual = manualDisclosures.get(turn.turnKey);
+    const expanded = isVerbose
+      ? true
+      : manual !== undefined
+        ? manual
+        : !shouldFoldByDefault;
+
+    if (!isVerbose && hasProcess) {
+      const summaryText = turn.hasError
+        ? t("fold.failedSteps", { count: turn.stepCount })
+        : turn.isStreaming
+          ? t("fold.runningSteps", { count: turn.stepCount })
+          : t("fold.completedSteps", { count: turn.stepCount });
+      items.push({
+        kind: "turn-fold",
+        key: `fold:${turn.turnKey}`,
+        turnNumber: turn.turnNumber,
+        turnKey: turn.turnKey,
+        stepCount: turn.stepCount,
+        expanded,
+        isStreaming: turn.isStreaming,
+        hasError: turn.hasError,
+        summaryText,
+        reasoningPreview: settledReasoningPreview || turn.isStreaming ? turn.reasoningPreview : "",
+      });
+    }
+
+    if (expanded) {
+      for (const proc of turn.processEntries) {
+        items.push({
+          kind: "entry",
+          key: proc.id,
+          turnNumber: turn.turnNumber,
+          entry: proc,
+          showReasoningPreview: settledReasoningPreview || Boolean(proc.streaming),
+        });
+      }
+    }
+
+    if (turn.finalAssistantEntry) {
+      items.push({
+        kind: "entry",
+        key: turn.finalAssistantEntry.id,
+        turnNumber: turn.turnNumber,
+        entry: turn.finalAssistantEntry,
+        showReasoningPreview: expanded && (settledReasoningPreview || Boolean(turn.finalAssistantEntry.streaming)),
+      });
+    }
+  }
+
+  return items;
+}

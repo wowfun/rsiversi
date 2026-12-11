@@ -706,3 +706,71 @@ discards them when the catalog is replaced.
 After a confirmed change, the composer displays the selection and profile
 returned by the picker read. If that read is interrupted, the confirmed
 choice remains visible.
+
+## Conversation Reading Width, Session Panel, Process Folding & Rich Composer
+
+Active Chat conversations mount dual-side reading-width drag handles
+(`[data-action="resize-reading-width"]`, `data-side="left" | "right"`) inside
+the conversation stage margins (`CONTENT_MIN = 640`, `CONTENT_EDGE_BUDGET = 176`,
+`maxWidth = max(640, columnWidth - 176)`, default adaptive
+`clamp(680px, 64%, 880px)`). Handles are excluded on blank Hero views, in
+Trajectory mode, and in embedded conversation mounts. Dragging uses `2x`
+symmetric scaling while centered and `1x` locked-edge scaling whenever the
+docked `SessionPanel` reserves `--rsi-chat-end-inset`. Wide Markdown tables
+(`>= 4` columns) stack their concrete `<table>` element above the handles
+(`z-index: 1`) while empty margins stay draggable; vertical wheel events over
+handles scroll the transcript while `Ctrl+wheel` passes through untouched to
+browser zoom. Each handle exposes `role="separator"`, `aria-orientation="vertical"`,
+`tabindex="0"`, `aria-valuemin`, `aria-valuemax`, and `aria-valuenow`, supporting
+`ArrowLeft`/`ArrowRight` (`±16px`, `Shift` `±64px`), `Home`/`End`, reset on
+`DoubleClick`/`Backspace`/`Delete`, `Escape` drag cancellation with zero storage
+writes, click-without-movement zero storage writes, dynamic narrow-viewport
+clamping that restores the saved wider preference on widen, and reopen
+persistence via `rsi.conversation.readingWidth`.
+
+Active Chat sessions also expose a topbar `SessionPanel` toggle
+(`[data-action="toggle-session-panel"]`) that opens an aside panel displaying
+**Environment** (working directory, `Local machine` vs `SSH` target, and active
+sandbox/permission preset), **Tools & MCP** summary, **Context usage meter**
+(`14x14` SVG occupancy ring, token ratio, and breakdown, mirrored as a compact
+pill below the composer when metrics exist), quick **Work details** folding
+controls, and active job/subagent counts. The panel docks cleanly when the
+stage provides at least `348px` of end gutter with `32px` of start clearance,
+and floats as a `280px` overlay card on narrower viewports.
+
+Chat process folding supports **`Compact`**, **`Standard`** (and `Detailed`),
+and **`Verbose`** modes via a single-pass `O(N)` turn/process-group projection
+that memoizes turn boundaries so mode switching never re-folds raw transcript
+events and retains manual user disclosures. `Compact` and `Standard` collapse
+completed turns with tool/reasoning steps behind a single disclosure row
+(`Standard` retains 1-line settled reasoning previews and live step details;
+`Compact` hides settled reasoning previews), while `Verbose` renders process
+rows inline without whole-turn collapse wrappers. When an active Chat
+conversation has at least two turns and stage width exceeds `900px`, a
+virtualized `10px`-pitch right **Turn-outline rail** (`.rsi-turn-rail`, shifted
+inward by `--rsi-chat-end-inset`) tracks the visible active turn
+(`aria-current="true"`), previews prompt/reply snippets on hover or focus, and
+jumps to any turn on click.
+
+The sidebar session browser supports workspace-grouped (default) and flat
+(`All sessions`) views and virtualizes flat lists and expanded groups with
+`>= 64` visible rows through a `34px`-pitch `VirtualList` (mounting only visible
+viewport rows even across `3,000` sessions), preserving deterministic
+`currentBlank -> pinned -> ordinary` ordering (`lastActivityMs` descending,
+`sessionId` ascending tie-break) and auto-paging on scroll with `limit: 256`.
+
+The composer integrates unified `/` slash commands (session commands plus
+built-in `/model`, `/permission`, `/compact`, `/clear` with leading claim
+pills), `@file`/`@dir` (with `Tab` folder drilling and breadcrumb header),
+`@session` (capturing durable `FrozenReference` pills submitted as
+`{ kind: "reference", reference }`), and `$skill` triggers (with IME
+composition guards and `Escape` dismissal memory), plus transcript
+text-selection **`QuotePreview`** chips (`> ` Markdown blockquote
+serialization), searchable **`ModelSelection`** inside `.rsi-model-menu` with
+capability badges (`Vision`, `Reasoning`, `Tools`, context window),
+**`PermissionPresets`** (`Read Only`, `Workspace Write`, and risk-confirmed
+`Full access` via native modal `<dialog>`), and an accessible native
+`<dialog closedby="any">` **`ImageLightbox`** (`showModal()`,
+`overscroll-behavior: contain`, coordinate backdrop light-dismiss fallback, and
+`25%–400%` zoom controls) wired to composer image thumbnails, sent message
+images, and standalone Markdown images.

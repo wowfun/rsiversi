@@ -31,6 +31,58 @@ export const defaultDisplayPreferences: DisplayPreferences = {
   performance_usage: "compact",
 };
 const namespace = "rsi.client";
+export const TRANSCRIPT_VIEW_STORAGE_KEY = "rsi.transcript.view";
+
+function loadSavedTranscriptDisplay(): Partial<DisplayPreferences> {
+  try {
+    if (typeof globalThis.localStorage === "undefined") return {};
+    const raw = globalThis.localStorage.getItem(TRANSCRIPT_VIEW_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as { view?: unknown; timing?: unknown; replies?: unknown };
+    const out: Partial<DisplayPreferences> = {};
+    if (
+      parsed.view === "compact"
+      || parsed.view === "standard"
+      || parsed.view === "detailed"
+      || parsed.view === "verbose"
+    ) {
+      out.transcript_view = parsed.view;
+    }
+    if (parsed.timing === "completion" || parsed.timing === "next-input") {
+      out.collapse_timing = parsed.timing;
+    }
+    if (parsed.replies === "all" || parsed.replies === "final") {
+      out.folded_replies = parsed.replies;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistTranscriptDisplay(next: DisplayPreferences): void {
+  try {
+    if (typeof globalThis.localStorage === "undefined") return;
+    if (
+      next.transcript_view === defaultDisplayPreferences.transcript_view
+      && next.collapse_timing === defaultDisplayPreferences.collapse_timing
+      && next.folded_replies === defaultDisplayPreferences.folded_replies
+    ) {
+      globalThis.localStorage.removeItem(TRANSCRIPT_VIEW_STORAGE_KEY);
+      return;
+    }
+    globalThis.localStorage.setItem(
+      TRANSCRIPT_VIEW_STORAGE_KEY,
+      JSON.stringify({
+        view: next.transcript_view,
+        timing: next.collapse_timing,
+        replies: next.folded_replies,
+      }),
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
 
 export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: boolean): Delivery {
   if (!busy) return "next_turn";
@@ -40,7 +92,10 @@ export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: bool
 export function clientPreferences(mux: MuxClient, report: (error: string) => void, boot?: ClientPreferenceSnapshot) {
   const initial = {web: defaults, appearance:defaultAppearance, locale:null, version:null};
   const store = createStore<Values & {version: SettingsVersionWire | null}>(initial);
-  const displayStore = createStore<DisplayPreferences>(defaultDisplayPreferences);
+  const displayStore = createStore<DisplayPreferences>({
+    ...defaultDisplayPreferences,
+    ...loadSavedTranscriptDisplay(),
+  });
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
   function adopt(snapshot: ClientPreferenceSnapshot) {
@@ -57,9 +112,14 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       version: {scope_id: snapshot.scope_id, revision: snapshot.revision}});
   }
   function setDisplay<K extends keyof DisplayPreferences>(key: K, value: DisplayPreferences[K]) {
-    displayStore.setState(current =>
-      current[key] === value ? current : {...current, [key]: value},
-    );
+    displayStore.setState(current => {
+      if (current[key] === value) return current;
+      const next = { ...current, [key]: value };
+      if (key === "transcript_view" || key === "collapse_timing" || key === "folded_replies") {
+        persistTranscriptDisplay(next);
+      }
+      return next;
+    });
   }
   function disconnect() {
     stop?.();

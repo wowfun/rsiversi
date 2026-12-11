@@ -39,3 +39,17 @@ empty files and displays sub-kibibyte sizes in bytes. It publishes a portable le
 uses the Host's receipt for the exact uploaded byte count and content identity.
 Removing an attachment from a draft removes the selected occurrence. Other
 attachments with the same bytes or filename remain available to send.
+
+Presentation-only layout and transcript view preferences live in browser-local
+`localStorage` (zero Host disk allocation, zero SQLite columns, zero OPFS locks):
+
+- `rsi.conversation.readingWidth`: optional integer CSS pixel reading width
+  (`640..4096`), written only when the user completes a horizontal drag with
+  non-zero movement or commits a keyboard width change; never written on boot,
+  default state, `Escape`-cancelled drag, or zero-movement click; removed when
+  reset to default.
+- `rsi.sessionPanel.open`: `"1"` or `"0"`, written only on explicit user toggle
+  (defaults to closed `"0"`).
+- `rsi.transcript.view`: compact JSON `{ view, timing, replies }` for
+  presentation-only process folding preferences, written only when changed from
+  defaults.
