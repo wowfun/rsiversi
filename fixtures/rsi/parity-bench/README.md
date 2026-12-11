@@ -43,7 +43,9 @@ The `--shell` workload starts each product in its own fresh home using the
 selected native release binary and Web assets. It samples the resident browser
 and host process trees after both shells show their default workspace and
 the New Session button becomes actionable. The actionability check leaves the idle view open. Windows reads
-private working sets from PerfProc. Linux sums process PSS from smaps_rollup.
+private working sets from PerfProc. A Windows descendant must have started at
+or after its live parent in the same snapshot, since Windows reuses process IDs.
+Linux sums process PSS from smaps_rollup.
 Each sample identifies the part of that total belonging to the browser and its
 descendants, using the same process snapshot.
 The report includes cold launch-to-shell latency and allocated regular-file

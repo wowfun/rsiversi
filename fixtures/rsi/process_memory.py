@@ -9,36 +9,11 @@ SAMPLES = 5
 
 
 def windows_families(roots, browser_root, samples):
-    # One PerfProc snapshot contains PID, parent PID and private working set.
-    script = r"""
-$ErrorActionPreference="Stop"
-$roots = @(%s)
-$browserRoot = %d
-for ($i=0; $i -lt %d; $i++) {
-  $rows = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess,CreatingProcessID,WorkingSetPrivate
-  $owned = [System.Collections.Generic.Dictionary[uint32,bool]]::new()
-  foreach ($root in $roots) { $owned[[uint32]$root] = $root -eq $browserRoot }
-  do {
-    $previous = $owned.Count
-    foreach ($row in $rows) {
-      if ($row.IDProcess -and !$owned.ContainsKey($row.IDProcess) -and $owned.ContainsKey($row.CreatingProcessID)) {
-        $owned[$row.IDProcess] = $owned[$row.CreatingProcessID]
-      }
-    }
-  } while ($owned.Count -gt $previous)
-  $found = @($rows | Where-Object { $owned.ContainsKey($_.IDProcess) })
-  $browser = @($found | Where-Object { $owned[$_.IDProcess] })
-  foreach ($root in $roots) { if ($root -notin $found.IDProcess) { throw "Process root $root missing from private working sets (observed $($found.IDProcess -join ","))" } }
-  [pscustomobject]@{
-    bytes=[int64](($found | Measure-Object WorkingSetPrivate -Sum).Sum)
-    browser_bytes=[int64](($browser | Measure-Object WorkingSetPrivate -Sum).Sum)
-    processes=$found.Count
-  } | ConvertTo-Json -Compress
-  if ($i+1 -lt %d) { Start-Sleep -Milliseconds 500 }
-}
-""" % (",".join(str(int(pid)) for pid in roots), int(browser_root), samples, samples)
+    script = Path(__file__).with_name("windows-process-family.ps1")
     raw = subprocess.check_output(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script], text=True
+        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File", str(script),
+         "-RootIds", ",".join(map(str, roots)), "-BrowserRoot", str(browser_root), "-Samples", str(samples)],
+        text=True,
     )
     return [json.loads(line) for line in raw.splitlines() if line.strip()]
 
