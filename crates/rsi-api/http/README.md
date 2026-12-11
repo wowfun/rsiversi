@@ -224,8 +224,10 @@ subscription (128-item ceiling, replenished by the browser at 32 items or 256 Ki
 carries JSON control/call/reply/stream envelopes as native WebSocket Text frames
 (eliminating browser `TextEncoder`/`TextDecoder` churn) and splits outbound payloads
 exceeding 64 KiB into bounded `<= 64 KiB` Text (`0x90`/`0x91`/`0x92`) and Binary
-(`0x8a`) chunks while draining and flushing high-priority Control frames between
-chunks, flushes ready Data/Subscription frames `<= 64 KiB` (including
+(`0x8a`) chunks, coalescing consecutive chunks up to the 256 KiB socket scratch
+budget per flush while no high-priority Control or Pong frame is pending and
+immediately flushing and draining high-priority Control or Pong frames at the next
+64 KiB chunk boundary whenever pending, flushes ready Data/Subscription frames `<= 64 KiB` (including
 single-chunk binary attachments) in coalesced `<= 64 KiB` batches without
 intermediate per-part flushes or artificial timer delays, cancels all active
 calls and subscriptions immediately if the

@@ -899,6 +899,17 @@ pre,
 .rsi-file-layout [aria-current="true"] { background: var(--rsi-surface-muted); font-weight: 600; }
 .rsi-file-viewer { min-width: 0; flex: 1; overflow: auto; }
 .rsi-file-viewer iframe { display: block; width: 100%; height: 100%; border: 1px solid var(--rsi-border); border-radius: 4px; }
+.rsi-file-viewer[hidden],
+.rsi-file-viewer iframe[hidden],
+.rsi-file-layout > nav[hidden] {
+  display: block;
+  visibility: hidden;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  border: 0;
+}
 @media (min-width: 768px) {
   @container (min-width: 400px) {
     .is-browsing:has(.rsi-file-viewer:not([hidden])) nav {
@@ -918,8 +929,24 @@ pre,
     }
   }
 }
-@container (width < 400px) { .is-browsing .rsi-file-viewer { display: none; } }
-@media (width < 768px) { .is-browsing .rsi-file-viewer { display: none; } }
+@container (width < 400px) {
+  .is-browsing .rsi-file-viewer {
+    visibility: hidden;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+}
+@media (width < 768px) {
+  .is-browsing .rsi-file-viewer {
+    visibility: hidden;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+}
 
 .rsi-drawer-scrim {
   position: absolute;
@@ -2240,6 +2267,48 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-diff-pager button, .rsi-diff-pager input { min-block-size: 44px; }
   .rsi-diff-pager button { min-inline-size: 44px; }
 }
+
+.rsi-diff-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-block-end: 6px;
+}
+.rsi-diff-line[data-ln] {
+  position: relative;
+  padding-inline-start: 4.2em;
+}
+.rsi-diff-line[data-ln]::before {
+  content: attr(data-ln);
+  position: absolute;
+  left: 0;
+  width: 3.5em;
+  text-align: right;
+  color: var(--rsi-text-muted);
+  user-select: none;
+  pointer-events: none;
+  padding-inline-end: 0.5em;
+  border-inline-end: 1px solid var(--rsi-border);
+}
+.rsi-diff-split-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+}
+.rsi-diff-cell {
+  min-width: 0;
+  overflow-x: auto;
+}
+.rsi-diff-empty {
+  background: var(--rsi-surface-muted);
+  opacity: 0.45;
+}
+::highlight(rsi-tok-kw) { color: light-dark(#7c3aed, #c4b5fd); }
+::highlight(rsi-tok-str) { color: light-dark(#047857, #6ee7b7); }
+::highlight(rsi-tok-cmt) { color: light-dark(#64748b, #94a3b8); }
+::highlight(rsi-tok-num) { color: light-dark(#b45309, #fcd34d); }
+::highlight(rsi-tok-typ) { color: light-dark(#0369a1, #7dd3fc); }
+::highlight(rsi-tok-tag) { color: light-dark(#be123c, #fda4af); }
 
 .rsi-diff-del {
   background: var(--rsi-del-bg);

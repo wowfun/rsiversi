@@ -267,7 +267,7 @@ impl PendingMux {
         };
         let config = WebSocketConfig::default()
             .read_buffer_size(8 * 1024)
-            .write_buffer_size(0)
+            .write_buffer_size(MUX_COALESCE_BYTES + 1024)
             .max_write_buffer_size(MAXIMUM_API_BYTES + MUX_COALESCE_BYTES + 4096)
             .max_message_size(Some(MUX_MAX_CLIENT_FRAME_BYTES))
             .max_frame_size(Some(MUX_MAX_CLIENT_FRAME_BYTES))
@@ -1123,21 +1123,26 @@ async fn send_chunked_data_frame(
         .map_err(|_| ApiError::Invalid("mux JSON must be valid UTF-8".into()))?;
     let bin_len =
         u32::try_from(binary.len()).map_err(|_| ApiError::Invalid("mux binary exceeds u32".into()))?;
+    let mut buffered_bytes = 0usize;
     if json_str.len() <= MUX_CHUNK_BYTES {
         let text = encode_mux_text_frame(frame.kind, frame.mux_id, json_str, bin_len)?;
+        buffered_bytes = buffered_bytes.saturating_add(text.len());
         sink.feed(Message::Text(text.into()))
             .await
             .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
-        if binary.is_empty() {
-            sink.flush()
-                .await
-                .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
-        }
     } else {
         let chunks = split_utf8_chunks(json_str, MUX_CHUNK_BYTES);
         let last = chunks.len() - 1;
         for (idx, chunk) in chunks.into_iter().enumerate() {
-            if idx > 0 {
+            if idx > 0
+                && (!control_rx.is_empty()
+                    || !ping_rx.is_empty()
+                    || buffered_bytes >= MUX_SCRATCH_BYTES)
+            {
+                sink.flush()
+                    .await
+                    .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
+                buffered_bytes = 0;
                 drain_priority_control(sink, control_rx, ping_rx, retained).await?;
             }
             let text = if idx == 0 {
@@ -1147,26 +1152,33 @@ async fn send_chunked_data_frame(
             } else {
                 encode_mux_text_more(frame.mux_id, chunk)?
             };
+            buffered_bytes = buffered_bytes.saturating_add(text.len());
             sink.feed(Message::Text(text.into()))
                 .await
                 .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
+        }
+    }
+    for chunk in binary.chunks(MUX_CHUNK_BYTES) {
+        if buffered_bytes > 0
+            && (!control_rx.is_empty()
+                || !ping_rx.is_empty()
+                || buffered_bytes >= MUX_SCRATCH_BYTES)
+        {
             sink.flush()
                 .await
                 .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
-        }
-    }
-    for (idx, chunk) in binary.chunks(MUX_CHUNK_BYTES).enumerate() {
-        if idx > 0 {
+            buffered_bytes = 0;
             drain_priority_control(sink, control_rx, ping_rx, retained).await?;
         }
         let raw = encode_mux_binary_chunk(frame.mux_id, chunk)?;
+        buffered_bytes = buffered_bytes.saturating_add(raw.len());
         sink.feed(Message::Binary(raw.into()))
             .await
             .map_err(|_| ApiError::Invalid("mux write failed".into()))?;
-        sink.flush()
-            .await
-            .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
     }
+    sink.flush()
+        .await
+        .map_err(|_| ApiError::Invalid("mux flush failed".into()))?;
     if let Some(admission) = frame.admission {
         retained.push(admission);
     }

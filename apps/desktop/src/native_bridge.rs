@@ -152,6 +152,7 @@ pub(super) fn admits_navigation(expected: &Url, actual: &Url) -> bool {
         && actual.password().is_none()
 }
 
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 pub(super) fn admits_sidebar_browser_navigation(expected: &Url, actual: &Url) -> bool {
     if actual.as_str() == "about:blank" {
         return true;

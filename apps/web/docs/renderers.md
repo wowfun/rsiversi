@@ -120,18 +120,48 @@ and enforce the complete client composition contract:
     `createBoundedPreviewTask` (`AbortController` + timeout cancellation),
     `createViewerLruPool(2, onEvict)`, and multi-tab / split (`<= 2` panes,
     `0.2–0.8` ratio) / floating (`y >= 20`) / fullscreen right-dock layout state.
-    `workspace-files.ts` maintains at most
-    one live `<iframe>` in `.rsi-file-viewer` (`about:blank` teardown on
-    replace/close/dispose) backed by the `LRU <= 2` pool, drops explicitly
-    closed previews from the pool so reopen re-reads Host bytes, binds
-    `file-drag` gesture tokens with deterministic Blob URL cleanup on cancel,
-    session switch, tab close, or `pagehide`, and runs zero-WASM binary parsing
-    (`.xlsx`/`.xls`/`.csv`/`.tsv`, `.docx`/`.pptx`, `.pdf`) inside the
-    disposable `assets/preview-sheet.js` blob worker while `local-preview.js`
-    renders PDF canvas + selectable text layers, spreadsheets, paginated OOXML,
-    Markdown + Frontmatter, sandboxed HTML, zoomed/panned `<img>` Blob URLs, and
-    single-pass syntax-highlighted code and Unified/Split diffs (revoking all
-    `Blob` URLs on teardown/`pagehide`).
+    `workspace-files.ts` maintains one warm reusable opaque-origin
+    `sandbox="allow-scripts"` `<iframe src="/preview-local.html">` per mounted
+    `Files` pane backed by the `LRU <= 2` pool, keeping both the inactive or
+    narrow-browsing preview container (`.rsi-file-viewer[hidden]`) and hidden
+    file navigator (`.rsi-file-layout > nav[hidden]`) attached off-flow
+    (`visibility: hidden`, `inset: 0` non-interactive box) instead of
+    `display: none` to avoid out-of-process compositor detachment and full tree
+    layout-box teardown/rebuild while remaining visually hidden and zero-overflow,
+    initiates single-slot in-flight read-ahead on primary `pointerdown` joined
+    seamlessly by `click` (zero duplicate RPCs), dispatches `postMessage` to the
+    warm iframe before parent layout/focus reveal (overlapping out-of-process
+    decoding and rasterization with parent style/focus recalculation), transfers
+    `ArrayBuffer` payloads `>= 128 KiB` zero-copy into `/preview-local.html`
+    backed by a bounded `<= 2`-entry in-frame byte cache invalidated on iframe
+    teardown (while smaller cached payloads clone without detaching `viewerPool`),
+    and delays the loading status
+    notice (`80 ms`) so fast local reads transition cleanly without intermediate
+    flash-of-loading reflows. It posts `{ type: "reset" }` on close/replace so
+    `/preview-local.html` immediately aborts per-document listeners and
+    observers, terminates any active parser Worker, clears `CSS.highlights` and
+    DOM, and revokes all `Blob` URLs, re-creates a fresh iframe after
+    `.html`/`.htm` previews, tears down with `about:blank` + `.remove()` on pane
+    dispose or session switch, drops explicitly closed previews from the pool so
+    reopen re-reads Host bytes, binds `file-drag` gesture tokens with
+    deterministic Blob URL cleanup on cancel, session switch, tab close, or
+    `pagehide`, and runs zero-WASM binary parsing (`.pdf` with O(1) `xref`
+    byte-offset indexing, header-window `stream` probing, and lazy on-demand
+    per-page `/FlateDecode` stream decoding; `.docx`; `.pptx`; `.xlsx` with fast
+    non-`xmlns` streaming worksheet XML parsing and inline cell-reference
+    decoding) directly inside the sandboxed
+    `/preview-local.html` document while fetching the disposable
+    `assets/preview-sheet.js` blob worker only for legacy `.xls` and delimited
+    `.csv`/`.tsv` parsing; `local-preview.js` renders a scroll-virtualized PDF
+    page track onto a pooled opaque (`alpha: false`) primary `<canvas>` with
+    detached-DOM batched-rect rasterization +
+    coalesced selectable text layers, virtualized
+    spreadsheets, paginated OOXML, progressive viewport-first
+    `content-visibility: auto` chunked Markdown (`32` eager blocks) +
+    Frontmatter, sandboxed HTML, zoomed/panned `<img>` Blob URLs, and
+    lookup-table single-pass syntax-highlighted code (`160` eager lines with
+    `docAbort`-guarded tail continuation) and Unified/Split diffs (revoking all
+    `Blob` URLs on reset/teardown/`pagehide`).
   - `apps/web/src/features/sidebar-browser/` implements the platform-conditioned
     right-dock `Browser` controller (`parseBrowserAddress`, `BrowserNavigation`
     `empty | loading | known | unknown` state machine, temporary per-tab

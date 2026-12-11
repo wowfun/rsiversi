@@ -191,7 +191,7 @@ async function exercise(engine, name, locale) {
     assert.equal(service.provider.requests.length, 1);
     assert.deepEqual(errors, []);
     assert.equal(parserRequests, 2);
-    assert.equal(policies.length, 7);
+    assert.equal(policies.length, 2);
     for (const policy of policies) {
       assert.match(policy, /worker-src blob:/);
       assert.match(policy, /connect-src 'none'/);

@@ -31,6 +31,7 @@ interface CachedPreview {
   mime: string;
   bytes: Uint8Array;
   format?: string;
+  transferredToFrame?: boolean;
 }
 
 interface TreeEntry {
@@ -65,11 +66,12 @@ export interface WorkspaceFilesMutationHost {
   readonly transfers?: FileTransferManager;
 }
 
-const WORKER_FORMATS = new Set(["csv", "tsv", "xls", "xlsx", "docx", "pptx", "pdf"]);
+const BINARY_PREVIEW_FORMATS = new Set(["csv", "tsv", "xls", "xlsx", "docx", "pptx", "pdf"]);
+const SHEET_WORKER_FORMATS = new Set(["csv", "tsv", "xls"]);
 
-function detectWorkerFormat(name: string): string | undefined {
+function detectBinaryPreviewFormat(name: string): string | undefined {
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
-  return ext && WORKER_FORMATS.has(ext) ? ext : undefined;
+  return ext && BINARY_PREVIEW_FORMATS.has(ext) ? ext : undefined;
 }
 
 function parentDirOf(relPath: string): string {
@@ -145,13 +147,50 @@ export function mountWorkspaceFiles(
   let readTask: BoundedPreviewTask<void> | undefined;
   let selected: HTMLButtonElement | undefined;
   let activePreview: CachedPreview | undefined;
+  let activeFrame: HTMLIFrameElement | undefined;
+  let warmFrame: HTMLIFrameElement | undefined;
+  let warmFrameReady: Promise<void> | undefined;
+  let warmFrameTainted = false;
   let workerBlob: Blob | undefined;
+  let pendingPrefetch:
+    | {
+        pathKey: string;
+        abort: AbortController;
+        timer: ReturnType<typeof setTimeout>;
+        promise: Promise<{
+          reply: { jsonText?: string; jsonBytes: Uint8Array; binaryBytes: Uint8Array };
+          worker?: Blob;
+        }>;
+      }
+    | undefined;
   let openInApp: OpenInAppControl | undefined;
+
+  function clearPendingPrefetch(abortInFlight = false) {
+    if (!pendingPrefetch) return;
+    clearTimeout(pendingPrefetch.timer);
+    if (abortInFlight) pendingPrefetch.abort.abort();
+    pendingPrefetch = undefined;
+  }
   let localWorkspaceRoot: string | null = null;
   let watchRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   const viewerPool = createViewerLruPool<string, CachedPreview>(2);
+  const transferredPoolKeys = new Set<string>();
   const directoryLists: VirtualListController<TreeEntry, "tree">[] = [];
   const reloaders = new Map<string, () => Promise<void>>();
+
+  doc.defaultView?.addEventListener(
+    "message",
+    event => {
+      if (
+        event.data?.type === "rsi-preview-painted" &&
+        activeFrame &&
+        event.source === activeFrame.contentWindow
+      ) {
+        viewer.dataset.previewPainted = String(event.data.name || "");
+      }
+    },
+    { signal: lifetime.signal },
+  );
 
   function showActionStatus(message: string) {
     if (!message) {
@@ -163,10 +202,53 @@ export function mountWorkspaceFiles(
     }
   }
 
+  function clearViewerNotices() {
+    for (const child of Array.from(viewer.children)) {
+      if (child.tagName !== "IFRAME") child.remove();
+    }
+  }
+
+  function ensureWarmFrame(): { frame: HTMLIFrameElement; ready: Promise<void> } {
+    if (!warmFrame || !warmFrame.isConnected) {
+      const frame = doc.createElement("iframe");
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.hidden = true;
+      warmFrameReady = new Promise<void>(resolve => {
+        frame.addEventListener("load", () => resolve(), { once: true });
+      });
+      frame.src = "/preview-local.html";
+      viewer.append(frame);
+      warmFrame = frame;
+      warmFrameTainted = false;
+    }
+    return { frame: warmFrame, ready: warmFrameReady! };
+  }
+
   function teardownActiveFrame() {
+    activeFrame = undefined;
+    warmFrame = undefined;
+    warmFrameReady = undefined;
+    warmFrameTainted = false;
+    for (const key of transferredPoolKeys) viewerPool.delete(key);
+    transferredPoolKeys.clear();
+    delete viewer.dataset.previewPainted;
     for (const frame of viewer.querySelectorAll("iframe")) {
       frame.src = "about:blank";
       frame.remove();
+    }
+  }
+
+  function resetActivePreview() {
+    activePreview = undefined;
+    activeFrame = undefined;
+    delete viewer.dataset.previewPainted;
+    clearViewerNotices();
+    if (warmFrameTainted) {
+      teardownActiveFrame();
+      ensureWarmFrame();
+    } else if (warmFrame) {
+      warmFrame.hidden = true;
+      warmFrame.contentWindow?.postMessage({ type: "reset" }, "*");
     }
   }
 
@@ -197,6 +279,7 @@ export function mountWorkspaceFiles(
   viewer.hidden = true;
   layout.append(viewer, tree);
   preview.append(toolbar, layout);
+  ensureWarmFrame();
 
   function showNavigator(show: boolean) {
     tree.hidden = !show;
@@ -316,10 +399,9 @@ export function mountWorkspaceFiles(
   function closePreviewPane() {
     readTask?.abort();
     readTask = undefined;
+    clearPendingPrefetch(true);
     if (selected) viewerPool.delete(selected.value);
-    activePreview = undefined;
-    teardownActiveFrame();
-    viewer.replaceChildren();
+    resetActivePreview();
     viewer.hidden = true;
     toolbar.hidden = true;
     showNavigator(true);
@@ -330,7 +412,7 @@ export function mountWorkspaceFiles(
 
   async function fetchRawBytes(relPath: string): Promise<{ mime: string; bytes: Uint8Array }> {
     const cached = viewerPool.get(relPath);
-    if (cached) return { mime: cached.mime, bytes: cached.bytes };
+    if (cached && cached.bytes.byteLength > 0) return { mime: cached.mime, bytes: cached.bytes };
     const reply = await mux.callRaw(
       `/api/v2/${FILES_API}/files/workspace-body/1/read`,
       { target, input: relPath },
@@ -512,6 +594,52 @@ export function mountWorkspaceFiles(
   });
   back.addEventListener("click", () => closePreviewPane());
 
+  function fetchPreviewPayload(pathKey: string, name: string, signal: AbortSignal) {
+    const format = detectBinaryPreviewFormat(name);
+    const needsSheetWorker = Boolean(format && SHEET_WORKER_FORMATS.has(format));
+    const isImage = !format && /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name);
+    let endpoint = "document/2";
+    if (format) endpoint = "workspace-body/1";
+    else if (isImage) endpoint = "image/2";
+    const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: pathKey }, signal);
+    if (needsSheetWorker && !workerBlob) {
+      const workerUrl =
+        typeof location !== "undefined" && location.pathname.startsWith("/document/")
+          ? "/document/assets/preview-sheet.js"
+          : "/assets/preview-sheet.js";
+      const parser = fetch(workerUrl, { signal }).then(response => {
+        if (!response.ok) throw new Error(t("files.parserUnavailable"));
+        return response.blob();
+      });
+      return Promise.all([file, parser]).then(([reply, worker]) => ({ reply, worker }));
+    }
+    return file.then(reply => ({ reply, worker: undefined as Blob | undefined }));
+  }
+
+  tree.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const targetEl = event.target instanceof Element ? event.target : null;
+    if (!targetEl || targetEl.closest("button[data-file-menu-path]")) return;
+    const file = targetEl.closest<HTMLButtonElement>("button[value]");
+    if (!file) return;
+    const pathKey = file.value;
+    if (selected?.value === pathKey || viewerPool.get(pathKey) || pendingPrefetch?.pathKey === pathKey) return;
+    clearPendingPrefetch(true);
+    const abort = new AbortController();
+    const onLifetimeAbort = () => abort.abort();
+    lifetime.signal.addEventListener("abort", onLifetimeAbort, { once: true });
+    const name = file.dataset.fileName ?? file.textContent ?? "";
+    const promise = fetchPreviewPayload(pathKey, name, abort.signal);
+    promise.then(
+      () => lifetime.signal.removeEventListener("abort", onLifetimeAbort),
+      () => lifetime.signal.removeEventListener("abort", onLifetimeAbort),
+    );
+    const timer = setTimeout(() => {
+      if (pendingPrefetch?.abort === abort) clearPendingPrefetch(true);
+    }, 2_000);
+    pendingPrefetch = { pathKey, abort, timer, promise };
+  });
+
   tree.addEventListener("click", event => {
     const targetEl = event.target instanceof Element ? event.target : null;
     if (!targetEl) return;
@@ -549,45 +677,88 @@ export function mountWorkspaceFiles(
     );
   });
 
-  function mountPreviewFrame(previewEntry: CachedPreview, status: HTMLElement) {
-    teardownActiveFrame();
+  function deliverToPreviewFrame(
+    frame: HTMLIFrameElement,
+    previewEntry: CachedPreview,
+    status: HTMLElement,
+    revealLayout: () => void,
+    transferDirectly = false,
+  ) {
     activePreview = previewEntry;
-    const frame = doc.createElement("iframe");
+    activeFrame = frame;
+    if (/\.html?$/i.test(previewEntry.name)) {
+      warmFrameTainted = true;
+    }
+    const payload = {
+      name: previewEntry.name,
+      pathKey: previewEntry.path,
+      mime: previewEntry.mime,
+      bytes: previewEntry.bytes,
+      theme: doc.documentElement.dataset.theme,
+      locale: localeStore.getSnapshot(),
+      sheet: previewEntry.format,
+      format: previewEntry.format,
+      parser: previewEntry.format && SHEET_WORKER_FORMATS.has(previewEntry.format) ? workerBlob : undefined,
+    };
+    const reuseFrameCache = Boolean(previewEntry.transferredToFrame && previewEntry.bytes.byteLength === 0);
+    const shouldTransfer =
+      !reuseFrameCache &&
+      (transferDirectly || previewEntry.bytes.byteLength >= 128 * 1024) &&
+      previewEntry.bytes.byteLength > 0 &&
+      previewEntry.bytes.byteOffset === 0 &&
+      previewEntry.bytes.byteLength === previewEntry.bytes.buffer.byteLength;
+    // Dispatch before parent layout/focus reveal so the out-of-process iframe decodes in parallel.
+    if (reuseFrameCache) {
+      frame.contentWindow?.postMessage({ ...payload, useFrameCache: true }, "*");
+    } else if (shouldTransfer) {
+      previewEntry.transferredToFrame = true;
+      transferredPoolKeys.add(previewEntry.path);
+      frame.contentWindow?.postMessage(payload, "*", [previewEntry.bytes.buffer]);
+    } else {
+      frame.contentWindow?.postMessage(payload, "*");
+    }
     frame.title = previewEntry.name;
-    frame.setAttribute("sandbox", "allow-scripts");
-    const transferCopy = previewEntry.bytes.slice();
-    frame.addEventListener("load", () => {
-      frame.contentWindow?.postMessage({
-        name: previewEntry.name,
-        mime: previewEntry.mime,
-        bytes: transferCopy,
-        theme: doc.documentElement.dataset.theme,
-        locale: localeStore.getSnapshot(),
-        sheet: previewEntry.format,
-        format: previewEntry.format,
-        parser: previewEntry.format ? workerBlob : undefined,
-      }, "*", [transferCopy.buffer]);
-    }, { once: true });
-    frame.src = "/preview-local.html";
-    status.replaceWith(frame);
+    clearViewerNotices();
+    status.remove();
+    viewer.hidden = false;
+    frame.hidden = false;
+    revealLayout();
   }
 
   async function open(opener: HTMLButtonElement, forceReload = false) {
     const replacing = Boolean(selected);
-    if (!replacing || !viewer.getClientRects().length) {
-      showNavigator(false);
-      toolbar.hidden = false;
-      toggle.focus();
-    }
+    const viewerWasHidden =
+      viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
+    const needsReveal = !replacing || viewerWasHidden;
     const sameFile = selected?.value === opener.value;
     selected?.removeAttribute("aria-current");
     selected = opener;
     selected.setAttribute("aria-current", "true");
     openInApp?.refresh();
-    if (sameFile && !forceReload) return;
+
+    let revealed = false;
+    const revealLayout = () => {
+      if (revealed) return;
+      revealed = true;
+      if (needsReveal) {
+        const active = doc.activeElement;
+        const shouldFocusToggle =
+          !active || active === doc.body || active === opener || tree.contains(active);
+        showNavigator(false);
+        toolbar.hidden = false;
+        if (shouldFocusToggle) toggle.focus();
+      }
+    };
+
+    if (sameFile && !forceReload) {
+      revealLayout();
+      return;
+    }
     readTask?.abort();
-    teardownActiveFrame();
-    viewer.hidden = false;
+    delete viewer.dataset.previewPainted;
+    if (warmFrameTainted) {
+      teardownActiveFrame();
+    }
     const pathKey = opener.value;
     const name = opener.dataset.fileName ?? opener.textContent ?? "";
     heading.textContent = name;
@@ -595,36 +766,54 @@ export function mountWorkspaceFiles(
     const status = doc.createElement("p");
     status.setAttribute("role", "status");
     status.textContent = t("files.loading");
-    viewer.replaceChildren(status);
 
-    if (forceReload) viewerPool.delete(pathKey);
+    const { frame, ready: frameReady } = ensureWarmFrame();
+
+    if (forceReload) {
+      viewerPool.delete(pathKey);
+      clearPendingPrefetch(true);
+    }
     const cached = viewerPool.get(pathKey);
-    if (cached && (!cached.format || workerBlob)) {
-      mountPreviewFrame(cached, status);
+    const cachedNeedsWorker = Boolean(cached?.format && SHEET_WORKER_FORMATS.has(cached.format));
+    if (cached && (!cachedNeedsWorker || workerBlob)) {
+      const task = createBoundedPreviewTask(async signal => {
+        await frameReady;
+        if (signal.aborted) return;
+        deliverToPreviewFrame(frame, cached, status, revealLayout, false);
+      }, PREVIEW_DECODE_BOUNDS.timeoutMs, lifetime.signal);
+      readTask = task;
+      await task.promise.catch(() => {});
       return;
     }
 
+    const joinedPrefetch = pendingPrefetch?.pathKey === pathKey ? pendingPrefetch : undefined;
+    if (joinedPrefetch) {
+      clearTimeout(joinedPrefetch.timer);
+      pendingPrefetch = undefined;
+    }
+
+    let loadingTimer: ReturnType<typeof setTimeout> | undefined;
     const task = createBoundedPreviewTask(async signal => {
-      const format = detectWorkerFormat(name);
+      const format = detectBinaryPreviewFormat(name);
       const isImage = !format && /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name);
-      let endpoint = "document/2";
-      if (format) endpoint = "workspace-body/1";
-      else if (isImage) endpoint = "image/2";
-      const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: pathKey }, signal);
-      let reply;
-      if (format && !workerBlob) {
-        const workerUrl =
-          typeof location !== "undefined" && location.pathname.startsWith("/document/")
-            ? "/document/assets/preview-sheet.js"
-            : "/assets/preview-sheet.js";
-        const parser = fetch(workerUrl, { signal }).then(response => {
-          if (!response.ok) throw new Error(t("files.parserUnavailable"));
-          return response.blob();
-        });
-        [reply, workerBlob] = await Promise.all([file, parser]);
+      let payloadPromise: Promise<{
+        reply: { jsonText?: string; jsonBytes: Uint8Array; binaryBytes: Uint8Array };
+        worker?: Blob;
+      }>;
+      if (joinedPrefetch) {
+        const forwardAbort = () => joinedPrefetch.abort.abort();
+        signal.addEventListener("abort", forwardAbort, { once: true });
+        payloadPromise = joinedPrefetch.promise.finally(() =>
+          signal.removeEventListener("abort", forwardAbort),
+        );
       } else {
-        reply = await file;
+        payloadPromise = fetchPreviewPayload(pathKey, name, signal);
       }
+      const [payload] = await Promise.all([payloadPromise, frameReady]);
+      if (payload.worker && !workerBlob) {
+        workerBlob = payload.worker;
+      }
+      const reply = payload.reply;
       if (signal.aborted) return;
       const { jsonText, jsonBytes, binaryBytes } = reply;
       const mime: string =
@@ -635,19 +824,35 @@ export function mountWorkspaceFiles(
           ? PREVIEW_DECODE_BOUNDS.maxImageBytes
           : PREVIEW_DECODE_BOUNDS.maxTextBytes;
       const entry: CachedPreview = { name, path: pathKey, mime, bytes: binaryBytes, format };
-      if (binaryBytes.byteLength <= maxBytes) {
+      const cacheable = binaryBytes.byteLength <= maxBytes;
+      if (cacheable) {
         viewerPool.set(pathKey, entry);
       }
-      mountPreviewFrame(entry, status);
+      clearTimeout(loadingTimer);
+      deliverToPreviewFrame(frame, entry, status, revealLayout, !cacheable);
     }, PREVIEW_DECODE_BOUNDS.timeoutMs, lifetime.signal);
     readTask = task;
+    loadingTimer = setTimeout(() => {
+      if (readTask !== task || lifetime.signal.aborted) return;
+      revealLayout();
+      resetActivePreview();
+      viewer.hidden = false;
+      viewer.prepend(status);
+    }, 80);
     try {
       await task.promise;
     } catch (error) {
+      clearTimeout(loadingTimer);
       if (readTask === task && !lifetime.signal.aborted) {
         task.abort();
+        revealLayout();
+        resetActivePreview();
+        viewer.hidden = false;
+        viewer.prepend(status);
         status.textContent = `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`;
       }
+    } finally {
+      clearTimeout(loadingTimer);
     }
   }
 
@@ -969,6 +1174,7 @@ export function mountWorkspaceFiles(
       openInApp?.dispose();
       openInApp = undefined;
       lifetime.abort();
+      clearPendingPrefetch(true);
       readTask?.abort();
       readTask = undefined;
       activePreview = undefined;

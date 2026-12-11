@@ -183,16 +183,13 @@ impl Git {
             cwd: cwd.to_owned(),
             workspace: cwd.to_owned(),
         };
-        let process = if scratch.is_some() {
+        let process = if scratch.is_some() || cfg!(windows) {
             self.sandbox.confine(request).await
         } else {
             self.sandbox.confine_source_reader(request).await
         }
         .map_err(|_| OmissionKind::Git)?;
-        let mut environment: Vec<_> = std::iter::once(("PATH", "/usr/bin:/bin"))
-            .chain(SOURCE_GIT_ENVIRONMENT.iter().copied())
-            .map(|(key, value)| (key.into(), value.into()))
-            .collect();
+        let mut environment = base_git_environment();
         if let Some(scratch) = scratch {
             environment.push((
                 "GIT_DIR".into(),
@@ -252,10 +249,7 @@ impl Git {
                 execution
                     .resolve_local_program(ResolvedProgram {
                         program: self.program.clone(),
-                        environment: std::iter::once(("PATH", "/usr/bin:/bin"))
-                            .chain(SOURCE_GIT_ENVIRONMENT.iter().copied())
-                            .map(|(key, value)| (key.into(), value.into()))
-                            .collect(),
+                        environment: base_git_environment(),
                     })
                     .await
             }
@@ -273,17 +267,22 @@ impl Git {
         if stop.is_cancelled() {
             return Err(OmissionKind::Deadline);
         }
-        let process = execution
-            .prepare_source_reader(ProcessRequest {
-                stdio: ProcessStdio::Pipes,
-                mode: SandboxMode::ReadOnly,
-                program,
-                arguments: arguments(ARGS),
-                cwd: workspace.to_owned(),
-                workspace: workspace.to_owned(),
-            })
-            .await
-            .map_err(|_| OmissionKind::Unreadable)?;
+        let request = ProcessRequest {
+            stdio: ProcessStdio::Pipes,
+            mode: SandboxMode::ReadOnly,
+            program,
+            arguments: arguments(ARGS),
+            cwd: workspace.to_owned(),
+            workspace: workspace.to_owned(),
+        };
+        let process = if cfg!(windows)
+            && matches!(execution.binding().location(), ExecutionLocation::Local)
+        {
+            execution.prepare(request).await
+        } else {
+            execution.prepare_source_reader(request).await
+        }
+        .map_err(|_| OmissionKind::Unreadable)?;
         let environment = process.environment().to_vec();
         if stop.is_cancelled() {
             return Err(OmissionKind::Deadline);
@@ -791,6 +790,24 @@ fn has_local_git_repository(workspace: &Path) -> bool {
         .any(|dir| dir.join(".git").symlink_metadata().is_ok())
 }
 
+fn base_git_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    #[cfg(windows)]
+    let extra = std::iter::once((
+        std::ffi::OsString::from("SystemRoot"),
+        std::env::var_os("SystemRoot")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows")),
+    ));
+    #[cfg(not(windows))]
+    let extra = std::iter::empty::<(std::ffi::OsString, std::ffi::OsString)>();
+
+    std::iter::once(("PATH", "/usr/bin:/bin"))
+        .chain(SOURCE_GIT_ENVIRONMENT.iter().copied())
+        .map(|(key, value)| (key.into(), value.into()))
+        .chain(extra)
+        .collect()
+}
+
 fn arguments(args: &[&str]) -> Vec<String> {
     let mut arguments: Vec<String> = [
         "-c",
@@ -807,6 +824,11 @@ fn arguments(args: &[&str]) -> Vec<String> {
     .into_iter()
     .map(str::to_owned)
     .collect();
+    #[cfg(windows)]
+    {
+        arguments.push("-c".to_owned());
+        arguments.push("safe.directory=*".to_owned());
+    }
     arguments.extend(args.iter().map(|s| (*s).to_owned()));
     arguments
 }
@@ -878,3 +900,413 @@ mod batch_tests {
 #[cfg(all(test, target_os = "linux"))]
 #[path = "lease_tests.rs"]
 mod lease_tests;
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use async_trait::async_trait;
+    use rsi_execution::{
+        BackendPlan, ExecutionAdmission, ExecutionAdmissionKind, ExecutionBackend,
+        ExecutionOperation, ExecutionPin, ExecutionProvider, ExecutionTargetId, HostEpoch,
+    };
+    use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
+    use rsi_process::{
+        DuplexProcessSpec, ManagedDuplexProcess, ManagedPtyProcess, ProcessContract, ProcessError,
+        PtyProcessSpec,
+    };
+    use rsi_sandbox::{
+        ConfinedProcess, EnforcementStamp, SandboxBackend, SandboxContract, SandboxFileSystem,
+        SandboxGeneration, SandboxNetwork, SandboxScratch, WorkspaceReadScope,
+    };
+    use std::{
+        ffi::OsString,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RoutingBackend {
+        prepare_calls: AtomicUsize,
+        source_reader_calls: AtomicUsize,
+        files: Arc<dyn Files>,
+    }
+
+    #[async_trait]
+    impl ExecutionBackend for RoutingBackend {
+        async fn canonicalize(&self, path: &str) -> rsi_process::Result<String> {
+            Ok(path.to_owned())
+        }
+        async fn resolve_program(&self, selector: &str) -> rsi_process::Result<ResolvedProgram> {
+            assert_eq!(selector, "review_git");
+            Ok(ResolvedProgram {
+                program: "/usr/bin/git".into(),
+                environment: SOURCE_GIT_ENVIRONMENT
+                    .iter()
+                    .map(|(k, v)| ((*k).into(), (*v).into()))
+                    .collect(),
+            })
+        }
+        async fn resolve_local_program(
+            &self,
+            program: ResolvedProgram,
+        ) -> rsi_process::Result<ResolvedProgram> {
+            Ok(program)
+        }
+        async fn prepare(
+            &self,
+            request: ProcessRequest,
+            _environment: Vec<(OsString, OsString)>,
+        ) -> rsi_process::Result<BackendPlan> {
+            assert_eq!(request.mode, SandboxMode::ReadOnly);
+            assert_eq!(request.stdio, ProcessStdio::Pipes);
+            self.prepare_calls.fetch_add(1, Ordering::SeqCst);
+            Err(ProcessError::Unsupported)
+        }
+        async fn prepare_source_reader(
+            &self,
+            request: ProcessRequest,
+            _environment: Vec<(OsString, OsString)>,
+        ) -> rsi_process::Result<BackendPlan> {
+            assert_eq!(request.mode, SandboxMode::ReadOnly);
+            assert_eq!(request.stdio, ProcessStdio::Pipes);
+            self.source_reader_calls.fetch_add(1, Ordering::SeqCst);
+            Err(ProcessError::Unsupported)
+        }
+        async fn spawn(
+            &self,
+            _spec: ProcessSpec<BackendPlan>,
+            _pin: ExecutionPin,
+        ) -> rsi_process::Result<ManagedProcess> {
+            panic!("prepare intentionally stopped before spawn");
+        }
+        async fn spawn_duplex(
+            &self,
+            _spec: DuplexProcessSpec<BackendPlan>,
+            _pin: ExecutionPin,
+        ) -> rsi_process::Result<ManagedDuplexProcess> {
+            panic!("batch only");
+        }
+        async fn spawn_pty(
+            &self,
+            _spec: PtyProcessSpec<BackendPlan>,
+            _pin: ExecutionPin,
+        ) -> rsi_process::Result<ManagedPtyProcess> {
+            panic!("batch only");
+        }
+        async fn workspace_read(
+            &self,
+            request: WorkspaceReadRequest,
+        ) -> rsi_process::Result<WorkspaceReadScope> {
+            WorkspaceReadScope::new(request, SandboxGeneration::default())
+                .map_err(ProcessError::Sandbox)
+        }
+        fn files(&self) -> Arc<dyn Files> {
+            self.files.clone()
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct AllowAll;
+
+    impl ExecutionAdmission for AllowAll {
+        fn admit(&self, _kind: ExecutionAdmissionKind) -> rsi_process::Result<ExecutionOperation> {
+            Ok(ExecutionOperation::new(()))
+        }
+    }
+
+    #[derive(Debug)]
+    struct DummySandbox;
+
+    #[async_trait]
+    impl Sandbox for DummySandbox {
+        async fn workspace_read(
+            &self,
+            request: WorkspaceReadRequest,
+        ) -> rsi_sandbox::Result<WorkspaceReadScope> {
+            WorkspaceReadScope::new(request, SandboxGeneration::default())
+        }
+        async fn confine(
+            &self,
+            request: ProcessRequest,
+        ) -> rsi_sandbox::Result<ConfinedProcess> {
+            Ok(ConfinedProcess {
+                program: request.program,
+                arguments: request.arguments.into_iter().map(Into::into).collect(),
+                cwd: request.cwd,
+                stdio: request.stdio,
+                stamp: EnforcementStamp {
+                    requested: request.mode,
+                    backend: SandboxBackend::Unconfined,
+                    filesystem: SandboxFileSystem::Unconfined,
+                    scratch: SandboxScratch::Host,
+                    network: SandboxNetwork::Host,
+                    workspace: request.workspace,
+                },
+                owner: None,
+            })
+        }
+    }
+
+    fn discover_windows_git() -> Option<PathBuf> {
+        let candidates = [
+            PathBuf::from(r"D:\Program Files\Git\bin\git.exe"),
+            PathBuf::from(r"C:\Program Files\Git\bin\git.exe"),
+            PathBuf::from(r"C:\Program Files\Git\cmd\git.exe"),
+        ];
+        if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
+            return Some(found);
+        }
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join("git.exe"))
+            .find(|path| path.is_file())
+    }
+
+    fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+        let text = path.to_string_lossy();
+        if let Some(stripped) = text.strip_prefix(r"\\?\") {
+            PathBuf::from(stripped)
+        } else {
+            path
+        }
+    }
+
+    #[test]
+    fn windows_environment_and_arguments_include_system_root_and_safe_directory() {
+        let env = base_git_environment();
+        assert!(
+            env.iter().any(|(k, v)| k == "SystemRoot" && !v.is_empty()),
+            "SystemRoot must be present on Windows"
+        );
+        for (expected_key, expected_value) in SOURCE_GIT_ENVIRONMENT {
+            assert!(
+                env.iter()
+                    .any(|(k, v)| k == expected_key && v == expected_value),
+                "missing SOURCE_GIT_ENVIRONMENT entry {expected_key}"
+            );
+        }
+        let args = arguments(&["ls-files"]);
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "-c" && pair[1] == "safe.directory=*"),
+            "missing -c safe.directory=* in {args:?}"
+        );
+        assert_eq!(args.last().map(String::as_str), Some("ls-files"));
+    }
+
+    #[tokio::test]
+    async fn local_windows_lease_uses_prepare_while_ssh_uses_source_reader() {
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("repo");
+        std::fs::create_dir_all(workspace.join(".git")).unwrap();
+
+        let runtime = Runtime::default();
+        let process_owner = runtime
+            .root()
+            .apply(
+                ResolvedFactory::linked(
+                    "process",
+                    "test",
+                    UpdateMode::Replayable,
+                    Arc::new(rsi_process_local::ProcessLocalFactory),
+                ),
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        let process = runtime.root().lookup_local::<ProcessContract>().unwrap();
+        let local_files = Arc::new(rsi_files::LocalFiles::new().unwrap());
+        let files: Arc<dyn Files> = local_files.clone();
+        let tasks = tokio_util::task::TaskTracker::new();
+        let git = Git {
+            process,
+            sandbox: Arc::new(DummySandbox),
+            files: files.clone(),
+            program: PathBuf::from(r"C:\Program Files\Git\bin\git.exe"),
+            quota: Arc::new(Semaphore::new(64 * 1024 * 1024)),
+            tasks: tasks.clone(),
+        };
+        let stop = CancellationToken::new();
+
+        let local_backend = Arc::new(RoutingBackend {
+            prepare_calls: AtomicUsize::new(0),
+            source_reader_calls: AtomicUsize::new(0),
+            files: files.clone(),
+        });
+        let local_lease = ExecutionProvider::new(
+            HostEpoch::from_bytes([1; 16]),
+            ExecutionLocation::Local,
+            0,
+            0,
+            local_backend.clone(),
+        )
+        .unwrap()
+        .lease(Arc::new(AllowAll))
+        .unwrap();
+        let local_err = git
+            .source_listing(&workspace, Some(&local_lease), &stop)
+            .await
+            .unwrap_err();
+        assert_eq!(local_err, OmissionKind::Unreadable);
+        assert_eq!(local_backend.prepare_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(local_backend.source_reader_calls.load(Ordering::SeqCst), 0);
+
+        let ssh_backend = Arc::new(RoutingBackend {
+            prepare_calls: AtomicUsize::new(0),
+            source_reader_calls: AtomicUsize::new(0),
+            files,
+        });
+        let ssh_lease = ExecutionProvider::new(
+            HostEpoch::from_bytes([2; 16]),
+            ExecutionLocation::Ssh {
+                target: ExecutionTargetId::parse("a".repeat(32)).unwrap(),
+            },
+            1,
+            1,
+            ssh_backend.clone(),
+        )
+        .unwrap()
+        .lease(Arc::new(AllowAll))
+        .unwrap();
+        let ssh_err = git
+            .source_listing(&workspace, Some(&ssh_lease), &stop)
+            .await
+            .unwrap_err();
+        assert_eq!(ssh_err, OmissionKind::Unreadable);
+        assert_eq!(ssh_backend.prepare_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(ssh_backend.source_reader_calls.load(Ordering::SeqCst), 1);
+
+        drop((local_lease, ssh_lease, git));
+        tasks.close();
+        tasks.wait().await;
+        local_files.close().await;
+        assert!(process_owner.dispose().await.is_clean());
+        assert!(runtime.shutdown().await.is_clean());
+    }
+
+    #[tokio::test]
+    async fn real_windows_sandbox_captures_and_diffs_workspace_changes() {
+        let Some(git_exe) = discover_windows_git() else {
+            return;
+        };
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("repo");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace = strip_windows_verbatim_prefix(std::fs::canonicalize(&workspace).unwrap());
+        let init = std::process::Command::new(&git_exe)
+            .current_dir(&workspace)
+            .args(["init", "--quiet"])
+            .output()
+            .unwrap();
+        assert!(
+            init.status.success(),
+            "git init failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        std::fs::write(workspace.join("hello.txt"), "before\n").unwrap();
+        let add = std::process::Command::new(&git_exe)
+            .current_dir(&workspace)
+            .args(["add", "hello.txt"])
+            .output()
+            .unwrap();
+        assert!(
+            add.status.success(),
+            "git add failed: {}",
+            String::from_utf8_lossy(&add.stderr)
+        );
+
+        let runtime = Runtime::default();
+        let process_owner = runtime
+            .root()
+            .apply(
+                ResolvedFactory::linked(
+                    "process",
+                    "test",
+                    UpdateMode::Replayable,
+                    Arc::new(rsi_process_local::ProcessLocalFactory),
+                ),
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        let sandbox_owner = runtime
+            .root()
+            .apply(
+                ResolvedFactory::linked(
+                    "sandbox",
+                    "test",
+                    UpdateMode::Replayable,
+                    Arc::new(rsi_sandbox_local::SandboxLocalFactory::default()),
+                ),
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        let process = runtime.root().lookup_local::<ProcessContract>().unwrap();
+        let sandbox = runtime.root().lookup_local::<SandboxContract>().unwrap();
+        let local_files = Arc::new(rsi_files::LocalFiles::new().unwrap());
+        let files: Arc<dyn Files> = local_files.clone();
+        let tasks = tokio_util::task::TaskTracker::new();
+        let git = Git {
+            process,
+            sandbox,
+            files,
+            program: git_exe,
+            quota: Arc::new(Semaphore::new(256 * 1024 * 1024)),
+            tasks: tasks.clone(),
+        };
+        let scratch_base = strip_windows_verbatim_prefix(
+            std::fs::canonicalize(temporary.path()).unwrap().join("scratch"),
+        );
+        let root = crate::scratch_root::Root::open(scratch_base).await.unwrap();
+        let stop = CancellationToken::new();
+        let mut scratch = git.scratch();
+
+        let before = git
+            .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+            .await
+            .unwrap();
+        assert!(
+            before.listed_complete && before.omissions.is_empty(),
+            "unexpected baseline capture state: listed_complete={}, omissions={:?}",
+            before.listed_complete,
+            before.omissions
+        );
+        assert!(before.files.contains_key("hello.txt"));
+
+        std::fs::write(workspace.join("hello.txt"), "after\n").unwrap();
+        std::fs::write(workspace.join("added.txt"), "brand new\n").unwrap();
+        let after = git
+            .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+            .await
+            .unwrap();
+        assert!(
+            after.listed_complete && after.omissions.is_empty(),
+            "unexpected ending capture state: listed_complete={}, omissions={:?}",
+            after.listed_complete,
+            after.omissions
+        );
+
+        let comparison = git
+            .compare(&scratch, &before, &after, &stop)
+            .await
+            .unwrap()
+            .expect("comparison must report modified and added files");
+        assert_eq!(comparison.files.len(), 2);
+        let hello = comparison
+            .files
+            .iter()
+            .find(|item| item.path == "hello.txt")
+            .expect("hello.txt change");
+        assert!(comparison.files.iter().any(|item| item.path == "added.txt"));
+        let patch = git.diff(&scratch, &comparison, hello, &stop).await.unwrap();
+        assert!(patch.contains("-before"), "unexpected patch:\n{patch}");
+        assert!(patch.contains("+after"), "unexpected patch:\n{patch}");
+
+        drop((comparison, before, after, scratch, git));
+        tasks.close();
+        tasks.wait().await;
+        local_files.close().await;
+        assert!(process_owner.dispose().await.is_clean());
+        assert!(sandbox_owner.dispose().await.is_clean());
+        assert!(runtime.shutdown().await.is_clean());
+    }
+}

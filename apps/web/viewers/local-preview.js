@@ -1,10 +1,113 @@
+import { readOpenXml } from "./openxml-sheet.js";
+import { readDocx, readPptx } from "./openxml-doc.js";
+import { readPdf } from "./pdf-parser.js";
+
+const MAX_SHEET_CELLS = 250_000;
+let currentPreviewName = "";
+let docAbort = new AbortController();
+let activeCleanups = [];
+let pooledPdfCanvas = null;
+const frameByteCache = new Map();
+
+function resetPreviewState() {
+  docAbort.abort();
+  docAbort = new AbortController();
+  const cleanups = activeCleanups;
+  activeCleanups = [];
+  for (const fn of cleanups) {
+    try { fn(); } catch {}
+  }
+  revokeManagedBlobUrls();
+  if (typeof CSS !== "undefined" && CSS.highlights) {
+    CSS.highlights.clear();
+  }
+  document.body.className = "";
+  document.body.replaceChildren();
+}
+
+function notifyPainted() {
+  if (docAbort.signal.aborted) return;
+  try {
+    parent.postMessage({ type: "rsi-preview-painted", name: currentPreviewName }, "*");
+  } catch {}
+}
+
+function mountErrorNotice(error, strings) {
+  const reason = ["large", "encoding"].includes(error?.message) ? error.message : "invalid";
+  const notice = node("p", "notice", strings[reason] ?? strings.invalid);
+  notice.setAttribute("role", "status");
+  document.body.replaceChildren(notice);
+  notifyPainted();
+}
+
 const labels = {
-  en: { sheet: "Worksheet", loading: "Opening spreadsheet…", encoding: "Save the file as UTF-8 or BOM-marked UTF-16 and try again.",
-    large: "The workbook exceeds the preview size limit.", invalid: "The file could not be read as a spreadsheet.",
-    timeout: "The spreadsheet took too long to open.", empty: "This worksheet has no visible cells." },
-  "zh-CN": { sheet: "工作表", loading: "正在打开电子表格…", encoding: "请将文件另存为 UTF-8 或带 BOM 的 UTF-16 后重试。",
-    large: "工作簿超过预览大小限制。", invalid: "无法将此文件读取为电子表格。", timeout: "打开电子表格超时。", empty: "此工作表没有可见单元格。" },
+  en: {
+    sheet: "Worksheet",
+    loading: "Opening document…",
+    encoding: "Save the file as UTF-8 or BOM-marked UTF-16 and try again.",
+    large: "The document exceeds the preview size limit.",
+    invalid: "The file could not be read in this preview format.",
+    timeout: "The document took too long to open.",
+    empty: "This worksheet has no visible cells.",
+    formulaWarn: "Cached formulas",
+    formulaTip: "Workbooks show saved formula results without recalculating.",
+    fit: "Fit",
+    zoomIn: "Zoom in",
+    zoomOut: "Zoom out",
+    rotateLeft: "Rotate left",
+    rotateRight: "Rotate right",
+    prevPage: "Previous page",
+    nextPage: "Next page",
+    rendered: "Rendered",
+    source: "Source",
+    staticSafe: "Static safe",
+    preview: "Preview",
+    wrap: "Wrap lines",
+    unified: "Unified",
+    split: "Split",
+    frontmatter: "Frontmatter",
+  },
+  "zh-CN": {
+    sheet: "工作表",
+    loading: "正在打开文档…",
+    encoding: "请将文件另存为 UTF-8 或带 BOM 的 UTF-16 后重试。",
+    large: "文档超过预览大小限制。",
+    invalid: "无法将此文件按此预览格式读取。",
+    timeout: "打开文档超时。",
+    empty: "此工作表没有可见单元格。",
+    formulaWarn: "缓存公式",
+    formulaTip: "工作簿显示已保存的公式结果，不会重新计算。",
+    fit: "适应宽度",
+    zoomIn: "放大",
+    zoomOut: "缩小",
+    rotateLeft: "向左旋转",
+    rotateRight: "向右旋转",
+    prevPage: "上一页",
+    nextPage: "下一页",
+    rendered: "渲染视图",
+    source: "源码",
+    staticSafe: "安全静态",
+    preview: "预览",
+    wrap: "自动换行",
+    unified: "统一视图",
+    split: "并排视图",
+    frontmatter: "前置元数据",
+  },
 };
+
+const activeBlobUrls = new Set();
+function createManagedBlobUrl(bytes, mime) {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const url = URL.createObjectURL(new Blob([copy], { type: mime || "application/octet-stream" }));
+  activeBlobUrls.add(url);
+  return url;
+}
+function revokeManagedBlobUrls() {
+  for (const url of activeBlobUrls) URL.revokeObjectURL(url);
+  activeBlobUrls.clear();
+}
+window.addEventListener("pagehide", revokeManagedBlobUrls);
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -13,6 +116,1173 @@ function node(tag, className, text) {
   return element;
 }
 
+function makeButton(label, onClick, pressed) {
+  const btn = node("button", "", label);
+  btn.type = "button";
+  if (pressed !== undefined) btn.setAttribute("aria-pressed", String(pressed));
+  btn.addEventListener("click", onClick);
+  return btn;
+}
+
+/* ---------- Single-Pass Syntax Highlighting via CSS Custom Highlight API ---------- */
+const KW_SET = new Set([
+  "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "crate",
+  "default", "def", "del", "do", "dyn", "elif", "else", "enum", "export", "extends", "extern",
+  "false", "finally", "fn", "for", "from", "func", "function", "go", "if", "impl", "import",
+  "in", "instanceof", "interface", "is", "lambda", "let", "loop", "match", "mod", "move",
+  "mut", "namespace", "new", "nil", "None", "not", "null", "or", "package", "pass", "private",
+  "protected", "pub", "public", "raise", "readonly", "ref", "return", "self", "Self", "static",
+  "struct", "super", "switch", "this", "throw", "trait", "true", "True", "False", "try",
+  "type", "typeof", "undefined", "unsafe", "use", "var", "void", "where", "while", "with", "yield",
+]);
+
+function langFromName(name) {
+  const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
+  if (["ts", "tsx", "mts", "js", "jsx", "mjs", "cjs"].includes(ext)) return "ts";
+  if (ext === "rs") return "rust";
+  if (ext === "py") return "python";
+  if (["go", "c", "h", "cpp", "hpp", "java", "kt", "cs"].includes(ext)) return "c";
+  if (["json", "jsonc"].includes(ext)) return "json";
+  if (["toml", "yaml", "yml", "sh", "bash"].includes(ext)) return "hash";
+  if (["html", "htm", "xml", "svg"].includes(ext)) return "html";
+  if (["css", "scss"].includes(ext)) return "css";
+  if (["md", "markdown"].includes(ext)) return "md";
+  return "text";
+}
+
+const CHAR_FLAGS = new Uint8Array(128);
+for (let c = 48; c <= 57; c++) CHAR_FLAGS[c] |= 1 | 2 | 4;
+for (let c = 65; c <= 90; c++) CHAR_FLAGS[c] |= 1 | 4 | (c <= 70 ? 2 : 0);
+for (let c = 97; c <= 122; c++) CHAR_FLAGS[c] |= 1 | 4 | 8 | (c <= 102 ? 2 : 0);
+CHAR_FLAGS[95] |= 1 | 2 | 4; // '_'
+CHAR_FLAGS[45] |= 1; // '-'
+CHAR_FLAGS[46] |= 2; // '.'
+CHAR_FLAGS[120] |= 2; // 'x'
+CHAR_FLAGS[88] |= 2; // 'X'
+CHAR_FLAGS[36] |= 4; // '$'
+
+function tokenizeLine(line, lang) {
+  if (!line || lang === "text") return [];
+  const toks = [];
+  const len = line.length;
+  const hashCmt = lang === "python" || lang === "hash";
+  const slashCmt = !hashCmt && lang !== "html" && lang !== "md";
+  let i = 0;
+  while (i < len) {
+    const ch = line.charCodeAt(i);
+    if (slashCmt && ch === 47 && line.charCodeAt(i + 1) === 47) {
+      toks.push(["cmt", i, len]);
+      break;
+    }
+    if (slashCmt && ch === 47 && line.charCodeAt(i + 1) === 42) {
+      const end = line.indexOf("*/", i + 2);
+      const stop = end >= 0 ? end + 2 : len;
+      toks.push(["cmt", i, stop]);
+      i = stop;
+      continue;
+    }
+    if (hashCmt && ch === 35) {
+      toks.push(["cmt", i, len]);
+      break;
+    }
+    if (lang === "html" && ch === 60) {
+      let j = i + 1;
+      if (line.charCodeAt(j) === 47) j++;
+      const c0 = line.charCodeAt(j);
+      if ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122)) {
+        while (j < len) {
+          const cj = line.charCodeAt(j);
+          if (cj >= 128 || (CHAR_FLAGS[cj] & 1) === 0) break;
+          j++;
+        }
+        toks.push(["tag", i, j]);
+        i = j;
+        continue;
+      }
+    }
+    if (ch === 34 || ch === 39 || ch === 96) {
+      let j = i + 1;
+      while (j < len) {
+        const c = line.charCodeAt(j);
+        if (c === 92) { j += 2; continue; }
+        if (c === ch) { j++; break; }
+        j++;
+      }
+      toks.push(["str", i, Math.min(j, len)]);
+      i = j;
+      continue;
+    }
+    if (ch >= 48 && ch <= 57) {
+      let j = i + 1;
+      while (j < len) {
+        const cj = line.charCodeAt(j);
+        if (cj >= 128 || (CHAR_FLAGS[cj] & 2) === 0) break;
+        j++;
+      }
+      toks.push(["num", i, j]);
+      i = j;
+      continue;
+    }
+    if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch === 95 || ch === 36) {
+      let j = i + 1;
+      let hasLower = false;
+      while (j < len) {
+        const cj = line.charCodeAt(j);
+        if (cj >= 128 || (CHAR_FLAGS[cj] & 4) === 0) break;
+        if ((CHAR_FLAGS[cj] & 8) !== 0) hasLower = true;
+        j++;
+      }
+      const word = line.slice(i, j);
+      if (lang === "json") {
+        if (word === "true" || word === "false" || word === "null") toks.push(["kw", i, j]);
+      } else if (KW_SET.has(word)) {
+        toks.push(["kw", i, j]);
+      } else if (ch >= 65 && ch <= 90 && j - i > 1 && hasLower) {
+        toks.push(["typ", i, j]);
+      }
+      i = j;
+      continue;
+    }
+    i++;
+  }
+  return toks;
+}
+
+function applyTokenHighlights(targets, lang) {
+  if (typeof CSS === "undefined" || !CSS.highlights || typeof Highlight === "undefined" || typeof StaticRange === "undefined") {
+    return 0;
+  }
+  const buckets = { kw: [], str: [], cmt: [], num: [], typ: [], tag: [] };
+  let total = 0;
+  for (const { node: textNode, text, offset } of targets) {
+    const toks = tokenizeLine(text, lang);
+    const maxLen = textNode.data.length;
+    for (const [kind, s, e] of toks) {
+      const startOffset = offset + s;
+      const endOffset = offset + e;
+      if (startOffset < 0 || endOffset > maxLen || startOffset >= endOffset) continue;
+      buckets[kind].push(new StaticRange({ startContainer: textNode, startOffset, endContainer: textNode, endOffset }));
+      total++;
+    }
+  }
+  for (const [kind, ranges] of Object.entries(buckets)) {
+    if (ranges.length) CSS.highlights.set(`rsi-tok-${kind}`, new Highlight(...ranges));
+    else CSS.highlights.delete(`rsi-tok-${kind}`);
+  }
+  return total;
+}
+
+/* ---------- Code & Diff Preview ---------- */
+function mountCode(text, name, strings) {
+  const lang = langFromName(name);
+  const shell = node("div", "preview-shell");
+  const bar = node("div", "preview-bar");
+  const langLabel = node("span", "meta-pill", lang.toUpperCase());
+  let wrapped = false;
+  const stage = node("div", "preview-stage code-wrap");
+  const pre = node("pre", "code-pre");
+  const lines = text.split("\n");
+  const frag = document.createDocumentFragment();
+  const hlTargets = [];
+  const eagerLines = 160;
+  const chunkSize = 100;
+  const eagerStop = Math.min(lines.length, eagerLines);
+  for (let i = 0; i < eagerStop; i++) {
+    const lineEl = node("span", "code-line");
+    const raw = i + 1 < lines.length ? lines[i] + "\n" : lines[i];
+    const tn = document.createTextNode(raw);
+    lineEl.append(tn);
+    if (lang !== "text") hlTargets.push({ node: tn, text: lines[i], offset: 0 });
+    frag.append(lineEl);
+  }
+  pre.append(frag);
+  const count = applyTokenHighlights(hlTargets, lang);
+  if (count > 0) pre.dataset.highlighted = String(count);
+  if (lines.length > eagerStop) {
+    const sig = docAbort.signal;
+    const tid = setTimeout(() => {
+      if (sig.aborted) return;
+      const tailFrag = document.createDocumentFragment();
+      let chunkEl = null;
+      for (let i = eagerStop; i < lines.length; i++) {
+        const lineEl = node("span", "code-line");
+        const raw = i + 1 < lines.length ? lines[i] + "\n" : lines[i];
+        const tn = document.createTextNode(raw);
+        lineEl.append(tn);
+        if (lang !== "text" && i < 4000) hlTargets.push({ node: tn, text: lines[i], offset: 0 });
+        if (!chunkEl || (i - eagerStop) % chunkSize === 0) {
+          chunkEl = node("div", "code-chunk");
+          tailFrag.append(chunkEl);
+        }
+        chunkEl.append(lineEl);
+      }
+      pre.append(tailFrag);
+      const total = applyTokenHighlights(hlTargets, lang);
+      if (total > 0) pre.dataset.highlighted = String(total);
+    }, 0);
+    activeCleanups.push(() => clearTimeout(tid));
+  }
+
+  const wrapBtn = makeButton(strings.wrap, () => {
+    wrapped = !wrapped;
+    wrapBtn.setAttribute("aria-pressed", String(wrapped));
+    pre.classList.toggle("is-wrapped", wrapped);
+  }, wrapped);
+
+  bar.append(langLabel, node("span", "spacer"), wrapBtn);
+  stage.append(pre);
+  shell.append(bar, stage);
+  document.body.replaceChildren(shell);
+  notifyPainted();
+}
+
+function mountDiff(text, name, strings) {
+  const shell = node("div", "preview-shell");
+  const bar = node("div", "preview-bar");
+  const stage = node("div", "preview-stage");
+  let mode = "unified";
+  const rawLines = text.split(/\r?\n/);
+
+  const parsed = [];
+  let oldLn = 1, newLn = 1;
+  for (const raw of rawLines) {
+    const hm = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(raw);
+    if (hm) {
+      oldLn = Number(hm[1]);
+      newLn = Number(hm[2]);
+      parsed.push({ kind: "hdr", text: raw, oldLn: null, newLn: null });
+    } else if (raw.startsWith("+++") || raw.startsWith("---") || raw.startsWith("diff ")) {
+      parsed.push({ kind: "hdr", text: raw, oldLn: null, newLn: null });
+    } else if (raw.startsWith("+")) {
+      parsed.push({ kind: "add", text: raw, oldLn: null, newLn: newLn++ });
+    } else if (raw.startsWith("-")) {
+      parsed.push({ kind: "del", text: raw, oldLn: oldLn++, newLn: null });
+    } else {
+      parsed.push({ kind: "ctx", text: raw, oldLn: oldLn++, newLn: newLn++ });
+    }
+  }
+
+  function render() {
+    const frag = document.createDocumentFragment();
+    const hlTargets = [];
+    const pre = node("pre", "diff-pre");
+    pre.dataset.diffMode = mode;
+    if (mode === "unified") {
+      for (const row of parsed) {
+        if (row.kind === "hdr") {
+          frag.append(node("div", "diff-hdr", row.text));
+          continue;
+        }
+        const el = node("div", `diff-line diff-${row.kind}`);
+        const ln = row.newLn ?? row.oldLn;
+        if (ln !== null) el.dataset.ln = String(ln);
+        const tn = document.createTextNode(row.text);
+        el.append(tn);
+        hlTargets.push({ node: tn, text: row.text.slice(1), offset: 1 });
+        frag.append(el);
+      }
+    } else {
+      for (let i = 0; i < parsed.length; ) {
+        const cur = parsed[i];
+        if (cur.kind === "hdr") {
+          frag.append(node("div", "diff-hdr", cur.text));
+          i++;
+          continue;
+        }
+        if (cur.kind === "del") {
+          const dels = [];
+          while (i < parsed.length && parsed[i].kind === "del") dels.push(parsed[i++]);
+          const adds = [];
+          while (i < parsed.length && parsed[i].kind === "add") adds.push(parsed[i++]);
+          const n = Math.max(dels.length, adds.length);
+          for (let k = 0; k < n; k++) {
+            const pair = node("div", "diff-split-row");
+            const l = dels[k], r = adds[k];
+            const lc = node("div", l ? "diff-split-cell diff-line diff-del" : "diff-split-cell diff-split-empty");
+            if (l) {
+              lc.dataset.ln = String(l.oldLn);
+              const tn = document.createTextNode(l.text);
+              lc.append(tn);
+              hlTargets.push({ node: tn, text: l.text.slice(1), offset: 1 });
+            }
+            const rc = node("div", r ? "diff-split-cell diff-line diff-add" : "diff-split-cell diff-split-empty");
+            if (r) {
+              rc.dataset.ln = String(r.newLn);
+              const tn = document.createTextNode(r.text);
+              rc.append(tn);
+              hlTargets.push({ node: tn, text: r.text.slice(1), offset: 1 });
+            }
+            pair.append(lc, rc);
+            frag.append(pair);
+          }
+        } else if (cur.kind === "add") {
+          const pair = node("div", "diff-split-row");
+          const lc = node("div", "diff-split-cell diff-split-empty");
+          const rc = node("div", "diff-split-cell diff-line diff-add");
+          rc.dataset.ln = String(cur.newLn);
+          const tn = document.createTextNode(cur.text);
+          rc.append(tn);
+          hlTargets.push({ node: tn, text: cur.text.slice(1), offset: 1 });
+          pair.append(lc, rc);
+          frag.append(pair);
+          i++;
+        } else {
+          const pair = node("div", "diff-split-row");
+          for (const side of ["l", "r"]) {
+            const cell = node("div", "diff-split-cell diff-line");
+            cell.dataset.ln = String(side === "l" ? cur.oldLn : cur.newLn);
+            const tn = document.createTextNode(cur.text);
+            cell.append(tn);
+            hlTargets.push({ node: tn, text: cur.text.slice(1), offset: 1 });
+            pair.append(cell);
+          }
+          frag.append(pair);
+          i++;
+        }
+      }
+    }
+    pre.append(frag);
+    stage.replaceChildren(pre);
+    applyTokenHighlights(hlTargets.slice(0, 4000), "ts");
+  }
+
+  const uBtn = makeButton(strings.unified, () => {
+    mode = "unified";
+    uBtn.setAttribute("aria-pressed", "true");
+    sBtn.setAttribute("aria-pressed", "false");
+    render();
+  }, true);
+  const sBtn = makeButton(strings.split, () => {
+    mode = "split";
+    uBtn.setAttribute("aria-pressed", "false");
+    sBtn.setAttribute("aria-pressed", "true");
+    render();
+  }, false);
+  bar.append(uBtn, sBtn);
+  shell.append(bar, stage);
+  document.body.replaceChildren(shell);
+  render();
+  notifyPainted();
+}
+
+/* ---------- Markdown + YAML Frontmatter ---------- */
+function parseFrontmatter(source) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)(?:\r?\n|$)/.exec(source);
+  if (!m) return { fields: [], body: source };
+  const fields = [];
+  for (const line of m[1].split(/\r?\n/)) {
+    const kv = /^\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(line);
+    if (kv) fields.push([kv[1], kv[2].replace(/^['"]|['"]$/g, "")]);
+  }
+  return { fields, body: source.slice(m[0].length) };
+}
+
+const INLINE_MD_RE = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|\[([^\]]+)\]\(([^)]+)\))/g;
+
+function appendInlineMarkdown(parent, text) {
+  if (!text) return;
+  if (text.indexOf("*") < 0 && text.indexOf("`") < 0 && text.indexOf("[") < 0) {
+    parent.textContent = text;
+    return;
+  }
+  INLINE_MD_RE.lastIndex = 0;
+  let last = 0, m;
+  while ((m = INLINE_MD_RE.exec(text)) !== null) {
+    if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+    const tok = m[0];
+    if (tok.startsWith("**")) parent.append(node("strong", "", tok.slice(2, -2)));
+    else if (tok.startsWith("`")) parent.append(node("code", "", tok.slice(1, -1)));
+    else if (tok.startsWith("*")) parent.append(node("em", "", tok.slice(1, -1)));
+    else if (m[2] && m[3]) {
+      const href = m[3].trim();
+      if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) {
+        const a = node("a", "", m[2]);
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        parent.append(a);
+      } else {
+        parent.append(document.createTextNode(m[2]));
+      }
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+
+function renderMarkdownDom(source, strings) {
+  const { fields, body } = parseFrontmatter(source);
+  const article = node("article", "md-body");
+  let blockCount = 0;
+  let chunkEl = null;
+  const eagerBlocks = 32;
+  const chunkSize = 24;
+  if (fields.length > 0) {
+    const fm = node("section", "md-frontmatter");
+    fm.setAttribute("aria-label", strings.frontmatter);
+    const tbl = node("table");
+    for (const [k, v] of fields) {
+      const tr = node("tr");
+      tr.append(node("th", "", k), node("td", "", v));
+      tbl.append(tr);
+    }
+    fm.append(tbl);
+    article.append(fm);
+  }
+  const lines = body.split(/\r?\n/);
+  const hlTargets = [];
+  let i = 0;
+  function parseBlocks(targetParent, maxBlocks) {
+    const appendBlock = el => {
+      if (blockCount < eagerBlocks) {
+        targetParent.append(el);
+      } else {
+        if (!chunkEl || (blockCount - eagerBlocks) % chunkSize === 0) {
+          chunkEl = node("div", "md-chunk");
+          targetParent.append(chunkEl);
+        }
+        chunkEl.append(el);
+      }
+      blockCount++;
+    };
+    while (i < lines.length && blockCount < maxBlocks) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+      const fence = /^```([a-z0-9_-]*)/i.exec(line);
+      if (fence) {
+        const codeLang = fence[1] ? langFromName("x." + fence[1]) : "text";
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i])) codeLines.push(lines[i++]);
+        if (i < lines.length) i++;
+        const pre = node("pre");
+        const code = node("code");
+        const text = codeLines.join("\n");
+        const tn = document.createTextNode(text);
+        code.append(tn);
+        if (codeLang !== "text") hlTargets.push({ node: tn, text, offset: 0 });
+        pre.append(code);
+        appendBlock(pre);
+        continue;
+      }
+      const hm = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (hm) {
+        const h = node(`h${hm[1].length}`);
+        appendInlineMarkdown(h, hm[2]);
+        appendBlock(h);
+        i++;
+        continue;
+      }
+      if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+        const splitRow = r => r.replace(/^\s*\||\|\s*$/g, "").split("|").map(s => s.trim());
+        const headers = splitRow(line);
+        i += 2;
+        const tbl = node("table");
+        const thead = node("thead");
+        const htr = node("tr");
+        for (const h of headers) { const th = node("th"); appendInlineMarkdown(th, h); htr.append(th); }
+        thead.append(htr);
+        tbl.append(thead);
+        const tbody = node("tbody");
+        while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+          const tr = node("tr");
+          for (const cell of splitRow(lines[i])) { const td = node("td"); appendInlineMarkdown(td, cell); tr.append(td); }
+          tbody.append(tr);
+          i++;
+        }
+        tbl.append(tbody);
+        appendBlock(tbl);
+        continue;
+      }
+      if (/^\s*>\s?/.test(line)) {
+        const bq = node("blockquote");
+        const qLines = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) qLines.push(lines[i++].replace(/^\s*>\s?/, ""));
+        appendInlineMarkdown(bq, qLines.join(" "));
+        appendBlock(bq);
+        continue;
+      }
+      if (/^\s*[-*+]\s+/.test(line)) {
+        const ul = node("ul");
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+          const li = node("li");
+          appendInlineMarkdown(li, lines[i++].replace(/^\s*[-*+]\s+/, ""));
+          ul.append(li);
+        }
+        appendBlock(ul);
+        continue;
+      }
+      const pLines = [];
+      while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|```|\s*>\s?|\s*[-*+]\s+)/.test(lines[i])) {
+        pLines.push(lines[i++]);
+      }
+      const p = node("p");
+      appendInlineMarkdown(p, pLines.join(" "));
+      appendBlock(p);
+    }
+  }
+  parseBlocks(article, eagerBlocks);
+  const appendTail = i < lines.length
+    ? () => {
+        const frag = document.createDocumentFragment();
+        chunkEl = null;
+        parseBlocks(frag, Infinity);
+        article.append(frag);
+      }
+    : null;
+  return { article, hlTargets, appendTail };
+}
+
+function mountMarkdown(text, strings) {
+  const shell = node("div", "preview-shell");
+  const bar = node("div", "preview-bar");
+  const stage = node("div", "preview-stage");
+  let view = "rendered";
+  let tailTimer = 0;
+  activeCleanups.push(() => {
+    if (tailTimer) { clearTimeout(tailTimer); tailTimer = 0; }
+  });
+
+  function render() {
+    if (tailTimer) { clearTimeout(tailTimer); tailTimer = 0; }
+    if (view === "source") {
+      const pre = node("pre", "code-pre is-wrapped");
+      pre.style.padding = "12px";
+      pre.textContent = text;
+      stage.replaceChildren(pre);
+    } else {
+      const { article, hlTargets, appendTail } = renderMarkdownDom(text, strings);
+      stage.replaceChildren(article);
+      const eager = hlTargets.length > 6 ? hlTargets.slice(0, 6) : hlTargets;
+      applyTokenHighlights(eager, "ts");
+      if (appendTail || hlTargets.length > 6) {
+        const sig = docAbort.signal;
+        tailTimer = setTimeout(() => {
+          tailTimer = 0;
+          if (sig.aborted || view !== "rendered") return;
+          appendTail?.();
+          applyTokenHighlights(hlTargets, "ts");
+        }, 0);
+      }
+    }
+  }
+  const rBtn = makeButton(strings.rendered, () => {
+    view = "rendered";
+    rBtn.setAttribute("aria-pressed", "true");
+    sBtn.setAttribute("aria-pressed", "false");
+    render();
+  }, true);
+  const sBtn = makeButton(strings.source, () => {
+    view = "source";
+    rBtn.setAttribute("aria-pressed", "false");
+    sBtn.setAttribute("aria-pressed", "true");
+    render();
+  }, false);
+  bar.append(rBtn, sBtn);
+  shell.append(bar, stage);
+  document.body.replaceChildren(shell);
+  render();
+  notifyPainted();
+}
+
+/* ---------- Sandboxed HTML Preview ---------- */
+function sanitizeHtmlDocument(html) {
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  for (const el of parsed.querySelectorAll("script, iframe, object, embed, meta[http-equiv='refresh'], base")) {
+    el.remove();
+  }
+  for (const el of parsed.querySelectorAll("*")) {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on") || (/^(?:href|src|xlink:href)$/.test(name) && /^\s*javascript:/i.test(attr.value))) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+  return parsed.body ? parsed.body.innerHTML : "";
+}
+
+function mountHtml(text, strings) {
+  const shell = node("div", "preview-shell");
+  const bar = node("div", "preview-bar");
+  const stage = node("div", "preview-stage");
+  let mode = "static";
+
+  function render() {
+    if (mode === "source") {
+      const pre = node("pre", "code-pre is-wrapped");
+      pre.style.padding = "12px";
+      pre.textContent = text;
+      stage.replaceChildren(pre);
+      return;
+    }
+    const host = node("div", "html-sandbox-host");
+    const shadow = host.attachShadow({ mode: "closed" });
+    if (mode === "static") {
+      shadow.innerHTML = sanitizeHtmlDocument(text);
+    } else {
+      const parsed = new DOMParser().parseFromString(text, "text/html");
+      const styles = Array.from(parsed.querySelectorAll("style")).map(s => s.outerHTML).join("");
+      shadow.innerHTML = styles + (parsed.body ? parsed.body.innerHTML : "");
+    }
+    stage.replaceChildren(host);
+  }
+
+  const staticBtn = makeButton(strings.staticSafe, () => {
+    mode = "static";
+    sync();
+  }, true);
+  const prevBtn = makeButton(strings.preview, () => {
+    mode = "preview";
+    sync();
+  }, false);
+  const srcBtn = makeButton(strings.source, () => {
+    mode = "source";
+    sync();
+  }, false);
+  function sync() {
+    staticBtn.setAttribute("aria-pressed", String(mode === "static"));
+    prevBtn.setAttribute("aria-pressed", String(mode === "preview"));
+    srcBtn.setAttribute("aria-pressed", String(mode === "source"));
+    render();
+  }
+  bar.append(staticBtn, prevBtn, srcBtn);
+  shell.append(bar, stage);
+  document.body.replaceChildren(shell);
+  render();
+  notifyPainted();
+}
+
+/* ---------- Image / SVG Preview with ZoomControls (25%-400%) & Grab/Grabbing Pan ---------- */
+function mountImage(bytes, mime, name, strings) {
+  const shell = node("div", "preview-shell");
+  const bar = node("div", "preview-bar");
+  const stage = node("div", "img-stage");
+  const url = createManagedBlobUrl(bytes, mime);
+  const img = node("img", "preview-image");
+  img.alt = name || "";
+  img.draggable = false;
+  img.src = url;
+  stage.append(img);
+
+  let zoom = "fit";
+  const pctLabel = node("span", "meta-pill", strings.fit);
+
+  function applyZoom() {
+    if (zoom === "fit") {
+      img.style.width = "";
+      img.style.maxWidth = "100%";
+      pctLabel.textContent = strings.fit;
+    } else {
+      const base = img.naturalWidth || 640;
+      img.style.maxWidth = "none";
+      img.style.width = `${Math.round(base * (zoom / 100))}px`;
+      pctLabel.textContent = `${zoom}%`;
+    }
+    requestAnimationFrame(() => {
+      const pannable = stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight > stage.clientHeight + 2;
+      stage.classList.toggle("is-pannable", pannable);
+    });
+  }
+
+  const setZoom = next => {
+    zoom = next === "fit" ? "fit" : Math.min(400, Math.max(25, Math.round(next)));
+    applyZoom();
+  };
+  const stepZoom = delta => setZoom((zoom === "fit" ? 100 : zoom) + delta);
+
+  bar.append(
+    makeButton(strings.fit, () => setZoom("fit")),
+    makeButton("−", () => stepZoom(-25)),
+    pctLabel,
+    makeButton("+", () => stepZoom(25)),
+    makeButton("100%", () => setZoom(100)),
+  );
+
+  img.addEventListener("load", applyZoom, { once: true });
+  stage.addEventListener("wheel", ev => {
+    if (!ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    stepZoom(ev.deltaY < 0 ? 25 : -25);
+  }, { passive: false });
+
+  stage.addEventListener("pointerdown", ev => {
+    if (ev.button !== 0 || !stage.classList.contains("is-pannable")) return;
+    stage.classList.add("is-panning");
+    const sx = ev.clientX, sy = ev.clientY, sl = stage.scrollLeft, st = stage.scrollTop;
+    const onMove = mv => {
+      stage.scrollLeft = sl - (mv.clientX - sx);
+      stage.scrollTop = st - (mv.clientY - sy);
+    };
+    const onUp = () => {
+      stage.classList.remove("is-panning");
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  });
+
+  shell.append(bar, stage);
+  document.body.replaceChildren(shell);
+  notifyPainted();
+}
+
+/* ---------- Native Zero-WASM PDF Renderer (Canvas + Selectable Text Layer + Rotation + Zoom) ---------- */
+function mountPdf(docData, strings) {
+  const shell = node("div", "preview-shell");
+  const bar = node("div", "preview-bar");
+  const stage = node("div", "doc-stage");
+  stage.dataset.previewFormat = "pdf";
+
+  let rotation = 0;
+  let zoom = 100;
+  let currentPage = 1;
+  let scrollRaf = 0;
+  const totalPages = docData.pages.length;
+
+  const pageLabel = node("span", "meta-pill", `${currentPage} / ${totalPages}`);
+  const zoomLabel = node("span", "meta-pill", `${zoom}%`);
+
+  function rasterizePage(pageBox, pg, deg, swapped, cssW, cssH, scale, dpr) {
+    if (pageBox.dataset.rendered === "1") return;
+    pageBox.dataset.rendered = "1";
+    pageBox.dataset.rotation = String(deg);
+    pageBox.style.width = `${cssW}px`;
+    pageBox.style.height = `${cssH}px`;
+
+    let canvas = pageBox.querySelector("canvas");
+    if (!canvas) {
+      if (pooledPdfCanvas && !pooledPdfCanvas.isConnected) {
+        canvas = pooledPdfCanvas;
+      } else {
+        canvas = node("canvas");
+        if (!pooledPdfCanvas) pooledPdfCanvas = canvas;
+      }
+      pageBox.append(canvas);
+    }
+    canvas.style.width = `${cssW}px`;
+    canvas.style.height = `${cssH}px`;
+    const targetW = Math.max(1, Math.round(cssW * dpr));
+    const targetH = Math.max(1, Math.round(cssH * dpr));
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+    const ctx = canvas.getContext("2d", { alpha: false }) || canvas.getContext("2d");
+    if (ctx) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.save();
+      ctx.scale(dpr * scale, dpr * scale);
+      if ("textRendering" in ctx) ctx.textRendering = "optimizeSpeed";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, swapped ? pg.height : pg.width, swapped ? pg.width : pg.height);
+      if (deg === 90) { ctx.translate(pg.height, 0); ctx.rotate(Math.PI / 2); }
+      else if (deg === 180) { ctx.translate(pg.width, pg.height); ctx.rotate(Math.PI); }
+      else if (deg === 270) { ctx.translate(0, pg.width); ctx.rotate(-Math.PI / 2); }
+
+      let lastFill = "#ffffff";
+      let lastStroke = "";
+      let lastLineWidth = -1;
+      let batchFill = null;
+      let fillPathOpen = false;
+      const flushRectFill = () => {
+        if (fillPathOpen) {
+          ctx.fill();
+          fillPathOpen = false;
+          batchFill = null;
+        }
+      };
+      for (const r of pg.rects || []) {
+        if (r.fill && !r.stroke) {
+          if (r.fill !== batchFill) {
+            flushRectFill();
+            batchFill = r.fill;
+            if (r.fill !== lastFill) { ctx.fillStyle = r.fill; lastFill = r.fill; }
+            ctx.beginPath();
+            fillPathOpen = true;
+          }
+          ctx.rect(r.x, r.y, r.w, r.h);
+          continue;
+        }
+        flushRectFill();
+        if (r.fill) {
+          if (r.fill !== lastFill) { ctx.fillStyle = r.fill; lastFill = r.fill; }
+          ctx.fillRect(r.x, r.y, r.w, r.h);
+        }
+        if (r.stroke) {
+          const lw = r.lineWidth || 1;
+          if (r.stroke !== lastStroke) { ctx.strokeStyle = r.stroke; lastStroke = r.stroke; }
+          if (lw !== lastLineWidth) { ctx.lineWidth = lw; lastLineWidth = lw; }
+          ctx.strokeRect(r.x, r.y, r.w, r.h);
+        }
+      }
+      flushRectFill();
+
+      const lines = pg.lines || [];
+      if (lines.length > 0) {
+        let batchStroke = null;
+        let batchWidth = -1;
+        let pathOpen = false;
+        for (const l of lines) {
+          const st = l.stroke || "#111827";
+          const lw = l.lineWidth || 1;
+          if (st !== batchStroke || lw !== batchWidth) {
+            if (pathOpen) ctx.stroke();
+            batchStroke = st;
+            batchWidth = lw;
+            ctx.beginPath();
+            if (st !== lastStroke) { ctx.strokeStyle = st; lastStroke = st; }
+            if (lw !== lastLineWidth) { ctx.lineWidth = lw; lastLineWidth = lw; }
+            pathOpen = true;
+          }
+          ctx.moveTo(l.x1, l.y1);
+          ctx.lineTo(l.x2, l.y2);
+        }
+        if (pathOpen) ctx.stroke();
+      }
+
+      let lastFontSize = -1;
+      let lastBold = false;
+      let lastItalic = false;
+      for (const t of pg.texts || []) {
+        const fill = t.color || "#111827";
+        if (fill !== lastFill) { ctx.fillStyle = fill; lastFill = fill; }
+        const bold = Boolean(t.bold);
+        const italic = Boolean(t.italic);
+        if (t.fontSize !== lastFontSize || bold !== lastBold || italic !== lastItalic) {
+          lastFontSize = t.fontSize;
+          lastBold = bold;
+          lastItalic = italic;
+          ctx.font = `${italic ? "italic " : ""}${bold ? "700 " : ""}${t.fontSize}px Arial, Helvetica, sans-serif`;
+        }
+        ctx.fillText(t.str, t.x, t.y);
+      }
+      ctx.restore();
+    }
+
+    let textLayer = pageBox.querySelector(".pdf-text-layer");
+    if (!textLayer) {
+      textLayer = node("div", "pdf-text-layer");
+      pageBox.append(textLayer);
+    }
+    if (textLayer.childElementCount === 0) {
+      const tFrag = document.createDocumentFragment();
+      const texts = pg.texts || [];
+      if (deg === 0 && texts.length > 0) {
+        // Coalesce runs sharing the same horizontal baseline into row spans to avoid fragmented DOM bloat.
+        let i = 0;
+        while (i < texts.length) {
+          const first = texts[i];
+          let text = first.str;
+          let prevEndX = first.x + (first.w || first.str.length * first.fontSize * 0.52);
+          let j = i + 1;
+          while (j < texts.length) {
+            const nxt = texts[j];
+            if (
+              Math.abs(nxt.y - first.y) <= 1.2 &&
+              Math.abs(nxt.fontSize - first.fontSize) <= 1.0 &&
+              nxt.x >= prevEndX - 4
+            ) {
+              text += (nxt.x - prevEndX > first.fontSize * 0.15 ? " " : "") + nxt.str;
+              prevEndX = nxt.x + (nxt.w || nxt.str.length * nxt.fontSize * 0.52);
+              j++;
+            } else {
+              break;
+            }
+          }
+          const span = node("span", "", text);
+          const fs = Math.max(6, first.fontSize * scale);
+          const st = span.style;
+          st.fontSize = `${fs}px`;
+          st.left = `${first.x * scale}px`;
+          st.top = `${Math.max(0, (first.y - first.fontSize * 0.85) * scale)}px`;
+          tFrag.append(span);
+          i = j;
+        }
+      } else {
+        for (const t of texts) {
+          const span = node("span", "", t.str);
+          const fs = Math.max(6, t.fontSize * scale);
+          const st = span.style;
+          st.fontSize = `${fs}px`;
+          if (deg === 90) {
+            st.left = `${(pg.height - t.y) * scale}px`;
+            st.top = `${t.x * scale}px`;
+            st.transform = "rotate(90deg)";
+          } else if (deg === 180) {
+            st.left = `${(pg.width - t.x) * scale}px`;
+            st.top = `${(pg.height - t.y) * scale}px`;
+            st.transform = "rotate(180deg)";
+          } else {
+            st.left = `${t.y * scale}px`;
+            st.top = `${(pg.width - t.x) * scale}px`;
+            st.transform = "rotate(-90deg)";
+          }
+          tFrag.append(span);
+        }
+      }
+      textLayer.append(tFrag);
+    }
+  }
+
+  const PAGE_GAP = 14;
+  const mountedPages = new Map();
+  let trackEl = null;
+  let renderScale = 1;
+  let renderDpr = 1;
+  let baseW = 612;
+  let baseH = 792;
+  let baseDeg = 0;
+  let pageStride = 806;
+
+  function mountAndRenderPage(idx) {
+    if (idx < 0 || idx >= totalPages || !trackEl) return;
+    let pageBox = mountedPages.get(idx);
+    if (!pageBox) {
+      pageBox = node("div", "pdf-page-shell");
+      pageBox.dataset.pageIndex = String(idx + 1);
+      pageBox.dataset.rotation = String(baseDeg);
+      pageBox.style.top = `${idx * pageStride}px`;
+      pageBox.style.width = `${baseW}px`;
+      pageBox.style.height = `${baseH}px`;
+      mountedPages.set(idx, pageBox);
+      trackEl.append(pageBox);
+    }
+    if (pageBox.dataset.rendered === "1") return;
+    const pg = docData.pages[idx];
+    if (!pg) return;
+    const deg = (pg.rotate + rotation + 360) % 360;
+    const swapped = deg === 90 || deg === 270;
+    const cssW = Math.round((swapped ? pg.height : pg.width) * renderScale);
+    const cssH = Math.round((swapped ? pg.width : pg.height) * renderScale);
+    rasterizePage(pageBox, pg, deg, swapped, cssW, cssH, renderScale, renderDpr);
+  }
+
+  function syncVisiblePages(initial = false) {
+    scrollRaf = 0;
+    if (!trackEl || totalPages === 0) return;
+    const viewTop = stage.scrollTop;
+    const viewH = stage.clientHeight || 900;
+    const startIdx = initial
+      ? Math.min(totalPages - 1, Math.max(0, currentPage - 1))
+      : Math.max(0, Math.floor((viewTop - 200) / pageStride));
+    const endIdx = initial
+      ? startIdx
+      : Math.min(totalPages - 1, Math.floor((viewTop + viewH + 200) / pageStride));
+    const keepStart = Math.max(0, Math.floor((viewTop - 1600) / pageStride));
+    const keepEnd = Math.min(totalPages - 1, Math.floor((viewTop + viewH + 1600) / pageStride));
+    for (const [idx, box] of mountedPages) {
+      if (idx < keepStart || idx > keepEnd) {
+        box.remove();
+        mountedPages.delete(idx);
+      }
+    }
+    for (let idx = startIdx; idx <= endIdx; idx++) {
+      mountAndRenderPage(idx);
+    }
+    if (!initial) {
+      const visiblePage = Math.min(totalPages, Math.max(1, Math.floor((viewTop + viewH * 0.25) / pageStride) + 1));
+      if (visiblePage !== currentPage) {
+        currentPage = visiblePage;
+        pageLabel.textContent = `${currentPage} / ${totalPages}`;
+      }
+    }
+  }
+
+  function onStageScroll() {
+    if (!scrollRaf) scrollRaf = requestAnimationFrame(() => syncVisiblePages(false));
+  }
+  stage.addEventListener("scroll", onStageScroll, { passive: true });
+  activeCleanups.push(() => {
+    stage.removeEventListener("scroll", onStageScroll);
+    if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
+    mountedPages.clear();
+  });
+
+  function renderPages() {
+    if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
+    mountedPages.clear();
+    stage.replaceChildren();
+    stage.dataset.totalPages = String(totalPages);
+    renderDpr = Math.min(2, window.devicePixelRatio || 1);
+    renderScale = zoom / 100;
+    const first = docData.pages[0];
+    baseDeg = ((first?.rotate ?? 0) + rotation + 360) % 360;
+    const baseSwapped = baseDeg === 90 || baseDeg === 270;
+    baseW = Math.round(((baseSwapped ? first?.height : first?.width) || 612) * renderScale);
+    baseH = Math.round(((baseSwapped ? first?.width : first?.height) || 792) * renderScale);
+    pageStride = baseH + PAGE_GAP;
+    trackEl = node("div", "pdf-virtual-track");
+    trackEl.style.height = `${Math.max(baseH, totalPages * pageStride - PAGE_GAP)}px`;
+    trackEl.style.minWidth = `${baseW}px`;
+    stage.append(trackEl);
+    syncVisiblePages(true);
+    pageLabel.textContent = `${currentPage} / ${totalPages}`;
+    zoomLabel.textContent = `${zoom}%`;
+  }
+
+  function jumpPage(next) {
+    currentPage = Math.min(totalPages, Math.max(1, next));
+    pageLabel.textContent = `${currentPage} / ${totalPages}`;
+    stage.scrollTop = (currentPage - 1) * pageStride;
+    syncVisiblePages(true);
+  }
+
+  bar.append(
+    makeButton("‹", () => jumpPage(currentPage - 1)),
+    pageLabel,
+    makeButton("›", () => jumpPage(currentPage + 1)),
+    makeButton("↺", () => { rotation = (rotation + 270) % 360; renderPages(); }),
+    makeButton("↻", () => { rotation = (rotation + 90) % 360; renderPages(); }),
+    node("span", "spacer"),
+    makeButton("−", () => { zoom = Math.max(25, zoom - 25); renderPages(); }),
+    zoomLabel,
+    makeButton("+", () => { zoom = Math.min(400, zoom + 25); renderPages(); }),
+    makeButton(strings.fit, () => {
+      const first = docData.pages[0];
+      if (first && stage.clientWidth > 64) {
+        zoom = Math.max(25, Math.min(400, Math.round(((stage.clientWidth - 40) / first.width) * 100)));
+        renderPages();
+      }
+    }),
+  );
+
+  shell.append(bar, stage);
+  renderPages();
+  document.body.replaceChildren(shell);
+  notifyPainted();
+}
+
+/* ---------- Direct OOXML (.docx / .pptx) Paginated Renderer ---------- */
+function appendRuns(parent, runs) {
+  for (const r of runs) {
+    const span = node("span", "", r.text);
+    if (r.bold) span.style.fontWeight = "700";
+    if (r.italic) span.style.fontStyle = "italic";
+    if (r.underline) span.style.textDecoration = "underline";
+    if (r.strike) span.style.textDecoration = r.underline ? "underline line-through" : "line-through";
+    if (r.code) span.style.fontFamily = "ui-monospace, monospace";
+    if (r.color) span.style.color = r.color;
+    parent.append(span);
+  }
+}
+
+function mountOoxmlDoc(docData, strings) {
+  const shell = node("div", "preview-shell");
+  const bar = node("div", "preview-bar");
+  const stage = node("div", "doc-stage");
+  stage.dataset.previewFormat = docData.kind;
+
+  const mediaUrls = new Map();
+  for (const [id, entry] of Object.entries(docData.media || {})) {
+    if (entry?.bytes instanceof Uint8Array) {
+      mediaUrls.set(id, createManagedBlobUrl(entry.bytes, entry.mime));
+    }
+  }
+
+  let zoom = 100;
+  let current = 1;
+  const total = docData.kind === "docx" ? docData.pages.length : docData.slides.length;
+  const pageLabel = node("span", "meta-pill", `${current} / ${total}`);
+  const zoomLabel = node("span", "meta-pill", `${zoom}%`);
+
+  const frag = document.createDocumentFragment();
+  if (docData.kind === "docx") {
+    docData.pages.forEach((blocks, idx) => {
+      const page = node("section", "ooxml-page");
+      page.dataset.pageIndex = String(idx + 1);
+      for (const blk of blocks) {
+        if (blk.kind === "heading") {
+          const h = node(`h${Math.min(6, Math.max(1, blk.level))}`);
+          appendRuns(h, blk.runs);
+          page.append(h);
+        } else if (blk.kind === "paragraph") {
+          const p = node("p");
+          appendRuns(p, blk.runs);
+          page.append(p);
+        } else if (blk.kind === "listItem") {
+          const p = node("p");
+          p.style.paddingInlineStart = `${16 + blk.level * 14}px`;
+          p.textContent = "• ";
+          appendRuns(p, blk.runs);
+          page.append(p);
+        } else if (blk.kind === "table") {
+          const tbl = node("table");
+          for (const row of blk.rows) {
+            const tr = node("tr");
+            for (const cell of row) tr.append(node("td", "", cell));
+            tbl.append(tr);
+          }
+          page.append(tbl);
+        } else if (blk.kind === "image" && mediaUrls.has(blk.mediaId)) {
+          const img = node("img");
+          img.src = mediaUrls.get(blk.mediaId);
+          img.alt = "";
+          page.append(img);
+        }
+      }
+      frag.append(page);
+    });
+  } else {
+    for (const slide of docData.slides) {
+      const card = node("section", "ooxml-page pptx-slide");
+      card.dataset.pageIndex = String(slide.index);
+      card.append(node("h2", "", slide.title));
+      for (const blk of slide.blocks) {
+        const p = node("p", "", blk.text);
+        if (blk.level > 0) p.style.paddingInlineStart = `${blk.level * 16}px`;
+        card.append(p);
+      }
+      for (const tblRows of slide.tables || []) {
+        const tbl = node("table");
+        for (const r of tblRows) {
+          const tr = node("tr");
+          for (const c of r) tr.append(node("td", "", c));
+          tbl.append(tr);
+        }
+        card.append(tbl);
+      }
+      for (const mid of slide.images || []) {
+        if (mediaUrls.has(mid)) {
+          const img = node("img");
+          img.src = mediaUrls.get(mid);
+          img.alt = "";
+          card.append(img);
+        }
+      }
+      frag.append(card);
+    }
+  }
+  stage.append(frag);
+
+  function applyZoom() {
+    zoomLabel.textContent = `${zoom}%`;
+    for (const card of stage.querySelectorAll(".ooxml-page")) {
+      card.style.zoom = `${zoom}%`;
+    }
+  }
+  function jump(next) {
+    current = Math.min(total, Math.max(1, next));
+    pageLabel.textContent = `${current} / ${total}`;
+    stage.querySelector(`[data-page-index="${current}"]`)?.scrollIntoView({ block: "start" });
+  }
+
+  bar.append(
+    makeButton("‹", () => jump(current - 1)),
+    pageLabel,
+    makeButton("›", () => jump(current + 1)),
+    node("span", "spacer"),
+    makeButton("−", () => { zoom = Math.max(25, zoom - 25); applyZoom(); }),
+    zoomLabel,
+    makeButton("+", () => { zoom = Math.min(400, zoom + 25); applyZoom(); }),
+    makeButton("100%", () => { zoom = 100; applyZoom(); }),
+  );
+
+  shell.append(bar, stage);
+  document.body.replaceChildren(shell);
+  notifyPainted();
+}
+
+/* ---------- Spreadsheet Renderer (Upgraded with Styles, Formula Badge & ZoomControls) ---------- */
 function columnName(index) {
   let name = "";
   for (let n = index + 1; n; n = Math.floor((n - 1) / 26)) {
@@ -36,26 +1306,59 @@ function mountSheet(sheets, strings) {
   document.body.className = "sheet";
   const toolbar = node("div", "sheet-toolbar");
   const address = node("b"), value = node("output");
+  const formulaBadge = node("span", "sheet-formula-badge", strings.formulaWarn);
+  formulaBadge.title = strings.formulaTip;
+  formulaBadge.hidden = true;
+
+  let zoomPct = 100;
+  const zoomWrap = node("div", "sheet-zoom");
+  const zoomReadout = node("span", "meta-pill", "100%");
+  const applySheetZoom = next => {
+    zoomPct = Math.min(400, Math.max(25, next));
+    zoomReadout.textContent = `${zoomPct}%`;
+    grid.style.zoom = `${zoomPct}%`;
+  };
+  zoomWrap.append(
+    makeButton("−", () => applySheetZoom(zoomPct - 25)),
+    zoomReadout,
+    makeButton("+", () => applySheetZoom(zoomPct + 25)),
+  );
+
   const grid = node("div", "grid"), canvas = node("div", "canvas");
   grid.tabIndex = 0;
   grid.setAttribute("role", "grid");
   grid.setAttribute("aria-readonly", "true");
   grid.setAttribute("aria-multiselectable", "true");
   grid.append(canvas);
-  toolbar.append(address, value);
+  if (sheets.length > 1) {
+    const tabs = node("select");
+    tabs.setAttribute("aria-label", strings.sheet);
+    for (const entry of sheets) tabs.append(node("option", "", entry.name));
+    tabs.addEventListener("change", () => display(tabs.selectedIndex));
+    toolbar.append(tabs);
+  }
+  toolbar.append(address, value, formulaBadge, zoomWrap);
   document.body.replaceChildren(toolbar, grid);
   const rowHeight = 28, columnWidth = 112, gutter = 52;
   let sheet, height, columns, row = 0, col = 0, anchorRow = 0, anchorCol = 0, scheduled = 0;
+  let activeCellEl = null;
 
   function gridText(r, c) {
     const cell = sheet.rows[r]?.[c];
     return cell?.text ?? cell ?? "";
   }
 
-  function highlight(range) {
-    const previous = canvas.querySelector(".cell[id]");
-    previous?.removeAttribute("id");
-    const active = canvas.querySelector(`[data-row="${row}"][data-col="${col}"]`);
+  function highlight(range, freshDraw = false) {
+    let previous = null;
+    if (!freshDraw) {
+      previous = activeCellEl && activeCellEl.isConnected ? activeCellEl : canvas.querySelector(".cell[id]");
+      previous?.removeAttribute("id");
+    }
+    const active =
+      freshDraw
+        ? activeCellEl
+        : canvas.querySelector(`[data-row="${row}"][data-col="${col}"]`);
+    activeCellEl = active;
     if (active) {
       active.id = address.textContent;
       grid.setAttribute("aria-activedescendant", active.id);
@@ -76,6 +1379,7 @@ function mountSheet(sheets, strings) {
 
   function draw() {
     scheduled = 0;
+    activeCellEl = null;
     const startCol = Math.max(0, Math.floor(grid.scrollLeft / columnWidth));
     const endCol = Math.min(columns, Math.ceil((grid.scrollLeft + grid.clientWidth) / columnWidth));
     const startRow = Math.max(1, Math.floor(grid.scrollTop / rowHeight));
@@ -100,6 +1404,14 @@ function mountSheet(sheets, strings) {
         if (!header) {
           cell.dataset.row = r;
           cell.dataset.col = c;
+          if (r === row && c === col) activeCellEl = cell;
+          const st = sheet.styles?.[`${sourceRow}:${sourceCol}`];
+          if (st) {
+            if (st.b) cell.style.fontWeight = "700";
+            if (st.i) cell.style.fontStyle = "italic";
+            if (st.a) cell.style.textAlign = st.a;
+            if (st.bg) cell.style.backgroundColor = st.bg;
+          }
         }
         line.append(cell);
       }
@@ -109,7 +1421,7 @@ function mountSheet(sheets, strings) {
     if (height) drawRow(0);
     for (let r = startRow; r < endRow; r++) drawRow(r);
     canvas.replaceChildren(visible);
-    highlight(row !== anchorRow || col !== anchorCol);
+    highlight(row !== anchorRow || col !== anchorCol, true);
   }
 
   function redraw() {
@@ -119,12 +1431,14 @@ function mountSheet(sheets, strings) {
     if (!height || !columns) {
       address.textContent = "";
       value.textContent = strings.empty;
+      formulaBadge.hidden = true;
       return;
     }
     const sourceRow = worksheetIndex(row, sheet.rowJumps), sourceCol = worksheetIndex(col, sheet.columnJumps);
     address.textContent = columnName(sourceCol) + (sourceRow + 1);
     const cell = sheet.rows[sourceRow]?.[sourceCol];
     value.textContent = cell?.formula ?? cell ?? "";
+    formulaBadge.hidden = !(cell && typeof cell === "object" && cell.formula);
   }
   function select(r, c, extend) {
     if (!height || !columns) return;
@@ -149,21 +1463,28 @@ function mountSheet(sheets, strings) {
     grid.setAttribute("aria-colcount", String(sheet.columns + 1));
     canvas.style.height = (height + 1) * rowHeight + "px";
     canvas.style.width = gutter + columns * columnWidth + "px";
-    grid.scrollTo(0, 0);
+    if (grid.scrollTop !== 0 || grid.scrollLeft !== 0) grid.scrollTo(0, 0);
     row = col = anchorRow = anchorCol = 0;
     describeSelection();
     if (scheduled) cancelAnimationFrame(scheduled);
     draw();
   }
-  if (sheets.length > 1) {
-    const tabs = node("select");
-    tabs.setAttribute("aria-label", strings.sheet);
-    for (const entry of sheets) tabs.append(node("option", "", entry.name));
-    tabs.addEventListener("change", () => display(tabs.selectedIndex));
-    toolbar.prepend(tabs);
-  }
   grid.addEventListener("scroll", redraw, { passive: true });
-  new ResizeObserver(redraw).observe(grid);
+  let lastGridW = grid.clientWidth;
+  let lastGridH = grid.clientHeight;
+  const sheetResize = new ResizeObserver(() => {
+    const w = grid.clientWidth;
+    const h = grid.clientHeight;
+    if (w === lastGridW && h === lastGridH) return;
+    lastGridW = w;
+    lastGridH = h;
+    redraw();
+  });
+  sheetResize.observe(grid);
+  activeCleanups.push(() => {
+    sheetResize.disconnect();
+    if (scheduled) cancelAnimationFrame(scheduled);
+  });
   grid.addEventListener("click", event => {
     const cell = event.target.closest('[role="gridcell"]');
     if (cell) {
@@ -188,80 +1509,122 @@ function mountSheet(sheets, strings) {
     event.preventDefault();
     select(r, c, event.shiftKey);
   });
-  document.addEventListener("copy", event => {
-    // Firefox targets the body when a focused grid has no native text selection.
-    if (!height || !columns || document.activeElement !== grid || !event.clipboardData) return;
-    const lines = [];
-    const range = row !== anchorRow || col !== anchorCol;
-    for (let r = Math.min(row, anchorRow); r <= Math.max(row, anchorRow); r++) {
-      const fields = [];
-      const sourceRow = worksheetIndex(r, sheet.rowJumps);
-      for (let c = Math.min(col, anchorCol); c <= Math.max(col, anchorCol); c++) {
-        const text = gridText(sourceRow, worksheetIndex(c, sheet.columnJumps));
-        fields.push(range && /["\t\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text);
+  document.addEventListener(
+    "copy",
+    event => {
+      if (!height || !columns || document.activeElement !== grid || !event.clipboardData) return;
+      const lines = [];
+      const range = row !== anchorRow || col !== anchorCol;
+      for (let r = Math.min(row, anchorRow); r <= Math.max(row, anchorRow); r++) {
+        const fields = [];
+        const sourceRow = worksheetIndex(r, sheet.rowJumps);
+        for (let c = Math.min(col, anchorCol); c <= Math.max(col, anchorCol); c++) {
+          const text = gridText(sourceRow, worksheetIndex(c, sheet.columnJumps));
+          fields.push(range && /["\t\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text);
+        }
+        lines.push(fields.join("\t"));
       }
-      lines.push(fields.join("\t"));
-    }
-    event.clipboardData.setData("text/plain", lines.join("\n"));
-    event.preventDefault();
-  });
+      event.clipboardData.setData("text/plain", lines.join("\n"));
+      event.preventDefault();
+    },
+    { signal: docAbort.signal },
+  );
   display(0);
+  notifyPainted();
 }
 
-function openSheet({ bytes, parser, sheet }, strings) {
+function openWorkerDocument({ bytes, parser, sheet, format }, strings) {
+  const fmt = format || sheet;
   const notice = node("p", "notice", strings.loading);
   notice.setAttribute("role", "status");
   document.body.append(notice);
   const url = URL.createObjectURL(parser);
   let worker, timer;
+  let closed = false;
   function close() {
+    if (closed) return;
+    closed = true;
     clearTimeout(timer);
     worker?.terminate();
     URL.revokeObjectURL(url);
     window.removeEventListener("pagehide", close);
   }
-  function fail(reason) { close(); notice.textContent = strings[reason] ?? strings.invalid; }
+  activeCleanups.push(close);
+  function fail(reason) {
+    if (closed) return;
+    close();
+    notice.textContent = strings[reason] ?? strings.invalid;
+    notifyPainted();
+  }
   try {
-    worker = new Worker(url, { name: "spreadsheet" });
+    worker = new Worker(url, { name: "preview-parser" });
     worker.onmessage = ({ data }) => {
+      if (closed) return;
       if (data.error) { fail(data.error); return; }
       close();
-      mountSheet(data.sheets, strings);
+      if (data.sheets) mountSheet(data.sheets, strings);
+      else if (data.document?.kind === "pdf") mountPdf(data.document, strings);
+      else if (data.document?.kind === "docx" || data.document?.kind === "pptx") mountOoxmlDoc(data.document, strings);
+      else fail("invalid");
     };
     worker.onerror = worker.onmessageerror = () => fail("invalid");
     timer = setTimeout(() => fail("timeout"), 15_000);
     window.addEventListener("pagehide", close, { once: true });
-    worker.postMessage({ bytes, format: sheet }, [bytes.buffer]);
+    worker.postMessage({ bytes, format: fmt }, [bytes.buffer]);
   } catch { fail("invalid"); }
 }
 
 if (window !== window.top) {
   window.addEventListener("message", function receive(event) {
-    if (event.source !== parent || !(event.data?.bytes instanceof Uint8Array)) return;
-    window.removeEventListener("message", receive);
-    const { mime, bytes, theme, name, locale, parser } = event.data;
+    if (event.source !== parent) return;
+    if (event.data?.type === "reset") {
+      currentPreviewName = "";
+      resetPreviewState();
+      return;
+    }
+    let bytes = event.data?.bytes;
+    if (event.data?.useFrameCache && typeof event.data?.pathKey === "string") {
+      bytes = frameByteCache.get(event.data.pathKey);
+    }
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return;
+    let cachedInFrame = false;
+    if (typeof event.data?.pathKey === "string" && bytes.byteLength >= 128 * 1024) {
+      frameByteCache.delete(event.data.pathKey);
+      frameByteCache.set(event.data.pathKey, bytes);
+      if (frameByteCache.size > 2) {
+        frameByteCache.delete(frameByteCache.keys().next().value);
+      }
+      cachedInFrame = true;
+    }
+    resetPreviewState();
+    const { mime, theme, name, locale, parser, sheet, format } = event.data;
+    currentPreviewName = name || "";
     document.documentElement.style.colorScheme = theme === "dark" ? "dark" : "light";
     document.documentElement.lang = locale === "zh-CN" ? locale : "en";
-    if (mime === "application/octet-stream" && parser instanceof Blob) {
-      openSheet(event.data, labels[document.documentElement.lang]);
-    } else if (mime === "text/plain") {
-      document.body.append(node("pre", "", new TextDecoder().decode(bytes)));
+    const strings = labels[document.documentElement.lang];
+    const fmt = format || sheet;
+    const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
+
+    if (fmt === "pdf") {
+      try { mountPdf(readPdf(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
+    } else if (fmt === "docx") {
+      try { mountOoxmlDoc(readDocx(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
+    } else if (fmt === "pptx") {
+      try { mountOoxmlDoc(readPptx(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
+    } else if (fmt === "xlsx") {
+      try { mountSheet(readOpenXml(bytes, MAX_SHEET_CELLS), strings); } catch (error) { mountErrorNotice(error, strings); }
+    } else if (fmt && parser instanceof Blob) {
+      openWorkerDocument({ ...event.data, bytes: cachedInFrame ? bytes.slice() : bytes }, strings);
     } else if (typeof mime === "string" && mime.startsWith("image/")) {
-      const img = node("img");
-      img.alt = name;
-      const objectUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
-      let revoked = false;
-      const revoke = () => {
-        if (revoked) return;
-        revoked = true;
-        URL.revokeObjectURL(objectUrl);
-        window.removeEventListener("pagehide", revoke);
-      };
-      img.addEventListener("load", revoke, { once: true });
-      img.addEventListener("error", revoke, { once: true });
-      window.addEventListener("pagehide", revoke, { once: true });
-      img.src = objectUrl;
-      document.body.append(img);
+      mountImage(bytes, mime, name, strings);
+    } else if (ext === "md" || ext === "markdown" || ext === "mdx") {
+      mountMarkdown(new TextDecoder().decode(bytes), strings);
+    } else if (ext === "html" || ext === "htm") {
+      mountHtml(new TextDecoder().decode(bytes), strings);
+    } else if (ext === "diff" || ext === "patch") {
+      mountDiff(new TextDecoder().decode(bytes), name, strings);
+    } else if (mime === "text/plain" || typeof mime === "string") {
+      mountCode(new TextDecoder().decode(bytes), name, strings);
     }
   });
 }

@@ -32,8 +32,10 @@ No target Git objects, refs, config or index are imported into Local scratch. Ex
 Process and Sandbox with a fixed environment, disabled hooks/config helpers and no
 external filters. Listing reads the user's index; snapshots write a separate private
 index and object database. No user index, refs, objects or worktree writes are
-performed. Git inventory explicitly uses the ReadOnly source-reader view so repository
-ancestors remain visible. Files reads use the same lease's generation-bound,
+performed. On Unix and remote targets, Git inventory uses the ReadOnly source-reader
+view so repository ancestors remain visible; on native Windows, local inventory uses
+ReadOnly pipe confinement (`WindowsAclReadOnly`), which keeps repository ancestors
+readable without mounting a private `/tmp` view. Files reads use the same lease's generation-bound,
 no-follow workspace authority and
 reject files that change during reading. Nested repositories, symlinks, binary or
 invalid UTF-8 text, unreadable paths, ignored paths and non-Git workspaces have

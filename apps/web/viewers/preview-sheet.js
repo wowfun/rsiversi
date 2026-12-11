@@ -1,6 +1,8 @@
 import Papa from "papaparse";
 import { read, utils } from "xlsx/xlsx.mjs";
 import { readOpenXml, workbookCells } from "./openxml-sheet.js";
+import { readDocx, readPptx } from "./openxml-doc.js";
+import { readPdf } from "./pdf-parser.js";
 import { addVisibility, hiddenRuns } from "./workbook-layout.js";
 
 const maxCells = 250_000;
@@ -46,7 +48,7 @@ function legacyWorkbook(bytes) {
     for (const [key, size, info] of [["rowJumps", height, rowInfo], ["columnJumps", columns, colInfo]]) {
       if (!info) continue;
       const ranges = [];
-      info.forEach((entry, i) => { if (entry?.hidden) ranges.push([i,i]); });
+      info.forEach((entry, i) => { if (entry?.hidden) ranges.push([i, i]); });
       addVisibility(result, key, size, hiddenRuns(ranges));
     }
     sheet["!data"]?.forEach((row, r) => {
@@ -68,15 +70,30 @@ function legacyWorkbook(bytes) {
 
 self.onmessage = ({ data: { bytes, format } }) => {
   try {
-    let sheets;
     switch (format) {
-      case "xlsx": sheets = readOpenXml(bytes, maxCells); break;
-      case "xls": sheets = legacyWorkbook(bytes); break;
-      case "csv": case "tsv": sheets = delimited(bytes, format); break;
-      default: throw new Error("invalid");
+      case "xlsx":
+        self.postMessage({ sheets: readOpenXml(bytes, maxCells) });
+        break;
+      case "xls":
+        self.postMessage({ sheets: legacyWorkbook(bytes) });
+        break;
+      case "csv":
+      case "tsv":
+        self.postMessage({ sheets: delimited(bytes, format) });
+        break;
+      case "docx":
+        self.postMessage({ document: readDocx(bytes) });
+        break;
+      case "pptx":
+        self.postMessage({ document: readPptx(bytes) });
+        break;
+      case "pdf":
+        self.postMessage({ document: readPdf(bytes) });
+        break;
+      default:
+        throw new Error("invalid");
     }
-    self.postMessage({ sheets });
   } catch (error) {
-    self.postMessage({ error: ["large", "encoding"].includes(error.message) ? error.message : "invalid" });
+    self.postMessage({ error: ["large", "encoding"].includes(error?.message) ? error.message : "invalid" });
   }
 };

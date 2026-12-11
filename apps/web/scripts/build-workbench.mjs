@@ -7,8 +7,19 @@ const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(scriptsDir, "..");
 
 export async function localPreviewDocument() {
-  const [html, script] = await Promise.all(["preview-local.html", "viewers/local-preview.js"].map(
-    path => readFile(join(webDir, path), "utf8")));
+  const { build } = await import("esbuild");
+  const [html, bundled] = await Promise.all([
+    readFile(join(webDir, "preview-local.html"), "utf8"),
+    build({
+      absWorkingDir: webDir,
+      entryPoints: ["viewers/local-preview.js"],
+      bundle: true,
+      minify: true,
+      format: "iife",
+      write: false,
+    }),
+  ]);
+  const script = bundled.outputFiles[0].text;
   return html.replace("<!-- preview script -->", () => "<script>" + script + "</script>");
 }
 
