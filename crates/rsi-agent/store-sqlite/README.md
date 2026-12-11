@@ -12,6 +12,14 @@ snapshot and keeps each selected Header's decode result in its own slot.
 and `list_history_sources` / `history_sources_by_id` batch up to 256 live
 `(SessionHeader, durable_fact_seq)` rows in one reader snapshot without adding
 tables or columns (`sessions.sqlite3` + `history.sqlite3` remain at `38` total columns).
+`SqliteStore` exposes a monotonic `history_write_epoch` for SQLite row changes. A writer that changes rows
+can invalidate the cache even if it later rolls back. Reads, writes affecting zero rows
+and ordinary blank stubs keep the same epoch. Promotion changes the SQLite rows.
+Batched history reads share one reader snapshot and one encoded-byte allowance across
+the requested sources, validating cold sessions in place with cached statements. The projection advances
+over syntax-checked non-reference Facts and materializes the bodies used by history.
+The durable index and frame readers check coordinate coverage and record lengths before
+delivering either a projection or a canonical window.
 Header reads and recent-session lists use the stored watermarks. Session validation
 compares control positions and terminal markers with the replayed controls.
 Offline verification replays the Fact records and checks their sequence,

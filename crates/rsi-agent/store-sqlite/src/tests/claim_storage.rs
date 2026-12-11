@@ -104,7 +104,53 @@ async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFac
         store.read_fact_suffix(id, 64, maximum).await.unwrap().facts,
         expected
     );
+    let projections = store
+        .read_history_fact_windows(&[(id.clone(), 0), (id.clone(), 2)], 64, maximum)
+        .await
+        .unwrap();
+    assert_eq!(projections.len(), 2);
+    for (after, result) in [0, 2].into_iter().zip(projections) {
+        let window = result.unwrap();
+        assert_eq!((window.through_seq, window.durable_seq), (4, 4));
+        assert_eq!(window.facts, expected[2..]);
+        assert!(window.omitted.is_empty());
+        assert_eq!(
+            window.encoded_bytes,
+            expected[after..]
+                .iter()
+                .map(SessionFact::encoded_len)
+                .sum::<usize>()
+        );
+    }
     let bound = expected[2].encoded_len();
+    // The second source's first Fact fits a fresh batch, but not this batch's remainder.
+    let projections = store
+        .read_history_fact_windows(&[(id.clone(), 2), (id.clone(), 2)], 1, bound + 1)
+        .await
+        .unwrap();
+    assert_eq!(projections.len(), 1);
+    let first = projections.into_iter().next().unwrap().unwrap();
+    assert_eq!(first.facts, expected[2..3]);
+    assert_eq!(first.encoded_bytes, bound);
+    assert!(first.omitted.is_empty());
+    let shared_bound = expected[..3].iter().map(SessionFact::encoded_len).sum();
+    let missing = SessionId::new("absent-source").unwrap();
+    let windows = store
+        .read_history_fact_windows(
+            &[(id.clone(), 3), (missing, 0), (id.clone(), 0)],
+            64,
+            shared_bound,
+        )
+        .await
+        .unwrap();
+    let [tail, unavailable, prefix]: [_; 3] = windows.try_into().unwrap();
+    assert_eq!(tail.unwrap().facts, expected[3..]);
+    assert!(matches!(unavailable, Err(StoreError::NotFound(_))));
+    let prefix = prefix.unwrap();
+    assert_eq!((prefix.through_seq, prefix.durable_seq), (2, 4));
+    assert!(prefix.omitted.is_empty());
+    assert!(prefix.facts.is_empty());
+
     assert_eq!(
         store.read_facts(id, 2, 64, bound).await.unwrap().facts,
         expected[2..3]

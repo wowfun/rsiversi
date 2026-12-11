@@ -776,6 +776,7 @@ mod tests {
         )
         .unwrap();
 
+        let empty_epoch = store.history_write_epoch();
         store.save_blank(h1.clone(), None).await.unwrap();
         let after_first_bytes = MemoryBlankUnit::logical_json_bytes(&records);
         assert!(
@@ -805,6 +806,7 @@ mod tests {
             .await
             .unwrap();
         assert!(!root.path().join("sessions.sqlite3").exists());
+        assert_eq!(store.history_write_epoch(), empty_epoch);
         drop(store);
 
         // Reopen without SQLite; all metadata/read/list APIs see both blanks seamlessly.
@@ -880,6 +882,7 @@ mod tests {
                 .is_err()
         );
 
+        let before_promotion = reopened.history_write_epoch().unwrap();
         // Matching header atomically promotes blank 1 to SQLite and prunes its stub,
         // while blank 2 remains in the blank unit.
         reopened
@@ -891,6 +894,10 @@ mod tests {
             })
             .await
             .unwrap();
+        let after_promotion = reopened.history_write_epoch().unwrap();
+        assert!(after_promotion > before_promotion);
+        reopened.with_writer(|_| Ok(())).await.unwrap();
+        assert_eq!(reopened.history_write_epoch(), Some(after_promotion));
         assert_eq!(reopened.header(&id1).await.unwrap(), h1_preset2);
         assert!(reopened.inner.blanks.get(&id1).is_none());
         assert!(reopened.inner.blanks.get(&id2).is_some());

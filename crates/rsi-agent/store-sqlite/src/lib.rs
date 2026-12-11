@@ -274,6 +274,7 @@ struct StoreInner {
     cas_publication: cas::Publication,
     verified_cas: Arc<cas::VerifiedCasCache>,
     catalog_epoch: AtomicU64,
+    history_write_epoch: AtomicU64,
     reader_epochs: [AtomicU64; 3],
     epoch_waiters: AtomicUsize,
     epoch_notify: (Mutex<()>, Condvar),
@@ -782,6 +783,7 @@ impl SqliteStore {
                 cas_publication: cas::Publication::default(),
                 verified_cas: Arc::new(cas::VerifiedCasCache::default()),
                 catalog_epoch: AtomicU64::new(1),
+                history_write_epoch: AtomicU64::new(1),
                 reader_epochs: std::array::from_fn(|_| AtomicU64::new(0)),
                 epoch_waiters: AtomicUsize::new(0),
                 epoch_notify: (Mutex::new(()), Condvar::new()),
@@ -942,7 +944,11 @@ impl SqliteStore {
                     if let Some(audit) = owner.reference_audit.get() {
                         audit.check_cached(connection)?;
                     }
+                    let changes = connection.total_changes();
                     let result = operation(connection);
+                    if connection.total_changes() != changes {
+                        owner.history_write_epoch.fetch_add(1, Ordering::Release);
+                    }
                     if connection.is_autocommit()
                         && let Some(audit) = owner.reference_audit.get()
                     {
@@ -1217,8 +1223,11 @@ use filesystem::{
 };
 use validation::{
     initialize_or_validate_schema, pragma_user_version, read_session_header_row, validate_database,
-    validate_schema_shape, validate_session,
+    validate_schema_shape,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+use validation::validate_session;
 
 /// Ordinary factory for one exact-root `SQLite` Agent Store.
 #[derive(Clone, Debug, Default)]

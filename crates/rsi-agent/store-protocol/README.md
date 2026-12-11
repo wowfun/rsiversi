@@ -66,6 +66,14 @@ so ordinary unprotected non-blank activity rows (`!protected && durable_fact_seq
 do not require a second `session_access` Header read. `list_history_sources` and
 `history_sources_by_id` project up to 256 immutable `(SessionHeader, durable_fact_seq)`
 pairs per single-snapshot metadata read for bounded history discovery and visibility checks.
+`history_write_epoch` optionally returns a monotonic counter for changes that may affect native history sources.
+An unchanged value allows a completed scan to reuse its native horizons.
+`read_history_fact_windows` returns up to 256 `StoreHistoryWindow` projections in
+request order, stopping at a prefix that fits the shared encoded-byte limit. A record
+that fits a fresh window but exceeds the remaining space stays available for the next
+read. Each inspected interval can leave out bodies with no reference fields.
+Its progress includes those coordinates. Oversized originals retain explicit omissions.
+Only the canonical `StoreFactWindow` promises one body or omission per coordinate.
 
 A domain-state read can select one domain ID. It returns the same watermarks
 and canonical state as filtering the complete page at that cut. A missing

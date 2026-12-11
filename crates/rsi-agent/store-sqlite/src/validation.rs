@@ -110,6 +110,7 @@ pub(super) fn pragma_user_version(connection: &Connection) -> Result<u32> {
     u32::try_from(version).map_err(|_| StoreError::Corrupt("negative user_version".into()))
 }
 
+#[cfg(test)]
 pub(super) fn validate_session(
     root: &Path,
     connection: &Connection,
@@ -117,6 +118,15 @@ pub(super) fn validate_session(
 ) -> Result<ControlReplaySummary> {
     replay_session_controls(root, connection, session_id, &mut Unobserved)
         .map(|(controls, _)| controls)
+}
+
+pub(super) fn validate_session_state(
+    root: &Path,
+    connection: &Connection,
+    session_id: &SessionId,
+) -> Result<SessionLogState> {
+    replay_session_controls(root, connection, session_id, &mut Unobserved)
+        .map(|(_, state)| state)
 }
 
 pub(super) fn audit_session(
@@ -170,18 +180,21 @@ fn replay_session_controls(
 }
 
 fn validate_session_lineage(connection: &Connection, header: &SessionHeader) -> Result<()> {
+    const RECORD_SQL: &str = "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+             FROM store_records WHERE record_key = ?1";
     let session_id = header.session_id();
     let max_payload = i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
         .expect("bounded catalog payload");
-    let node_raw = connection
-        .query_row(
-            "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-             FROM store_records WHERE record_key = ?1",
-            params![catalog_records::an_key(session_id.as_str()), max_payload],
-            |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-        )
-        .optional()
-        .map_err(sql_error)?;
+    let node_raw = {
+        let mut statement = connection.prepare_cached(RECORD_SQL).map_err(sql_error)?;
+        statement
+            .query_row(
+                params![catalog_records::an_key(session_id.as_str()), max_payload],
+                |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
+            )
+            .optional()
+            .map_err(sql_error)?
+    };
     let node = node_raw
         .map(|raw| catalog_records::AgentNodeRecord::decode(raw.as_deref()))
         .transpose()?;
@@ -208,15 +221,16 @@ fn validate_session_lineage(connection: &Connection, header: &SessionHeader) -> 
         rsi_agent_store_protocol::validate_agent_lineage(header, &parent)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     }
-    let active_raw = connection
-        .query_row(
-            "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-             FROM store_records WHERE record_key = ?1",
-            params![catalog_records::aa_key(session_id.as_str()), max_payload],
-            |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-        )
-        .optional()
-        .map_err(sql_error)?;
+    let active_raw = {
+        let mut statement = connection.prepare_cached(RECORD_SQL).map_err(sql_error)?;
+        statement
+            .query_row(
+                params![catalog_records::aa_key(session_id.as_str()), max_payload],
+                |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
+            )
+            .optional()
+            .map_err(sql_error)?
+    };
     if let Some(raw) = active_raw {
         let active = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
         if active.p.as_deref()
@@ -300,12 +314,13 @@ pub(super) fn read_session_summary(
     connection: &Connection,
     session_id: &SessionId,
 ) -> Result<StoreRecentSession> {
-    let mut statement = connection
-        .prepare(&format!(
+    static SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
             "SELECT {} FROM sessions WHERE session_id = ?1",
             header_projection()
-        ))
-        .map_err(sql_error)?;
+        )
+    });
+    let mut statement = connection.prepare_cached(&SQL).map_err(sql_error)?;
     read_selected_header(&mut statement, session_id)
 }
 
@@ -459,7 +474,7 @@ pub(super) fn validate_turn_index(
         session_id.as_str(),
     );
     let mut stmt = connection
-        .prepare(
+        .prepare_cached(
             "SELECT record_key, payload FROM store_records
              WHERE record_key >= ?1 AND record_key < ?2
              ORDER BY record_key",
@@ -1107,7 +1122,7 @@ impl MailboxProjection {
             selected.as_str(),
         );
         let surplus = connection
-            .prepare(
+            .prepare_cached(
                 "SELECT 1 FROM store_records
                  WHERE record_key >= ?1 AND record_key < ?2
                  LIMIT 1 OFFSET ?3",
@@ -1168,10 +1183,14 @@ pub(super) fn validate_indexed_message(
                 ))
             })
             .unzip();
-        let raw = connection
-            .query_row(
-                "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-                 FROM store_records WHERE record_key = ?1",
+        let raw = {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                     FROM store_records WHERE record_key = ?1",
+                )
+                .map_err(sql_error)?;
+            stmt.query_row(
                 params![
                     catalog_records::pm_key(
                         session_id.as_str(),
@@ -1183,7 +1202,8 @@ pub(super) fn validate_indexed_message(
                 |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
             )
             .optional()
-            .map_err(sql_error)?;
+            .map_err(sql_error)?
+        };
         let Some(raw) = raw else {
             return Err(StoreError::Corrupt(
                 "mailbox pending index projection differs from canonical controls".into(),
@@ -1213,16 +1233,19 @@ pub(super) fn validate_indexed_message(
         return Ok(());
     }
 
-    let pending_exists: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)",
+    let pending_exists: bool = {
+        let mut stmt = connection
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)")
+            .map_err(sql_error)?;
+        stmt.query_row(
             [catalog_records::pm_key(
                 session_id.as_str(),
                 expected.message.message_id.as_str(),
             )],
             |row| row.get(0),
         )
-        .map_err(sql_error)?;
+        .map_err(sql_error)?
+    };
     if pending_exists {
         return Err(StoreError::Corrupt(
             "settled message remains in pending_messages".into(),
@@ -1478,10 +1501,14 @@ impl ActivationProjection {
     fn finish(self, connection: &Connection, selected: &SessionId) -> Result<()> {
         let Self { expected } = self;
         let mut actual = BTreeMap::new();
-        let raw = connection
-            .query_row(
-                "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-                 FROM store_records WHERE record_key = ?1",
+        let raw = {
+            let mut stmt = connection
+                .prepare_cached(
+                    "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+                     FROM store_records WHERE record_key = ?1",
+                )
+                .map_err(sql_error)?;
+            stmt.query_row(
                 params![
                     catalog_records::aa_key(selected.as_str()),
                     i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
@@ -1490,7 +1517,8 @@ impl ActivationProjection {
                 |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
             )
             .optional()
-            .map_err(sql_error)?;
+            .map_err(sql_error)?
+        };
         if let Some(raw) = raw {
             let rec = catalog_records::ActiveActivationRecord::decode(raw.as_deref())?;
             let phase = match rec.ph.as_str() {

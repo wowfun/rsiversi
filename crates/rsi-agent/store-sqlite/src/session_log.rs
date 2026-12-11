@@ -2521,6 +2521,28 @@ fn is_conversation_relevant_body(body: &[u8]) -> bool {
     PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix))
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FactReadMode {
+    All,
+    ConversationOnly,
+    HistoryReferenceOnly,
+}
+
+fn is_history_reference_body(body: &[u8]) -> bool {
+    const PREFIXES: &[&[u8]] = &[
+        br#"{"type":"turn_accepted""#,
+        br#"{"type":"image_requested""#,
+        br#"{"type":"input_message_claimed""#,
+        br#"{"type":"model_attempt_settled""#,
+        br#"{"type":"tool_result""#,
+    ];
+    let trimmed = body
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .map_or(body, |index| &body[index..]);
+    PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix))
+}
+
 /// Materializes an ordered slice of pre-admitted Fact sequences, decompressing each touched
 /// segment at most once across paged and hot `SessionIndex` slices.
 pub(super) fn read_facts_admitted(
@@ -2531,7 +2553,15 @@ pub(super) fn read_facts_admitted(
     cache: &mut PagedIndexCache,
     seqs: &[u64],
 ) -> Result<Vec<SessionFact>> {
-    read_facts_admitted_mode(root, connection, session_id, state, cache, seqs, false)
+    read_facts_admitted_mode(
+        root,
+        connection,
+        session_id,
+        state,
+        cache,
+        seqs,
+        FactReadMode::All,
+    )
 }
 
 /// Materializes only conversation-relevant Facts from an admitted sequence slice,
@@ -2544,7 +2574,36 @@ pub(super) fn read_conversation_facts_admitted(
     cache: &mut PagedIndexCache,
     seqs: &[u64],
 ) -> Result<Vec<SessionFact>> {
-    read_facts_admitted_mode(root, connection, session_id, state, cache, seqs, true)
+    read_facts_admitted_mode(
+        root,
+        connection,
+        session_id,
+        state,
+        cache,
+        seqs,
+        FactReadMode::ConversationOnly,
+    )
+}
+
+/// Materializes only history-reference-exportable Facts while verifying frame length
+/// and zero-allocation JSON syntax for skipped internal Fact records.
+pub(super) fn read_history_facts_admitted(
+    root: &Path,
+    connection: &Connection,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    cache: &mut PagedIndexCache,
+    seqs: &[u64],
+) -> Result<Vec<SessionFact>> {
+    read_facts_admitted_mode(
+        root,
+        connection,
+        session_id,
+        state,
+        cache,
+        seqs,
+        FactReadMode::HistoryReferenceOnly,
+    )
 }
 
 fn read_facts_admitted_mode(
@@ -2554,7 +2613,7 @@ fn read_facts_admitted_mode(
     state: &SessionLogState,
     cache: &mut PagedIndexCache,
     seqs: &[u64],
-    conversation_only: bool,
+    mode: FactReadMode,
 ) -> Result<Vec<SessionFact>> {
     if seqs.is_empty() {
         return Ok(Vec::new());
@@ -2634,14 +2693,26 @@ fn read_facts_admitted_mode(
             if record.fact_watermark.is_none()
                 && let Some(&meta) = wanted.get(&seq)
             {
-                if conversation_only
-                    && meta.acceptance_control_seq().is_none()
-                    && !is_conversation_relevant_body(record.body)
-                {
+                let skip_struct = meta.acceptance_control_seq().is_none()
+                    && match mode {
+                        FactReadMode::All => false,
+                        FactReadMode::ConversationOnly => {
+                            !is_conversation_relevant_body(record.body)
+                        }
+                        FactReadMode::HistoryReferenceOnly => {
+                            !is_history_reference_body(record.body)
+                        }
+                    };
+                if skip_struct {
                     if record.line_bytes != meta.logical_bytes() + 3 {
                         return Err(StoreError::Corrupt(
                             "indexed Fact length differs from its frame".into(),
                         ));
+                    }
+                    if mode == FactReadMode::HistoryReferenceOnly {
+                        serde_json::from_slice::<serde::de::IgnoredAny>(record.body).map_err(
+                            |error| StoreError::Corrupt(format!("corrupt Fact JSON: {error}")),
+                        )?;
                     }
                     decoded_facts.insert(seq, None);
                     return Ok(());
@@ -2671,11 +2742,15 @@ fn read_facts_admitted_mode(
         })?;
     }
 
-    let mut out = Vec::with_capacity(if conversation_only { seqs.len() / 2 } else { seqs.len() });
+    let mut out = Vec::with_capacity(if mode == FactReadMode::All {
+        seqs.len()
+    } else {
+        seqs.len() / 2
+    });
     for seq in seqs {
-        let entry = decoded_facts.remove(seq).ok_or_else(|| {
-            StoreError::Corrupt("indexed Fact missing from segment frame".into())
-        })?;
+        let entry = decoded_facts
+            .remove(seq)
+            .ok_or_else(|| StoreError::Corrupt("indexed Fact missing from segment frame".into()))?;
         if let Some(fact) = entry {
             out.push(fact);
         }

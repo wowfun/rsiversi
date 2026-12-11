@@ -191,7 +191,9 @@ impl SessionStore for SqliteStore {
                 };
                 if !present_in_sqlite {
                     match BlankWrite::compare(None, &header, previous_preset.as_ref())? {
-                        BlankWrite::Insert => return self.inner.blanks.save(header).await,
+                        BlankWrite::Insert => {
+                            return self.inner.blanks.save(header).await;
+                        }
                         BlankWrite::Keep => return Ok(()),
                         BlankWrite::SelectPreset => {}
                     }
@@ -2334,11 +2336,42 @@ impl SessionStore for SqliteStore {
         .await
     }
 
+    fn history_write_epoch(&self) -> Option<u64> {
+        Some(self.inner.history_write_epoch.load(Ordering::Acquire))
+    }
+
+    async fn read_history_fact_windows(
+        &self,
+        requests: &[(SessionId, u64)],
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> Result<Vec<Result<rsi_agent_store_protocol::StoreHistoryWindow>>> {
+        self.history_fact_windows(requests, limit, maximum_bytes)
+            .await
+    }
+
     async fn list_history_sources(
         &self,
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<rsi_agent_store_protocol::StoreHistorySourcePage> {
+        static AFTER_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let projection = validation::header_projection();
+            format!(
+                "SELECT session_id, {projection} FROM sessions
+                 WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
+                   AND session_id > ?1
+                 ORDER BY session_id LIMIT ?2"
+            )
+        });
+        static FIRST_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let projection = validation::header_projection();
+            format!(
+                "SELECT session_id, {projection} FROM sessions
+                 WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
+                 ORDER BY session_id LIMIT ?1"
+            )
+        });
         rsi_agent_store_protocol::validate_session_read_limit(limit)?;
         if self.inner.connections.get().is_none() {
             return Ok(rsi_agent_store_protocol::StoreHistorySourcePage {
@@ -2352,22 +2385,13 @@ impl SessionStore for SqliteStore {
         self.with_reader(move |connection| {
             let sqlite_limit = i64::try_from(limit + 1)
                 .map_err(|_| StoreError::Invalid("session read limit exceeds SQLite".into()))?;
-            let projection = validation::header_projection();
-            let sql = if after.is_some() {
-                format!(
-                    "SELECT session_id, {projection} FROM sessions
-                     WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
-                       AND session_id > ?1
-                     ORDER BY session_id LIMIT ?2"
-                )
-            } else {
-                format!(
-                    "SELECT session_id, {projection} FROM sessions
-                     WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
-                     ORDER BY session_id LIMIT ?1"
-                )
-            };
-            let mut statement = connection.prepare(&sql).map_err(sql_error)?;
+            let mut statement = connection
+                .prepare_cached(if after.is_some() {
+                    &AFTER_SQL
+                } else {
+                    &FIRST_SQL
+                })
+                .map_err(sql_error)?;
             let mut rows = if let Some(ref cursor) = after {
                 statement.query(params![cursor.as_str(), sqlite_limit])
             } else {
@@ -4211,6 +4235,15 @@ impl StoreInner {
         connection: &Connection,
         session_id: &SessionId,
     ) -> Result<()> {
+        self.validate_selected_with_state(connection, session_id)
+            .map(|_| ())
+    }
+
+    pub(super) fn validate_selected_with_state(
+        &self,
+        connection: &Connection,
+        session_id: &SessionId,
+    ) -> Result<session_log::SessionLogState> {
         #[cfg(any(test, feature = "test-support"))]
         {
             self.validation_runs.fetch_add(1, Ordering::Relaxed);
@@ -4222,7 +4255,7 @@ impl StoreInner {
         cold_validation::check()?;
         #[cfg(any(test, feature = "test-support"))]
         let _observer = validation::ControlObserver::enter(self.control_decodes.clone());
-        validate_session(&self.root, connection, session_id).map(|_| ())
+        validation::validate_session_state(&self.root, connection, session_id)
     }
 
     pub(super) fn touch_validated_session(&self, session_id: &SessionId) -> bool {

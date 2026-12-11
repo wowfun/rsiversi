@@ -27,6 +27,33 @@ pub struct StoreFactWindow {
     /// Total canonical bytes of admitted originals.
     pub encoded_bytes: usize,
 }
+/// A forward history projection. Facts without reference fields can be skipped.
+#[derive(Debug)]
+pub struct StoreHistoryWindow {
+    /// Last inspected coordinate, including skipped bodies and oversize omissions.
+    pub through_seq: u64,
+    /// Read-time source horizon in the same snapshot.
+    pub durable_seq: u64,
+    /// Materialized originals, ordered by sequence.
+    pub facts: Vec<SessionFact>,
+    /// Oversized originals, ordered by sequence.
+    pub omitted: Vec<StoreFactOmission>,
+    /// Bytes admitted before projection, including skipped bodies.
+    pub encoded_bytes: usize,
+}
+
+impl From<StoreFactWindow> for StoreHistoryWindow {
+    fn from(window: StoreFactWindow) -> Self {
+        Self {
+            through_seq: window.through_seq,
+            durable_seq: window.durable_seq,
+            facts: window.facts,
+            omitted: window.omitted,
+            encoded_bytes: window.encoded_bytes,
+        }
+    }
+}
+
 /// Rejects invalid window bounds before Store preparation or allocation.
 pub fn validate_window_limits(limit: usize, maximum_bytes: usize) -> Result<()> {
     if limit == 0

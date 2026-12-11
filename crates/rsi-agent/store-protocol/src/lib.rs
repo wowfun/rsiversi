@@ -58,7 +58,8 @@ pub use domain::{
 pub use evidence::{EvidenceDigests, EvidenceOriginal, EvidenceResolveError};
 pub use suffix::{MAXIMUM_STORE_SUFFIX_FACTS, StoreFactSuffix, validate_suffix_limits};
 pub use window::{
-    MAXIMUM_STORE_WINDOW_FACTS, StoreFactOmission, StoreFactWindow, validate_window_limits,
+    MAXIMUM_STORE_WINDOW_FACTS, StoreFactOmission, StoreFactWindow, StoreHistoryWindow,
+    validate_window_limits,
 };
 
 /// Current operator feedback and the Session cut at which it was observed.
@@ -2575,6 +2576,51 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreSessionPage>;
+    /// An unchanged epoch permits reuse of native history horizons from a completed scan.
+    fn history_write_epoch(&self) -> Option<u64> {
+        None
+    }
+    /// Reads a prefix of up to 256 sources in caller order, sharing `maximum_bytes`.
+    /// Only records exceeding the fresh window bound may be reported as omissions.
+    /// A nonempty request with valid limits returns at least its first result.
+    async fn read_history_fact_windows(
+        &self,
+        requests: &[(SessionId, u64)],
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> Result<Vec<Result<StoreHistoryWindow>>> {
+        validate_window_limits(limit, maximum_bytes)?;
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        if requests.len() > MAXIMUM_ACCESS_SESSIONS {
+            return Err(StoreError::Invalid(format!(
+                "history window selection must contain at most {MAXIMUM_ACCESS_SESSIONS} Sessions"
+            )));
+        }
+        let mut out = Vec::with_capacity(requests.len());
+        let mut remaining = maximum_bytes;
+        for (session_id, after_seq) in requests {
+            let entry: Result<StoreHistoryWindow> = match self.prepare_session(session_id).await {
+                Ok(_lease) => self
+                    .read_fact_window(session_id, *after_seq, limit, maximum_bytes)
+                    .await
+                    .map(Into::into),
+                Err(error) => Err(error),
+            };
+            if let Ok(window) = &entry {
+                if window.encoded_bytes > remaining {
+                    break;
+                }
+                remaining -= window.encoded_bytes;
+            }
+            out.push(entry);
+            if remaining == 0 {
+                break;
+            }
+        }
+        Ok(out)
+    }
     /// Lists up to `limit` non-blank durable history sources `(Header, durable_fact_seq)` in one snapshot.
     async fn list_history_sources(
         &self,
