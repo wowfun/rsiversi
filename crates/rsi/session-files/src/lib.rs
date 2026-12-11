@@ -69,6 +69,8 @@ pub const MAXIMUM_PREVIEW_BYTES: usize = 16 * 1024 * 1024;
 pub enum DisplayFile {
     /// A content-checked image on the execution host.
     Image(rsi_files_protocol::ReadPath),
+    /// A content-checked image confined to the Session workspace.
+    WorkspaceImage(RelativePath),
     /// A document confined to the Session workspace.
     Document(RelativePath),
     /// Original bytes confined to the Session workspace.

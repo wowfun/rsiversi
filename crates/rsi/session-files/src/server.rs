@@ -728,6 +728,13 @@ impl SessionFilesApi {
                     as Arc<dyn ApiHandler>,
             ),
             (
+                FilesOperation::WorkspaceImage,
+                Arc::new(DisplayHandler(
+                    services.clone(),
+                    DisplayKind::WorkspaceImage,
+                )) as Arc<dyn ApiHandler>,
+            ),
+            (
                 FilesOperation::Document,
                 Arc::new(DisplayHandler(services.clone(), DisplayKind::Document))
                     as Arc<dyn ApiHandler>,

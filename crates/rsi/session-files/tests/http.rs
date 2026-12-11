@@ -369,6 +369,7 @@ impl Harness {
                     "release" => rsi_session_files::FilesOperation::Release,
                     "image" => rsi_session_files::FilesOperation::Image,
                     "document" => rsi_session_files::FilesOperation::Document,
+                    "workspace-image" => rsi_session_files::FilesOperation::WorkspaceImage,
                     "workspace-body" => rsi_session_files::FilesOperation::WorkspaceBody,
                     _ => panic!("unknown fixture operation"),
                 }
@@ -518,6 +519,21 @@ async fn session_read_grants_preview_images_in_and_outside_the_workspace() {
         assert_eq!(mime, "image/svg+xml");
         assert_eq!(body.as_bytes(), contents);
     }
+    let image = |path: &[u8]| DisplayFile::WorkspaceImage(RelativePath::new(path).unwrap());
+    let (mime, body) = harness
+        .client
+        .display(harness.target(), image(b"image.svg"))
+        .await
+        .unwrap();
+    assert_eq!(mime, "image/svg+xml");
+    assert_eq!(body.as_bytes(), contents);
+    assert!(
+        harness
+            .client
+            .display(harness.target(), image(b"file"))
+            .await
+            .is_err()
+    );
     let mut bmp = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(256, 128)
         .write_to(&mut bmp, image::ImageFormat::Bmp)

@@ -178,11 +178,12 @@ Multi-tab live terminals address `session/terminal-shells/1/read`,
 `Open in` queries `directory-picker/apps/1/read` and launches via
 `directory-picker/open-app/1/mutation` under `rsi-directory-picker-api` v6.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/1/mutation`),
-and live change streams (`files/watch/1/stream`) address `rsi-session-files` v10;
+and live change streams (`files/watch/1/stream`) address `rsi-session-files` v11;
 `files/delete/1/mutation` is strictly single-shot and never auto-replays when a
 transport receipt is lost (`outcome_unknown`). Live `files/watch/1/stream`
 subscriptions return workspace-relative text paths. The tree, file body and preview
-use exact byte-path locators. Rename, creation, deletion and native opening use
+use exact byte-path locators. Image selections in Files use the workspace-relative
+image read with the same content and size checks as transcript images. Rename, creation, deletion and native opening use
 the decoded UTF-8 path. Files with non-UTF-8 names retain byte-based browsing and
 preview. Actions whose native operation requires a text path are unavailable for
 such a selection. Watch notifications invalidate the corresponding byte-path cache

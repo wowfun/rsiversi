@@ -137,9 +137,9 @@ const mockMux = {
   async ensureHostEpoch() { return "ep_chromium"; },
   async bootstrapIdentity() { return { deviceId: "dev_chromium", hostEpoch: "ep_chromium" }; },
   async callRaw(path, req) {
-    if (path.endsWith("/files/document/2/read") || path.endsWith("/files/image/2/read")) {
+    if (path.endsWith("/files/document/2/read") || path.endsWith("/files/workspace-image/1/read")) {
       rpcLog.push({ path, req });
-      const image = path.endsWith("/image/2/read");
+      const image = path.endsWith("/workspace-image/1/read");
       return {
         jsonBytes: new TextEncoder().encode(JSON.stringify(image ? "image/svg+xml" : "text/plain")),
         binaryBytes: new TextEncoder().encode(image
@@ -1838,7 +1838,7 @@ window.__E2E__ = {
     const closeFile = preview.getByRole('button', {name: locale === 'en' ? 'Close file preview' : '关闭文件预览'});
     const divider = page.getByRole('separator', {name: locale === 'en' ? 'Resize inspector' : '调整检查器宽度'});
     const fileReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
-      /\/files\/(image|document|tree)\//.test(c.path)).length);
+      /\/files\/(workspace-image|document|tree)\//.test(c.path)).length);
     const firstReads = await fileReads();
     await page.locator('textarea[name="prompt"]').press('Control+Alt+p');
     await findFile.press('Control+Alt+p');

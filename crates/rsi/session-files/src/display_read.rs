@@ -13,6 +13,7 @@ pub(super) struct DisplayHandler(pub(super) Services, pub(super) DisplayKind);
 #[derive(Clone, Copy, Debug)]
 pub(super) enum DisplayKind {
     Image,
+    WorkspaceImage,
     Document,
     WorkspaceBody,
 }
@@ -73,31 +74,24 @@ impl ApiHandler for DisplayHandler {
         let mut capacity = output.into_finite()?;
         let kind = self.1;
         let invalid = |_| ApiError::Invalid("invalid Session file request".into());
-        let (target, path, maximum) = match kind {
+        let maximum = match kind {
+            DisplayKind::Image | DisplayKind::WorkspaceImage => MAXIMUM_FILE_BODY_BYTES,
+            DisplayKind::Document => crate::MAXIMUM_DOCUMENT_BYTES,
+            DisplayKind::WorkspaceBody => crate::MAXIMUM_PREVIEW_BYTES,
+        };
+        let (target, path) = match kind {
             DisplayKind::Image => {
                 let request: Request<ReadPath> =
                     serde_json::from_slice(input.as_bytes()).map_err(invalid)?;
                 if !crate::is_local_image_path(request.input.as_bytes()) {
                     return Err(ApiError::Domain(capacity.encode(&FilesError::Invalid)?));
                 }
-                (
-                    request.target,
-                    BodyPath::Host(request.input),
-                    MAXIMUM_FILE_BODY_BYTES,
-                )
+                (request.target, BodyPath::Host(request.input))
             }
-            DisplayKind::Document | DisplayKind::WorkspaceBody => {
+            DisplayKind::WorkspaceImage | DisplayKind::Document | DisplayKind::WorkspaceBody => {
                 let request: Request<RelativePath> =
                     serde_json::from_slice(input.as_bytes()).map_err(invalid)?;
-                (
-                    request.target,
-                    BodyPath::Workspace(request.input),
-                    if matches!(kind, DisplayKind::WorkspaceBody) {
-                        crate::MAXIMUM_PREVIEW_BYTES
-                    } else {
-                        crate::MAXIMUM_DOCUMENT_BYTES
-                    },
-                )
+                (request.target, BodyPath::Workspace(request.input))
             }
         };
         let stop = context.retiring.child_token();
@@ -124,7 +118,7 @@ impl ApiHandler for DisplayHandler {
                 let body = files.read_body(binding, path, maximum, stop).await?;
                 let mime = match kind {
                     DisplayKind::WorkspaceBody => "application/octet-stream",
-                    DisplayKind::Image => media_type(&body)?,
+                    DisplayKind::Image | DisplayKind::WorkspaceImage => media_type(&body)?,
                     DisplayKind::Document
                         if !body.contains(&0) && std::str::from_utf8(&body).is_ok() =>
                     {

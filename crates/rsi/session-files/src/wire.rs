@@ -24,6 +24,8 @@ pub enum FilesOperation {
     Release,
     /// Read a displayable image on the Session's execution host.
     Image,
+    /// Read a content-checked image confined to the Session workspace.
+    WorkspaceImage,
     /// Read a UTF-8 document inside the Session workspace.
     Document,
     /// Read the original bytes of a workspace file for a viewer.
@@ -55,6 +57,7 @@ impl FilesOperation {
             Self::List => ("list", 2),
             Self::Release => ("release", 2),
             Self::Image => ("image", 2),
+            Self::WorkspaceImage => ("workspace-image", 1),
             Self::Document => ("document", 2),
             Self::WorkspaceBody => ("workspace-body", 1),
             Self::Tree => ("tree", 1),
@@ -87,7 +90,9 @@ impl FilesOperation {
                 _ => MAXIMUM_REQUEST_BYTES,
             },
             maximum_response_bytes: match self {
-                Self::Image => rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES + 1024,
+                Self::Image | Self::WorkspaceImage => {
+                    rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES + 1024
+                }
                 Self::Document => crate::MAXIMUM_DOCUMENT_BYTES + 1024,
                 Self::WorkspaceBody => crate::MAXIMUM_PREVIEW_BYTES + 1024,
                 Self::CompleteReference

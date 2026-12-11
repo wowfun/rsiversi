@@ -449,7 +449,7 @@ export interface WorkbenchModelState {
 export const SESSION_API = "rsi-session-api/60";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
-export const FILES_API = "rsi-session-files/10";
+export const FILES_API = "rsi-session-files/11";
 
 export interface WorkspaceFileMutationReceipt {
   path: string;

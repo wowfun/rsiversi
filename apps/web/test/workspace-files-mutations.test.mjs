@@ -3,8 +3,8 @@ import test from "node:test";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { FILES_API, WorkbenchController } from "../src/models/session-store.ts";
 
-test("WorkbenchController workspace mutations address rsi-session-files/10 and never replay delete on outcome_unknown", async () => {
-  assert.equal(FILES_API, "rsi-session-files/10");
+test("WorkbenchController workspace mutations address rsi-session-files/11 and never replay delete on outcome_unknown", async () => {
+  assert.equal(FILES_API, "rsi-session-files/11");
 
   const calls = [];
   let watchHandlers = null;

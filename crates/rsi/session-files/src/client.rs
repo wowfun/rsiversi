@@ -194,6 +194,7 @@ impl SessionFiles for SessionFilesClient {
         use rsi_api_protocol::ApiOutput;
         let operation = match &file {
             crate::DisplayFile::Image(_) => FilesOperation::Image,
+            crate::DisplayFile::WorkspaceImage(_) => FilesOperation::WorkspaceImage,
             crate::DisplayFile::Document(_) => FilesOperation::Document,
             crate::DisplayFile::WorkspaceBody(_) => FilesOperation::WorkspaceBody,
         };
@@ -218,7 +219,7 @@ impl SessionFiles for SessionFilesClient {
                         mime == "application/octet-stream"
                             && bytes.len() <= crate::MAXIMUM_PREVIEW_BYTES
                     }
-                    crate::DisplayFile::Image(_) => {
+                    crate::DisplayFile::Image(_) | crate::DisplayFile::WorkspaceImage(_) => {
                         !bytes.is_empty()
                             && bytes.len() <= rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
                             && matches!(

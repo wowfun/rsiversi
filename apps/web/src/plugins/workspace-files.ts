@@ -602,7 +602,7 @@ export function mountWorkspaceFiles(
     const isImage = !format && /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name);
     let endpoint = "document/2";
     if (format) endpoint = "workspace-body/1";
-    else if (isImage) endpoint = "image/2";
+    else if (isImage) endpoint = "workspace-image/1";
     const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: pathKey }, signal);
     if (needsSheetWorker && !workerBlob) {
       const workerUrl =
