@@ -722,7 +722,10 @@ export function mountWorkbenchApp(
     promptInput,
     composerControls,
   );
-  conversationBody.append(transcript, surfaceStrip, interactionZone, composerForm, sessionPanel.panel);
+  const transcriptArea = doc.createElement("div");
+  transcriptArea.className = "rsi-transcript-area";
+  transcriptArea.append(transcript, sessionPanel.panel);
+  conversationBody.append(transcriptArea, surfaceStrip, interactionZone, composerForm);
   mainArea.append(topbar, errorBanner, trajectoryTools, conversationBody);
 
   syncStagePanels = () => {
@@ -740,7 +743,7 @@ export function mountWorkbenchApp(
       const cwd = summaryItem?.cwd || state.activeWorkspace || activeWs?.path || "/";
       sessionPanel.update(
         {
-          hasActiveSession: hasActive,
+          sessionId: state.activeSessionId,
           viewMode: state.viewMode,
           cwd,
           location,
@@ -3078,9 +3081,6 @@ export function mountWorkbenchApp(
       }
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
-      if (next.activeSessionId && sessionPanel.isOpen()) {
-        void refreshActiveTelemetry();
-      }
     }
     if (next.connected !== prevModel.connected) showConnection(next.connected);
     if (

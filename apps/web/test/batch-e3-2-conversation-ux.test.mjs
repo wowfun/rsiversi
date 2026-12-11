@@ -10,9 +10,8 @@ import {
   resolveReadingWidth,
 } from "../src/features/conversation/reading-width.ts";
 import {
-  SESSION_PANEL_STORAGE_KEY,
+  SESSION_PANEL_PINNED_KEY,
   computeContextOccupancy,
-  computeSessionPanelMode,
   createSessionPanel,
   formatTokenCount,
 } from "../src/features/conversation/session-panel.ts";
@@ -685,9 +684,6 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(formatTokenCount(12_400), "12.4K");
   assert.equal(formatTokenCount(1_500_000), "1.5M");
   assert.deepEqual(computeContextOccupancy(32_000, 128_000), { used: 32_000, window: 128_000, percent: 25 });
-  assert.equal(computeSessionPanelMode(true, 1300, 800), "docked");
-  assert.equal(computeSessionPanelMode(true, 1050, 800), "overlay");
-  assert.equal(computeSessionPanelMode(false, 1300, 800), "closed");
 
   const { doc } = createFakeDoc();
   const storage = createMockStorage();
@@ -706,7 +702,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(storage.writes.length, 0);
 
   const viewData = {
-    hasActiveSession: true,
+    sessionId: "sess_1",
     viewMode: "chat",
     cwd: "/workspace/rsiversi",
     location: { kind: "ssh", target: "devbox" },
@@ -728,15 +724,17 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
     },
   };
   panel.update(viewData, 1400, 760);
-  assert.equal(panel.getLayoutMode(), "closed");
+  assert.equal(panel.getLayoutMode(), "docked");
   assert.equal(panel.contextMeterPill.hidden, false);
   assert.match(panel.contextMeterPill.textContent, /50%/);
-
-  // Open in wide stage => docked
+  assert.equal(openedCount, 1);
+  assert.equal(storage.writes.length, 0);
+  panel.toggleButton.click();
+  assert.equal(panel.getLayoutMode(), "closed");
+  assert.equal(storage.getItem(SESSION_PANEL_PINNED_KEY), "0");
   panel.toggleButton.click();
   assert.equal(panel.getLayoutMode(), "docked");
-  assert.equal(openedCount, 1);
-  assert.equal(storage.getItem(SESSION_PANEL_STORAGE_KEY), "1");
+  assert.equal(storage.getItem(SESSION_PANEL_PINNED_KEY), null);
   assert.equal(insets.at(-1), 348);
   assert.match(panel.panel.textContent, /SSH devbox/);
   assert.match(panel.panel.textContent, /~64K \/ 128K \(50%\)/);
@@ -748,12 +746,29 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   verboseBtn.click();
   assert.deepEqual(foldModes, ["verbose"]);
 
-  // Narrow stage => overlay + Escape closes
+  const writesBeforeOverlay = storage.writes.length;
   panel.update(viewData, 1000, 760);
+  assert.equal(panel.getLayoutMode(), "closed");
+  panel.toggleButton.click();
   assert.equal(panel.getLayoutMode(), "overlay");
+  panel.update({ ...viewData, sessionId: "second" }, 1000, 760);
+  assert.equal(panel.getLayoutMode(), "closed");
+  panel.update(viewData, 1000, 760);
+  assert.equal(panel.getLayoutMode(), "closed");
+  panel.toggleButton.click();
   assert.equal(insets.at(-1), 0);
   doc.dispatchEvent({ type: "keydown", key: "Escape" });
   assert.equal(panel.getLayoutMode(), "closed");
+  panel.toggleButton.click();
+  panel.update({ ...viewData, viewMode: "trajectory" }, 1000, 760);
+  panel.update(viewData, 1000, 760);
+  assert.equal(panel.getLayoutMode(), "closed");
+  panel.toggleButton.click();
+  panel.update(viewData, 1400, 760);
+  assert.equal(panel.getLayoutMode(), "docked");
+  panel.update(viewData, 1000, 760);
+  assert.equal(panel.getLayoutMode(), "closed");
+  assert.equal(storage.writes.length, writesBeforeOverlay);
   panel.dispose();
 });
 

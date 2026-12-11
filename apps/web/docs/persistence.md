@@ -48,8 +48,11 @@ Presentation-only layout and transcript view preferences live in browser-local
   non-zero movement or commits a keyboard width change; never written on boot,
   default state, `Escape`-cancelled drag, or zero-movement click; removed when
   reset to default.
-- `rsi.sessionPanel.open`: `"1"` or `"0"`, written only on explicit user toggle
-  (defaults to closed `"0"`).
+- `rsi.sessionPanel.pinned` stores `"0"` when the user hides the docked panel.
+  Pinning it again removes the key. A Chat with room docks the panel by
+  default. In a narrower Chat, the toggle opens an overlay for that session
+  only. Dismissal, switching sessions or views, and gaining room to dock
+  clear the overlay in memory.
 - `rsi.transcript.view`: compact JSON `{ view, timing, replies }` for
   presentation-only process folding preferences, written only when changed from
   defaults.

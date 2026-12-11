@@ -3,13 +3,14 @@ import { icon } from "../../primitives/icon.ts";
 import type { TranscriptViewMode } from "../../models/client-preferences.ts";
 import type { SandboxMode, WorkspaceLocation } from "../../models/session-store.ts";
 
-export const SESSION_PANEL_STORAGE_KEY = "rsi.sessionPanel.open";
+export const SESSION_PANEL_PINNED_KEY = "rsi.sessionPanel.pinned";
 export const SESSION_PANEL_DOCK_RESERVE = 348;
 export const SESSION_PANEL_START_CLEARANCE = 32;
 
 export interface SessionPanelStorage {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem(key: string): void;
 }
 
 export interface SessionTelemetrySnapshot {
@@ -29,7 +30,7 @@ export interface SessionTelemetrySnapshot {
 }
 
 export interface SessionPanelViewData {
-  hasActiveSession: boolean;
+  sessionId: string | null;
   viewMode: "chat" | "trajectory";
   cwd: string;
   location: WorkspaceLocation;
@@ -68,16 +69,8 @@ export function computeContextOccupancy(
   return { used: Math.round(usedTokens), window: Math.round(contextWindow), percent };
 }
 
-export function computeSessionPanelMode(
-  open: boolean,
-  stageWidth: number,
-  readingWidth: number,
-): "closed" | "docked" | "overlay" {
-  if (!open) return "closed";
-  if (stageWidth >= readingWidth + SESSION_PANEL_DOCK_RESERVE + SESSION_PANEL_START_CLEARANCE) {
-    return "docked";
-  }
-  return "overlay";
+function hasDockRoom(stageWidth: number, readingWidth: number): boolean {
+  return stageWidth >= readingWidth + SESSION_PANEL_DOCK_RESERVE + SESSION_PANEL_START_CLEARANCE;
 }
 
 function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
@@ -140,7 +133,6 @@ export interface SessionPanelController {
   readonly contextMeterPill: HTMLButtonElement;
   isOpen(): boolean;
   getLayoutMode(): "closed" | "docked" | "overlay";
-  setOpen(open: boolean, persist?: boolean): void;
   update(data: SessionPanelViewData, stageWidth: number, readingWidth: number): void;
   dispose(): void;
 }
@@ -157,18 +149,18 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const { doc, onSelectFoldMode, onEndInsetChange, onOpenRequest } = options;
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
 
-  let open = false;
+  let pinned = true;
   try {
-    open = storage?.getItem(SESSION_PANEL_STORAGE_KEY) === "1";
+    pinned = storage?.getItem(SESSION_PANEL_PINNED_KEY) !== "0";
   } catch {
-    open = false;
+    // Restricted storage uses the default dock preference.
   }
-
+  let overlaySession: string | null = null;
   let layoutMode: "closed" | "docked" | "overlay" = "closed";
   let lastStageWidth = 1200;
   let lastReadingWidth = 760;
   let lastData: SessionPanelViewData = {
-    hasActiveSession: false,
+    sessionId: null,
     viewMode: "chat",
     cwd: "/",
     location: { kind: "local" },
@@ -201,14 +193,22 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   contextMeterPill.dataset.contextMeter = "true";
   contextMeterPill.hidden = true;
 
-  function applyLayout(): void {
-    const canShow = lastData.hasActiveSession && lastData.viewMode === "chat";
-    toggleButton.hidden = !lastData.hasActiveSession;
+  function applyLayout(previousSession = lastData.sessionId): void {
+    const wasOpen = layoutMode !== "closed";
+    const wasDocked = layoutMode === "docked";
+    const canShow = lastData.sessionId !== null && lastData.viewMode === "chat";
+    const fits = hasDockRoom(lastStageWidth, lastReadingWidth);
+    if (!canShow || fits || overlaySession !== lastData.sessionId) overlaySession = null;
+    layoutMode = "closed";
+    if (canShow) {
+      if (fits && pinned) layoutMode = "docked";
+      else if (overlaySession !== null) layoutMode = "overlay";
+    }
+    const effectiveOpen = layoutMode !== "closed";
+    toggleButton.hidden = lastData.sessionId === null;
     toggleButton.disabled = !canShow;
-    const effectiveOpen = canShow && open;
-    const nextMode = computeSessionPanelMode(effectiveOpen, lastStageWidth, lastReadingWidth);
-    layoutMode = nextMode;
     toggleButton.setAttribute("aria-expanded", String(effectiveOpen));
+    contextMeterPill.setAttribute("aria-expanded", String(effectiveOpen));
     const toggleLabel = !canShow
       ? t("sessionPanel.unavailable")
       : effectiveOpen
@@ -216,10 +216,13 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         : t("sessionPanel.show");
     toggleButton.setAttribute("aria-label", toggleLabel);
     toggleButton.title = toggleLabel;
-    panel.hidden = nextMode === "closed";
-    panel.dataset.mode = nextMode;
+    panel.hidden = !effectiveOpen;
+    panel.dataset.mode = layoutMode;
     panel.setAttribute("aria-label", t("sessionPanel.title"));
-    onEndInsetChange?.(nextMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
+    if (wasDocked !== (layoutMode === "docked")) {
+      onEndInsetChange?.(layoutMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
+    }
+    if (effectiveOpen && (!wasOpen || previousSession !== lastData.sessionId)) onOpenRequest?.();
   }
 
   function updateIndicators(): {
@@ -233,7 +236,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       lastData.telemetry?.contextWindowTokens,
     );
     if (occupancy) {
-      contextMeterPill.hidden = !lastData.hasActiveSession;
+      contextMeterPill.hidden = !lastData.sessionId || lastData.viewMode !== "chat";
       contextMeterPill.replaceChildren(
         createContextRingSvg(doc, occupancy.percent),
         doc.createTextNode(`${occupancy.percent}%`),
@@ -278,7 +281,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     closeBtn.setAttribute("aria-label", t("sessionPanel.hide"));
     closeBtn.append(icon(doc, "close"));
     closeBtn.addEventListener("click", () => {
-      setOpen(false, true);
+      setOpen(false);
       toggleButton.focus();
     });
     header.append(heading, closeBtn);
@@ -467,37 +470,32 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     }
   }
 
-  function setOpen(next: boolean, persist = false): void {
-    const changed = open !== next;
-    open = next;
-    if (persist) {
+  function setOpen(next: boolean): void {
+    if (hasDockRoom(lastStageWidth, lastReadingWidth)) {
+      pinned = next;
       try {
-        storage?.setItem(SESSION_PANEL_STORAGE_KEY, open ? "1" : "0");
+        if (pinned) storage?.removeItem(SESSION_PANEL_PINNED_KEY);
+        else storage?.setItem(SESSION_PANEL_PINNED_KEY, "0");
       } catch {
-        // Ignore restricted storage errors.
+        // Keep the live preference when storage is unavailable.
       }
+    } else {
+      overlaySession = next ? lastData.sessionId : null;
     }
     applyLayout();
     renderPanelBody();
-    if (open && changed) {
-      onOpenRequest?.();
-    }
   }
 
-  toggleButton.addEventListener("click", () => {
-    setOpen(!open, true);
-  });
-
-  contextMeterPill.addEventListener("click", () => {
-    setOpen(!open, true);
-  });
+  const toggle = () => setOpen(layoutMode === "closed");
+  toggleButton.addEventListener("click", toggle);
+  contextMeterPill.addEventListener("click", toggle);
 
   const onKeyDown = (event: Event) => {
     const keyEvent = event as KeyboardEvent;
     if (keyEvent.key !== "Escape" || layoutMode !== "overlay") return;
     keyEvent.preventDefault?.();
     keyEvent.stopPropagation?.();
-    setOpen(false, true);
+    setOpen(false);
     toggleButton.focus();
   };
 
@@ -507,7 +505,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if (target && (panel.contains(target) || toggleButton.contains(target) || contextMeterPill.contains(target))) {
       return;
     }
-    setOpen(false, true);
+    setOpen(false);
   };
 
   doc.addEventListener("keydown", onKeyDown, true);
@@ -517,14 +515,14 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     toggleButton,
     panel,
     contextMeterPill,
-    isOpen: () => open,
+    isOpen: () => layoutMode !== "closed",
     getLayoutMode: () => layoutMode,
-    setOpen,
     update(data, stageWidth, readingWidth) {
+      const previousSession = lastData.sessionId;
       lastData = data;
       lastStageWidth = stageWidth > 0 ? stageWidth : lastStageWidth;
       lastReadingWidth = readingWidth > 0 ? readingWidth : lastReadingWidth;
-      applyLayout();
+      applyLayout(previousSession);
       renderPanelBody();
     },
     dispose() {

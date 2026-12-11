@@ -39,6 +39,13 @@ isolated temporary Service Host homes in Chromium.
   model pages carry their compact event bytes in binary mux frames.
   It verifies the resulting file bytes, assistant response,
   absence of fixture-provider traffic and sign-out.
+- The opt-in `live-session-panel.mjs` scenario sends one arithmetic question
+  through the composer, checks the settled answer, and reopens that same
+  conversation after restarting the Host. It checks docked and narrow overlay
+  presentation, keyboard dismissal and the stored docking preference, and
+  saves both views. Supply the paired Web binary and assets, `RSI_LIVE_ENV_FILE`,
+  `RSI_LIVE_MODEL`, the three DeepSeek token limits, and a fresh `RSI_WEB_REPORT`
+  directory as for the other live scenarios.
 - **Domain Acceptance Probes**:
   - `workflow-verify.mjs`: Canonical `run_workflow` completion, restart durability, and Node child reaping on cancellation.
   - `terminal-verify.mjs`: Checks the Host's reason for declining a terminal on a blank session, publishes the session with one local fixture turn, then opens and closes the PTY. Only executed shell output can contain the expected marker. Terminal operations make zero model requests.

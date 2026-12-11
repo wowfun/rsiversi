@@ -734,9 +734,11 @@ Active Chat sessions also expose a topbar `SessionPanel` toggle
 sandbox/permission preset), **Tools & MCP** summary, **Context usage meter**
 (`14x14` SVG occupancy ring, token ratio, and breakdown, mirrored as a compact
 pill below the composer when metrics exist), quick **Work details** folding
-controls, and active job/subagent counts. The panel docks cleanly when the
-stage provides at least `348px` of end gutter with `32px` of start clearance,
-and floats as a `280px` overlay card on narrower viewports.
+controls, and activity counts. With at least `348px` of end gutter and `32px`
+of start clearance the panel follows the [docking preference](persistence.md).
+The narrower presentation opens a `280px` overlay on request. Both presentations
+size to their contents and scroll within the transcript area, keeping the
+composer, including its send control, accessible below them.
 
 Chat process folding supports **`Compact`**, **`Standard`** (and `Detailed`),
 and **`Verbose`** modes via a single-pass `O(N)` turn/process-group projection

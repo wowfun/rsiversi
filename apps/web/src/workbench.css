@@ -3349,11 +3349,21 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   object-fit: cover;
 }
 
+.rsi-transcript-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.rsi-new-conversation .rsi-transcript-area { display: contents; }
+
 .rsi-session-panel {
   position: absolute;
   top: 12px;
   right: 12px;
-  bottom: 12px;
+  max-height: calc(100% - 24px);
+  overscroll-behavior: contain;
   width: 320px;
   max-width: calc(100% - 24px);
   z-index: 12;
