@@ -95,10 +95,6 @@ pub use rsi_host_control::{BuildRecipe, BuildUpdate};
 pub use runtime_policy::PRODUCT_TRANSITION_TIMEOUT;
 mod local_api_client;
 mod local_host;
-#[cfg(unix)]
-mod mcp_api;
-#[cfg(not(unix))]
-#[path = "mcp_api_unsupported.rs"]
 mod mcp_api;
 #[cfg(unix)]
 mod mcp_ssh;

@@ -95,17 +95,16 @@ Windows manual terminals use native PowerShell through ConPTY with explicit
 current-user permissions, independently of Agent tools and sandbox settings.
 Windows does not advertise the Linux apply-patch helper. This optional capability
 is not a prerequisite for native Windows conversations.
-Native Unix MCP profile management is also omitted from the standard Windows
-Service; the private ACP integration owns its own explicit MCP inputs.
+The standard Windows Service publishes the redacted MCP status from its active
+MCP owner. The private ACP integration owns its own explicit MCP inputs.
 Native application Service entry acquires the Host lease before starting its child
 Profile and injects that exact owner into the composition. An occupied Windows Host
 therefore reports the actionable owner-conflict diagnostic before child bootstrap;
 it does not wait for a daemon discovery endpoint.
 
-The product MCP management API requires the Unix Profile-management authority.
-On non-Unix hosts its factory rejects preparation and activation explicitly;
-compilation does not grant credentials or SSH stdio configuration authority
-without that owner.
+The MCP status read holds a configuration grant while observing the current owner.
+Connection refresh, credential changes and SSH stdio configuration are published
+only by a host with the Unix Profile-management authority.
 
 The Linux Base supplies one lazy `rsi.browser.runtime-pool`. Automation and the
 opt-in `rsi.browser.session` owner must select the same pinned runtime; its two

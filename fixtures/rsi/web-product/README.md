@@ -43,7 +43,11 @@ isolated temporary Service Host homes in Chromium.
   through the composer, checks the settled answer, and reopens that same
   conversation after restarting the Host. It checks docked and narrow overlay
   presentation, keyboard dismissal and the stored docking preference, and
-  saves both views. Supply the paired Web binary and assets, `RSI_LIVE_ENV_FILE`,
+  saves both views. The meter must agree with the public metrics after settlement
+  and after restart. The standard Linux and Windows Hosts must publish MCP status and the summary
+  must match the isolated configuration. Windows exposes the read independently
+  of Unix-only management operations.
+  Supply the paired Web binary and assets, `RSI_LIVE_ENV_FILE`,
   `RSI_LIVE_MODEL`, the three DeepSeek token limits, and a fresh `RSI_WEB_REPORT`
   directory as for the other live scenarios.
 - **Domain Acceptance Probes**:

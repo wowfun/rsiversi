@@ -43,7 +43,7 @@ try {
   await dock.waitFor();
   const metricRead = await rsiApi(page, protocols.session, 'session', 'metrics', 1, 'read',
     { target: sessionId, input: null });
-  assert.equal(metricRead.status, 200);
+  assert.equal(metricRead.status, 200, 'settled session metrics HTTP status');
   const summary = metricRead.body.body.summary;
   const used = summary.last_context.input_tokens;
   const capacity = summary.last_context.description.profile.context_window_tokens;
@@ -52,9 +52,17 @@ try {
   await dock.locator(`[data-context-percent="${percent}"]`).waitFor();
   const cacheRead = summary.tokens.cache_read_tokens;
   if (cacheRead > 0) await dock.getByText('Cached', { exact: true }).waitFor();
+  const catalog = await rsiApi(page, protocols.api, 'connection', 'operations', 1, 'read', {});
+  assert.equal(catalog.status, 200, 'Host operation catalog HTTP status');
+  const mcpOperations = catalog.body.filter(({protocol, id}) =>
+    protocol.name === protocols.configuration.name && protocol.version === protocols.configuration.version &&
+    id.domain === 'mcp-configuration' && id.version === 1).map(({id}) => id.name);
+  assert.ok(mcpOperations.includes('status'), 'standard Host must publish MCP status');
+  if (process.platform === 'win32') assert.deepEqual(mcpOperations, ['status']);
   const mcp = await rsiApi(page, protocols.configuration, 'mcp-configuration', 'status', 1, 'read', {});
-  assert.equal(mcp.status, 200);
-  assert.equal(mcp.body.servers.length, 0);
+  assert.equal(mcp.status, 200, 'published MCP status HTTP status');
+  const mcpServers = mcp.body.servers.length;
+  assert.equal(mcpServers, 0, 'the isolated profile has no configured MCP servers');
   await dock.getByText('No MCP servers configured', { exact: true }).waitFor();
   assert.equal(await pinned(), null);
   await page.screenshot({ path: join(report, 'docked.png') });
@@ -95,7 +103,7 @@ try {
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
     passed: true, model, platform: process.platform, browser: browser.version(), answer: '323',
-    context_percent: percent, cached_input_reported: cacheRead > 0, configured_mcp_servers: 0,
+    context_percent: percent, cached_input_reported: cacheRead > 0, mcp_status_published: true, configured_mcp_servers: mcpServers,
     reopened_same_session: true, reopened_composer_meter: true, deterministic_provider_calls: service.provider.requests.length,
     docked_viewport: wide, overlay_viewport: narrow, escape_restored_focus: true, send_hit_test: true,
   }, null, 2));

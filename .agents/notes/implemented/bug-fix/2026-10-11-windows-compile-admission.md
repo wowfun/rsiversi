@@ -13,9 +13,9 @@ Automation paths whose privacy checks compile away on non-Unix hosts.
 
 [Automation](../../../../crates/rsi/automation/README.md) refuses non-Unix
 preparation and acquisition before filesystem effects. Its private-file boundary
-also rejects. The product MCP-management factory refuses without its Unix
-Profile authority, and the Unix fixture client refuses before reading input or
-owner metadata. Platform-specific helper declarations match the platforms of
+also rejects. The product exposes passive MCP observation through the active owner and a
+configuration grant. Its management operations still require the Unix Profile
+authority. The Unix fixture client refuses before reading input or owner metadata. Platform-specific helper declarations match the platforms of
 their existing consumers; pure decoder tests remain cross-platform.
 Desktop embeds a real multi-resolution icon. Compilation is a prerequisite,
 not an application-support receipt.

@@ -2336,8 +2336,6 @@ fn base_fragment(
         "rsi.browser.runtime-pool",
         Value::Null,
     ));
-    #[cfg(not(unix))]
-    entries.retain(|entry| entry.plugin().as_str() != "rsi.mcp.api");
     #[cfg(unix)]
     entries.push(ProfileEntry::new(
         "rsi-native-addons",
