@@ -248,7 +248,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       contextMeterPill.hidden = true;
       if (contextMeterPill.childNodes.length) contextMeterPill.replaceChildren();
     }
-    const activeTurns = lastData.telemetry?.runningTurns ?? (lastData.activeSessionRunning ? 1 : 0);
+    const activeTurns = lastData.activeSessionRunning ? 1 : lastData.telemetry?.runningTurns ?? 0;
     const subagents = lastData.telemetry?.subagentCount ?? 0;
     const totalActive = activeTurns + subagents;
     toggleBadge.hidden = totalActive === 0;
@@ -403,18 +403,21 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     toolsLine.textContent = lastData.workspacePluginCount > 0
       ? `${t("sessionPanel.toolsActive")} · ${t("sessionPanel.pluginsCount", { count: lastData.workspacePluginCount })}`
       : t("sessionPanel.toolsActive");
-    const mcpLine = doc.createElement("p");
-    mcpLine.className = "rsi-session-panel-note";
-    mcpLine.dataset.mcpSummary = "true";
-    const totalMcp = lastData.telemetry?.mcpServersTotal ?? 0;
-    mcpLine.textContent = totalMcp > 0
-      ? t("sessionPanel.mcpReady", {
-        ready: lastData.telemetry?.mcpServersReady ?? 0,
-        total: totalMcp,
-        tools: lastData.telemetry?.mcpToolsCount ?? 0,
-      })
-      : t("sessionPanel.mcpNone");
-    toolsSection.append(toolsLine, mcpLine);
+    toolsSection.append(toolsLine);
+    const totalMcp = lastData.telemetry?.mcpServersTotal;
+    if (totalMcp !== undefined) {
+      const mcpLine = doc.createElement("p");
+      mcpLine.className = "rsi-session-panel-note";
+      mcpLine.dataset.mcpSummary = "true";
+      mcpLine.textContent = totalMcp > 0
+        ? t("sessionPanel.mcpReady", {
+          ready: lastData.telemetry?.mcpServersReady ?? 0,
+          total: totalMcp,
+          tools: lastData.telemetry?.mcpToolsCount ?? 0,
+        })
+        : t("sessionPanel.mcpNone");
+      toolsSection.append(mcpLine);
+    }
     panel.append(toolsSection);
 
     // 4. Work Details (`Compact | Standard | Verbose`) quick switcher

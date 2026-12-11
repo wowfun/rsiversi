@@ -65,6 +65,7 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
     resolvers.get("sess_c")({
       target: "sess_c",
       body: {
+        last_terminal_turn: "t-c",
         durable_seq: 42,
         durable_control_seq: 7,
         has_more: false,
@@ -96,6 +97,7 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
 
     await Promise.all([pA, pB, pC]);
     assert.equal(controller.store.getSnapshot().activeSessionId, "sess_c");
+    assert.equal(controller.store.getSnapshot().lastTerminalTurn, "t-c");
     assert.deepEqual(
       controller.store.getSnapshot().entries.map(e => e.text),
       ["Final C"],
@@ -183,6 +185,8 @@ test("post-paint deferred subscriptions replay from snapshot watermarks with sin
       ["Question 10", "Arrived in gap"],
     );
     assert.equal(controller.store.getSnapshot().activeSessionRunning, false);
+
+    assert.equal(controller.store.getSnapshot().lastTerminalTurn, "turn-11");
 
     // Immediate submit also hits sess_live cleanly.
     await controller.submitPrompt("Follow up after paint");

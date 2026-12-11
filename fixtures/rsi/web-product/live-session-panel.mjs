@@ -7,7 +7,7 @@ import { liveFixture } from './live-fixture.mjs';
 import { closePaired } from './paired-env.mjs';
 import { waitUntil } from './service.mjs';
 import {
-  connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, registerWorkspace, waitForWorkbench,
+  connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench,
 } from './workbench-browser.mjs';
 
 const fixture = await liveFixture({ localWeb: true });
@@ -41,6 +41,21 @@ try {
   const overlay = panel.and(page.locator('[data-mode="overlay"]'));
   const pinned = () => page.evaluate(() => localStorage.getItem('rsi.sessionPanel.pinned'));
   await dock.waitFor();
+  const metricRead = await rsiApi(page, protocols.session, 'session', 'metrics', 1, 'read',
+    { target: sessionId, input: null });
+  assert.equal(metricRead.status, 200);
+  const summary = metricRead.body.body.summary;
+  const used = summary.last_context.input_tokens;
+  const capacity = summary.last_context.description.profile.context_window_tokens;
+  assert.ok(used > 0 && capacity >= used);
+  const percent = Math.round(100 * used / capacity);
+  await dock.locator(`[data-context-percent="${percent}"]`).waitFor();
+  const cacheRead = summary.tokens.cache_read_tokens;
+  if (cacheRead > 0) await dock.getByText('Cached', { exact: true }).waitFor();
+  const mcp = await rsiApi(page, protocols.configuration, 'mcp-configuration', 'status', 1, 'read', {});
+  assert.equal(mcp.status, 200);
+  assert.equal(mcp.body.servers.length, 0);
+  await dock.getByText('No MCP servers configured', { exact: true }).waitFor();
   assert.equal(await pinned(), null);
   await page.screenshot({ path: join(report, 'docked.png') });
   await toggle.click();
@@ -69,15 +84,19 @@ try {
   phase = 'durable reopen';
   await context.close();
   await service.restart();
-  const reopened = await browser.newPage({ locale: 'en', viewport: wide });
+  const reopened = await browser.newPage({ locale: 'en', viewport: { width: 1280, height: 900 } });
   await connectWithLocalLaunch(reopened, service.launchUrl);
+  await waitForWorkbench(reopened);
   await reopened.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
   await reopened.locator('.rsi-entry-assistant .rsi-entry-body').filter({ hasText: /^\s*323\s*$/ }).waitFor();
   assert.ok(await isSessionSettled(reopened, sessionId));
+  await reopened.locator('[data-session-panel]').waitFor({ state: 'hidden' });
+  await reopened.getByRole('button', {name: `${percent}% of context used`, exact: true}).waitFor();
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
     passed: true, model, platform: process.platform, browser: browser.version(), answer: '323',
-    reopened_same_session: true, deterministic_provider_calls: service.provider.requests.length,
+    context_percent: percent, cached_input_reported: cacheRead > 0, configured_mcp_servers: 0,
+    reopened_same_session: true, reopened_composer_meter: true, deterministic_provider_calls: service.provider.requests.length,
     docked_viewport: wide, overlay_viewport: narrow, escape_restored_focus: true, send_hit_test: true,
   }, null, 2));
 } catch (error) {

@@ -723,6 +723,10 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
       subagentCount: 1,
     },
   };
+  panel.update({...viewData, telemetry: null}, 1400, 760);
+  assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]'), null);
+  panel.update({...viewData, telemetry: {sessionId: "sess_1", mcpServersTotal: 0}}, 1400, 760);
+  assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]').textContent, "No MCP servers configured");
   panel.update(viewData, 1400, 760);
   assert.equal(panel.getLayoutMode(), "docked");
   assert.equal(panel.contextMeterPill.hidden, false);
@@ -1183,4 +1187,44 @@ test("markdown images/wide-tables & native <dialog closedby=any> ImageLightbox (
   assert.equal(lb.dialog.getAttribute("aria-label"), "图片预览");
   setLocale("en");
   lb.dispose();
+});
+
+test("session telemetry reads the host's model usage, descendant activity and ready MCP tools", async () => {
+  const calls = [];
+  const signal = new AbortController().signal;
+  const controller = new WorkbenchController({
+    onStatusChange() {},
+    async call(path, payload, receivedSignal) {
+      calls.push(path);
+      assert.equal(receivedSignal, signal);
+      if (path.endsWith("/mcp-configuration/status/1/read")) {
+        assert.deepEqual(payload, {});
+        return {servers: [
+          {ready: true, tools: [{selected: true}, {selected: false}]},
+          {ready: false, tools: [{selected: true}]},
+        ]};
+      }
+      assert.deepEqual(payload, {target: "selected", input: null});
+      if (path.endsWith("/session/metrics/1/read")) return {body: {summary: {
+        attempts: 1, tokens: {input_tokens: 110, output_tokens: 12, reasoning_tokens: 4, cache_read_tokens: 92},
+        last_context: {input_tokens: 110, description: {profile: {context_window_tokens: 8192}}},
+      }}};
+      assert.match(path, /\/session\/inspect\/10\/read$/);
+      const idle = {has_open_turn: false, has_active_activation: false, has_waking_message: false, has_active_program: false};
+      return {body: {active_turn_id: "turn-1", tree: {descendants: [
+        {status: {...idle, has_open_turn: true}}, {status: {...idle, has_active_program: true}}, {status: idle},
+      ]}}};
+    },
+  });
+  assert.deepEqual(await controller.readSessionTelemetry("selected", signal), {
+    sessionId: "selected", attempts: 1, inputTokens: 110, outputTokens: 12, reasoningTokens: 4,
+    cachedInputTokens: 92, contextUsedTokens: 110, contextWindowTokens: 8192, runningTurns: 1,
+    subagentCount: 2, mcpServersTotal: 2, mcpServersReady: 1, mcpToolsCount: 1,
+  });
+  calls.length = 0;
+  const usage = await controller.readSessionTelemetry("selected", signal, false);
+  assert.equal(usage.contextUsedTokens, 110);
+  assert.equal(usage.mcpServersTotal, undefined);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].endsWith("/session/metrics/1/read"));
 });

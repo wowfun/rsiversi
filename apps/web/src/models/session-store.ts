@@ -18,6 +18,7 @@ import {
 import { StreamingDiffParser, type ParsedDiffHunk } from "./review-diff.ts";
 import { clientPreferences, type ClientPreferenceSnapshot, type Delivery } from "./client-preferences.ts";
 import {
+  CONFIG_API,
   SetupController,
   type AgentPresetRow,
   type LanguageModelDescriptionWire,
@@ -389,6 +390,7 @@ export interface WorkbenchModelState {
   activeSummary?: ConversationLabel;
   historyLoaded: boolean;
   activeSessionRunning: boolean;
+  lastTerminalTurn?: string;
   viewMode: "chat" | "trajectory";
   sandboxMode: SandboxMode;
   sessionModelSelection: ModelSelectionWire | null;
@@ -870,7 +872,6 @@ export class WorkbenchController {
   #stopObservation?: () => void;
   #stopSurfaces?: () => void;
   #durableTurnRunning = false;
-  #lastTerminalTurn?: string;
   #terminals: ActiveTerminalBinding[] = [];
   #activeTerminalKey: string | null = null;
   #terminalCatalogSessionId: string | null = null;
@@ -1328,6 +1329,7 @@ export class WorkbenchController {
         ...s,
         ...workspace,
         activeSessionId: null,
+        lastTerminalTurn: undefined,
         reviewStatus: "idle", reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
         activeSummary: undefined,
         terminalOpen: false,
@@ -1552,7 +1554,7 @@ export class WorkbenchController {
       this.store.setState(s => ({
         ...s,
         sessions: [draftItem, ...s.sessions.filter(i => i.sessionId !== sessionId)],
-        ...(draft && {activeSessionId:sessionId, activeSummary:draftItem, draft}),
+        ...(draft && {activeSessionId:sessionId, lastTerminalTurn:undefined, activeSummary:draftItem, draft}),
       }));
       if (!inherit && selection === this.#selectionSeq) await this.selectSession(sessionId);
       return sessionId;
@@ -1584,13 +1586,14 @@ export class WorkbenchController {
       if (activeSessionId) {
         // A long running turn can fill the entire visible tail.
         let before = typeof earlierHistoryBefore === "number" ? earlierHistoryBefore : null;
-        while (!this.#lastTerminalTurn && before !== null) {
+        let latest = this.store.getSnapshot().lastTerminalTurn;
+        while (!latest && before !== null) {
           const page = await this.#readHistoryPage(activeSessionId, before, false, this.#attachAbort?.signal);
           if (selection !== this.#selectionSeq) return null;
-          if (page.lastTerminalTurn) this.#lastTerminalTurn = page.lastTerminalTurn;
+          latest = this.store.getSnapshot().lastTerminalTurn ?? page.lastTerminalTurn;
           before = page.before;
         }
-        if (this.#lastTerminalTurn) return this.forkThroughTurn(this.#lastTerminalTurn);
+        if (latest) return this.forkThroughTurn(latest);
       }
       throw Error(t("fork.unavailable"));
     } catch (error) {
@@ -1700,7 +1703,6 @@ export class WorkbenchController {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
     this.#durableTurnRunning = false;
-    this.#lastTerminalTurn = undefined;
     this.#disposeSessionStreams();
     const attachAbort = new AbortController();
     this.#attachAbort = attachAbort;
@@ -1755,7 +1757,6 @@ export class WorkbenchController {
       for (const effectId of page.settledEffects) reconciler.markDurableSettled(effectId);
       for (const item of page.entries) entries.push(item.entry);
       running = page.running;
-      if (page.lastTerminalTurn) this.#lastTerminalTurn = page.lastTerminalTurn;
       const { durableControlSeq } = page;
       if (durableControlSeq > 0) this.#observeControlRevision(durableControlSeq);
       let finalWsId = preTargetWsId;
@@ -1784,6 +1785,7 @@ export class WorkbenchController {
         draft,
         lastError: draft.error,
         activeSessionRunning: running,
+        lastTerminalTurn: page.lastTerminalTurn,
         historyLoaded: true,
         sessionModelSelection: null,
         sessionModelUnavailableReason: null,
@@ -1828,6 +1830,7 @@ export class WorkbenchController {
         draft,
         lastError: draft.error,
         activeSessionRunning: bindingPending && s.activeSessionRunning,
+        lastTerminalTurn: undefined,
         historyLoaded: false,
         sessionModelSelection: null,
         sessionModelUnavailableReason: null,
@@ -1860,7 +1863,6 @@ export class WorkbenchController {
           }
         }
         running = page.running;
-        if (page.lastTerminalTurn) this.#lastTerminalTurn = page.lastTerminalTurn;
         if (pending?.length) {
           entries.push(...pending);
           running ||= this.store.getSnapshot().activeSessionRunning;
@@ -1901,6 +1903,7 @@ export class WorkbenchController {
         entries,
         earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
         activeSessionRunning: running,
+        lastTerminalTurn: page.lastTerminalTurn,
       }));
       if (postWsChanged) this.#watchWorkspacePlugins();
     }
@@ -1979,7 +1982,6 @@ export class WorkbenchController {
                 if (entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
                   if (signals.sawTurnTerminal) {
                     this.#durableTurnRunning = false;
-                    if (signals.turnId) this.#lastTerminalTurn = signals.turnId;
                   } else if (signals.sawTurnAccepted) {
                     this.#durableTurnRunning = true;
                   }
@@ -1997,6 +1999,7 @@ export class WorkbenchController {
                     }
                     return {
                       ...s, liveEntries, entries,
+                      lastTerminalTurn: signals.sawTurnTerminal ? signals.turnId : s.lastTerminalTurn,
                       activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
                     };
                   });
@@ -2244,7 +2247,6 @@ export class WorkbenchController {
       if (selection !== this.#selectionSeq) return;
       const older: ConversationEntry[] = page.entries.map(item => item.entry);
       const intents = new Map(page.unmatchedToolIntents.map(intent => [intent.effect_id, intent]));
-      this.#lastTerminalTurn ??= page.lastTerminalTurn;
       this.store.setState(s => {
         const merged = intents.size === 0
           ? older.concat(s.entries)
@@ -2258,6 +2260,7 @@ export class WorkbenchController {
         return {
           ...s,
           entries: merged,
+          lastTerminalTurn: s.lastTerminalTurn ?? page.lastTerminalTurn,
           earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
           loadingEarlierHistory: false,
         };
@@ -2603,7 +2606,7 @@ export class WorkbenchController {
     this.store.getSnapshot().draft.references.setState(list => list.filter(item => item !== ref));
   }
 
-  async readSessionTelemetry(sessionId: string, signal?: AbortSignal): Promise<SessionTelemetrySnapshot> {
+  async readSessionTelemetry(sessionId: string, signal?: AbortSignal, includePanelDetails = true): Promise<SessionTelemetrySnapshot> {
     const snapshot: SessionTelemetrySnapshot = { sessionId };
     const [metricsRes, inspectRes, mcpRes] = await Promise.all([
       this.mux.call<{
@@ -2614,7 +2617,7 @@ export class WorkbenchController {
               input_tokens?: number;
               output_tokens?: number;
               reasoning_tokens?: number;
-              cached_input_tokens?: number;
+              cache_read_tokens?: number | null;
             };
             last_context?: {
               input_tokens?: number;
@@ -2623,17 +2626,18 @@ export class WorkbenchController {
           };
         };
       }>(`/api/v2/${SESSION_API}/session/metrics/1/read`, { target: sessionId, input: null }, signal).catch(() => null),
-      this.mux.call<{
+      includePanelDetails ? this.mux.call<{
         body?: {
-          active_turns?: unknown[];
-          running_turns?: number;
-          subagents?: unknown[];
-          children?: unknown[];
+          active_turn_id: string | null;
+          tree: {descendants: Array<{status: {
+            has_open_turn: boolean; has_active_activation: boolean;
+            has_waking_message: boolean; has_active_program: boolean;
+          }}>};
         };
-      }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal).catch(() => null),
-      this.mux.call<{
-        servers?: Array<{ status?: string; state?: string; tools?: unknown[] }>;
-      }>("/api/v2/rsi-configuration-api/7/mcp-configuration/status/1/read", {}, signal).catch(() => null),
+      }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal).catch(() => null) : null,
+      includePanelDetails ? this.mux.call<{
+        servers: Array<{ ready: boolean; tools: Array<{selected: boolean}> }>;
+      }>(`/api/v2/${CONFIG_API}/mcp-configuration/status/1/read`, {}, signal).catch(() => null) : null,
     ]);
 
     const summary = metricsRes?.body?.summary;
@@ -2642,7 +2646,7 @@ export class WorkbenchController {
       snapshot.inputTokens = summary.tokens?.input_tokens;
       snapshot.outputTokens = summary.tokens?.output_tokens;
       snapshot.reasoningTokens = summary.tokens?.reasoning_tokens;
-      snapshot.cachedInputTokens = summary.tokens?.cached_input_tokens;
+      snapshot.cachedInputTokens = summary.tokens?.cache_read_tokens ?? undefined;
       const lastCtx = summary.last_context;
       if (lastCtx) {
         snapshot.contextUsedTokens = lastCtx.input_tokens;
@@ -2651,24 +2655,19 @@ export class WorkbenchController {
     }
     const inspect = inspectRes?.body;
     if (inspect) {
-      snapshot.runningTurns = typeof inspect.running_turns === "number"
-        ? inspect.running_turns
-        : Array.isArray(inspect.active_turns)
-          ? inspect.active_turns.length
-          : undefined;
-      snapshot.subagentCount = Array.isArray(inspect.subagents)
-        ? inspect.subagents.length
-        : Array.isArray(inspect.children)
-          ? inspect.children.length
-          : undefined;
+      snapshot.runningTurns = inspect.active_turn_id ? 1 : 0;
+      snapshot.subagentCount = inspect.tree.descendants.reduce((count, {status}) =>
+        count + Number(status.has_open_turn || status.has_active_activation || status.has_waking_message || status.has_active_program), 0);
     }
-    if (mcpRes && Array.isArray(mcpRes.servers)) {
+    if (mcpRes) {
       snapshot.mcpServersTotal = mcpRes.servers.length;
-      snapshot.mcpServersReady = mcpRes.servers.filter(s => s.status === "ready" || s.state === "ready").length;
-      snapshot.mcpToolsCount = mcpRes.servers.reduce(
-        (sum, s) => sum + (Array.isArray(s.tools) ? s.tools.length : 0),
-        0,
-      );
+      snapshot.mcpServersReady = 0;
+      snapshot.mcpToolsCount = 0;
+      for (const server of mcpRes.servers) {
+        if (!server.ready) continue;
+        snapshot.mcpServersReady++;
+        for (const tool of server.tools) if (tool.selected) snapshot.mcpToolsCount++;
+      }
     }
     return snapshot;
   }

@@ -734,7 +734,14 @@ Active Chat sessions also expose a topbar `SessionPanel` toggle
 sandbox/permission preset), **Tools & MCP** summary, **Context usage meter**
 (`14x14` SVG occupancy ring, token ratio, and breakdown, mirrored as a compact
 pill below the composer when metrics exist), quick **Work details** folding
-controls, and activity counts. With at least `348px` of end gutter and `32px`
+controls, and activity counts. The composer meter refreshes when the selected
+session reports a completed turn, including one delivered in its initial
+history page. Opening the panel also reads descendant activity and MCP status.
+Cached input uses the model's reported cache-read count. A ready MCP server
+contributes its selected tools. The MCP summary appears once configuration status is available, including
+an explicit empty state for zero configured servers. Activity includes the
+current open turn and descendants with open turns, active activations, waking
+messages or unfinished programs. With at least `348px` of end gutter and `32px`
 of start clearance the panel follows the [docking preference](persistence.md).
 The narrower presentation opens a `280px` overlay on request. Both presentations
 size to their contents and scroll within the transcript area, keeping the

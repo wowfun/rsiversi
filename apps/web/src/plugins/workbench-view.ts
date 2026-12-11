@@ -772,7 +772,7 @@ export function mountWorkbenchApp(
     }
     const abort = new AbortController();
     telemetryAbort = abort;
-    const snap = await controller.readSessionTelemetry(sid, abort.signal);
+    const snap = await controller.readSessionTelemetry(sid, abort.signal, sessionPanel.isOpen());
     if (abort.signal.aborted || controller.store.getSnapshot().activeSessionId !== sid) return;
     activeTelemetry = snap;
     syncStagePanels();
@@ -3100,11 +3100,9 @@ export function mountWorkbenchApp(
       }
       if (next.viewMode !== prevModel.viewMode) selectViewTab();
     }
-    if (next.activeSessionRunning !== prevModel.activeSessionRunning) {
-      renderSubmission();
-      if (!sessionChanged && prevModel.activeSessionRunning && !next.activeSessionRunning && next.activeSessionId) {
-        void refreshActiveTelemetry();
-      }
+    if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
+    if (next.lastTerminalTurn && (sessionChanged ? !sessionPanel.isOpen() : next.lastTerminalTurn !== prevModel.lastTerminalTurn)) {
+      void refreshActiveTelemetry();
     }
     if (next.sandboxMode !== prevModel.sandboxMode) {
       sandboxSelect.value = next.sandboxMode;
