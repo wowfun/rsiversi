@@ -297,14 +297,14 @@ pub fn rewrite_raw_records(
     };
 
     let mut idx = read_index_json(db, session_id);
+    let obj = idx.as_object_mut().unwrap();
+    obj.remove("tail");
     if sync_index {
-        let obj = idx.as_object_mut().unwrap();
         if segments.is_empty() {
             obj.remove("segments");
         } else {
             obj.insert("segments".into(), serde_json::Value::Array(segments));
         }
-        obj.remove("tail");
     }
     let blob = pack_log_blob(None, &encode_index_json(&idx));
     db.execute(

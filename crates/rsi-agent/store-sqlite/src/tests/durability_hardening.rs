@@ -271,6 +271,24 @@ async fn rollback_and_crash_intents_reconcile_uncommitted_log_bytes_without_mask
         committed_len
     );
 
+    // A crash before publishing the next intent leaves the committed prefix untouched.
+    let temporary = staging_dir.join("intent.tmp");
+    {
+        #[cfg(windows)]
+        let mut file = crate::filesystem::private_file(&temporary, true).unwrap();
+        #[cfg(not(windows))]
+        let mut file = std::fs::File::create(&temporary).unwrap();
+        file.write_all(b"incomplete").unwrap();
+    }
+    SqliteStore::verify(root.path()).unwrap();
+    assert!(!temporary.exists());
+    assert_eq!(
+        std::fs::metadata(session_log_path(root.path(), &id_a))
+            .unwrap()
+            .len(),
+        committed_len
+    );
+
     // 4. Missing bytes inside the committed prefix still fail closed even when `.intent` exists!
     {
         #[cfg(windows)]
@@ -942,4 +960,201 @@ async fn corrupt_segment_extents_fail_before_allocation_and_model_append_decodes
             .await,
         Err(StoreError::Corrupt(_))
     ));
+}
+
+#[tokio::test]
+async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
+    let root = private_tempdir();
+    let id_sealed = SessionId::new("batch-intent-sealed").unwrap();
+    let id_unsealed = SessionId::new("batch-intent-unsealed").unwrap();
+    let turn = TurnId::new("turn-batch-1").unwrap();
+
+    // 1. Seed one session that already has a committed `.log.zst` (large isolated record)
+    //    and one session whose 1-fact tail remains in SQLite (`log_bytes == 0`) until close.
+    let committed_len = {
+        let store = SqliteStore::open(root.path()).unwrap();
+        let header_sealed = test_header(id_sealed.as_str());
+        store
+            .append(AppendBatch {
+                session_id: id_sealed.clone(),
+                expected_seq: 0,
+                header: Some(header_sealed),
+                facts: vec![
+                    SessionFact::new(
+                        1,
+                        1,
+                        SessionFactBody::TurnAccepted {
+                            turn_id: turn.clone(),
+                            text: "sealed seed".into(),
+                            model: None,
+                            reasoning_effort: None,
+                            sandbox: rsi_sandbox::SandboxMode::ReadOnly,
+                            require_approval: false,
+                        },
+                    )
+                    .unwrap()
+                    .into(),
+                    large_tool_result_fact(2, &turn, "eff-batch-1", 40 * 1024).into(),
+                ],
+            })
+            .await
+            .unwrap();
+        let committed_len = std::fs::metadata(session_log_path(root.path(), &id_sealed))
+            .unwrap()
+            .len();
+        assert!(committed_len > 0);
+        drop(store);
+        committed_len
+    };
+
+    // Reopen and simulate a crash mid-batch while `id_unsealed` has `log_bytes == 0` in SQLite
+    // (by inserting a fresh session row via SQLite transaction without sealing) plus a batch.intent.
+    {
+        let store = SqliteStore::open(root.path()).unwrap();
+        let header_unsealed = test_header(id_unsealed.as_str());
+        store
+            .append(AppendBatch {
+                session_id: id_unsealed.clone(),
+                expected_seq: 0,
+                header: Some(header_unsealed),
+                facts: vec![test_fact(1).into()],
+            })
+            .await
+            .unwrap();
+        // Force `sessions.sqlite3` WAL commit while keeping `id_unsealed` unsealed (`log_bytes == 0`),
+        // then write a crash-simulated `batch.intent` + uncommitted `.log.zst` orphan/suffix before
+        // calling `reconcile_staged_log_intents` directly via `with_writer`.
+        let sealed_path = session_log_path(root.path(), &id_sealed);
+        let unsealed_path = session_log_path(root.path(), &id_unsealed);
+        assert!(!unsealed_path.exists());
+        std::fs::create_dir_all(unsealed_path.parent().unwrap()).unwrap();
+        {
+            #[cfg(windows)]
+            let mut f = crate::filesystem::private_file(&unsealed_path, true).unwrap();
+            #[cfg(not(windows))]
+            let mut f = std::fs::File::create(&unsealed_path).unwrap();
+            f.write_all(b"uncommitted-new-log-file").unwrap();
+        }
+        {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&sealed_path)
+                .unwrap();
+            f.write_all(b"uncommitted-batch-suffix").unwrap();
+        }
+        let staging_dir = root.path().join("sessions").join("staging");
+        std::fs::create_dir_all(&staging_dir).unwrap();
+        let batch_intent_path = staging_dir.join("batch.intent");
+        {
+            #[cfg(windows)]
+            let mut f = crate::filesystem::private_file(&batch_intent_path, true).unwrap();
+            #[cfg(not(windows))]
+            let mut f = std::fs::File::create(&batch_intent_path).unwrap();
+            writeln!(f, "{}\n{}", id_sealed.as_str(), id_unsealed.as_str()).unwrap();
+        }
+        let temporary = staging_dir.join("intent.tmp");
+        {
+            #[cfg(windows)]
+            let mut file = crate::filesystem::private_file(&temporary, true).unwrap();
+            #[cfg(not(windows))]
+            let mut file = std::fs::File::create(&temporary).unwrap();
+            file.write_all(b"part of an unpublished manifest").unwrap();
+        }
+        let root_path = root.path().to_path_buf();
+        store
+            .with_writer(move |db| crate::session_log::reconcile_staged_log_intents(&root_path, db))
+            .await
+            .unwrap();
+        assert!(!batch_intent_path.exists());
+        assert!(!temporary.exists());
+        assert!(
+            !unsealed_path.exists(),
+            "batch.intent reconciliation must remove uncommitted log files at committed_log_bytes == 0"
+        );
+        assert_eq!(
+            std::fs::metadata(&sealed_path).unwrap().len(),
+            committed_len,
+            "batch.intent reconciliation must truncate uncommitted log suffix back to committed_log_bytes"
+        );
+    }
+    SqliteStore::verify(root.path()).unwrap();
+
+    // 2. Seed 300 small sessions, seal across multiple batches via `seal_all_open_tails_with_limit(..., 128)`,
+    //    drop the Store cleanly, and verify every session sealed cleanly with zero leftover staging files.
+    let multi_root = private_tempdir();
+    {
+        let store = SqliteStore::open(multi_root.path()).unwrap();
+        for i in 0..300_usize {
+            let id = SessionId::new(format!("batch-seal-{i:04}")).unwrap();
+            let header = test_header(id.as_str());
+            store
+                .append(AppendBatch {
+                    session_id: id,
+                    expected_seq: 0,
+                    header: Some(header),
+                    facts: vec![test_fact(1).into()],
+                })
+                .await
+                .unwrap();
+        }
+        let multi_path = multi_root.path().to_path_buf();
+        let sealed = store
+            .with_writer(move |db| {
+                crate::session_log::seal_all_open_tails_with_limit(db, &multi_path, 128, 1)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            sealed, 300,
+            "multi-batch keyset seal must seal all 300 sessions"
+        );
+    }
+    SqliteStore::verify(multi_root.path()).unwrap();
+    let staging = multi_root.path().join("sessions").join("staging");
+    if staging.exists() {
+        let leftover: Vec<_> = std::fs::read_dir(&staging)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name() != ".rsi-namespace-pin")
+            .collect();
+        assert!(leftover.is_empty(), "leftover staging files: {leftover:?}");
+    }
+    for i in [0_usize, 127, 255, 256, 299] {
+        let id = SessionId::new(format!("batch-seal-{i:04}")).unwrap();
+        assert!(
+            session_log_path(multi_root.path(), &id).exists(),
+            "session {i} must be sealed on explicit multi-batch seal"
+        );
+    }
+
+    // 3. Clean Store drop retains sub-4 KiB plain-Zstandard tail frames inline in SQLite without
+    //    creating zero-gain tiny `.log.zst` files, and still passes verify + reopen intact.
+    let inline_root = private_tempdir();
+    let inline_id = SessionId::new("inline-small-tail").unwrap();
+    {
+        let store = SqliteStore::open(inline_root.path()).unwrap();
+        let header = test_header(inline_id.as_str());
+        store
+            .append(AppendBatch {
+                session_id: inline_id.clone(),
+                expected_seq: 0,
+                header: Some(header),
+                facts: vec![test_fact(1).into()],
+            })
+            .await
+            .unwrap();
+    }
+    assert!(
+        !session_log_path(inline_root.path(), &inline_id).exists(),
+        "sub-4 KiB plain-Zstandard tail must stay inline in sessions.log_blob on clean drop"
+    );
+    SqliteStore::verify(inline_root.path()).unwrap();
+    {
+        let reopened = SqliteStore::open(inline_root.path()).unwrap();
+        let page = reopened
+            .read_facts(&inline_id, 0, 10, 64 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(page.facts.len(), 1);
+    }
 }

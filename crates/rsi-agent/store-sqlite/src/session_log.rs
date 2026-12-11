@@ -4,12 +4,14 @@
 
 mod records;
 
+#[cfg(not(windows))]
+use super::filesystem;
 use super::session_index_pages::PagedIndexCache;
 use super::{
     AgentControlRecord, AgentMessage, Connection, MAXIMUM_CONTEXT_CHECKPOINT_BYTES,
     MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_STORE_CONTROL_PAGE_BYTES, Path, PathBuf, Result,
-    SessionFact, SessionFactBody, SessionId, StepId, StoreError, TurnId, cas, filesystem, fs,
-    io_error, params, sql_error,
+    SessionFact, SessionFactBody, SessionId, StepId, StoreError, TurnId, cas, fs, io_error, params,
+    sql_error,
 };
 use records::{FrameRecord, iter_frame_records};
 pub(super) use records::{RawLogRecord, fact_line};
@@ -22,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::sync::Arc;
 
 /// Target uncompressed byte threshold at which active tail records coalesce into a sealed `.log.zst` frame.
 pub(super) const SESSION_LOG_SEAL_BYTES: usize = 512 * 1024;
@@ -40,6 +43,16 @@ pub(super) const MAXIMUM_TAIL_FRAME_BLOB_BYTES: usize = 512 * 1024;
 const MAXIMUM_SEGMENT_RAW_BYTES: usize = MAXIMUM_SESSION_FACT_BYTES + 64 * 1024;
 /// Maximum `.intent` file payload bytes inside `sessions/staging`.
 const MAXIMUM_INTENT_FILE_BYTES: usize = 4096;
+/// Multi-session tail-seal batch size (`LIMIT 4096` per SQLite commit + group-committed sync).
+const SEAL_BATCH_LIMIT: usize = 4096;
+/// Shared newline-delimited staging manifest for multi-session log extensions.
+const BATCH_INTENT_FILE_NAME: &str = "batch.intent";
+const INTENT_TEMP_FILE_NAME: &str = "intent.tmp";
+/// Maximum `batch.intent` file payload bytes (`4096` Session IDs + newline delimiters).
+const MAXIMUM_BATCH_INTENT_FILE_BYTES: usize =
+    SEAL_BATCH_LIMIT * (rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES + 1);
+/// Maximum worker threads used for OS filesystem journal group-commit during batch sealing.
+const PARALLEL_SYNC_WORKERS: usize = 16;
 /// Bounded LRU capacity for cross-segment claimed-message control frames during canonical Fact replay.
 const STREAM_FACTS_CONTROL_LRU_SEGMENTS: usize = 4;
 const STREAM_FACTS_CONTROL_LRU_BYTES: usize = 4 * 1024 * 1024;
@@ -890,29 +903,27 @@ pub(super) fn session_checkpoint_path(
     dir.join(format!("{digest}.{generation}.ckpt.zst"))
 }
 
-/// Ensures one private child directory exists below `parent` without following links, syncing
-/// both child and parent handles iff the directory was newly created (`0` fsyncs when existing).
-pub(super) fn ensure_child_directory(
+/// Ensures one private child directory exists below `parent` without following links, returning
+/// `(dir, created_new)` so batched callers can coalesce parent/child directory syncs.
+fn ensure_child_directory_deferred_sync(
     parent: &Directory,
     name: &str,
     label: &str,
-) -> Result<Directory> {
+) -> Result<(Directory, bool)> {
     let rel = Path::new(name);
     match parent.child_kind(rel) {
         Ok(EntryKind::Directory) => {
             let dir = rsi_files_native_fs::open_relative_directory_no_follow(parent, rel)
                 .map_err(io_error)?;
             ensure_existing_directory_private(parent, name, &dir)?;
-            Ok(dir)
+            Ok((dir, false))
         }
         Ok(_) => Err(StoreError::Invalid(format!("{label} is not a directory"))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             match rsi_files_native_fs::create_directory_no_follow(parent, OsStr::new(name)) {
                 Ok(child) => {
                     ensure_existing_directory_private(parent, name, &child)?;
-                    child.sync_all().map_err(io_error)?;
-                    parent.sync_all().map_err(io_error)?;
-                    Ok(child)
+                    Ok((child, true))
                 }
                 Err(DirectoryCreationError::NotCreated(err))
                     if err.kind() == std::io::ErrorKind::AlreadyExists =>
@@ -920,7 +931,7 @@ pub(super) fn ensure_child_directory(
                     let dir = rsi_files_native_fs::open_relative_directory_no_follow(parent, rel)
                         .map_err(io_error)?;
                     ensure_existing_directory_private(parent, name, &dir)?;
-                    Ok(dir)
+                    Ok((dir, false))
                 }
                 Err(
                     DirectoryCreationError::NotCreated(err) | DirectoryCreationError::Created(err),
@@ -929,6 +940,21 @@ pub(super) fn ensure_child_directory(
         }
         Err(error) => Err(io_error(error)),
     }
+}
+
+/// Ensures one private child directory exists below `parent` without following links, syncing
+/// both child and parent handles iff the directory was newly created (`0` fsyncs when existing).
+pub(super) fn ensure_child_directory(
+    parent: &Directory,
+    name: &str,
+    label: &str,
+) -> Result<Directory> {
+    let (child, created_new) = ensure_child_directory_deferred_sync(parent, name, label)?;
+    if created_new {
+        child.sync_all().map_err(io_error)?;
+        parent.sync_all().map_err(io_error)?;
+    }
+    Ok(child)
 }
 
 fn ensure_existing_directory_private(
@@ -988,25 +1014,41 @@ fn open_writable_private_file(
     name: &str,
     create: bool,
 ) -> Result<(File, bool)> {
-    let full = dir_path.join(name);
-    filesystem::reject_symlink_if_present(&full, "Session durable file")?;
     #[cfg(windows)]
     {
-        let existed = match directory.child_kind(Path::new(name)) {
-            Ok(EntryKind::File) => true,
+        let _ = dir_path;
+        let rel = Path::new(name);
+        if create {
+            match rsi_files_native_fs::create_relative_private_file_no_follow(directory, rel) {
+                Ok(file) => return Ok((file, true)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(io_error(error)),
+            }
+        }
+        match directory.child_kind(rel) {
+            Ok(EntryKind::Link) => {
+                return Err(StoreError::Invalid(
+                    "Session durable file must not be a symbolic link".into(),
+                ));
+            }
+            Ok(EntryKind::File) => {}
             Ok(_) => {
                 return Err(StoreError::Invalid(
                     "Session durable file is not a regular file".into(),
                 ));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(io_error(error)),
-        };
-        let file = filesystem::private_file(&full, create).map_err(io_error)?;
-        Ok((file, !existed))
+        }
+        rsi_files_native_fs::set_relative_private_file_permissions_no_follow(directory, rel)
+            .map_err(io_error)?;
+        let file = rsi_files_native_fs::open_relative_private_file_no_follow(directory, rel)
+            .map_err(io_error)?;
+        Ok((file, false))
     }
     #[cfg(unix)]
     {
+        let full = dir_path.join(name);
+        filesystem::reject_symlink_if_present(&full, "Session durable file")?;
         let rel = Path::new(name);
         let created = if create {
             match rsi_files_native_fs::create_relative_private_file_no_follow(directory, rel) {
@@ -1040,7 +1082,7 @@ fn open_writable_private_file(
 }
 
 struct RollbackEntry {
-    shard_dir: Directory,
+    shard_dir: Arc<Directory>,
     shard_path: PathBuf,
     log_name: String,
     intent_name: String,
@@ -1050,8 +1092,9 @@ struct RollbackEntry {
 /// RAII rollback journal & crash-intent recorder for `.log.zst` extensions across writer transactions.
 pub(super) struct LogRollbackJournal {
     root: PathBuf,
-    staging_dir: Option<(Directory, PathBuf)>,
+    staging_dir: Option<Directory>,
     entries: BTreeMap<String, RollbackEntry>,
+    has_batch_intent: bool,
     committed: bool,
 }
 
@@ -1061,21 +1104,40 @@ impl LogRollbackJournal {
             root: root.to_path_buf(),
             staging_dir: None,
             entries: BTreeMap::new(),
+            has_batch_intent: false,
             committed: false,
         }
     }
 
-    fn ensure_staging(&mut self) -> Result<&(Directory, PathBuf)> {
+    fn publish_intent(&mut self, name: &str, payload: &[u8]) -> Result<()> {
         if self.staging_dir.is_none() {
-            let root_dir = rsi_files_native_fs::open_absolute_directory_no_follow(&self.root)
+            let root = rsi_files_native_fs::open_absolute_directory_no_follow(&self.root)
                 .map_err(io_error)?;
-            let sessions_dir = ensure_child_directory(&root_dir, "sessions", "Sessions directory")?;
-            let staging_dir =
-                ensure_child_directory(&sessions_dir, "staging", "Session staging directory")?;
-            let staging_path = self.root.join("sessions").join("staging");
-            self.staging_dir = Some((staging_dir, staging_path));
+            let sessions = ensure_child_directory(&root, "sessions", "Sessions directory")?;
+            self.staging_dir = Some(ensure_child_directory(
+                &sessions,
+                "staging",
+                "Session staging directory",
+            )?);
         }
-        Ok(self.staging_dir.as_ref().expect("initialized staging dir"))
+        let staging = self
+            .staging_dir
+            .as_ref()
+            .expect("initialized staging directory");
+        let temp = Path::new(INTENT_TEMP_FILE_NAME);
+        let mut file = rsi_files_native_fs::create_relative_private_file_no_follow(staging, temp)
+            .map_err(io_error)?;
+        let result = (|| {
+            file.write_all(payload)?;
+            file.sync_all()?;
+            drop(file);
+            staging.publish_child(temp, Path::new(name), EntryKind::File, true)
+        })();
+        if let Err(error) = result {
+            let _ = staging.remove_child(temp);
+            return Err(io_error(error));
+        }
+        staging.sync_all().map_err(io_error)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1099,22 +1161,11 @@ impl LogRollbackJournal {
         }
         let shard_clone = shard_dir.try_clone().map_err(io_error)?;
         let intent_name = format!("{digest}.intent");
-        {
-            let (staging_dir, staging_path) = self.ensure_staging()?;
-            let (mut intent_file, _) =
-                open_writable_private_file(staging_dir, staging_path, &intent_name, true)?;
-            intent_file.set_len(0).map_err(io_error)?;
-            intent_file.seek(SeekFrom::Start(0)).map_err(io_error)?;
-            intent_file
-                .write_all(session_id.as_str().as_bytes())
-                .map_err(io_error)?;
-            intent_file.sync_all().map_err(io_error)?;
-            staging_dir.sync_all().map_err(io_error)?;
-        }
+        self.publish_intent(&intent_name, session_id.as_str().as_bytes())?;
         self.entries.insert(
             digest.to_owned(),
             RollbackEntry {
-                shard_dir: shard_clone,
+                shard_dir: Arc::new(shard_clone),
                 shard_path: shard_path.to_path_buf(),
                 log_name: log_name.to_owned(),
                 intent_name,
@@ -1124,12 +1175,46 @@ impl LogRollbackJournal {
         Ok(())
     }
 
+    // A seal transaction supplies one row per Session primary key and its own fresh journal.
+    fn record_seal_batch(
+        &mut self,
+        writes: &[ResolvedWrite],
+        shards: &BTreeMap<String, SealShard>,
+    ) -> Result<()> {
+        let mut payload = String::new();
+        for entry in writes {
+            payload.push_str(entry.write.session_id.as_str());
+            payload.push('\n');
+        }
+        self.publish_intent(BATCH_INTENT_FILE_NAME, payload.as_bytes())?;
+        self.has_batch_intent = true;
+        for entry in writes {
+            let shard = &shards[&entry.digest[..2]];
+            self.entries.insert(
+                entry.digest.clone(),
+                RollbackEntry {
+                    shard_dir: Arc::clone(&shard.directory),
+                    shard_path: shard.path.clone(),
+                    log_name: entry.log_name.clone(),
+                    intent_name: String::new(),
+                    prev_log_bytes: entry.write.prev_log_bytes,
+                },
+            );
+        }
+        Ok(())
+    }
+
     /// Disarms rollback after SQLite `transaction.commit()` succeeds and removes staged `.intent` markers.
     pub(super) fn commit(&mut self) {
         self.committed = true;
-        if let Some((staging_dir, _)) = &self.staging_dir {
+        if let Some(staging_dir) = &self.staging_dir {
             for entry in self.entries.values() {
-                let _ = staging_dir.remove_child(Path::new(&entry.intent_name));
+                if !entry.intent_name.is_empty() {
+                    let _ = staging_dir.remove_child(Path::new(&entry.intent_name));
+                }
+            }
+            if self.has_batch_intent {
+                let _ = staging_dir.remove_child(Path::new(BATCH_INTENT_FILE_NAME));
             }
             let _ = staging_dir.sync_all();
         }
@@ -1141,10 +1226,13 @@ impl Drop for LogRollbackJournal {
         if self.committed || self.entries.is_empty() {
             return;
         }
+        let mut dirs_to_sync: BTreeMap<PathBuf, &Directory> = BTreeMap::new();
         for entry in self.entries.values() {
             if entry.prev_log_bytes == 0 {
                 let _ = entry.shard_dir.remove_child(Path::new(&entry.log_name));
-                let _ = entry.shard_dir.sync_all();
+                dirs_to_sync
+                    .entry(entry.shard_path.clone())
+                    .or_insert(&entry.shard_dir);
             } else if let Ok((file, _)) = open_writable_private_file(
                 &entry.shard_dir,
                 &entry.shard_path,
@@ -1155,13 +1243,146 @@ impl Drop for LogRollbackJournal {
                 let _ = file.sync_all();
             }
         }
-        if let Some((staging_dir, _)) = &self.staging_dir {
+        for dir in dirs_to_sync.into_values() {
+            let _ = dir.sync_all();
+        }
+        if let Some(staging_dir) = &self.staging_dir {
             for entry in self.entries.values() {
-                let _ = staging_dir.remove_child(Path::new(&entry.intent_name));
+                if !entry.intent_name.is_empty() {
+                    let _ = staging_dir.remove_child(Path::new(&entry.intent_name));
+                }
+            }
+            if self.has_batch_intent {
+                let _ = staging_dir.remove_child(Path::new(BATCH_INTENT_FILE_NAME));
             }
             let _ = staging_dir.sync_all();
         }
     }
+}
+
+fn open_staging_intent_file(staging_dir: &Directory, name: &str) -> Result<File> {
+    #[cfg(unix)]
+    let intent_file =
+        rsi_files_native_fs::open_relative_file_no_follow(staging_dir, Path::new(name))
+            .map_err(io_error)?;
+    #[cfg(windows)]
+    let intent_file =
+        rsi_files_native_fs::open_relative_private_file_no_follow(staging_dir, Path::new(name))
+            .map_err(io_error)?;
+    Ok(intent_file)
+}
+
+fn reconcile_one_staged_session(
+    root: &Path,
+    sessions_dir: &Directory,
+    connection: &Connection,
+    session_id: &SessionId,
+    expected_digest: &str,
+) -> Result<()> {
+    let committed_log_bytes =
+        super::catalog_records::read_session_meta(connection, session_id.as_str())?
+            .map_or(0, |meta| meta.lb);
+
+    let shard = &expected_digest[..2];
+    let shard_path = root.join("sessions").join(shard);
+    let log_name = format!("{expected_digest}.log.zst");
+    match rsi_files_native_fs::open_relative_directory_no_follow(sessions_dir, Path::new(shard)) {
+        Ok(shard_dir) => {
+            if committed_log_bytes == 0 {
+                match shard_dir.child_kind(Path::new(&log_name)) {
+                    Ok(EntryKind::File) => {
+                        shard_dir
+                            .remove_child(Path::new(&log_name))
+                            .map_err(io_error)?;
+                        shard_dir.sync_all().map_err(io_error)?;
+                    }
+                    Ok(_) => {
+                        return Err(StoreError::Corrupt(
+                            "session log entry is not a regular file".into(),
+                        ));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(io_error(error)),
+                }
+            } else {
+                let (file, _) =
+                    open_writable_private_file(&shard_dir, &shard_path, &log_name, false).map_err(
+                        |error| match error {
+                            StoreError::Io(_)
+                                if shard_dir
+                                    .child_kind(Path::new(&log_name))
+                                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                            {
+                                StoreError::Corrupt("missing committed session .log.zst".into())
+                            }
+                            other => other,
+                        },
+                    )?;
+                let current_len = file.metadata().map_err(io_error)?.len();
+                if current_len < committed_log_bytes {
+                    return Err(StoreError::Corrupt(
+                        "session .log.zst is shorter than committed log_bytes".into(),
+                    ));
+                }
+                if current_len > committed_log_bytes {
+                    file.set_len(committed_log_bytes).map_err(io_error)?;
+                    file.sync_all().map_err(io_error)?;
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if committed_log_bytes > 0 {
+                return Err(StoreError::Corrupt(
+                    "missing session shard directory for committed log_bytes".into(),
+                ));
+            }
+        }
+        Err(error) => return Err(io_error(error)),
+    }
+    Ok(())
+}
+
+fn reconcile_batch_intent(
+    root: &Path,
+    sessions_dir: &Directory,
+    staging_dir: &Directory,
+    connection: &Connection,
+) -> Result<()> {
+    let mut intent_file = open_staging_intent_file(staging_dir, BATCH_INTENT_FILE_NAME)?;
+    let len = intent_file.metadata().map_err(io_error)?.len();
+    if len == 0 || len > MAXIMUM_BATCH_INTENT_FILE_BYTES as u64 {
+        return Err(StoreError::Corrupt(
+            "session batch staging intent payload size out of bounds".into(),
+        ));
+    }
+    let mut raw = String::new();
+    intent_file.read_to_string(&mut raw).map_err(|error| {
+        StoreError::Corrupt(format!(
+            "invalid session batch staging intent UTF-8: {error}"
+        ))
+    })?;
+    drop(intent_file);
+    let body = raw.strip_suffix('\n').unwrap_or(raw.as_str());
+    if body.is_empty() {
+        return Err(StoreError::Corrupt(
+            "empty session batch staging intent".into(),
+        ));
+    }
+    for line in body.split('\n') {
+        if line.is_empty() {
+            return Err(StoreError::Corrupt(
+                "empty session_id entry in batch staging intent".into(),
+            ));
+        }
+        let session_id = SessionId::new(line.to_owned()).map_err(|error| {
+            StoreError::Corrupt(format!("invalid batch staged session_id: {error}"))
+        })?;
+        let digest = session_digest_hex(&session_id);
+        reconcile_one_staged_session(root, sessions_dir, connection, &session_id, &digest)?;
+    }
+    staging_dir
+        .remove_child(Path::new(BATCH_INTENT_FILE_NAME))
+        .map_err(io_error)
 }
 
 /// Reconciles any crash-orphaned `sessions/staging/*.intent` files against committed `sessions.log_bytes`
@@ -1186,6 +1407,8 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
         Err(error) => return Err(io_error(error)),
     };
 
+    let mut has_temp = false;
+    let mut has_batch_intent = false;
     let mut intent_names = Vec::new();
     for entry in staging_dir.entries().map_err(io_error)? {
         let entry = entry.map_err(io_error)?;
@@ -1201,6 +1424,14 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
         let name_str = name
             .to_str()
             .ok_or_else(|| StoreError::Corrupt("session staging file name is not UTF-8".into()))?;
+        if name_str == INTENT_TEMP_FILE_NAME {
+            has_temp = true;
+            continue;
+        }
+        if name_str == BATCH_INTENT_FILE_NAME {
+            has_batch_intent = true;
+            continue;
+        }
         let Some(digest) = name_str.strip_suffix(".intent") else {
             return Err(StoreError::Corrupt(
                 "unexpected file in session staging directory".into(),
@@ -1209,21 +1440,20 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
         cas::validate_sha256("session staging intent", digest)?;
         intent_names.push((name_str.to_owned(), digest.to_owned()));
     }
-    if intent_names.is_empty() {
+    if has_temp {
+        staging_dir
+            .remove_child(Path::new(INTENT_TEMP_FILE_NAME))
+            .map_err(io_error)?;
+    } else if !has_batch_intent && intent_names.is_empty() {
         return Ok(());
     }
 
+    if has_batch_intent {
+        reconcile_batch_intent(root, &sessions_dir, &staging_dir, connection)?;
+    }
+
     for (intent_name, expected_digest) in &intent_names {
-        #[cfg(unix)]
-        let mut intent_file =
-            rsi_files_native_fs::open_relative_file_no_follow(&staging_dir, Path::new(intent_name))
-                .map_err(io_error)?;
-        #[cfg(windows)]
-        let mut intent_file = rsi_files_native_fs::open_relative_private_file_no_follow(
-            &staging_dir,
-            Path::new(intent_name),
-        )
-        .map_err(io_error)?;
+        let mut intent_file = open_staging_intent_file(&staging_dir, intent_name)?;
         let len = intent_file.metadata().map_err(io_error)?.len();
         if len == 0 || len > MAXIMUM_INTENT_FILE_BYTES as u64 {
             return Err(StoreError::Corrupt(
@@ -1242,68 +1472,13 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
                 "staged session log intent digest disagrees with session_id".into(),
             ));
         }
-        let committed_log_bytes =
-            super::catalog_records::read_session_meta(connection, session_id.as_str())?
-                .map_or(0, |meta| meta.lb);
-
-        let shard = &expected_digest[..2];
-        let shard_path = root.join("sessions").join(shard);
-        let log_name = format!("{expected_digest}.log.zst");
-        match rsi_files_native_fs::open_relative_directory_no_follow(
+        reconcile_one_staged_session(
+            root,
             &sessions_dir,
-            Path::new(shard),
-        ) {
-            Ok(shard_dir) => {
-                if committed_log_bytes == 0 {
-                    match shard_dir.child_kind(Path::new(&log_name)) {
-                        Ok(EntryKind::File) => {
-                            shard_dir
-                                .remove_child(Path::new(&log_name))
-                                .map_err(io_error)?;
-                            shard_dir.sync_all().map_err(io_error)?;
-                        }
-                        Ok(_) => {
-                            return Err(StoreError::Corrupt(
-                                "session log entry is not a regular file".into(),
-                            ));
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(io_error(error)),
-                    }
-                } else {
-                    let (file, _) =
-                        open_writable_private_file(&shard_dir, &shard_path, &log_name, false)
-                            .map_err(|error| match error {
-                                StoreError::Io(_)
-                                    if shard_dir.child_kind(Path::new(&log_name)).is_err_and(
-                                        |e| e.kind() == std::io::ErrorKind::NotFound,
-                                    ) =>
-                                {
-                                    StoreError::Corrupt("missing committed session .log.zst".into())
-                                }
-                                other => other,
-                            })?;
-                    let current_len = file.metadata().map_err(io_error)?.len();
-                    if current_len < committed_log_bytes {
-                        return Err(StoreError::Corrupt(
-                            "session .log.zst is shorter than committed log_bytes".into(),
-                        ));
-                    }
-                    if current_len > committed_log_bytes {
-                        file.set_len(committed_log_bytes).map_err(io_error)?;
-                        file.sync_all().map_err(io_error)?;
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if committed_log_bytes > 0 {
-                    return Err(StoreError::Corrupt(
-                        "missing session shard directory for committed log_bytes".into(),
-                    ));
-                }
-            }
-            Err(error) => return Err(io_error(error)),
-        }
+            connection,
+            &session_id,
+            expected_digest,
+        )?;
         staging_dir
             .remove_child(Path::new(intent_name))
             .map_err(io_error)?;
@@ -1511,6 +1686,175 @@ pub(super) struct PendingLogWrite {
     frames: Vec<Vec<u8>>,
 }
 
+fn existing_log_len(shard_dir: &Directory, log_name: &str, prev_log_bytes: u64) -> Result<u64> {
+    match shard_dir.child_kind(Path::new(log_name)) {
+        Ok(EntryKind::File) => {
+            #[cfg(unix)]
+            let f =
+                rsi_files_native_fs::open_relative_file_no_follow(shard_dir, Path::new(log_name))
+                    .map_err(io_error)?;
+            #[cfg(windows)]
+            let f = rsi_files_native_fs::open_relative_private_file_no_follow(
+                shard_dir,
+                Path::new(log_name),
+            )
+            .map_err(io_error)?;
+            Ok(f.metadata().map_err(io_error)?.len())
+        }
+        Ok(_) => Err(StoreError::Corrupt(
+            "session .log.zst entry is not a regular file".into(),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if prev_log_bytes > 0 {
+                return Err(StoreError::Corrupt(
+                    "missing session .log.zst for positive catalog watermark".into(),
+                ));
+            }
+            Ok(0)
+        }
+        Err(error) => Err(io_error(error)),
+    }
+}
+
+fn sync_in_parallel<T: Sync>(items: &[T], op: impl Fn(&T) -> Result<()> + Sync) -> Result<()> {
+    if items.len() <= 1 {
+        return items.iter().try_for_each(op);
+    }
+    let mut chunks = items.chunks(items.len().div_ceil(PARALLEL_SYNC_WORKERS));
+    let first = chunks.next().expect("nonempty batch");
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = chunks
+            .map(|chunk| scope.spawn(|| chunk.iter().try_for_each(&op)))
+            .collect();
+        first.iter().try_for_each(&op)?;
+        for worker in workers {
+            worker.join().expect("log sync worker panicked")?;
+        }
+        Ok(())
+    })
+}
+
+struct SealShard {
+    directory: Arc<Directory>,
+    path: PathBuf,
+    needs_sync: bool,
+}
+
+struct ResolvedWrite {
+    write: PendingLogWrite,
+    digest: String,
+    log_name: String,
+}
+
+fn write_log_frames_unsynced(
+    shard_dir: &Directory,
+    shard_path: &Path,
+    log_name: &str,
+    prev_log_bytes: u64,
+    frames: &[Vec<u8>],
+) -> Result<(File, bool)> {
+    let (mut file, created_new) =
+        open_writable_private_file(shard_dir, shard_path, log_name, true)?;
+    let current_len = file.metadata().map_err(io_error)?.len();
+    if current_len < prev_log_bytes {
+        return Err(StoreError::Corrupt(
+            "session log file is shorter than its committed catalog watermark".into(),
+        ));
+    }
+    if current_len > prev_log_bytes {
+        file.set_len(prev_log_bytes).map_err(io_error)?;
+    }
+    file.seek(SeekFrom::Start(prev_log_bytes))
+        .map_err(io_error)?;
+    for frame in frames {
+        file.write_all(frame).map_err(io_error)?;
+    }
+    Ok((file, created_new))
+}
+
+fn flush_pending_writes_batched(
+    writes: Vec<PendingLogWrite>,
+    root: &Path,
+    journal: &mut LogRollbackJournal,
+) -> Result<()> {
+    let writes: Vec<PendingLogWrite> = writes
+        .into_iter()
+        .filter(|w| !w.frames.is_empty())
+        .collect();
+    if writes.is_empty() {
+        return Ok(());
+    }
+    if writes.len() == 1 {
+        return writes
+            .into_iter()
+            .next()
+            .expect("single write")
+            .flush_to_disk(root, journal);
+    }
+
+    let root_dir =
+        rsi_files_native_fs::open_absolute_directory_no_follow(root).map_err(io_error)?;
+    let sessions_dir = ensure_child_directory(&root_dir, "sessions", "Sessions directory")?;
+    let mut shards = BTreeMap::new();
+    let mut any_new_shard = false;
+    let mut resolved = Vec::with_capacity(writes.len());
+    for write in writes {
+        let digest = session_digest_hex(&write.session_id);
+        let prefix = &digest[..2];
+        let shard = match shards.entry(prefix.to_owned()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let (directory, created) = ensure_child_directory_deferred_sync(
+                    &sessions_dir,
+                    prefix,
+                    "Session shard directory",
+                )?;
+                any_new_shard |= created;
+                entry.insert(SealShard {
+                    directory: Arc::new(directory),
+                    path: root.join("sessions").join(prefix),
+                    needs_sync: created,
+                })
+            }
+        };
+        let log_name = format!("{digest}.log.zst");
+        let existing = existing_log_len(&shard.directory, &log_name, write.prev_log_bytes)?;
+        if existing < write.prev_log_bytes {
+            return Err(StoreError::Corrupt(
+                "session log file is shorter than its committed catalog watermark".into(),
+            ));
+        }
+        // A new file cannot have a positive committed watermark.
+        shard.needs_sync |= write.prev_log_bytes == 0;
+        resolved.push(ResolvedWrite {
+            write,
+            digest,
+            log_name,
+        });
+    }
+
+    journal.record_seal_batch(&resolved, &shards)?;
+    sync_in_parallel(&resolved, |entry| {
+        let shard = &shards[&entry.digest[..2]];
+        let (file, _) = write_log_frames_unsynced(
+            &shard.directory,
+            &shard.path,
+            &entry.log_name,
+            entry.write.prev_log_bytes,
+            &entry.write.frames,
+        )?;
+        file.sync_all().map_err(io_error)
+    })?;
+    let touched: Vec<_> = shards.into_values().filter(|s| s.needs_sync).collect();
+    sync_in_parallel(&touched, |shard| {
+        shard.directory.sync_all().map_err(io_error)
+    })?;
+    if any_new_shard {
+        sessions_dir.sync_all().map_err(io_error)?;
+    }
+    Ok(())
+}
+
 impl PendingLogWrite {
     pub(super) fn flush_to_disk(self, root: &Path, journal: &mut LogRollbackJournal) -> Result<()> {
         if self.frames.is_empty() {
@@ -1518,37 +1862,7 @@ impl PendingLogWrite {
         }
         let (shard_dir, shard_path, digest) = ensure_shard_directory(root, &self.session_id)?;
         let log_name = format!("{digest}.log.zst");
-        let existing_len = match shard_dir.child_kind(Path::new(&log_name)) {
-            Ok(EntryKind::File) => {
-                #[cfg(unix)]
-                let f = rsi_files_native_fs::open_relative_file_no_follow(
-                    &shard_dir,
-                    Path::new(&log_name),
-                )
-                .map_err(io_error)?;
-                #[cfg(windows)]
-                let f = rsi_files_native_fs::open_relative_private_file_no_follow(
-                    &shard_dir,
-                    Path::new(&log_name),
-                )
-                .map_err(io_error)?;
-                f.metadata().map_err(io_error)?.len()
-            }
-            Ok(_) => {
-                return Err(StoreError::Corrupt(
-                    "session .log.zst entry is not a regular file".into(),
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                if self.prev_log_bytes > 0 {
-                    return Err(StoreError::Corrupt(
-                        "missing session .log.zst for positive catalog watermark".into(),
-                    ));
-                }
-                0
-            }
-            Err(error) => return Err(io_error(error)),
-        };
+        let existing_len = existing_log_len(&shard_dir, &log_name, self.prev_log_bytes)?;
 
         journal.record_before_extend(
             &self.session_id,
@@ -1560,22 +1874,13 @@ impl PendingLogWrite {
             existing_len,
         )?;
 
-        let (mut file, created_new) =
-            open_writable_private_file(&shard_dir, &shard_path, &log_name, true)?;
-        let current_len = file.metadata().map_err(io_error)?.len();
-        if current_len < self.prev_log_bytes {
-            return Err(StoreError::Corrupt(
-                "session log file is shorter than its committed catalog watermark".into(),
-            ));
-        }
-        if current_len > self.prev_log_bytes {
-            file.set_len(self.prev_log_bytes).map_err(io_error)?;
-        }
-        file.seek(SeekFrom::Start(self.prev_log_bytes))
-            .map_err(io_error)?;
-        for frame in &self.frames {
-            file.write_all(frame).map_err(io_error)?;
-        }
+        let (file, created_new) = write_log_frames_unsynced(
+            &shard_dir,
+            &shard_path,
+            &log_name,
+            self.prev_log_bytes,
+            &self.frames,
+        )?;
         file.sync_all().map_err(io_error)?;
         if self.prev_log_bytes == 0 || created_new {
             shard_dir.sync_all().map_err(io_error)?;
@@ -1783,19 +2088,18 @@ pub(super) fn append_records_to_state(
     Ok(pending_write)
 }
 
-fn seal_one_session_in_tx(
+fn prepare_seal_one_session_in_tx(
     tx: &Connection,
-    root: &Path,
     session_id: &SessionId,
-    journal: &mut LogRollbackJournal,
-) -> Result<bool> {
+    min_raw_bytes: usize,
+) -> Result<Option<PendingLogWrite>> {
     let mut state = match load_any_session_log_state(tx, session_id) {
         Ok(state) => state,
-        Err(StoreError::NotFound(_)) => return Ok(false),
+        Err(StoreError::NotFound(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    if state.tail_frame.is_none() {
-        return Ok(false);
+    if state.tail_frame.is_none() || (state.index.tail.raw_len as usize) < min_raw_bytes {
+        return Ok(None);
     }
     let pending_write = append_records_to_state(tx, session_id, &mut state, Vec::new(), true)?;
     let encoded_index = super::session_index_pages::spill_and_encode_session_index(
@@ -1813,19 +2117,54 @@ fn seal_one_session_in_tx(
         params![session_id.as_str(), encoded_meta, log_blob],
     )
     .map_err(sql_error)?;
-    if let Some(write) = pending_write {
-        write.flush_to_disk(root, journal)?;
-    }
+    Ok(pending_write)
+}
+
+fn seal_one_session_in_tx(
+    tx: &Connection,
+    root: &Path,
+    session_id: &SessionId,
+    journal: &mut LogRollbackJournal,
+) -> Result<bool> {
+    let Some(write) = prepare_seal_one_session_in_tx(tx, session_id, 1)? else {
+        return Ok(false);
+    };
+    write.flush_to_disk(root, journal)?;
     Ok(true)
 }
 
 /// Seals every session's unsealed `tail_frame` into its `.log.zst` file in bounded keyset batches
-/// before clean close or compaction.
+/// before compaction, coalescing staging intents and syncing files/shards concurrently.
 pub(super) fn seal_all_open_tails(connection: &mut Connection, root: &Path) -> Result<usize> {
+    seal_all_open_tails_with_limit(connection, root, SEAL_BATCH_LIMIT, 1)
+}
+
+/// Seals open `tail_frame`s at or above the dictionary-compression threshold (`>= 4 KiB` raw)
+/// during clean Store drop, leaving sub-`4 KiB` plain-Zstandard tails inline in `sessions.log_blob`.
+pub(super) fn seal_dictionary_eligible_open_tails(
+    connection: &mut Connection,
+    root: &Path,
+) -> Result<usize> {
+    seal_all_open_tails_with_limit(
+        connection,
+        root,
+        SEAL_BATCH_LIMIT,
+        SESSION_LOG_DICT_MIN_RAW_BYTES,
+    )
+}
+
+pub(super) fn seal_all_open_tails_with_limit(
+    connection: &mut Connection,
+    root: &Path,
+    batch_limit: usize,
+    min_raw_bytes: usize,
+) -> Result<usize> {
     let mut total_sealed = 0_usize;
     let mut after = String::new();
     let max_id = i64::try_from(rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES)
         .expect("identifier bound fits SQLite INTEGER");
+    let limit =
+        i64::try_from(batch_limit.clamp(1, SEAL_BATCH_LIMIT)).expect("bounded seal batch limit");
     loop {
         let batch_ids: Vec<SessionId> = {
             let mut stmt = connection
@@ -1836,11 +2175,11 @@ pub(super) fn seal_all_open_tails(connection: &mut Connection, root: &Path) -> R
                        AND substr(log_blob, 1, 4) != X'00000000'
                        AND session_id > ?1
                      ORDER BY session_id
-                     LIMIT 64",
+                     LIMIT ?3",
                 )
                 .map_err(sql_error)?;
             let mut rows = stmt
-                .query(params![after.as_str(), max_id])
+                .query(params![after.as_str(), max_id, limit])
                 .map_err(sql_error)?;
             let mut out = Vec::new();
             while let Some(row) = rows.next().map_err(sql_error)? {
@@ -1868,13 +2207,16 @@ pub(super) fn seal_all_open_tails(connection: &mut Connection, root: &Path) -> R
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(sql_error)?;
+        let mut pending_writes = Vec::with_capacity(batch_ids.len());
         let mut batch_sealed = 0_usize;
         for session_id in &batch_ids {
-            if seal_one_session_in_tx(&tx, root, session_id, &mut journal)? {
+            if let Some(write) = prepare_seal_one_session_in_tx(&tx, session_id, min_raw_bytes)? {
                 batch_sealed += 1;
+                pending_writes.push(write);
             }
         }
         if batch_sealed > 0 {
+            flush_pending_writes_batched(pending_writes, root, &mut journal)?;
             tx.commit().map_err(sql_error)?;
             journal.commit();
             total_sealed += batch_sealed;

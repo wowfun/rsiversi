@@ -162,9 +162,9 @@ pub(super) fn rewrite_raw_records(
     };
 
     let mut index = state.index;
+    index.tail = TailMeta::default();
     if sync_index {
         index.segments = segments;
-        index.tail = TailMeta::default();
     }
     let encoded_index = encode_session_index(&index).unwrap();
     let mut meta = state.meta;

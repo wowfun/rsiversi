@@ -109,8 +109,22 @@ raw, and level `12` with `session_log_dict.txt` for cold sealed `.log.zst` frame
 protocol keys while isolating large records (`>= 36 KiB`) into dedicated frames. Sealed log
 extensions and newly created checkpoints sync file data and newly created shard
 directory entries before their byte offsets or checkpoint generations commit in
-SQLite; aborted transactions and exclusive reopen reconcile any uncommitted log
-suffix from `sessions/staging`. On clean Store drop on Unix after
+SQLite. Under the writer lease, intent publication writes and syncs a private
+`intent.tmp`, atomically renames it to its final name and syncs the staging directory
+before any log extension. Recovery discards an unpublished temporary file and
+reconciles every published intent. Single-session log extensions stage `<sha256>.intent`, while multi-session
+tail-seal batches (`<= 4,096` sessions per batch) stage one newline-delimited
+`batch.intent`, write and sync `.log.zst` files concurrently through retained
+relative handles shared by all sessions in each shard. At most 16 execution lanes
+write disjoint slices of the batch, including the caller. They then sync deduplicated
+shard directories concurrently before SQLite commit. Clean Store drop seals open
+`tail_frame`s at or above the `4 KiB` raw dictionary-compression threshold into
+level-12 dictionary-compressed `.log.zst` segments while keeping sub-`4 KiB`
+plain-Zstandard `tail_frame`s inline in `sessions.log_blob` (avoiding zero-gain
+tiny `.log.zst` file proliferation and shutdown fsync amplification), whereas
+explicit `compact` and target `purge` seal open `tail_frame`s of any size.
+Aborted transactions and exclusive
+reopen reconcile both intent formats from `sessions/staging`. On clean Store drop on Unix after
 `PRAGMA incremental_vacuum`, `PRAGMA wal_checkpoint(TRUNCATE)`, and closing all
 SQLite connections while still holding the exclusive OS writer lease, if
 `sessions.sqlite3` is a regular file of at most `256 KiB` with no WAL present

@@ -531,7 +531,9 @@ impl Drop for StoreInner {
             && let Some(mut writer) = guard.take()
         {
             if !std::thread::panicking() && writer.is_autocommit() {
-                let sealed = session_log::seal_all_open_tails(&mut writer, &self.root).unwrap_or(0);
+                let sealed =
+                    session_log::seal_dictionary_eligible_open_tails(&mut writer, &self.root)
+                        .unwrap_or(0);
                 let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
                 let drained = session_log::drain_null_operation_reclamations(&writer, &self.root)
                     .unwrap_or(0);
