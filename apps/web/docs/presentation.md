@@ -468,15 +468,20 @@ the preview until a file is selected or the tree is dismissed. Escape returns
 from the tree to the preview. Closing the preview returns focus to the selected
 file. Closing the pane or switching sessions releases its reads and preview.
 
-The Tasks inspector reads scheduled reminders across accessible Sessions and
-workflow runs for the selected Session. Selecting **Scheduled reminders** in
-the sidebar opens the inspector and focuses its close button, including before
-the first Session is created. Each list has its own continuation
-and retry action. An empty scan with a continuation offers the next page.
-Reminders show their delivery state. Calendar reminders also show their cron
-expression and IANA time zone beside the prompt. Workflows show their recorded outcome
-or current phase. Closing the inspector or switching Sessions cancels the
-reads and releases their rows.
+**Scheduled reminders** opens a main workspace and focuses its heading, including
+before the first Session is created. One caller-scoped catalog subscription
+publishes changed pages together on completion and closes when the user leaves. Updating another page keeps existing row elements and keyboard focus.
+The list starts with active rules. Users can switch to paused, ended or all
+rules and search their prompts. Rows show the cadence, delivery state and next
+scheduled time in the reader’s labeled time zone. Calendar rows retain their cron expression and IANA time zone.
+Selecting a row exposes its linked conversation, Run now and confirmed Delete.
+Only a current catalog enables mutations. A failed observation offers Retry.
+New reminder opens the workspace’s blank conversation and appends to its existing draft so the user can describe the reminder.
+When the active or all list is empty, suggested reminders prefill the same draft with the selected task and cadence. Search and status-specific empty results keep the filters in view. Closing the workspace restores focus to its visible launcher or the composer.
+
+The Tasks inspector reads workflow runs for the selected Session. The list
+shows each recorded outcome or current phase and offers continuation and
+retry. Closing the inspector or switching Sessions releases its reads and rows.
 For an attached Session the inspector also subscribes to its background-job
 roster. Live jobs appear first. Finished jobs share a disclosure that starts
 folded while work is running. An empty roster occupies no space. Closing the

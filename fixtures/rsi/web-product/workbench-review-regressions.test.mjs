@@ -54,6 +54,12 @@ const shaV1 = "a".repeat(64);
 
 const rpcLog = [];
 const streams = new Map();
+const scheduleGroup = {position:{session_id:"sess_a"}, archived:false, exhausted:false, reminders:[
+  {rule:{id:"review",prompt:"Send the review notes",active:true,consumed:false,due_ms:1885554000000,
+    recurrence:{kind:"cron",expression:"0 9 * * 1-5",time_zone:"America/New_York"}},executing:false},
+  {rule:{id:"hold",prompt:"Paused review",active:false,consumed:false,recurrence:{kind:"every",interval_ms:3600000}},executing:false},
+  {rule:{id:"once",prompt:"Remind me once",active:false,consumed:true,recurrence:{kind:"once"}},executing:false},
+]};
 let composerSettings = {scope_id:"c".repeat(32), revision:0,
   value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}};
 let graduateCollision = true;
@@ -274,13 +280,17 @@ const mockMux = {
       {status: "available", entry: {session: "pin-id", path: "/older", metadata: {title: "Older pinned conversation"}}},
       {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
     ] : []};
-    if (path.endsWith("/session/scheduled-tasks/4/read")) {
-      if (req === null) return {sessions:[], next:{token:"schedules-cut"}};
-      if (req?.token !== "schedules-cut") throw new Error("Invalid scheduled task cursor");
-      return {next:null, sessions:[{archived:false, exhausted:false, reminders:[
-        {rule:{prompt:"Send the review notes",active:false,consumed:false,recurrence:{kind:"cron",expression:"0 9 * * 1-5",time_zone:"America/New_York"}},executing:false},
-        {rule:{prompt:"Remind me once",active:false,consumed:true,recurrence:{kind:"once"}},executing:false},
-      ]}]};
+    if (path.endsWith("/session/run-scheduled-task/1/mutation")) {
+      if (req.session_id !== "sess_a" || req.id !== "review") throw new Error("Wrong reminder");
+      return true;
+    }
+    if (path.endsWith("/session/delete-scheduled-task/1/mutation")) {
+      if (req.session_id !== "sess_a" || req.id !== "review") throw new Error("Wrong reminder");
+      scheduleGroup.reminders = scheduleGroup.reminders.filter(({rule}) => rule.id !== req.id);
+      const stream = [...streams.values()].find(s => s.path.endsWith("/scheduled-tasks-observe/4/stream"));
+      stream.handlers.onItem({kind:"page", index:0, sessions:[scheduleGroup]});
+      stream.handlers.onItem({kind:"complete", pages:1});
+      return true;
     }
     if (path.endsWith("/session/list-workflows/2/read")) {
       if (req.input?.limit !== 16 || req.input?.cursor !== null) throw new Error("Invalid workflow history request");
@@ -505,6 +515,10 @@ const mockMux = {
         ? \`surf:\${req.session_id}\`
         : \`\${path}:\${JSON.stringify(req)}\`;
     streams.set(key, { path, req, handlers });
+    if (path.endsWith("/session/scheduled-tasks-observe/4/stream")) queueMicrotask(() => {
+      handlers.onItem({kind:"page",index:0,sessions:[scheduleGroup]});
+      handlers.onItem({kind:"complete",pages:1});
+    });
     if (path.includes("settings/observe/")) queueMicrotask(() => handlers.onItem(composerSettings));
     if (path.includes("workspace-plugins/observe")) queueMicrotask(() => handlers.onItem(workspaceInventory(req.workspace_id)));
     return () => streams.delete(key);
@@ -854,18 +868,93 @@ window.__E2E__ = {
     assert.equal((await newSessionButton.boundingBox()).width, 36);
     assert.equal(await newSessionButton.locator('kbd:visible').count(), 0);
     const remindersLabel = locale === 'en' ? 'Scheduled reminders' : '计划提醒';
-    assert.equal(await left.getByRole('button', {name:remindersLabel, exact:true}).getAttribute('aria-controls'), 'rsi-inspector');
+    assert.equal(await left.getByRole('button', {name:remindersLabel, exact:true}).getAttribute('aria-controls'), 'rsi-main-panel');
     await page.setViewportSize({ width: 767, height: 844 });
     await left.waitFor({ state: 'hidden' });
     await page.locator('[data-action="toggle-navigation"]').click();
     await left.waitFor({ state: 'visible' });
     await left.getByRole('button', {name:remindersLabel, exact:true}).press('Enter');
     await left.waitFor({ state: 'hidden' });
-    await page.getByRole('region', {name:remindersLabel}).waitFor();
-    const closeTasks = page.locator('#rsi-inspector .rsi-dock-header button');
-    assert(await closeTasks.evaluate(button => button === document.activeElement));
-    await closeTasks.press('Enter');
-    await page.locator('#rsi-inspector').waitFor({state:'hidden'});
+    {
+      const catalog = page.getByRole('main', {name:remindersLabel});
+      const heading = catalog.getByRole('heading', {level:1, name:remindersLabel});
+      assert(await heading.evaluate(el => el === document.activeElement));
+      const action = name => catalog.locator('[data-action="' + name + '"]');
+      const row = action('select-reminder');
+      await row.getByText('Send the review notes').waitFor();
+      assert.match(await row.innerText(), /0 9 \* \* 1-5 · America\/New_York/);
+      await row.focus();
+      const stable = await row.evaluate(el => {
+        const observer = new MutationObserver(() => {});
+        observer.observe(el, {subtree:true, characterData:true, childList:true});
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+        const group = {position:{session_id:'other'},archived:false,exhausted:false,reminders:[{executing:false,
+          rule:{id:'review',active:true,consumed:false,prompt:'Other conversation',due_ms:1885554000000,recurrence:{kind:'once'}}}]};
+        stream.handlers.onItem({kind:'page',index:1,sessions:[group]});
+        stream.handlers.onItem({kind:'complete',pages:2});
+        stream.handlers.onItem({kind:'complete',pages:1});
+        const result = {connected:el.isConnected, focused:document.activeElement === el, mutations:observer.takeRecords().length};
+        observer.disconnect();
+        return result;
+      });
+      assert.deepEqual(stable, {connected:true, focused:true, mutations:0});
+      await action('filter-paused').click();
+      await row.getByText('Paused review').waitFor();
+      await action('filter-ended').click();
+      await row.getByText('Remind me once').waitFor();
+      await action('filter-all').click();
+      const searchReminders = catalog.getByRole('searchbox');
+      await searchReminders.fill('REVIEW NOTES');
+      assert.equal(await row.count(), 1);
+      await page.setViewportSize({width:390,height:844});
+      await row.press('Enter');
+      const reminderDetail = catalog.locator('#rsi-reminder-detail');
+      assert(await reminderDetail.getByRole('heading').evaluate(el => el === document.activeElement));
+      await action('run-reminder').click();
+      await reminderDetail.getByText(locale === 'en' ? 'Queued in the linked conversation.' : '已加入关联对话的队列。').waitFor();
+      await action('delete-reminder').click();
+      await action('cancel-delete-reminder').press('Escape');
+      assert(await action('delete-reminder').evaluate(el => el === document.activeElement));
+      if (process.env.RSI_WEB_REPORT) {
+        await mkdir(process.env.RSI_WEB_REPORT,{recursive:true});
+        await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'reminder-detail-' + locale + '.png')});
+      }
+      await action('delete-reminder').press('Escape');
+      assert(await row.evaluate(el => el === document.activeElement));
+      await searchReminders.fill('');
+      await page.setViewportSize({width:1200,height:844});
+      await row.filter({hasText:'Send the review notes'}).click();
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'reminder-workspace-' + locale + '.png')});
+      await action('delete-reminder').click();
+      await action('confirm-delete-reminder').click();
+      assert(await reminderDetail.isHidden());
+      assert.equal(await row.count(), 2);
+      await page.evaluate(() => {
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+        stream.handlers.onItem({kind:'page',index:0,sessions:[]});
+      });
+      await searchReminders.fill('paused');
+      assert.equal(await row.count(), 1, 'unpublished catalog pages do not affect search');
+      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'))
+        .handlers.onItem({kind:'complete',pages:0}));
+      assert.equal(await row.count(), 0, 'completion truncates prior pages');
+      await page.evaluate(() => [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'))
+        .handlers.onError(new Error('Catalog disconnected')));
+      await catalog.getByText('Catalog disconnected').waitFor();
+      await action('retry-schedules').click();
+      await row.getByText('Paused review').waitFor();
+      await searchReminders.fill('');
+      await action('filter-active').click();
+      const suggested = catalog.locator('[data-template="brief"]');
+      await suggested.click();
+      const seeded = await page.locator('textarea[name="prompt"]').inputValue();
+      assert(seeded.includes(locale === 'en' ? 'Weekdays at 09:00' : '工作日 09:00'));
+      await page.locator('textarea[name="prompt"]').fill('');
+      await left.getByRole('button', {name:remindersLabel, exact:true}).click();
+      await action('close-schedules').click();
+      await left.locator('[data-session-id="sess_a"] .rsi-session-title').click();
+      assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/scheduled-tasks-observe/')).length), 0);
+    }
     await page.setViewportSize({ width: 390, height: 844 });
 
     const writes = await page.evaluate(async () => {
@@ -1387,18 +1476,9 @@ window.__E2E__ = {
     assert.equal(await page.locator('[data-section="background-jobs"]').evaluate(el => el === document.activeElement), true);
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s =>
       s.path.endsWith('/session/surface-observe/4/stream') && s.req.input.sources === 40).length), 1);
-    const schedules = page.getByRole('region', {name:locale === 'en' ? 'Scheduled reminders' : '计划提醒'});
     const workflows = page.getByRole('region', {name:locale === 'en' ? 'Conversation workflows' : '会话工作流'});
     await workflows.getByText('Workflow history is unavailable').waitFor();
-    await schedules.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).click();
-    await schedules.getByText('Send the review notes').waitFor();
-    await schedules.getByText('0 9 * * 1-5 · America/New_York', {exact:true}).waitFor();
-    await schedules.getByText(locale === 'en' ? 'Paused' : '已暂停', {exact:true}).waitFor();
-    await schedules.getByText(locale === 'en' ? 'Delivered' : '已送达', {exact:true}).waitFor();
-    if (process.env.RSI_WEB_REPORT) {
-      await schedules.screenshot({path:join(process.env.RSI_WEB_REPORT, 'calendar-reminders-' + locale + '.png')});
-    }
-    assert.equal(await schedules.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'}).evaluate(el => el === document.activeElement), true);
+    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/scheduled-tasks-observe/')).length), 0);
     await page.evaluate(() => { window.__E2E__.retryWorkflowList = true; });
     await workflows.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'}).click();
     await workflows.getByText('Review notes').waitFor();
@@ -2390,8 +2470,8 @@ async function checkSidebarPanels(context, origin, locale) {
     const anchor = await more.boundingBox();
     assert.equal(popup.y, anchor.y + anchor.height + 4);
     await schedule.click();
-    assert(await focused(page.locator('.rsi-dock-header button').first()));
-    await page.locator('.rsi-dock-header button').first().click();
+    assert(await focused(page.locator('#rsi-schedules-title')));
+    await action('close-schedules').click();
     if (!await more.isVisible()) await nav.click();
     await more.click();
     await action('browse-plugins').click();
@@ -2399,6 +2479,13 @@ async function checkSidebarPanels(context, origin, locale) {
     await action('close-plugins').click();
     const prompt = page.locator('textarea[name="prompt"]');
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
+    await prompt.fill('Existing draft');
+    await nav.click();
+    await more.click();
+    await schedule.click();
+    await action('new-reminder').click();
+    assert.equal(await prompt.inputValue(), 'Existing draft\n\n' + (locale === 'en' ? 'Remind me to ' : '提醒我'));
+    assert(await focused(prompt));
     await prompt.fill('Existing draft');
     await nav.click();
     await more.click();
@@ -2487,7 +2574,7 @@ async function checkSidebarPanels(context, origin, locale) {
     await page.keyboard.press('End');
     assert(await focused(menu.getByRole('menuitem', {name:'Open reminders'})));
     await page.keyboard.press('Enter');
-    assert(await focused(page.locator('.rsi-dock-header button').first()));
+    assert(await focused(page.locator('#rsi-schedules-title')));
     await page.evaluate(() => window.__panelAction.removePeer());
   } finally {
     await page.close();

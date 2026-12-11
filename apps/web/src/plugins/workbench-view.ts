@@ -28,6 +28,7 @@ import { sidebarPanels } from "./sidebar-panels.ts";
 import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { createGoalBar } from "./goal-bar.ts";
+import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations } from "../models/session-observations.ts";
 import { renderReviewLines } from "./review-lines.ts";
@@ -189,11 +190,11 @@ export function mountWorkbenchApp(
   const mainArea = doc.createElement("main");
   mainArea.className = "rsi-pane-main";
 
-  const pluginArea = doc.createElement("main");
-  pluginArea.className = "rsi-pane-main rsi-plugins";
-  pluginArea.setAttribute("aria-labelledby", "rsi-plugins-title");
-  pluginArea.hidden = true;
-  let pluginWorkspace: ReturnType<typeof mountPluginWorkspace> | undefined;
+  const panelArea = doc.createElement("main");
+  panelArea.id = "rsi-main-panel";
+  panelArea.className = "rsi-pane-main";
+  panelArea.hidden = true;
+  let activePanel: {opener: HTMLButtonElement; dispose(): void; showInstalled?(): void} | undefined;
 
   const rightAside = doc.createElement("aside");
   rightAside.id = "rsi-inspector";
@@ -211,7 +212,7 @@ export function mountWorkbenchApp(
   const bottom = singleRootSlot(slots, "shell.bottom", doc.createElement("div"));
   const panes = doc.createElement("div");
   panes.className = "rsi-workbench-panes";
-  panes.append(leftAside, mainArea, pluginArea, inspectorSize.divider, rightAside);
+  panes.append(leftAside, mainArea, panelArea, inspectorSize.divider, rightAside);
   shell.append(panes, bottom.element, drawerScrim, overlayOutlet);
   root.replaceChildren(shell);
   bottom.show(true);
@@ -237,7 +238,7 @@ export function mountWorkbenchApp(
   }
   function renameActiveSession() {
     const {activeSessionId} = controller.store.getSnapshot();
-    if (!activeSessionId || activeSummary()?.draftKind || !pluginArea.hidden) {
+    if (!activeSessionId || activeSummary()?.draftKind || !panelArea.hidden) {
       controller.store.setState(s => ({...s, lastError: t("rename.unavailable")}));
       return;
     }
@@ -846,7 +847,7 @@ export function mountWorkbenchApp(
 
   const composerAddressable = () =>
     composerForm.isConnected &&
-    pluginArea.hidden &&
+    panelArea.hidden &&
     !root.querySelector("dialog[open]");
 
   let composerDragDepth = 0;
@@ -1119,13 +1120,13 @@ export function mountWorkbenchApp(
   const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
-    else if (pluginArea.hidden) promptInput.focus();
-    else pluginArea.querySelector<HTMLElement>("h1")?.focus();
+    else if (panelArea.hidden) promptInput.focus();
+    else panelArea.querySelector<HTMLElement>("h1")?.focus();
   });
   const removePluginSettingsLink = registerPluginSettingsLink(slots, () => {
     settingsDialog.close();
-    pluginWorkspace?.showInstalled();
-    openPlugins();
+    openPanel("plugins");
+    activePanel?.showInstalled?.();
   });
 
   modelButton.addEventListener("click", () => {
@@ -1140,32 +1141,52 @@ export function mountWorkbenchApp(
   });
 
   function showConversation(focus = false) {
-    if (pluginArea.hidden) return;
-    pluginWorkspace?.dispose();
-    pluginWorkspace = undefined;
-    pluginArea.hidden = true;
+    if (!activePanel) return;
+    const {opener, dispose} = activePanel;
+    dispose();
+    activePanel = undefined;
+    opener.removeAttribute("aria-current");
+    panelArea.hidden = true;
     mainArea.hidden = false;
     heroMark.show(mainArea.classList.contains("rsi-new-conversation"));
-    shell.classList.remove("is-managing-plugins");
-    panels.plugins.removeAttribute("aria-current");
     workspaceBrowser.updateSelection();
-    const opener = leftAside.querySelector<HTMLButtonElement>('[data-action="open-plugins"]');
-    if (focus) (leftAside.hidden ? promptInput : opener ?? promptInput).focus();
+    renderRightDock();
+    if (focus) (opener.checkVisibility() ? opener : panels.more.checkVisibility() ? panels.more : promptInput).focus();
   }
-  function openPlugins() {
-    if (!pluginArea.hidden) {
-      if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-      pluginArea.querySelector("h1")?.focus();
+  function openPanel(kind: "plugins" | "schedules") {
+    const opener = panels[kind];
+    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
+    if (activePanel?.opener === opener) {
+      panelArea.querySelector("h1")?.focus();
       return;
     }
+    activePanel?.dispose();
+    activePanel?.opener.removeAttribute("aria-current");
     mainArea.hidden = true;
     heroMark.show(false);
-    pluginArea.hidden = false;
-    shell.classList.add("is-managing-plugins");
-    panels.plugins.setAttribute("aria-current", "page");
+    panelArea.className = "rsi-pane-main rsi-" + kind;
+    panelArea.setAttribute("aria-labelledby", "rsi-" + kind + "-title");
+    panelArea.hidden = false;
+    opener.setAttribute("aria-current", "page");
     workspaceBrowser.updateSelection();
+    renderRightDock();
+    const close = () => showConversation(true);
+    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, close)
+      : mountScheduleWorkspace(panelArea, controller.mux, close, startDraftWith, id => {
+        showConversation();
+        void controller.selectSession(id);
+        promptInput.focus();
+      });
+    activePanel = {opener, ...mounted};
+  }
+  function startDraftWith(prompt: string) {
+    showConversation();
+    const state = controller.store.getSnapshot();
+    if (state.activeSessionId) controller.selectWorkspace(state.activeWorkspaceId, "blank");
+    const draft = controller.store.getSnapshot().draft.text;
+    setDraft((draft ? draft + "\n\n" : "") + prompt);
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-    pluginWorkspace = mountPluginWorkspace(pluginArea, controller, () => showConversation(true));
+    promptInput.focus();
   }
   function startSession() {
     showConversation();
@@ -1187,7 +1208,7 @@ export function mountWorkbenchApp(
   }
   const renderDrawerScrim = () => {
     const dockState = dock.store.getSnapshot();
-    const open = dockState.isCompactViewport && (dockState.leftOpen || (pluginArea.hidden && dockState.rightOpen));
+    const open = dockState.isCompactViewport && (dockState.leftOpen || (panelArea.hidden && dockState.rightOpen));
     if (drawerScrim.hidden === !open) return;
     drawerScrim.hidden = !open;
     bottom.element.inert = open;
@@ -1215,20 +1236,9 @@ export function mountWorkbenchApp(
   const workspaceBrowser = createWorkspaceBrowser(doc, controller, () => {
     showConversation();
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-  }, archive, () => Boolean(pluginArea.hidden));
-  const panels = sidebarPanels(doc, slots, openPlugins, () => {
-    showConversation();
-    dock.selectRightTab({kind: "builtin", tab: "tasks"});
-    rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
-  }, () => {
-    showConversation();
-    const state = controller.store.getSnapshot();
-    if (state.activeSessionId) controller.selectWorkspace(state.activeWorkspaceId, "blank");
-    const draft = controller.store.getSnapshot().draft.text;
-    setDraft((draft ? draft + "\n\n" : "") + t("nav.pluginPrompt"));
-    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-    promptInput.focus();
-  }, rightAside.id);
+  }, archive, () => Boolean(panelArea.hidden));
+  const panels = sidebarPanels(doc, slots, () => openPanel("plugins"), () => openPanel("schedules"),
+    () => startDraftWith(t("nav.pluginPrompt")), panelArea.id);
   const connBadge = doc.createElement("span");
   connBadge.className = "rsi-status-dot";
   function showConnection(connected: boolean) {
@@ -3018,7 +3028,8 @@ export function mountWorkbenchApp(
   const renderRightDock = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
-    rightAside.hidden = !dockState.rightOpen;
+    const rightVisible = panelArea.hidden && dockState.rightOpen;
+    rightAside.hidden = !rightVisible;
     rightAside.classList.toggle("is-floating", dockState.rightOpen && dockState.floatMode);
     rightAside.classList.toggle("is-fullscreen", dockState.rightOpen && dockState.fullscreen);
     if (dockState.rightOpen && dockState.floatMode) {
@@ -3037,7 +3048,7 @@ export function mountWorkbenchApp(
     renderDrawerScrim();
 
     const structureKey = [
-      dockState.rightOpen ? "1" : "0",
+      rightVisible ? "1" : "0",
       rightDockTabDatasetValue(dockState.rightTab),
       dockState.secondaryTab ? rightDockTabDatasetValue(dockState.secondaryTab) : "",
       dockState.splitRatio.toFixed(3),
@@ -3051,7 +3062,7 @@ export function mountWorkbenchApp(
 
     if (readPane) {
       if (
-        dockState.rightOpen &&
+        rightVisible &&
         dockState.rightTab.kind === "builtin" &&
         dockState.rightTab.tab === readPane.tab &&
         readPane.sessionId === state.activeSessionId &&
@@ -3068,7 +3079,7 @@ export function mountWorkbenchApp(
       secondaryDispose = undefined;
     }
     lastRightDockStructure = structureKey;
-    if (!dockState.rightOpen) {
+    if (!rightVisible) {
       unmountRightPlugin();
       rightAside.replaceChildren();
       return;
@@ -3697,7 +3708,7 @@ export function mountWorkbenchApp(
       allowInInput: true,
       handler: () => {
         const target = activeSummary();
-        if (pluginArea.hidden && target && target.draftKind !== "local" && controller.store.getSnapshot().canArchive) void archive(target);
+        if (panelArea.hidden && target && target.draftKind !== "local" && controller.store.getSnapshot().canArchive) void archive(target);
         else controller.store.setState(s => ({...s, lastError:t("archive.unavailable")}));
       },
     });
@@ -3717,7 +3728,7 @@ export function mountWorkbenchApp(
       alias: () => t("openIn.alias"),
       defaults: desktopAndWebWinMac("Mod+Alt+KeyO", "Mod+Shift+KeyO"),
       allowInInput: true,
-      available: () => pluginArea.hidden === true,
+      available: () => panelArea.hidden === true,
       handler: sessionOpenInApp.openSelected,
     });
     shortcuts.register({
@@ -3727,7 +3738,7 @@ export function mountWorkbenchApp(
       alias: () => t("shortcuts.rightAlias"),
       defaults: desktopAndWebWinMac("Mod+Alt+KeyB", "Mod+Shift+KeyB"),
       allowInInput: true,
-      handler: () => { if (pluginArea.hidden) toggleInspector(); },
+      handler: () => { if (panelArea.hidden) toggleInspector(); },
     });
     shortcuts.register({
       id: "new-browser-tab",
@@ -3736,7 +3747,7 @@ export function mountWorkbenchApp(
       defaults: SIDEBAR_BROWSER_SHORTCUT_DEFAULTS,
       allowInInput: true,
       handler: () => {
-        if (!pluginArea.hidden || !browserFeatureEnabled) return;
+        if (!panelArea.hidden || !browserFeatureEnabled) return;
         const id = dock.openBrowserTab();
         mountedBrowsers.get(id)?.handle.focusAddress();
       },
@@ -3749,7 +3760,7 @@ export function mountWorkbenchApp(
       defaults: desktopAndWebWinMac("Mod+KeyP", "Mod+Alt+KeyP"),
       allowInInput: true,
       handler: () => {
-        if (!pluginArea.hidden) return;
+        if (!panelArea.hidden) return;
         if (!controller.store.getSnapshot().activeSessionId) {
           controller.store.setState(s => ({...s, lastError:t("files.session")}));
           return;
@@ -3832,7 +3843,7 @@ export function mountWorkbenchApp(
       allowInInput: true,
       handler: () => {
         const state = dock.store.getSnapshot();
-        if (!pluginArea.hidden && !(state.isCompactViewport && state.leftOpen)) showConversation(true);
+        if (!panelArea.hidden && !(state.isCompactViewport && state.leftOpen)) showConversation(true);
         else dock.closeCompactDrawers();
       },
     });
@@ -3938,7 +3949,7 @@ export function mountWorkbenchApp(
       unsubComposer();
       unsubDisplay();
       unsubReferences();
-      pluginWorkspace?.dispose();
+      activePanel?.dispose();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();
       unsubscribeObservations?.();

@@ -251,13 +251,16 @@ try {
   await preview.getByRole('button', {name:'Close file preview'}).click();
   await chooseConversationAction(page, '[data-dock-tab="files"]');
   await chooseConversationAction(page, '[data-dock-tab="tasks"]');
-  await page.getByRole('region', {name:'Scheduled reminders'}).getByText('No scheduled reminders').waitFor();
   await page.getByRole('region', {name:'Conversation workflows'}).getByText('No workflow runs in this conversation').waitFor();
   const jobs = page.locator('[data-section="background-jobs"][aria-busy="false"]');
   await jobs.waitFor({state:'attached'});
   assert.equal(await jobs.isHidden(), true, 'The Host acknowledged an empty background job roster');
   await page.screenshot({path:join(report,'live-task-catalog.png')});
   await chooseConversationAction(page, '[data-dock-tab="tasks"]');
+  await page.locator('[data-action="open-schedules"]').click();
+  await page.getByRole('main',{name:'Scheduled reminders'}).getByText('No active reminders').waitFor();
+  await page.screenshot({path:join(report,'live-schedule-workspace.png')});
+  await page.locator('[data-action="close-schedules"]').click();
   await page.locator('[data-action="search-history"]').click();
   const search = page.locator('dialog.rsi-history-search');
   const query = search.getByRole('searchbox');

@@ -4,7 +4,7 @@ import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 
 export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: () => void, openSchedules: () => void,
-  createPluginDraft: () => void, inspectorId: string) {
+  createPluginDraft: () => void, panelId: string) {
   const root = doc.createElement("div");
   root.className = "rsi-panel-list";
   const choices = doc.createElement("div");
@@ -31,7 +31,8 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
   }
   const plugins = action("open-plugins", "plugins", openPlugins);
   const schedule = action("open-schedules", "clock", openSchedules);
-  schedule.setAttribute("aria-controls", inspectorId);
+  plugins.setAttribute("aria-controls", panelId);
+  schedule.setAttribute("aria-controls", panelId);
   const more = action("more-panels", "apps-add");
   more.setAttribute("aria-haspopup", "menu");
   more.popoverTargetElement = choices;
@@ -146,5 +147,5 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     labelPin();
   }
   localize();
-  return {root, plugins, localize, unmountActions: () => showActions(undefined)};
+  return {root, plugins, schedules: schedule, more, localize, unmountActions: () => showActions(undefined)};
 }

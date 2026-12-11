@@ -3189,8 +3189,52 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-tool-output li + li, .rsi-tool-output a + p { margin-block-start: 4px; }
 
-.is-managing-plugins :is(.rsi-pane-right, .rsi-inspector-divider) { display: none; }
-[data-action="open-plugins"][aria-current="page"] { background: var(--rsi-surface-muted); }
+.rsi-panel-list button[aria-current="page"] { background: var(--rsi-surface-muted); }
+.rsi-schedules { flex-direction: row; }
+.rsi-schedule-list-pane { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter: stable; }
+.rsi-schedule-column { max-width: 1056px; margin-inline: auto; padding: 28px clamp(20px, 4vw, 48px) 48px; }
+.rsi-schedule-column header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+.rsi-schedule-column h1 { margin: 0; flex: 1; font-size: 1.4rem; font-weight: 600; }
+.rsi-schedules [data-action="new-reminder"] { background: var(--rsi-text); color: var(--rsi-surface); }
+.rsi-schedule-filters { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 14px; }
+.rsi-schedule-filters button { padding: 6px 12px; border-radius: 6px; color: var(--rsi-text-muted); }
+.rsi-schedule-filters [aria-pressed="true"] { background: var(--rsi-surface-muted); color: var(--rsi-text); font-weight: 600; }
+.rsi-schedule-search { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 8px; }
+.rsi-schedule-search:focus-within { outline: 2px solid var(--rsi-accent); }
+.rsi-schedule-search input { width: 100%; min-width: 0; background: transparent; color: inherit; border: 0; outline: none; font: inherit; }
+.rsi-schedule-search .rsi-icon, .rsi-schedule-row .rsi-icon { flex: none; color: var(--rsi-text-muted); }
+.rsi-schedule-column > [role="status"] { margin: 28px 0 12px; color: var(--rsi-text-muted); }
+.rsi-schedule-rows { list-style: none; margin: 12px 0; padding: 0; }
+.rsi-schedule-row { display: flex; width: 100%; align-items: flex-start; gap: 12px; padding: 12px; border: 0; border-bottom: 1px solid var(--rsi-border); background: transparent; color: inherit; text-align: start; font: inherit; cursor: pointer; }
+.rsi-schedule-row:is(:hover, [aria-current="true"]) { background: var(--rsi-surface-muted); }
+.rsi-schedule-row strong, .rsi-schedule-row small { display: block; overflow-wrap: anywhere; }
+.rsi-schedule-row small { margin-top: 4px; color: var(--rsi-text-muted); }
+.rsi-schedule-detail { flex: 0 0 min(40%, 420px); min-width: 0; overflow: auto; padding: 24px; border-inline-start: 1px solid var(--rsi-border); }
+.rsi-schedule-detail h2 { font-size: 1.15rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rsi-schedule-detail p { overflow-wrap: anywhere; }
+.rsi-schedule-detail .rsi-btn { margin: 0 6px 8px 0; }
+@container (max-width: 680px) {
+  .rsi-schedule-list-pane:has(+ .rsi-schedule-detail:not([hidden])) { display: none; }
+  .rsi-schedule-detail { flex-basis: 100%; border: 0; }
+}
+.rsi-schedule-empty-glyph { display: block; width: 68px; height: 68px; margin: 70px auto 0; color: var(--rsi-border); }
+.rsi-schedule-column > .rsi-schedule-empty { margin: 22px auto 64px; text-align: center; }
+.rsi-schedule-presets h2 { margin: 8px 12px; font-size: 0.9rem; font-weight: 500; color: var(--rsi-text-muted); }
+.rsi-schedule-presets ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; list-style: none; padding: 0; margin: 0; }
+.rsi-schedule-presets button { display: flex; align-items: flex-start; gap: 14px; width: 100%; padding: 12px; text-align: start; }
+.rsi-schedule-presets button > .rsi-icon { box-sizing: content-box; width: 18px; height: 18px; padding: 11px; border-radius: 8px; color: var(--rsi-accent); background: var(--rsi-surface-muted); flex: none; }
+.rsi-schedule-presets button > span { display: grid; gap: 4px; white-space: normal; }
+.rsi-schedule-presets button > span > span, .rsi-schedule-presets small { color: var(--rsi-text-muted); }
+.rsi-schedule-presets small { display: flex; align-items: center; gap: 5px; }
+.rsi-schedule-presets small .rsi-icon { width: 14px; height: 14px; }
+@container (max-width: 680px) {
+  .rsi-schedule-presets ul { grid-template-columns: 1fr; }
+  .rsi-schedule-empty-glyph { margin-top: 36px; }
+  .rsi-schedule-column > .rsi-schedule-empty { margin-bottom: 36px; }
+}
+@media (pointer: coarse) {
+  .rsi-schedules button { min-height: 44px; }
+}
 .rsi-plugins > header, .rsi-plugins-tabs, .rsi-plugins-content > section, .rsi-plugin-notice {
   width: min(100%, 960px);
   margin-inline: auto;
