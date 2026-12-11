@@ -655,6 +655,36 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     assert_eq!(matches.len(), 10);
     assert!(next.is_none());
 
+    fixture.gets.store(0, Ordering::SeqCst);
+    let Reply::Progress {
+        progress,
+        sources,
+        next,
+    } = owner
+        .execute_query(
+            authority.clone(),
+            Request::Reset {
+                scope: QueryScope::Workspace {
+                    workspace: WorkspaceKey::from_coordinates(&coordinates),
+                },
+                after: None,
+            },
+            &stop,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected reset page")
+    };
+    assert_eq!(sources.len(), 64);
+    assert!(next.is_some());
+    assert!(sources.iter().all(|source| source.coverage.indexed_through == "0"));
+    assert_eq!(progress.pending_sources, 64);
+    assert_eq!(
+        fixture.gets.load(Ordering::SeqCst), 1,
+        "reset resolves its workspace once"
+    );
+
     // 3. Post-revocation invisibility: revoking execution admission hides all 1,000 previously indexed hits!
     fixture.revoked.cancel();
     let Reply::Matches {

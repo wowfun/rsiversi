@@ -262,25 +262,17 @@ fn valid(connection: &Connection) -> Result<String> {
 fn source_match(key: &str) -> String {
     format!("source : \"{}\"", key.replace('"', "\"\""))
 }
-fn clear_source(db: &mut Database, key: &str, stop: &CancellationToken) -> Result<()> {
-    let next = generation()?;
-    let state_key = source_state_key(key);
-    let tx = db.connection.transaction().map_err(sql)?;
-    tx.execute("DELETE FROM state WHERE key=?1", [&state_key])
-        .map_err(sql)?;
-    bump_meta(&tx, Some(&next))?;
-    tx.commit().map_err(sql)?;
-    db.generation = next;
+fn clear_documents(db: &mut Database, filter: &str, stop: &CancellationToken) -> Result<()> {
     loop {
         check(stop)?;
         budget(&mut db.connection, stop.clone())?;
         let tx = db.connection.transaction().map_err(sql)?;
         let deleted = tx.execute(
             "DELETE FROM documents WHERE rowid IN (SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 128)",
-            [source_match(key)],
+            [filter],
         ).map_err(sql)?;
         tx.commit().map_err(sql)?;
-        if deleted == 0 {
+        if deleted < 128 {
             return Ok(());
         }
     }
@@ -471,7 +463,7 @@ impl Cache {
     ) -> Result<Reply> {
         self.run(stop.clone(),move|db|{
         let actual=load(&db.connection,&key,previous.source.clone())?;if actual!=previous{return Err(invalid("history progress changed"));}
-        if previous.indexed_through=="0" && db.connection.query_row("SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 1",[source_match(&key)],|row|row.get::<_,i64>(0)).optional().map_err(sql)?.is_some() {clear_source(db,&key,&stop)?;budget(&mut db.connection,stop.clone())?;}
+        if previous.indexed_through=="0" && db.connection.query_row("SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 1",[source_match(&key)],|row|row.get::<_,i64>(0)).optional().map_err(sql)?.is_some() {clear_documents(db,&source_match(&key),&stop)?;budget(&mut db.connection,stop.clone())?;}
         let has_documents = !batch.documents.is_empty();
         let tx=db.connection.transaction().map_err(sql)?;
         for document in batch.documents {tx.execute("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)",params![document.text,key,document.metadata_json]).map_err(sql)?;}
@@ -545,7 +537,7 @@ impl Cache {
                     read_tx.commit().map_err(sql)?;
                 }
                 for source_key in dirty_keys {
-                    clear_source(db, &source_key, &stop)?;
+                    clear_documents(db, &source_match(&source_key), &stop)?;
                     budget(&mut db.connection, stop.clone())?;
                 }
             }
@@ -642,11 +634,36 @@ impl Cache {
         source: ReferenceSource,
         stop: CancellationToken,
     ) -> Result<Reply> {
+        self.rebuild_sources(vec![key], stop).await?;
+        Ok(Reply::Coverage {
+            coverage: initial(source),
+        })
+    }
+
+    pub async fn rebuild_sources(&self, keys: Vec<String>, stop: CancellationToken) -> Result<()> {
+        if keys.is_empty() {
+            return Ok(());
+        }
         self.run(stop.clone(), move |db| {
-            clear_source(db, &key, &stop)?;
-            Ok(Reply::Coverage {
-                coverage: initial(source),
-            })
+            let next = generation()?;
+            let tx = db.connection.transaction().map_err(sql)?;
+            {
+                let mut delete = tx
+                    .prepare_cached("DELETE FROM state WHERE key=?1")
+                    .map_err(sql)?;
+                for key in &keys {
+                    delete.execute([source_state_key(key)]).map_err(sql)?;
+                }
+            }
+            bump_meta(&tx, Some(&next))?;
+            tx.commit().map_err(sql)?;
+            db.generation = next;
+            let filter = keys
+                .iter()
+                .map(|key| source_match(key))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            clear_documents(db, &filter, &stop)
         })
         .await
     }

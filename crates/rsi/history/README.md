@@ -38,8 +38,10 @@ dedicated directory.
 Source identity participates in the FTS index, so narrow scoped searches (`<= 16`
 admitted sources) and resets do not scan unrelated documents, while large-catalog
 queries (`> 16` admitted sources) match `body` directly and filter admitted
-sources in memory instead of constructing a multi-hundred-way FTS5 `OR` union. A reset first invalidates coverage and cursors,
-then commits deletion in batches of at most 128 documents, each with its own VM
+sources in memory instead of constructing a multi-hundred-way FTS5 `OR` union. A workspace reset uses the
+source identities resolved in its current admitted visibility page. One transaction
+invalidates coverage for the selected sources and changes the cursor generation.
+The worker then commits deletion in batches of at most 128 documents, each with its own VM
 budget and cancellation check. Interrupted cleanup remains hidden and resumes
 before the next indexing batch; it cannot publish old documents as new coverage.
 A batch with no documents and unchanged coverage performs no cache publication

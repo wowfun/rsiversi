@@ -428,22 +428,21 @@ impl ProductHistorySearch {
         };
         if let Request::Reset { after, .. } = &request {
             let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
-            for (source_key, status) in sources
+            let mut keys = Vec::new();
+            for ((key, status), owner) in sources
                 .iter_mut()
-                .filter(|(k, _)| after.as_ref().is_none_or(|a| k.as_str() > a.as_str()))
+                .zip(&owners)
+                .filter(|((key, _), _)| after.as_ref().is_none_or(|a| key > a))
                 .take(64)
             {
-                check(stop)?;
-                let source = self.authorize(&authority, &status.scope, stop).await?;
-                let Reply::Coverage { coverage } = self
-                    .cache
-                    .rebuild(source_key.clone(), source.identity, stop.clone())
-                    .await?
-                else {
-                    unreachable!("cache rebuild coverage")
-                };
-                status.coverage = coverage;
+                if owner.protection.is_cancelled() {
+                    return Err(ApiError::Unauthorized);
+                }
+                let _check = authority.admit(self.resolver.as_ref(), &owner.coordinates)?;
+                keys.push(key.clone());
+                status.coverage = cache::initial(owner.identity.clone());
             }
+            self.cache.rebuild_sources(keys, stop.clone()).await?;
         }
         let progress = self.progress(&authority, &range, &sources);
         let reply = match &request {
