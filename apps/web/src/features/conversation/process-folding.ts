@@ -15,6 +15,7 @@ export interface AssembledTurn {
   replySnippet: string;
   userEntries: ConversationEntry[];
   processEntries: ConversationEntry[];
+  subcallsByEffect?: ReadonlyMap<string, ConversationEntry[]>;
   finalAssistantEntry: ConversationEntry | null;
   hasReasoning: boolean;
   hasTool: boolean;
@@ -31,6 +32,7 @@ export interface FoldingPolicy {
 }
 
 export type FoldedChatItem =
+  | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean}
   | {kind: "changed-files"; key: string; turnNumber: number; turnId: string}
   | {
       kind: "entry";
@@ -38,6 +40,7 @@ export type FoldedChatItem =
       turnNumber: number;
       entry: ConversationEntry;
       showReasoningPreview: boolean;
+      nested?: boolean;
     }
   | {
       kind: "turn-fold";
@@ -106,6 +109,7 @@ export function assembleConversationTurns(
     const processEntries: ConversationEntry[] = [];
     let hasReasoning = false;
     let hasTool = false;
+    let subcallsByEffect: Map<string, ConversationEntry[]> | undefined;
     let reasoningPreview = "";
     let stepCount = 0;
     let isStreaming = false;
@@ -122,6 +126,12 @@ export function assembleConversationTurns(
       }
       if (item.role === "tool") {
         hasTool = true;
+        if (item.subcall) {
+          subcallsByEffect ??= new Map();
+          const parent = item.subcall.parent_effect_id;
+          const siblings = subcallsByEffect.get(parent);
+          if (siblings) siblings.push(item); else subcallsByEffect.set(parent, [item]);
+        }
         stepCount += 1;
         processEntries.push(item);
       } else if (i !== finalAssistantIdx) {
@@ -132,6 +142,14 @@ export function assembleConversationTurns(
       }
     }
 
+    if (subcallsByEffect) {
+      const effects = new Set<string>();
+      for (const entry of processEntries) if (entry.effectId && entry.role === "tool") effects.add(entry.effectId);
+      for (const [parent, children] of subcallsByEffect) {
+        if (effects.has(parent)) children.sort((a, b) => a.subcall!.ordinal - b.subcall!.ordinal);
+        else subcallsByEffect.delete(parent);
+      }
+    }
     const firstUser = current.userEntries[0];
     const anchorEntryId = firstUser?.id ?? finalAssistantEntry?.id ?? current.assistantAndTools[0]!.id;
     const turnKey = current.turnId ? `turn:${current.turnId}` : `turn:#${turnNumber}:${anchorEntryId}`;
@@ -145,6 +163,7 @@ export function assembleConversationTurns(
       replySnippet: compactSnippet(finalAssistantEntry?.text, 220),
       userEntries: current.userEntries,
       processEntries,
+      subcallsByEffect,
       finalAssistantEntry,
       hasReasoning,
       hasTool,
@@ -278,6 +297,7 @@ export function projectFoldedChatItems(
 
     if (expanded) {
       for (const proc of turn.processEntries) {
+        if (proc.subcall && turn.subcallsByEffect?.has(proc.subcall.parent_effect_id)) continue;
         items.push({
           kind: "entry",
           key: proc.id,
@@ -285,6 +305,16 @@ export function projectFoldedChatItems(
           entry: proc,
           showReasoningPreview: settledReasoningPreview || Boolean(proc.streaming),
         });
+        const children = proc.effectId && turn.subcallsByEffect?.get(proc.effectId);
+        if (children) {
+          const key = `subcalls:${turn.turnKey}:${proc.effectId}`;
+          const open = manualDisclosures.get(key) ?? isVerbose;
+          items.push({kind: "tool-fold", key, turnNumber: turn.turnNumber, count: children.length, expanded: open});
+          if (open) for (const child of children) {
+            items.push({kind: "entry", key: child.id, turnNumber: turn.turnNumber, entry: child,
+              nested: true, showReasoningPreview: false});
+          }
+        }
       }
     }
 

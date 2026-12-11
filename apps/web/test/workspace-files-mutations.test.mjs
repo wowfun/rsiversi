@@ -21,7 +21,7 @@ test("WorkbenchController workspace mutations address rsi-session-files/10 and n
     },
     async call(path, payload) {
       calls.push({ kind: "call", path, payload });
-      if (path.includes("/session/conversation-history/1/read")) {
+      if (path.includes("/session/conversation-history/2/read")) {
         return {
           target: payload.target,
           body: { entries: [], durable_control_seq: 0, durable_seq: 0, has_more: false, running: false },

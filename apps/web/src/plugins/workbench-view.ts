@@ -2336,16 +2336,21 @@ export function mountWorkbenchApp(
     };
 
     const renderTurnFoldEl = (
-      item: Extract<FoldedChatItem, { kind: "turn-fold" }>,
+      item: Extract<FoldedChatItem, { kind: "turn-fold" | "tool-fold" }>,
     ): HTMLElement => {
+      const turn = item.kind === "turn-fold" ? item : undefined;
+      const disclosureKey = turn?.turnKey ?? item.key;
+      const summary = item.kind === "tool-fold"
+        ? t(item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count: item.count})
+        : item.summaryText;
       let rec = foldPool.get(item.key);
       if (!rec) {
         const el = doc.createElement("div");
-        el.className = "rsi-turn-fold";
+        el.className = turn ? "rsi-turn-fold" : "rsi-tool-fold";
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.className = "rsi-turn-fold-toggle";
-        btn.dataset.action = "toggle-turn-fold";
+        btn.dataset.action = turn ? "toggle-turn-fold" : "toggle-subcalls";
         btn.addEventListener("click", () => {
           const key = btn.dataset.turnKey;
           if (!key) return;
@@ -2361,20 +2366,20 @@ export function mountWorkbenchApp(
         foldPool.set(item.key, rec);
       }
       const { el, btn, preview } = rec;
-      if (el.dataset.turnKey !== item.turnKey) el.dataset.turnKey = item.turnKey;
+      if (el.dataset.turnKey !== disclosureKey) el.dataset.turnKey = disclosureKey;
       const turnStr = String(item.turnNumber);
       if (el.dataset.turnNumber !== turnStr) el.dataset.turnNumber = turnStr;
       if (el.hidden) el.hidden = false;
 
-      if (btn.dataset.turnKey !== item.turnKey) btn.dataset.turnKey = item.turnKey;
+      if (btn.dataset.turnKey !== disclosureKey) btn.dataset.turnKey = disclosureKey;
       const expandedStr = String(item.expanded);
       if (btn.getAttribute("aria-expanded") !== expandedStr) btn.setAttribute("aria-expanded", expandedStr);
-      btn.classList.toggle("is-error", item.hasError);
-      btn.classList.toggle("is-streaming", item.isStreaming);
-      if (btn.textContent !== item.summaryText) btn.textContent = item.summaryText;
+      btn.classList.toggle("is-error", Boolean(turn?.hasError));
+      btn.classList.toggle("is-streaming", Boolean(turn?.isStreaming));
+      if (btn.textContent !== summary) btn.textContent = summary;
 
-      if (item.reasoningPreview && !item.expanded) {
-        if (preview.textContent !== item.reasoningPreview) preview.textContent = item.reasoningPreview;
+      if (turn?.reasoningPreview && !item.expanded) {
+        if (preview.textContent !== turn.reasoningPreview) preview.textContent = turn.reasoningPreview;
         if (preview.parentNode !== el) el.append(preview);
       } else if (preview.parentNode) {
         preview.remove();
@@ -2388,7 +2393,7 @@ export function mountWorkbenchApp(
       host: root,
       getKey: item => item.key,
       estimateHeight: (item, mode) => {
-        if (item.kind === "changed-files") return 34;
+        if (item.kind === "tool-fold" || item.kind === "changed-files") return 34;
         if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
         return mode === "trajectory"
           ? 37
@@ -2429,7 +2434,7 @@ export function mountWorkbenchApp(
           button.setAttribute("aria-label", t("review.turnFiles", {turn:item.turnNumber}));
           return button;
         }
-        if (item.kind === "turn-fold") {
+        if (item.kind === "turn-fold" || item.kind === "tool-fold") {
           return renderTurnFoldEl(item);
         }
         const entry = item.entry;
@@ -2488,7 +2493,10 @@ export function mountWorkbenchApp(
           buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoningPreview, item.turnNumber);
           reconciledEntries.set(entry.id, row);
         }
-        if (entry.role === "tool") reconciledEntries.get(entry.id)?.tool?.setMounted(true);
+        if (entry.role === "tool") {
+          el.classList.toggle("rsi-subcall", item.nested === true);
+          reconciledEntries.get(entry.id)?.tool?.setMounted(true);
+        }
         filterRow(el, entry, activeQuery);
         return el;
       },

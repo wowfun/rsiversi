@@ -198,6 +198,11 @@ text or an attached file and all its uploads have finished. A pending upload
 keeps the draft editable and explains the wait beside the attachment controls. Once
 a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
+Chat groups settled Program subcalls beneath their recorded coordinator in
+admission order. The coordinator exposes a keyboard-operable disclosure. A
+subcall whose coordinator has not arrived remains visible in settlement order.
+Trajectory retains the original Fact order. Backward paging or reopening uses
+the same parent effect identity as the live Turn.
 When a model attempt commits, its last visible text and reasoning stay mounted
 until the durable conversation record arrives. A commit marker without earlier
 output creates no row. Abandoning an attempt removes its live preview.

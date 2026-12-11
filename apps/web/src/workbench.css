@@ -3172,6 +3172,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-tool-result { border-left: 2px solid var(--rsi-border); padding-inline-start: 12px; }
 .rsi-tool-result summary { cursor: pointer; font-weight: 500; }
 .rsi-tool-result pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rsi-tool-fold, .rsi-subcall { margin-inline-start: 20px; }
+.rsi-subcall { padding-inline-start: 12px; border-inline-start: 1px solid var(--rsi-border); }
+
 .rsi-tool-output {
   display: grid;
   gap: 6px;

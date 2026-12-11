@@ -2,7 +2,8 @@
 
 use crate::SessionHistoryPage;
 use rsi_agent_session_protocol::{
-    AgentMessageContent, InputMessageSource, ModelEventPurpose, SessionFactBody,
+    AgentMessageContent, EffectId, InputMessageSource, ModelEventPurpose, SessionFactBody,
+    ToolOrigin,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -17,6 +18,16 @@ pub enum ConversationEntryRole {
     Assistant,
     /// Settled tool execution result.
     Tool,
+}
+
+/// Admission relationship recorded by a coordinator for a nested Tool call.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationSubcall {
+    /// Enclosing coordinator effect in the same Turn.
+    pub parent_effect_id: EffectId,
+    /// Admission order among calls of this coordinator.
+    pub ordinal: u32,
 }
 
 /// One projected visible conversation entry derived from durable Session Facts.
@@ -53,6 +64,9 @@ pub struct ConversationEntryView {
     /// Registered Tool name for tool entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    /// Recorded parent and admission order of a Program subcall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcall: Option<ConversationSubcall>,
     /// Original bounded tool outcome for tool entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_result: Option<rsi_tools_protocol::ToolResult>,
@@ -72,6 +86,9 @@ pub struct ConversationToolIntentView {
     pub effect_id: String,
     /// Registered Tool name.
     pub name: String,
+    /// Recorded parent and admission order, carried across page boundaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcall: Option<ConversationSubcall>,
     /// Historical `ui_mount` surface summary when `name == "ui_mount"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub historical_surface: Option<serde_json::Value>,
@@ -215,6 +232,7 @@ fn project_facts(
                         reasoning: None,
                         tool_name: None,
                         tool_result: None,
+                        subcall: None,
                         historical_surface: None,
                         is_error: false,
                     });
@@ -264,6 +282,7 @@ fn project_facts(
                             reasoning: None,
                             tool_name: None,
                             tool_result: None,
+                            subcall: None,
                             historical_surface: None,
                             is_error: false,
                         });
@@ -295,6 +314,7 @@ fn project_facts(
                         reasoning: (!reasoning.is_empty()).then_some(reasoning),
                         tool_name: None,
                         tool_result: None,
+                        subcall: None,
                         historical_surface: None,
                         is_error: false,
                     });
@@ -304,12 +324,23 @@ fn project_facts(
                 effect_id,
                 name,
                 arguments,
+                origin,
                 ..
             } => {
+                let subcall = match origin {
+                    ToolOrigin::Program {
+                        parent_effect_id,
+                        ordinal,
+                    } => Some(ConversationSubcall {
+                        parent_effect_id,
+                        ordinal,
+                    }),
+                    ToolOrigin::Model { .. } => None,
+                };
                 let surface = (name == "ui_mount")
                     .then(|| extract_historical_surface(&arguments))
                     .flatten();
-                tool_intents.insert(effect_id, (name, surface));
+                tool_intents.insert(effect_id, (name, surface, subcall));
             }
             SessionFactBody::ToolResult {
                 turn_id,
@@ -317,9 +348,9 @@ fn project_facts(
                 result,
                 ..
             } => {
-                let (tool_name, surface) = tool_intents
+                let (tool_name, surface, subcall) = tool_intents
                     .remove(&effect_id)
-                    .unwrap_or_else(|| ("tool".to_owned(), None));
+                    .unwrap_or_else(|| ("tool".to_owned(), None, None));
                 let is_error = result.is_error;
                 let historical_surface = if is_error { None } else { surface };
                 entries.push(ConversationEntryView {
@@ -335,6 +366,7 @@ fn project_facts(
                     reasoning: None,
                     tool_name: Some(tool_name),
                     tool_result: Some(result),
+                    subcall,
                     historical_surface,
                     is_error,
                 });
@@ -350,9 +382,10 @@ fn project_facts(
     let unmatched_tool_intents = tool_intents
         .into_iter()
         .map(
-            |(effect_id, (name, historical_surface))| ConversationToolIntentView {
+            |(effect_id, (name, historical_surface, subcall))| ConversationToolIntentView {
                 effect_id: effect_id.as_str().to_owned(),
                 name,
+                subcall,
                 historical_surface,
             },
         )
@@ -375,7 +408,7 @@ fn project_facts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_agent_session_protocol::{EffectId, SessionFact, ToolOrigin, TurnId};
+    use rsi_agent_session_protocol::{SessionFact, TurnId};
     use rsi_tools_protocol::{ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity};
     use serde_json::json;
 
@@ -383,20 +416,27 @@ mod tests {
     fn page_moves_settled_tool_output_and_returns_only_unmatched_intents() {
         let turn = TurnId::new("turn").unwrap();
         let identity = |id: &str| ToolResultIdentity::new("owner", id, id, "b".repeat(64)).unwrap();
-        let intent =
-            |seq, id: &str, name: &str| {
-                SessionFact::new(seq, seq, SessionFactBody::ToolIntent {
-                turn_id: turn.clone(),
-                effect_id: EffectId::new(id).unwrap(),
-                origin: ToolOrigin::Model { effect_id: EffectId::new("model").unwrap() },
-                program_role: ToolProgramRole::Unavailable,
-                identity: identity(id),
-                name: name.into(),
-                arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview"}),
-                approval: None,
-                parallel_safe: false,
-            }).unwrap()
-            };
+        let intent = |seq, id: &str, name: &str| {
+            SessionFact::new(
+                seq,
+                seq,
+                SessionFactBody::ToolIntent {
+                    turn_id: turn.clone(),
+                    effect_id: EffectId::new(id).unwrap(),
+                    origin: ToolOrigin::Program {
+                        parent_effect_id: EffectId::new("coordinator").unwrap(),
+                        ordinal: u32::try_from(seq).unwrap(),
+                    },
+                    program_role: ToolProgramRole::Callable,
+                    identity: identity(id),
+                    name: name.into(),
+                    arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview"}),
+                    approval: None,
+                    parallel_safe: false,
+                },
+            )
+            .unwrap()
+        };
         let read = intent(1, "a", "read_file");
         let mount = intent(2, "b", "ui_mount");
         let result = ToolResult::new(
@@ -425,6 +465,13 @@ mod tests {
         let [entry] = page.entries.as_slice() else {
             panic!("expected one result")
         };
+        let origin = |ordinal| {
+            Some(ConversationSubcall {
+                parent_effect_id: EffectId::new("coordinator").unwrap(),
+                ordinal,
+            })
+        };
+        assert_eq!(entry.subcall, origin(1));
         assert!(entry.is_error);
         assert_eq!(entry.tool_name.as_deref(), Some("read_file"));
         let outcome = entry.tool_result.as_ref().unwrap();
@@ -434,6 +481,7 @@ mod tests {
             panic!("expected one intent")
         };
         assert_eq!(pending.effect_id, "b");
+        assert_eq!(pending.subcall, origin(2));
         assert_eq!(
             pending.historical_surface,
             Some(json!({"kind":"sandbox_esm","surfaceId":"view","title":"Preview"}))

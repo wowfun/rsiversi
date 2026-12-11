@@ -71,7 +71,7 @@ Live model updates travel as pure JSON `ModelLivePage` envelopes (`records`, no 
 attachments) over `rsi-mux-v2` WebSocket Text frames, eliminating browser `TextDecoder`,
 Base64, and varint parsing while appending UTF-8 text, reasoning and tool arguments to
 their indexed blocks directly. Initial conversation opens and earlier-page loads request the
-server-derived `session/conversation-history/1/read` projection so opening a
+server-derived `session/conversation-history/2/read` projection so opening a
 saved session performs zero main-thread transcript decoding. Session switches
 are fenced by a monotonic attachment generation and `AbortController` so stale
 in-flight replies from superseded sessions are aborted and discarded. In browser
@@ -174,7 +174,7 @@ Widening an open drawer keeps its displayed page and keyboard focus.
 
 Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal/4/mutation`, `session/terminal-input/1/mutation`, and
-`session/terminal-output/4/stream` under `rsi-session-api` v58; local-only
+`session/terminal-output/4/stream` under `rsi-session-api` v59; local-only
 `Open in` queries `directory-picker/apps/1/read` and launches via
 `directory-picker/open-app/1/mutation` under `rsi-directory-picker-api` v6.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/1/mutation`),

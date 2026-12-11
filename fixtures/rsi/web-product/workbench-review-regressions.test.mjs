@@ -449,7 +449,7 @@ const mockMux = {
     if (path.includes("session/select-model/1")) {
       return { ok: true };
     }
-    if (path.includes("session/conversation-history/1")) {
+    if (path.includes("session/conversation-history/2")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
@@ -3226,6 +3226,35 @@ async function checkToolResults(page, locale) {
     assert.equal(JSON.parse(await (await open(7)).innerText()).value.extra.count, 42);
     assert.equal(await rpcCount(), count);
     assert.deepEqual(external, []);
+    await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      const entry = (id, toolName, subcall) => ({id, effectId:id, turnId:'nested-turn', role:'tool',
+        toolName, subcall, text:'', toolResult:{value:{},content:[],is_error:false}});
+      store.setState(s => ({...s,viewMode:'chat',entries:[
+        {id:'nested-user',turnId:'nested-turn',role:'user',text:'Read both files'},
+        entry('later-child','file_read',{parent_effect_id:'coordinator',ordinal:2}),
+        entry('earlier-child','grep',{parent_effect_id:'coordinator',ordinal:1}),
+        entry('coordinator','run_code'),
+        {id:'nested-answer',turnId:'nested-turn',role:'assistant',text:'Both files read.'},
+      ]}));
+    });
+    const turn = page.locator('[data-action="toggle-turn-fold"]');
+    if (await turn.isVisible() && await turn.getAttribute('aria-expanded') === 'false') await turn.click();
+    const group = page.locator('[data-action="toggle-subcalls"]');
+    await group.waitFor();
+    assert.equal(await group.textContent(), zh ? '2 个子调用' : '2 nested calls');
+    await group.focus();
+    if (await group.getAttribute('aria-expanded') === 'true') await group.press('Enter');
+    assert.equal(await page.locator('.rsi-subcall').count(), 0);
+    await group.press('Enter');
+    const children = page.locator('.rsi-subcall');
+    await children.first().waitFor();
+    assert.deepEqual(await children.evaluateAll(rows => rows.map(row => row.dataset.entryId)), ['earlier-child','later-child']);
+    assert(await group.evaluate(el => el === document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'nested-calls-'+locale+'.png')});
+    await group.press('Space');
+    await children.first().waitFor({state:'detached'});
+
   } finally {
     page.off('request', observe);
     await page.evaluate(previous => {

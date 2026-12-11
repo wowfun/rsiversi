@@ -309,7 +309,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/58/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/59/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -349,7 +349,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     const client = new MuxClient();
     await client.connect();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/58/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/59/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -1603,7 +1603,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/conversation-history\/1\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/2\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -1757,7 +1757,7 @@ test("live tool results retain intent metadata from the opening and earlier hist
       return {target,body:{entries:[],durable_seq:3,durable_control_seq:0,running:true,
         has_more:opening, next_before_seq:opening ? 2 : null, unmatched_tool_intents:opening
           ? [{effect_id:"mount",name:"ui_mount",historical_surface:surface}]
-          : [{effect_id:"read",name:"read_file"}]}};
+          : [{effect_id:"read",name:"read_file",subcall:{parent_effect_id:"parent",ordinal:7}}]}};
     },
   });
   await controller.selectSession("cross-cut");
@@ -1767,6 +1767,7 @@ test("live tool results retain intent metadata from the opening and earlier hist
       result:{value:null,content:[],is_error:false}}}});
   }
   const [read,mount] = controller.store.getSnapshot().entries;
+  assert.deepEqual(read.subcall, {parent_effect_id:"parent", ordinal:7});
   assert.equal(read.toolName, "read_file");
   assert.equal(mount.toolName, "ui_mount");
   assert.deepEqual(mount.historicalSurface, surface);
@@ -1805,8 +1806,9 @@ test("earlier history joins split turns and tools without losing a concurrent li
   ]}));
   finishEarlier({target:bound, body: {durable_control_seq:0, durable_seq:6, has_more:false, running:false, entries:[
     {id:"user-1", role:"user", turn_id:"turn-a", fact_seq:1, text:"original prompt"},
-  ], unmatched_tool_intents:[{effect_id:"effect-a", name:"read_file"}]}});
+  ], unmatched_tool_intents:[{effect_id:"effect-a", name:"read_file", subcall:{parent_effect_id:"parent",ordinal:2}}]}});
   await pending;
+  assert.deepEqual(controller.store.getSnapshot().entries.find(entry => entry.effectId === "effect-a").subcall, {parent_effect_id:"parent",ordinal:2});
   const state = controller.store.getSnapshot();
   assert.deepEqual(state.entries.map(e => e.id), ["user-1","user-3","tool-4","new-turn"]);
   assert.equal(state.entries[1].text, "newer claim");

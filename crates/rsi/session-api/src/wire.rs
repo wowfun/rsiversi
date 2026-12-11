@@ -393,6 +393,7 @@ impl Operation {
             Self::ReadMessage => 7,
             Self::ExecuteCommand | Self::Jobs | Self::MutateQueue | Self::Projections => 3,
             Self::Commands
+            | Self::ConversationHistory
             | Self::Purge
             | Self::PurgeStatus
             | Self::CancelWorkflow

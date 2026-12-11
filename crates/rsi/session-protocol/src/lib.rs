@@ -43,7 +43,7 @@ pub use reads::{SessionReadContract, SessionReadFence, SessionReadLease, Session
 
 mod conversation_history;
 pub use conversation_history::{
-    ConversationEntryRole, ConversationEntryView, ConversationHistoryPage,
+    ConversationEntryRole, ConversationEntryView, ConversationHistoryPage, ConversationSubcall,
     ConversationToolIntentView, project_conversation_window, project_history_page,
 };
 mod source;

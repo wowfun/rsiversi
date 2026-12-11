@@ -510,7 +510,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     let sink = Promise.withResolvers();
     let streamEnded = false;
 
-    client.subscribe("/api/v2/rsi-session-api/58/session/export/2/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/59/session/export/2/stream", {}, {
       onItem: async item => {
         trace.push(`start:${item.seq}`);
         if (item.seq === 1 || item.seq === 33) await sink.promise;
@@ -556,7 +556,7 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
 
     // Item-based replenishment only: large items below MUX_CREDIT_REPLENISH_ITEMS (32) do not emit premature GrantCredit frames.
     const bigPayload = JSON.stringify({ data: "x".repeat(140 * 1024) });
-    client.subscribe("/api/v2/rsi-session-api/58/session/export/2/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/59/session/export/2/stream", {}, {
       onItem: () => {},
     });
     deliverText("85", 2, bigPayload);

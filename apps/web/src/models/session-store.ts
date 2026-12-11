@@ -257,12 +257,18 @@ type InheritedMessage = {
   reasoning?: string; truncated?: boolean; is_error?: boolean;
 };
 
+export interface ConversationSubcall {
+  parent_effect_id: string;
+  ordinal: number;
+}
+
 export interface ConversationEntry {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
   timestampMs?: number;
   turnId?: string;
   effectId?: string;
+  subcall?: ConversationSubcall;
   factSeq?: number;
   previewOnly?: boolean;
   feedbackVersion?: number;
@@ -439,7 +445,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/58";
+export const SESSION_API = "rsi-session-api/59";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 export const FILES_API = "rsi-session-files/10";
@@ -519,6 +525,7 @@ function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummar
 
 interface ToolIntentSummary {
   name: string;
+  subcall?: ConversationSubcall;
   historical_surface?: HistoricalSurfaceSummary;
 }
 
@@ -594,8 +601,10 @@ function projectConversationFact(
     }
   } else if (kind === "tool_intent" && typeof factBody.effect_id === "string") {
     const name = String(factBody.name ?? "tool");
+    const origin = factBody.origin as ({kind: "model"} | ({kind: "program"} & ConversationSubcall)) | undefined;
     toolIntentsByEffect.set(factBody.effect_id, {
       name,
+      ...(origin?.kind === "program" && {subcall: {parent_effect_id: origin.parent_effect_id, ordinal: origin.ordinal}}),
       historical_surface: name === "ui_mount" ? extractHistoricalSurfaceSummary(factBody.arguments) : undefined,
     });
   } else if (kind === "tool_result") {
@@ -616,6 +625,7 @@ function projectConversationFact(
       effectId,
       factSeq: seq,
       toolName,
+      subcall: intent?.subcall,
       historicalSurface,
       isError,
       text: "",
@@ -2176,6 +2186,7 @@ export class WorkbenchController {
       role: "user" | "assistant" | "tool";
       turn_id?: string;
       effect_id?: string;
+      subcall?: ConversationSubcall;
       fact_seq?: number;
       timestamp_ms?: number;
       message_id?: string;
@@ -2204,7 +2215,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/1/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/2/read`,
       {
         target: sessionId,
         input: {
@@ -2254,6 +2265,7 @@ export class WorkbenchController {
           text: row.text,
           ...(row.turn_id !== undefined && { turnId: row.turn_id }),
           ...(row.effect_id !== undefined && { effectId: row.effect_id }),
+          ...(row.subcall !== undefined && { subcall: row.subcall }),
           ...(row.fact_seq !== undefined && { factSeq: row.fact_seq }),
           ...(row.timestamp_ms !== undefined && { timestampMs: row.timestamp_ms }),
           ...(row.prompt_text !== undefined && { promptText: row.prompt_text }),
@@ -2318,7 +2330,7 @@ export class WorkbenchController {
               intents.delete(intent.effect_id);
               const toolName = entry.toolName && entry.toolName !== "tool" ? entry.toolName : intent.name;
               const historicalSurface = entry.historicalSurface ?? (!entry.isError ? intent.historical_surface : undefined);
-              return { ...entry, toolName, historicalSurface };
+              return { ...entry, toolName, historicalSurface, subcall: intent.subcall };
             }));
         for (const [id, intent] of intents) this.#toolIntentsByEffect.set(id, intent);
         return {

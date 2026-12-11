@@ -7,6 +7,8 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "app.title": "RSIversi",
     "secret.reveal": "Show credential",
     "secret.hide": "Hide credential",
+    "tool.oneSubcall": "{count} nested call",
+    "tool.subcalls": "{count} nested calls",
     "tool.result": "Tool result",
     "tool.failed": "Failed",
     "tool.stdout": "Standard output",
@@ -739,6 +741,8 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
   "zh-CN": {
     "secret.reveal": "显示凭据",
     "secret.hide": "隐藏凭据",
+    "tool.oneSubcall": "{count} 个子调用",
+    "tool.subcalls": "{count} 个子调用",
     "tool.result": "工具结果",
     "tool.failed": "失败",
     "tool.stdout": "标准输出",

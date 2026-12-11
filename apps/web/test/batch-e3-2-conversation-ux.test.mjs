@@ -832,6 +832,26 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   Object.values(handles).forEach(handle => handle.dispose());
 });
 
+test("nested calls follow their coordinator and admission order across folds", () => {
+  const tool = (id, parent, ordinal) => ({id, effectId:id, role:"tool", toolName:"read",
+    turnId:"one", text:"", ...(parent && {subcall:{parent_effect_id:parent, ordinal}})});
+  const toolEntries = [tool("second", "root", 2), tool("unloaded", "other", 1),
+    tool("first", "root", 1), tool("root")];
+  const turns = assembleConversationTurns(toolEntries);
+  const policy = {viewMode:"standard", collapseTiming:"next-input", foldedReplies:"all"};
+  const folded = projectFoldedChatItems(turns, policy, new Map());
+  const group = folded.find(item => item.kind === "tool-fold");
+  assert.equal(group.count, 2);
+  assert.equal(group.expanded, false);
+  const visible = items => items.filter(item => item.kind === "entry").map(item => item.key);
+  assert.deepEqual(visible(folded), ["unloaded", "root"]);
+  const open = projectFoldedChatItems(turns, policy, new Map([[group.key, true]]));
+  assert.deepEqual(visible(open), ["unloaded", "root", "first", "second"]);
+  assert.deepEqual(open.filter(item => item.nested).map(item => item.key), ["first", "second"]);
+  assert.deepEqual(visible(projectFoldedChatItems(turns, {...policy, viewMode:"verbose"}, new Map())), visible(open));
+  assert.deepEqual(toolEntries.map(entry => entry.id), ["second", "unloaded", "first", "root"]);
+});
+
 test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virtualized rail", () => {
   setLocale("en");
   const entries = [];
