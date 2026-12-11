@@ -455,10 +455,19 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   const openCall = calls.find(c => c.path === `${DIRECTORY_PICKER_API}/open-app/1/mutation`);
   assert.deepEqual(openCall.payload, { app_id: "vscode", path: "/work/my repo/file.ts" });
 
+  const count = calls.length;
+  ctrl.openSelected();
+  primary.click();
+  assert.deepEqual(calls.slice(count), [openCall]);
+  await new Promise(resolve => setImmediate(resolve));
   isLocal = false;
   ctrl.refresh();
   assert.equal(ctrl.element.hidden, true);
+  ctrl.openSelected();
   ctrl.dispose();
+  isLocal = true;
+  ctrl.openSelected();
+  assert.equal(calls.length, count + 1);
 
   const emptyMux = { call: async () => [] };
   const hiddenCtrl = mountOpenInAppButton({

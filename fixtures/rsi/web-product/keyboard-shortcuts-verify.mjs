@@ -112,14 +112,15 @@ try {
       assert(await dialog.locator('section[data-shortcut-group="approval"]').isHidden());
 
       const commands = await dialog.locator('.rsi-shortcut-label').allTextContents();
+      assert(commands.includes(locale === 'en' ? 'Open locally' : '在本地打开'));
       assert(commands.includes(locale === 'en' ? 'Search sessions' : '搜索会话'));
       assert.deepEqual(await dialog.locator('[data-shortcut="keyboard-shortcuts"] kbd').allTextContents(), ['Ctrl', '/']);
       if (webRestricted) {
-        for (const id of ['search-history', 'toggle-left', 'toggle-right', 'fork-session']) {
+        for (const id of ['search-history', 'toggle-left', 'toggle-right', 'fork-session', 'open-locally']) {
           assert.equal((await dialog.locator(`[data-shortcut="${id}"]`).textContent()).trim(), unassigned, id);
         }
       } else {
-        for (const [id, keys] of [['search-history', ['Ctrl', 'Alt', 'K']], ['toggle-left', ['Ctrl', 'Alt', 'B']], ['toggle-right', ['Ctrl', 'Shift', 'B']], ['fork-session', ['Ctrl', 'Shift', 'F']]]) {
+        for (const [id, keys] of [['search-history', ['Ctrl', 'Alt', 'K']], ['toggle-left', ['Ctrl', 'Alt', 'B']], ['toggle-right', ['Ctrl', 'Shift', 'B']], ['fork-session', ['Ctrl', 'Shift', 'F']], ['open-locally', ['Ctrl', 'Shift', 'O']]]) {
           assert.deepEqual(await dialog.locator(`[data-shortcut="${id}"] kbd`).allTextContents(), keys, id);
         }
       }
@@ -135,7 +136,7 @@ try {
       const visibleCommands = dialog.locator('.rsi-shortcut-label:visible');
 
       await page.setViewportSize({ width: 390, height: 900 });
-      for (const [id, alias] of [['toggle-left', locale === 'en' ? 'workspace sidebar' : '工作区侧栏'], ['toggle-right', locale === 'en' ? 'inspector' : '检查器']]) {
+      for (const [id, alias] of [['toggle-left', locale === 'en' ? 'workspace sidebar' : '工作区侧栏'], ['toggle-right', locale === 'en' ? 'inspector' : '检查器'], ['open-locally', locale === 'en' ? 'open in app' : '使用应用打开']]) {
         const keys = dialog.locator('[data-shortcut="' + id + '"]');
         assert(await keys.evaluate(button => {
           const key = button.getBoundingClientRect();

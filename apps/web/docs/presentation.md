@@ -433,7 +433,12 @@ exposes verified installed applications (`directory-picker/apps/1/read`), both
 the Session Header and the Files/Preview Header mount an **Open in** split
 button (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
 terminals) remembering the last successful directory choice under
-`rsi.open-in-app.choice`. Remote browser sessions, SSH workspaces, and Hosts
+`rsi.open-in-app.choice`. The **Open locally** shortcut opens the active
+conversation's workspace with the application selected in its Session Header.
+It works from the page and its editable fields. An open dialog or plugin page
+owns its own input. A launch in progress accepts no further launch requests.
+Desktop defaults to primary+Alt+`O`, Windows and macOS Web to primary+Shift+`O`,
+and Linux Web leaves this command unassigned. Remote browser sessions, SSH workspaces, and Hosts
 launched over SSH hide/disable **Open in** and never trigger native launches.
 
 The Files pane opens the attached workspace and reads directories one page at

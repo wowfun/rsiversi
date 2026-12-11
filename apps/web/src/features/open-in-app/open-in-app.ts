@@ -85,6 +85,7 @@ export interface OpenInAppMountOptions {
 
 export interface OpenInAppControl {
   readonly element: HTMLDivElement;
+  openSelected(): void;
   refresh(): void;
   dispose(): void;
 }
@@ -194,10 +195,11 @@ export function mountOpenInAppButton(options: OpenInAppMountOptions): OpenInAppC
     }
   };
 
-  primaryBtn.addEventListener("click", () => {
+  const openSelected = () => {
     const app = selectedApp();
     if (app) void launch(app);
-  });
+  };
+  primaryBtn.addEventListener("click", openSelected);
 
   menuBtn.addEventListener("click", ev => {
     ev.stopPropagation();
@@ -243,6 +245,7 @@ export function mountOpenInAppButton(options: OpenInAppMountOptions): OpenInAppC
 
   return {
     element: root,
+    openSelected,
     refresh,
     dispose() {
       lifetime.abort();

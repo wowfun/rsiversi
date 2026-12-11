@@ -3711,6 +3711,16 @@ export function mountWorkbenchApp(
       handler: (_event, dialog) => { if (dialog) settingsDialog.close(); else openSettings(); },
     });
     shortcuts.register({
+      id: "open-locally",
+      group: "application",
+      label: () => t("openIn.locally"),
+      alias: () => t("openIn.alias"),
+      defaults: desktopAndWebWinMac("Mod+Alt+KeyO", "Mod+Shift+KeyO"),
+      allowInInput: true,
+      available: () => pluginArea.hidden === true,
+      handler: sessionOpenInApp.openSelected,
+    });
+    shortcuts.register({
       id: "toggle-right",
       group: "application",
       label: () => t("shortcuts.right"),
