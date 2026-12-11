@@ -118,6 +118,13 @@ async function startProvider(onRequest) {
         name = "external_agent"; argumentsValue = { operation: "start", endpoint: "sdk-agent" };
       } else if (!completedTool && prompt.includes("record a typed addon result")) {
         name = "fixture_echo"; argumentsValue = { message: "中文 · typed result <script>literal</script>" };
+      } else if (!completedTool && prompt === "Present the handoff files.") {
+        name = "present";
+        argumentsValue = {files:[
+          {path:"Documents/笔记 1.txt",description:"Handoff notes"},
+          {path:"Documents/chart.svg",description:"Review diagram"},
+          ...(process.platform === "win32" ? [] : [{path_hex:"ff2f706c6f742e737667",description:"Byte-path diagram"}]),
+        ]};
       } else if (!completedTool && prompt === "Schedule the weekly review fixture.") {
         name = "schedule_create"; argumentsValue = {prompt:"Review the weekly activity", rule:{kind:"every",interval_ms:604800000}};
       } else if (!completedTool && prompt === "Schedule the interrupted delivery fixture.") {

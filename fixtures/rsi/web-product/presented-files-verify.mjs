@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { cleanupAll } from './cleanup.mjs';
+import { liveFixture } from './live-fixture.mjs';
+import { closePaired, paired } from './paired-env.mjs';
+import { startService, waitUntil } from './service.mjs';
+import { recordTaskFailure } from './task-checks.mjs';
+import { connectWithLocalLaunch, createWorkspaceSession, isSessionSettled, launchBrowserOptions,
+  protocols, rsiApi, submitSessionPrompt } from './workbench-browser.mjs';
+
+const report = process.env.RSI_WEB_REPORT;
+assert(report, 'Provide a fresh RSI_WEB_REPORT directory');
+const live = process.argv.includes('--live');
+let service, browser, page, fixture;
+try {
+  if (live) {
+    fixture = await liveFixture({localWeb:true,foregroundHost:true});
+    service = fixture.service;
+  } else {
+    await mkdir(report);
+    service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,foregroundHost:true});
+  }
+  const directory = join(service.workspace, 'Documents');
+  await mkdir(directory);
+  const notes = join(directory, '笔记 1.txt');
+  const diagram = join(directory, 'chart.svg');
+  await writeFile(notes, 'Original notes.');
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="green"/></svg>';
+  await writeFile(diagram, svg);
+  const paths = ['Documents/笔记 1.txt','Documents/chart.svg'].map(path => Buffer.from(path).toString('hex'));
+  if (!live && process.platform !== 'win32') {
+    const rawDirectory = Buffer.concat([Buffer.from(service.workspace + '/'),Buffer.from([255])]);
+    await mkdir(rawDirectory);
+    await writeFile(Buffer.concat([rawDirectory,Buffer.from('/plot.svg')]), svg);
+    paths.push('ff2f706c6f742e737667');
+  }
+  browser = await chromium.launch(launchBrowserOptions());
+  page = await browser.newPage({locale:'en-US',viewport:{width:1440,height:900}});
+  page.setDefaultTimeout(20_000);
+  await connectWithLocalLaunch(page, service.launchUrl);
+  const {sessionId, workspace} = await createWorkspaceSession(page, service.workspace);
+  const prompt = live
+    ? 'Use the present tool once for the two existing files in this order: Documents/笔记 1.txt with description Handoff notes, then Documents/chart.svg with description Review diagram. Use the paths and descriptions exactly. Then confirm briefly.'
+    : 'Present the handoff files.';
+  await submitSessionPrompt(page, sessionId, prompt);
+  const cards = page.getByRole('region', {name:'Presented files'});
+  await waitUntil(() => isSessionSettled(page, sessionId), 'settled turn',live ? 180_000 : 30_000);
+  const history = async () => {
+    const {status,body} = await rsiApi(page, protocols.session, 'session','conversation-history',2,'read',
+      {target:sessionId, input:{before:null,limit:32,include_inherited:false}});
+    assert.equal(status,200);
+    const tool = body.body.entries.find(entry => entry.tool_name === 'present' && entry.tool_result);
+    assert.equal(tool?.tool_result.is_error, false);
+    return tool.tool_result.value.presented;
+  };
+  const declared = await history();
+  assert.deepEqual(declared.files.map(file => file.path_hex),paths);
+  await service.restart(async () => { await writeFile(notes, 'Edited after shutdown.'); });
+  await connectWithLocalLaunch(page, service.launchUrl);
+  const group = page.locator('[data-action="toggle-workspace"][data-workspace-id="' + workspace.id + '"]');
+  if (await group.getAttribute('aria-expanded') === 'false') await group.click();
+  await page.locator('.rsi-session-item[data-session-id="' + sessionId + '"]').click();
+  assert.deepEqual(await history(),declared);
+  await cards.getByRole('button', {name:/Handoff notes/}).focus();
+  await page.screenshot({path:join(report,'reopened-deliveries.png')});
+  await cards.getByRole('button', {name:/Handoff notes/}).press('Enter');
+  const viewer = page.locator('.rsi-file-viewer');
+  await viewer.frameLocator('iframe').getByText('Edited after shutdown.', {exact:true}).waitFor();
+  await cards.getByRole('button', {name:/Review diagram/}).click();
+  const image = viewer.frameLocator('iframe').locator('img').first();
+  await image.waitFor();
+  await waitUntil(() => image.evaluate(el => el.complete && el.naturalWidth === 8), 'current workspace SVG');
+  await page.screenshot({path:join(report,'workspace-image.png')});
+  if (!live && process.platform !== 'win32') {
+    const raw = cards.getByRole('button', {name:/plot.svg.*Byte-path diagram/});
+    assert.equal(await raw.getAttribute('title'), 'path_hex:ff2f706c6f742e737667');
+    await raw.click();
+    await page.locator('.rsi-file-viewer[data-preview-painted="plot.svg"]').waitFor();
+    await waitUntil(() => image.evaluate(el => el.complete && el.naturalWidth === 8), 'image under byte-path directory');
+  }
+  await unlink(diagram);
+  await cards.getByRole('button', {name:/Review diagram/}).click();
+  await viewer.getByRole('status').filter({hasText:'Could not preview this file.'}).waitFor();
+  assert.equal(await viewer.locator('iframe:visible').count(),0);
+  assert.equal(await cards.getByRole('button').count(),paths.length);
+  if (live) assert.equal(service.provider.requests.length,0);
+  await writeFile(join(report,'result.json'), JSON.stringify({ok:true,browser:browser.version(),declared,
+    ...(live && {model:fixture.model,mock_requests:service.provider.requests.length}),
+    changedTextAfterRestart:true,workspaceImageWidth:8,missingFileReported:true,sha256:await paired.sha256()},null,2));
+} catch (error) {
+  if (page) await recordTaskFailure(page, report, {error:String(error),errors:[]});
+  throw error;
+} finally {
+  await cleanupAll(() => browser?.close(), () => fixture ? fixture.close() : service?.close(), closePaired);
+}

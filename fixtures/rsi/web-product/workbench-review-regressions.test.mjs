@@ -3437,6 +3437,41 @@ async function checkToolResults(page, locale) {
     assert.equal(await rpcCount(), callsBeforeBranch);
     await page.locator('[data-action="close-session-panel"]').click();
     await page.evaluate(() => { window.__E2E__.childPaneProbe = false; });
+    await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      const paths = ['Notes/笔记 1.txt','Diagram.svg','Financial statements.xlsx','Readme.md','Summary.pdf','Final notes.txt'];
+      store.setState(s => ({...s,viewMode:'chat',activeSessionRunning:false,entries:[
+        {id:'delivery-user',turnId:'delivery',role:'user',text:'Share the review files.'},
+        {id:'delivery-tool',turnId:'delivery',role:'tool',toolName:'present',text:'',
+          toolResult:{is_error:false,content:[],value:{presented:{version:1,files:paths.map((path,i) => ({
+            path_hex:new TextEncoder().encode(path).toHex(),description:i===0?'Review notes':'',length:10,
+          }))}}}},
+        {id:'delivery-answer',turnId:'delivery',role:'assistant',text:'Ready for review.'},
+      ]}));
+    });
+    const cards = page.getByRole('region',{name:zh ? '交付文件':'Presented files'});
+    const more = cards.locator('summary');
+    await more.waitFor();
+    assert.equal(await cards.getByRole('button').count(),4);
+    const beforeExpansion = await rpcCount();
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'presented-files-'+locale+'.png')});
+    }
+    await more.press('Enter');
+    await cards.getByRole('button',{name:'Summary.pdf'}).waitFor();
+    assert.equal(await cards.getByRole('button').count(),6);
+    assert.equal(await rpcCount(),beforeExpansion);
+    const width = await page.evaluate(() => document.documentElement.clientWidth);
+    assert.ok(await cards.evaluate((el,width) => el.getBoundingClientRect().right <= width + 1,width));
+    await more.press('Space');
+    await cards.getByRole('button',{name:'Summary.pdf'}).waitFor({state:'detached'});
+    const beforeTree = await page.evaluate(() => window.__E2E__.rpcLog.filter(entry => entry.path.includes('/files/tree/')).length);
+    await cards.getByRole('button',{name:/笔记 1.txt/}).press('Enter');
+    await page.waitForFunction(() => window.__E2E__.rpcLog.some(entry => entry.path.includes('/files/document/') &&
+      entry.req?.input === new TextEncoder().encode('Notes/笔记 1.txt').toHex()));
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(entry => entry.path.includes('/files/tree/')).length),beforeTree);
+    assert.equal(await page.locator('#rsi-inspector .rsi-file-viewer iframe').count(),1);
+    await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
 
   } finally {
     page.off('request', observe);

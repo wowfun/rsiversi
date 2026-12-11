@@ -488,6 +488,19 @@ Only a current catalog enables mutations. A failed observation offers Retry.
 New reminder opens the workspace’s blank conversation and appends to its existing draft so the user can describe the reminder.
 When the active or all list is empty, suggested reminders prefill the same draft with the selected task and cadence. Search and status-specific empty results keep the filters in view. Closing the workspace restores focus to its visible launcher or the composer.
 
+A settled Turn with a successful `present` call shows its declared files below
+the answer. Repeated declarations of a path use its latest description. The
+first four cards are visible immediately. Selecting a card opens the current
+file in Files with the selected Session's human read grant. The preview uses
+the filename extension even when an ancestor contains non-UTF-8 bytes. The
+card keeps the exact byte path for opening the file. Opening a card mounts the
+Files preview directly, reusing its initial frame and deferring the directory
+listing until the navigator opens. The declaration
+remains in the Turn's recorded tool result for the lifetime of that Session
+history. Moving, changing or deleting the file affects subsequent opens.
+No historical copy of its bytes is kept by the declaration. Workspace
+comparison retention follows the [Review contract](../../../crates/rsi/workspace-review/README.md).
+
 The Tasks inspector reads workflow runs for the selected Session. The list
 shows each recorded outcome or current phase and offers continuation and
 retry. Expanding a run in Tasks or a recorded workflow call in Chat reads the

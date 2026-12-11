@@ -6,6 +6,8 @@ import type {
 } from "../../models/client-preferences.ts";
 import type { ConversationEntry } from "../../models/session-store.ts";
 
+import { collectPresentedFiles, type PresentedFile } from "./presented-files.ts";
+
 export interface AssembledTurn {
   turnNumber: number;
   turnKey: string;
@@ -19,6 +21,7 @@ export interface AssembledTurn {
   finalAssistantEntry: ConversationEntry | null;
   hasReasoning: boolean;
   hasTool: boolean;
+  presentedFiles?: readonly PresentedFile[];
   reasoningPreview: string;
   stepCount: number;
   isStreaming: boolean;
@@ -33,6 +36,7 @@ export interface FoldingPolicy {
 
 export type FoldedChatItem =
   | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean}
+  | {kind: "presented-files"; key: string; files: readonly PresentedFile[]}
   | {kind: "changed-files"; key: string; turnNumber: number; turnId: string}
   | {
       kind: "entry";
@@ -109,6 +113,7 @@ export function assembleConversationTurns(
     const processEntries: ConversationEntry[] = [];
     let hasReasoning = false;
     let hasTool = false;
+    let presented: Map<string, PresentedFile> | undefined;
     let subcallsByEffect: Map<string, ConversationEntry[]> | undefined;
     let reasoningPreview = "";
     let stepCount = 0;
@@ -126,6 +131,7 @@ export function assembleConversationTurns(
       }
       if (item.role === "tool") {
         hasTool = true;
+        if (item.toolName === "present") presented = collectPresentedFiles(item, presented);
         if (item.subcall) {
           subcallsByEffect ??= new Map();
           const parent = item.subcall.parent_effect_id;
@@ -167,6 +173,7 @@ export function assembleConversationTurns(
       finalAssistantEntry,
       hasReasoning,
       hasTool,
+      presentedFiles: presented && Array.from(presented.values()),
       reasoningPreview,
       stepCount,
       isStreaming,
@@ -227,11 +234,12 @@ export function projectFoldedChatItems(
   turns: readonly AssembledTurn[],
   policy: FoldingPolicy,
   manualDisclosures: ReadonlyMap<string, boolean>,
+  lastTurnRunning = false,
 ): readonly FoldedChatItem[] {
   const locale = localeStore.getSnapshot();
   const canCache = manualDisclosures.size === 0;
   const policyKey = canCache
-    ? `${locale}\0${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}`
+    ? `${locale}\0${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}`
     : "";
   if (canCache) {
     const hit = projectedCache.get(turns)?.get(policyKey);
@@ -258,7 +266,8 @@ export function projectFoldedChatItems(
     }
 
     const hasProcess = turn.processEntries.length > 0 || turn.hasReasoning;
-    const completed = !turn.isStreaming;
+    const running = turn.isStreaming || (isLastTurn && lastTurnRunning);
+    const completed = !running;
     const collapseAllowedByTiming = policy.collapseTiming === "next-input" ? !isLastTurn : true;
     const shouldFoldByDefault =
       !isVerbose
@@ -277,7 +286,7 @@ export function projectFoldedChatItems(
     if (!isVerbose && hasProcess) {
       const summaryKey = turn.hasError
         ? "fold.failedSteps"
-        : turn.isStreaming
+        : running
           ? "fold.runningSteps"
           : "fold.completedSteps";
       const summaryText = cachedStepSummary(locale, summaryKey, turn.stepCount);
@@ -288,7 +297,7 @@ export function projectFoldedChatItems(
         turnKey: turn.turnKey,
         stepCount: turn.stepCount,
         expanded,
-        isStreaming: turn.isStreaming,
+        isStreaming: running,
         hasError: turn.hasError,
         summaryText,
         reasoningPreview: settledReasoningPreview || turn.isStreaming ? turn.reasoningPreview : "",
@@ -326,6 +335,9 @@ export function projectFoldedChatItems(
         entry: turn.finalAssistantEntry,
         showReasoningPreview: expanded && (settledReasoningPreview || Boolean(turn.finalAssistantEntry.streaming)),
       });
+    }
+    if (completed && turn.presentedFiles && turn.turnId) {
+      items.push({kind:"presented-files", key:`presented:${turn.turnId}`, files:turn.presentedFiles});
     }
     if (completed && turn.hasTool && turn.turnId) {
       items.push({kind:"changed-files", key:`changes:${turn.turnId}`, turnNumber:turn.turnNumber, turnId:turn.turnId});

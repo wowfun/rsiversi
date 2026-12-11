@@ -1,3 +1,4 @@
+import { renderPresentedFiles, type PresentedFile } from "../features/conversation/presented-files.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
@@ -33,7 +34,7 @@ import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations } from "../models/session-observations.ts";
 import { renderReviewLines } from "./review-lines.ts";
-import { mountWorkspaceFiles, type WorkspaceFilesMutationHost } from "./workspace-files.ts";
+import { mountWorkspaceFiles, type WorkspaceFileSelection, type WorkspaceFilesMutationHost } from "./workspace-files.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
 import {
   isSidebarBrowserEnabled,
@@ -2235,7 +2236,7 @@ export function mountWorkbenchApp(
     };
   };
 
-  const makeTranscriptRows = (rowOptions: { enableFolding?: boolean } = {}) => {
+  const makeTranscriptRows = (rowOptions: { enableFolding?: boolean; ownHistory?: boolean } = {}) => {
     const enableFolding = rowOptions.enableFolding === true;
     const root = doc.createElement("div");
     root.className = "rsi-transcript-rows";
@@ -2255,6 +2256,10 @@ export function mountWorkbenchApp(
     let activeLocaleChanged = false;
     let activeModeChanged = false;
     let activeQuery: RegExp | undefined;
+    let lastRunning = false;
+    const deliveryRows = new WeakMap<HTMLElement, {
+      files: readonly PresentedFile[]; session: string | null; locale: LocaleCode;
+    }>();
     let cachedTurnsEntries: ConversationEntry[] | undefined;
     let cachedTurns: readonly AssembledTurn[] = [];
     let lastTurns: readonly AssembledTurn[] = [];
@@ -2335,7 +2340,7 @@ export function mountWorkbenchApp(
         cachedTurns = assembleConversationTurns(entries);
       }
       lastTurns = cachedTurns;
-      return projectFoldedChatItems(cachedTurns, currentFoldingPolicy(), manualDisclosures);
+      return projectFoldedChatItems(cachedTurns, currentFoldingPolicy(), manualDisclosures, lastRunning);
     };
 
     const filterRow = (el: HTMLElement, entry: ConversationEntry, query?: RegExp) => {
@@ -2401,6 +2406,7 @@ export function mountWorkbenchApp(
       host: root,
       getKey: item => item.key,
       estimateHeight: (item, mode) => {
+        if (item.kind === "presented-files") return 62;
         if (item.kind === "tool-fold" || item.kind === "changed-files") return 34;
         if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
         return mode === "trajectory"
@@ -2425,6 +2431,22 @@ export function mountWorkbenchApp(
         }
       },
       renderItem: (item, existingEl, mode) => {
+        if (item.kind === "presented-files") {
+          const session = controller.store.getSnapshot().activeSessionId;
+          const locale = localeStore.getSnapshot();
+          const previous = existingEl && deliveryRows.get(existingEl);
+          if (existingEl && previous && previous.session === session && previous.locale === locale &&
+              (previous.files === item.files || (previous.files.length === item.files.length && item.files.every((file, i) =>
+                file.path === previous.files[i]!.path && file.description === previous.files[i]!.description)))) {
+            previous.files = item.files;
+            return existingEl;
+          }
+          const row = renderPresentedFiles(doc, item.files, (path, name) => {
+            if (session && session === controller.store.getSnapshot().activeSessionId) openPresentedFile({path, name});
+          });
+          deliveryRows.set(row, {files: item.files, session, locale});
+          return row;
+        }
         if (item.kind === "changed-files") {
           const button = existingEl?.dataset.action === "turn-changed-files" ? existingEl : doc.createElement("button");
           if (button !== existingEl) {
@@ -2519,7 +2541,11 @@ export function mountWorkbenchApp(
         layoutOpts?: { anchorToEnd?: boolean; anchor?: VirtualListAnchor | null; resetMeasurements?: boolean },
       ) {
         const filterChanged = previousQuery !== query;
-        const foldChanged = enableFolding && mode === "chat" && previousFoldRev !== foldRevision;
+        const state = controller.store.getSnapshot();
+        const running = !!rowOptions.ownHistory && state.activeSessionRunning
+          && entries.at(-1)?.turnId !== state.lastTerminalTurn;
+        const foldChanged = enableFolding && mode === "chat" && (previousFoldRev !== foldRevision || lastRunning !== running);
+        lastRunning = running;
         previousQuery = query;
         if (layoutOpts?.resetMeasurements) {
           virtualList.clearMeasurements();
@@ -2590,7 +2616,7 @@ export function mountWorkbenchApp(
   inheritedCaption.append(icon(doc, "fork"), doc.createElement("span"));
   inheritedDivider.append(inheritedCaption);
   transcript.append(inheritedDivider);
-  const durableRows = makeTranscriptRows({ enableFolding: true });
+  const durableRows = makeTranscriptRows({ enableFolding: true, ownHistory: true });
   const liveRows = makeTranscriptRows({ enableFolding: false });
   let previousTranscriptSessionId: string | null = null;
   let pendingSessionOpenAnchor = true;
@@ -2725,8 +2751,20 @@ export function mountWorkbenchApp(
 
   const renderInteractions = createInteractionCards(interactionZone, controller);
 
+  let fileOnMount: WorkspaceFileSelection | undefined;
+  function openPresentedFile(file: WorkspaceFileSelection) {
+    if (readPane?.openFile) {
+      void readPane.openFile(file);
+      return;
+    }
+    fileOnMount = file;
+    try { dock.selectRightTab({kind: "builtin", tab: "files"}); }
+    finally { fileOnMount = undefined; }
+  }
+
   let readPane: {
     tab: "files" | "tasks" | "terminal"; sessionId: string | null; locale: LocaleCode;
+    openFile?: (file: WorkspaceFileSelection) => Promise<void>;
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number }; focusFiles?: () => void; offerFileManager?: (workspace: string) => void;
   } | undefined;
   function syncFileManager() {
@@ -3231,6 +3269,7 @@ export function mountWorkbenchApp(
             controller.mux,
             sessionId,
             buildWorkspaceFilesHost(sessionId),
+            fileOnMount,
           ),
         };
         syncFileManager();
@@ -3423,6 +3462,7 @@ export function mountWorkbenchApp(
     if (
       historyControlsChanged || next.entries !== prevModel.entries || next.inheritedEntries !== prevModel.inheritedEntries ||
       next.liveEntries !== prevModel.liveEntries ||
+      next.activeSessionRunning !== prevModel.activeSessionRunning || next.lastTerminalTurn !== prevModel.lastTerminalTurn ||
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.activeWorkspace !== prevModel.activeWorkspace

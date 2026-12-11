@@ -26,6 +26,11 @@ import {
 } from "../models/session-store.ts";
 import { mountOpenInAppButton, type OpenInAppControl } from "../features/open-in-app/open-in-app.ts";
 
+export interface WorkspaceFileSelection {
+  path: string;
+  name: string;
+}
+
 interface CachedPreview {
   name: string;
   path: string;
@@ -92,6 +97,7 @@ export function mountWorkspaceFiles(
   mux: MuxClient,
   target: string,
   host?: WorkspaceFilesMutationHost,
+  initialFile?: WorkspaceFileSelection,
 ) {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
@@ -146,7 +152,7 @@ export function mountWorkspaceFiles(
   content.append(preview);
 
   let readTask: BoundedPreviewTask<void> | undefined;
-  let selected: HTMLButtonElement | undefined;
+  let selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined;
   let activePreview: CachedPreview | undefined;
   let activeFrame: HTMLIFrameElement | undefined;
   let warmFrame: HTMLIFrameElement | undefined;
@@ -210,7 +216,7 @@ export function mountWorkspaceFiles(
   }
 
   function ensureWarmFrame(): { frame: HTMLIFrameElement; ready: Promise<void> } {
-    if (!warmFrame || !warmFrame.isConnected) {
+    if (!warmFrame) {
       const frame = doc.createElement("iframe");
       frame.setAttribute("sandbox", "allow-scripts");
       frame.hidden = true;
@@ -283,13 +289,14 @@ export function mountWorkspaceFiles(
   ensureWarmFrame();
 
   function showNavigator(show: boolean) {
+    if (show && !reloaders.has("")) directory(browse, "");
     tree.hidden = !show;
     toggle.setAttribute("aria-expanded", String(show));
     layout.classList.toggle("is-browsing", show);
   }
   function focusSelection() {
-    selected?.focus();
-    if (doc.activeElement !== selected) search.focus();
+    selected?.button?.focus();
+    if (!selected?.button || doc.activeElement !== selected.button) search.focus();
   }
   function closeInlinePrompt() {
     inlinePrompt.hidden = true;
@@ -364,7 +371,7 @@ export function mountWorkspaceFiles(
         closeInlinePrompt();
         if (res.ok) {
           viewerPool.delete(pathKey);
-          if (selected?.value === pathKey) {
+          if (selected?.path === pathKey) {
             closePreviewPane();
           }
           await refreshDirectories(new Set([parentDirOf(relPath)]));
@@ -401,12 +408,12 @@ export function mountWorkspaceFiles(
     readTask?.abort();
     readTask = undefined;
     clearPendingPrefetch(true);
-    if (selected) viewerPool.delete(selected.value);
+    if (selected) viewerPool.delete(selected.path);
     resetActivePreview();
     viewer.hidden = true;
     toolbar.hidden = true;
     showNavigator(true);
-    selected?.removeAttribute("aria-current");
+    selected?.button?.removeAttribute("aria-current");
     focusSelection();
     selected = undefined;
   }
@@ -510,7 +517,7 @@ export function mountWorkspaceFiles(
             async value => {
               await host.renameEntry(path, value, false);
               viewerPool.delete(entry.path);
-              if (selected?.value === entry.path) closePreviewPane();
+              if (selected?.path === entry.path) closePreviewPane();
               await refreshDirectories(new Set(["", parent, parentDirOf(value)]));
             },
           );
@@ -560,8 +567,8 @@ export function mountWorkspaceFiles(
     if (!selected) return;
     const rect = previewActionsBtn.getBoundingClientRect();
     const entry: TreeEntry = {
-      name: selected.dataset.fileName ?? selected.textContent ?? "",
-      path: selected.value,
+      name: selected.name,
+      path: selected.path,
       kind: "file",
     };
     contextMenu.open(
@@ -625,7 +632,7 @@ export function mountWorkspaceFiles(
     const file = targetEl.closest<HTMLButtonElement>("button[value]");
     if (!file) return;
     const pathKey = file.value;
-    if (selected?.value === pathKey || viewerPool.get(pathKey) || pendingPrefetch?.pathKey === pathKey) return;
+    if (selected?.path === pathKey || viewerPool.get(pathKey) || pendingPrefetch?.pathKey === pathKey) return;
     clearPendingPrefetch(true);
     const abort = new AbortController();
     const onLifetimeAbort = () => abort.abort();
@@ -661,7 +668,7 @@ export function mountWorkspaceFiles(
       return;
     }
     const file = targetEl.closest<HTMLButtonElement>("button[value]");
-    if (file) void open(file);
+    if (file) void open({path: file.value, name: file.dataset.fileName ?? "", button: file});
   });
 
   tree.addEventListener("contextmenu", event => {
@@ -687,6 +694,7 @@ export function mountWorkspaceFiles(
     transferDirectly = false,
   ) {
     activePreview = previewEntry;
+    if (!selected?.button) openInApp?.refresh();
     activeFrame = frame;
     if (/\.html?$/i.test(previewEntry.name)) {
       warmFrameTainted = true;
@@ -727,15 +735,16 @@ export function mountWorkspaceFiles(
     revealLayout();
   }
 
-  async function open(opener: HTMLButtonElement, forceReload = false) {
+  async function open(file: WorkspaceFileSelection & {button?: HTMLButtonElement}, forceReload = false) {
     const replacing = Boolean(selected);
     const viewerWasHidden =
       viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
     const needsReveal = !replacing || viewerWasHidden;
-    const sameFile = selected?.value === opener.value;
-    selected?.removeAttribute("aria-current");
-    selected = opener;
-    selected.setAttribute("aria-current", "true");
+    const sameFile = selected?.path === file.path;
+    selected?.button?.removeAttribute("aria-current");
+    selected = file;
+    if (!file.button) activePreview = undefined;
+    file.button?.setAttribute("aria-current", "true");
     openInApp?.refresh();
 
     let revealed = false;
@@ -745,7 +754,7 @@ export function mountWorkspaceFiles(
       if (needsReveal) {
         const active = doc.activeElement;
         const shouldFocusToggle =
-          !active || active === doc.body || active === opener || tree.contains(active);
+          !active || active === doc.body || active === file.button || !file.button || tree.contains(active);
         showNavigator(false);
         toolbar.hidden = false;
         if (shouldFocusToggle) toggle.focus();
@@ -761,8 +770,7 @@ export function mountWorkspaceFiles(
     if (warmFrameTainted) {
       teardownActiveFrame();
     }
-    const pathKey = opener.value;
-    const name = opener.dataset.fileName ?? opener.textContent ?? "";
+    const {path: pathKey, name} = file;
     heading.textContent = name;
     heading.title = name;
     const status = doc.createElement("p");
@@ -897,7 +905,10 @@ export function mountWorkspaceFiles(
       file.value = path;
       file.dataset.fileName = name;
       file.draggable = true;
-      if (selected?.value === path) file.setAttribute("aria-current", "true");
+      if (selected?.path === path) {
+        selected.button = file;
+        file.setAttribute("aria-current", "true");
+      }
       file.append(createFileTypeIcon(doc, { path: name, size: 16 }), doc.createTextNode(name));
       file.addEventListener("dragstart", event => {
         const cached = viewerPool.get(path);
@@ -946,7 +957,7 @@ export function mountWorkspaceFiles(
         if (existing) {
           const btn = existing.querySelector<HTMLButtonElement>("button[value]");
           if (btn) {
-            if (selected?.value === entry.path) btn.setAttribute("aria-current", "true");
+            if (selected?.path === entry.path) btn.setAttribute("aria-current", "true");
             else btn.removeAttribute("aria-current");
           }
           return existing;
@@ -1014,7 +1025,12 @@ export function mountWorkspaceFiles(
     await Promise.allSettled(Array.from(reloaders.values(), fn => fn()));
   }
 
-  directory(browse, "");
+  if (initialFile) {
+    showNavigator(false);
+    void open(initialFile);
+  } else {
+    directory(browse, "");
+  }
 
   // Start bounded live workspace watch for local sessions.
   let stopWatch: (() => void) | undefined;
@@ -1041,7 +1057,7 @@ export function mountWorkspaceFiles(
       }
       for (const p of paths) viewerPool.delete(p);
       if (dirs.size > 0) void refreshDirectories(dirs);
-      if (selected && !viewer.hidden && paths.has(selected.value)) {
+      if (selected && !viewer.hidden && paths.has(selected.path)) {
         void open(selected, true);
       }
     };
@@ -1072,10 +1088,10 @@ export function mountWorkspaceFiles(
     matches.replaceChildren();
     searchStatus.textContent = "";
     if (!query) {
-      if (selected && !browse.contains(selected)) {
-        const row = browse.querySelector<HTMLButtonElement>(`button[value="${CSS.escape(selected.value)}"]`);
+      if (selected && !browse.contains(selected.button ?? null)) {
+        const row = browse.querySelector<HTMLButtonElement>(`button[value="${CSS.escape(selected.path)}"]`);
         if (row) {
-          selected = row;
+          selected.button = row;
           row.setAttribute("aria-current", "true");
         }
       }
@@ -1108,7 +1124,8 @@ export function mountWorkspaceFiles(
     const joinLocalTarget = () => {
       if (!localWorkspaceRoot) return null;
       if (!selected) return localWorkspaceRoot;
-      const rel = workspacePathText(selected.value);
+      if (!selected.button && activePreview?.path !== selected.path) return null;
+      const rel = workspacePathText(selected.path);
       if (rel === null) return null;
       const base = localWorkspaceRoot.replace(/[/\\]+$/, "");
       return base + "/" + rel;
@@ -1160,6 +1177,7 @@ export function mountWorkspaceFiles(
 
   return {
     offerFileManager,
+    openFile: (file: WorkspaceFileSelection) => open(file, true),
     focusFiles() {
       showNavigator(true);
       search.focus();

@@ -865,6 +865,26 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   panel.dispose();
 });
 
+test("settled turns project each successfully presented file once with its latest description", () => {
+  const record = (id, turnId, path_hex, description, is_error = false, version = 1) => ({
+    id, role:"tool", toolName:"present", text:"", turnId, toolResult:{
+      is_error, value:{presented:{version, files:[{path_hex, description, length:1}]}},
+    },
+  });
+  const turns = assembleConversationTurns([
+    record("a", "one", "61", "Draft"), record("b", "one", "62", "Second"),
+    record("update", "one", "61", "Final"), record("failed", "one", "63", "", true),
+    record("unknown", "one", "64", "", false, 2), record("two", "two", "65", "Later"),
+  ]);
+  const policy = {viewMode:"standard", collapseTiming:"completion", foldedReplies:"all"};
+  const project = running => projectFoldedChatItems(turns, policy, new Map(), running);
+  const cards = items => items.filter(row => row.kind === "presented-files").map(row => row.files);
+  const earlier = [{path:"61",description:"Final"},{path:"62",description:"Second"}];
+  assert.deepEqual(cards(project(true)), [earlier]);
+  assert.deepEqual(cards(project(false)), [earlier, [{path:"65",description:"Later"}]]);
+  assert.equal(project(true).find(row => row.kind === "turn-fold" && row.turnNumber === 2).isStreaming, true);
+});
+
 test("nested calls follow their coordinator and admission order across folds", () => {
   const tool = (id, parent, ordinal) => ({id, effectId:id, role:"tool", toolName:"read",
     turnId:"one", text:"", ...(parent && {subcall:{parent_effect_id:parent, ordinal}})});

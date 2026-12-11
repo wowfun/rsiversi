@@ -1031,6 +1031,17 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-workflow-detail li + li { margin-block-start: 6px; }
 .rsi-workflow-detail bdi { display: block; color: var(--rsi-text-muted); font-size: 0.85em; }
 .rsi-workflow-detail :is(p, ol):empty { display: none; }
+.rsi-deliveries { container-type: inline-size; }
+.rsi-delivery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.rsi-delivery-card { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-content: center; align-items: center; min-height: 48px; padding: 8px 12px; background: var(--rsi-bg); color: inherit; border: 1px solid var(--rsi-border); border-radius: 16px; text-align: start; font: inherit; cursor: pointer; }
+.rsi-delivery-card:only-child { grid-column: 1 / -1; }
+.rsi-delivery-card svg { grid-row: 1 / span 2; }
+.rsi-delivery-card bdi, .rsi-delivery-card span { overflow-wrap: anywhere; }
+.rsi-delivery-card span { grid-column: 2; color: var(--rsi-text-muted); font-size: .85em; }
+.rsi-delivery-card:hover { background: var(--rsi-hover-bg); }
+.rsi-deliveries summary { padding-block: 6px; cursor: pointer; }
+@container (max-width: 380px) { .rsi-delivery-grid { grid-template-columns: minmax(0, 1fr); } }
+
 .rsi-workflow-child { padding: 3px 0; border: 0; color: var(--rsi-link, LinkText); background: none; font: inherit; cursor: pointer; }
 .rsi-workflow-child:hover { text-decoration: underline; }
 .rsi-child-chat { padding: 8px; overflow-wrap: anywhere; }
