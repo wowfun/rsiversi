@@ -4,10 +4,23 @@ from pathlib import Path
 
 from PIL import Image
 
-from shell_visual import compare
+from shell_visual import capture_matrix, compare
 
 
 class VisualGateTest(unittest.TestCase):
+    def test_complete_matrix_requires_unique_views_matching_the_actual_configuration(self):
+        views = [
+            {"id": f"{locale}-{w}x{h}-{density}x-{theme}", "locale": locale,
+             "viewport": {"width": w, "height": h}, "density": density, "theme": theme}
+            for locale in ("zh-CN", "en") for w, h in ((390, 844), (1440, 900))
+            for density in (2, 1) for theme in ("dark", "light")
+        ]
+        self.assertEqual(capture_matrix(views), capture_matrix(reversed(views)))
+        for incomplete in ([], views[:-1], [*views[:-1], views[0]],
+                           [*views[:-1], {**views[-1], "density": 2}]):
+            with self.subTest(views=len(incomplete)), self.assertRaises(ValueError):
+                capture_matrix(incomplete)
+
     def test_one_channel_counts_and_overlapping_brand_masks_exclude_each_pixel_once(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

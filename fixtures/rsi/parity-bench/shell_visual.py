@@ -38,6 +38,27 @@ def compare(root, native, reference):
             "passed": changed * 20 <= compared}
 
 
+def capture_matrix(views):
+    required = {
+        f"{locale}-{width}x{height}-{density}x-{theme}"
+        for locale in ("en", "zh-CN")
+        for width, height in ((1440, 900), (390, 844))
+        for density in (1, 2)
+        for theme in ("light", "dark")
+    }
+    by_id = {}
+    for view in views:
+        viewport = view["viewport"]
+        name = f"{view['locale']}-{viewport['width']}x{viewport['height']}-{view['density']}x-{view['theme']}"
+        if name != view["id"] or name in by_id or name not in required:
+            raise ValueError(f"Unexpected or repeated capture configuration: {view['id']}")
+        by_id[name] = view
+    missing = required - by_id.keys()
+    if missing:
+        raise ValueError(f"Missing capture configurations: {', '.join(sorted(missing))}")
+    return by_id
+
+
 def benchmark(directory, reference, binary, assets, screenshots, surface="blank"):
     with tempfile.TemporaryDirectory(prefix="rsi-shell-visual-", ignore_cleanup_errors=True) as temp:
         root = Path(temp)
@@ -54,11 +75,9 @@ def benchmark(directory, reference, binary, assets, screenshots, surface="blank"
             runs[product] = json.loads(subprocess.check_output(args, text=True, encoding="utf-8"))
         if runs["native"]["browser"] != runs["reference"]["browser"]:
             raise ValueError("Captured different Chromium versions")
-        paired = []
-        for native, baseline in zip(runs["native"]["views"], runs["reference"]["views"], strict=True):
-            if native["id"] != baseline["id"]:
-                raise ValueError("Capture configurations differ")
-            paired.append(compare(captures, native, baseline))
+        native = capture_matrix(runs["native"]["views"])
+        baseline = capture_matrix(runs["reference"]["views"])
+        paired = [compare(captures, view, baseline[name]) for name, view in native.items()]
         workload = {"blank": "idle_shell_visual", "shortcuts": "shortcuts_visual", "settings": "settings_visual", "sidebar-more": "sidebar_more_visual"}[surface]
         return {"workload": workload, "platform": sys.platform,
                 "browser": runs["native"]["browser"], "target_ratio": 0.05, "views": paired,

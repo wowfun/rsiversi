@@ -56,7 +56,8 @@ browser must render distinct Chinese glyphs in the composer's font. Install a
 Simplified Chinese system font when running on a minimal Linux image. The
 report counts pixels with any RGB difference outside the visible logo and
 wordmark bounds. Every pair must be at or below 5%. Use `--screenshots DIR`
-to retain the original captures.
+to retain the original captures. The evaluator pairs captures by configuration.
+Missing, duplicated or mislabeled views fail before pixel comparison.
 
 Use `--shell-visual shortcuts` to open each product's keyboard shortcut dialog
 with Ctrl+/ and compare it across the same matrix. The dialog capture includes
