@@ -15,26 +15,35 @@ CEREMONY_CATEGORIES = (
 )
 
 
-def sample_median(samples):
-    if not isinstance(samples, list) or len(samples) != 5:
+def sample_median(samples, count=5):
+    if not isinstance(samples, list) or len(samples) != count:
         return None
     if not all(type(ms) in (int, float) and isfinite(ms) and ms > 0 for ms in samples):
         return None
     return median(samples)
 
 
+def paired_timing(samples, count, target_ratio):
+    medians = {name: sample_median(samples.get(name), count) for name in ("native", "reference")}
+    native, reference = medians["native"], medians["reference"]
+    ratio = reference / native if native and reference else None
+    if ratio is not None and not isfinite(ratio):
+        ratio = None
+    return {"median_ms": medians, "ratio": ratio, "target_ratio": target_ratio,
+            "passed": ratio is not None and ratio >= target_ratio}
+
+
 def evaluate_timings(runs, modes, target_ratio):
     medians, ratios, equivalent, passed = {}, {}, {}, {}
     for mode in modes:
-        native = sample_median(runs["native"].get("samples_ms", {}).get(mode))
-        reference = sample_median(runs["reference"].get("samples_ms", {}).get(mode))
-        medians[mode] = {"native": native, "reference": reference}
-        ratios[mode] = reference / native if native and reference else None
+        timing = paired_timing({name: run.get("samples_ms", {}).get(mode) for name, run in runs.items()},
+                               5, target_ratio)
+        medians[mode], ratios[mode] = timing["median_ms"], timing["ratio"]
         equivalent[mode] = all(
             runs[product].get("work_equivalent", {}).get(mode) is True
             for product in ("native", "reference")
         )
-        passed[mode] = equivalent[mode] and ratios[mode] is not None and ratios[mode] >= target_ratio
+        passed[mode] = equivalent[mode] and timing["passed"]
     return medians, ratios, equivalent, passed
 
 

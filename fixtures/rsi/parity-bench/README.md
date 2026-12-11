@@ -77,12 +77,21 @@ submitted prompts in each product. Each CLI starts its Host and prints a local
 launch link. Both browsers use the same prompt and reply text
 with local streaming providers. The report records requests,
 allocated file bytes before and after typing an unsent draft, live and
-stopped storage, and the native SQLite columns after clean shutdown. The native
+stopped storage, and SQLite columns in each managed home after clean shutdown.
+The report counts non-shadow tables and virtual tables, including their hidden
+columns. It lists shadow tables and allocated schema root pages separately. The
+native total must fit both 41 columns and the measured reference total. The native
 turn loop also reports submit calls and subsequent attachment reads through
 the last settled answer. Failed native runs capture the page before Host
 shutdown and preserve the scenario error if cleanup also fails.
-The native fixture also opens an explicit shared blank. The reference
-starts in its selected New Session row. During preparation the reference can
+An independent shared-blank run starts each product in a fresh home and
+settles one turn. It samples the prepared workspace, creates a shared blank,
+and checks that its ID differs from the settled conversation. After the
+allocation sample, the native fixture kills the Host, reconnects, and selects
+the blank and the settled conversation by their recorded IDs. The native
+allocated delta must fit both 110 bytes and the measured reference delta.
+The separate homes keep that extra conversation out of the 45-turn result.
+During preparation the reference can
 replace its initial draft as that session loads. The fixture restores an empty
 draft before sending the first prompt once. Native state and reference session storage
 are reported separately from each product's managed home total. The

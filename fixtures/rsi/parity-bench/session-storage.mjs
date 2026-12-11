@@ -20,8 +20,9 @@ const captureScreenshots = process.argv.includes('--screenshots');
 const measureOpen = process.argv.includes('--conversation-open');
 const measureSwitch = process.argv.includes('--trajectory-switch');
 const measureTiming = measureOpen || measureSwitch;
+const measureBlank = process.argv.includes('--shared-blank');
 const sampler = fileURLToPath(new URL('./session_storage.py', import.meta.url));
-const turns = measureTiming ? 240 : 45;
+const turns = measureBlank ? 1 : measureTiming ? 240 : 45;
 const prompts = Array.from({ length: turns }, (_, index) => 'Storage corpus turn ' + String(index + 1).padStart(2, '0'));
 const snapshots = {};
 function sample(root, phase) {
@@ -39,7 +40,7 @@ async function privateDraft(editor, root) {
 }
 
 async function nativeCorpus(page) {
-  const service = await startService({ binary, assets, report, localWeb: true });
+  const service = await startService({ binary, assets, report, localWeb: true, foregroundHost: measureBlank });
   const root = dirname(service.workspace);
   let finished = false;
   let failure;
@@ -69,13 +70,12 @@ async function nativeCorpus(page) {
     await waitForWorkbench(page);
     await page.locator(`[data-action="select-workspace"][data-workspace-id="${workspace.id}"]`).click();
     const editor = page.locator('textarea[name="prompt"]');
-    if (!measureTiming) await privateDraft(editor, root);
+    if (!measureTiming && !measureBlank) await privateDraft(editor, root);
     const fresh = 'sess_storage_fixture';
     const opened = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',
       { workspace_id: workspace.id, fresh, agent_preset_id: null });
     assert.equal(opened.status, 200);
     assert.equal(opened.body.header?.session_id ?? opened.body.session_id, fresh);
-    sample(root, 'shared_blank');
     await page.reload();
     await waitForWorkbench(page);
     await page.locator('[data-session-id="' + fresh + '"]').click();
@@ -90,6 +90,28 @@ async function nativeCorpus(page) {
     const seedRequests = service.provider.requests.length;
     assert.deepEqual(service.provider.requests.map(request => request.prompt)
       .filter(prompt => prompt.startsWith('Storage corpus turn ')), prompts);
+    if (measureBlank) {
+      sample(root, 'prepared');
+      const id = 'sess_second_blank';
+      const blank = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation',
+        {workspace_id:workspace.id, fresh:id, agent_preset_id:null});
+      assert.equal(blank.status, 200);
+      assert.equal(blank.body.header?.session_id ?? blank.body.session_id, id);
+      sample(root, 'shared_blank');
+      await page.goto('about:blank');
+      await service.restart(undefined, {crashHost:true});
+      await connectWithLocalLaunch(page, service.launchUrl);
+      for (const session of [id, fresh]) {
+        const row = page.locator('.rsi-session-item[data-session-id="' + session + '"]');
+        await row.click();
+        await page.locator('[aria-current="page"][data-session-id="' + session + '"]').waitFor();
+        if (session === id) assert.equal(await page.locator('.rsi-entry-assistant').count(), 0);
+        else await page.locator('.rsi-entry-assistant').filter({hasText:'Reviewed: ' + prompts[0]}).waitFor();
+      }
+      assert.equal(service.provider.requests.length, seedRequests);
+      await page.close();
+      return {previous_session:fresh, shared_blank_session:id, reopened:[id,fresh], requests:seedRequests};
+    }
     const history = await readSessionHistory(page, fresh);
     const open_ms = measureOpen ? await measureConversationOpen(page,
       page.locator('[data-session-id="' + fresh + '"]'), 'Reviewed: ' + prompts.at(-1),
@@ -134,7 +156,7 @@ async function referenceCorpus(page) {
       if (await onboarding.isVisible()) await page.getByRole('button', { name: 'Close', exact: true }).click();
       const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
       await selected.getByText('New Session', { exact: true }).waitFor();
-      if (!measureTiming) await privateDraft(editor, home);
+      if (!measureTiming && !measureBlank) await privateDraft(editor, home);
       for (const prompt of prompts) {
         if (prompt === prompts[0]) {
           await fillReferenceSeed(editor, send, prompt);
@@ -158,6 +180,21 @@ async function referenceCorpus(page) {
       }
       assert.deepEqual([...new Set(provider.requests.filter(prompt => prompts.includes(prompt)))], prompts);
       const seedRequests = provider.requests.length;
+      if (measureBlank) {
+        const previous = await selected.getAttribute('data-row-key');
+        assert(previous?.startsWith('session:'));
+        const newSession = page.getByRole('button', {name:/^new session$/i}).filter({hasText:/new session/i});
+        await newSession.click({trial:true});
+        sample(home, 'prepared');
+        await newSession.click();
+        await selected.getByText('New Session', {exact:true}).waitFor();
+        const blank = await selected.getAttribute('data-row-key');
+        assert(blank?.startsWith('session:') && blank !== previous);
+        sample(home, 'shared_blank');
+        assert.equal(provider.requests.length, seedRequests);
+        await page.close();
+        return {previous_session:previous, shared_blank_session:blank, requests:seedRequests};
+      }
       if (measureOpen) {
         const id = await selected.getAttribute('data-row-key');
         const row = page.locator('[data-row-key=' + JSON.stringify(id) + ']');
