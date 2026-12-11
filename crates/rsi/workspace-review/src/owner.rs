@@ -14,7 +14,7 @@ use rsi_workspace_review_api::{
     ConversationIdentity, Omission, OmissionKind, Phase, Reply, Request, Scope, Summary,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -63,6 +63,7 @@ enum EntryStatus {
 struct State {
     closed: bool,
     entries: BTreeMap<String, Entry>,
+    summary_only: VecDeque<String>,
 }
 /// Ordinary product owner for non-authoritative interval evidence.
 #[derive(Debug)]
@@ -128,6 +129,7 @@ impl WorkspaceReview {
             state: Mutex::new(State {
                 closed: false,
                 entries: BTreeMap::new(),
+                summary_only: VecDeque::new(),
             }),
             workers: Arc::new(Semaphore::new(2)),
             stop: CancellationToken::new(),
@@ -236,10 +238,14 @@ impl WorkspaceReview {
                     return Ok(state.summaries(&scope, after.as_deref()));
                 }
                 Request::Files { id, scope, offset } => {
-                    let Some(changes) = state.changes(&scope, &id)? else {
+                    let Some(entry) = state.finished(&scope, &id)? else {
                         return Ok(Reply::Expired { id });
                     };
-                    return changes.files(id, offset);
+                    let files = entry
+                        .runtime
+                        .as_ref()
+                        .map_or(&[][..], |changes| changes.comparison.files.as_slice());
+                    return changed_files_reply(files, id, offset);
                 }
                 Request::Diff {
                     id,
@@ -247,10 +253,10 @@ impl WorkspaceReview {
                     path,
                     offset,
                 } => {
-                    let Some(changes) = state.changes(&scope, &id)? else {
+                    let Some(entry) = state.finished(&scope, &id)? else {
                         return Ok(Reply::Expired { id });
                     };
-                    let changes = changes.clone();
+                    let changes = entry.runtime.clone().ok_or(ApiError::Unavailable)?;
                     let owner = self.clone();
                     let stop = self.stop.child_token();
                     let token = stop.clone();
@@ -289,12 +295,11 @@ impl WorkspaceReview {
     }
 }
 impl State {
-    fn changes(&self, scope: &Scope, id: &str) -> Result<Option<&Arc<Changes>>> {
+    fn finished(&self, scope: &Scope, id: &str) -> Result<Option<&Entry>> {
         match self.entries.get(id) {
             Some(entry) if &entry.summary.scope != scope => Err(invalid("review source mismatch")),
             Some(entry) if entry.status != EntryStatus::Finished => Err(ApiError::Unavailable),
-            Some(entry) => Ok(entry.runtime.as_ref()),
-            None => Ok(None),
+            entry => Ok(entry),
         }
     }
 
@@ -343,21 +348,23 @@ impl State {
     }
 }
 
-impl Changes {
-    fn files(&self, id: String, offset: usize) -> Result<Reply> {
-        let changed = &self.comparison.files;
-        if offset > changed.len() {
-            return Err(invalid("file cursor exceeds comparison"));
-        }
-        let files = rsi_workspace_review_api::changed_file_page(&changed[offset..])?;
-        Ok(Reply::Files {
-            id,
-            offset,
-            has_more: offset + files.len() < changed.len(),
-            files: files.to_vec(),
-        })
+fn changed_files_reply(
+    changed: &[rsi_workspace_review_api::FileChange],
+    id: String,
+    offset: usize,
+) -> Result<Reply> {
+    if offset > changed.len() {
+        return Err(invalid("file cursor exceeds comparison"));
     }
-
+    let files = rsi_workspace_review_api::changed_file_page(&changed[offset..])?;
+    Ok(Reply::Files {
+        id,
+        offset,
+        has_more: offset + files.len() < changed.len(),
+        files: files.to_vec(),
+    })
+}
+impl Changes {
     async fn diff(
         &self,
         git: &Git,
@@ -516,15 +523,6 @@ impl Interval {
         } else {
             record_omission(&mut inner.omissions, OmissionKind::MissingBaseline, 1);
         }
-        let Some(changes) = ready else {
-            self.owner
-                .state
-                .lock()
-                .expect("review end")
-                .entries
-                .remove(&self.id);
-            return;
-        };
         let (session, turn) = {
             let mut state = self.owner.state.lock().expect("review publication");
             let entry = state.entries.get_mut(&self.id).expect("admitted review");
@@ -536,13 +534,22 @@ impl Interval {
             } else {
                 Phase::Partial
             };
+            entry.status = EntryStatus::Finished;
+            let Some(changes) = ready else {
+                if state.summary_only.len() == 32
+                    && let Some(oldest) = state.summary_only.pop_front()
+                {
+                    state.entries.remove(&oldest);
+                }
+                state.summary_only.push_back(self.id.clone());
+                return;
+            };
             summary.changed_files =
                 u32::try_from(changes.comparison.files.len()).expect("bounded changed files");
             for file in &changes.comparison.files {
                 summary.added_lines = summary.added_lines.saturating_add(file.added);
                 summary.removed_lines = summary.removed_lines.saturating_add(file.removed);
             }
-            entry.status = EntryStatus::Finished;
             entry.runtime = Some(changes);
             let (ConversationIdentity::Native(session), Some(turn)) =
                 (&summary.scope.conversation, &summary.turn)
@@ -657,6 +664,7 @@ fn latest_uses_source_order_within_the_visible_scope() {
     let reply = State {
         closed: false,
         entries,
+        summary_only: VecDeque::new(),
     }
     .latest(&scope);
     rsi_workspace_review_api::validate_reply(&Request::Latest { scope }, &reply).unwrap();

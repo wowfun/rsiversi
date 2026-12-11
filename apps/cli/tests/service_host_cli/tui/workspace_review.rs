@@ -47,7 +47,7 @@ async fn workspace_review_tui_opens_dirty_baseline_diff_without_model_work() {
         .await;
     terminal.send(b"\r");
     terminal.select_menu("Review workspace changes").await;
-    terminal.until("No workspace changes to review.").await;
+    terminal.until("No workspace comparison is available.").await;
     let followup = Arc::new(Notify::new());
     let finish = Arc::new(Notify::new());
     *state.request_gate.lock().unwrap() = Some(RequestGate {

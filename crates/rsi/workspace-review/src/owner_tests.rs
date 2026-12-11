@@ -233,7 +233,70 @@ async fn failed_inventory_finishes_without_waiting_for_another_capture_worker() 
     };
     let ending = std::pin::pin!(interval.end_work(end, &stop));
     assert!(futures_util::poll!(ending).is_ready());
-    assert!(owner.state.lock().unwrap().entries.is_empty());
+    {
+        let state = owner.state.lock().unwrap();
+        let entry = &state.entries[&interval.id];
+        assert!(entry.runtime.is_none());
+        assert_eq!(entry.summary.phase, Phase::Partial);
+        assert_eq!(entry.summary.changed_files, 0);
+        assert!(!entry.summary.omissions.is_empty());
+    }
+    assert!(markers.0.lock().unwrap().is_empty());
+    owner.close().await;
+    assert!(process.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn non_git_summary_expires_after_one_page_of_newer_summary_only_outcomes() {
+    let temporary = tempfile::tempdir().unwrap();
+    let runtime = Runtime::default();
+    let process = install_process(&runtime).await;
+    let markers = Arc::new(Markers::default());
+    let owner = owner(&runtime, temporary.path().join("scratch"), markers.clone()).await;
+    let first = owner.admit(start(temporary.path(), false)).unwrap();
+    let stop = CancellationToken::new();
+    first.begin_work(&stop).await;
+    first.first_tool(stop.clone()).await;
+    let settled = ExecutionObservationEnd {
+        begin_completed: true,
+        controlled_work: ControlledWorkStatus::Settled,
+    };
+    first.end_work(settled, &stop).await;
+    let scope = {
+        let state = owner.state.lock().unwrap();
+        let summary = &state.entries[&first.id].summary;
+        assert_eq!(summary.phase, Phase::Partial);
+        assert!(
+            summary
+                .omissions
+                .iter()
+                .any(|omission| omission.kind == OmissionKind::NonGit)
+        );
+        summary.scope.clone()
+    };
+    for _ in 0..32 {
+        let next = owner.admit(start(temporary.path(), false)).unwrap();
+        next.first_tool(stop.clone()).await;
+        next.end_work(
+            ExecutionObservationEnd {
+                begin_completed: false,
+                ..settled
+            },
+            &stop,
+        )
+        .await;
+    }
+    assert_eq!(owner.state.lock().unwrap().entries.len(), 32);
+    let files = Request::Files {
+        scope,
+        id: first.id.clone(),
+        offset: 0,
+    };
+    assert!(matches!(
+        owner.read(files, ExecutionOperation::new(()), stop).await.unwrap(),
+        Reply::Expired {id} if id == first.id
+    ));
     assert!(markers.0.lock().unwrap().is_empty());
     owner.close().await;
     assert!(process.dispose().await.is_clean());
@@ -473,14 +536,26 @@ async fn admitted_baseline_waits_for_workers_and_diff_pages_reuse_captured_patch
             stop,
         )
         .await;
-    assert!(
-        !owner
-            .state
-            .lock()
-            .unwrap()
-            .entries
-            .contains_key(&unchanged.id)
-    );
+    let scope = {
+        let state = owner.state.lock().unwrap();
+        let entry = &state.entries[&unchanged.id];
+        assert!(entry.runtime.is_none());
+        assert_eq!(
+            (entry.summary.phase, entry.summary.changed_files),
+            (Phase::Complete, 0)
+        );
+        assert!(entry.summary.omissions.is_empty());
+        entry.summary.scope.clone()
+    };
+    let files = Request::Files {
+        scope,
+        id: unchanged.id.clone(),
+        offset: 0,
+    };
+    assert!(matches!(
+        owner.read(files, ExecutionOperation::new(()), CancellationToken::new()).await.unwrap(),
+        Reply::Files {files, has_more:false, ..} if files.is_empty()
+    ));
     assert_eq!(
         *markers.0.lock().unwrap(),
         vec![(

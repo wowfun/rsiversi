@@ -9,8 +9,11 @@ without calling the workspace-review API; once a presentation runs an inspection
 action, target invalidations refresh that selected operation until the
 presentation closes. No model call or execution starts on inspection.
 
-The empty view reports when there are no changes available for review. Lists with recorded intervals
-describe temporal comparisons, scope exclusions and counted omissions.
+The empty view reports when a comparison is unavailable. A finished comparison
+with no captured files confirms zero text changes only when coverage is complete.
+Partial comparisons show their omissions, including a non-Git workspace, and
+show line counts only for captured changes. Lists with recorded intervals
+describe temporal comparisons and scope exclusions.
 An unfinished review shows its status in the running Host. A completed capture
 with observed changes supplies file counts and an end time.
 The panel lists pending reviews and available comparisons in this Host. The

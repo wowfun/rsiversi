@@ -61,9 +61,13 @@ retirement cancel subsequent steps and drain admitted Process and Files operatio
 
 An interval keeps its turn-start baseline private until the first Tool start,
 rejection, or recovery of an outstanding Tool. That transition makes the
-pending review visible in the running Host. The completed comparison is
-published to history only if it found a changed file. An interval with no
-observed changes releases its baseline and its list entry.
+pending review visible in the running Host. A comparison with changed files
+publishes a marker to history. When a tool ran and no changed files were
+captured, the Host releases scratch immediately and keeps the summary of the
+outcome in memory. The most recent 32 such outcomes share one Host-wide
+retention window. An interval without a tool releases its baseline and list
+entry. Only a complete, settled comparison with an empty file list confirms
+zero changes in the declared text-file scope.
 
 A failed baseline listing with no captured files has no comparable paths and
 requires no ending capture. A complete empty listing still detects additions.
@@ -76,7 +80,8 @@ retirement and purge. The [API](../workspace-review-api/README.md) owns bounded
 reads and source authorization.
 
 Comparison uses the captured object ID and file mode for each path known at
-both ends. Omissions accompany partial comparisons that found changes.
+both ends. Partial comparisons include their known omissions even when no file
+could be compared.
 
 Capture imports validated in-memory file bytes with Git fast-import in batches
 of at most 64 files and 8 MiB of original bytes. Each validated file goes directly

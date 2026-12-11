@@ -308,7 +308,7 @@ fn present_summaries(
     next: Option<String>,
 ) {
     if items.is_empty() {
-        elements.push(text("No workspace changes to review."));
+        elements.push(text("No workspace comparison is available."));
     } else {
         elements.push(text("Interval evidence includes concurrent edits, and excludes ignored files and nested repository contents. Complete applies only to the declared text-file scope and controlled work. External agents and detached background work may write after the interval."));
     }
@@ -319,6 +319,10 @@ fn present_summaries(
             Phase::Partial => "Partial",
         };
         let value = match item.finished_ms {
+            Some(_) if item.changed_files == 0 => match item.phase {
+                Phase::Complete => "No text changes in the compared files.".to_owned(),
+                _ => "Incomplete comparison. No changed files could be confirmed.".to_owned(),
+            },
             Some(end) => format!(
                 "{state} · {} {} · +{} / −{} lines · {} → {end} ms",
                 item.changed_files,
@@ -462,12 +466,12 @@ mod tests {
     use super::*;
     use rsi_workspace_review_api::FileChange;
     #[test]
-    fn empty_panel_reports_no_changes() {
+    fn empty_panel_reports_missing_comparison() {
         let result = present(Reply::Summaries {
             items: vec![],
             next: None,
         });
-        assert!(result.elements.iter().any(|element| matches!(element, UiElement::Text { text } if text == "No workspace changes to review.")));
+        assert!(result.elements.iter().any(|element| matches!(element, UiElement::Text { text } if text == "No workspace comparison is available.")));
     }
     #[test]
     fn review_rows_show_only_observed_counts_and_available_actions() {
@@ -480,6 +484,18 @@ mod tests {
             ),
             (Phase::Complete, 1, "Complete · 1 file", true),
             (Phase::Partial, 2, "Partial · 2 files", true),
+            (
+                Phase::Complete,
+                0,
+                "No text changes in the compared files.",
+                false,
+            ),
+            (
+                Phase::Partial,
+                0,
+                "Incomplete comparison. No changed files could be confirmed.",
+                false,
+            ),
         ] {
             let item = serde_json::from_value(serde_json::json!({
                 "id": "1".repeat(32), "scope": {
@@ -501,7 +517,7 @@ mod tests {
                     _ => None,
                 })
                 .unwrap();
-            if phase == Phase::Pending {
+            if phase == Phase::Pending || files == 0 {
                 assert_eq!(value, expected);
             } else {
                 assert_eq!(value, format!("{expected} · +0 / −0 lines · 100 → 200 ms"));

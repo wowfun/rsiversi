@@ -12,9 +12,12 @@ source metadata may be read with Use; a live connection is unnecessary for Local
 scratch or live summaries. Lists return at most
 32 summaries and 1 MiB; file pages at most 64 entries and 256 KiB. Diff pages carry
 at most 64 KiB of text and explicit byte cursors. IDs and cursors are canonical
-strings, not JavaScript numbers. A requested comparison whose scratch has been released returns
-`Expired`. A running tool can expose a pending review. A completed capture
-appears in the list while its captured changes are available, with any known omissions.
+strings, not JavaScript numbers. A request for an evicted comparison returns
+`Expired`. A running tool can expose a pending review. A retained comparison
+returns its file list, including an empty first page when no changed file was
+captured. Its summary distinguishes complete coverage from partial coverage and
+reports a non-Git workspace as an omission. [Comparison retention](../workspace-review/README.md)
+defines how long these outcomes remain available.
 Reads confer no execution, rollback, staging or restore authority.
 
 The `workspace_review/latest` read returns zero or one summary for the authorized
