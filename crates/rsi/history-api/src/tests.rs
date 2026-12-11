@@ -243,3 +243,66 @@ fn partial_metadata_failure_cannot_claim_complete_discovery() {
     }
     assert!(validate_reply(&request, &reply).is_err());
 }
+
+#[test]
+fn discover_query_validates_bounds_and_matches_reply() {
+    let valid = Request::DiscoverQuery {
+        scope: QueryScope::AccessibleHost,
+        query: "needle".into(),
+        after: Some("a".repeat(32)),
+    };
+    valid.validate().unwrap();
+    assert_eq!(valid.name(), "discover_query");
+    assert_eq!(valid.spec().effect, OperationEffect::Mutation);
+
+    assert!(
+        Request::DiscoverQuery {
+            scope: QueryScope::AccessibleHost,
+            query: " ".into(),
+            after: None,
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Request::DiscoverQuery {
+            scope: QueryScope::AccessibleHost,
+            query: "needle".into(),
+            after: Some("bad".into()),
+        }
+        .validate()
+        .is_err()
+    );
+
+    let (search, hit, _) = fixture();
+    let Request::Search { scope, .. } = search else {
+        unreachable!()
+    };
+    let reply = Reply::Matches {
+        progress: QueryProgress {
+            discovery_complete: true,
+            visible_sources: 1,
+            pending_sources: 0,
+            ..Default::default()
+        },
+        matches: vec![Match {
+            label: "Local:/workspace".into(),
+            scope,
+            hit,
+            reference_allowed: true,
+        }],
+        next: None,
+    };
+    validate_reply(&valid, &reply).unwrap();
+    assert!(
+        validate_reply(
+            &valid,
+            &Reply::Progress {
+                progress: QueryProgress::default(),
+                sources: vec![],
+                next: None,
+            }
+        )
+        .is_err()
+    );
+}

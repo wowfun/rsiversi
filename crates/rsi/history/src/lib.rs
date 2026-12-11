@@ -63,6 +63,7 @@ pub struct ProductHistorySearch {
     admission: Mutex<()>,
     protection: Option<Arc<dyn rsi_session_protocol::SessionProtection>>,
     discovery: Mutex<std::collections::VecDeque<discovery::Pass>>,
+    native_meta: Mutex<std::collections::BTreeMap<rsi_agent_session_protocol::SessionId, source::CachedNativeMeta>>,
     discover_index_limit: AtomicUsize,
 }
 /// Exact source and authorization providers retained by one history owner.
@@ -110,6 +111,7 @@ impl ProductHistorySearch {
             admission: Mutex::new(()),
             protection: sources.protection,
             discovery: Mutex::new(std::collections::VecDeque::new()),
+            native_meta: Mutex::new(std::collections::BTreeMap::new()),
             discover_index_limit: AtomicUsize::new(256),
         }))
     }
@@ -203,6 +205,7 @@ impl ProductHistorySearch {
         if matches!(
             request,
             Request::Discover { .. }
+                | Request::DiscoverQuery { .. }
                 | Request::Query { .. }
                 | Request::Progress { .. }
                 | Request::Reset { .. }
@@ -295,6 +298,7 @@ impl ProductHistorySearch {
                     .await?
             }
             Request::Discover { .. }
+            | Request::DiscoverQuery { .. }
             | Request::Query { .. }
             | Request::Progress { .. }
             | Request::Reset { .. } => unreachable!("aggregate dispatch handled above"),

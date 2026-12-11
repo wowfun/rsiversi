@@ -14,9 +14,11 @@ use std::{
 mod query;
 
 const MAXIMUM_PAGES: i64 = 1024 * 1024 * 1024 / 4096;
+type CatalogSnapshot = (String, i64, Arc<Vec<(String, Scope, Option<Coverage>)>>);
 struct Database {
     connection: Connection,
     generation: String,
+    catalog_snapshot: Option<CatalogSnapshot>,
 }
 
 #[derive(Debug)]
@@ -38,9 +40,9 @@ pub(super) struct Cache {
     inner: Arc<Mutex<Option<LeasedCache>>>,
 }
 pub(super) fn key(scope: &Scope) -> String {
-    hex::encode(Sha256::digest(
-        serde_json::to_vec(scope).expect("typed scope"),
-    ))
+    let mut hasher = Sha256::new();
+    serde_json::to_writer(&mut hasher, scope).expect("typed scope");
+    hex::encode(hasher.finalize())
 }
 fn sql(error: rusqlite::Error) -> ApiError {
     match &error {
@@ -91,12 +93,13 @@ fn source_state_key(source_key: &str) -> String {
 }
 
 fn read_meta(connection: &Connection) -> Result<(String, i64)> {
-    let encoded: Option<String> = connection
-        .query_row(
+    let mut statement = connection
+        .prepare_cached(
             "SELECT CASE WHEN length(CAST(value AS BLOB))<=128 THEN value END FROM state WHERE key=?1",
-            [STATE_META_KEY],
-            |row| row.get(0),
         )
+        .map_err(sql)?;
+    let encoded: Option<String> = statement
+        .query_row([STATE_META_KEY], |row| row.get(0))
         .optional()
         .map_err(sql)?
         .flatten();
@@ -146,18 +149,34 @@ pub(super) fn decode_coverage(bytes: &str, source: ReferenceSource) -> Result<Co
     })
 }
 
-fn load(connection: &Connection, key: &str, source: ReferenceSource) -> Result<Coverage> {
+fn load_with_exists(
+    connection: &Connection,
+    key: &str,
+    source: ReferenceSource,
+) -> Result<(Coverage, bool)> {
     let state_key = source_state_key(key);
-    let row: Option<(i64, Option<String>)> = connection.query_row(
-        "SELECT length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB)) BETWEEN 1 AND 8192 THEN value END FROM state WHERE key=?1", [&state_key], |row| Ok((row.get(0)?, row.get(1)?))).optional().map_err(sql)?;
+    let row: Option<(i64, Option<String>)> = {
+        let mut stmt = connection
+            .prepare_cached(
+                "SELECT length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB)) BETWEEN 1 AND 8192 THEN value END FROM state WHERE key=?1",
+            )
+            .map_err(sql)?;
+        stmt.query_row([&state_key], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+            .map_err(sql)?
+    };
     let Some((length, bytes)) = row else {
-        return Ok(initial(source));
+        return Ok((initial(source), false));
     };
     if !(1..=8192).contains(&length) {
         return Err(invalid("history coverage exceeds limit"));
     }
     let bytes = bytes.ok_or_else(|| invalid("invalid history coverage"))?;
-    decode_coverage(&bytes, source)
+    Ok((decode_coverage(&bytes, source)?, true))
+}
+
+fn load(connection: &Connection, key: &str, source: ReferenceSource) -> Result<Coverage> {
+    load_with_exists(connection, key, source).map(|(coverage, _)| coverage)
 }
 fn budget(connection: &mut Connection, stop: CancellationToken) -> Result<()> {
     let mut steps = 0;
@@ -181,7 +200,7 @@ fn open(path: &Path) -> Result<Connection> {
     )
     .map_err(sql)?;
     budget(&mut connection, CancellationToken::new())?;
-    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-2048;PRAGMA page_size=4096;").map_err(sql)?;
+    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-16384;PRAGMA page_size=4096;").map_err(sql)?;
     connection
         .pragma_update(None, "max_page_count", MAXIMUM_PAGES)
         .map_err(sql)?;
@@ -197,6 +216,22 @@ fn schema(connection: &Connection) -> Result<String> {
     transaction.commit().map_err(sql)?;
     Ok(generation)
 }
+fn expected_schema_layout() -> Result<&'static [(String, String)]> {
+    static EXPECTED: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    if let Some(layout) = EXPECTED.get() {
+        return Ok(layout.as_slice());
+    }
+    let expected = Connection::open_in_memory().map_err(sql)?;
+    expected.execute_batch(SCHEMA).map_err(sql)?;
+    let layout = expected
+        .prepare("SELECT name,coalesce(sql,'') FROM sqlite_master ORDER BY name LIMIT 32")
+        .map_err(sql)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(sql)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    Ok(EXPECTED.get_or_init(|| layout).as_slice())
+}
 fn valid(connection: &Connection) -> Result<String> {
     let page_size: u32 = connection
         .pragma_query_value(None, "page_size", |row| row.get(0))
@@ -211,18 +246,14 @@ fn valid(connection: &Connection) -> Result<String> {
         return Err(invalid("obsolete history cache"));
     }
     // Inspect only bounded schema metadata, never the FTS contents on startup.
-    let expected = Connection::open_in_memory().map_err(sql)?;
-    expected.execute_batch(SCHEMA).map_err(sql)?;
-    let layout = |database: &Connection| -> Result<Vec<(String, String)>> {
-        database
-            .prepare("SELECT name,coalesce(sql,'') FROM sqlite_master ORDER BY name LIMIT 32")
-            .map_err(sql)?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(sql)?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(sql)
-    };
-    if layout(connection)? != layout(&expected)? {
+    let actual: Vec<(String, String)> = connection
+        .prepare("SELECT name,coalesce(sql,'') FROM sqlite_master ORDER BY name LIMIT 32")
+        .map_err(sql)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(sql)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(sql)?;
+    if actual.as_slice() != expected_schema_layout()? {
         return Err(invalid("obsolete history cache schema"));
     }
     let (generation, _) = read_meta(connection)?;
@@ -337,6 +368,7 @@ fn open_database(path: &Path) -> Result<Database> {
         Ok(Database {
             connection,
             generation,
+            catalog_snapshot: None,
         })
     });
     match result {
@@ -354,6 +386,7 @@ fn open_database(path: &Path) -> Result<Database> {
             Ok(Database {
                 connection,
                 generation,
+                catalog_snapshot: None,
             })
         }
         other => other,
@@ -441,7 +474,7 @@ impl Cache {
         if previous.indexed_through=="0" && db.connection.query_row("SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 1",[source_match(&key)],|row|row.get::<_,i64>(0)).optional().map_err(sql)?.is_some() {clear_source(db,&key,&stop)?;budget(&mut db.connection,stop.clone())?;}
         let has_documents = !batch.documents.is_empty();
         let tx=db.connection.transaction().map_err(sql)?;
-        for document in batch.documents {tx.execute("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)",params![document.text,key,serde_json::to_string(&document.hit).map_err(invalid)?]).map_err(sql)?;}
+        for document in batch.documents {tx.execute("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)",params![document.text,key,document.metadata_json]).map_err(sql)?;}
         let coverage=Coverage{source:previous.source.clone(),indexed_through:batch.through.to_string(),observed_through:batch.horizon.to_string(),omissions:rsi_history_api::decimal(&previous.omissions)?.checked_add(batch.omissions).ok_or_else(||invalid("history omission count exhausted"))?.to_string(),has_more:batch.has_more};coverage.validate()?;
         if !has_documents && coverage == previous { return Ok(Reply::Coverage { coverage }); }
         let state_key = source_state_key(&key);
@@ -466,56 +499,87 @@ impl Cache {
             return Ok(Vec::new());
         }
         self.run(stop.clone(), move |db| {
-            // Validate persisted coverage watermarks and finish any deferred reset cleanup before one atomic commit.
+            // Fast O(1) check: if `documents` is completely empty, no deferred reset cleanup can exist.
+            let has_any_documents: bool = db
+                .connection
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM documents_content LIMIT 1)")
+                .map_err(sql)?
+                .query_row([], |row| row.get(0))
+                .map_err(sql)?;
+            if has_any_documents
+                && items
+                    .iter()
+                    .any(|(_, previous, _)| previous.indexed_through == "0")
+            {
+                let mut dirty_keys = Vec::new();
+                {
+                    let read_tx = db.connection.transaction().map_err(sql)?;
+                    let mut find_doc = read_tx
+                        .prepare_cached(
+                            "SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 1",
+                        )
+                        .map_err(sql)?;
+                    for (source_key, previous, _) in &items {
+                        check(&stop)?;
+                        if previous.indexed_through != "0" {
+                            continue;
+                        }
+                        let (actual, _) =
+                            load_with_exists(&read_tx, source_key, previous.source.clone())?;
+                        if actual.source != previous.source
+                            || actual.indexed_through != previous.indexed_through
+                            || actual.omissions != previous.omissions
+                        {
+                            return Err(invalid("history progress changed"));
+                        }
+                        if find_doc
+                            .query_row([source_match(source_key)], |row| row.get::<_, i64>(0))
+                            .optional()
+                            .map_err(sql)?
+                            .is_some()
+                        {
+                            dirty_keys.push(source_key.clone());
+                        }
+                    }
+                    drop(find_doc);
+                    read_tx.commit().map_err(sql)?;
+                }
+                for source_key in dirty_keys {
+                    clear_source(db, &source_key, &stop)?;
+                    budget(&mut db.connection, stop.clone())?;
+                }
+            }
+            let tx = db.connection.transaction().map_err(sql)?;
             let mut actuals = Vec::with_capacity(items.len());
             for (source_key, previous, _) in &items {
                 check(&stop)?;
-                let actual = load(&db.connection, source_key, previous.source.clone())?;
+                let (actual, existed) =
+                    load_with_exists(&tx, source_key, previous.source.clone())?;
                 if actual.source != previous.source
                     || actual.indexed_through != previous.indexed_through
                     || actual.omissions != previous.omissions
                 {
                     return Err(invalid("history progress changed"));
                 }
-                if previous.indexed_through == "0"
-                    && db
-                        .connection
-                        .query_row(
-                            "SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 1",
-                            [source_match(source_key)],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .optional()
-                        .map_err(sql)?
-                        .is_some()
-                {
-                    clear_source(db, source_key, &stop)?;
-                    budget(&mut db.connection, stop.clone())?;
-                }
-                actuals.push(actual);
+                actuals.push((actual, existed));
             }
-            let tx = db.connection.transaction().map_err(sql)?;
             let mut state_count: i64 = tx
-                .query_row(
-                    "SELECT count(*) FROM state WHERE key>='s:' AND key<'s;'",
-                    [],
-                    |row| row.get(0),
-                )
+                .prepare_cached("SELECT count(*) FROM state WHERE key>='s:' AND key<'s;'")
+                .map_err(invalid)?
+                .query_row([], |row| row.get(0))
                 .map_err(invalid)?;
             let mut insert_doc = tx
-                .prepare("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)")
-                .map_err(sql)?;
-            let mut check_state = tx
-                .prepare("SELECT 1 FROM state WHERE key=?1")
+                .prepare_cached("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)")
                 .map_err(sql)?;
             let mut upsert_state = tx
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 )
                 .map_err(sql)?;
             let mut updated = Vec::with_capacity(items.len());
             let mut changed_any = false;
-            for ((source_key, previous, batch), actual) in items.into_iter().zip(actuals) {
+            for ((source_key, previous, batch), (actual, existed)) in items.into_iter().zip(actuals)
+            {
                 check(&stop)?;
                 let has_documents = !batch.documents.is_empty();
                 for document in batch.documents {
@@ -523,7 +587,7 @@ impl Cache {
                         .execute(params![
                             document.text,
                             source_key,
-                            serde_json::to_string(&document.hit).map_err(invalid)?
+                            document.metadata_json
                         ])
                         .map_err(sql)?;
                 }
@@ -543,12 +607,7 @@ impl Cache {
                     continue;
                 }
                 let state_key = source_state_key(&source_key);
-                let exists = check_state
-                    .query_row([&state_key], |_| Ok(()))
-                    .optional()
-                    .map_err(invalid)?
-                    .is_some();
-                if !exists {
+                if !existed {
                     if state_count >= 4096 {
                         return Err(ApiError::Capacity);
                     }
@@ -564,7 +623,6 @@ impl Cache {
                 updated.push(coverage);
             }
             drop(insert_doc);
-            drop(check_state);
             drop(upsert_state);
             if changed_any {
                 let next = generation()?;
@@ -607,30 +665,21 @@ impl Cache {
         // Quote every token; callers cannot inject operators, columns or MATCH syntax.
         let lexical=query.split_whitespace().map(|word|format!("\"{}\"",word.replace('"',"\"\""))).collect::<Vec<_>>().join(" AND ");
         let lexical=format!("{} AND body : ({lexical})", source_match(&key));
-        let mut statement=db.connection.prepare("SELECT rowid,length(CAST(metadata AS BLOB)) FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid LIMIT 65").map_err(sql)?;
-        let coordinates=statement.query_map(params![lexical,start],|row|Ok((row.get::<_,i64>(0)?,row.get::<_,i64>(1)?))).map_err(invalid)?.collect::<std::result::Result<Vec<_>,_>>().map_err(invalid)?;
-        let mut more=coordinates.len()>64;let mut hits=Vec::new();let mut last=0;let mut retained=32*1024;
-        let mut selected = Vec::new();
-        for (row, length) in coordinates.into_iter().take(64) {
-            if row<=0 || length<=0 || length>16384 { return Err(invalid("invalid cached hit length")); }
+        let mut statement=db.connection.prepare("SELECT rowid,length(CAST(metadata AS BLOB)),CASE WHEN length(CAST(metadata AS BLOB)) BETWEEN 1 AND 16384 THEN metadata END FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid LIMIT 65").map_err(sql)?;
+        let mut rows=statement.query(params![lexical,start]).map_err(invalid)?;
+        let mut more=false;let mut hits=Vec::new();let mut last=0;let mut retained=32*1024;
+        while let Some(row)=rows.next().map_err(sql)? {
+            if hits.len()==64 { more=true; break; }
+            let coordinate:i64=row.get(0).map_err(sql)?;
+            let length:i64=row.get(1).map_err(sql)?;
+            if coordinate<=0 || length<=0 || length>16384 { return Err(invalid("invalid cached hit length")); }
             if retained+length>256*1024 { more=true; break; }
-            retained+=length; selected.push(row);
-        }
-        if !selected.is_empty() {
-            // Admit lengths first, then materialize precisely those rows in one query.
-            let placeholders = vec!["?"; selected.len()].join(",");
-            let mut statement = db.connection.prepare(&format!("SELECT rowid,metadata FROM documents WHERE rowid IN ({placeholders}) ORDER BY rowid")).map_err(sql)?;
-            let mut rows = statement.query(rusqlite::params_from_iter(&selected)).map_err(sql)?;
-            while let Some(row) = rows.next().map_err(sql)? {
-                let coordinate:i64=row.get(0).map_err(sql)?;
-                if selected.get(hits.len()) != Some(&coordinate) { return Err(invalid("cached result coordinates changed")); }
-                let bytes:String=row.get(1).map_err(sql)?;
-                let hit:Hit=serde_json::from_str(&bytes).map_err(invalid)?;
-                hit.validate()?;
-                if hit.source!=coverage.source { return Err(invalid("cached source identity mismatch")); }
-                hits.push(hit);last=coordinate;
-            }
-            if hits.len()!=selected.len() { return Err(invalid("cached result disappeared")); }
+            let bytes:String=row.get::<_,Option<String>>(2).map_err(sql)?.ok_or_else(||invalid("invalid cached hit length"))?;
+            let hit:Hit=serde_json::from_str(&bytes).map_err(invalid)?;
+            hit.validate()?;
+            if hit.source!=coverage.source { return Err(invalid("cached source identity mismatch")); }
+            retained+=length;
+            hits.push(hit);last=coordinate;
         }
         let next=more.then(||Cursor{generation:db.generation.clone(),query,scope,after:last.to_string()});
         // Worst-case JSON escaping can exceed a page before its 64-hit ceiling.

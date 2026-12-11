@@ -69,13 +69,23 @@ Session authentication refusals retain Unauthorized; unavailable Session identit
 and backend reads surface Unavailable through the History API.
 
 Native discovery reads batched metadata-only Store source pages (`list_history_sources`
-/ `history_sources_by_id`), deduplicates workspace lookups per coordinate key, and
-loads known scopes and coverages in a single SQLite read; transcript validation is
-reserved for actual indexing and original reads. One discovery request retains
-its visible catalog snapshot, batch-remembers newly discovered scopes in one
-transaction, advances up to 256 pending sources (bounded by 16 MiB derived
-documents and a two-second scheduling slice) committed in one SQLite transaction,
-and rechecks all retained source permissions before publishing that snapshot.
+/ `history_sources_by_id`), deduplicates workspace lookups per coordinate key, memoizes
+immutable non-blank native Header fingerprints and coordinates, and loads known scopes
+and coverages in a single SQLite read backed by an in-memory `(generation, revision)`-keyed
+catalog snapshot inside `Cache`; transcript validation is reserved for actual indexing and
+original reads. `Request::Discover` retains 512-item discovery steps and 256-source
+indexing steps (bounded by 16 MiB derived documents and a two-second scheduling slice)
+for resumable progress, whereas `Request::DiscoverQuery` scans and indexes up to 4,096
+sources within one cohesive slice (`16 MiB` and `2 s` bounds), batches validated native
+Fact windows under one shared encoded-byte limit, and commits pending batches in
+one SQLite transaction. The indexing worker builds documents in source order as it
+consumes each window. A slow initial read can still advance the first source before
+the slice yields.
+When `SessionStore::history_write_epoch` is unchanged since a completed pass for the same
+caller and scope, `Request::DiscoverQuery` reuses cached native horizons without rescanning
+the native Store while still re-checking workspace registration, execution location
+admission, session protection leases, and live external ACP listings on every request.
+Every request rechecks all retained source permissions before publishing its snapshot.
 The indexing batch skips sources whose refreshed horizon has no pending work.
 It rotates among pending sources and skips failed sources until a fresh pass;
 every request still refreshes horizons and checks current source authority.
@@ -84,8 +94,10 @@ progress requests retain only the failure set of their applicable pass.
 
 The `history_search` Tool derives workspace and target from AgentCallerAuthority,
 exposes discover/query/progress plus read/freeze/rebuild, and emits the
-`rsi.history` version-2 typed output. Discover alone advances finite indexing;
-its continuation is reused with discover. Tool arguments put operation,
+`rsi.history` version-2 typed output. Discover and DiscoverQuery alone advance
+finite indexing; the model `history_search` Tool continues to expose
+`discover/query/progress` plus `read/freeze/rebuild`, and Discover's
+continuation is reused with discover. Tool arguments put operation,
 conversation, query, after, hit and selection/window fields at the same level.
 Read copies only matches[].hit and defaults offset to zero. Conversation optionally narrows the
 first three operations and is required for the latter three. The model Tool does
@@ -106,3 +118,5 @@ disk/page exhaustion is reported as Capacity.
 Search admits result coordinates by their stored encoded metadata lengths before
 fetching that bounded set in one ordered query. JSON escaping is charged in these
 lengths; an oversized aggregate page retains a continuation after its last hit.
+Pagination binds the ordered visible scopes, source identities and reference
+permissions. Only issuing or checking a continuation computes that digest.

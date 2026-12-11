@@ -239,6 +239,15 @@ pub enum Request {
         /// Opaque retained pass continuation.
         after: Option<String>,
     },
+    /// Discover and index bounded pending sources within one Host slice, then search indexed text.
+    DiscoverQuery {
+        /// Requested search range.
+        scope: QueryScope,
+        /// Literal lexical query.
+        query: String,
+        /// Optional retained discovery continuation.
+        after: Option<String>,
+    },
     /// Search already indexed text across conversations.
     Query {
         /// Requested search range.
@@ -314,6 +323,7 @@ impl Request {
             | Self::Freeze { scope, .. }
             | Self::Rebuild { scope } => Some(scope),
             Self::Discover { scope, .. }
+            | Self::DiscoverQuery { scope, .. }
             | Self::Query { scope, .. }
             | Self::Progress { scope, .. }
             | Self::Reset { scope, .. } => {
@@ -331,6 +341,17 @@ impl Request {
             Self::Discover { after, .. } => {
                 if after.as_ref().is_some_and(|s| !hex_identity(s, 32)) {
                     return Err(invalid("invalid discovery continuation"));
+                }
+            }
+            Self::DiscoverQuery { query, after, .. } => {
+                if after.as_ref().is_some_and(|s| !hex_identity(s, 32)) {
+                    return Err(invalid("invalid discovery continuation"));
+                }
+                if query.trim().is_empty()
+                    || query.len() > 256
+                    || query.chars().any(char::is_control)
+                {
+                    return Err(invalid("history query must contain 1..=256 bytes"));
                 }
             }
             Self::Reset { scope, after } => {
@@ -417,6 +438,7 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Discover { .. } => "discover",
+            Self::DiscoverQuery { .. } => "discover_query",
             Self::Query { .. } => "query",
             Self::Progress { .. } => "progress",
             Self::Reset { .. } => "reset",
@@ -435,7 +457,16 @@ impl Request {
 /// Exact operation specifications for API registration and negotiation.
 pub fn operations() -> Vec<OperationSpec> {
     [
-        "advance", "search", "read", "freeze", "rebuild", "discover", "query", "progress", "reset",
+        "advance",
+        "search",
+        "read",
+        "freeze",
+        "rebuild",
+        "discover",
+        "discover_query",
+        "query",
+        "progress",
+        "reset",
     ]
     .map(operation_spec)
     .into()
@@ -547,6 +578,22 @@ impl Client {
         Ok(reply)
     }
 }
+fn encoded_json_len<T: Serialize>(value: &T) -> Result<usize> {
+    struct ByteCounter(usize);
+    impl std::io::Write for ByteCounter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value).map_err(invalid)?;
+    Ok(counter.0)
+}
+
 /// Validates response bounds and its correlation with the actual request.
 #[expect(
     clippy::too_many_lines,
@@ -567,40 +614,18 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
                 next,
             },
         ) => {
-            validate_progress(progress)?;
-            if matches.len() > 64 || serde_json::to_vec(reply).map_err(invalid)?.len() > 256 * 1024
-            {
-                return Err(invalid("history result exceeds limit"));
-            }
-            let mut seen = std::collections::BTreeSet::new();
-            for item in matches {
-                item.hit.validate()?;
-                if item.label.len() > 512
-                    || !scope.contains(&item.scope)
-                    || !source_matches(&item.scope, &item.hit.source)
-                    || !seen.insert(
-                        serde_json::to_string(&(&item.scope, &item.hit.original.record))
-                            .map_err(invalid)?,
-                    )
-                {
-                    return Err(invalid("history candidate mismatch"));
-                }
-            }
-            if let Some(next) = next {
-                if matches.is_empty()
-                    || after.as_ref().is_some_and(|p| {
-                        decimal(&next.after).unwrap_or(0) <= decimal(&p.after).unwrap_or(u64::MAX)
-                    })
-                {
-                    return Err(invalid("history cursor did not advance"));
-                }
-                Request::Query {
-                    scope: scope.clone(),
-                    query: query.clone(),
-                    after: Some(next.clone()),
-                }
-                .validate()?;
-            }
+            validate_matches_reply(scope, query, after.as_ref(), progress, matches, next.as_ref(), reply)?;
+            return Ok(());
+        }
+        (
+            Request::DiscoverQuery { scope, query, .. },
+            Reply::Matches {
+                progress,
+                matches,
+                next,
+            },
+        ) => {
+            validate_matches_reply(scope, query, None, progress, matches, next.as_ref(), reply)?;
             return Ok(());
         }
         (
@@ -616,7 +641,7 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
             validate_progress(progress)?;
             if sources.len() > 64
                 || next.as_ref().is_some_and(|s| !hex_identity(s, 64))
-                || serde_json::to_vec(reply).map_err(invalid)?.len() > 256 * 1024
+                || encoded_json_len(reply)? > 256 * 1024
             {
                 return Err(invalid("history progress exceeds limit"));
             }
@@ -643,7 +668,7 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
             },
         ) => {
             coverage.validate()?;
-            if hits.len() > 64 || serde_json::to_vec(reply).map_err(invalid)?.len() > 256 * 1024 {
+            if hits.len() > 64 || encoded_json_len(reply)? > 256 * 1024 {
                 return Err(invalid("history result exceeds limit"));
             }
             let mut seen = std::collections::BTreeSet::new();
@@ -760,6 +785,51 @@ fn source_matches(scope: &Scope, source: &ReferenceSource) -> bool {
         _ => false,
     }
 }
+fn validate_matches_reply(
+    scope: &QueryScope,
+    query: &str,
+    after: Option<&QueryCursor>,
+    progress: &QueryProgress,
+    matches: &[Match],
+    next: Option<&QueryCursor>,
+    reply: &Reply,
+) -> Result<()> {
+    validate_progress(progress)?;
+    if matches.len() > 64 || encoded_json_len(reply)? > 256 * 1024 {
+        return Err(invalid("history result exceeds limit"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for item in matches {
+        item.hit.validate()?;
+        if item.label.len() > 512
+            || !scope.contains(&item.scope)
+            || !source_matches(&item.scope, &item.hit.source)
+            || !seen.insert(
+                serde_json::to_string(&(&item.scope, &item.hit.original.record))
+                    .map_err(invalid)?,
+            )
+        {
+            return Err(invalid("history candidate mismatch"));
+        }
+    }
+    if let Some(next) = next {
+        if matches.is_empty()
+            || after.is_some_and(|p| {
+                decimal(&next.after).unwrap_or(0) <= decimal(&p.after).unwrap_or(u64::MAX)
+            })
+        {
+            return Err(invalid("history cursor did not advance"));
+        }
+        Request::Query {
+            scope: scope.clone(),
+            query: query.to_owned(),
+            after: Some(next.clone()),
+        }
+        .validate()?;
+    }
+    Ok(())
+}
+
 fn validate_progress(progress: &QueryProgress) -> Result<()> {
     if progress.visible_sources > 4096
         || progress.pending_sources > progress.visible_sources

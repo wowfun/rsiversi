@@ -2,6 +2,99 @@ use super::*;
 use rsi_history_api::{Match, QueryCursor, QueryProgress, QueryScope, SourceCoverage};
 use std::collections::BTreeMap;
 
+fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
+    let mut hasher = Sha256::new();
+    let visible = sources.iter().map(|(_, source)| {
+        (
+            &source.scope,
+            &source.coverage.source,
+            source.reference_allowed,
+        )
+    });
+    serde::Serializer::collect_seq(&mut serde_json::Serializer::new(&mut hasher), visible)
+        .map_err(invalid)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn scan_query_matches(
+    connection: &Connection,
+    admitted: &BTreeMap<&str, usize>,
+    sources: &[(String, SourceCoverage)],
+    lexical: &str,
+    start: i64,
+) -> Result<(Vec<Match>, bool, i64)> {
+    let mut more = false;
+    let mut retained = 32 * 1024;
+    let mut matches = Vec::new();
+    let mut last_id = 0i64;
+    let mut collect_row =
+        |id: i64, source: &str, length: i64, bytes: Option<String>| -> Result<bool> {
+            let Some(&source_idx) = admitted.get(source) else {
+                return Ok(true);
+            };
+            if matches.len() == 64 {
+                more = true;
+                return Ok(false);
+            }
+            let length = usize::try_from(length).map_err(invalid)?;
+            if id <= 0 || length == 0 || length > 16384 {
+                return Err(invalid("invalid query candidate"));
+            }
+            let entry = &sources[source_idx].1;
+            let charge = length + entry.label.len() * 2 + 384;
+            if retained + charge > 256 * 1024 {
+                more = true;
+                return Ok(false);
+            }
+            let bytes = bytes.ok_or_else(|| invalid("invalid query candidate"))?;
+            let hit: Hit = serde_json::from_str(&bytes).map_err(invalid)?;
+            hit.validate()?;
+            if hit.source != entry.coverage.source {
+                return Err(invalid("cached source identity mismatch"));
+            }
+            retained += charge;
+            last_id = id;
+            matches.push(Match {
+                label: entry.label.clone(),
+                scope: entry.scope.clone(),
+                hit,
+                reference_allowed: entry.reference_allowed,
+            });
+            Ok(true)
+        };
+    let (sql_text, expression) = if admitted.len() <= 16 {
+        let keys = admitted
+            .keys()
+            .map(|k| format!("\"{k}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        (
+            "SELECT rowid,source,length(CAST(metadata AS BLOB)),CASE WHEN length(CAST(metadata AS BLOB)) BETWEEN 1 AND 16384 THEN metadata END FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid LIMIT 65",
+            format!("source : ({keys}) AND body : ({lexical})"),
+        )
+    } else {
+        (
+            "SELECT rowid,source,length(CAST(metadata AS BLOB)),CASE WHEN length(CAST(metadata AS BLOB)) BETWEEN 1 AND 16384 THEN metadata END FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid",
+            format!("body : ({lexical})"),
+        )
+    };
+    let mut statement = connection.prepare_cached(sql_text).map_err(sql)?;
+    let mut rows = statement.query(params![expression, start]).map_err(sql)?;
+    while let Some(r) = rows.next().map_err(sql)? {
+        let source: String = r.get(1).map_err(sql)?;
+        if !admitted.contains_key(source.as_str()) {
+            continue;
+        }
+        let id: i64 = r.get(0).map_err(sql)?;
+        let length: i64 = r.get(2).map_err(sql)?;
+        let bytes: Option<String> = r.get(3).map_err(sql)?;
+        if !collect_row(id, &source, length, bytes)? {
+            break;
+        }
+    }
+    Ok((matches, more, last_id))
+}
+
 impl Cache {
     pub(crate) async fn remember(&self, scope: Scope, stop: CancellationToken) -> Result<()> {
         self.run(stop, move |db| {
@@ -120,12 +213,8 @@ impl Cache {
         &self,
         range: QueryScope,
         stop: CancellationToken,
-    ) -> Result<Vec<(String, Scope, Option<String>)>> {
+    ) -> Result<Vec<(String, Scope, Option<Coverage>)>> {
         self.run(stop, move |db| {
-            let mut retained = 0usize;
-            let mut count = 0usize;
-            let mut scopes: Vec<(String, Scope)> = Vec::new();
-            let mut coverages: BTreeMap<String, String> = BTreeMap::new();
             if let QueryScope::Conversation { source } = range {
                 let source_key = key(&source);
                 let state_key = source_state_key(&source_key);
@@ -140,53 +229,79 @@ impl Cache {
                     .map_err(sql)?;
                 let cov = match row {
                     None => None,
-                    Some((length, Some(bytes))) if (1..=8192).contains(&length) => Some(bytes),
+                    Some((length, Some(bytes))) if (1..=8192).contains(&length) => {
+                        let parsed: Coverage = serde_json::from_str(&bytes).map_err(invalid)?;
+                        parsed.validate()?;
+                        Some(parsed)
+                    }
                     Some(_) => return Err(invalid("history coverage exceeds limit")),
                 };
                 return Ok(vec![(source_key, source, cov)]);
             }
+            let (meta_gen, revision) = read_meta(&db.connection)?;
+            let snapshot = if let Some((snap_gen, snap_rev, entries)) = &db.catalog_snapshot
+                && *snap_gen == meta_gen
+                && *snap_rev == revision
             {
-                let mut stmt = db
-                    .connection
-                    .prepare(
-                        "SELECT key,length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB))<=8192 THEN value END FROM state WHERE (key>='c:' AND key<'c;') OR (key>='s:' AND key<'s;') ORDER BY key",
-                    )
-                    .map_err(sql)?;
-                let mut rows = stmt.query([]).map_err(sql)?;
-                while let Some(row) = rows.next().map_err(sql)? {
-                    let row_key: String = row.get(0).map_err(sql)?;
-                    let length =
-                        usize::try_from(row.get::<_, i64>(1).map_err(sql)?).map_err(invalid)?;
-                    if let Some(source_key) = row_key.strip_prefix("c:") {
-                        retained = retained.checked_add(length).ok_or(ApiError::Capacity)?;
-                        count += 1;
-                        if length == 0
-                            || length > 8192
-                            || retained > 2 * 1024 * 1024
-                            || count > 4096
-                        {
-                            return Err(ApiError::Capacity);
-                        }
-                        let encoded: String = row.get(2).map_err(sql)?;
-                        let scope: Scope = serde_json::from_str(&encoded).map_err(invalid)?;
-                        if range.contains(&scope) {
+                Arc::clone(entries)
+            } else {
+                let mut retained = 0usize;
+                let mut count = 0usize;
+                let mut scopes: Vec<(String, Scope)> = Vec::new();
+                let mut coverages: BTreeMap<String, Coverage> = BTreeMap::new();
+                {
+                    let mut stmt = db
+                        .connection
+                        .prepare_cached(
+                            "SELECT key,length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB))<=8192 THEN value END FROM state WHERE (key>='c:' AND key<'c;') OR (key>='s:' AND key<'s;') ORDER BY key",
+                        )
+                        .map_err(sql)?;
+                    let mut rows = stmt.query([]).map_err(sql)?;
+                    while let Some(row) = rows.next().map_err(sql)? {
+                        let row_key: String = row.get(0).map_err(sql)?;
+                        let length =
+                            usize::try_from(row.get::<_, i64>(1).map_err(sql)?).map_err(invalid)?;
+                        if let Some(source_key) = row_key.strip_prefix("c:") {
+                            retained = retained.checked_add(length).ok_or(ApiError::Capacity)?;
+                            count += 1;
+                            if length == 0
+                                || length > 8192
+                                || retained > 2 * 1024 * 1024
+                                || count > 4096
+                            {
+                                return Err(ApiError::Capacity);
+                            }
+                            let encoded: String = row.get(2).map_err(sql)?;
+                            let scope: Scope = serde_json::from_str(&encoded).map_err(invalid)?;
                             scopes.push((source_key.to_owned(), scope));
+                        } else if let Some(source_key) = row_key.strip_prefix("s:") {
+                            if !(1..=8192).contains(&length) {
+                                return Err(invalid("history coverage exceeds limit"));
+                            }
+                            let encoded: String = row.get(2).map_err(sql)?;
+                            let parsed: Coverage =
+                                serde_json::from_str(&encoded).map_err(invalid)?;
+                            parsed.validate()?;
+                            coverages.insert(source_key.to_owned(), parsed);
                         }
-                    } else if let Some(source_key) = row_key.strip_prefix("s:") {
-                        if !(1..=8192).contains(&length) {
-                            return Err(invalid("history coverage exceeds limit"));
-                        }
-                        let encoded: String = row.get(2).map_err(sql)?;
-                        coverages.insert(source_key.to_owned(), encoded);
                     }
                 }
-            }
-            Ok(scopes
-                .into_iter()
-                .map(|(k, scope)| {
-                    let cov = coverages.remove(&k);
-                    (k, scope, cov)
-                })
+                let built = Arc::new(
+                    scopes
+                        .into_iter()
+                        .map(|(k, scope)| {
+                            let cov = coverages.remove(&k);
+                            (k, scope, cov)
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                db.catalog_snapshot = Some((meta_gen, revision, Arc::clone(&built)));
+                built
+            };
+            Ok(snapshot
+                .iter()
+                .filter(|(_, scope, _)| range.contains(scope))
+                .cloned()
                 .collect())
         })
         .await
@@ -201,71 +316,75 @@ impl Cache {
         query: String,
         after: Option<QueryCursor>,
         caller: String,
-        sources: Vec<SourceCoverage>,
+        sources: Vec<(String, SourceCoverage)>,
         progress: QueryProgress,
         stop: CancellationToken,
     ) -> Result<Reply> {
-        self.run(stop,move|db|{
+        self.run(stop, move |db| {
             let (_, revision) = read_meta(&db.connection)?;
-            let visibility=hex::encode(Sha256::digest(serde_json::to_vec(&sources.iter().map(|s|(&s.scope,&s.coverage.source,s.reference_allowed)).collect::<Vec<_>>()).map_err(invalid)?));
-            let start=if let Some(cursor)=after {
-                if cursor.generation!=db.generation || cursor.revision!=revision.to_string() || cursor.caller!=caller || cursor.visibility!=visibility {return Ok(Reply::Stale{reason:"History content or visibility changed; search again".into()});}
-                i64::try_from(rsi_history_api::decimal(&cursor.after)?).map_err(invalid)?
-            }else{0};
-            let admitted:BTreeMap<_,_>=sources.into_iter().filter(|s|s.coverage.indexed_through!="0").map(|s|(key(&s.scope),s)).collect();
-            if admitted.is_empty(){return Ok(Reply::Matches{progress,matches:vec![],next:None});}
-            let lexical=query.split_whitespace().map(|w|format!("\"{}\"",w.replace('"',"\"\""))).collect::<Vec<_>>().join(" AND ");
-            let coordinates: Vec<(i64, String, i64)> = if admitted.len() <= 16 {
-                let keys=admitted.keys().map(|k|format!("\"{k}\"")).collect::<Vec<_>>().join(" OR ");
-                let expression=format!("source : ({keys}) AND body : ({lexical})");
-                let mut statement=db.connection.prepare("SELECT rowid,source,length(CAST(metadata AS BLOB)) FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid LIMIT 65").map_err(sql)?;
-                statement.query_map(params![expression,start],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))).map_err(sql)?.collect::<std::result::Result<Vec<_>,_>>().map_err(sql)?
-            } else {
-                let expression=format!("body : ({lexical})");
-                let mut statement=db.connection.prepare("SELECT rowid,source,length(CAST(metadata AS BLOB)) FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid").map_err(sql)?;
-                let mut rows=statement.query(params![expression,start]).map_err(sql)?;
-                let mut out=Vec::with_capacity(65);
-                while let Some(r)=rows.next().map_err(sql)? {
-                    let source:String=r.get(1).map_err(sql)?;
-                    if admitted.contains_key(&source) {
-                        out.push((
-                            r.get::<_, i64>(0).map_err(sql)?,
-                            source,
-                            r.get::<_, i64>(2).map_err(sql)?,
-                        ));
-                        if out.len()==65 {break;}
-                    }
+            let mut cached_visibility: Option<String> = None;
+            let start = if let Some(cursor) = after {
+                if cursor.generation != db.generation
+                    || cursor.revision != revision.to_string()
+                    || cursor.caller != caller
+                    || cursor.visibility != compute_visibility(&sources)?
+                {
+                    return Ok(Reply::Stale {
+                        reason: "History content or visibility changed; search again".into(),
+                    });
                 }
-                out
+                cached_visibility = Some(cursor.visibility);
+                i64::try_from(rsi_history_api::decimal(&cursor.after)?).map_err(invalid)?
+            } else {
+                0
             };
-            let mut more=coordinates.len()>64;
-            let mut retained=32*1024;
-            let mut selected=Vec::new();
-            for (id,source,length) in coordinates.into_iter().take(64) {
-                let length=usize::try_from(length).map_err(invalid)?;
-                if id<=0 || length==0 || length>16384 || !admitted.contains_key(&source){return Err(invalid("invalid query candidate"));}
-                // Conservative O(1) wire upper bound without throwaway serde_json::to_vec per hit.
-                let entry=&admitted[&source];
-                let charge=length+entry.label.len()*2+384;
-                if retained+charge>256*1024 {more=true;break;}
-                retained+=charge;selected.push((id,source));
+            let admitted: BTreeMap<&str, usize> = sources
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, s))| s.coverage.indexed_through != "0")
+                .map(|(idx, (source_key, _))| (source_key.as_str(), idx))
+                .collect();
+            if admitted.is_empty() {
+                return Ok(Reply::Matches {
+                    progress,
+                    matches: vec![],
+                    next: None,
+                });
             }
-            let mut matches=Vec::new();
-            let ids=selected.iter().map(|(id,_)|id.to_string()).collect::<Vec<_>>().join(",");
-            let metadata=if selected.is_empty(){BTreeMap::new()}else{
-                let mut rows=db.connection.prepare(&format!("SELECT rowid,metadata FROM documents WHERE rowid IN ({ids}) ORDER BY rowid")).map_err(sql)?;
-                rows.query_map([],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).map_err(sql)?.collect::<std::result::Result<BTreeMap<_,_>,_>>().map_err(sql)?
+            let lexical = query
+                .split_whitespace()
+                .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let (matches, more, last_id) =
+                scan_query_matches(&db.connection, &admitted, &sources, &lexical, start)?;
+            let next = if more {
+                if last_id <= 0 {
+                    return Err(invalid("empty query continuation"));
+                }
+                let visibility = match cached_visibility {
+                    Some(v) => v,
+                    None => compute_visibility(&sources)?,
+                };
+                Some(QueryCursor {
+                    generation: db.generation.clone(),
+                    revision: revision.to_string(),
+                    query,
+                    scope: range,
+                    caller,
+                    visibility,
+                    after: last_id.to_string(),
+                })
+            } else {
+                None
             };
-            for (id,source) in &selected {
-                let bytes=metadata.get(id).ok_or_else(||invalid("query metadata missing"))?;
-                let hit:Hit=serde_json::from_str(bytes).map_err(invalid)?;hit.validate()?;
-                let source=&admitted[source];
-                if hit.source!=source.coverage.source {return Err(invalid("cached source identity mismatch"));}
-                matches.push(Match{label:source.label.clone(),scope:source.scope.clone(),hit,reference_allowed:source.reference_allowed});
-            }
-            let next=if more {Some(QueryCursor{generation:db.generation.clone(),revision:revision.to_string(),query,scope:range,caller,visibility,after:selected.last().ok_or_else(||invalid("empty query continuation"))?.0.to_string()})}else{None};
-            Ok(Reply::Matches{progress,matches,next})
-        }).await
+            Ok(Reply::Matches {
+                progress,
+                matches,
+                next,
+            })
+        })
+        .await
     }
 }
 
@@ -302,6 +421,7 @@ mod tests {
             });
         }
         let selected = sources[2048].clone();
+        let keyed_sources: Vec<_> = sources.into_iter().map(|s| (key(&s.scope), s)).collect();
         cache.run(CancellationToken::new(), move |db| {
             let hit: Hit = serde_json::from_value(json!({"source":selected.coverage.source,"original":{"record":{"sequence":"1","kind":"human","content_index":0},"through_seq":"1","start":0,"end":6,"text_sha256":"a".repeat(64),"scanned_bytes":128},"preview":"needle"})).unwrap();
             db.connection.execute("INSERT INTO documents(body,source,metadata) VALUES('needle','denied','{}')",[]).map_err(sql)?;
@@ -314,7 +434,7 @@ mod tests {
                 "needle".into(),
                 None,
                 "a".repeat(64),
-                sources,
+                keyed_sources,
                 QueryProgress::default(),
                 CancellationToken::new(),
             )
@@ -374,12 +494,13 @@ mod tests {
             }
         }
         let query = |after, caller, sources: Vec<SourceCoverage>| {
+            let keyed = sources.into_iter().map(|s| (key(&s.scope), s)).collect();
             cache.query(
                 QueryScope::AccessibleHost,
                 "needle".into(),
                 after,
                 caller,
-                sources,
+                keyed,
                 QueryProgress::default(),
                 CancellationToken::new(),
             )
@@ -412,6 +533,14 @@ mod tests {
         ));
         assert!(matches!(
             query(Some(cursor.clone()), caller.clone(), sources[..1].to_vec())
+                .await
+                .unwrap(),
+            Reply::Stale { .. }
+        ));
+        let mut withdrawn = sources.clone();
+        withdrawn[0].reference_allowed = false;
+        assert!(matches!(
+            query(Some(cursor.clone()), caller.clone(), withdrawn)
                 .await
                 .unwrap(),
             Reply::Stale { .. }

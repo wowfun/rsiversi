@@ -163,6 +163,9 @@ const mockMux = {
       })), incomplete: false}};
     }
     rpcLog.push({ path, req });
+    if (path.endsWith("/mcp-configuration/status/1/read")) return {
+      settings_pending: false, fresh_ready: true, fresh_error: null, servers: [],
+    };
     if (path.endsWith("/directory-picker/desktop/1/read")) return window.__E2E__.fileManager !== false;
     if (path.endsWith("/directory-picker/reveal/1/mutation")) {
       return new Promise((resolve, reject) => {
@@ -266,13 +269,18 @@ const mockMux = {
         {run_id:"run-1",phase:"Review notes",started:true,outcome:{status:"completed"}},
       ]}};
     }
-    if (path.endsWith("/history/discover/2/mutation")) return {
-      kind: "progress", progress: { discovery_complete: true, pending_sources: 0, continuation: null },
-    };
-    if (path.endsWith("/history/query/2/read")) return {
-      kind: "matches", next: null, matches: [{ label: "/repo/b", scope: { workspace: wsB,
-        conversation: { kind: "external", id: "External conversation" } }, hit: { preview: "indexed excerpt" } }],
-    };
+    if (path.endsWith("/history/discover_query/2/mutation") || path.endsWith("/history/query/2/read")) {
+      const paging = req.query === "paged query";
+      const second = req.operation === "query";
+      const incomplete = paging && req.after !== "resume-after-page-two";
+      return { kind: "matches",
+        progress: { discovery_complete: !incomplete, pending_sources: Number(incomplete), metadata_unavailable: false,
+          capacity_limited: false, continuation: incomplete ? (second ? "resume-after-page-two" : "resume-after-page-one") : null },
+        next: incomplete && !second ? {after:"64"} : null,
+        matches: [{ label: "/repo/b", scope: { workspace: wsB, conversation: { kind: "external", id: "External conversation" } },
+          hit: { preview: second ? "second page" : "indexed excerpt" } }],
+      };
+    }
     if (path.endsWith("/history/read/2/read")) return { kind: "original", text: "Source-owned original", has_more: false };
     if (path.endsWith("/directory-picker/list/2/read")) {
       if (req.location.kind === "local") throw new MuxCallError("domain", "unsupported");
@@ -601,7 +609,7 @@ window.__E2E__ = {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
-    page.on('pageerror', err => pageErrors.push(err.message));
+    page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));
 
     await page.goto(`${serverOrigin}/workbench`);
     await page.waitForFunction(() => Boolean(window.__E2E__));
@@ -1942,6 +1950,18 @@ window.__E2E__ = {
     await search.getByText('indexed excerpt', {exact: true}).waitFor();
     await search.getByRole('button', {name:'External conversation'}).click();
     await search.getByText('Source-owned original', {exact: true}).waitFor();
+    await query.fill('paged query');
+    await query.press('Enter');
+    await search.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).click();
+    await search.getByText('second page', {exact:true}).waitFor();
+    await search.locator('[data-action="index-history"]').click();
+    await search.locator('[data-action="index-history"]').waitFor({state:'detached'});
+    assert.equal(await search.locator('[data-history="messages"] > div').count(), 1);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog
+      .filter(({req}) => req?.query === 'paged query' && req.operation)
+      .map(({req}) => [req.operation, req.after])), [
+      ['discover_query', null], ['query', {after:'64'}], ['discover_query', 'resume-after-page-two'],
+    ]);
     await query.press('Escape');
     await search.waitFor({state:'detached'});
     assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>

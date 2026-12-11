@@ -18,6 +18,7 @@ interface Match {
 }
 interface Matches {
   kind: "matches";
+  progress: Coverage;
   matches: Match[];
   next: object | null;
 }
@@ -80,7 +81,7 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   root.append(dialog);
   const mask = createUserMessageRenderer();
   const range = { kind: "accessible_host" };
-  const api = "/api/v2/rsi-history-api/5/history/";
+  const api = "/api/v2/rsi-history-api/6/history/";
   const titles = new Map<string, ConversationLabel>();
   function indexSessions(sessions: SessionSummaryItem[]) {
     return sessions.map(session => {
@@ -96,7 +97,6 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   let revision = 0;
   let titleTimer: number | undefined;
   let pendingTitles: AbortController | undefined;
-  let coverage: Promise<{ progress: Coverage }> | undefined;
   function current(id: number) { return id === revision && dialog.open; }
 
   function select(id: string) {
@@ -253,43 +253,28 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
     finally { if (current(id)) form.removeAttribute("aria-busy"); }
   }
 
-  async function search(after: object | null = null, advance = false) {
+  type SearchPage = { operation: "discover_query"; after: string | null } | { operation: "query"; after: object };
+  async function search(request: SearchPage = {operation: "discover_query", after: null}) {
     const query = input.value.trim();
     if (!query) return;
+    cancelTitles();
     const id = ++revision;
     form.setAttribute("aria-busy", "true");
     actions.replaceChildren();
-    if (!after) results.replaceChildren();
+    if (request.operation === "discover_query") results.replaceChildren();
     status.textContent = t("history.loading");
     try {
-      if (!coverage || advance) {
-        let nextAfter = coverage ? (await coverage).progress.continuation : null;
-        if (!current(id)) return;
-        for (let step = 0; step < 32; step += 1) {
-          const stepPromise = controller.mux.call<{ progress: Coverage }>(api + "discover/2/mutation", {
-            operation: "discover", scope: range, after: nextAfter,
-          }).catch(error => { coverage = undefined; throw error; });
-          coverage = stepPromise;
-          const stepResult = await stepPromise;
-          if (!current(id)) return;
-          const p = stepResult.progress;
-          if (!p.continuation || (p.discovery_complete && p.pending_sources === 0) || p.capacity_limited) {
-            break;
-          }
-          nextAfter = p.continuation;
-        }
-      }
-      const { progress } = await coverage!;
-      if (!current(id)) return;
-      const page = await controller.mux.call<Matches | {kind: "stale"; reason: string}>(api + "query/2/read", {
-        operation: "query", scope: range, query, after,
-      });
+      const endpoint = request.operation === "query" ? "query/2/read" : "discover_query/2/mutation";
+      const page = await controller.mux.call<Matches | {kind: "stale"; reason: string}>(
+        api + endpoint, {...request, scope: range, query},
+      );
       if (!current(id)) return;
       if (page.kind === "stale") {
         results.replaceChildren();
         status.textContent = page.reason;
         return;
       }
+      const {progress, next} = page;
       for (const match of page.matches) {
         const row = doc.createElement("div");
         const identity = match.scope.conversation;
@@ -304,9 +289,9 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       }
       const partial = !progress.discovery_complete || progress.pending_sources > 0 || progress.metadata_unavailable || progress.capacity_limited;
       status.textContent = partial ? t("history.partial") : results.childElementCount ? "" : t("history.none");
-      if (page.next) actions.append(button(t("history.more"), () => void search(page.next)));
+      if (next) actions.append(button(t("history.more"), () => void search({operation: "query", after: next})));
       if (partial) {
-        const more = button(t("history.index"), () => void search(null, true));
+        const more = button(t("history.index"), () => void search({operation: "discover_query", after: progress.continuation}));
         more.dataset.action = "index-history";
         actions.append(more);
       }

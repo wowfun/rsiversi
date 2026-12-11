@@ -21,7 +21,12 @@ Read and freeze reread the original through its source owner and reject a change
 Header, observed epoch, text digest, content coordinate or byte length.
 
 Query reads the existing index. Discover scans saved metadata and advances a
-bounded batch of pending sources; Progress reads authorized coverage. A discovery pass consumes at
+bounded batch of pending sources; DiscoverQuery (`discover_query`, mutation)
+advances bounded discovery and indexing within one Host two-second / 16 MiB
+scheduling slice (up to 16 internal batches or until discovery completes with
+zero pending sources or hits capacity) and immediately executes the lexical
+Query on the resulting authorized snapshot, returning Matches in a single IPC
+round-trip. Progress reads authorized coverage. A discovery pass consumes at
 most 4096 native/ACP metadata items. Workspace registration is checked for each
 source; discovery does not enumerate unrelated registered directories. Each step
 consumes up to 512 metadata items (in 256-item native Store pages and 64-item external pages)

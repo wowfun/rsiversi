@@ -120,6 +120,11 @@ the operator can review what would stop and confirm that same Session. Archiving
 the selected conversation returns to its workspace. Archived conversations are
 available in history search, where an authorized operator can restore them.
 
+Submitting a message search discovers sources and reads the first page in one
+request. Loading more matches uses the result cursor. Continuing an incomplete
+index uses the discovery cursor from the displayed page. The displayed progress
+comes from the same reply as its matches.
+
 A published conversation's sidebar row supports pinning and unpinning by mouse,
 keyboard or touch. A pinned row keeps its pin control visible. The navigation
 owner supplies the pin order and preserves both custom and first-prompt titles.
