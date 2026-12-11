@@ -5,18 +5,8 @@ use super::{
     error, json, safe_tool_text,
 };
 use serde::Serialize;
+use std::fmt::Write as _;
 
-fn workspace_path(
-    prefix: &RelativePath,
-    relative: &RelativePath,
-) -> rsi_files_protocol::Result<RelativePath> {
-    let mut bytes = prefix.as_bytes().to_vec();
-    if !bytes.is_empty() && !relative.as_bytes().is_empty() {
-        bytes.push(b'/');
-    }
-    bytes.extend_from_slice(relative.as_bytes());
-    RelativePath::new(&bytes)
-}
 struct ReadOwner {
     files: Arc<dyn Files>,
     caller: FilesCaller,
@@ -62,13 +52,9 @@ impl PresentedFilesV1 {
             || entries.len() > 8
             || entries.iter().any(|entry| {
                 entry
-                    .get("path_hex")
+                    .get("description")
                     .and_then(Value::as_str)
-                    .is_none_or(|path| path.len() > MAXIMUM_FILE_PATH_BYTES * 2)
-                    || entry
-                        .get("description")
-                        .and_then(Value::as_str)
-                        .is_none_or(|text| !valid_description(text))
+                    .is_none_or(|text| text.len() > 256)
             })
         {
             return Err(FilesError::Invalid);
@@ -79,20 +65,34 @@ impl PresentedFilesV1 {
     }
     /// Checks the durable value before rendering or resolving a recorded entry.
     pub fn validate(&self) -> rsi_files_protocol::Result<()> {
-        if self.version != 1
-            || self.files.is_empty()
-            || self.files.len() > 8
-            || self.files.iter().any(|file| {
-                file.path_hex.as_bytes().is_empty() || !valid_description(&file.description)
-            })
-            || serde_json::to_vec(self)
-                .map_err(|_| FilesError::Invalid)?
-                .len()
-                > MAXIMUM_PRESENTED_FILES_BYTES
-        {
+        self.size_near_limit().map(|_| ())
+    }
+
+    // Most declarations fit even with fully escaped descriptions and maximum u64 lengths.
+    // Only an unusually long collection of paths needs its exact representation measured.
+    fn size_near_limit(&self) -> rsi_files_protocol::Result<Option<usize>> {
+        if self.version != 1 || self.files.is_empty() || self.files.len() > 8 {
             return Err(FilesError::Invalid);
         }
-        Ok(())
+        let mut maximum = r#"{"version":1,"files":[]}"#.len();
+        for file in &self.files {
+            if file.path_hex.as_bytes().is_empty() || !valid_description(&file.description) {
+                return Err(FilesError::Invalid);
+            }
+            maximum += r#",{"path_hex":"","description":"","length":18446744073709551615}"#.len()
+                + file.path_hex.as_bytes().len() * 2
+                + file.description.len() * 2;
+        }
+        if maximum <= MAXIMUM_PRESENTED_FILES_BYTES {
+            return Ok(None);
+        }
+        let size = serde_json::to_vec(self)
+            .map_err(|_| FilesError::Invalid)?
+            .len();
+        if size > MAXIMUM_PRESENTED_FILES_BYTES {
+            return Err(FilesError::Invalid);
+        }
+        Ok(Some(size))
     }
 }
 fn valid_description(text: &str) -> bool {
@@ -136,7 +136,7 @@ struct Present {
 impl Present {
     async fn length(
         files: &dyn Files,
-        binding: FilesBinding,
+        binding: &FilesBinding,
         path: RelativePath,
         execution: &ToolExecution,
     ) -> rsi_files_protocol::Result<u64> {
@@ -149,7 +149,7 @@ impl Present {
             )
             .await?;
         let length = opened.length;
-        files.release(&binding, &opened.token)?;
+        files.release(binding, &opened.token)?;
         Ok(length)
     }
 }
@@ -187,17 +187,24 @@ impl ToolExecutor for Present {
                 length: 0,
             });
         }
-        if let Err(failure) = declared.validate() {
-            return error(&failure);
-        }
+        let mut near_limit = match declared.size_near_limit() {
+            Ok(size) => size,
+            Err(failure) => return error(&failure),
+        };
         let scope = execution.workspace_read().await?;
-        let prefix = scope
+        let cwd = scope
             .cwd()
             .strip_prefix(scope.workspace())
-            .ok()
-            .and_then(|path| path.to_str())
-            .ok_or_else(|| ToolError::Execution("invalid workspace read scope".into()))?;
-        let prefix = match RelativePath::new(prefix.as_bytes()) {
+            .expect("validated workspace read scope");
+        let prefix = cwd.as_os_str().as_encoded_bytes();
+        #[cfg(windows)]
+        let normalized: Vec<u8> = prefix
+            .iter()
+            .map(|&b| if b == b'\\' { b'/' } else { b })
+            .collect();
+        #[cfg(windows)]
+        let prefix = normalized.as_slice();
+        let prefix = match RelativePath::new(prefix) {
             Ok(prefix) => prefix,
             Err(failure) => return error(&failure),
         };
@@ -213,37 +220,40 @@ impl ToolExecutor for Present {
         )
         .map_err(|_| ToolError::Execution("invalid Files invocation binding".into()))?;
         for file in &mut declared.files {
-            let path = match workspace_path(&prefix, &file.path_hex) {
+            let path = match prefix.join_path(&file.path_hex) {
                 Ok(path) => path,
                 Err(failure) => return error(&failure),
             };
-            file.length =
-                match Self::length(owner.files.as_ref(), binding.clone(), path, &execution).await {
-                    Ok(length) => length,
-                    Err(failure) => return error(&failure),
-                };
+            file.length = match Self::length(owner.files.as_ref(), &binding, path, &execution).await
+            {
+                Ok(length) => length,
+                Err(failure) => return error(&failure),
+            };
+            if let Some(size) = &mut near_limit {
+                // The initial encoding already included one digit for the zero length.
+                *size += file.length.checked_ilog10().unwrap_or(0) as usize;
+                if *size > MAXIMUM_PRESENTED_FILES_BYTES {
+                    return error(&FilesError::Invalid);
+                }
+            }
         }
-        if let Err(failure) = declared.validate() {
-            return error(&failure);
+        let mut text = String::new();
+        for file in &declared.files {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            write!(
+                text,
+                "{} ({} bytes)",
+                safe_tool_text(file.path_hex.as_bytes()),
+                file.length
+            )
+            .expect("writing to a String");
+            if !file.description.is_empty() {
+                text.push_str(": ");
+                text.push_str(&file.description);
+            }
         }
-        let text = declared
-            .files
-            .iter()
-            .map(|file| {
-                format!(
-                    "{} ({} bytes){}{}",
-                    safe_tool_text(file.path_hex.as_bytes()),
-                    file.length,
-                    if file.description.is_empty() {
-                        ""
-                    } else {
-                        ": "
-                    },
-                    file.description
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
         ToolResult::new(
             json!({"presented": declared}),
             vec![ToolContent::Text { text }],
@@ -255,6 +265,43 @@ impl ToolExecutor for Present {
 #[cfg(test)]
 mod description_tests {
     use super::*;
+
+    #[test]
+    fn encoded_declarations_fit_exactly_at_the_canonical_byte_limit() {
+        let file = PresentedFile {
+            path_hex: RelativePath::new(b"a").unwrap(),
+            description: "界 \"\\".into(),
+            length: 0,
+        };
+        let mut declared = PresentedFilesV1 {
+            version: 1,
+            files: vec![file; 5],
+        };
+        assert_eq!(declared.size_near_limit().unwrap(), None);
+        for entry in &mut declared.files {
+            entry.path_hex = RelativePath::new(&vec![b'a'; MAXIMUM_FILE_PATH_BYTES]).unwrap();
+        }
+        let encoded = |d: &PresentedFilesV1| serde_json::to_vec(d).unwrap().len();
+        let excess = encoded(&declared) - MAXIMUM_PRESENTED_FILES_BYTES;
+        let bytes = MAXIMUM_FILE_PATH_BYTES - excess.div_ceil(2);
+        declared.files[0].path_hex = RelativePath::new(&vec![b'a'; bytes]).unwrap();
+        if encoded(&declared) < MAXIMUM_PRESENTED_FILES_BYTES {
+            declared.files[0].description.push('a');
+        }
+        assert_eq!(encoded(&declared), MAXIMUM_PRESENTED_FILES_BYTES);
+        assert_eq!(
+            declared.size_near_limit().unwrap(),
+            Some(MAXIMUM_PRESENTED_FILES_BYTES)
+        );
+        assert!(PresentedFilesV1::decode(&serde_json::to_value(&declared).unwrap()).is_ok());
+        declared.files[0].length = 9;
+        assert!(declared.validate().is_ok());
+        declared.files[0].length = 10;
+        assert_eq!(encoded(&declared), MAXIMUM_PRESENTED_FILES_BYTES + 1);
+        assert!(declared.validate().is_err());
+        assert!(PresentedFilesV1::decode(&serde_json::to_value(&declared).unwrap()).is_err());
+    }
+
     #[test]
     fn descriptions_preserve_joiners_and_normal_multilingual_text() {
         assert!(valid_description("报告 · 👩‍💻 · العربية"));

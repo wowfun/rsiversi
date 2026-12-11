@@ -168,8 +168,21 @@ impl RelativePath {
     }
     /// Append one native filename, validating the resulting relative path.
     pub fn join(&self, name: &[u8]) -> Result<Self> {
-        let length = self.0.len() + usize::from(!self.0.is_empty()) + name.len();
-        if length > MAXIMUM_FILE_PATH_BYTES || !valid_component(name) || name.contains(&b'/') {
+        if name.len() > MAXIMUM_FILE_PATH_BYTES || !valid_component(name) || name.contains(&b'/') {
+            return Err(FilesError::Invalid);
+        }
+        self.append(name)
+    }
+    /// Join a validated cwd-relative path to this prefix.
+    pub fn join_path(&self, suffix: &Self) -> Result<Self> {
+        if suffix.0.is_empty() {
+            return Ok(self.clone());
+        }
+        self.append(&suffix.0)
+    }
+    fn append(&self, suffix: &[u8]) -> Result<Self> {
+        let length = self.0.len() + usize::from(!self.0.is_empty()) + suffix.len();
+        if length > MAXIMUM_FILE_PATH_BYTES {
             return Err(FilesError::Invalid);
         }
         let mut bytes = Vec::with_capacity(length);
@@ -177,7 +190,7 @@ impl RelativePath {
         if !bytes.is_empty() {
             bytes.push(b'/');
         }
-        bytes.extend_from_slice(name);
+        bytes.extend_from_slice(suffix);
         Ok(Self(bytes.into_boxed_slice()))
     }
 }
@@ -474,6 +487,18 @@ mod tests {
         assert_eq!(full.as_bytes().len(), MAXIMUM_FILE_PATH_BYTES);
         assert_eq!(full.join(b"x"), Err(FilesError::Invalid));
     }
+    #[test]
+    fn joining_validated_paths_preserves_native_bytes_and_the_combined_bound() {
+        let root = RelativePath::new(b"").unwrap();
+        let dir = RelativePath::new(b"dir").unwrap();
+        let tail = RelativePath::new(b"nested/\xff").unwrap();
+        assert_eq!(root.join_path(&tail).unwrap(), tail);
+        assert_eq!(tail.join_path(&root).unwrap(), tail);
+        assert_eq!(dir.join_path(&tail).unwrap().as_bytes(), b"dir/nested/\xff");
+        let full = RelativePath::new(&vec![b'a'; MAXIMUM_FILE_PATH_BYTES]).unwrap();
+        assert_eq!(dir.join_path(&full), Err(FilesError::Invalid));
+    }
+
     #[test]
     fn caller_identity_is_not_value_equality_and_binding_is_bounded() {
         for cwd in ["/target/work", "D:/target/work"] {

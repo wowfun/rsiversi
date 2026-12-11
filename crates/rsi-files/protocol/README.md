@@ -55,6 +55,10 @@ filename bytes; this protocol does not interpret Windows relative paths. Directo
 entry names have both a display string and exact relative path; display text is
 untrusted content and never instruction material.
 
+Joining two validated relative paths preserves both byte sequences with a slash
+between them. An empty path selects the other operand. The combined path must
+fit the same relative-path limit.
+
 Open returns its exact relative path alongside the token, captured length and
 executable flag from the same opened regular-file metadata. Directories always
 report false. Permission changes invalidate the token just like content changes;

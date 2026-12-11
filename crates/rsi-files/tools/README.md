@@ -35,10 +35,14 @@ regular files before returning one complete
 each with an optional description of at most 256 UTF-8 bytes. Descriptions reject
 control characters and explicit Unicode bidirectional controls; ordinary joiners
 and multilingual text remain available. The value records
-exact path bytes and captured length, with a 160 KiB encoded ceiling. Each metadata
+exact path bytes and captured length, with a 160 KiB compact-JSON ceiling.
+Malformed or oversized input fails before requesting the read scope. An observed
+length that takes the result over the ceiling fails the whole declaration. Each metadata
 token is released before opening the next file, so one invocation retains at most
 one token while inspecting its declaration. It declares
-current files; it neither snapshots contents nor grants later human access.
+current files. The declaration follows the Session's recorded ToolResult through
+restart, archive and purge. It grants no later human access and retains no file
+contents.
 
 `file_read`, `directory_list`, `read`, `glob`, `grep`, `write`, and `edit` opt
 into Local program calls. Program dispatch retains the same execution tuple and
