@@ -45,26 +45,151 @@ impl Cache {
         })
         .await
     }
-    pub(crate) async fn known(
+    pub(crate) async fn remember_batch(
+        &self,
+        scopes: Vec<Scope>,
+        stop: CancellationToken,
+    ) -> Result<()> {
+        if scopes.is_empty() {
+            return Ok(());
+        }
+        self.run(stop, move |db| {
+            let mut count: i64 = 0;
+            let mut bytes: i64 = 0;
+            let mut loaded_totals = false;
+            let tx = db.connection.transaction().map_err(sql)?;
+            let mut check_stmt = tx
+                .prepare("SELECT 1 FROM state WHERE key=?1")
+                .map_err(sql)?;
+            let mut insert_stmt = tx
+                .prepare("INSERT INTO state(key,value) VALUES(?1,?2)")
+                .map_err(sql)?;
+            let mut inserted_any = false;
+            let mut seen = std::collections::BTreeSet::new();
+            for scope in scopes {
+                let source_key = key(&scope);
+                if !seen.insert(source_key.clone()) {
+                    continue;
+                }
+                let state_key = catalog_key(&source_key);
+                if check_stmt
+                    .query_row([&state_key], |_| Ok(()))
+                    .optional()
+                    .map_err(sql)?
+                    .is_some()
+                {
+                    continue;
+                }
+                if !loaded_totals {
+                    let (c, b): (i64, i64) = tx
+                        .query_row(
+                            "SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM state WHERE key>='c:' AND key<'c;'",
+                            [],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .map_err(sql)?;
+                    count = c;
+                    bytes = b;
+                    loaded_totals = true;
+                }
+                let encoded = serde_json::to_string(&scope).map_err(invalid)?;
+                if count >= 4096
+                    || bytes < 0
+                    || usize::try_from(bytes).map_err(invalid)? + encoded.len() > 1024 * 1024
+                {
+                    return Err(ApiError::Capacity);
+                }
+                insert_stmt
+                    .execute(params![state_key, encoded])
+                    .map_err(sql)?;
+                count += 1;
+                bytes += i64::try_from(encoded.len()).map_err(invalid)?;
+                inserted_any = true;
+            }
+            drop(check_stmt);
+            drop(insert_stmt);
+            if inserted_any {
+                bump_meta(&tx, None)?;
+            }
+            tx.commit().map_err(sql)?;
+            Ok(())
+        })
+        .await
+    }
+    pub(crate) async fn known_and_coverages(
         &self,
         range: QueryScope,
         stop: CancellationToken,
-    ) -> Result<Vec<Scope>> {
-        self.run(stop,move|db|{
-            let mut retained=0usize;let mut count=0usize;
-            let mut scopes=Vec::new();
-            let mut statement=db.connection.prepare("SELECT length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB))<=8192 THEN value END FROM state WHERE key>='c:' AND key<'c;' ORDER BY key LIMIT 4097").map_err(sql)?;
-            let mut rows=statement.query([]).map_err(sql)?;
-            while let Some(row)=rows.next().map_err(sql)? {
-                let length=usize::try_from(row.get::<_,i64>(0).map_err(sql)?).map_err(invalid)?;
-                retained=retained.checked_add(length).ok_or(ApiError::Capacity)?;count+=1;
-                if length==0 || length>8192 || retained>2*1024*1024 || count>4096 {return Err(ApiError::Capacity);}
-                let encoded:String=row.get(1).map_err(sql)?;
-                let scope:Scope=serde_json::from_str(&encoded).map_err(invalid)?;
-                if range.contains(&scope){scopes.push(scope);}
+    ) -> Result<Vec<(String, Scope, Option<String>)>> {
+        self.run(stop, move |db| {
+            let mut retained = 0usize;
+            let mut count = 0usize;
+            let mut scopes: Vec<(String, Scope)> = Vec::new();
+            let mut coverages: BTreeMap<String, String> = BTreeMap::new();
+            if let QueryScope::Conversation { source } = range {
+                let source_key = key(&source);
+                let state_key = source_state_key(&source_key);
+                let row: Option<(i64, Option<String>)> = db
+                    .connection
+                    .query_row(
+                        "SELECT length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB)) BETWEEN 1 AND 8192 THEN value END FROM state WHERE key=?1",
+                        [&state_key],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(sql)?;
+                let cov = match row {
+                    None => None,
+                    Some((length, Some(bytes))) if (1..=8192).contains(&length) => Some(bytes),
+                    Some(_) => return Err(invalid("history coverage exceeds limit")),
+                };
+                return Ok(vec![(source_key, source, cov)]);
             }
-            Ok(scopes)
-        }).await
+            {
+                let mut stmt = db
+                    .connection
+                    .prepare(
+                        "SELECT key,length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB))<=8192 THEN value END FROM state WHERE (key>='c:' AND key<'c;') OR (key>='s:' AND key<'s;') ORDER BY key",
+                    )
+                    .map_err(sql)?;
+                let mut rows = stmt.query([]).map_err(sql)?;
+                while let Some(row) = rows.next().map_err(sql)? {
+                    let row_key: String = row.get(0).map_err(sql)?;
+                    let length =
+                        usize::try_from(row.get::<_, i64>(1).map_err(sql)?).map_err(invalid)?;
+                    if let Some(source_key) = row_key.strip_prefix("c:") {
+                        retained = retained.checked_add(length).ok_or(ApiError::Capacity)?;
+                        count += 1;
+                        if length == 0
+                            || length > 8192
+                            || retained > 2 * 1024 * 1024
+                            || count > 4096
+                        {
+                            return Err(ApiError::Capacity);
+                        }
+                        let encoded: String = row.get(2).map_err(sql)?;
+                        let scope: Scope = serde_json::from_str(&encoded).map_err(invalid)?;
+                        if range.contains(&scope) {
+                            scopes.push((source_key.to_owned(), scope));
+                        }
+                    } else if let Some(source_key) = row_key.strip_prefix("s:") {
+                        if !(1..=8192).contains(&length) {
+                            return Err(invalid("history coverage exceeds limit"));
+                        }
+                        let encoded: String = row.get(2).map_err(sql)?;
+                        coverages.insert(source_key.to_owned(), encoded);
+                    }
+                }
+            }
+            Ok(scopes
+                .into_iter()
+                .map(|(k, scope)| {
+                    let cov = coverages.remove(&k);
+                    (k, scope, cov)
+                })
+                .collect())
+        })
+        .await
     }
     #[expect(
         clippy::too_many_arguments,
@@ -90,17 +215,38 @@ impl Cache {
             let admitted:BTreeMap<_,_>=sources.into_iter().filter(|s|s.coverage.indexed_through!="0").map(|s|(key(&s.scope),s)).collect();
             if admitted.is_empty(){return Ok(Reply::Matches{progress,matches:vec![],next:None});}
             let lexical=query.split_whitespace().map(|w|format!("\"{}\"",w.replace('"',"\"\""))).collect::<Vec<_>>().join(" AND ");
-            let keys=admitted.keys().map(|k|format!("\"{k}\"")).collect::<Vec<_>>().join(" OR ");
-            let expression=format!("source : ({keys}) AND body : ({lexical})");
-            let mut statement=db.connection.prepare("SELECT rowid,source,length(CAST(metadata AS BLOB)) FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid LIMIT 65").map_err(sql)?;
-            let coordinates=statement.query_map(params![expression,start],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))).map_err(sql)?.collect::<std::result::Result<Vec<_>,_>>().map_err(sql)?;
+            let coordinates: Vec<(i64, String, i64)> = if admitted.len() <= 16 {
+                let keys=admitted.keys().map(|k|format!("\"{k}\"")).collect::<Vec<_>>().join(" OR ");
+                let expression=format!("source : ({keys}) AND body : ({lexical})");
+                let mut statement=db.connection.prepare("SELECT rowid,source,length(CAST(metadata AS BLOB)) FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid LIMIT 65").map_err(sql)?;
+                statement.query_map(params![expression,start],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))).map_err(sql)?.collect::<std::result::Result<Vec<_>,_>>().map_err(sql)?
+            } else {
+                let expression=format!("body : ({lexical})");
+                let mut statement=db.connection.prepare("SELECT rowid,source,length(CAST(metadata AS BLOB)) FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid").map_err(sql)?;
+                let mut rows=statement.query(params![expression,start]).map_err(sql)?;
+                let mut out=Vec::with_capacity(65);
+                while let Some(r)=rows.next().map_err(sql)? {
+                    let source:String=r.get(1).map_err(sql)?;
+                    if admitted.contains_key(&source) {
+                        out.push((
+                            r.get::<_, i64>(0).map_err(sql)?,
+                            source,
+                            r.get::<_, i64>(2).map_err(sql)?,
+                        ));
+                        if out.len()==65 {break;}
+                    }
+                }
+                out
+            };
             let mut more=coordinates.len()>64;
             let mut retained=32*1024;
             let mut selected=Vec::new();
             for (id,source,length) in coordinates.into_iter().take(64) {
                 let length=usize::try_from(length).map_err(invalid)?;
                 if id<=0 || length==0 || length>16384 || !admitted.contains_key(&source){return Err(invalid("invalid query candidate"));}
-                let charge=length+serde_json::to_vec(&admitted[&source].scope).map_err(invalid)?.len()+serde_json::to_vec(&admitted[&source].label).map_err(invalid)?.len()+128;
+                // Conservative O(1) wire upper bound without throwaway serde_json::to_vec per hit.
+                let entry=&admitted[&source];
+                let charge=length+entry.label.len()*2+384;
                 if retained+charge>256*1024 {more=true;break;}
                 retained+=charge;selected.push((id,source));
             }

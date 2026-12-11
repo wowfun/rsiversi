@@ -20,13 +20,14 @@ remain candidates.
 Read and freeze reread the original through its source owner and reject a changed
 Header, observed epoch, text digest, content coordinate or byte length.
 
-Query reads the existing index. Discover scans saved metadata and advances one
-source batch; Progress reads authorized coverage. A discovery pass consumes at
+Query reads the existing index. Discover scans saved metadata and advances a
+bounded batch of pending sources; Progress reads authorized coverage. A discovery pass consumes at
 most 4096 native/ACP metadata items. Workspace registration is checked for each
 source; discovery does not enumerate unrelated registered directories. Each step
-consumes at most 64 items and 2 MiB encoded metadata, then one source batch.
-Retained identities and continuations fit 2 MiB. One second is a between-batch
-scheduling budget; admitted work retains its permit through actual settlement
+consumes up to 512 metadata items (in 256-item native Store pages and 64-item external pages)
+and 8 MiB estimated metadata, then indexes up to 256 pending sources within a 16 MiB
+derived-document budget and two-second between-batch scheduling slice.
+Retained identities and continuations fit 2 MiB. Admitted work retains its permit through actual settlement
 under the 30-second request deadline. End-of-scan is not an atomic Host snapshot.
 Coverage separates discovery progress and limits from source indexed/observed
 horizons, omissions and remaining work. Refresh starts another finite pass.

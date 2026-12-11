@@ -1,13 +1,18 @@
 use super::{
-    ApiError, CancellationToken, HistoryAuthority, ProductHistorySearch, Reply, Request, Result,
-    Scope, cache, check, invalid, source,
+    ApiError, CancellationToken, Coverage, HistoryAuthority, ProductHistorySearch, Reply, Request,
+    Result, Scope, cache, check, invalid, source,
 };
-use rsi_agent_session_protocol::ReferenceSource;
+use rsi_agent_session_protocol::{ReferenceSource, SessionId};
+use rsi_agent_store_protocol::{MAXIMUM_ACCESS_SESSIONS, StoreHistorySource};
 use rsi_conversation::ConversationIdentity;
 use rsi_history_api::{DiscoveryCursor, QueryProgress, QueryScope, SourceCoverage};
 use rsi_workspace_protocol::WorkspaceKey;
 use sha2::{Digest as _, Sha256};
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct Pass {
@@ -40,6 +45,18 @@ fn source_scope(
     })
 }
 impl ProductHistorySearch {
+    async fn resolve_workspace<'a>(
+        &self,
+        key: &WorkspaceKey,
+        cache_map: &'a mut BTreeMap<WorkspaceKey, Option<rsi_workspace_protocol::WorkspaceRecord>>,
+    ) -> Result<Option<&'a rsi_workspace_protocol::WorkspaceRecord>> {
+        if !cache_map.contains_key(key) {
+            let found = self.workspaces.find(key).await.map_err(invalid)?;
+            cache_map.insert(key.clone(), found);
+        }
+        Ok(cache_map.get(key).and_then(Option::as_ref))
+    }
+
     async fn visible(
         &self,
         authority: &HistoryAuthority,
@@ -47,27 +64,153 @@ impl ProductHistorySearch {
         unavailable: &[String],
         stop: &CancellationToken,
     ) -> Result<(Vec<source::Source>, Vec<SourceCoverage>)> {
+        self.visible_with_prefetch(authority, range, unavailable, None, stop)
+            .await
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Batched visibility projection loads SQLite coverage once, caches workspace lookups, reuses freshly discovered native rows, and reads missing native headers in 256-item snapshots."
+    )]
+    async fn visible_with_prefetch(
+        &self,
+        authority: &HistoryAuthority,
+        range: &QueryScope,
+        unavailable: &[String],
+        prefetched_native: Option<&BTreeMap<SessionId, StoreHistorySource>>,
+        stop: &CancellationToken,
+    ) -> Result<(Vec<source::Source>, Vec<SourceCoverage>)> {
+        enum NativeSlot<'a> {
+            Prefetched(&'a StoreHistorySource),
+            Fetched(usize),
+        }
         authority.narrow(range)?;
-        let known = if let QueryScope::Conversation { source } = range {
-            vec![source.clone()]
-        } else {
-            self.cache.known(range.clone(), stop.clone()).await?
-        };
+        let known = self
+            .cache
+            .known_and_coverages(range.clone(), stop.clone())
+            .await?;
         let unavailable: std::collections::BTreeSet<_> = unavailable.iter().collect();
         let mut owners = Vec::new();
-        let mut coverage = Vec::new();
+        let mut keyed_coverage: Vec<(String, SourceCoverage)> = Vec::new();
         let mut admissions = source::Admissions::new();
-        for scope in known {
+        let mut workspace_cache = BTreeMap::new();
+
+        // Partition known sources into native (batched 256-session Store reads) and external.
+        let mut native_entries = Vec::new();
+        let mut external_entries = Vec::new();
+        for (source_key, scope, raw_cov) in known {
+            check(stop)?;
+            if let ConversationIdentity::Native(id) = &scope.conversation {
+                let id = id.clone();
+                native_entries.push((source_key, scope, raw_cov, id));
+            } else {
+                external_entries.push((source_key, scope, raw_cov));
+            }
+        }
+        let has_external = !external_entries.is_empty();
+
+        // Batched native resolution: deduplicate workspace lookup, reuse prefetched discovery rows,
+        // and read only missing native headers+watermarks in 256-session Store snapshots.
+        for chunk in native_entries.chunks(MAXIMUM_ACCESS_SESSIONS) {
+            check(stop)?;
+            let mut missing_ids = Vec::new();
+            let mut slots = Vec::with_capacity(chunk.len());
+            for (source_key, scope, raw_cov, id) in chunk {
+                let Some(workspace) = self
+                    .resolve_workspace(&scope.workspace, &mut workspace_cache)
+                    .await?
+                    .cloned()
+                else {
+                    continue;
+                };
+                if let Some(prefetched) = prefetched_native.and_then(|map| map.get(id)) {
+                    slots.push((
+                        source_key,
+                        scope,
+                        raw_cov,
+                        workspace,
+                        NativeSlot::Prefetched(prefetched),
+                    ));
+                } else {
+                    let fetch_idx = missing_ids.len();
+                    missing_ids.push(id.clone());
+                    slots.push((
+                        source_key,
+                        scope,
+                        raw_cov,
+                        workspace,
+                        NativeSlot::Fetched(fetch_idx),
+                    ));
+                }
+            }
+            if slots.is_empty() {
+                continue;
+            }
+            let fetched_rows = if missing_ids.is_empty() {
+                Vec::new()
+            } else {
+                self.store
+                    .history_sources_by_id(&missing_ids)
+                    .await
+                    .map_err(invalid)?
+            };
+            for (source_key, scope, raw_cov, workspace, slot) in slots {
+                check(stop)?;
+                let store_source = match slot {
+                    NativeSlot::Prefetched(source) => source,
+                    NativeSlot::Fetched(idx) => match &fetched_rows[idx] {
+                        Ok(source) => source,
+                        Err(_) => continue,
+                    },
+                };
+                let Ok(source) = self.admit_native_header(
+                    authority,
+                    &workspace,
+                    &store_source.header,
+                    &mut admissions,
+                ) else {
+                    continue;
+                };
+                let mut progress = match raw_cov.as_deref() {
+                    Some(bytes) => cache::decode_coverage(bytes, source.identity.clone())?,
+                    None => cache::initial(source.identity.clone()),
+                };
+                let indexed_through = rsi_history_api::decimal(&progress.indexed_through)?;
+                progress.observed_through = store_source.durable_fact_seq.to_string();
+                progress.has_more = store_source.durable_fact_seq > indexed_through;
+                let label = format!(
+                    "{:?}:{}",
+                    source.coordinates.location(),
+                    source.coordinates.path()
+                );
+                let label = label[..label.floor_char_boundary(label.len().min(512))].to_owned();
+                let is_unavailable = unavailable.contains(source_key);
+                keyed_coverage.push((
+                    source_key.clone(),
+                    SourceCoverage {
+                        label,
+                        unavailable: is_unavailable,
+                        scope: scope.clone(),
+                        coverage: progress,
+                        reference_allowed: !source.protected,
+                    },
+                ));
+                owners.push(source);
+            }
+        }
+
+        // External ACP sources: preserve existing exact view + epoch invalidation.
+        for (source_key, scope, raw_cov) in external_entries {
             check(stop)?;
             match self
                 .authorize_shared(authority, &scope, stop, &mut admissions)
                 .await
             {
                 Ok(source) => {
-                    let mut progress = self
-                        .cache
-                        .coverage(cache::key(&scope), source.identity.clone(), stop.clone())
-                        .await?;
+                    let mut progress = match raw_cov.as_deref() {
+                        Some(bytes) => cache::decode_coverage(bytes, source.identity.clone())?,
+                        None => cache::initial(source.identity.clone()),
+                    };
                     let source_unavailable = match self
                         .horizon(
                             &source,
@@ -95,15 +238,17 @@ impl ProductHistorySearch {
                         source.coordinates.path()
                     );
                     let label = label[..label.floor_char_boundary(label.len().min(512))].to_owned();
-                    let unavailable =
-                        source_unavailable || unavailable.contains(&cache::key(&scope));
-                    coverage.push(SourceCoverage {
-                        label,
-                        unavailable,
-                        scope,
-                        coverage: progress,
-                        reference_allowed: !source.protected,
-                    });
+                    let is_unavailable = source_unavailable || unavailable.contains(&source_key);
+                    keyed_coverage.push((
+                        source_key,
+                        SourceCoverage {
+                            label,
+                            unavailable: is_unavailable,
+                            scope,
+                            coverage: progress,
+                            reference_allowed: !source.protected,
+                        },
+                    ));
                     owners.push(source);
                 }
                 Err(
@@ -115,7 +260,10 @@ impl ProductHistorySearch {
                 Err(error) => return Err(error),
             }
         }
-        coverage.sort_by_cached_key(|c| cache::key(&c.scope));
+        if has_external {
+            keyed_coverage.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        let coverage = keyed_coverage.into_iter().map(|(_, cov)| cov).collect();
         Ok((owners, coverage))
     }
     fn progress(
@@ -217,9 +365,9 @@ impl ProductHistorySearch {
                     .await?
             }
             Request::Progress { after, .. } | Request::Reset { after, .. } => {
-                coverage_page(progress, sources, after.as_deref())?
+                coverage_page(progress, sources, after.as_deref())
             }
-            Request::Discover { .. } => coverage_page(progress, sources, None)?,
+            Request::Discover { .. } => coverage_page(progress, sources, None),
             _ => unreachable!(),
         };
         authority.narrow(match &request {
@@ -237,27 +385,6 @@ impl ProductHistorySearch {
         }
         rsi_history_api::validate_reply(&request, &reply)?;
         Ok(reply)
-    }
-    async fn remember_visible(
-        &self,
-        authority: &HistoryAuthority,
-        range: &QueryScope,
-        scope: Scope,
-        stop: &CancellationToken,
-    ) -> Result<()> {
-        if !range.contains(&scope) {
-            return Ok(());
-        }
-        match self.authorize(authority, &scope, stop).await {
-            Ok(_source) => self.cache.remember(scope, stop.clone()).await,
-            Err(
-                ApiError::Unauthorized
-                | ApiError::Unavailable
-                | ApiError::Invalid(_)
-                | ApiError::Backend(_),
-            ) => Ok(()),
-            Err(error) => Err(error),
-        }
     }
     #[expect(
         clippy::too_many_lines,
@@ -307,18 +434,22 @@ impl ProductHistorySearch {
                 .await;
         }
         let started = Instant::now();
-        let mut items = 0;
+        let mut items = 0usize;
         let mut bytes = 0usize;
-        while items < 64
-            && bytes < 2 * 1024 * 1024
-            && started.elapsed() < Duration::from_secs(1)
+        let mut discovered_scopes = Vec::new();
+        let mut prefetched_native: BTreeMap<SessionId, StoreHistorySource> = BTreeMap::new();
+        let mut workspace_cache = BTreeMap::new();
+        let mut discover_admissions = source::Admissions::new();
+        while items < 512
+            && bytes < 8 * 1024 * 1024
+            && started.elapsed() < Duration::from_secs(2)
             && !cursor.capacity_limited
         {
             check(stop)?;
             if cursor.native_done && cursor.external_done {
                 break;
             }
-            if cursor.sources == 4096 {
+            if cursor.sources >= 4096 {
                 cursor.capacity_limited = true;
                 break;
             }
@@ -331,11 +462,11 @@ impl ProductHistorySearch {
                 let length = page.len();
                 let mut consumed = 0;
                 for snapshot in page {
-                    let charge = serde_json::to_vec(&snapshot).map_err(invalid)?.len();
-                    if items == 64
-                        || bytes + charge > 2 * 1024 * 1024
-                        || cursor.sources == 4096
-                        || started.elapsed() >= Duration::from_secs(1)
+                    let charge = snapshot.id.as_str().len() + snapshot.cwd.len() + 256;
+                    if items >= 512
+                        || bytes + charge > 8 * 1024 * 1024
+                        || cursor.sources >= 4096
+                        || started.elapsed() >= Duration::from_secs(2)
                     {
                         break;
                     }
@@ -354,20 +485,14 @@ impl ProductHistorySearch {
                         id: snapshot.id.as_str().into(),
                         epoch: snapshot.epoch,
                     };
-                    if let Err(error) = self
-                        .remember_visible(
-                            authority,
-                            range,
-                            source_scope(&source, &coordinates)?,
-                            stop,
-                        )
-                        .await
+                    let scope = source_scope(&source, &coordinates)?;
+                    if range.contains(&scope)
+                        && self
+                            .authorize_shared(authority, &scope, stop, &mut discover_admissions)
+                            .await
+                            .is_ok()
                     {
-                        if error == ApiError::Capacity {
-                            cursor.capacity_limited = true;
-                            break;
-                        }
-                        return Err(error);
+                        discovered_scopes.push(scope);
                     }
                 }
                 if consumed == length && length < 64 {
@@ -375,130 +500,201 @@ impl ProductHistorySearch {
                 }
                 cursor.external_next = false;
             } else if !cursor.native_done {
-                // Header bodies have their own 1 MiB boundary; never materialize 64 at once.
-                if bytes + 1024 * 1024 > 2 * 1024 * 1024 {
+                let remaining_step = 512usize.saturating_sub(items);
+                let remaining_pass = 4096usize.saturating_sub(cursor.sources);
+                let page_limit = remaining_step.min(remaining_pass).min(MAXIMUM_ACCESS_SESSIONS);
+                if page_limit == 0 {
                     break;
                 }
                 let Ok(page) = self
                     .store
-                    .list_sessions(cursor.native_after.as_ref(), 1)
+                    .list_history_sources(cursor.native_after.as_ref(), page_limit)
                     .await
                 else {
                     cursor.metadata_unavailable = true;
                     cursor.native_done = true;
                     continue;
                 };
-                let Some(id) = page.sessions.first() else {
+                if page.last_scanned.is_none() && page.entries.is_empty() {
                     cursor.native_done = true;
                     continue;
-                };
-                let Ok(header) = self.store.header(id).await else {
-                    cursor.metadata_unavailable = true;
-                    cursor.native_after = Some(id.clone());
-                    cursor.native_done = !page.has_more;
-                    cursor.sources += 1;
-                    items += 1;
-                    cursor.external_next = true;
-                    continue;
-                };
-                let charge = serde_json::to_vec(&header).map_err(invalid)?.len();
-                if bytes + charge > 2 * 1024 * 1024 {
-                    break;
                 }
-                bytes += charge;
-                items += 1;
-                cursor.sources += 1;
-                cursor.native_after = Some(id.clone());
-                cursor.native_done = !page.has_more;
-                cursor.external_next = true;
-                let source = ReferenceSource::Native {
-                    binding: rsi_agent_session_protocol::ReferenceBinding {
-                        session_id: id.clone(),
-                        header_sha256: header.fingerprint().map_err(invalid)?,
-                    },
-                };
-                if let Err(error) = self
-                    .remember_visible(
-                        authority,
-                        range,
-                        source_scope(&source, header.coordinates())?,
-                        stop,
-                    )
-                    .await
-                {
-                    if error == ApiError::Capacity {
-                        cursor.capacity_limited = true;
+                let mut stopped_early = false;
+                let mut last_processed = None;
+                for (session_id, entry_result) in page.entries {
+                    check(stop)?;
+                    let charge = 2048usize;
+                    if items >= 512
+                        || bytes + charge > 8 * 1024 * 1024
+                        || cursor.sources >= 4096
+                    {
+                        stopped_early = true;
                         break;
                     }
-                    return Err(error);
+                    bytes += charge;
+                    items += 1;
+                    cursor.sources += 1;
+                    last_processed = Some(session_id.clone());
+                    let Ok(store_source) = entry_result else {
+                        cursor.metadata_unavailable = true;
+                        continue;
+                    };
+                    let source = ReferenceSource::Native {
+                        binding: rsi_agent_session_protocol::ReferenceBinding {
+                            session_id: session_id.clone(),
+                            header_sha256: store_source.header.fingerprint().map_err(invalid)?,
+                        },
+                    };
+                    let scope = source_scope(&source, store_source.header.coordinates())?;
+                    if !range.contains(&scope) {
+                        continue;
+                    }
+                    if let Some(workspace) = self
+                        .resolve_workspace(&scope.workspace, &mut workspace_cache)
+                        .await?
+                        .cloned()
+                        && self
+                            .admit_native_header(
+                                authority,
+                                &workspace,
+                                &store_source.header,
+                                &mut discover_admissions,
+                            )
+                            .is_ok()
+                    {
+                        discovered_scopes.push(scope);
+                        prefetched_native.insert(session_id, store_source);
+                    }
                 }
+                if stopped_early {
+                    if let Some(last) = last_processed {
+                        cursor.native_after = Some(last);
+                    }
+                    cursor.external_next = true;
+                    break;
+                }
+                cursor.native_after = page.last_scanned.or(last_processed).or(cursor.native_after);
+                cursor.native_done = !page.has_more;
+                cursor.external_next = true;
+            }
+        }
+        if !discovered_scopes.is_empty() {
+            match self
+                .cache
+                .remember_batch(discovered_scopes, stop.clone())
+                .await
+            {
+                Ok(()) => {}
+                Err(ApiError::Capacity) => cursor.capacity_limited = true,
+                Err(error) => return Err(error),
             }
         }
         let (mut owners, mut sources) = self
-            .visible(authority, range, &cursor.unavailable, stop)
+            .visible_with_prefetch(
+                authority,
+                range,
+                &cursor.unavailable,
+                Some(&prefetched_native),
+                stop,
+            )
             .await?;
-        // Rotate by the previous source key, independent of long transcript size.
+        // Rotate by the previous source key and advance a bounded multi-source batch in one SQLite commit.
         if !sources.is_empty() {
+            let max_index_sources = self.discover_index_limit.load(Ordering::Relaxed).max(1);
+            let index_started = Instant::now();
+            let mut indexed_count = 0usize;
+            let mut indexed_bytes = 0usize;
+            let mut pending_commits: Vec<(usize, String, Coverage, source::Batch)> = Vec::new();
+            let mut owners_by_key: BTreeMap<String, usize> = BTreeMap::new();
+            for (idx, owner_src) in owners.iter().enumerate() {
+                if let Ok(scope) = source_scope(&owner_src.identity, &owner_src.coordinates) {
+                    owners_by_key.insert(cache::key(&scope), idx);
+                }
+            }
             let start = cursor
                 .index_after
                 .as_ref()
                 .and_then(|last| sources.iter().position(|s| cache::key(&s.scope) > *last))
                 .unwrap_or(0);
             for i in 0..sources.len() {
+                if indexed_count >= max_index_sources
+                    || indexed_bytes >= 16 * 1024 * 1024
+                    || index_started.elapsed() >= Duration::from_secs(2)
+                {
+                    break;
+                }
+                check(stop)?;
                 let index = (start + i) % sources.len();
-                let status = &mut sources[index];
-                let source_key = cache::key(&status.scope);
-                if status.unavailable
-                    || !status.coverage.has_more
+                let source_key = cache::key(&sources[index].scope);
+                if sources[index].unavailable
+                    || !sources[index].coverage.has_more
                     || cursor.unavailable.contains(&source_key)
                 {
                     continue;
                 }
                 cursor.index_after = Some(source_key.clone());
-                if let Ok(source) = self.authorize(authority, &status.scope, stop).await {
-                    let previous = self
-                        .cache
-                        .coverage(source_key.clone(), source.identity.clone(), stop.clone())
-                        .await?;
-                    match self
-                        .batch(
-                            &source,
-                            rsi_history_api::decimal(&previous.indexed_through)?,
-                            stop,
-                        )
-                        .await
-                    {
-                        Ok(batch) => {
-                            match self
-                                .cache
-                                .advance(cache::key(&status.scope), previous, batch, stop.clone())
-                                .await
-                            {
-                                Ok(Reply::Coverage { coverage }) => status.coverage = coverage,
-                                Ok(_) => unreachable!("cache advance coverage"),
-                                Err(ApiError::Capacity) => cursor.capacity_limited = true,
-                                Err(error) => return Err(error),
-                            }
+                let previous = sources[index].coverage.clone();
+                let source_owner = if let Some(&owner_idx) = owners_by_key.get(&source_key) {
+                    &owners[owner_idx]
+                } else {
+                    match self.authorize(authority, &sources[index].scope, stop).await {
+                        Ok(src) => {
+                            let idx = owners.len();
+                            owners.push(src);
+                            owners_by_key.insert(source_key.clone(), idx);
+                            &owners[idx]
                         }
-                        Err(ApiError::Capacity) => cursor.capacity_limited = true,
-                        Err(
-                            ApiError::Unauthorized
-                            | ApiError::Unavailable
-                            | ApiError::Invalid(_)
-                            | ApiError::Backend(_),
-                        ) => {
-                            status.unavailable = true;
-                            if cursor.unavailable.len() == 64 {
-                                cursor.capacity_limited = true;
-                            } else {
-                                cursor.unavailable.push(source_key);
-                            }
-                        }
-                        Err(error) => return Err(error),
+                        Err(_) => continue,
                     }
-                    status.reference_allowed = !source.protected;
-                    owners.push(source);
-                    break;
+                };
+                match self
+                    .batch(
+                        source_owner,
+                        rsi_history_api::decimal(&previous.indexed_through)?,
+                        stop,
+                    )
+                    .await
+                {
+                    Ok(batch) => {
+                        indexed_bytes = indexed_bytes.saturating_add(batch.retained.max(256));
+                        indexed_count += 1;
+                        sources[index].reference_allowed = !source_owner.protected;
+                        pending_commits.push((index, source_key, previous, batch));
+                    }
+                    Err(ApiError::Capacity) => {
+                        cursor.capacity_limited = true;
+                        break;
+                    }
+                    Err(
+                        ApiError::Unauthorized
+                        | ApiError::Unavailable
+                        | ApiError::Invalid(_)
+                        | ApiError::Backend(_),
+                    ) => {
+                        sources[index].unavailable = true;
+                        if cursor.unavailable.len() == 64 {
+                            cursor.capacity_limited = true;
+                            break;
+                        }
+                        cursor.unavailable.push(source_key);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if !pending_commits.is_empty() {
+                let indices: Vec<usize> = pending_commits.iter().map(|(idx, _, _, _)| *idx).collect();
+                let payload: Vec<(String, Coverage, source::Batch)> = pending_commits
+                    .into_iter()
+                    .map(|(_, k, prev, b)| (k, prev, b))
+                    .collect();
+                match self.cache.advance_batch(payload, stop.clone()).await {
+                    Ok(coverages) => {
+                        for (idx, cov) in indices.into_iter().zip(coverages) {
+                            sources[idx].coverage = cov;
+                        }
+                    }
+                    Err(ApiError::Capacity) => cursor.capacity_limited = true,
+                    Err(error) => return Err(error),
                 }
             }
         }
@@ -521,7 +717,7 @@ fn coverage_page(
     progress: QueryProgress,
     sources: Vec<SourceCoverage>,
     after: Option<&str>,
-) -> Result<Reply> {
+) -> Reply {
     let mut page = Vec::new();
     let mut retained = 32 * 1024;
     let mut more = false;
@@ -529,7 +725,7 @@ fn coverage_page(
         .into_iter()
         .filter(|s| after.is_none_or(|a| cache::key(&s.scope).as_str() > a))
     {
-        let charge = serde_json::to_vec(&source).map_err(invalid)?.len() + 1;
+        let charge = source.label.len() * 2 + 512;
         if page.len() == 64 || retained + charge > 256 * 1024 {
             more = true;
             break;
@@ -538,11 +734,11 @@ fn coverage_page(
         page.push(source);
     }
     let next = more.then(|| cache::key(&page.last().expect("one finite source fits").scope));
-    Ok(Reply::Progress {
+    Reply::Progress {
         progress,
         sources: page,
         next,
-    })
+    }
 }
 
 #[cfg(test)]

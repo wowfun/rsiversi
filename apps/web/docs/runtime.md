@@ -14,7 +14,7 @@ into `document/` (and packaged as the `workbench` `web_assets` export in
 require `wasm-bindgen`. The package manifest declares the exact Host wire
 versions addressed by the launcher and shipped workbench. Installed products
 check these versions during package admission. The launcher embeds the
-[Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v9 descriptor
+[Desktop bridge](../../../crates/rsi/desktop-bridge/README.md) v10 descriptor
 from its owning wire declaration.
 
 The workbench bundles Montserrat Light (`300`), Regular (`400`), and Medium
@@ -105,8 +105,9 @@ export returns its filename and byte count directly to the caller. Dismissing
 the save picker leaves the workbench as it was. A failure to open or write the
 selected file reports an error. The
 [Desktop adapter](../../desktop/README.md) forwards frames through
-`rsi.desktop.bridge` v9 (`export_open`, `export_write`, `export_finish`,
-`export_cancel` scoped to each request's acquired token) and coordinates
+`rsi.desktop.bridge` v10 (`export_open`, `export_write`, `export_finish`,
+`export_cancel` scoped to each request's acquired token, plus `pick_directory`,
+`read_clipboard_image`, `start_window_drag`, and `toggle_maximize`) and coordinates
 native close attempts. The document acknowledges an attempt after its close
 hooks settle. A failing hook vetoes that attempt and leaves the window open
 for a subsequent user request.

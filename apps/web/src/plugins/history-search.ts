@@ -263,13 +263,23 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
     status.textContent = t("history.loading");
     try {
       if (!coverage || advance) {
-        const previous = coverage ? (await coverage).progress.continuation : null;
+        let nextAfter = coverage ? (await coverage).progress.continuation : null;
         if (!current(id)) return;
-        coverage = controller.mux.call<{ progress: Coverage }>(api + "discover/2/mutation", {
-          operation: "discover", scope: range, after: previous,
-        }).catch(error => { coverage = undefined; throw error; });
+        for (let step = 0; step < 32; step += 1) {
+          const stepPromise = controller.mux.call<{ progress: Coverage }>(api + "discover/2/mutation", {
+            operation: "discover", scope: range, after: nextAfter,
+          }).catch(error => { coverage = undefined; throw error; });
+          coverage = stepPromise;
+          const stepResult = await stepPromise;
+          if (!current(id)) return;
+          const p = stepResult.progress;
+          if (!p.continuation || (p.discovery_complete && p.pending_sources === 0) || p.capacity_limited) {
+            break;
+          }
+          nextAfter = p.continuation;
+        }
       }
-      const { progress } = await coverage;
+      const { progress } = await coverage!;
       if (!current(id)) return;
       const page = await controller.mux.call<Matches | {kind: "stale"; reason: string}>(api + "query/2/read", {
         operation: "query", scope: range, query, after,

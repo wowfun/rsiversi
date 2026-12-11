@@ -255,3 +255,12 @@ fn opaque_continuations_preserve_visible_order_without_disclosing_hidden_newest_
     empty.next.as_mut().unwrap().token = previous.token.clone();
     assert!(validation::page(&empty, &filter, Some(&previous), &epoch).is_err());
 }
+
+#[test]
+fn page_with_limit_bounds_max_entries_to_256() {
+    let (page, filter, epoch) = fixture();
+    validation::page_with_limit(&page, &filter, None, &epoch, 1).unwrap();
+    validation::page_with_limit(&page, &filter, None, &epoch, 256).unwrap();
+    assert!(validation::page_with_limit(&page, &filter, None, &epoch, 0).is_err());
+    assert!(validation::page_with_limit(&page, &filter, None, &epoch, 257).is_err());
+}

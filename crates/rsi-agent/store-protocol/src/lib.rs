@@ -1803,6 +1803,28 @@ impl StoreOpenTurnPage {
     }
 }
 
+/// Bounded immutable Header and durable Fact watermark for one history source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StoreHistorySource {
+    /// Immutable Session Header.
+    pub header: SessionHeader,
+    /// Durable Fact watermark observed in the same snapshot.
+    pub durable_fact_seq: u64,
+}
+
+/// One bounded page of history sources in strictly increasing `SessionId` order.
+#[derive(Clone, Debug)]
+pub struct StoreHistorySourcePage {
+    /// Exclusive lexical cursor supplied by the caller.
+    pub after: Option<SessionId>,
+    /// Last live `SessionId` examined within `limit` (including blank sessions), for monotonic cursor advancement.
+    pub last_scanned: Option<SessionId>,
+    /// Per-identity results in ascending `SessionId` order; non-blank rows only.
+    pub entries: Vec<(SessionId, Result<StoreHistorySource>)>,
+    /// Whether at least one later live Session existed at read time.
+    pub has_more: bool,
+}
+
 /// One bounded lexical page of durable session identities.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreSessionPage {
@@ -2553,6 +2575,61 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreSessionPage>;
+    /// Lists up to `limit` non-blank durable history sources `(Header, durable_fact_seq)` in one snapshot.
+    async fn list_history_sources(
+        &self,
+        after: Option<&SessionId>,
+        limit: usize,
+    ) -> Result<StoreHistorySourcePage> {
+        validate_session_read_limit(limit)?;
+        let page = self.list_sessions(after, limit).await?;
+        let last_scanned = page.sessions.last().cloned();
+        let mut entries = Vec::with_capacity(page.sessions.len());
+        for session_id in page.sessions {
+            match self.header(&session_id).await {
+                Ok(header) => match self.read_watermarks(&session_id).await {
+                    Ok(watermarks) => entries.push((
+                        session_id,
+                        Ok(StoreHistorySource {
+                            header,
+                            durable_fact_seq: watermarks.durable_fact_seq,
+                        }),
+                    )),
+                    Err(error) => entries.push((session_id, Err(error))),
+                },
+                Err(StoreError::NotFound(_)) => {}
+                Err(error) => entries.push((session_id, Err(error))),
+            }
+        }
+        Ok(StoreHistorySourcePage {
+            after: after.cloned(),
+            last_scanned,
+            entries,
+            has_more: page.has_more,
+        })
+    }
+    /// Reads `(Header, durable_fact_seq)` for up to 256 distinct non-blank Sessions in one snapshot.
+    async fn history_sources_by_id(
+        &self,
+        sessions: &[SessionId],
+    ) -> Result<Vec<Result<StoreHistorySource>>> {
+        validate_access_selection(sessions)?;
+        let mut out = Vec::with_capacity(sessions.len());
+        for session_id in sessions {
+            let entry = match self.header(session_id).await {
+                Ok(header) => match self.read_watermarks(session_id).await {
+                    Ok(watermarks) => Ok(StoreHistorySource {
+                        header,
+                        durable_fact_seq: watermarks.durable_fact_seq,
+                    }),
+                    Err(error) => Err(error),
+                },
+                Err(error) => Err(error),
+            };
+            out.push(entry);
+        }
+        Ok(out)
+    }
     /// Lists live Sessions with a current domain revision above one, including late introductions.
     async fn list_edited_domain_sessions(
         &self,

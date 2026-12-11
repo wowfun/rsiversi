@@ -8,6 +8,10 @@ only the durable references declared by the typed Header, Fact or control.
 Live summary and access reads select the Header and check retirement in the
 same indexed statement. An access batch reuses that statement inside one
 snapshot and keeps each selected Header's decode result in its own slot.
+`StoreActivityRow` projects `protected` directly from `sessions.meta_json` (`p`),
+and `list_history_sources` / `history_sources_by_id` batch up to 256 live
+`(SessionHeader, durable_fact_seq)` rows in one reader snapshot without adding
+tables or columns (`sessions.sqlite3` + `history.sqlite3` remain at `38` total columns).
 Header reads and recent-session lists use the stored watermarks. Session validation
 compares control positions and terminal markers with the replayed controls.
 Offline verification replays the Fact records and checks their sequence,

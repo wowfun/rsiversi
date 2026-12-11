@@ -300,22 +300,29 @@ impl Navigation {
         filter: NavigationFilter,
         after: Option<NavigationCursor>,
     ) -> Result<BoxFuture<'static, Result<NavigationPage>>> {
-        self.query_for(origin, self.can_archive(origin)?, filter, after)
+        self.query_for_with_limit(origin, self.can_archive(origin)?, filter, after, None)
     }
-    fn query_for(
+    fn query_for_with_limit(
         self: &Arc<Self>,
         origin: &CallOrigin,
         can_archive: bool,
         filter: NavigationFilter,
         after: Option<NavigationCursor>,
+        limit: Option<u16>,
     ) -> Result<BoxFuture<'static, Result<NavigationPage>>> {
+        let max_entries = usize::from(limit.unwrap_or(64));
+        if max_entries == 0 || max_entries > 256 {
+            return Err(ApiError::Invalid(
+                "navigation page limit must be 1..=256".into(),
+            ));
+        }
         filter.validate()?;
         let visibility = self.resolver.visibility(origin)?;
         let origin = origin.clone();
         self.run_read(move |owner| {
             Box::pin(async move {
                 owner
-                    .scan(visibility, origin, can_archive, filter, after)
+                    .scan(visibility, origin, can_archive, filter, after, max_entries)
                     .await
             })
         })
@@ -331,6 +338,7 @@ impl Navigation {
         can_archive: bool,
         filter: NavigationFilter,
         after: Option<NavigationCursor>,
+        max_entries: usize,
     ) -> Result<NavigationPage> {
         self.domain.ensure_available().map_err(storage_error)?;
         let document = self.document();
@@ -418,8 +426,8 @@ impl Navigation {
         });
         let mut rows = self.workspace_lookups(candidates);
         let mut batch = Vec::new();
-        while entries.len() < 64 && scanned < page.sessions.len() {
-            while batch.len() < 64 - entries.len() {
+        while entries.len() < max_entries && scanned < page.sessions.len() {
+            while batch.len() < max_entries - entries.len() {
                 let Some(((index, row, metadata), registered)) = rows.next().await else {
                     scanned = page.sessions.len();
                     break;
@@ -430,12 +438,26 @@ impl Navigation {
                     batch.push((row, metadata, workspace));
                 }
             }
-            let ids = batch
+            // Fast path: unprotected rows with durable Facts need no Header read for
+            // protection leases or before-first-Turn checks.
+            let slow_ids: Vec<_> = batch
                 .iter()
+                .filter(|(row, _, _)| row.protected || row.durable_fact_seq == 0)
                 .map(|(row, _, _)| row.session_id.clone())
-                .collect::<Vec<_>>();
-            let grants = self.visible_batch(&ids, &origin, &mut leases).await?;
-            for ((row, metadata, workspace), grant) in batch.drain(..).zip(grants) {
+                .collect();
+            let mut slow_grants = if slow_ids.is_empty() {
+                Vec::new().into_iter()
+            } else {
+                self.visible_batch(&slow_ids, &origin, &mut leases)
+                    .await?
+                    .into_iter()
+            };
+            for (row, metadata, workspace) in batch.drain(..) {
+                let grant = if row.protected || row.durable_fact_seq == 0 {
+                    slow_grants.next().flatten()
+                } else {
+                    Some((row.session_id.clone(), false))
+                };
                 if let Some((_, blank)) = grant
                     && (!blank || query.is_empty())
                 {
@@ -448,9 +470,14 @@ impl Navigation {
         let more = scanned < page.sessions.len() || page.has_more;
         let newest = match page.newest {
             Some(key) => {
-                if entries
+                let fast_newest_visible = page
+                    .sessions
                     .first()
-                    .is_some_and(|entry| entry.session == key.session_id)
+                    .is_some_and(|first| first.session_id == key.session_id && !first.protected);
+                if fast_newest_visible
+                    || entries
+                        .first()
+                        .is_some_and(|entry| entry.session == key.session_id)
                     || self
                         .visible_session_blank(&key.session_id, &origin, &mut leases)
                         .await?

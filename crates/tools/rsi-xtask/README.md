@@ -195,7 +195,12 @@ dependency manifests, wire/persistence contracts, CSS custom properties, and
 optional built Web asset directories (`RSI_VERIFY_BUNDLE_DIR`). It splits
 identifiers along camelCase, PascalCase, acronym, snake_case, kebab-case, digit,
 and punctuation boundaries, rejecting any forbidden external coupling subword
-without false positives on ordinary English words. Legal third-party license
+without false positives on ordinary English words. For Source Map v3 `.map`
+assets in `RSI_VERIFY_BUNDLE_DIR`, it scans every JSON key and string field
+(`file`, `sourceRoot`, `sources`, `names`, `sourcesContent`, and any extra
+fields) while skipping numeric Base64-VLQ `"mappings"` coordinate deltas,
+falling back to raw line scanning if a `.map` file is not valid Source Map v3
+JSON. Legal third-party license
 attributions and the paired parity-benchmark harness entrypoints remain
 explicitly allowlisted.
 

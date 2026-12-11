@@ -52,6 +52,7 @@ const mode = opts.mode || 'first';
 const cdpUrl = opts.cdp;
 const reportDir = opts.report;
 const workspace = opts.workspace;
+const pickedDir = opts.pickedDir || '';
 const promptText = opts.prompt || 'Desktop Windows conversation verified.';
 const expectedReply = opts.expected || 'Desktop conversation verified.';
 const sessionIdArg = opts.session || '';
@@ -204,6 +205,76 @@ try {
       );
       const focusConnected = await page.evaluate(() => Boolean(document.activeElement && document.activeElement.isConnected));
       if (!focusConnected) throw new Error('Focus left disconnected after sandbox revocation');
+
+      // Native Desktop bridge v10 top-frame proof (pick_directory cancel+select, read_clipboard_image, titlebar avoidance, file drop).
+      const pickCancel = await page.evaluate(async (proto) => {
+        try {
+          const value = await window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'pick_directory' } }));
+          return { ok: true, value };
+        } catch (error) {
+          return { ok: false, error: String(error) };
+        }
+      }, protocol);
+      if (!pickCancel.ok || pickCancel.value?.path !== null) {
+        throw new Error(`Expected pick_directory cancel to return {path:null}, got ${JSON.stringify(pickCancel)}`);
+      }
+
+      await page.locator('[data-action="add-workspace"]').click();
+      await page.locator('[data-action="pick-native-directory"]').waitFor({ state: 'visible', timeout: 15000 });
+      await page.locator('[data-action="pick-native-directory"]').click();
+      await page.waitForFunction(
+        (expected) => {
+          const val = document.querySelector('.rsi-workspace-picker input[name="directory"]')?.value || '';
+          return val.replace(/\\/g, '/').toLowerCase() === expected.replace(/\\/g, '/').toLowerCase();
+        },
+        pickedDir,
+        { timeout: 25000 },
+      );
+      const pickedActual = await page.locator('.rsi-workspace-picker input[name="directory"]').inputValue();
+      await page.keyboard.press('Escape');
+      await page.locator('.rsi-workspace-picker').waitFor({ state: 'detached', timeout: 10000 });
+
+      const clipImg = await page.evaluate(async (proto) => {
+        try {
+          const value = await window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'read_clipboard_image' } }));
+          return { ok: true, value };
+        } catch (error) {
+          return { ok: false, error: String(error) };
+        }
+      }, protocol);
+      if (!clipImg.ok || !clipImg.value || clipImg.value.media_type !== 'image/png' || clipImg.value.width !== 2 || clipImg.value.height !== 2) {
+        throw new Error(`read_clipboard_image failed: ${JSON.stringify(clipImg)}`);
+      }
+      const pngBytes = Buffer.from(clipImg.value.base64, 'base64');
+      if (pngBytes.subarray(0, 8).compare(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) !== 0) {
+        throw new Error('read_clipboard_image did not return valid PNG magic bytes');
+      }
+
+      const dragAttr = await page.evaluate(() => document.querySelector('.rsi-topbar')?.getAttribute('data-rsi-drag-region'));
+      if (dragAttr !== 'deep') throw new Error(`Expected .rsi-topbar[data-rsi-drag-region="deep"], got ${dragAttr}`);
+      await page.locator('[data-action="conversation-actions"]').click();
+      await page.locator('.rsi-topbar :popover-open').waitFor({ state: 'visible', timeout: 10000 });
+      await page.keyboard.press('Escape');
+
+      await page.evaluate((filePath) => {
+        const input = document.querySelector('textarea[name="prompt"]');
+        if (input) {
+          input.value = '';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        window.dispatchEvent(new CustomEvent('rsi-native-file-drop', {
+          detail: {
+            phase: 'drop',
+            position: { x: 120, y: 120 },
+            entries: [{ path: filePath, name: 'preview-slice.txt', is_directory: false }],
+          },
+        }));
+      }, join(workspace, 'preview-slice.txt'));
+      const droppedMention = await page.locator('textarea[name="prompt"]').inputValue();
+      if (!droppedMention.includes('@preview-slice.txt')) {
+        throw new Error(`Expected @preview-slice.txt mention after native file drop, got ${JSON.stringify(droppedMention)}`);
+      }
+
       sandboxSlice = {
         sandboxMountedAndPrefilled: true,
         bridgeRefusedInSandbox: true,
@@ -211,6 +282,16 @@ try {
         previewLazyMountedAndRefused: true,
         tamperRevokedApprovalAndUnmounted: true,
         focusConnectedAfterRevocation: focusConnected,
+        nativeBridgeV10: {
+          protocolVersion: protocol.version,
+          pickDirectoryCancelled: true,
+          pickDirectorySelected: pickedActual,
+          readClipboardImagePngBytes: pngBytes.length,
+          readClipboardImageSize: [clipImg.value.width, clipImg.value.height],
+          titlebarDragRegionDeep: true,
+          titlebarInteractiveAvoided: true,
+          nativeFileDropMention: droppedMention.trim(),
+        },
       };
     }
   } else if (mode === 'reopen') {

@@ -32,7 +32,7 @@ impl std::fmt::Debug for Database {
     }
 }
 
-/// The directory lease and any open SQLite connection outlive retained work.
+/// The directory lease and any open `SQLite` connection outlive retained work.
 #[derive(Debug)]
 pub(super) struct Cache {
     inner: Arc<Mutex<Option<LeasedCache>>>,
@@ -71,7 +71,7 @@ fn generation() -> Result<String> {
     getrandom::fill(&mut bytes).map_err(invalid)?;
     Ok(hex::encode(bytes))
 }
-fn initial(source: ReferenceSource) -> Coverage {
+pub(super) fn initial(source: ReferenceSource) -> Coverage {
     Coverage {
         source,
         indexed_through: "0".into(),
@@ -136,6 +136,16 @@ fn bump_meta(connection: &Connection, next_generation: Option<&str>) -> Result<S
     Ok(generation.to_owned())
 }
 
+pub(super) fn decode_coverage(bytes: &str, source: ReferenceSource) -> Result<Coverage> {
+    let coverage: Coverage = serde_json::from_str(bytes).map_err(invalid)?;
+    coverage.validate()?;
+    Ok(if coverage.source == source {
+        coverage
+    } else {
+        initial(source)
+    })
+}
+
 fn load(connection: &Connection, key: &str, source: ReferenceSource) -> Result<Coverage> {
     let state_key = source_state_key(key);
     let row: Option<(i64, Option<String>)> = connection.query_row(
@@ -147,13 +157,7 @@ fn load(connection: &Connection, key: &str, source: ReferenceSource) -> Result<C
         return Err(invalid("history coverage exceeds limit"));
     }
     let bytes = bytes.ok_or_else(|| invalid("invalid history coverage"))?;
-    let coverage: Coverage = serde_json::from_str(&bytes).map_err(invalid)?;
-    coverage.validate()?;
-    Ok(if coverage.source == source {
-        coverage
-    } else {
-        initial(source)
-    })
+    decode_coverage(&bytes, source)
 }
 fn budget(connection: &mut Connection, stop: CancellationToken) -> Result<()> {
     let mut steps = 0;
@@ -162,7 +166,7 @@ fn budget(connection: &mut Connection, stop: CancellationToken) -> Result<()> {
             1000,
             Some(move || {
                 steps += 1000;
-                stop.is_cancelled() || steps > 4_000_000
+                stop.is_cancelled() || steps > 40_000_000
             }),
         )
         .map_err(invalid)
@@ -177,7 +181,7 @@ fn open(path: &Path) -> Result<Connection> {
     )
     .map_err(sql)?;
     budget(&mut connection, CancellationToken::new())?;
-    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-1024;PRAGMA page_size=4096;").map_err(sql)?;
+    connection.execute_batch("PRAGMA journal_mode=DELETE;PRAGMA synchronous=NORMAL;PRAGMA temp_store=MEMORY;PRAGMA cache_size=-2048;PRAGMA page_size=4096;").map_err(sql)?;
     connection
         .pragma_update(None, "max_page_count", MAXIMUM_PAGES)
         .map_err(sql)?;
@@ -448,6 +452,131 @@ impl Cache {
         bump_meta(&tx, Some(&next))?;
         tx.commit().map_err(sql)?;db.generation=next;Ok(Reply::Coverage{coverage})
     }).await
+    }
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Batched multi-source advance validates persisted watermarks, runs deferred reset cleanup, and commits all documents in one transaction."
+    )]
+    pub async fn advance_batch(
+        &self,
+        items: Vec<(String, Coverage, Batch)>,
+        stop: CancellationToken,
+    ) -> Result<Vec<Coverage>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.run(stop.clone(), move |db| {
+            // Validate persisted coverage watermarks and finish any deferred reset cleanup before one atomic commit.
+            let mut actuals = Vec::with_capacity(items.len());
+            for (source_key, previous, _) in &items {
+                check(&stop)?;
+                let actual = load(&db.connection, source_key, previous.source.clone())?;
+                if actual.source != previous.source
+                    || actual.indexed_through != previous.indexed_through
+                    || actual.omissions != previous.omissions
+                {
+                    return Err(invalid("history progress changed"));
+                }
+                if previous.indexed_through == "0"
+                    && db
+                        .connection
+                        .query_row(
+                            "SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 1",
+                            [source_match(source_key)],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .optional()
+                        .map_err(sql)?
+                        .is_some()
+                {
+                    clear_source(db, source_key, &stop)?;
+                    budget(&mut db.connection, stop.clone())?;
+                }
+                actuals.push(actual);
+            }
+            let tx = db.connection.transaction().map_err(sql)?;
+            let mut state_count: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM state WHERE key>='s:' AND key<'s;'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(invalid)?;
+            let mut insert_doc = tx
+                .prepare("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)")
+                .map_err(sql)?;
+            let mut check_state = tx
+                .prepare("SELECT 1 FROM state WHERE key=?1")
+                .map_err(sql)?;
+            let mut upsert_state = tx
+                .prepare(
+                    "INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                )
+                .map_err(sql)?;
+            let mut updated = Vec::with_capacity(items.len());
+            let mut changed_any = false;
+            for ((source_key, previous, batch), actual) in items.into_iter().zip(actuals) {
+                check(&stop)?;
+                let has_documents = !batch.documents.is_empty();
+                for document in batch.documents {
+                    insert_doc
+                        .execute(params![
+                            document.text,
+                            source_key,
+                            serde_json::to_string(&document.hit).map_err(invalid)?
+                        ])
+                        .map_err(sql)?;
+                }
+                let coverage = Coverage {
+                    source: previous.source.clone(),
+                    indexed_through: batch.through.to_string(),
+                    observed_through: batch.horizon.to_string(),
+                    omissions: rsi_history_api::decimal(&previous.omissions)?
+                        .checked_add(batch.omissions)
+                        .ok_or_else(|| invalid("history omission count exhausted"))?
+                        .to_string(),
+                    has_more: batch.has_more,
+                };
+                coverage.validate()?;
+                if !has_documents && coverage == actual {
+                    updated.push(coverage);
+                    continue;
+                }
+                let state_key = source_state_key(&source_key);
+                let exists = check_state
+                    .query_row([&state_key], |_| Ok(()))
+                    .optional()
+                    .map_err(invalid)?
+                    .is_some();
+                if !exists {
+                    if state_count >= 4096 {
+                        return Err(ApiError::Capacity);
+                    }
+                    state_count += 1;
+                }
+                upsert_state
+                    .execute(params![
+                        state_key,
+                        serde_json::to_string(&coverage).map_err(invalid)?
+                    ])
+                    .map_err(sql)?;
+                changed_any = true;
+                updated.push(coverage);
+            }
+            drop(insert_doc);
+            drop(check_state);
+            drop(upsert_state);
+            if changed_any {
+                let next = generation()?;
+                bump_meta(&tx, Some(&next))?;
+                tx.commit().map_err(sql)?;
+                db.generation = next;
+            } else {
+                tx.commit().map_err(sql)?;
+            }
+            Ok(updated)
+        })
+        .await
     }
     pub async fn rebuild(
         &self,

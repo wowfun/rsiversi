@@ -146,6 +146,7 @@ pub(super) fn blank_activity_row(header: &SessionHeader) -> StoreActivityRow {
         last_activity_ms: header.created_at_ms(),
         durable_fact_seq: 0,
         durable_control_seq: 0,
+        protected: header.protection().is_some(),
     }
 }
 

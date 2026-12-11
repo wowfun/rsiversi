@@ -298,6 +298,18 @@ fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Result<(), Strin
         let Ok(content) = std::str::from_utf8(&bytes) else {
             continue;
         };
+        if rel.ends_with(".map") {
+            match scan_sourcemap_v3(content) {
+                Some(Some(token)) => {
+                    errors.push(format!(
+                        "bundle/{rel}:1: built sourcemap asset contains forbidden coupling token `{token}`"
+                    ));
+                    continue;
+                }
+                Some(None) => continue,
+                None => {}
+            }
+        }
         for (idx, line) in content.lines().enumerate() {
             if let Some(token) = contains_forbidden_coupling_token(line) {
                 errors.push(format!(
@@ -309,6 +321,65 @@ fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Result<(), Strin
         }
     }
     Ok(())
+}
+
+fn scan_sourcemap_v3(content: &str) -> Option<Option<String>> {
+    fn walk_value(value: &serde_json::Value, is_sourcemap_obj: bool) -> Option<String> {
+        match value {
+            serde_json::Value::String(text) => text
+                .lines()
+                .find_map(contains_forbidden_coupling_token)
+                .map(str::to_owned),
+            serde_json::Value::Array(items) => items.iter().find_map(|item| walk_value(item, false)),
+            serde_json::Value::Object(map) => {
+                for (key, val) in map {
+                    if let Some(token) = contains_forbidden_coupling_token(key) {
+                        return Some(token.to_owned());
+                    }
+                    if is_sourcemap_obj && key == "mappings" && val.is_string() {
+                        continue;
+                    }
+                    let nested_map = is_sourcemap_obj && key == "sections";
+                    if nested_map {
+                        if let Some(sections) = val.as_array() {
+                            for section in sections {
+                                if let Some(obj) = section.as_object() {
+                                    for (skey, sval) in obj {
+                                        if let Some(token) = contains_forbidden_coupling_token(skey) {
+                                            return Some(token.to_owned());
+                                        }
+                                        let child_is_map = skey == "map"
+                                            && sval
+                                                .get("version")
+                                                .and_then(serde_json::Value::as_u64)
+                                                == Some(3);
+                                        if let Some(token) = walk_value(sval, child_is_map) {
+                                            return Some(token);
+                                        }
+                                    }
+                                } else if let Some(token) = walk_value(section, false) {
+                                    return Some(token);
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    if let Some(token) = walk_value(val, false) {
+                        return Some(token);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    let parsed: serde_json::Value = serde_json::from_str(content).ok()?;
+    let obj = parsed.as_object()?;
+    if obj.get("version").and_then(serde_json::Value::as_u64) != Some(3) {
+        return None;
+    }
+    Some(walk_value(&parsed, true))
 }
 
 fn check_manifest(
@@ -820,5 +891,39 @@ mod tests {
         check_bundle_dir(bundle.path(), &mut errors).unwrap();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].contains("workbench.css:1"));
+    }
+
+    #[test]
+    fn bundle_dir_scanner_skips_sourcemap_vlq_mappings_but_rejects_identifiers() {
+        let bundle = tempfile::tempdir().unwrap();
+        fs::write(
+            bundle.path().join("workbench.js.map"),
+            r#"{"version":3,"file":"workbench.js","sources":["src/main.ts"],"names":["bootWorkbench"],"sourcesContent":["export const ok = 1;\n"],"mappings":"AAAA,EACjDshB,CAAC"}"#,
+        )
+        .unwrap();
+        let mut errors = Vec::new();
+        check_bundle_dir(bundle.path(), &mut errors).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+
+        fs::write(
+            bundle.path().join("workbench.js.map"),
+            r#"{"version":3,"file":"workbench.js","sources":["src/main.ts"],"names":["dshHelper"],"sourcesContent":["export const ok = 1;\n"],"mappings":"AAAA"}"#,
+        )
+        .unwrap();
+        check_bundle_dir(bundle.path(), &mut errors).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("workbench.js.map"));
+        assert!(errors[0].contains("`dsh`"));
+
+        errors.clear();
+        fs::write(
+            bundle.path().join("workbench.js.map"),
+            r#"{"version":3,"file":"workbench.js","sources":["src/main.ts"],"names":["ok"],"sourcesContent":["const cordis = 1;\n"],"mappings":"AAAA"}"#,
+        )
+        .unwrap();
+        check_bundle_dir(bundle.path(), &mut errors).unwrap();
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("workbench.js.map"));
+        assert!(errors[0].contains("`cordis`"));
     }
 }

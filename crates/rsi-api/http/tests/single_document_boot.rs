@@ -95,7 +95,7 @@ impl BrowserSessionBootstrap for FakeSessionBootstrap {
                 "core_sha256": "d".repeat(64),
                 "reload_required": false,
                 "trusted_inline_styles": false,
-                "desktop_bridge": { "name": "rsi.desktop.bridge", "version": 9 },
+                "desktop_bridge": { "name": "rsi.desktop.bridge", "version": 10 },
                 "modules": []
             })),
         }
@@ -189,7 +189,7 @@ async fn single_document_boot_enforces_all_auth_modes_headers_escaping_and_cross
     assert_eq!(ticket_json["device_id"], DeviceId::from_bytes([1; 16]).as_str());
     assert_eq!(ticket_json["host_epoch"], epoch.as_str());
     assert_eq!(ticket_json["profile_preferences"]["revision"], 7);
-    assert_eq!(ticket_json["boot_manifest"]["desktop_bridge"]["version"], 9);
+    assert_eq!(ticket_json["boot_manifest"]["desktop_bridge"]["version"], 10);
 
     // 3. Consumed ticket and expired ticket both return 401 even when a valid cookie is sent.
     for bad_ticket in [TICKET_OK, TICKET_EXPIRED] {
@@ -253,7 +253,7 @@ async fn single_document_boot_enforces_all_auth_modes_headers_escaping_and_cross
         serde_json::from_slice(&login_res.bytes().await.unwrap()).unwrap();
     assert_eq!(login_json["device_id"], DeviceId::from_bytes([2; 16]).as_str());
     assert_eq!(login_json["host_epoch"], epoch.as_str());
-    assert_eq!(login_json["boot_manifest"]["desktop_bridge"]["version"], 9);
+    assert_eq!(login_json["boot_manifest"]["desktop_bridge"]["version"], 10);
 
     // 6. Cross-tab logout fence: stale Tab B (Device A) cannot clear Tab A's Device B cookie.
     let stale_logout = client

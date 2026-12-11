@@ -87,6 +87,14 @@ pub enum Operation {
         /// True only after draft and Worker disposal completed.
         ready: bool,
     },
+    /// Opens one native OS folder chooser owned by the main window.
+    PickDirectory {},
+    /// Reads bounded clipboard image data on a non-main blocking thread as PNG.
+    ReadClipboardImage {},
+    /// Initiates native window dragging from a non-interactive titlebar region.
+    StartWindowDrag {},
+    /// Toggles native main-window maximize state from a titlebar double-click.
+    ToggleMaximize {},
 }
 
 /// Bounds bytes and checks the exact interface before an operation is admitted.
@@ -103,7 +111,7 @@ pub fn decode(source: &str) -> Result<Operation, &'static str> {
     }
     match &request.operation {
         Operation::Clipboard { text } if text.len() > MAX_CLIPBOARD => {
-            Err("Clipboard text exceeds 64 KiB")
+            Err("Clipboard text exceeds 16 MiB")
         }
         Operation::ExportWrite { token, .. }
         | Operation::ExportFinish { token }

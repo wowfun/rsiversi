@@ -91,7 +91,12 @@ return null for inaccessible identities; pins omit inaccessible identities and r
 authorizing their location or product protection, including Local callers. Metadata edits
 admit the selected Header location; configuration grants confer no SSH Use.
 
-Queries select at most 256 indexed activity rows and return at most 64 matches.
+Queries select at most 256 indexed activity rows and return at most 64 matches
+by default (or an explicit optional `limit` up to 256 within that same 256-row scan).
+Unprotected non-blank rows (`!row.protected && row.durable_fact_seq > 0`) are
+admitted directly from the activity snapshot without a second `session_access`
+Header read, while protected or zero-Fact rows still pass `visible_batch` for
+protection View leases and inherited-history blank checks.
 An exact registered workspace uses the coordinate/activity index. Search covers
 title, canonical workspace path and exact SessionId without loading transcript
 content. Continuation uses the last scanned row, even when there are no matches;

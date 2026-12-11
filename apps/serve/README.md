@@ -61,7 +61,7 @@ The product launcher connects to the already selected local Host. Its ordinary
 `rsi.service.web` plugin owns browser listeners and per-connection Serve/Desktop
 listeners. Control frames are bounded, native-peer authenticated and fenced by
 Host epoch plus the `rsi.web.control` v5 descriptor (including the pre-ready
-[`rsi.desktop.bridge`](../../crates/rsi/desktop-bridge/README.md) v9 equality
+[`rsi.desktop.bridge`](../../crates/rsi/desktop-bridge/README.md) v10 equality
 fence for `Command::Desktop`). Applications do not create an additional Store or
 rotate credentials when attaching. Invalid Web/Serve arguments are rejected
 before activation and retain a bounded application diagnostic, so the CLI can

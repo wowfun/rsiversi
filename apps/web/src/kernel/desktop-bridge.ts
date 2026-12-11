@@ -1,12 +1,57 @@
 /**
- * Native Desktop bridge client (`rsi.desktop.bridge` v9).
+ * Native Desktop bridge client (`rsi.desktop.bridge` v10).
  */
 export const DESKTOP_BRIDGE_PROTOCOL = {
   name: "rsi.desktop.bridge",
-  version: 9,
+  version: 10,
 } as const;
 
 const EXPORT_TOKEN_RE = /^[0-9a-fA-F]{64}$/;
+
+const INTERACTIVE_TITLEBAR_TAGS = new Set([
+  "A",
+  "BUTTON",
+  "INPUT",
+  "SELECT",
+  "TEXTAREA",
+  "LABEL",
+  "SUMMARY",
+  "DETAILS",
+]);
+
+const INTERACTIVE_TITLEBAR_ROLES = new Set([
+  "button",
+  "link",
+  "menuitem",
+  "tab",
+  "checkbox",
+  "radio",
+  "switch",
+  "option",
+  "combobox",
+  "searchbox",
+  "slider",
+  "spinbutton",
+]);
+
+export interface ClipboardImagePayload {
+  bytes: Uint8Array;
+  mediaType: string;
+  width: number;
+  height: number;
+}
+
+export interface NativeFileDropEntry {
+  path: string;
+  name: string;
+  isDirectory: boolean;
+}
+
+export interface NativeFileDropDetail {
+  phase: "enter" | "over" | "drop" | "leave";
+  position: { x: number; y: number } | null;
+  entries: NativeFileDropEntry[];
+}
 
 declare global {
   interface Window {
@@ -18,6 +63,91 @@ function isTopDesktopWindow(): boolean {
   if (typeof window === "undefined") return false;
   if (window.top !== undefined && window !== window.top) return false;
   return typeof window.__RSI_DESKTOP_INVOKE__ === "function";
+}
+
+function isInteractiveTitlebarElement(el: Element): boolean {
+  if (INTERACTIVE_TITLEBAR_TAGS.has(el.tagName)) return true;
+  if (el.hasAttribute("data-rsi-no-drag")) return true;
+  const editable = el.getAttribute("contenteditable");
+  if (editable !== null && editable !== "false") return true;
+  const tabIndex = el.getAttribute("tabindex");
+  if (tabIndex !== null && tabIndex !== "-1") return true;
+  const role = el.getAttribute("role");
+  if (role !== null && INTERACTIVE_TITLEBAR_ROLES.has(role)) return true;
+  return false;
+}
+
+/**
+ * Determines whether a pointer press inside a custom titlebar should trigger
+ * native window dragging rather than interacting with an embedded control.
+ */
+export function shouldInitiateTitlebarDrag(
+  target: EventTarget | null,
+  composedPath?: readonly EventTarget[],
+): boolean {
+  const path: EventTarget[] = [];
+  if (composedPath && composedPath.length > 0) {
+    path.push(...composedPath);
+  } else {
+    let cursor = target as (Node & { parentNode?: Node | null }) | null;
+    while (cursor) {
+      path.push(cursor);
+      cursor = cursor.parentNode ?? null;
+    }
+  }
+  const direct = path[0] ?? target;
+  for (const node of path) {
+    if (!node || typeof (node as Element).getAttribute !== "function") continue;
+    const el = node as Element;
+    const attr = el.getAttribute("data-rsi-drag-region");
+    if (isInteractiveTitlebarElement(el) && attr === null) return false;
+    if (attr === null) continue;
+    if (attr === "false") return false;
+    if (attr === "deep") return true;
+    if (attr === "" || attr === "true") return el === direct;
+  }
+  return false;
+}
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+  if (typeof atob === "function") {
+    const raw = atob(base64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 1) {
+      out[i] = raw.charCodeAt(i);
+    }
+    return out;
+  }
+  const buf = (globalThis as { Buffer?: { from: (s: string, enc: string) => Uint8Array } }).Buffer?.from(base64, "base64");
+  if (!buf) throw new Error("Base64 decoding unavailable");
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+}
+
+function parseNativeFileDrop(raw: unknown): NativeFileDropDetail | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const phase = rec.phase;
+  if (phase !== "enter" && phase !== "over" && phase !== "drop" && phase !== "leave") return null;
+  const posRaw = rec.position;
+  const position =
+    posRaw && typeof posRaw === "object" &&
+    typeof (posRaw as { x?: unknown }).x === "number" &&
+    typeof (posRaw as { y?: unknown }).y === "number"
+      ? { x: (posRaw as { x: number }).x, y: (posRaw as { y: number }).y }
+      : null;
+  const entriesRaw = Array.isArray(rec.entries) ? rec.entries : [];
+  const entries: NativeFileDropEntry[] = [];
+  for (const item of entriesRaw) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.path !== "string" || !entry.path) continue;
+    entries.push({
+      path: entry.path,
+      name: typeof entry.name === "string" && entry.name ? entry.name : entry.path,
+      isDirectory: entry.is_directory === true,
+    });
+  }
+  return { phase, position, entries };
 }
 
 export class DesktopBridgeClient {
@@ -43,6 +173,80 @@ export class DesktopBridgeClient {
       operation,
     });
     return window.__RSI_DESKTOP_INVOKE__(payload);
+  }
+
+  async pickDirectory(): Promise<string | null> {
+    if (!this.isDesktop) return null;
+    const res = (await this.invoke({ kind: "pick_directory" })) as { path?: unknown } | null;
+    return typeof res?.path === "string" && res.path.length > 0 ? res.path : null;
+  }
+
+  async readClipboardImage(): Promise<ClipboardImagePayload | null> {
+    if (!this.isDesktop) return null;
+    const res = (await this.invoke({ kind: "read_clipboard_image" })) as {
+      media_type?: unknown;
+      base64?: unknown;
+      width?: unknown;
+      height?: unknown;
+    } | null;
+    if (!res || typeof res.base64 !== "string" || !res.base64) return null;
+    const mediaType = typeof res.media_type === "string" && res.media_type ? res.media_type : "image/png";
+    const width = Number(res.width ?? 0);
+    const height = Number(res.height ?? 0);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return null;
+    }
+    return {
+      bytes: decodeBase64Bytes(res.base64),
+      mediaType,
+      width,
+      height,
+    };
+  }
+
+  async startWindowDrag(): Promise<boolean> {
+    if (!this.isDesktop) return false;
+    const res = (await this.invoke({ kind: "start_window_drag" })) as { ok?: unknown } | null;
+    return res?.ok === true;
+  }
+
+  async toggleMaximize(): Promise<boolean> {
+    if (!this.isDesktop) return false;
+    const res = (await this.invoke({ kind: "toggle_maximize" })) as { ok?: unknown } | null;
+    return res?.ok === true;
+  }
+
+  bindTitlebarDrag(container: HTMLElement): () => void {
+    const onMouseDown = (event: MouseEvent) => {
+      if (!this.isDesktop) return;
+      if (event.button !== 0 || (event.detail !== 1 && event.detail !== 2)) return;
+      const path = typeof event.composedPath === "function" ? event.composedPath() : undefined;
+      if (!shouldInitiateTitlebarDrag(event.target, path)) return;
+      event.preventDefault();
+      if (event.detail === 2) {
+        void this.toggleMaximize().catch(() => {});
+      } else {
+        void this.startWindowDrag().catch(() => {});
+      }
+    };
+    container.addEventListener("mousedown", onMouseDown);
+    return () => {
+      container.removeEventListener("mousedown", onMouseDown);
+    };
+  }
+
+  onNativeFileDrop(listener: (detail: NativeFileDropDetail) => void): () => void {
+    if (!this.isDesktop || typeof window === "undefined") {
+      return () => {};
+    }
+    const handler = (event: Event) => {
+      const detail = parseNativeFileDrop((event as CustomEvent<unknown>).detail);
+      if (detail) listener(detail);
+    };
+    window.addEventListener("rsi-native-file-drop", handler);
+    return () => {
+      window.removeEventListener("rsi-native-file-drop", handler);
+    };
   }
 
   async exportOpen(event: Record<string, unknown>): Promise<{ token: string }> {

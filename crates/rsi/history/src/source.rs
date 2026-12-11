@@ -32,7 +32,7 @@ pub(super) struct Batch {
     pub horizon: u64,
     pub omissions: u64,
     pub has_more: bool,
-    retained: usize,
+    pub retained: usize,
 }
 impl Batch {
     fn append_original<'a>(
@@ -170,6 +170,44 @@ impl ProductHistorySearch {
     ) -> Result<Source> {
         self.authorize_shared(authority, scope, stop, &mut Admissions::new())
             .await
+    }
+    pub(super) fn admit_native_header(
+        &self,
+        authority: &super::HistoryAuthority,
+        workspace: &rsi_workspace_protocol::WorkspaceRecord,
+        header: &rsi_agent_session_protocol::SessionHeader,
+        admissions: &mut Admissions,
+    ) -> Result<Source> {
+        let current = authority.admit(self.resolver.as_ref(), &workspace.coordinates)?;
+        let admission = admissions
+            .entry(workspace.coordinates.location().clone())
+            .or_insert_with(|| Arc::new(current))
+            .clone();
+        if workspace.coordinates != *header.coordinates() {
+            return Err(invalid("history source is outside the requested workspace"));
+        }
+        let protection = match (header.protection(), authority) {
+            (None, _) => CancellationToken::new(),
+            (Some(scope), super::HistoryAuthority::Caller(origin)) => self
+                .protection
+                .as_ref()
+                .ok_or(rsi_api_protocol::ApiError::Unauthorized)?
+                .view(scope, origin)
+                .map_err(|_| rsi_api_protocol::ApiError::Unauthorized)?,
+            _ => return Err(rsi_api_protocol::ApiError::Unauthorized),
+        };
+        Ok(Source {
+            identity: ReferenceSource::Native {
+                binding: ReferenceBinding {
+                    session_id: header.session_id().clone(),
+                    header_sha256: header.fingerprint().map_err(invalid)?,
+                },
+            },
+            coordinates: header.coordinates().clone(),
+            _admission: admission,
+            protection,
+            protected: header.protection().is_some(),
+        })
     }
     pub(super) async fn authorize_shared(
         &self,

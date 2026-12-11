@@ -14,6 +14,8 @@ rsi-service-host = { path = "../../crates/rsi/service-host" }
 rsi-session-protocol = { path = "../../crates/rsi/session-protocol" }
 getrandom.workspace = true
 hex.workspace = true
+base64.workspace = true
+flate2.workspace = true
 async-stream.workspace = true
 rsi-session-export = { path = "../../crates/rsi/session-export" }
 tauri-plugin-dialog = "=2.7.1"

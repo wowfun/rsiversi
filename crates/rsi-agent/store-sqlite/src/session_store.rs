@@ -2334,6 +2334,121 @@ impl SessionStore for SqliteStore {
         .await
     }
 
+    async fn list_history_sources(
+        &self,
+        after: Option<&SessionId>,
+        limit: usize,
+    ) -> Result<rsi_agent_store_protocol::StoreHistorySourcePage> {
+        rsi_agent_store_protocol::validate_session_read_limit(limit)?;
+        if self.inner.connections.get().is_none() {
+            return Ok(rsi_agent_store_protocol::StoreHistorySourcePage {
+                after: after.cloned(),
+                last_scanned: None,
+                entries: Vec::new(),
+                has_more: false,
+            });
+        }
+        let after = after.cloned();
+        self.with_reader(move |connection| {
+            let sqlite_limit = i64::try_from(limit + 1)
+                .map_err(|_| StoreError::Invalid("session read limit exceeds SQLite".into()))?;
+            let projection = validation::header_projection();
+            let sql = if after.is_some() {
+                format!(
+                    "SELECT session_id, {projection} FROM sessions
+                     WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
+                       AND session_id > ?1
+                     ORDER BY session_id LIMIT ?2"
+                )
+            } else {
+                format!(
+                    "SELECT session_id, {projection} FROM sessions
+                     WHERE NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || sessions.session_id)
+                     ORDER BY session_id LIMIT ?1"
+                )
+            };
+            let mut statement = connection.prepare(&sql).map_err(sql_error)?;
+            let mut rows = if let Some(ref cursor) = after {
+                statement.query(params![cursor.as_str(), sqlite_limit])
+            } else {
+                statement.query([sqlite_limit])
+            }
+            .map_err(sql_error)?;
+            let mut raw_count = 0usize;
+            let mut last_scanned = None;
+            let mut entries = Vec::with_capacity(limit);
+            let mut has_more = false;
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                raw_count += 1;
+                if raw_count > limit {
+                    has_more = true;
+                    break;
+                }
+                let id_str = bounded_text(row, 0, 256).map_err(sql_error)?;
+                let session_id = SessionId::new(id_str)
+                    .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+                last_scanned = Some(session_id.clone());
+                let projected = validation::read_header_projection(row, 1).map_err(sql_error)?;
+                match validation::decode_header_projection(&session_id, projected) {
+                    Ok(summary) if !summary.is_blank() => {
+                        entries.push((
+                            session_id,
+                            Ok(rsi_agent_store_protocol::StoreHistorySource {
+                                header: summary.header,
+                                durable_fact_seq: summary.durable_fact_seq,
+                            }),
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(error) => entries.push((session_id, Err(error))),
+                }
+            }
+            Ok(rsi_agent_store_protocol::StoreHistorySourcePage {
+                after,
+                last_scanned,
+                entries,
+                has_more,
+            })
+        })
+        .await
+    }
+
+    async fn history_sources_by_id(
+        &self,
+        sessions: &[SessionId],
+    ) -> Result<Vec<Result<rsi_agent_store_protocol::StoreHistorySource>>> {
+        rsi_agent_store_protocol::validate_access_selection(sessions)?;
+        if sessions.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.inner.connections.get().is_none() {
+            return Ok(sessions
+                .iter()
+                .map(|id| Err(StoreError::NotFound(id.to_string())))
+                .collect());
+        }
+        let sessions = sessions.to_vec();
+        self.with_reader_named(StoreOperation::AccessBatch, move |connection| {
+            let transaction = connection.transaction().map_err(sql_error)?;
+            let mut statement = validation::live_headers(&transaction)?;
+            let result = sessions
+                .iter()
+                .map(|id| match validation::read_selected_header(&mut statement, id) {
+                    Ok(row) if !row.is_blank() => Ok(rsi_agent_store_protocol::StoreHistorySource {
+                        header: row.header,
+                        durable_fact_seq: row.durable_fact_seq,
+                    }),
+                    Ok(_) => Err(StoreError::NotFound(id.to_string())),
+                    Err(error) => Err(error),
+                })
+                .collect();
+            drop(statement);
+            transaction.commit().map_err(sql_error)?;
+            Ok(result)
+        })
+        .await
+    }
+
     async fn list_edited_domain_sessions(
         &self,
         domain: &str,

@@ -227,22 +227,24 @@ if args.sandbox_slice:
         'export async function render(root, api) {\n'
         '  let parentBlocked = false;\n'
         '  try { void window.parent.__RSI_DESKTOP_INVOKE__; } catch { parentBlocked = true; }\n'
+        '  const v10Ops = [{ kind: "hello" }, { kind: "pick_directory" }, { kind: "read_clipboard_image" }, { kind: "start_window_drag" }];\n'
         '  let tauriInvokeRefused = true;\n'
         '  let tauriInvokeOutcome = "unavailable";\n'
         '  if (typeof window.__TAURI_INTERNALS__?.invoke === "function") {\n'
-        '    try {\n'
-        '      const outcome = await Promise.race([\n'
-        '        window.__TAURI_INTERNALS__.invoke("rsi_bridge", {\n'
-        '          token: "0".repeat(64),\n'
-        '          payload: JSON.stringify({ protocol: { name: "rsi.desktop.bridge", version: 9 }, operation: { kind: "hello" } }),\n'
-        '        }).then(() => "resolved"),\n'
-        '        new Promise(resolve => setTimeout(() => resolve("dropped"), 1500)),\n'
-        '      ]);\n'
-        '      tauriInvokeOutcome = outcome;\n'
-        '      tauriInvokeRefused = outcome !== "resolved";\n'
-        '    } catch {\n'
-        '      tauriInvokeOutcome = "rejected";\n'
-        '      tauriInvokeRefused = true;\n'
+        '    for (const op of v10Ops) {\n'
+        '      try {\n'
+        '        const outcome = await Promise.race([\n'
+        '          window.__TAURI_INTERNALS__.invoke("rsi_bridge", {\n'
+        '            token: "0".repeat(64),\n'
+        '            payload: JSON.stringify({ protocol: { name: "rsi.desktop.bridge", version: 10 }, operation: op }),\n'
+        '          }).then(() => "resolved"),\n'
+        '          new Promise(resolve => setTimeout(() => resolve("dropped"), 1500)),\n'
+        '        ]);\n'
+        '        tauriInvokeOutcome = outcome;\n'
+        '        if (outcome === "resolved") { tauriInvokeRefused = false; break; }\n'
+        '      } catch {\n'
+        '        tauriInvokeOutcome = "rejected";\n'
+        '      }\n'
         '    }\n'
         '  }\n'
         '  const report = {\n'
@@ -585,6 +587,10 @@ try:
         until(lambda: script("return document.querySelectorAll('iframe.rsi-sandbox-frame').length === 0"), 20)
         focus_connected = script("return Boolean(document.activeElement && document.activeElement.isConnected)")
         assert focus_connected is True
+        from native_bridge_v10 import verify_linux_v10
+        native_v10_result = verify_linux_v10(
+            script, async_script, click, chord, until, workspace, args.report, BRIDGE_PROTOCOL
+        )
         sandbox_slice_result = {
             'sandboxMountedAndPrefilled': True,
             'bridgeRefusedInSandbox': True,
@@ -592,6 +598,7 @@ try:
             'previewLazyMountedAndRefused': True,
             'tamperRevokedApprovalAndUnmounted': True,
             'focusConnectedAfterRevocation': focus_connected,
+            'nativeBridgeV10': native_v10_result,
         }
         (args.report / 'sandbox-slice.json').write_text(json.dumps(sandbox_slice_result, indent=2))
 

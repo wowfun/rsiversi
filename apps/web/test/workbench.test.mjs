@@ -367,7 +367,7 @@ test("GovernedModuleLoader boots fresh documents without reload and triggers rel
       revision: "rev-1",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 9 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 10 },
       modules: [],
     },
     () => {
@@ -381,7 +381,7 @@ test("GovernedModuleLoader boots fresh documents without reload and triggers rel
       revision: "rev-2",
       reload_required: true,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 9 },
+      desktop_bridge: { name: "rsi.desktop.bridge", version: 10 },
       modules: [],
     },
     () => {

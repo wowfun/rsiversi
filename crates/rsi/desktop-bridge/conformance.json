@@ -8,7 +8,13 @@
   {"name":"export finish","operation":{"kind":"export_finish","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"valid":true},
   {"name":"export cancel","operation":{"kind":"export_cancel","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"valid":true},
   {"name":"close receipt","operation":{"kind":"close","attempt":9,"ready":true},"valid":true},
+  {"name":"pick directory","operation":{"kind":"pick_directory"},"valid":true},
+  {"name":"read clipboard image","operation":{"kind":"read_clipboard_image"},"valid":true},
+  {"name":"start window drag","operation":{"kind":"start_window_drag"},"valid":true},
+  {"name":"toggle maximize","operation":{"kind":"toggle_maximize"},"valid":true},
   {"name":"unknown field","operation":{"kind":"hello","path":"arbitrary"},"valid":false},
+  {"name":"pick directory rejects caller path","operation":{"kind":"pick_directory","path":"/tmp"},"valid":false},
+  {"name":"clipboard image rejects extra field","operation":{"kind":"read_clipboard_image","format":"raw"},"valid":false},
   {"name":"invalid reservation","operation":{"kind":"export_finish","token":"short"},"valid":false},
   {"name":"unknown operation","operation":{"kind":"execute"},"valid":false}
 ]

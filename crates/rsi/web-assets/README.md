@@ -24,7 +24,7 @@ retained file capacity are admitted. When `rsi-build.json` is absent, top-level
 bundle files and public static assets under `assets/` (excluding `document/`, which
 belongs to `WebModuleGraph`) are discovered directly from the directory with
 no-follow directory traversal, and `desktop_bridge` is
-parsed from `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/9">` in
+parsed from `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/10">` in
 `index.html`. The surrounding HTML may contain any valid UTF-8 text. A missing
 descriptor fails pre-window Desktop admission. The root document must be `index.html`
 and is also served at `/`.

@@ -355,38 +355,38 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     assert!(msg2.contains("interface differs"), "got: {msg2}");
     drop(raw_stream);
 
-    // 3. Legacy `rsi.desktop.bridge` v8 Desktop client is rejected BEFORE Listener/Window Ready!
-    let v9_bundle_dir = temp.path().join("bundle-v9");
-    write_web_bundle_dir(&v9_bundle_dir, 9);
+    // 3. Legacy `rsi.desktop.bridge` v9 Desktop client is rejected BEFORE Listener/Window Ready!
+    let v10_bundle_dir = temp.path().join("bundle-v10");
+    write_web_bundle_dir(&v10_bundle_dir, 10);
     let msg3 = rsi_serve::request_listener(
         &owner,
         Command::Desktop {
             assets: Assets::Directory {
-                path: v9_bundle_dir.clone(),
+                path: v10_bundle_dir.clone(),
             },
             desktop_bridge: ProtocolDescriptor {
                 name: "rsi.desktop.bridge".into(),
-                version: 8,
+                version: 9,
             },
         },
     )
     .await
     .unwrap_err();
     assert!(
-        msg3.contains("rsi.desktop.bridge v8")
-            && msg3.contains("rsi.desktop.bridge v9")
+        msg3.contains("rsi.desktop.bridge v9")
+            && msg3.contains("rsi.desktop.bridge v10")
             && msg3.contains("Reinstall or update"),
         "got: {msg3}"
     );
 
-    // 4. Web bundle declaring legacy `rsi.desktop.bridge` v8 in `rsi-build.json` is rejected BEFORE Ready!
-    let v8_bundle_dir = temp.path().join("bundle-v8");
-    write_web_bundle_dir(&v8_bundle_dir, 8);
+    // 4. Web bundle declaring legacy `rsi.desktop.bridge` v9 in `rsi-build.json` is rejected BEFORE Ready!
+    let v9_bundle_dir = temp.path().join("bundle-v9");
+    write_web_bundle_dir(&v9_bundle_dir, 9);
     let msg4 = rsi_serve::request_listener(
         &owner,
         Command::Desktop {
             assets: Assets::Directory {
-                path: v8_bundle_dir,
+                path: v9_bundle_dir,
             },
             desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
         },
@@ -394,25 +394,25 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     .await
     .unwrap_err();
     assert!(
-        msg4.contains("rsi.desktop.bridge v8")
-            && msg4.contains("rsi.desktop.bridge v9")
+        msg4.contains("rsi.desktop.bridge v9")
+            && msg4.contains("rsi.desktop.bridge v10")
             && msg4.contains("Update the Web or Desktop package"),
         "got: {msg4}"
     );
 
-    // 4b. R39: Receiptless Web bundle declaring `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/8">` is ALSO rejected BEFORE Ready!
-    let receiptless_v8_dir = temp.path().join("receiptless-v8");
-    std::fs::create_dir_all(&receiptless_v8_dir).unwrap();
+    // 4b. R39: Receiptless Web bundle declaring `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/9">` is ALSO rejected BEFORE Ready!
+    let receiptless_v9_dir = temp.path().join("receiptless-v9");
+    std::fs::create_dir_all(&receiptless_v9_dir).unwrap();
     std::fs::write(
-        receiptless_v8_dir.join("index.html"),
-        br#"<!doctype html><html><head><meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/8"></head><body></body></html>"#,
+        receiptless_v9_dir.join("index.html"),
+        br#"<!doctype html><html><head><meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/9"></head><body></body></html>"#,
     )
     .unwrap();
     let msg4b = rsi_serve::request_listener(
         &owner,
         Command::Desktop {
             assets: Assets::Directory {
-                path: receiptless_v8_dir,
+                path: receiptless_v9_dir,
             },
             desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
         },
@@ -420,16 +420,16 @@ async fn incompatible_web_and_desktop_bridge_rejected_before_ready() {
     .await
     .unwrap_err();
     assert!(
-        msg4b.contains("rsi.desktop.bridge v8") && msg4b.contains("rsi.desktop.bridge v9"),
+        msg4b.contains("rsi.desktop.bridge v9") && msg4b.contains("rsi.desktop.bridge v10"),
         "R39: receiptless stale Desktop Bridge meta tag must fail pre-window admission, got: {msg4b}"
     );
 
-    // 5. Compatible v9 bundle + v9 Desktop client succeeds cleanly!
+    // 5. Compatible v10 bundle + v10 Desktop client succeeds cleanly!
     let (s5, r5) = rsi_serve::request_listener(
         &owner,
         Command::Desktop {
             assets: Assets::Directory {
-                path: v9_bundle_dir,
+                path: v10_bundle_dir,
             },
             desktop_bridge: rsi_desktop_bridge::protocol_descriptor(),
         },

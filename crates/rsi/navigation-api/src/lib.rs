@@ -401,16 +401,33 @@ impl NavigationClient {
     pub fn new(api: Arc<dyn ApiClient>) -> Self {
         Self { api }
     }
-    /// Reads one page, validating remote bounds and query/Host continuation identity.
+    /// Reads one page (up to 64 matches), validating remote bounds and continuation identity.
     pub async fn query(
         &self,
         filter: NavigationFilter,
         after: Option<NavigationCursor>,
     ) -> Result<NavigationPage> {
+        self.query_with_limit(filter, after, None).await
+    }
+    /// Reads one page with an optional match limit (`1..=256`, default 64).
+    pub async fn query_with_limit(
+        &self,
+        filter: NavigationFilter,
+        after: Option<NavigationCursor>,
+        limit: Option<u16>,
+    ) -> Result<NavigationPage> {
         #[derive(Serialize)]
         struct Query<'a> {
             filter: &'a NavigationFilter,
             after: &'a Option<NavigationCursor>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            limit: Option<u16>,
+        }
+        let max_entries = usize::from(limit.unwrap_or(64));
+        if max_entries == 0 || max_entries > 256 {
+            return Err(ApiError::Invalid(
+                "navigation page limit must be 1..=256".into(),
+            ));
         }
         filter.validate()?;
         let page = match call_json::<_, NavigationPage, Never>(
@@ -419,6 +436,7 @@ impl NavigationClient {
             &Query {
                 filter: &filter,
                 after: &after,
+                limit,
             },
         )
         .await?
@@ -426,11 +444,12 @@ impl NavigationClient {
             Ok(value) => value,
             Err(never) => match never {},
         };
-        validation::page(
+        validation::page_with_limit(
             &page,
             &filter,
             after.as_ref(),
             &self.api.description().host_epoch,
+            max_entries,
         )?;
         Ok(page)
     }

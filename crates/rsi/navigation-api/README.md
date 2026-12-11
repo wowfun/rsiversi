@@ -45,7 +45,8 @@ state. It preserves the stored title and account order. Repeating an applied
 pin preserves its rank and revision. An archived Session cannot be pinned.
 Search accepts up to 500 UTF-16 code units
 without control characters. A query scans at most
-256 indexed activity rows and returns at most 64 matches. Its continuation carries an opaque process-local scan token, the exact query,
+256 indexed activity rows and returns at most 64 matches by default, or up to
+an explicit optional `limit` (`1..=256`) within that same 256-row scan (wire v21). Its continuation carries an opaque process-local scan token, the exact query,
 archive/workspace filter, Host generation and metadata revision. The owner keeps
 at most 128 caller-bound cuts; an evicted, altered or foreign cursor requires an
 explicit refresh. Tokens do not disclose skipped protected Session identities. A separate optional

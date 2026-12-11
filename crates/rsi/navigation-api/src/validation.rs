@@ -40,14 +40,27 @@ pub(super) fn entry(
     Ok(activity)
 }
 
+#[cfg(test)]
 pub(super) fn page(
     page: &NavigationPage,
     filter: &NavigationFilter,
     after: Option<&NavigationCursor>,
     epoch: &HostEpoch,
 ) -> Result<()> {
+    page_with_limit(page, filter, after, epoch, 64)
+}
+
+pub(super) fn page_with_limit(
+    page: &NavigationPage,
+    filter: &NavigationFilter,
+    after: Option<&NavigationCursor>,
+    epoch: &HostEpoch,
+    max_entries: usize,
+) -> Result<()> {
     revision(&page.metadata_revision)?;
-    if page.entries.len() > 64
+    if max_entries == 0
+        || max_entries > 256
+        || page.entries.len() > max_entries
         || page.scanned > 256
         || usize::from(page.scanned) < page.entries.len()
         || page

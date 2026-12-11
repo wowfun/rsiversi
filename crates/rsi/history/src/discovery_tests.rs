@@ -13,7 +13,8 @@ use std::sync::{
 struct Fixture {
     workspace: rsi_workspace_protocol::WorkspaceRecord,
     gets: AtomicUsize,
-    revoke_at: AtomicUsize,
+    admits: AtomicUsize,
+    revoke_admit_at: AtomicUsize,
     revoked: CancellationToken,
 }
 mod sessions {
@@ -156,10 +157,7 @@ mod workspaces {
         }
 
         async fn get(&self, id: &WorkspaceId) -> Result<WorkspaceRecord> {
-            let n = self.gets.fetch_add(1, Ordering::SeqCst) + 1;
-            if n == self.revoke_at.load(Ordering::SeqCst) {
-                self.revoked.cancel();
-            }
+            let _ = self.gets.fetch_add(1, Ordering::SeqCst);
             assert_eq!(id, &self.workspace.id);
             Ok(self.workspace.clone())
         }
@@ -201,10 +199,13 @@ impl rsi_execution::ExecutionResolver for Fixture {
         _: &rsi_execution::ExecutionLocation,
     ) -> Result<rsi_execution::ExecutionOperation> {
         if self.revoked.is_cancelled() {
-            Err(ApiError::Unauthorized)
-        } else {
-            Ok(rsi_execution::ExecutionOperation::new(()))
+            return Err(ApiError::Unauthorized);
         }
+        let n = self.admits.fetch_add(1, Ordering::SeqCst) + 1;
+        if n == self.revoke_admit_at.load(Ordering::SeqCst) {
+            self.revoked.cancel();
+        }
+        Ok(rsi_execution::ExecutionOperation::new(()))
     }
     fn lease(
         &self,
@@ -264,7 +265,8 @@ async fn catalog_case(case: CatalogCase) {
             coordinates.clone(),
         ),
         gets: AtomicUsize::new(0),
-        revoke_at: AtomicUsize::new(0),
+        admits: AtomicUsize::new(0),
+        revoke_admit_at: AtomicUsize::new(0),
         revoked: CancellationToken::new(),
     });
     let references = Arc::new(rsi_agent_references::References::new(
@@ -288,6 +290,9 @@ async fn catalog_case(case: CatalogCase) {
     .await
     .unwrap();
     let stop = CancellationToken::new();
+    if matches!(case, CatalogCase::Pending | CatalogCase::AccessibleHost) {
+        owner.set_discover_index_limit(1);
+    }
     for n in 0..300 {
         let header = SessionHeader::new(
             SessionId::new(format!("source-{n}")).unwrap(),
@@ -451,8 +456,8 @@ async fn catalog_case(case: CatalogCase) {
     }
     assert_eq!(
         fixture.gets.swap(0, Ordering::SeqCst),
-        301,
-        "one catalog authorization plus one indexing authorization"
+        1,
+        "workspace lookup is deduplicated across all 300 sources in the same workspace"
     );
     let before = after;
     owner
@@ -472,7 +477,8 @@ async fn catalog_case(case: CatalogCase) {
         (300, 0, 0)
     );
     fixture.gets.store(0, Ordering::SeqCst);
-    fixture.revoke_at.store(301, Ordering::SeqCst);
+    fixture.admits.store(0, Ordering::SeqCst);
+    fixture.revoke_admit_at.store(300, Ordering::SeqCst);
     let continuation = owner
         .discovery
         .lock()
@@ -494,6 +500,188 @@ async fn catalog_case(case: CatalogCase) {
             .await,
         Err(ApiError::Unauthorized)
     ));
+    owner.close().await;
+    references.close().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "End-to-end 1,000-session test exercises fixture seeding, cold batched indexing, warm query, and post-revocation invisibility in one flow."
+)]
+async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_invisibility() {
+    let runtime = rsi_meta::Runtime::default();
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(MemoryStore::new());
+    let coordinates = rsi_execution::ExecutionCoordinates::new(
+        rsi_execution::ExecutionLocation::Local,
+        "/workspace-1k",
+    )
+    .unwrap();
+    let fixture = Arc::new(Fixture {
+        workspace: rsi_workspace_protocol::WorkspaceRecord::new(
+            rsi_workspace_protocol::WorkspaceId::parse("c".repeat(64)).unwrap(),
+            coordinates.clone(),
+        ),
+        gets: AtomicUsize::new(0),
+        admits: AtomicUsize::new(0),
+        revoke_admit_at: AtomicUsize::new(0),
+        revoked: CancellationToken::new(),
+    });
+    let references = Arc::new(rsi_agent_references::References::new(
+        store.clone(),
+        runtime.execution().clone(),
+    ));
+    let owner = ProductHistorySearch::open(
+        directory.path().join("cache"),
+        HistorySources {
+            store: store.clone(),
+            sessions: fixture.clone(),
+            ingress: fixture.clone(),
+            external: fixture.clone(),
+            workspaces: fixture.clone(),
+            references: references.clone(),
+            resolver: fixture.clone(),
+            protection: None,
+        },
+        runtime.execution().clone(),
+    )
+    .await
+    .unwrap();
+    let stop = CancellationToken::new();
+    for n in 0..1000 {
+        let header = SessionHeader::new(
+            SessionId::new(format!("session-{n:04}")).unwrap(),
+            1,
+            coordinates.clone(),
+            AgentPresetId::new("fixture").unwrap(),
+            FrozenAgentSettings::new(
+                "fixture",
+                "",
+                rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
+                rsi_sandbox::SandboxMode::ReadOnly,
+                false,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let text = if n % 100 == 42 {
+            format!("needle-token-1k occurrence in session {n:04}")
+        } else {
+            format!("ordinary conversation text for session {n:04}")
+        };
+        let fact = Arc::new(
+            SessionFact::new(
+                1,
+                1,
+                SessionFactBody::TurnAccepted {
+                    turn_id: TurnId::new("turn").unwrap(),
+                    text,
+                    model: None,
+                    reasoning_effort: None,
+                    sandbox: rsi_sandbox::SandboxMode::ReadOnly,
+                    require_approval: false,
+                },
+            )
+            .unwrap(),
+        );
+        append_history_fixture(
+            store.as_ref(),
+            AppendBatch {
+                session_id: header.session_id().clone(),
+                expected_seq: 0,
+                header: Some(header),
+                facts: vec![fact],
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    let authority = HistoryAuthority::Caller(CallOrigin::Local);
+    let range = QueryScope::AccessibleHost;
+
+    // 1. Cold batched discovery & indexing across 1,000 sessions finishes in <= 5 bounded Discover steps
+    //    (each step resumes unfinished indexing via continuation!).
+    let mut after: Option<String> = None;
+    let mut steps = 0usize;
+    let mut saw_unfinished = false;
+    loop {
+        steps += 1;
+        assert!(steps <= 6, "1,000 sessions should index in <= 6 batched steps");
+        let Reply::Progress { progress, .. } = owner
+            .execute_query(
+                authority.clone(),
+                Request::Discover {
+                    scope: range.clone(),
+                    after: after.clone(),
+                },
+                &stop,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected Progress");
+        };
+        if progress.pending_sources > 0 || !progress.discovery_complete {
+            saw_unfinished = true;
+            assert!(
+                progress.continuation.is_some(),
+                "unfinished index must supply continuation for resumption"
+            );
+            after = progress.continuation;
+        } else {
+            assert_eq!(progress.visible_sources, 1000);
+            assert_eq!(progress.pending_sources, 0);
+            break;
+        }
+    }
+    assert!(saw_unfinished, "multi-step unfinished index resumption should execute");
+
+    // 2. Warm FTS5 Query over all 1,000 indexed sessions finds all 10 exact matches.
+    let Reply::Matches { matches, next, .. } = owner
+        .execute_query(
+            authority.clone(),
+            Request::Query {
+                scope: range.clone(),
+                query: "needle-token-1k".into(),
+                after: None,
+            },
+            &stop,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected Matches");
+    };
+    assert_eq!(matches.len(), 10);
+    assert!(next.is_none());
+
+    // 3. Post-revocation invisibility: revoking execution admission hides all 1,000 previously indexed hits!
+    fixture.revoked.cancel();
+    let Reply::Matches {
+        matches: revoked_matches,
+        progress: revoked_progress,
+        ..
+    } = owner
+        .execute_query(
+            authority,
+            Request::Query {
+                scope: range,
+                query: "needle-token-1k".into(),
+                after: None,
+            },
+            &stop,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected empty Matches after revocation");
+    };
+    assert_eq!(revoked_matches.len(), 0);
+    assert_eq!(revoked_progress.visible_sources, 0);
+
     owner.close().await;
     references.close().await;
     assert!(runtime.shutdown().await.is_clean());

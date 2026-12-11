@@ -197,6 +197,8 @@ export function mountWorkbenchApp(
 
   const topbar = doc.createElement("header");
   topbar.className = "rsi-topbar";
+  topbar.dataset.rsiDragRegion = "deep";
+  const unsubTitlebarDrag = bridge.bindTitlebarDrag(topbar);
   const conversationHeading = doc.createElement("h1");
   conversationHeading.id = "rsi-conversation-heading";
   conversationHeading.dir = "auto";
@@ -272,6 +274,7 @@ export function mountWorkbenchApp(
 
   const composerForm = doc.createElement("form");
   composerForm.className = "rsi-composer";
+  composerForm.dataset.composerCard = "true";
   const attachmentStrip = doc.createElement("div");
   attachmentStrip.className = "rsi-attachments";
   const uploadStatus = doc.createElement("small");
@@ -510,24 +513,127 @@ export function mountWorkbenchApp(
     promptInput.value = value;
     edited();
   };
-  promptInput.addEventListener("dragover", event => {
-    if (fileTransfers.getActive()) {
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
-    }
-  });
-  promptInput.addEventListener("drop", event => {
-    const activeSid = controller.store.getSnapshot().activeSessionId;
-    if (!activeSid || !fileTransfers.getActive()) return;
-    event.preventDefault();
-    const token = fileTransfers.acceptDrop(activeSid);
-    if (!token) return;
-    const mention = `@${token.path}`;
+  const appendMentionPaths = (paths: readonly string[]) => {
+    const clean = paths.map(p => p.trim()).filter(Boolean);
+    if (!clean.length) return;
+    const activeWorkspace = controller.store.getSnapshot().workspaces.find(
+      w => w.id === controller.store.getSnapshot().activeWorkspaceId,
+    );
+    const wsRoot = activeWorkspace?.path?.replace(/[\\/]+$/, "");
+    const mentions = clean.map(raw => {
+      let display = raw;
+      if (wsRoot && (raw === wsRoot || raw.startsWith(wsRoot + "/") || raw.startsWith(wsRoot + "\\"))) {
+        const rel = raw.slice(wsRoot.length).replace(/^[\\/]+/, "");
+        display = rel || ".";
+      }
+      return /\s/.test(display) ? `@"${display}"` : `@${display}`;
+    });
     const cur = promptInput.value;
     const prefix = cur && !/\s$/.test(cur) ? " " : "";
-    promptInput.value = `${cur}${prefix}${mention} `;
+    promptInput.value = `${cur}${prefix}${mentions.join(" ")} `;
     promptInput.dispatchEvent(new Event("input", { bubbles: true }));
     promptInput.focus();
+  };
+
+  const composerAddressable = () =>
+    composerForm.isConnected &&
+    pluginArea.hidden &&
+    !root.querySelector("dialog[open]");
+
+  let composerDragDepth = 0;
+  const setComposerDropActive = (active: boolean) => {
+    if (active) composerForm.dataset.dropActive = "true";
+    else delete composerForm.dataset.dropActive;
+  };
+  const resetComposerDrop = () => {
+    composerDragDepth = 0;
+    setComposerDropActive(false);
+  };
+  composerForm.addEventListener("dragenter", event => {
+    if (!composerAddressable()) return;
+    const hasFiles = event.dataTransfer?.types?.includes("Files") || Boolean(fileTransfers.getActive());
+    if (!hasFiles) return;
+    event.preventDefault();
+    composerDragDepth += 1;
+    setComposerDropActive(true);
+  });
+  composerForm.addEventListener("dragover", event => {
+    if (!composerAddressable()) return;
+    const hasFiles = event.dataTransfer?.types?.includes("Files") || Boolean(fileTransfers.getActive());
+    if (!hasFiles) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  });
+  composerForm.addEventListener("dragleave", () => {
+    composerDragDepth = Math.max(0, composerDragDepth - 1);
+    if (composerDragDepth === 0) setComposerDropActive(false);
+  });
+  composerForm.addEventListener("drop", event => {
+    resetComposerDrop();
+    if (!composerAddressable()) return;
+    const activeSid = controller.store.getSnapshot().activeSessionId;
+    if (activeSid && fileTransfers.getActive()) {
+      event.preventDefault();
+      const token = fileTransfers.acceptDrop(activeSid);
+      if (!token) return;
+      appendMentionPaths([token.path]);
+      return;
+    }
+    const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : [];
+    if (!files.length) return;
+    event.preventDefault();
+    for (const file of files) {
+      void controller.attachFile(file);
+    }
+  });
+  const unsubNativeFileDrop = bridge.onNativeFileDrop(detail => {
+    if (!composerAddressable()) {
+      setComposerDropActive(false);
+      return;
+    }
+    if (detail.phase === "enter" || detail.phase === "over") {
+      setComposerDropActive(true);
+      return;
+    }
+    setComposerDropActive(false);
+    if (detail.phase === "drop" && detail.entries.length > 0) {
+      appendMentionPaths(detail.entries.map(entry => entry.path));
+    }
+  });
+  const attachClipboardImagesOrFallback = (clipboardData: DataTransfer | null): boolean => {
+    const files: File[] = [];
+    if (clipboardData?.items) {
+      for (const item of Array.from(clipboardData.items)) {
+        if (item.kind !== "file") continue;
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length > 0) {
+      for (const file of files) {
+        void controller.attachFile(file);
+      }
+      return true;
+    }
+    const hasText = Boolean(clipboardData?.getData("text/plain"));
+    if (!hasText && bridge.isDesktop) {
+      void bridge.readClipboardImage().then(img => {
+        if (!img || !composerAddressable()) return;
+        const buffer = img.bytes.slice().buffer;
+        const blob = typeof File === "function"
+          ? new File([buffer], "clipboard.png", { type: img.mediaType })
+          : Object.assign(new Blob([buffer], { type: img.mediaType }), { name: "clipboard.png" });
+        void controller.attachFile(blob);
+      }).catch(() => {});
+      return true;
+    }
+    return false;
+  };
+  promptInput.addEventListener("paste", event => {
+    if (!composerAddressable()) return;
+    if (attachClipboardImagesOrFallback(event.clipboardData)) {
+      event.preventDefault();
+    }
   });
   promptInput.addEventListener("input", event => {
     edited();
@@ -576,7 +682,7 @@ export function mountWorkbenchApp(
     const toSend = promptInput.value;
     const state = controller.store.getSnapshot();
     if (!state.activeSessionId && !state.activeWorkspaceId) {
-      openWorkspacePicker(shell, controller, "blank");
+      openWorkspacePicker(shell, controller, "blank", bridge);
       return;
     }
     setDraft("");
@@ -623,7 +729,7 @@ export function mountWorkbenchApp(
       controller.selectWorkspace(blankWorkspace.value, "blank");
     } else {
       blankWorkspace.value = controller.store.getSnapshot().activeWorkspaceId ?? "";
-      openWorkspacePicker(shell, controller, "blank");
+      openWorkspacePicker(shell, controller, "blank", bridge);
     }
   });
   workspaceChip.append(icon(doc, "folder"), blankWorkspace);
@@ -631,7 +737,7 @@ export function mountWorkbenchApp(
   chooseWorkspace.type = "button";
   chooseWorkspace.className = "rsi-btn-ghost";
   chooseWorkspace.dataset.action = "choose-workspace";
-  chooseWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller, "blank"));
+  chooseWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller, "blank", bridge));
   const preset = agentPresetPicker(doc, controller);
   const blankChoices = doc.createElement("div");
   blankChoices.className = "rsi-blank-choices";
@@ -724,14 +830,14 @@ export function mountWorkbenchApp(
     showConversation();
     const workspace = controller.store.getSnapshot().activeWorkspaceId;
     if (workspace) void controller.startNewSession(workspace);
-    else openWorkspacePicker(shell, controller, "create");
+    else openWorkspacePicker(shell, controller, "create", bridge);
   }
   function openSettings() {
     settingsOpener = "open-settings";
     settingsDialog.open();
   }
   function addWorkspaceDirectory() {
-    openWorkspacePicker(shell, controller);
+    openWorkspacePicker(shell, controller, "recent", bridge);
   }
   function searchConversations() {
     shell.querySelector(".rsi-archive-notice")?.remove();
@@ -3003,6 +3109,8 @@ export function mountWorkbenchApp(
       heroMark.show(false);
       unmountRightPlugin();
       unsubKey();
+      unsubTitlebarDrag();
+      unsubNativeFileDrop();
       unsubBridge();
       unsubTheme();
       unsubLocale();

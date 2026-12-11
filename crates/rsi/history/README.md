@@ -30,13 +30,15 @@ Malformed source bodies instead leave that source unavailable without advancing
 its confirmed horizon; repairing durable truth belongs to the source owner.
 
 The index has a 1 GiB page ceiling and bounded SQLite VM work. It uses DELETE
-journaling and a compact two-table layout (`state(key, value)` STRICT WITHOUT
+journaling with `PRAGMA synchronous = NORMAL` (rebuildable derived cache) and a compact two-table layout (`state(key, value)` STRICT WITHOUT
 ROWID for generation/revision, catalog scopes and source coverage alongside the
 `documents` FTS5 table, `user_version = 4`, 20 total SQLite columns including
 FTS5 hidden and shadow tables); no second writer or database is permitted in its
 dedicated directory.
-Source identity participates in the FTS index, so scoped searches and resets do
-not scan unrelated documents. A reset first invalidates coverage and cursors,
+Source identity participates in the FTS index, so narrow scoped searches (`<= 16`
+admitted sources) and resets do not scan unrelated documents, while large-catalog
+queries (`> 16` admitted sources) match `body` directly and filter admitted
+sources in memory instead of constructing a multi-hundred-way FTS5 `OR` union. A reset first invalidates coverage and cursors,
 then commits deletion in batches of at most 128 documents, each with its own VM
 budget and cancellation check. Interrupted cleanup remains hidden and resumes
 before the next indexing batch; it cannot publish old documents as new coverage.
@@ -66,11 +68,15 @@ grants.
 Session authentication refusals retain Unauthorized; unavailable Session identities
 and backend reads surface Unavailable through the History API.
 
-Native discovery reads metadata-only Store watermarks; transcript validation is
+Native discovery reads batched metadata-only Store source pages (`list_history_sources`
+/ `history_sources_by_id`), deduplicates workspace lookups per coordinate key, and
+loads known scopes and coverages in a single SQLite read; transcript validation is
 reserved for actual indexing and original reads. One discovery request retains
-its visible catalog snapshot, refreshes only the indexed source's coverage, and
-rechecks all retained source permissions before publishing that snapshot.
-The indexing slot skips sources whose refreshed horizon has no pending work.
+its visible catalog snapshot, batch-remembers newly discovered scopes in one
+transaction, advances up to 256 pending sources (bounded by 16 MiB derived
+documents and a two-second scheduling slice) committed in one SQLite transaction,
+and rechecks all retained source permissions before publishing that snapshot.
+The indexing batch skips sources whose refreshed horizon has no pending work.
 It rotates among pending sources and skips failed sources until a fresh pass;
 every request still refreshes horizons and checks current source authority.
 A fresh discovery uses its cleared failure set immediately; continuation and

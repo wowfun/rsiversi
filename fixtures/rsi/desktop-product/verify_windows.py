@@ -12,6 +12,7 @@ import time
 
 from artifacts import native_artifacts
 from diagnostics import record_failure, redact_evidence, run_cleanup
+from native_bridge_v10 import seed_windows_clipboard_image, start_windows_folder_dialog_watcher
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from live import live_limits, read_deepseek_key
@@ -143,22 +144,24 @@ def main():
             'export async function render(root, api) {\n'
             '  let parentBlocked = false;\n'
             '  try { void window.parent.__RSI_DESKTOP_INVOKE__; } catch { parentBlocked = true; }\n'
+            '  const v10Ops = [{ kind: "hello" }, { kind: "pick_directory" }, { kind: "read_clipboard_image" }, { kind: "start_window_drag" }];\n'
             '  let tauriInvokeRefused = true;\n'
             '  let tauriInvokeOutcome = "unavailable";\n'
             '  if (typeof window.__TAURI_INTERNALS__?.invoke === "function") {\n'
-            '    try {\n'
-            '      const outcome = await Promise.race([\n'
-            '        window.__TAURI_INTERNALS__.invoke("rsi_bridge", {\n'
-            '          token: "0".repeat(64),\n'
-            '          payload: JSON.stringify({ protocol: { name: "rsi.desktop.bridge", version: 9 }, operation: { kind: "hello" } }),\n'
-            '        }).then(() => "resolved"),\n'
-            '        new Promise(resolve => setTimeout(() => resolve("dropped"), 1500)),\n'
-            '      ]);\n'
-            '      tauriInvokeOutcome = outcome;\n'
-            '      tauriInvokeRefused = outcome !== "resolved";\n'
-            '    } catch {\n'
-            '      tauriInvokeOutcome = "rejected";\n'
-            '      tauriInvokeRefused = true;\n'
+            '    for (const op of v10Ops) {\n'
+            '      try {\n'
+            '        const outcome = await Promise.race([\n'
+            '          window.__TAURI_INTERNALS__.invoke("rsi_bridge", {\n'
+            '            token: "0".repeat(64),\n'
+            '            payload: JSON.stringify({ protocol: { name: "rsi.desktop.bridge", version: 10 }, operation: op }),\n'
+            '          }).then(() => "resolved"),\n'
+            '          new Promise(resolve => setTimeout(() => resolve("dropped"), 1500)),\n'
+            '        ]);\n'
+            '        tauriInvokeOutcome = outcome;\n'
+            '        if (outcome === "resolved") { tauriInvokeRefused = false; break; }\n'
+            '      } catch {\n'
+            '        tauriInvokeOutcome = "rejected";\n'
+            '      }\n'
             '    }\n'
             '  }\n'
             '  const report = {\n'
@@ -222,12 +225,20 @@ def main():
                 if secret else 'Windows桌面首次对话：请确认收到。'
             )
             expected_reply = 'LIVE_DESKTOP_WIN_VERIFIED' if secret else 'Desktop conversation verified.'
+            picked_dir = (dirs['workspace'] / 'picked-dir').resolve()
+            picked_dir.mkdir(exist_ok=True)
+            watcher_stop = threading.Event()
+            watcher_handle = None
+            if args.sandbox_slice and mode == 'first':
+                seed_windows_clipboard_image()
+                watcher_handle = start_windows_folder_dialog_watcher(desktop_proc.pid, picked_dir, watcher_stop)
             spec_path = (args.report / f'cdp-spec-{mode}.json').resolve()
             spec_path.write_text(json.dumps({
                 'mode': mode,
                 'cdp': f'http://127.0.0.1:{cdp_port}',
                 'report': str(args.report.resolve()),
                 'workspace': str(dirs['workspace'].resolve()),
+                'pickedDir': str(picked_dir),
                 'protocol': str(BRIDGE_CONTRACT.resolve()),
                 'prompt': prompt_text,
                 'expected': expected_reply,
@@ -237,11 +248,19 @@ def main():
                 'origin': expected_origin,
             }, ensure_ascii=False), encoding='utf-8')
             cmd = ['node', str(CDP_DRIVER), '--spec', str(spec_path)]
-            out = subprocess.check_output(cmd, text=True, encoding='utf-8', timeout=420 if secret else 120)
+            try:
+                out = subprocess.check_output(cmd, text=True, encoding='utf-8', timeout=420 if secret else 120)
+            finally:
+                watcher_stop.set()
+                if watcher_handle is not None:
+                    watcher_handle[0].join(timeout=5)
             desktop_proc.wait(timeout=30)
             assert desktop_proc.returncode == 0, f'rsi-desktop exited with {desktop_proc.returncode}'
             desktop_proc = None
-            return json.loads(out.strip().splitlines()[-1])
+            parsed = json.loads(out.strip().splitlines()[-1])
+            if watcher_handle is not None:
+                parsed['win32DialogWatcher'] = watcher_handle[1]
+            return parsed
 
         phase = 'first-session'
         first = run_desktop_session('first')

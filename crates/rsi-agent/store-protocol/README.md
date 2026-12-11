@@ -61,6 +61,11 @@ leave the next eligible input available. Later turns cannot overwrite it.
 `session_access` projects the location, protection scope and before-first-Turn
 state for 1–256 distinct identities at one metadata snapshot. Retired and
 missing identities retain individual not-found slots in caller order.
+`StoreActivityRow` also projects `protected` from the indexed metadata snapshot
+so ordinary unprotected non-blank activity rows (`!protected && durable_fact_seq > 0`)
+do not require a second `session_access` Header read. `list_history_sources` and
+`history_sources_by_id` project up to 256 immutable `(SessionHeader, durable_fact_seq)`
+pairs per single-snapshot metadata read for bounded history discovery and visibility checks.
 
 A domain-state read can select one domain ID. It returns the same watermarks
 and canonical state as filtering the complete page at that cut. A missing

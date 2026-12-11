@@ -110,6 +110,13 @@ fn run() -> Result<i32, String> {
         }
         tauri::RunEvent::WindowEvent {
             label,
+            event: tauri::WindowEvent::DragDrop(drag_event),
+            ..
+        } if label == "main" && !events.finished.is_cancelled() => {
+            native_bridge::dispatch_file_drop(&events, app, &drag_event);
+        }
+        tauri::RunEvent::WindowEvent {
+            label,
             event: tauri::WindowEvent::Destroyed,
             ..
         } if label == "main" => events.stop.cancel(),

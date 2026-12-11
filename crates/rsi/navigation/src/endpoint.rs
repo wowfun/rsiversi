@@ -11,6 +11,8 @@ enum Never {}
 struct Query {
     filter: NavigationFilter,
     after: Option<NavigationCursor>,
+    #[serde(default)]
+    limit: Option<u16>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +23,10 @@ struct Replace {
     #[serde(default)]
     stop_activity: bool,
 }
+#[expect(
+    clippy::too_many_lines,
+    reason = "Registers the closed navigation v21 endpoint family in one table."
+)]
 pub(super) fn register(
     registrar: &dyn ApiRegistrar,
     owner: Arc<Navigation>,
@@ -32,11 +38,12 @@ pub(super) fn register(
             let service = service.clone();
             async move {
                 service
-                    .query_for(
+                    .query_for_with_limit(
                         &context.origin,
                         service.can_archive(&context.credential_origin())?,
                         input.filter,
                         input.after,
+                        input.limit,
                     )?
                     .await
                     .map(Ok::<_, Never>)

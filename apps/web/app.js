@@ -78,7 +78,7 @@ if (
   (window.top === undefined || window === window.top) &&
   typeof window.__RSI_DESKTOP_INVOKE__ === "function"
 ) {
-  const protocol = { name: "rsi.desktop.bridge", version: 9 };
+  const protocol = { name: "rsi.desktop.bridge", version: 10 };
   const call = operation =>
     window
       .__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol, operation }))

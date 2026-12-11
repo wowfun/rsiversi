@@ -1,7 +1,13 @@
 import { t } from "../kernel/i18n.ts";
+import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import type { WorkbenchController, WorkspaceLocation } from "../models/session-store.ts";
 
-export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchController, conversation: "recent" | "blank" | "create" = "recent") {
+export function openWorkspacePicker(
+  root: HTMLElement,
+  controller: WorkbenchController,
+  conversation: "recent" | "blank" | "create" = "recent",
+  bridge?: DesktopBridgeClient,
+) {
   const doc = root.ownerDocument;
   const opener = doc.activeElement;
   const dialog = doc.createElement("dialog");
@@ -43,6 +49,9 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
   path.className = "rsi-input";
   path.required = true;
   path.autofocus = true;
+  const nativePick = button(t("workspace.pickNative"));
+  nativePick.dataset.action = "pick-native-directory";
+  nativePick.hidden = !bridge?.isDesktop;
   const browse = button(t("workspace.browse"));
   const back = button(t("workspace.back"));
   back.hidden = true;
@@ -60,7 +69,7 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
   actions.append(cancel, add);
   const browseActions = doc.createElement("div");
   browseActions.className = "rsi-inline-row";
-  browseActions.append(browse, back);
+  browseActions.append(nativePick, browse, back);
   const fields = doc.createElement("fieldset");
   fields.append(field(t("nav.workspaces"), location), targetField,
     field(t("workspace.path"), path), browseActions, directories);
@@ -85,11 +94,34 @@ export function openWorkspacePicker(root: HTMLElement, controller: WorkbenchCont
   location.addEventListener("change", () => {
     targetField.hidden = location.value !== "ssh";
     target.required = !targetField.hidden;
+    nativePick.hidden = !bridge?.isDesktop || location.value !== "local";
     path.value = "";
     resetBrowse();
   });
   target.addEventListener("input", resetBrowse);
   path.addEventListener("input", resetBrowse);
+
+  nativePick.addEventListener("click", async () => {
+    if (!bridge?.isDesktop || nativePick.disabled || selectedLocation().kind !== "local") return;
+    const id = ++request;
+    nativePick.disabled = true;
+    status.textContent = "";
+    try {
+      const picked = await bridge.pickDirectory();
+      if (id !== request || !dialog.open) return;
+      if (picked !== null) {
+        path.value = picked;
+        current = picked;
+        path.focus({ preventScroll: true });
+      }
+    } catch (error) {
+      if (id === request && dialog.open) {
+        status.textContent = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      if (dialog.open) nativePick.disabled = false;
+    }
+  });
 
   async function list(directory: string | null, goingBack = false) {
     if (target.required && !target.reportValidity()) return;

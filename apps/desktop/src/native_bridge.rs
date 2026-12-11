@@ -1,11 +1,19 @@
+use base64::Engine as _;
 use rsi_desktop_bridge::Operation;
+use std::io::Write as _;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use tauri::{AppHandle, Manager as _, Url, Webview};
+use tauri::{AppHandle, DragDropEvent, Manager as _, Url, Webview};
 use tauri_plugin_clipboard_manager::ClipboardExt as _;
+use tauri_plugin_dialog::DialogExt as _;
+use tokio::sync::oneshot;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+const MAX_CLIPBOARD_IMAGE_DIM: u32 = 8192;
+const MAX_CLIPBOARD_RGBA_BYTES: usize = 64 * 1024 * 1024;
+const MAX_DROPPED_FILES: usize = 64;
 
 pub(super) struct Bridge {
     pub origin: Url,
@@ -18,6 +26,14 @@ pub(super) struct Bridge {
     runtime: tokio::runtime::Handle,
     close: Mutex<CloseState>,
     slots: tokio::sync::Semaphore,
+    directory_picker_busy: AtomicBool,
+}
+
+struct FlagGuard<'a>(&'a AtomicBool);
+impl Drop for FlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Default)]
@@ -65,6 +81,7 @@ impl Bridge {
             runtime,
             close: Mutex::default(),
             slots: tokio::sync::Semaphore::new(8),
+            directory_picker_busy: AtomicBool::new(false),
         }
     }
     pub fn token_hex(&self) -> String {
@@ -164,6 +181,10 @@ pub(super) fn admits_sidebar_browser_navigation(expected: &Url, actual: &Url) ->
 }
 
 #[tauri::command]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Dispatches the closed desktop bridge v10 operation table after one top-frame origin and CSPRNG token gate."
+)]
 pub(super) async fn rsi_bridge(
     token: String,
     payload: String,
@@ -213,8 +234,224 @@ pub(super) async fn rsi_bridge(
                 owner.stop.cancel();
             }
         }
+        Operation::PickDirectory {} => {
+            if owner
+                .directory_picker_busy
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Err("A native directory chooser is already open".into());
+            }
+            let _picker_guard = FlagGuard(&owner.directory_picker_busy);
+            let window = app
+                .get_webview_window("main")
+                .ok_or("Native window is closed")?;
+            let (selected, selection) = oneshot::channel();
+            let mut dialog = app
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .set_title("Select workspace folder");
+            if let Some(default_dir) = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(std::path::PathBuf::from)
+                .filter(|dir| dir.is_dir())
+                .or_else(|| std::env::current_dir().ok().filter(|dir| dir.is_dir()))
+            {
+                dialog = dialog.set_directory(default_dir);
+            }
+            dialog.pick_folder(move |path| {
+                let _ = selected.send(path);
+            });
+            let picked = tokio::select! { biased;
+                () = owner.stop.cancelled() => return Err("Desktop is closing".into()),
+                path = selection => path.map_err(|_| "Native directory dialog closed".to_owned())?,
+            };
+            let Some(file_path) = picked else {
+                return Ok(serde_json::json!({ "path": serde_json::Value::Null }));
+            };
+            let path = file_path.into_path().map_err(crate::error)?;
+            if !std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                return Err("Selected path is not an accessible directory".into());
+            }
+            let utf8 = path
+                .to_str()
+                .ok_or_else(|| "Selected directory path is not valid UTF-8".to_owned())?;
+            return Ok(serde_json::json!({ "path": utf8 }));
+        }
+        Operation::ReadClipboardImage {} => {
+            // Clipboard::read_image must never execute on the GTK main thread.
+            let app_handle = app.clone();
+            let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+                let Ok(image) = app_handle.clipboard().read_image() else {
+                    return Ok(serde_json::Value::Null);
+                };
+                let width = image.width();
+                let height = image.height();
+                let png = encode_rgba_png(width, height, image.rgba())?;
+                if png.len() > rsi_desktop_bridge::MAX_CLIPBOARD {
+                    return Err("Clipboard image exceeds 16 MiB".into());
+                }
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+                Ok(serde_json::json!({
+                    "media_type": "image/png",
+                    "base64": encoded,
+                    "width": width,
+                    "height": height,
+                }))
+            })
+            .await
+            .map_err(|_| "Native clipboard image task failed".to_owned())??;
+            return Ok(result);
+        }
+        Operation::StartWindowDrag {} => {
+            let window = app
+                .get_webview_window("main")
+                .ok_or("Native window is closed")?;
+            window.start_dragging().map_err(crate::error)?;
+            return Ok(serde_json::json!({ "ok": true }));
+        }
+        Operation::ToggleMaximize {} => {
+            let window = app
+                .get_webview_window("main")
+                .ok_or("Native window is closed")?;
+            if window.is_maximized().map_err(crate::error)? {
+                window.unmaximize().map_err(crate::error)?;
+            } else {
+                window.maximize().map_err(crate::error)?;
+            }
+            return Ok(serde_json::json!({ "ok": true }));
+        }
     }
     Ok(serde_json::Value::Null)
+}
+
+pub(super) fn dispatch_file_drop(owner: &Bridge, app: &AppHandle, event: &DragDropEvent) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !window
+        .url()
+        .is_ok_and(|url| admits_root(&owner.origin, &url))
+    {
+        return;
+    }
+    let detail = project_drag_drop_event(event);
+    let Ok(detail_json) = serde_json::to_string(&detail) else {
+        return;
+    };
+    let script = format!(
+        "window.dispatchEvent(new CustomEvent('rsi-native-file-drop',{{detail:{detail_json}}}))"
+    );
+    let _ = window.eval(script);
+}
+
+fn project_drag_drop_event(event: &DragDropEvent) -> serde_json::Value {
+    let collect_entries = |paths: &[std::path::PathBuf]| -> Vec<serde_json::Value> {
+        paths
+            .iter()
+            .take(MAX_DROPPED_FILES)
+            .filter_map(|path| {
+                let utf8 = path.to_str()?;
+                let name = path
+                    .file_name()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or(utf8);
+                let is_directory =
+                    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+                Some(serde_json::json!({
+                    "path": utf8,
+                    "name": name,
+                    "is_directory": is_directory,
+                }))
+            })
+            .collect()
+    };
+    match event {
+        DragDropEvent::Enter { paths, position } => serde_json::json!({
+            "phase": "enter",
+            "position": { "x": position.x, "y": position.y },
+            "entries": collect_entries(paths),
+        }),
+        DragDropEvent::Over { position } => serde_json::json!({
+            "phase": "over",
+            "position": { "x": position.x, "y": position.y },
+            "entries": [],
+        }),
+        DragDropEvent::Drop { paths, position } => serde_json::json!({
+            "phase": "drop",
+            "position": { "x": position.x, "y": position.y },
+            "entries": collect_entries(paths),
+        }),
+        _ => serde_json::json!({
+            "phase": "leave",
+            "position": serde_json::Value::Null,
+            "entries": [],
+        }),
+    }
+}
+
+fn crc32_ieee(chunks: &[&[u8]]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for slice in chunks {
+        for &byte in *slice {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = 0_u32.wrapping_sub(crc & 1);
+                crc = (crc >> 1) ^ (0xEDB8_8320_u32 & mask);
+            }
+        }
+    }
+    !crc
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) -> Result<(), String> {
+    let len = u32::try_from(data.len()).map_err(|_| "PNG chunk exceeds u32 bound".to_owned())?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&kind);
+    out.extend_from_slice(data);
+    let crc = crc32_ieee(&[&kind, data]);
+    out.extend_from_slice(&crc.to_be_bytes());
+    Ok(())
+}
+
+pub(super) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    if width == 0
+        || height == 0
+        || width > MAX_CLIPBOARD_IMAGE_DIM
+        || height > MAX_CLIPBOARD_IMAGE_DIM
+    {
+        return Err("Clipboard image dimensions exceed bounds".into());
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| "Clipboard image size overflow".to_owned())?;
+    if expected > MAX_CLIPBOARD_RGBA_BYTES || rgba.len() != expected {
+        return Err("Clipboard image buffer exceeds bounds or mismatches dimensions".into());
+    }
+    let row_bytes = (width as usize) * 4;
+    let mut encoder =
+        flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    for row in rgba.chunks_exact(row_bytes) {
+        encoder.write_all(&[0_u8]).map_err(crate::error)?;
+        encoder.write_all(row).map_err(crate::error)?;
+    }
+    let compressed = encoder.finish().map_err(crate::error)?;
+    let mut png = Vec::with_capacity(8 + 25 + 12 + compressed.len() + 12);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = [0_u8; 13];
+    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
+    ihdr[8] = 8; // 8-bit depth
+    ihdr[9] = 6; // RGBA
+    ihdr[10] = 0; // Deflate
+    ihdr[11] = 0; // Standard filter
+    ihdr[12] = 0; // No interlace
+    push_png_chunk(&mut png, *b"IHDR", &ihdr)?;
+    push_png_chunk(&mut png, *b"IDAT", &compressed)?;
+    push_png_chunk(&mut png, *b"IEND", &[])?;
+    Ok(png)
 }
 
 #[cfg(test)]
@@ -338,5 +575,39 @@ mod tests {
         let second = state.begin().unwrap();
         assert!(state.acknowledge(first.0).is_err());
         assert!(!second.1.is_cancelled());
+    }
+    #[test]
+    fn encode_rgba_png_emits_valid_signature_chunks_and_bounds() {
+        let rgba = [
+            255, 0, 0, 255, 0, 255, 0, 255, // row 0
+            0, 0, 255, 255, 255, 255, 255, 255, // row 1
+        ];
+        let png = encode_rgba_png(2, 2, &rgba).unwrap();
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&png[12..16], b"IHDR");
+        assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 2);
+        assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()), 2);
+        assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
+        // Reject zero/oversized/mismatched dimensions.
+        assert!(encode_rgba_png(0, 2, &[]).is_err());
+        assert!(encode_rgba_png(2, 2, &rgba[..12]).is_err());
+        assert!(encode_rgba_png(MAX_CLIPBOARD_IMAGE_DIM + 1, 1, &[]).is_err());
+    }
+    #[test]
+    fn project_drag_drop_event_bounds_entries_and_detects_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.txt");
+        std::fs::write(&file, b"hi").unwrap();
+        let ev = DragDropEvent::Drop {
+            paths: vec![dir.path().to_path_buf(), file],
+            position: tauri::PhysicalPosition::new(12.0, 34.0),
+        };
+        let projected = project_drag_drop_event(&ev);
+        assert_eq!(projected["phase"], "drop");
+        let entries = projected["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["is_directory"], true);
+        assert_eq!(entries[1]["is_directory"], false);
+        assert_eq!(entries[1]["name"], "note.txt");
     }
 }

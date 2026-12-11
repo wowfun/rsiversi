@@ -12,7 +12,7 @@ interface Entry {
   metadata: { title: string | null; pinned: boolean; archived: boolean };
 }
 type Pin = { status: "available"; entry: Entry } | { status: "missing" };
-const api = "/api/v2/rsi-navigation-api/20/navigation/";
+const api = "/api/v2/rsi-navigation-api/21/navigation/";
 
 export interface RenameTarget {
   session: string;
@@ -64,10 +64,18 @@ export function conversationTitle(title: string | null, draftKind?: DraftKind): 
 }
 
 /** Pins have their own order and are omitted from the Host's ordinary pages. */
-export async function readConversations(mux: MuxClient, query: string, after: object | null, signal: AbortSignal, archived = false) {
+export async function readConversations(
+  mux: MuxClient,
+  query: string,
+  after: object | null,
+  signal: AbortSignal,
+  archived = false,
+  limit?: number,
+) {
   const filter = {query, archived, workspace:{kind:"all"}};
+  const payload = limit === undefined ? {filter, after} : {filter, after, limit};
   const [page, pins] = await Promise.all([
-    mux.call<{entries: Entry[]; next: object | null; metadata_revision: string; can_archive: boolean}>(api + "query/5/read", {filter, after}, signal),
+    mux.call<{entries: Entry[]; next: object | null; metadata_revision: string; can_archive: boolean}>(api + "query/5/read", payload, signal),
     after || archived ? undefined : mux.call<{entries: Pin[]; metadata_revision: string}>(api + "pinned/5/read", filter, signal),
   ]);
   if (!pins || (!pins.entries.length && pins.metadata_revision === page.metadata_revision)) return page;

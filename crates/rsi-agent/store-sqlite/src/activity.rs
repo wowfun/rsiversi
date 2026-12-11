@@ -430,6 +430,7 @@ fn activity_row(row: &rusqlite::Row<'_>) -> Result<StoreActivityRow> {
         last_activity_ms: decode_u64("indexed activity timestamp", row.get(3).map_err(sql_error)?)?,
         durable_fact_seq: meta.fs,
         durable_control_seq: meta.cs,
+        protected: meta.p,
     })
 }
 
