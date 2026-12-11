@@ -1,7 +1,3 @@
-/**
- * Authoritative catalog of non-experimental client composition slots (134),
- * native RSIversi surface slots (4), and reusable component factories (22).
- */
 export type SlotKind = "single" | "list" | "keyed" | "chain" | "hoc";
 export type SlotScope = "root" | "session-maybe" | "session";
 
@@ -20,7 +16,6 @@ const slot = (kind: SlotKind, scope: SlotScope, inline?: boolean): SlotSpec =>
 
 const factory = (scope: SlotScope): FactorySpec => Object.freeze({ scope });
 
-/** Complete 134 non-experimental client composition slots (50 single, 53 list, 23 keyed, 5 chain, 3 hoc). */
 export const CLIENT_SLOT_CATALOG = Object.freeze({
   "contextMenu.content": slot("keyed", "root"),
   "contextMenu.icon": slot("keyed", "root", true),
@@ -71,6 +66,9 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
   "conversation.session.header.utilities": slot("list", "session"),
   "conversation.session.header.views.actions": slot("list", "root"),
   "conversation.session.panel.activity.icon": slot("keyed", "session", true),
+  "conversation.session.panel.activity.item.content": slot("keyed", "session"),
+  "conversation.session.panel.activity.item.details": slot("keyed", "session"),
+  "conversation.session.panel.activity.item.status": slot("keyed", "session", true),
   "conversation.session.panel.environment.row": slot("list", "session"),
   "conversation.session.panel.section": slot("list", "session"),
   "conversation.session.panel.section.actions": slot("keyed", "session"),
@@ -158,7 +156,7 @@ export const CLIENT_SLOT_CATALOG = Object.freeze({
   "workspace.toast": slot("keyed", "root"),
 } as const satisfies Record<string, SlotSpec>);
 
-/** Native RSIversi SessionSurfaces and navigation outlets kept alongside the 134 client slots. */
+/** Native RSIversi SessionSurfaces and navigation outlets kept alongside the client slots. */
 export const NATIVE_SURFACE_SLOT_CATALOG = Object.freeze({
   "conversation.turn.renderer": slot("list", "session"),
   "conversation.composer.toolbar": slot("list", "session"),

@@ -47,20 +47,11 @@ alongside `Store<S>`:
 
 `apps/web/src/kernel/slot-catalog.ts` and `apps/web/src/kernel/slots.ts` define
 and enforce the complete client composition contract:
-- **Authoritative catalog**: all 134 non-experimental client slots (`50`
-  `single`, `53` `list`, `23` `keyed`, `5` `chain`, `3` `hoc`; `66` `root`,
-  `63` `session`, `5` `session-maybe`) plus the 4 native `SessionSurfaces`
-  outlets (`conversation.composer.toolbar`, `sidebar.right.tab`,
-  `settings.navigation.action`, `conversation.turn.renderer`), and all 22
-  reusable component factories (`connector.account`, `contextMenu.button`,
-  `conversation.approval.card`, `conversation.chat.reasoning.content`,
-  `conversation.chat.user.content`, `conversation.content`,
-  `conversation.images.content`, `conversation.session.panel.details`,
-  `conversation.session.panel.fold`, `conversation.user.text`,
-  `directory.browser`, `directory.browser.dialog`, `directory.browser.native`,
-  `directory.browser.web`, `settings.section.view`, `sidebar.files.navigator`,
-  `sidebar.files.navigator.toggle`, `sidebar.files.tree`, `sidebar.panel.icon`,
-  `sidebar.panel.trailing`, `workspace.picker`, `workspace.toast.content`).
+- The catalog declares the supported slots, their scope and inline placement, and
+  reusable component factories. The Session panel's keyed activity-item outlets
+  use the activity identity as their key. Status renders inline, details belongs
+  to the item's description, and content belongs to an expanded item. All three
+  receive the item identity and share the active Session's contribution lifetime.
 - **Five slot kinds**:
   - `single`: mounts the highest-priority (`order`, `pluginId`, `id`,
     `pluginGenerationId`) contribution; if `render()` throws, isolates the fault

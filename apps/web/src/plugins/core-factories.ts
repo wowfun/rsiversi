@@ -1,6 +1,6 @@
 /**
  * Core zero-React DOM implementations of all 22 reusable client component
- * factories and declarative registration of all 134 authoritative client slots
+ * factories and declarative registration of the client slots
  * (+ 4 native surface slots) bound to a deterministic MountScope.
  */
 import { CredentialScanner } from "../features/secret-mask/credential-scanner.ts";
@@ -533,7 +533,7 @@ export interface InstalledWorkbenchComposition {
 }
 
 /**
- * Declares all 134 authoritative client slots (+ 4 native surface slots) and
+ * Declares the client slots (+ 4 native surface slots) and
  * registers all 22 reusable component factories into `slots`, bound to a single
  * MountScope for deterministic unmount cleanup.
  */
