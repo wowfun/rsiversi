@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from process_family import prepare_home
+from process_family import measured_disks, prepare_home
 
 
 def benchmark(directory, reference, binary, assets, screenshots, *, browser_operations=False):
@@ -39,5 +39,6 @@ def benchmark(directory, reference, binary, assets, screenshots, *, browser_oper
     medians = {product: median(run["times"]["settled"] for run in samples)
                for product, samples in runs.items()}
     ratio = medians["reference"] / medians["native"]
-    return {"workload": "cold_workflow", "platform": sys.platform, "runs": runs,
-            "median_ms": medians, "ratio": ratio, "target_ratio": 50, "passed": ratio >= 50}
+    disks = measured_disks(reference, binary, assets)
+    return {**disks, "os_page_cache": "shared", "workload": "cold_workflow", "platform": sys.platform, "runs": runs,
+            "median_ms": medians, "ratio": ratio, "target_ratio": 50, "passed": disks["disk_backed"] and ratio >= 50}

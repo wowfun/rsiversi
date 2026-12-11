@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from process_family import allocation, prepare_home
+from process_family import allocation, measured_disks, prepare_home
 from paired_evidence import paired_timing
 
 
@@ -98,14 +98,10 @@ def benchmark(directory, reference, binary, assets, screenshots, *, timing=None)
 
     blanks = run_pair(directory, reference, binary, assets, screenshots / "shared-blank" if screenshots else None,
                      "shared_blank")
-    filesystem = None
-    if sys.platform.startswith("linux"):
-        filesystem = subprocess.check_output(
-            ["findmnt", "-n", "-o", "FSTYPE", "-T", tempfile.gettempdir()], text=True).strip()
-    return storage_report(runs, blanks, filesystem)
+    return storage_report(runs, blanks, measured_disks(reference, binary, assets))
 
 
-def storage_report(runs, blanks, filesystem):
+def storage_report(runs, blanks, disks):
     native = runs["native"]["snapshots"]
     baseline = runs["reference"]["snapshots"]
     columns = column_count(native["stopped"])
@@ -116,11 +112,11 @@ def storage_report(runs, blanks, filesystem):
     reference_blank_delta = shared_blank_delta(blanks["reference"], "reference")
     stopped = native["stopped"]["managed_allocated"]
     blank = blanks["native"]
-    checks = {"disk_backed": filesystem not in {"tmpfs", "ramfs"}, "private_draft": draft_delta == 0,
+    checks = {"disk_backed": disks["disk_backed"], "private_draft": draft_delta == 0,
               "crash_reopen": blank.get("reopened") == [blank["shared_blank_session"], blank["previous_session"]],
               "shared_blank": blank_delta <= min(110, reference_blank_delta), "native_columns": columns <= min(41, reference_columns),
               "stopped_storage": stopped <= min(60_000, baseline["stopped"]["home"]["allocated"])}
-    return {"workload": "session_storage", "platform": sys.platform, "filesystem": filesystem,
+    return {"workload": "session_storage", "platform": sys.platform, **disks,
             "runs": runs, "private_draft_delta": draft_delta, "reference_private_draft_delta": reference_draft_delta,
             "shared_blank_delta": blank_delta, "reference_shared_blank_delta": reference_blank_delta,
             "shared_blank_runs": blanks, "stopped_native_state": native["stopped"]["managed"]["state"]["allocated"],

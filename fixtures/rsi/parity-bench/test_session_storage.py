@@ -4,10 +4,22 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
+from unittest.mock import patch
+
+from process_family import measured_disks
 from session_storage import column_count, shared_blank_delta, snapshot, storage_report
 
 
 class StorageSchemaTest(unittest.TestCase):
+    def test_mixed_volumes_and_memory_filesystems_fail_disk_comparison(self):
+        disk = {"type": "NTFS", "local_disk": True}
+        for volume, expected in ((disk, True), ({"type": "ext4", "local_disk": True}, False),
+                                 ({"type": "NTFS", "local_disk": False}, False)):
+            with patch("process_family.filesystem_at", side_effect=[disk, disk, disk, volume]):
+                report = measured_disks(Path.cwd(), Path.cwd(), Path.cwd())
+            self.assertEqual(report["disk_backed"], expected)
+            self.assertEqual(report["filesystems"]["temporary"], volume)
+
     def test_absolute_budgets_cannot_hide_reference_or_reopen_failures(self):
         native = {"managed_allocated": 100, "managed": {"state": {"allocated": 100}},
                   "schema": {"one.sqlite": {"tables": {"sessions": 2}}}}
@@ -18,7 +30,7 @@ class StorageSchemaTest(unittest.TestCase):
                             "snapshots": {"prepared": row, "shared_blank": row}}
                   for product, row in (("native", native), ("reference", reference))}
         blanks["native"]["snapshots"]["shared_blank"] = {**native, "managed_allocated": 101}
-        result = storage_report(runs, blanks, "ext4")
+        result = storage_report(runs, blanks, {"disk_backed": True})
         self.assertFalse(result["checks"]["native_columns"])
         self.assertFalse(result["checks"]["shared_blank"])
         self.assertFalse(result["checks"]["crash_reopen"])

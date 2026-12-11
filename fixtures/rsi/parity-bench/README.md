@@ -39,7 +39,9 @@ The browser profile and reference source tree are outside both homes. On
 Windows and Linux both homes start with an existing Documents directory.
 The supplied Linux XDG user-directory setting is excluded from product-owned disk usage. Set
 `TMPDIR` to a directory on a disk-backed Linux
-filesystem for storage measurements. The report records that filesystem,
+filesystem for storage measurements. Cold workflow, shell and storage runs record
+the filesystem of the native binary, Web assets, reference build and temporary homes.
+All four must use local disk-backed volumes of the same filesystem type. The report
 checks allocation against both 500 bytes and the reference home, and reports
 the memory and storage results separately. The executable digest identifies
 the measured build independently of the native checkout revision recorded at

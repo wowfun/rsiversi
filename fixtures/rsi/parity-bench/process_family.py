@@ -91,6 +91,30 @@ if os.name == "nt":
             return info.allocation
 
 
+def filesystem_at(path):
+    if os.name == "nt":
+        volume = ctypes.create_unicode_buffer(32768)
+        kind = ctypes.create_unicode_buffer(256)
+        api = ctypes.windll.kernel32
+        if not api.GetVolumePathNameW(str(path), volume, len(volume)):
+            raise ctypes.WinError()
+        if not api.GetVolumeInformationW(volume.value, None, 0, None, None, None, kind, len(kind)):
+            raise ctypes.WinError()
+        return {"type": kind.value, "local_disk": api.GetDriveTypeW(volume.value) in (2, 3)}
+    mount = json.loads(subprocess.check_output(
+        ["findmnt", "--json", "-o", "FSTYPE,SOURCE", "-T", str(path)], text=True))["filesystems"][0]
+    return {"type": mount["fstype"], "local_disk": mount["source"].startswith("/dev/")
+            and mount["fstype"] not in {"tmpfs", "ramfs"}}
+
+
+def measured_disks(reference, binary, assets):
+    paths = {"reference": reference, "binary": binary, "assets": assets, "temporary": Path(tempfile.gettempdir())}
+    volumes = {name: filesystem_at(path.resolve()) for name, path in paths.items()}
+    return {"filesystems": volumes, "filesystem": volumes["temporary"]["type"],
+            "disk_backed": all(volume["local_disk"] for volume in volumes.values())
+            and len({volume["type"] for volume in volumes.values()}) == 1}
+
+
 def allocation(home, supplied_file=None):
     totals = {"allocated": 0, "logical": 0, "files": 0}
     files = []
@@ -168,18 +192,14 @@ def benchmark(directory, reference, binary, assets, screenshots):
     native, baseline = runs["native"], runs["reference"]
     avg = baseline["mean_bytes"] / native["mean_bytes"]
     peak = baseline["peak_bytes"] / native["peak_bytes"]
-    filesystem = None
-    if sys.platform.startswith("linux"):
-        filesystem = subprocess.check_output(
-            ["findmnt", "-n", "-o", "FSTYPE", "-T", tempfile.gettempdir()], text=True
-        ).strip()
+    disks = measured_disks(reference, binary, assets)
     storage_target = min(500, baseline["home"]["allocated"])
-    storage_passed = filesystem not in {"tmpfs", "ramfs"} and native["home"]["allocated"] <= storage_target
+    storage_passed = disks["disk_backed"] and native["home"]["allocated"] <= storage_target
     memory_passed = min(avg, peak) >= 10
     return {"workload": "idle_shell", "platform": sys.platform, "runs": runs,
             "native_binary": str(binary), "assets": str(assets),
             "memory_metric": "Private Working Set" if os.name == "nt" else "PSS",
             "mean_memory_ratio": avg, "peak_memory_ratio": peak, "memory_target": 10,
-            "filesystem": filesystem, "idle_storage_target_bytes": storage_target,
+            **disks, "idle_storage_target_bytes": storage_target,
             "memory_passed": memory_passed, "storage_passed": storage_passed,
             "passed": memory_passed and storage_passed}
