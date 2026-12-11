@@ -1172,7 +1172,7 @@ export function mountWorkbenchApp(
     renderRightDock();
     const close = () => showConversation(true);
     const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, close)
-      : mountScheduleWorkspace(panelArea, controller.mux, close, startDraftWith, id => {
+      : mountScheduleWorkspace(panelArea, controller.mux, navigationToggle(false), close, startDraftWith, id => {
         showConversation();
         void controller.selectSession(id);
         promptInput.focus();
@@ -1212,11 +1212,13 @@ export function mountWorkbenchApp(
     if (drawerScrim.hidden === !open) return;
     drawerScrim.hidden = !open;
     bottom.element.inert = open;
+    panelArea.inert = open;
   };
 
   const toggleNavigation = () => {
     dock.toggleLeft();
-    shell.querySelector<HTMLButtonElement>('[data-action="toggle-navigation"]:not([hidden])')?.focus();
+    [...shell.querySelectorAll<HTMLButtonElement>('[data-action="toggle-navigation"]')]
+      .find(button => button.checkVisibility())?.focus();
   };
   const navigationToggle = (expanded: boolean) => {
     const button = doc.createElement("button");

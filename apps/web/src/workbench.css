@@ -3193,13 +3193,15 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-schedules { flex-direction: row; }
 .rsi-schedule-list-pane { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter: stable; }
 .rsi-schedule-column { max-width: 1056px; margin-inline: auto; padding: 28px clamp(20px, 4vw, 48px) 48px; }
-.rsi-schedule-column header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
-.rsi-schedule-column h1 { margin: 0; flex: 1; font-size: 1.4rem; font-weight: 600; }
-.rsi-schedules [data-action="new-reminder"] { background: var(--rsi-text); color: var(--rsi-surface); }
-.rsi-schedule-filters { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 14px; }
-.rsi-schedule-filters button { padding: 6px 12px; border-radius: 6px; color: var(--rsi-text-muted); }
-.rsi-schedule-filters [aria-pressed="true"] { background: var(--rsi-surface-muted); color: var(--rsi-text); font-weight: 600; }
-.rsi-schedule-search { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 8px; }
+.rsi-schedule-column header { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 12px; margin-bottom: 24px; }
+.rsi-schedule-column header [data-action="toggle-navigation"] { display: none; }
+.rsi-schedule-column h1 { grid-column: 1; grid-row: 1; min-width: 0; margin: 0; font-size: 20px; line-height: 28px; font-weight: 500; }
+.rsi-schedule-column header [data-action="close-schedules"] { grid-column: 2; grid-row: 1; }
+.rsi-schedules [data-action="new-reminder"] { grid-column: 3; grid-row: 1; padding: 5px 12px; border-radius: 8px; background: var(--rsi-text); color: var(--rsi-surface); font-size: 13px; line-height: 20px; }
+.rsi-schedule-filters { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.rsi-schedule-filters button { padding: 3px 10px; border-radius: 6px; color: var(--rsi-text-muted); line-height: 20px; }
+.rsi-schedule-filters [aria-pressed="true"] { background: var(--rsi-surface-muted); color: var(--rsi-text); }
+.rsi-schedule-search { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 10px; border: 1px solid var(--rsi-border); border-radius: 9px; }
 .rsi-schedule-search:focus-within { outline: 2px solid var(--rsi-accent); }
 .rsi-schedule-search input { width: 100%; min-width: 0; background: transparent; color: inherit; border: 0; outline: none; font: inherit; }
 .rsi-schedule-search .rsi-icon, .rsi-schedule-row .rsi-icon { flex: none; color: var(--rsi-text-muted); }
@@ -3217,8 +3219,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-schedule-list-pane:has(+ .rsi-schedule-detail:not([hidden])) { display: none; }
   .rsi-schedule-detail { flex-basis: 100%; border: 0; }
 }
-.rsi-schedule-empty-glyph { display: block; width: 68px; height: 68px; margin: 70px auto 0; color: var(--rsi-border); }
-.rsi-schedule-column > .rsi-schedule-empty { margin: 22px auto 64px; text-align: center; }
+.rsi-schedule-empty-glyph { display: block; width: 110px; height: 110px; margin: 58px auto 0; }
+.rsi-schedule-column > .rsi-schedule-empty { margin: 12px auto 48px; text-align: center; }
 .rsi-schedule-presets h2 { margin: 8px 12px; font-size: 0.9rem; font-weight: 500; color: var(--rsi-text-muted); }
 .rsi-schedule-presets ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px; list-style: none; padding: 0; margin: 0; }
 .rsi-schedule-presets button { display: flex; align-items: flex-start; gap: 14px; width: 100%; padding: 12px; text-align: start; }
@@ -3229,11 +3231,19 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-schedule-presets small .rsi-icon { width: 14px; height: 14px; }
 @container (max-width: 680px) {
   .rsi-schedule-presets ul { grid-template-columns: 1fr; }
-  .rsi-schedule-empty-glyph { margin-top: 36px; }
-  .rsi-schedule-column > .rsi-schedule-empty { margin-bottom: 36px; }
+}
+@media (width < 768px) {
+  .rsi-schedule-column { padding-top: 0; }
+  .rsi-schedule-column header { grid-template-columns: 1fr auto; grid-template-rows: 48px auto; row-gap: 28px; }
+  .rsi-schedule-column header [data-action="toggle-navigation"] { display: grid; place-items: center; grid-area: 1 / 1; justify-self: start; margin-inline-start: -12px; width: 36px; height: 36px; padding: 0; }
+  .rsi-pane-left:not([hidden]) ~ .rsi-schedules [data-action="toggle-navigation"] { visibility: hidden; }
+  .rsi-schedule-column header [data-action="close-schedules"] { grid-area: 1 / 2; justify-self: end; }
+  .rsi-schedule-column h1 { grid-area: 2 / 1; }
+  .rsi-schedules [data-action="new-reminder"] { grid-area: 2 / 2; }
 }
 @media (pointer: coarse) {
   .rsi-schedules button { min-height: 44px; }
+  .rsi-schedule-search input { font-size: 16px; }
 }
 .rsi-plugins > header, .rsi-plugins-tabs, .rsi-plugins-content > section, .rsi-plugin-notice {
   width: min(100%, 960px);

@@ -2471,6 +2471,17 @@ async function checkSidebarPanels(context, origin, locale) {
     assert.equal(popup.y, anchor.y + anchor.height + 4);
     await schedule.click();
     assert(await focused(page.locator('#rsi-schedules-title')));
+    const panel = page.locator('#rsi-main-panel');
+    const panelNav = panel.locator('[data-action="toggle-navigation"]');
+    await action('filter-paused').click();
+    await panel.getByRole('searchbox').fill('unmatched');
+    await panelNav.click();
+    assert(await focused(drawer.locator('[data-action="toggle-navigation"]')));
+    assert(await panel.evaluate(el => el.inert));
+    await drawer.locator('[data-action="toggle-navigation"]').click();
+    assert(await focused(panelNav));
+    assert.equal(await panel.getByRole('searchbox').inputValue(), 'unmatched');
+    assert.equal(await action('filter-paused').getAttribute('aria-pressed'), 'true');
     await action('close-schedules').click();
     if (!await more.isVisible()) await nav.click();
     await more.click();

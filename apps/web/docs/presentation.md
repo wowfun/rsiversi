@@ -469,7 +469,9 @@ from the tree to the preview. Closing the preview returns focus to the selected
 file. Closing the pane or switching sessions releases its reads and preview.
 
 **Scheduled reminders** opens a main workspace and focuses its heading, including
-before the first Session is created. One caller-scoped catalog subscription
+before the first Session is created. On compact screens the workspace header opens
+the navigation drawer in place. Closing the drawer restores its toggle and keeps
+the current filter and search. One caller-scoped catalog subscription
 publishes changed pages together on completion and closes when the user leaves. Updating another page keeps existing row elements and keyboard focus.
 The list starts with active rules. Users can switch to paused, ended or all
 rules and search their prompts. Rows show the cadence, delivery state and next

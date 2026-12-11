@@ -20,7 +20,7 @@ type Update = {kind: "page"; index: number; sessions: Group[]} | {kind: "complet
 type Entry = {group: Group; rule: Rule; executing: boolean};
 const api = `/api/v2/${SESSION_API}/session/`;
 
-export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, close: () => void,
+export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, navigation: HTMLButtonElement, close: () => void,
   create: (prompt: string) => void, openSession: (id: string) => void) {
   const doc = root.ownerDocument;
   function button(action: string, callback: () => void, style = "rsi-btn") {
@@ -42,7 +42,7 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, close:
   title.id = "rsi-schedules-title";
   title.tabIndex = -1;
   const start = button("new-reminder", () => create(t("schedule.prompt")));
-  header.append(back, title, start);
+  header.append(navigation, back, title, start);
   const filters = doc.createElement("div");
   filters.className = "rsi-schedule-filters";
   filters.setAttribute("role", "group");
@@ -68,7 +68,7 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, close:
   const list = doc.createElement("ul");
   list.className = "rsi-schedule-rows";
   const suggestions = doc.createElement("div");
-  const emptyGlyph = icon(doc, "clock");
+  const emptyGlyph = icon(doc, "reminders-empty");
   emptyGlyph.classList.add("rsi-schedule-empty-glyph");
   column.append(header, filters, field, emptyGlyph, notice, retry, list, suggestions);
   pane.append(column);
@@ -295,6 +295,8 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, close:
     units.clear();
     suggestions.replaceChildren();
     title.textContent = t("tasks.schedules");
+    navigation.title = t("nav.toggle");
+    navigation.setAttribute("aria-label", navigation.title);
     back.setAttribute("aria-label", t("plugins.back"));
     start.textContent = t("schedule.new");
     filters.setAttribute("aria-label", t("schedule.filter"));

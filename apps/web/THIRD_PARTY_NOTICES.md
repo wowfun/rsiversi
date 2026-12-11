@@ -1,6 +1,6 @@
 # Third-party notices
 
-The workbench adapts the credential matcher and interaction designs from DeepSeek Harness.
+The workbench adapts the credential matcher, scheduled-reminder illustration and interaction designs from DeepSeek Harness.
 
 MIT License
 
