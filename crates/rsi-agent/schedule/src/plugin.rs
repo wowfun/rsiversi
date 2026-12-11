@@ -36,14 +36,18 @@ struct SchedulePlugin {
     host: Arc<dyn ScheduleController>,
 }
 impl SchedulePlugin {
+    fn view(domains: &[DomainStateView]) -> ContributionResult<&DomainStateView> {
+        domains
+            .iter()
+            .find(|v| v.snapshot.identity().id() == SCHEDULE_DOMAIN)
+            .ok_or_else(|| invalid("Schedule domain is absent"))
+    }
+
     fn current<'a>(
         &self,
         domains: &'a [DomainStateView],
     ) -> ContributionResult<(&'a DomainStateView, ScheduleState)> {
-        let view = domains
-            .iter()
-            .find(|v| v.snapshot.identity().id() == SCHEDULE_DOMAIN)
-            .ok_or_else(|| invalid("Schedule domain is absent"))?;
+        let view = Self::view(domains)?;
         Ok((view, self.state.decode(&view.snapshot).map_err(invalid)?))
     }
 }
@@ -226,8 +230,14 @@ impl SessionProjection for SchedulePlugin {
 struct ScheduleTool {
     plugin: Arc<SchedulePlugin>,
     turns: Arc<dyn TurnExecution>,
-    host: Arc<dyn ScheduleController>,
-    operation: &'static str,
+    edit: Option<EditKind>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum EditKind {
+    Create,
+    Resume,
+    Delete,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -253,39 +263,29 @@ struct OperatorDelete {
     notify: bool,
 }
 
-impl ScheduleTool {
-    fn mutate(
+enum ScheduleEdit {
+    Create { args: Create, accepted_ms: u64 },
+    Resume(Resume),
+    Delete(Delete),
+}
+
+impl ScheduleEdit {
+    fn apply(
         &self,
         state: &mut ScheduleState,
         id: &DomainRequestId,
-        arguments: serde_json::Value,
     ) -> rsi_tools_protocol::Result<()> {
-        match self.operation {
-            "schedule_create" => {
-                let args: Create = serde_json::from_value(arguments)
-                    .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-                state
-                    .create(
-                        id.clone(),
-                        args.prompt,
-                        args.rule,
-                        self.host.clock().now_ms(),
-                    )
-                    .map_err(ToolError::InvalidInput)?;
-            }
-            "schedule_resume" => {
-                let args: Resume = serde_json::from_value(arguments)
-                    .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-                state.resume(&args.ids).map_err(ToolError::InvalidInput)?;
-            }
-            "schedule_delete" => {
-                let args: Delete = serde_json::from_value(arguments)
-                    .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-                state.delete(&args.id).map_err(ToolError::InvalidInput)?;
-            }
-            _ => return Err(tool_error("unknown Schedule operation")),
+        match self {
+            Self::Create { args, accepted_ms } => state.create(
+                id.clone(),
+                args.prompt.clone(),
+                args.rule.clone(),
+                *accepted_ms,
+            ),
+            Self::Resume(args) => state.resume(&args.ids),
+            Self::Delete(args) => state.delete(&args.id).map(drop),
         }
-        Ok(())
+        .map_err(ToolError::InvalidInput)
     }
 }
 
@@ -310,12 +310,12 @@ impl ToolExecutor for ScheduleTool {
             .tool_settlement_domains(caller.claim(), effect)
             .await
             .map_err(tool_error)?;
-        let (_, mut state) = self.plugin.current(&domains).map_err(tool_error)?;
-        if self.operation == "schedule_list" {
+        let (initial, mut state) = self.plugin.current(&domains).map_err(tool_error)?;
+        let Some(kind) = self.edit else {
             return result(
-                json!({"state": state, "armed": self.host.armed(caller.session_id()), "failure": self.host.failure(caller.session_id())}),
+                json!({"state": state, "armed": self.plugin.host.armed(caller.session_id()), "failure": self.plugin.host.failure(caller.session_id())}),
             );
-        }
+        };
         mutation_policy_guard(&domains)?;
         if !initial_human_root(self.turns.as_ref(), &caller)
             .await
@@ -325,13 +325,29 @@ impl ToolExecutor for ScheduleTool {
                 "Schedule mutation requires an initial human-origin root Turn",
             ));
         }
-        let epoch = self.host.epoch();
+        let epoch = self.plugin.host.epoch();
         if !epoch.is_open() {
             return Err(tool_error("Schedule Host generation is closed"));
         }
         let id = mutation_id(effect)?;
-        self.mutate(&mut state, &id, arguments.clone())?;
+        let invalid_input = |e: serde_json::Error| ToolError::InvalidInput(e.to_string());
+        let edit = match kind {
+            EditKind::Create => ScheduleEdit::Create {
+                args: serde_json::from_value(arguments).map_err(invalid_input)?,
+                accepted_ms: self.plugin.host.clock().now_ms(),
+            },
+            EditKind::Resume => {
+                ScheduleEdit::Resume(serde_json::from_value(arguments).map_err(invalid_input)?)
+            }
+            EditKind::Delete => {
+                ScheduleEdit::Delete(serde_json::from_value(arguments).map_err(invalid_input)?)
+            }
+        };
+        edit.apply(&mut state, &id)?;
+        let prepared_revision = initial.revision;
+        drop(domains);
         if !self
+            .plugin
             .host
             .disarm_for_mutation(&epoch, caller.session_id())
             .await
@@ -347,8 +363,15 @@ impl ToolExecutor for ScheduleTool {
             .await
             .map_err(tool_error)?;
         let policy = mutation_policy_guard(&domains)?;
-        let (view, mut state) = self.plugin.current(&domains).map_err(tool_error)?;
-        self.mutate(&mut state, &id, arguments)?;
+        let view = SchedulePlugin::view(&domains).map_err(tool_error)?;
+        if view.revision != prepared_revision {
+            state = self
+                .plugin
+                .state
+                .decode(&view.snapshot)
+                .map_err(tool_error)?;
+            edit.apply(&mut state, &id)?;
+        }
         let mutation = DomainMutation {
             guards: vec![policy],
             require_uncancelled_turn: false,
@@ -371,7 +394,8 @@ impl ToolExecutor for ScheduleTool {
         let arming = if execution.cancellation.is_cancelled() || !epoch.is_open() {
             Ok(false)
         } else {
-            self.host
+            self.plugin
+                .host
                 .arm_after_commit(
                     &epoch,
                     &caller,
@@ -462,10 +486,9 @@ impl PluginFactory for ScheduleFactory {
         let (state, domain_lease) = definition
             .register(plan.local::<DomainRegistrarContract>()?.as_ref(), &context)
             .map_err(activation)?;
-        let host = plan.local::<ScheduleControllerContract>()?;
         let plugin = Arc::new(SchedulePlugin {
             state,
-            host: host.clone(),
+            host: plan.local::<ScheduleControllerContract>()?,
         });
         let registrar = plan.local::<ContributionRegistrarContract>()?;
         let mut leases = Vec::new();
@@ -535,17 +558,16 @@ impl PluginFactory for ScheduleFactory {
         );
         let turns = plan.local::<TurnExecutionContract>()?;
         let mut tools = Vec::new();
-        for (operation, description, schema) in tool_definitions() {
+        for (name, edit, description, schema) in tool_definitions() {
             tools.push(ToolRegistration {
                 output: None,
-                definition: ToolDefinition::new(operation, description, schema)
+                definition: ToolDefinition::new(name, description, schema)
                     .map_err(activation)?
                     .with_scheduling(ToolScheduling::Exclusive),
                 executor: Arc::new(ScheduleTool {
                     plugin: plugin.clone(),
                     turns: turns.clone(),
-                    host: host.clone(),
-                    operation,
+                    edit,
                 }),
                 run_policy: ToolRunPolicy::execution(std::time::Duration::from_secs(30)),
             });
@@ -567,25 +589,34 @@ impl PluginFactory for ScheduleFactory {
     }
 }
 
-fn tool_definitions() -> [(&'static str, &'static str, serde_json::Value); 4] {
+fn tool_definitions() -> [(
+    &'static str,
+    Option<EditKind>,
+    &'static str,
+    serde_json::Value,
+); 4] {
     [
         (
             "schedule_create",
+            Some(EditKind::Create),
             "Create a finite reminder in this Session. Enabled reminders resume after Host restart. Only an initial human-origin root Turn may create work. Maximum 16 reminders and 100 lifetime automatic parent rounds. Use UTC Unix milliseconds for absolute times, or a numeric five-field cron expression with an IANA time zone. Recurrence is at least one minute.",
             json!({"type":"object","properties":{"prompt":{"type":"string"},"rule":{"oneOf":[{"type":"object","properties":{"kind":{"const":"after"},"delay_ms":{"type":"integer","minimum":1}},"required":["kind","delay_ms"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"at"},"at_ms":{"type":"integer","minimum":1}},"required":["kind","at_ms"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"every"},"interval_ms":{"type":"integer","minimum":crate::state::MIN_INTERVAL_MS}},"required":["kind","interval_ms"],"additionalProperties":false},{"type":"object","properties":{"kind":{"const":"cron"},"expression":{"type":"string","maxLength":512},"time_zone":{"type":"string","maxLength":255}},"required":["kind","expression","time_zone"],"additionalProperties":false}]}},"required":["prompt","rule"],"additionalProperties":false}),
         ),
         (
             "schedule_list",
+            None,
             "Read retained reminders, their lifetime allowance and live arming state. Reading never arms work.",
             json!({"type":"object","properties":{},"additionalProperties":false}),
         ),
         (
             "schedule_resume",
+            Some(EditKind::Resume),
             "Explicitly resume selected pending reminder IDs without resetting the lifetime allowance. Requires an initial human-origin root Turn.",
             json!({"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16}},"required":["ids"],"additionalProperties":false}),
         ),
         (
             "schedule_delete",
+            Some(EditKind::Delete),
             "Delete a reminder without refunding accepted rounds. Requires an initial human-origin root Turn.",
             json!({"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}),
         ),

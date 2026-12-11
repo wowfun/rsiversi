@@ -401,11 +401,13 @@ async fn set_archived(running: &RunningRsi, archived: bool) {
     let receipt = super::navigation::wire(
         running,
         rsi_api_protocol::CallOrigin::Local,
-        rsi_navigation_api::NavigationOperation::Replace,
-        serde_json::json!({"session":"schedule-restart","expected_revision":if archived { "0" } else { "1" },
-            "metadata":{"title":null,"pinned":false,"archived":archived}}),
-    ).await.unwrap();
-    assert_eq!(receipt["revision"], if archived { "1" } else { "2" });
+        rsi_navigation_api::NavigationOperation::Archive,
+        serde_json::json!({"session":"schedule-restart","action":if archived { "archive" } else { "restore" }}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt["session"], "schedule-restart");
+    assert_eq!(receipt["metadata"]["archived"], archived);
 }
 
 async fn overdue_delivery_after_restart(target: RestartTarget) {
@@ -844,6 +846,7 @@ async fn cancellation_after_durable_create_before_arm_retains_disarmed_intent() 
     });
     let clock = ManualClock::new();
     let gate = Arc::new(ArmGate::default());
+    gate.block_disarm.store(true, Ordering::SeqCst);
     select_clock_profile(&fixture);
     let mut addon = rsi::StandardAddonBuilder::new("fixture.schedule");
     addon
@@ -872,8 +875,14 @@ async fn cancellation_after_durable_create_before_arm_retains_disarmed_intent() 
     tokio::time::timeout(std::time::Duration::from_secs(10), gate.entered.notified())
         .await
         .unwrap();
+    clock.advance(1_000);
+    gate.release.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(10), gate.entered.notified())
+        .await
+        .unwrap();
     let before = state(&handle).await;
     assert_eq!(before.reminders.len(), 1);
+    assert_eq!(before.reminders[0].due_ms, 1_000_001);
     assert_eq!(before.allocated_rounds, 0);
     let turn = gate.turn.lock().unwrap().clone().unwrap();
     handle

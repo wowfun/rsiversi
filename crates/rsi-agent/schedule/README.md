@@ -28,8 +28,10 @@ automatic work. Each mutation is authenticated against the exact started Tool,
 committed through a typed domain proposal, reconciled by its canonical receipt,
 and then armed in the accepting Host generation. Results distinguish
 created_armed, created_disarmed and persistence_unknown. Cancellation or uncertain
-persistence never arms work. A validated mutation revokes its previous timer owner
-and awaits its reservation cleanup before refreshing the proposal and persisting, so a cancelled create cannot be picked up by an old timer.
+persistence never arms work. Creation fixes the deadline at the first validated clock observation. A validated
+mutation revokes its previous timer owner and awaits reservation cleanup before
+committing. The current Plan policy still governs admission. If cleanup changed
+the Schedule revision, the same edit is applied to the updated state.
 If persistence rejects the mutation, existing intent remains disarmed for explicit
 resume. A known committed mutation whose arming fails returns created_disarmed,
 including its receipt identity, rather than presenting it as a rejected create.
