@@ -166,7 +166,14 @@ const mockMux = {
     if (path.endsWith("/session/is-host-owner/1/read")) return {target:req.target, body:window.__E2E__.owner !== false};
     if (path.endsWith("/session/commands/2/read")) return {target:req.target, body:{revision:{kind:"durable",control_seq:12},
       commands:[{id:"rsi.plan-policy.command",name:"plan",description:"Plan",draft_safe:true,
-        composer_input:{kind:"text",hint:"[off|message]",attachments:true}}]}};
+        composer_input:{kind:"text",hint:"[off|message]",attachments:true}},
+        {id:"rsi.goal.command",name:"goal",description:"Set a Goal",draft_safe:true,composer_input:null},
+        {id:"private.structured",name:"hidden",description:"Structured",draft_safe:false,composer_input:null}]}};
+    if (path.endsWith("/session/goal-control/2/mutation")) {
+      if (window.__E2E__.unknownGoal) throw new MuxCallError("outcome_unknown","Goal receipt unavailable");
+      return {target:req.target,body:{command:{request_id:req.input.request_id,command:"rsi.goal.command"}}};
+    }
+    if (path.endsWith("/session/command-status/1/read")) return {target:req.target,body:null};
     if (path.endsWith("/session/execute-command/3/mutation")) {
       if (window.__E2E__.rejectCommand) throw new Error("The command revision changed");
       return {target:req.target, body:{command:req.input.command,request_id:req.input.request_id}};
@@ -1302,6 +1309,69 @@ window.__E2E__ = {
     await cmdPill.waitFor({state:'hidden'});
     assert.equal(await prompt.inputValue(), '');
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req.input.command), 'rsi.plan-policy.command');
+    const goalRegion = page.getByRole('region', {name:locale === 'en' ? 'Goal' : '目标',exact:true});
+    const goalOpen = async (value, control_seq) => page.evaluate(({value,control_seq}) => {
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
+      stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
+        cursor:{kind:'durable',control_seq,fact_seq:99}, entries:[{producer:'rsi.goal.view',content:{kind:'value',value:{goal:value}}}]}});
+    }, {value,control_seq});
+    const goalStreams = () => page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/goal-observe/')).length);
+    assert.equal(await goalStreams(),0);
+    await prompt.fill('/goal');
+    await page.getByRole('option',{name:/\/goal\b/}).click();
+    const goalInput = goalRegion.getByRole('textbox');
+    assert(await goalInput.evaluate(el => el === document.activeElement));
+    await goalInput.fill('Prepare the report');
+    await goalInput.press('Enter');
+    const lastGoal = () => page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/goal-control/')).req);
+    const created = await lastGoal();
+    assert.equal(created.target,'sess_a');
+    assert.deepEqual(created.input.action,{action:'create',id:created.input.action.id,objective:'Prepare the report',constraints:''});
+    const baseGoal = {id:created.input.action.id, objective:'Prepare the report',phase:'active',reason:null,
+      max_rounds:3,allocated_rounds:1,reservation:null};
+    await goalOpen(baseGoal,13);
+    assert.equal(await goalStreams(),1);
+    const liveGoal = armed => page.evaluate(value => [...window.__E2E__.streams.values()].find(s => s.path.includes('/goal-observe/'))
+      .handlers.onItem({target:'sess_a',body:{available:true,armed:value,stage:value?'running':'disarmed'}}),armed);
+    await liveGoal(false);
+    await goalRegion.getByText(locale === 'en' ? 'Awaiting resume' : '等待恢复').waitFor();
+    await goalRegion.getByRole('button',{name:locale === 'en'?'Resume':'恢复',exact:true}).click();
+    assert.deepEqual((await lastGoal()).input.action,{action:'resume',id:baseGoal.id});
+    await liveGoal(true);
+    await goalRegion.getByRole('button',{name:locale === 'en'?'Pause':'暂停',exact:true}).click();
+    assert.deepEqual((await lastGoal()).input.action,{action:'pause',id:baseGoal.id});
+    await goalOpen({...baseGoal,phase:'paused'},14);
+    const editGoal = goalRegion.getByRole('button',{name:locale === 'en'?'Edit goal':'编辑目标'});
+    await editGoal.click();
+    await goalInput.fill('Edited report');
+    const goalLimit = goalRegion.getByRole('spinbutton');
+    await goalLimit.fill('0');
+    assert(await goalRegion.getByRole('button',{name:locale === 'en'?'Save goal':'保存目标'}).isDisabled());
+    await goalLimit.fill('6');
+    await goalOpen({...baseGoal,phase:'paused',objective:'Changed elsewhere'},15);
+    assert.equal(await goalInput.inputValue(),'Edited report');
+    await page.evaluate(() => {window.__E2E__.unknownGoal=true;});
+    await goalInput.press('Enter');
+    await goalRegion.getByText('Goal receipt unavailable').waitFor();
+    const editedGoal = await lastGoal();
+    assert.deepEqual(editedGoal.input.expected_revision,{kind:'durable',control_seq:14});
+    assert.deepEqual(editedGoal.input.action,{action:'edit',id:baseGoal.id,objective:'Edited report',max_rounds:6});
+    await page.evaluate(() => {window.__E2E__.unknownGoal=false;});
+    await goalRegion.getByRole('button',{name:locale === 'en'?'Retry request':'重试请求'}).click();
+    assert.deepEqual(await lastGoal(),editedGoal);
+    await goalOpen({...baseGoal,phase:'blocked',reason:'Needs confirmation',objective:'Edited report'},16);
+    await goalRegion.getByText('Needs confirmation',{exact:true}).waitFor();
+    if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'goal-'+locale+'.png')});
+    await editGoal.click();
+    await goalInput.fill('Old edit');
+    await goalOpen({...baseGoal,id:'replacement',objective:'Replacement'},17);
+    assert(await goalInput.isHidden());
+    await goalRegion.getByText('Replacement',{exact:true}).waitFor();
+    await goalRegion.getByRole('button',{name:locale === 'en'?'Clear goal':'清除目标'}).click();
+    assert.deepEqual((await lastGoal()).input.action,{action:'clear',id:'replacement'});
+    await goalOpen(null,18);
+    assert(await goalRegion.isHidden());
+    assert.equal(await goalStreams(),0);
     const emitJobs = rows => page.evaluate(items => {
       const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
       if (stream.req.input.sources !== 40) throw new Error('Expected a shared projection and job subscription');

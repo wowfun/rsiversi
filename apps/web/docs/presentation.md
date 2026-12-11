@@ -789,6 +789,13 @@ capability badges (`Vision`, `Reasoning`, `Tools`, context window),
 images, and standalone Markdown images.
 
 
+The composer lists commands declaring composer input. When the catalog exposes
+the structured Goal command, its action opens an objective editor in the input
+dock. Creating a Goal authorizes automatic rounds at the Host's configured
+limit unless the user supplies a positive maximum. The editor also lets the
+user raise an exhausted limit without losing charged rounds. A blocked Goal
+shows its reason. The controls use the displayed phase and live activation.
+
 A selected Session command displays its catalog name and invokes its registered
 ID at the catalog revision. Commands accepting files receive the staged file
 references in order. A failed submission preserves the command and its input.

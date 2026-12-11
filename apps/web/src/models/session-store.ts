@@ -342,6 +342,17 @@ export type CommandRevisionWire =
   | { kind: "draft"; revision: number }
   | { kind: "durable"; control_seq: number };
 
+export function uncertainCommandOutcome(error: unknown) {
+  return error instanceof MuxCallError && (error.kind === "outcome_unknown" ||
+    error.kind === "domain" && (error.detail as {code?:string} | null)?.code === "command_outcome_unknown");
+}
+
+export function sameCommandRevision(a: CommandRevisionWire | null, b: CommandRevisionWire | null) {
+  if (a === b) return true;
+  if (a?.kind === "draft") return b?.kind === "draft" && a.revision === b.revision;
+  return a?.kind === "durable" && b?.kind === "durable" && a.control_seq === b.control_seq;
+}
+
 export interface BrowserExportWritable {
   write(data: Uint8Array): Promise<void>;
   close(): Promise<void>;
@@ -2752,7 +2763,9 @@ export class WorkbenchController {
         };
       }>(`/api/v2/${SESSION_API}/session/commands/2/read`, { target: sessionId, input: null }, signal);
       const body = res?.body;
-      const commands: SessionCommandDescriptor[] = (body?.commands ?? []).map(cmd => ({
+      const commands: SessionCommandDescriptor[] = (body?.commands ?? [])
+        .filter(cmd => cmd.composer_input || cmd.id === "rsi.goal.command")
+        .map(cmd => ({
         id: cmd.id,
         name: cmd.name,
         description: cmd.description ?? "",
@@ -2778,10 +2791,8 @@ export class WorkbenchController {
     if (!target || this.store.getSnapshot().activeSessionId !== target) return false;
     const revision = expectedRevision ?? this.#commandRevision;
     const retry = draft.uncertainCommand;
-    const sameCut = retry?.revision === revision || (retry?.revision?.kind === "draft" && revision?.kind === "draft"
-      ? retry.revision.revision === revision.revision : retry?.revision?.kind === "durable" && revision?.kind === "durable"
-        && retry.revision.control_seq === revision.control_seq);
-    const requestId = retry?.target === target && retry.command === command && retry.text === text && sameCut
+    const requestId = retry?.target === target && retry.command === command && retry.text === text
+      && sameCommandRevision(retry.revision, revision)
       && retry.files.length === files.length && files.every((file, i) => file === retry.files[i])
       ? retry.requestId : `cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`;
     try {
@@ -2791,7 +2802,7 @@ export class WorkbenchController {
       });
     } catch (error) {
       let accepted = false;
-      if (error instanceof MuxCallError && error.kind === "outcome_unknown") {
+      if (uncertainCommandOutcome(error)) {
         draft.uncertainCommand = {target, command, text, files, revision, requestId};
         try {
           const status = await this.mux.call<{body:{request_id:string; command:string} | null}>(
@@ -3710,7 +3721,7 @@ export class WorkbenchController {
       });
     } catch (err) {
       let confirmed = false;
-      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
+      if (uncertainCommandOutcome(err)) {
         try {
           const status = await this.mux.call<{body: {request_id: string; command: string} | null}>(
             `/api/v2/${SESSION_API}/session/command-status/1/read`,

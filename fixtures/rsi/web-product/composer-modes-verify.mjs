@@ -59,9 +59,47 @@ try {
   await leave.waitFor({state:'hidden'});
   assert(await prompt.evaluate(el => el === document.activeElement));
   assert.equal(service.provider.requests.length, 1);
+  stage = 'create goal with ongoing work';
+  await prompt.fill('/goal');
+  await page.getByRole('option',{name:/\/goal\b/}).click();
+  const goal = page.getByRole('region',{name:'Goal',exact:true});
+  const editor = goal.getByRole('textbox',{name:'Objective'});
+  const rounds = goal.getByRole('spinbutton',{name:'Maximum automatic rounds'});
+  assert.equal(await rounds.inputValue(), '');
+  await rounds.fill('3');
+  await editor.fill('UI Goal hold: verify keyboard controls');
+  await editor.press('Enter');
+  await page.locator('.rsi-entry-assistant').filter({hasText:'Waiting for fixture release.'}).last().waitFor();
+  await goal.getByRole('button',{name:'Pause',exact:true}).click();
+  service.provider.release('UI Goal hold');
+  await goal.getByText('Paused goal',{exact:true}).waitFor();
+  await page.screenshot({path:join(report,'goal-paused.png')});
+  stage = 'reopen paused goal';
+  await page.setViewportSize({width:1440,height:900});
+  await page.reload();
+  await waitForWorkbench(page);
+  await page.locator(`.rsi-session-item[data-session-id="${id}"]`).click();
+  await goal.getByText('Paused goal',{exact:true}).waitFor();
+  stage = 'edit goal and clear';
+  await goal.getByRole('button',{name:'Edit goal'}).click();
+  assert.equal(await rounds.inputValue(), '3');
+  await rounds.fill('4');
+  await editor.fill('Document the verified outcome');
+  await editor.press('Enter');
+  await goal.getByText('Document the verified outcome',{exact:true}).waitFor();
+  await goal.getByRole('button',{name:'Edit goal'}).click();
+  assert.equal(await rounds.inputValue(), '4');
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({path:join(report,'goal-editor-compact.png')});
+  await goal.getByRole('button',{name:'Cancel',exact:true}).click();
+  await goal.getByRole('button',{name:'Clear goal'}).click();
+  await goal.waitFor({state:'hidden'});
+  assert.equal(service.provider.requests.length, 2);
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,draft_enter_exit:true,
     draft_model_requests:0,published_after_reload:true,compact_keyboard_exit:true,
-    model_requests:service.provider.requests.length},null,2)+'\n');
+    plan_model_requests:1, goal_model_requests:1, goal_paused_reopened_edited_cleared:true,
+    goal_round_limit_created:3,goal_round_limit_after_edit:4},null,2)+'\n');
 } catch (error) {
   console.error('Failed during '+stage);
   throw error;

@@ -140,6 +140,14 @@ mode. The Host owner can leave Plan mode at the displayed revision. Drafts
 observe projections alone. After publication the same stream carries the job
 roster. A changed or disconnected Session releases its observations.
 
+The session input dock shows the objective and phase of an unfinished Goal.
+The projected Goal and its command revision come from the active Session.
+The dock observes live activation while a Goal is visible. A disarmed active
+Goal can be resumed. Pausing lets admitted work settle. Edits use the revision
+at which the editor opened. Changing the Goal or Session releases its editor.
+A lost response keeps the original logical request until its receipt is
+resolved. The Host owns authorization and round allocation.
+
 The Review pane opens the most recently accepted comparison in the active
 conversation. A pending capture shows its status until the user refreshes.
 The pane shows omissions alongside partial file lists. A finished comparison

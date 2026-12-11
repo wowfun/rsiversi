@@ -64,6 +64,7 @@ test("session commands reconcile lost receipts and keep the exact invocation whe
     async call(path, req) {
       if (path.endsWith("/execute-command/3/mutation")) {
         calls.push(req.input);
+        if (mode === "missing") throw new MuxCallError("domain", "Receipt lost", {code:"command_outcome_unknown"});
         throw new MuxCallError("outcome_unknown", "Receipt lost");
       }
       assert(path.endsWith("/command-status/1/read"));

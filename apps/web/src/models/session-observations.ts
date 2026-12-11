@@ -1,7 +1,7 @@
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
-import { SESSION_API, type CommandRevisionWire } from "./session-store.ts";
+import { SESSION_API, sameCommandRevision, type CommandRevisionWire } from "./session-store.ts";
 
 export interface Job {
   id: string;
@@ -19,9 +19,20 @@ export function isActiveJob(status: Job["status"]) {
 
 type Roster = {active: Job[]; finished: Job[]; error?: string};
 type Scope = "draft" | "published" | null;
+export interface SessionGoal {
+  id: string;
+  objective: string;
+  phase: "active" | "paused" | "blocked" | "completed";
+  reason: string | null;
+  allocated_rounds: number;
+  max_rounds: number;
+  reservation: {settlement: {type:string} | null} | null;
+}
+export interface ProjectedGoal { value: SessionGoal; revision: CommandRevisionWire }
+
 type ProjectionFrame = {
   cursor: {kind:"draft"; revision:number} | {kind:"durable"; control_seq:number; fact_seq:number};
-  entries: {producer: string; content: {kind: string; value?: {enabled?: boolean}}}[];
+  entries: {producer: string; content: {kind: string; value?: {enabled?: boolean; goal?: SessionGoal | null}}}[];
 };
 type Frame = {source:"projections";body:ProjectionFrame;stopped?:false}
   | {source:"background_jobs";body:Job[];stopped?:false}
@@ -30,6 +41,7 @@ type Frame = {source:"projections";body:ProjectionFrame;stopped?:false}
 export function observeSession(mux: MuxClient, target: string) {
   const jobs = createStore<Roster | null>(null);
   const plan = createStore<CommandRevisionWire | null>(null);
+  const goal = createStore<ProjectedGoal | null>(null);
   const owner = createStore<boolean | null>(null);
   let ownerRead: AbortController | undefined;
   let scope: Scope = null;
@@ -40,6 +52,7 @@ export function observeSession(mux: MuxClient, target: string) {
     unsubscribe = undefined;
     jobs.setState(null);
     plan.setState(null);
+    goal.setState(null);
     ownerRead?.abort();
     ownerRead = undefined;
     owner.setState(null);
@@ -60,6 +73,7 @@ export function observeSession(mux: MuxClient, target: string) {
     const sources = (1 << 3) | (scope === "published" ? 1 << 5 : 0);
     function failed(error: string) {
       plan.setState(null);
+      goal.setState(null);
       if (scope === "published") failJobs(error);
     }
     try {
@@ -69,12 +83,20 @@ export function observeSession(mux: MuxClient, target: string) {
         {
           onItem: frame => {
             if (frame.source === "projections") {
-              if (frame.stopped) return plan.setState(null);
-              const entry = frame.body.entries.find(item => item.producer === "rsi.plan-policy.view");
-              const cursor = frame.body.cursor;
-              plan.setState(entry?.content.kind === "value" && entry.content.value?.enabled === true
-                ? cursor.kind === "draft" ? cursor : {kind:"durable", control_seq:cursor.control_seq}
-                : null);
+              if (frame.stopped) {
+                plan.setState(null);
+                goal.setState(null);
+                return;
+              }
+              const {cursor, entries} = frame.body;
+              const revision: CommandRevisionWire = cursor.kind === "draft" ? cursor : {kind:"durable", control_seq:cursor.control_seq};
+              const planEntry = entries.find(item => item.producer === "rsi.plan-policy.view");
+              const nextPlan = planEntry?.content.kind === "value" && planEntry.content.value?.enabled ? revision : null;
+              if (!sameCommandRevision(plan.getSnapshot(), nextPlan)) plan.setState(nextPlan);
+              const goalEntry = entries.find(item => item.producer === "rsi.goal.view");
+              const value = goalEntry?.content.kind === "value" ? goalEntry.content.value?.goal : null;
+              if (!value || value.phase === "completed") goal.setState(null);
+              else if (!sameCommandRevision(goal.getSnapshot()?.revision ?? null, revision)) goal.setState({value, revision});
             } else if (frame.stopped) {
               failJobs(t("tasks.jobsStopped"));
             } else {
@@ -91,7 +113,7 @@ export function observeSession(mux: MuxClient, target: string) {
       );
     } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
   }
-  return {target, jobs, plan, owner, requestOwner, retry: connect, dispose: disconnect,
+  return {target, jobs, plan, goal, owner, requestOwner, retry: connect, dispose: disconnect,
     setScope(next: Scope) {
       if (next === scope) return;
       scope = next;

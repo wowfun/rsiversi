@@ -26,6 +26,7 @@ import { createWorkspaceBrowser, displayWorkspaceName, findSidebarControl } from
 import { sidebarPanels } from "./sidebar-panels.ts";
 import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
+import { createGoalBar } from "./goal-bar.ts";
 import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations } from "../models/session-observations.ts";
 import { renderReviewLines } from "./review-lines.ts";
@@ -427,6 +428,10 @@ export function mountWorkbenchApp(
     renderModelOptions();
   });
 
+  const goalBar = createGoalBar(doc, controller.mux, slots, () => promptInput.focus());
+  const inputDock = doc.createElement("div");
+  const showInputDock = slotList<string>(inputDock, slots, "conversation.input.dock",
+    (item, host) => slots.mountContribution(item, host, `input-dock:${item.pluginId}:${item.id}`), "div");
   const composerPluginOutlet = doc.createElement("div");
   composerPluginOutlet.className = "rsi-composer-group";
   const showComposerSlots = slotList<string | null>(composerPluginOutlet, slots, "conversation.composer.toolbar",
@@ -702,7 +707,8 @@ export function mountWorkbenchApp(
       }
     },
     onExecuteBareCommand: (cmd, rev) => {
-      void controller.executeSessionCommand(cmd.id, "", rev);
+      if (cmd.id === "rsi.goal.command" && rev) goalBar.openEditor(rev);
+      else void controller.executeSessionCommand(cmd.id, "", rev);
     },
     onEdited: edited,
   });
@@ -744,7 +750,7 @@ export function mountWorkbenchApp(
   const transcriptArea = doc.createElement("div");
   transcriptArea.className = "rsi-transcript-area";
   transcriptArea.append(transcript, sessionPanel.panel);
-  conversationBody.append(transcriptArea, surfaceStrip, interactionZone, composerForm);
+  conversationBody.append(transcriptArea, surfaceStrip, interactionZone, inputDock, composerForm);
   mainArea.append(topbar, errorBanner, trajectoryTools, conversationBody);
 
   syncStagePanels = () => {
@@ -1468,7 +1474,10 @@ export function mountWorkbenchApp(
   }
   function syncObservations(state: WorkbenchModelState) {
     const scope = state.activeSummary?.draftKind ? "draft" : state.historyLoaded ? "published" : null;
-    observationsFor(state.activeSessionId)?.setScope(state.connected ? scope : null);
+    const current = observationsFor(state.activeSessionId);
+    current?.setScope(state.connected ? scope : null);
+    showInputDock(state.activeSessionId ?? undefined);
+    goalBar.bind(state.connected && scope ? current : undefined);
   }
 
   const renderTopbar = () => {
@@ -3565,6 +3574,7 @@ export function mountWorkbenchApp(
     renderTopbar();
     renderComposerLabels();
     updatePlanMode();
+    goalBar.localize();
     renderModelOptions();
     renderAttachments();
     renderErrorBanner();
@@ -3928,6 +3938,8 @@ export function mountWorkbenchApp(
       unsubscribeObservations?.();
       observations?.dispose();
       planSlot?.dispose();
+      goalBar.dispose();
+      showInputDock(undefined);
       sessionOpenInApp.dispose();
       readPane?.dispose();
       secondaryDispose?.();
