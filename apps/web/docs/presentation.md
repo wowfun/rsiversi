@@ -217,8 +217,10 @@ their disclosure state. Leaving Trajectory clears the query.
 Trajectory presents message records in compact rows labelled by role. Activating
 a row reveals its full message and actions. Tool rows open their existing
 result disclosure. Expanded tool results use recorded output. Shell results
-separate stdout and stderr and show the observed exit or signal. File reads
-show the returned page, searches keep their coverage notes, patch results
+separate stdout and stderr and show the observed exit or signal. A collapsed
+file read names the path from its result. Byte reads use the recorded page
+heading, including its byte range. Expanding either read shows the returned
+page. Searches keep their coverage notes, patch results
 display only the recorded hunks, Web results show the recorded sources, and
 Todo results list their declared states. An unknown tool retains its textual
 or structured result. Opening a result issues no execution, file, or network

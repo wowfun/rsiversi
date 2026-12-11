@@ -3139,7 +3139,7 @@ async function checkToolResults(page, locale) {
     const {entries, viewMode} = store.getSnapshot();
     const tools = [
       ['bash', {stdout:{text:'compiled 2 files'}, stderr:{text:'missing export',truncated:true}, exit_code:2}],
-      ['file_read', {path:'src/index.ts',has_more:true}, 'File "src/index.ts", bytes 0–12\nexport {};'],
+      ['file_read', {path_hex:'7372632f696e6465782e7473',has_more:true}, 'File "src/index.ts", bytes 0..12/24 (fresh snapshot)\nexport {};'],
       ['grep', {matches:2}, 'src/index.ts:1:export\nsrc/main.ts:3:export\nCoverage: tracked files'],
       ['apply_patch', {effects:[{path:'main.ts'},{path:'build.dat'}],evidence:{version:1,omitted:true,
         diffs:[{effect:0,unified_diff:'@@ -1 +1 @@\n-old\n+new'}]}}],
@@ -3199,6 +3199,7 @@ async function checkToolResults(page, locale) {
     await page.evaluate(() => window.__toolProbe.remove());
     await shell.waitFor();
     await close(0);
+    assert.equal(await details(1).locator('summary bdi').textContent(),'File "src/index.ts", bytes 0..12/24 (fresh snapshot)');
     const read = await open(1);
     assert.equal(await read.locator('pre').innerText(),'export {};');
     assert.match(await read.innerText(), zh ? /本页之后/ : /More bytes/);
@@ -3228,12 +3229,12 @@ async function checkToolResults(page, locale) {
     assert.deepEqual(external, []);
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
-      const entry = (id, toolName, subcall) => ({id, effectId:id, turnId:'nested-turn', role:'tool',
-        toolName, subcall, text:'', toolResult:{value:{},content:[],is_error:false}});
+      const entry = (id, toolName, subcall, path) => ({id, effectId:id, turnId:'nested-turn', role:'tool',
+        toolName, subcall, text:'', toolResult:{value:path ? {path} : {},content:[],is_error:false}});
       store.setState(s => ({...s,viewMode:'chat',entries:[
         {id:'nested-user',turnId:'nested-turn',role:'user',text:'Read both files'},
-        entry('later-child','file_read',{parent_effect_id:'coordinator',ordinal:2}),
-        entry('earlier-child','grep',{parent_effect_id:'coordinator',ordinal:1}),
+        entry('later-child','read',{parent_effect_id:'coordinator',ordinal:2},'b.txt'),
+        entry('earlier-child','read',{parent_effect_id:'coordinator',ordinal:1},'a.txt'),
         entry('coordinator','run_code'),
         {id:'nested-answer',turnId:'nested-turn',role:'assistant',text:'Both files read.'},
       ]}));
@@ -3250,6 +3251,7 @@ async function checkToolResults(page, locale) {
     const children = page.locator('.rsi-subcall');
     await children.first().waitFor();
     assert.deepEqual(await children.evaluateAll(rows => rows.map(row => row.dataset.entryId)), ['earlier-child','later-child']);
+    assert.deepEqual(await children.locator('summary bdi').allTextContents(), ['a.txt','b.txt']);
     assert(await group.evaluate(el => el === document.activeElement));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'nested-calls-'+locale+'.png')});
     await group.press('Space');

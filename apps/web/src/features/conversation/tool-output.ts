@@ -47,14 +47,8 @@ export function renderToolOutput(doc: Document, entry: ConversationEntry): HTMLE
       if (!value || entry.isError) break;
       const page = recordedText();
       if (!page) break;
-      if (entry.toolName === "file_read" && page.includes("\n")) {
-        const split = page.indexOf("\n");
-        text("strong", page.slice(0, split));
-        text("pre", page.slice(split + 1));
-      } else {
-        if (typeof value.path === "string") text("strong", value.path);
-        text("pre", page);
-      }
+      const split = entry.toolName === "file_read" && page.startsWith('File "') ? page.indexOf("\n") : -1;
+      text("pre", split >= 0 ? page.slice(split + 1) : page);
       if (entry.toolName === "file_read" && value.has_more) text("p", t("tool.readMore"));
       break;
     }
@@ -138,6 +132,23 @@ export function createToolDisclosure(doc: Document, entry: ConversationEntry, ow
   const summary = doc.createElement("summary");
   summary.textContent = entry.toolName || t("tool.result");
   if (entry.isError) summary.append(" · ", t("tool.failed"));
+  else if (name === "read" || name === "file_read") {
+    let label: unknown;
+    if (name === "read") label = record(entry.toolResult?.value)?.path;
+    else {
+      const content = entry.toolResult?.content;
+      const first = Array.isArray(content) ? content[0] : undefined;
+      if (first?.type === "text" && typeof first.text === "string" && first.text.startsWith('File "')) {
+        const end = first.text.indexOf("\n");
+        if (end > 0) label = first.text.slice(0, end);
+      }
+    }
+    if (typeof label === "string" && label) {
+      const path = doc.createElement("bdi");
+      path.textContent = path.title = label;
+      summary.append(" · ", path);
+    }
+  }
   if (name === "bash" || name === "pwsh") {
     const value = record(entry.toolResult?.value);
     if (typeof value?.exit_code === "number") summary.append(" · ", t("tool.exit", {code: value.exit_code}));
