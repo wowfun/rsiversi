@@ -671,6 +671,7 @@ window.__E2E__ = {
     await checkToolApproval(page, locale);
     await checkClosedReview(page, locale);
     await checkToolResults(page, locale);
+    await checkWorkspaceDockStyle(page, locale);
     await checkPromptRecall(page);
     await checkComposerSubmission(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
@@ -3130,6 +3131,52 @@ async function checkComposerSubmission(context, origin, locale) {
     assert(await stop.isHidden());
   } finally {
     await page.close();
+  }
+}
+
+async function checkWorkspaceDockStyle(page, locale) {
+  const saved = await page.evaluate(() => {
+    const {mountedWorkspacePlugins,liveSurfaces} = window.__E2E__.controller.store.getSnapshot();
+    return {mountedWorkspacePlugins,liveSurfaces};
+  });
+  const setStyle = color => page.evaluate(color => {
+    const {store} = window.__E2E__.controller;
+    const {activeWorkspaceId} = store.getSnapshot();
+    if (!activeWorkspaceId) throw Error('Expected an active workspace');
+    store.setState(s => ({...s,mountedWorkspacePlugins:[{
+      workspace_id:activeWorkspaceId,plugin_id:'style-preview',slot:'right_dock_tab',
+      content_sha256:(color === 'green' ? 'a' : 'b').repeat(64),
+      payload:{kind:'sandbox_esm', title:'Notes preview', capabilities:[],
+        module_js:'export function render(root) { const note = document.createElement("p"); note.textContent = "Published notes"; root.append(note); }',
+        style_css:'p { color: '+color+'; }'},
+    }]}));
+  },color);
+  try {
+    await setStyle('green');
+    const card = page.locator('[data-surface-id="style-preview"]');
+    const note = card.frameLocator('iframe').getByText('Published notes', {exact:true});
+    await note.waitFor();
+    assert.equal(await note.evaluate(el => getComputedStyle(el).color), 'rgb(0, 128, 0)');
+    await setStyle('blue');
+    await page.waitForFunction(() => document.querySelector('[data-surface-id="style-preview"]')?.dataset.surfaceRevision === 'b'.repeat(64));
+    await note.waitFor();
+    assert.equal(await note.evaluate(el => getComputedStyle(el).color), 'rgb(0, 0, 255)');
+    if (process.env.RSI_WEB_REPORT) await card.screenshot({path:join(process.env.RSI_WEB_REPORT,'workspace-style-'+locale+'.png')});
+    const publish = revision => page.evaluate(revision => {
+      const {store} = window.__E2E__.controller;
+      store.setState(s => ({...s, liveSurfaces:[{surface_id:'run-status',slot:'right_dock_tab',revision,
+        payload:{kind:'sandbox_esm', title:'Run status', capabilities:[],props:{revision},
+          module_js:'export function render(root,api,props) { let n = 0; const write = p => { root.textContent = "Revision " + p.revision + " / updates " + n; }; write(props); return {update(p){ n++; write(p); }}; }'},
+      }]}));
+    },revision);
+    await publish(1);
+    const live = page.locator('[data-surface-id="run-status"]').frameLocator('iframe');
+    await live.getByText('Revision 1 / updates 0',{exact:true}).waitFor();
+    await publish(1);
+    await publish(2);
+    await live.getByText('Revision 2 / updates 1',{exact:true}).waitFor();
+  } finally {
+    await page.evaluate(previous => window.__E2E__.controller.store.setState(s => ({...s,...previous})),saved);
   }
 }
 

@@ -243,6 +243,13 @@ Reconnecting observers send their `displayed_revision` and
 
 ## Opaque-origin `/plugin-sandbox.html` execution frames
 
+An approved workspace plugin mounts under its Host-supplied content digest. A new
+approval replaces its dock or transcript instance even when only its stylesheet
+changed. The workbench compares the digest without scanning the module source.
+For a live Session surface, an unchanged published revision keeps its frame.
+A new revision with the same module, title and capabilities can update the
+existing frame's properties and style. A theme change also updates the frame.
+
 Ephemeral `sandbox_esm` [`SessionSurfaces`](../../../crates/rsi/session-surfaces/README.md)
 mount `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" src="/plugin-sandbox.html#instance=<id>&nonce=<128bit_hex>">`
 under `DocumentPolicy::SandboxLocal` (`Origin === "null"`, `connect-src 'none'`,

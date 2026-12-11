@@ -383,3 +383,71 @@ test("closing or unmounting a focused surface restores keyboard focus and invali
     globalThis.document = origDoc;
   }
 });
+
+async function dockSurfaceProbe(state, check) {
+  const { SlotRegistry } = await import("../src/kernel/slots.ts");
+  const { createSessionSurfacesCoordinator } = await import("../src/plugins/session-surfaces-view.ts");
+  const slots = new SlotRegistry();
+  slots.setActiveSession(state.activeSessionId);
+  const doc = { documentElement: { dataset: { theme: "light" } } };
+  const previous = globalThis.document;
+  globalThis.document = doc;
+  const coordinator = createSessionSurfacesCoordinator({
+    doc, stripRoot:{}, slots, dock:createDockStore(1440), bridge:{},
+    controller:{store:{getSnapshot:() => state},setup:{store:{getSnapshot:() => ({allowed:true})}}},
+  });
+  try {
+    check(coordinator.sync, id => slots.contributionsFor("sidebar.right.tab").find(item => item.id === id));
+  } finally {
+    coordinator.dispose();
+    globalThis.document = previous;
+  }
+}
+
+test("an approved stylesheet change replaces a workspace dock generation with the same module", async () => {
+  let moduleReads = 0;
+  const plugin = (digest, color) => ({
+    workspace_id:"ws_notes", plugin_id:"notes", slot:"right_dock_tab", content_sha256:digest.repeat(64),
+    payload:{kind:"sandbox_esm", title:"Notes", style_css:"p { color: " + color + "; }",
+      get module_js() { moduleReads++; return "export default () => {}"; }},
+  });
+  const state = {activeWorkspaceId:"ws_notes", activeSessionId:null, liveSurfaces:[],
+    mountedWorkspacePlugins:[plugin("a","green")]};
+  await dockSurfaceProbe(state, (sync, entry) => {
+    sync();
+    const initial = entry("notes");
+    assert.ok(initial);
+    sync();
+    assert.equal(entry("notes"), initial);
+    state.mountedWorkspacePlugins = [plugin("b","blue")];
+    sync();
+    assert.notEqual(entry("notes").pluginGenerationId, initial.pluginGenerationId);
+    assert.equal(moduleReads, 0);
+  });
+});
+
+test("a Session dock compares module contents only across published revisions", async () => {
+  let reads = 0;
+  const surface = (revision, module) => ({
+    surface_id:"review", slot:"right_dock_tab", revision, payload:{kind:"sandbox_esm",title:"Review",
+      get module_js() { reads++; return module; }, props:{revision}, capabilities:[]},
+  });
+  const state = {activeWorkspaceId:null, activeSessionId:"reviewer", mountedWorkspacePlugins:[],
+    liveSurfaces:[surface(1,"original")]};
+  await dockSurfaceProbe(state, (sync, entry) => {
+    sync();
+    const initial = entry("review");
+    assert.ok(initial);
+    sync();
+    assert.equal(reads, 0);
+    state.liveSurfaces = [surface(2,"original")];
+    sync();
+    assert.equal(entry("review"), initial);
+    const compared = reads;
+    sync();
+    assert.equal(reads, compared);
+    state.liveSurfaces = [surface(3,"replacement")];
+    sync();
+    assert.notEqual(entry("review").pluginGenerationId, initial.pluginGenerationId);
+  });
+});
