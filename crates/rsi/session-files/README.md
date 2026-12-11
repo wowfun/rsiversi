@@ -141,6 +141,8 @@ revoked:
   workspace-relative regular file (`<= 16 MiB`) inside its retained parent
   directory handle, optionally enforcing `expected_version` against the opened
   `FileStamp`-derived opaque version token (`VersionMismatch` if changed).
+  It includes the complete native modification and status-change timestamps,
+  opened file identity and length.
   Refuses `SandboxMode::ReadOnly` sessions, symlinks, and non-regular targets.
 - `files/rename/1` (`Data` / `Mutation`): atomically moves/renames a
   workspace-relative regular file or directory across retained parent directory

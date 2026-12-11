@@ -200,16 +200,29 @@ pub struct DeleteEntryReceipt {
     pub path: String,
 }
 
-/// Compact, ceremony-free opaque version string derived directly from OS `FileStamp` metadata.
+/// Opaque version from the complete opened-file stamp.
 pub(crate) fn stamp_version(stamp: &FileStamp) -> String {
     format!(
-        "{:x}:{:x}:{:x}:{:x}:{}",
+        "{:x}:{:x}:{:x}:{:x}:{:x}:{}",
         stamp.len,
         stamp.modified.0,
         stamp.modified.1,
         stamp.changed.0,
+        stamp.changed.1,
         hex::encode(stamp.file_id)
     )
+}
+
+#[test]
+fn same_length_files_with_distinct_subsecond_status_changes_have_distinct_versions() {
+    let earlier = FileStamp {
+        len: 4,
+        modified: (100, 0),
+        changed: (101, 20),
+        file_id: [3; 24],
+    };
+    let later = FileStamp { changed: (101, 21), ..earlier };
+    assert_ne!(stamp_version(&earlier), stamp_version(&later));
 }
 
 /// Validates a `/`-separated workspace-relative path and returns its normal path segments.
