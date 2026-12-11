@@ -160,3 +160,22 @@ Each sub-mode records five timed samples after warm-up, verifies rendered
 work-equivalence assertions, and must independently meet the 10× feature target.
 A separate instrumented pass observes the workspace directory tree and
 file-read interaction (Lifecycle 6).
+
+Use `--conversation-scale --binary PATH --assets DIRECTORY` to measure large
+conversation process folding and high-volume live streaming across four
+independently gated sub-modes (`fold_compact`, `fold_standard`, `fold_verbose`,
+and `stream_100k`) in both products. The folding workload uses a deterministic
+200-turn, `>= 500,000`-character corpus with reasoning and tool steps, loads all
+200 turns before timing, asserts boundary Turn 1 / Turn 200 content and target
+disclosure equivalence, and times mode switching (`Compact`, `Standard`,
+`Verbose`) through settled DOM layout and hit-test verification. The streaming
+workload streams deterministic `100,000`-character structured Markdown replies
+over loopback HTTP SSE (`TCP_NODELAY`) and times send-to-settled completion with
+a post-timing comparison of the current reply. All visible Markdown text must
+match the source in order after normalizing layout whitespace, and the current
+reply must contain exactly one code block with the complete original code.
+Timers retain the observed duration, including zero when an operation resolves
+within the clock resolution. Each scale sub-mode requires five positive, finite
+timing samples from each product and a successful work-equivalence check on
+both sides. Separate instrumented runs cover Lifecycle 3 (live streaming)
+and Lifecycle 4 (200-turn process folding).
