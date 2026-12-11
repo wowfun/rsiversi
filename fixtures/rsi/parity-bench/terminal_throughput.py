@@ -7,17 +7,7 @@ import sys
 import tempfile
 
 from process_family import prepare_home
-
-CEREMONY_CATEGORIES = (
-    "locking",
-    "fingerprinting",
-    "hashing",
-    "serialization",
-    "encoding",
-    "verification",
-    "counting",
-    "budgets",
-)
+from paired_evidence import evaluate_lifecycle, sample_median
 
 
 def _run_pass(directory, product, reference_home, reference, binary, assets, report, *, ceremony=False, screenshots=False):
@@ -63,25 +53,19 @@ def benchmark(directory, reference, binary, assets, screenshots):
                 ceremony=True, screenshots=False,
             )
 
-    med_1m = {p: median(runs[p]["samples_1mib_ms"]) for p in ("native", "reference")}
-    med_5m = {p: median(runs[p]["samples_5mib_ms"]) for p in ("native", "reference")}
-    ratio_1m = med_1m["reference"] / med_1m["native"]
-    ratio_5m = med_5m["reference"] / med_5m["native"]
+    return evaluate_report(runs, ceremony_runs)
+
+
+def evaluate_report(runs, ceremony_runs):
+    med_1m = {p: sample_median(runs[p].get("samples_1mib_ms")) for p in ("native", "reference")}
+    med_5m = {p: sample_median(runs[p].get("samples_5mib_ms")) for p in ("native", "reference")}
+    ratio_1m = med_1m["reference"] / med_1m["native"] if all(med_1m.values()) else None
+    ratio_5m = med_5m["reference"] / med_5m["native"] if all(med_5m.values()) else None
 
     screen_equal_1m = runs["native"]["lines_1mib"] == runs["reference"]["lines_1mib"]
     screen_equal_5m = runs["native"]["lines_5mib"] == runs["reference"]["lines_5mib"]
 
-    native_ceremony = ceremony_runs["native"]["ceremony"]
-    ref_ceremony = ceremony_runs["reference"]["ceremony"]
-    ceremony_checks = {}
-    for cat in CEREMONY_CATEGORIES:
-        n_val = native_ceremony.get(cat)
-        r_val = ref_ceremony.get(cat)
-        ok = isinstance(n_val, (int, float)) and isinstance(r_val, (int, float)) and (
-            (n_val == 0) if r_val == 0 else (n_val <= r_val)
-        )
-        ceremony_checks[cat] = {"native": n_val, "reference": r_val, "passed": ok}
-    ceremony_passed = all(row["passed"] for row in ceremony_checks.values())
+    ceremony_checks, ceremony_passed = evaluate_lifecycle(ceremony_runs, "terminal")
 
     diagnostics = {}
     drv_1m = {}
@@ -96,17 +80,17 @@ def benchmark(directory, reference, binary, assets, screenshots):
     if drv_1m:
         diagnostics["driver_write_median_1mib_ms"] = drv_1m
         diagnostics["post_write_overhead_1mib_ms"] = {
-            p: max(0.0, med_1m[p] - drv_1m[p]) for p in drv_1m
+            p: max(0.0, med_1m[p] - drv_1m[p]) for p in drv_1m if med_1m[p] is not None
         }
     if drv_5m:
         diagnostics["driver_write_median_5mib_ms"] = drv_5m
         diagnostics["post_write_overhead_5mib_ms"] = {
-            p: max(0.0, med_5m[p] - drv_5m[p]) for p in drv_5m
+            p: max(0.0, med_5m[p] - drv_5m[p]) for p in drv_5m if med_5m[p] is not None
         }
 
     passed = (
-        ratio_1m >= 10.0
-        and ratio_5m >= 10.0
+        ratio_1m is not None and ratio_1m >= 10.0
+        and ratio_5m is not None and ratio_5m >= 10.0
         and screen_equal_1m
         and screen_equal_5m
         and ceremony_passed

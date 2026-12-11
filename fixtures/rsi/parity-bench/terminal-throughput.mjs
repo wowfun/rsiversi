@@ -16,7 +16,7 @@ import {
 import { messagesProvider } from './messages-provider.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
-import { instrumentBrowserOperations } from './browser-operations.mjs';
+import { instrumentBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
@@ -171,27 +171,6 @@ async function stageWorkspaceFixtures(workspace) {
   await writeFile(join(workspace, 'pty-driver.mjs'), PTY_DRIVER_MJS, 'utf8');
 }
 
-function instrumentExtraCeremony() {
-  if (window !== window.top) return;
-  const extra = { atob: 0, btoa: 0, sha256: 0 };
-  const origAtob = globalThis.atob;
-  if (typeof origAtob === 'function') {
-    globalThis.atob = function (...args) { extra.atob++; return origAtob.apply(this, args); };
-  }
-  const origBtoa = globalThis.btoa;
-  if (typeof origBtoa === 'function') {
-    globalThis.btoa = function (...args) { extra.btoa++; return origBtoa.apply(this, args); };
-  }
-  Object.defineProperty(window, '__rsiBenchmarkExtraCeremony', {
-    value() {
-      const snap = { ...extra };
-      extra.atob = 0;
-      extra.btoa = 0;
-      return snap;
-    },
-  });
-}
-
 function readTerminalLinesInPage(isNative) {
   const selector = isNative ? '.rsi-terminal-view .rsi-term-row' : '.xterm-rows > div';
   const rows = Array.from(document.querySelectorAll(selector));
@@ -333,27 +312,6 @@ async function measureBurst(page, isNative, mode, tag) {
   return { elapsedMs, lines };
 }
 
-function summarizeCeremony(baseCalls, extraCalls) {
-  const n = value => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
-  const digest = n(baseCalls['SubtleCrypto.digest']);
-  return {
-    locking: n(baseCalls['LockManager.request']),
-    fingerprinting: digest,
-    hashing: digest,
-    serialization: n(baseCalls['JSON.parse']) + n(baseCalls['JSON.stringify']),
-    encoding:
-      n(baseCalls['TextEncoder.encode']) +
-      n(baseCalls['TextEncoder.encodeInto']) +
-      n(baseCalls['TextDecoder.decode']) +
-      n(extraCalls.atob) +
-      n(extraCalls.btoa),
-    verification: 0,
-    counting: n(baseCalls['WebSocket.send']),
-    budgets: n(baseCalls['Storage.setItem']) + n(baseCalls['IDBFactory.open']),
-    raw: { ...baseCalls, ...extraCalls },
-  };
-}
-
 async function runNative(page) {
   const service = await startService({ binary, assets, report, localWeb: true });
   let failure;
@@ -383,10 +341,7 @@ async function runNative(page) {
     await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
 
     if (ceremonyOnly) {
-      await page.evaluate(() => {
-        window.__rsiBenchmarkReadCalls();
-        window.__rsiBenchmarkExtraCeremony();
-      });
+      await readBrowserCalls(page);
     }
 
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
@@ -408,10 +363,7 @@ async function runNative(page) {
     if (ceremonyOnly) {
       await page.locator('button[data-action="close-terminal"]').click();
       await page.locator('button[data-action="open-terminal"]').waitFor({ state: 'visible' });
-      result.ceremony = summarizeCeremony(
-        await page.evaluate(() => window.__rsiBenchmarkReadCalls()),
-        await page.evaluate(() => window.__rsiBenchmarkExtraCeremony()),
-      );
+      result.browser_calls = await readBrowserCalls(page);
     }
     return result;
   } catch (error) {
@@ -465,10 +417,7 @@ async function runReference(page) {
     await page.getByText('Reviewed: ' + seedPrompt, { exact: true }).last().waitFor();
 
     if (ceremonyOnly) {
-      await page.evaluate(() => {
-        window.__rsiBenchmarkReadCalls();
-        window.__rsiBenchmarkExtraCeremony();
-      });
+      await readBrowserCalls(page);
     }
 
     await page.getByRole('button', { name: 'Open right sidebar', exact: true }).click();
@@ -492,10 +441,7 @@ async function runReference(page) {
     }
     if (captureScreenshots) await page.screenshot({ path: join(report, 'terminal.png') });
     if (ceremonyOnly) {
-      result.ceremony = summarizeCeremony(
-        await page.evaluate(() => window.__rsiBenchmarkReadCalls()),
-        await page.evaluate(() => window.__rsiBenchmarkExtraCeremony()),
-      );
+      result.browser_calls = await readBrowserCalls(page);
     }
     return result;
   } catch (error) {
@@ -548,8 +494,7 @@ try {
     viewport: { width: 1440, height: 900 },
   });
   if (ceremonyOnly) {
-    await context.addInitScript(instrumentBrowserOperations);
-    await context.addInitScript(instrumentExtraCeremony);
+    await context.addInitScript(instrumentBrowserOperations, true);
   }
   const page = await context.newPage();
   page.setDefaultTimeout(45_000);

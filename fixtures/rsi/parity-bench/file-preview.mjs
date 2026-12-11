@@ -19,7 +19,7 @@ import {
 } from '../web-product/workbench-browser.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
-import { instrumentBrowserOperations } from './browser-operations.mjs';
+import { instrumentBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const { strToU8, zipSync, zlibSync } = createRequire(new URL('../../../apps/web/package.json', import.meta.url))('fflate');
@@ -556,48 +556,6 @@ function mutateDiffTargetSync(workspace) {
 
 /* ---------- Ceremony Instrumentation Helpers (Separated Pass Only) ---------- */
 
-function instrumentExtraCeremony() {
-  if (window !== window.top) return;
-  const extra = { atob: 0, btoa: 0 };
-  const origAtob = globalThis.atob;
-  if (typeof origAtob === 'function') {
-    globalThis.atob = function (...args) { extra.atob++; return origAtob.apply(this, args); };
-  }
-  const origBtoa = globalThis.btoa;
-  if (typeof origBtoa === 'function') {
-    globalThis.btoa = function (...args) { extra.btoa++; return origBtoa.apply(this, args); };
-  }
-  Object.defineProperty(window, '__rsiBenchmarkExtraCeremony', {
-    value() {
-      const snap = { ...extra };
-      extra.atob = 0;
-      extra.btoa = 0;
-      return snap;
-    },
-  });
-}
-
-function summarizeCeremony(baseCalls, extraCalls) {
-  const n = value => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
-  const digest = n(baseCalls['SubtleCrypto.digest']);
-  return {
-    locking: n(baseCalls['LockManager.request']),
-    fingerprinting: digest,
-    hashing: digest,
-    serialization: n(baseCalls['JSON.parse']) + n(baseCalls['JSON.stringify']),
-    encoding:
-      n(baseCalls['TextEncoder.encode']) +
-      n(baseCalls['TextEncoder.encodeInto']) +
-      n(baseCalls['TextDecoder.decode']) +
-      n(extraCalls.atob) +
-      n(extraCalls.btoa),
-    verification: 0,
-    counting: n(baseCalls['WebSocket.send']),
-    budgets: n(baseCalls['Storage.setItem']) + n(baseCalls['IDBFactory.open']),
-    raw: { ...baseCalls, ...extraCalls },
-  };
-}
-
 async function armInBrowserTimer(page, kind, arg) {
   await page.evaluate(
     ({ kind, arg }) => {
@@ -806,10 +764,7 @@ async function runNative(page) {
     await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
 
     if (ceremonyOnly) {
-      await page.evaluate(() => {
-        window.__rsiBenchmarkReadCalls();
-        window.__rsiBenchmarkExtraCeremony();
-      });
+      await readBrowserCalls(page);
       await chooseConversationAction(page, 'button[data-dock-tab="files"]');
       const panel = page.locator('.rsi-file-preview');
       const closePreview = panel.getByRole('button', { name: 'Close file preview', exact: true });
@@ -821,10 +776,7 @@ async function runNative(page) {
       await closePreview.click();
       return {
         mode: 'ceremony',
-        ceremony: summarizeCeremony(
-          await page.evaluate(() => window.__rsiBenchmarkReadCalls()),
-          await page.evaluate(() => window.__rsiBenchmarkExtraCeremony()),
-        ),
+        browser_calls: await readBrowserCalls(page),
       };
     }
 
@@ -1233,10 +1185,7 @@ async function runReference(page) {
     await page.getByText('Reviewed: ' + seedPrompt, { exact: true }).last().waitFor();
 
     if (ceremonyOnly) {
-      await page.evaluate(() => {
-        window.__rsiBenchmarkReadCalls();
-        window.__rsiBenchmarkExtraCeremony();
-      });
+      await readBrowserCalls(page);
       await ensureReferenceFilesTree(page);
       await page.locator('[data-files-body]').getByText('engine-0.ts', { exact: true }).first().click();
       assert(await waitReferenceFormatReady(page, 'code', 0), 'reference ceremony code preview must render');
@@ -1247,10 +1196,7 @@ async function runReference(page) {
       await closeReferenceActiveTab(page);
       return {
         mode: 'ceremony',
-        ceremony: summarizeCeremony(
-          await page.evaluate(() => window.__rsiBenchmarkReadCalls()),
-          await page.evaluate(() => window.__rsiBenchmarkExtraCeremony()),
-        ),
+        browser_calls: await readBrowserCalls(page),
       };
     }
 
@@ -1372,8 +1318,7 @@ try {
     viewport: { width: 1440, height: 900 },
   });
   if (ceremonyOnly) {
-    await context.addInitScript(instrumentBrowserOperations);
-    await context.addInitScript(instrumentExtraCeremony);
+    await context.addInitScript(instrumentBrowserOperations, true);
   }
   const page = await context.newPage();
   page.setDefaultTimeout(45_000);

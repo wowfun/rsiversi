@@ -132,6 +132,11 @@ workers, frames and Host processes are outside these counters. The report
 keeps individual platform API counts and records unavailable APIs as null.
 These instrumented runs have no elapsed-time acceptance result.
 
+Instrumented workloads report observed top-document API calls as diagnostics.
+Formal lifecycle counts include the Host, frames, workers and native operations.
+Only `lifecycle_totals` from complete instrumentation enter the formal grid.
+A missing cell is `unknown` and fails the ceremony gate. Raw browser API observations alone cannot establish a lifecycle total.
+
 Use `--terminal-throughput --binary PATH --assets DIRECTORY` to measure live
 interactive PTY-to-paint latency across deterministic `1 MiB` (`1,048,576 B`)
 and `5 MiB` (`5,242,880 B`) ANSI, UTF-8, and CJK double-width streams in both
@@ -139,9 +144,7 @@ products. Each product runs an identical workspace-staged PTY emitter inside its
 live interactive shell so OS shell prompts do not skew the rendered viewport.
 Both `1 MiB` and `5 MiB` sub-modes are independently gated against the 10×
 feature target (five timed samples after warm-up) and must produce identical
-final visible screen lines across both products. A separate instrumented pass
-records browser ceremony counts across the eight tracked categories without
-affecting timing samples. After receiving `"quit"` (outside all timed bursts),
+final visible screen lines across both products. A separate pass records top-document API calls. After receiving `"quit"` (outside all timed bursts),
 the staged PTY emitter writes `driver-timings.json` with per-sample in-driver
 `stdout.write` durations (`WriteConsoleW` on Windows ConPTY or `write(1)` on
 POSIX PTY), which `terminal_throughput.py` surfaces under `diagnostics`
@@ -155,6 +158,5 @@ sub-modes (`unified_diff`, `split_diff`, `pdf`, `xlsx`, `docx`, `markdown`, and
 `code`) in both products against the same deterministic staged workspace corpus.
 Each sub-mode records five timed samples after warm-up, verifies rendered
 work-equivalence assertions, and must independently meet the 10× feature target.
-A strictly separated `--ceremony` pass records Lifecycle 6 (workspace directory
-tree and file read) counts across all eight ceremony categories without
-affecting timing samples.
+A separate instrumented pass observes the workspace directory tree and
+file-read interaction (Lifecycle 6).
