@@ -1,9 +1,37 @@
 use super::{
-    ApiError, Arc, BoxFuture, CallOrigin, Document, DocumentChange, Navigation, Result, SessionId,
-    WorkspaceAccount, WorkspaceError, WorkspaceId,
+    ApiError, Arc, BoxFuture, CallOrigin, Document, DocumentChange, ExecutionCoordinates,
+    Navigation, Result, SessionId, WorkspaceAccount, WorkspaceError, WorkspaceId,
 };
 use futures_util::StreamExt;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+type MetadataAdmission = (
+    rsi_execution::ExecutionOperation,
+    Option<tokio_util::sync::CancellationToken>,
+);
+
+pub(super) struct PendingAttach {
+    workspace: WorkspaceId,
+    coordinates: ExecutionCoordinates,
+    session: SessionId,
+    admission: MetadataAdmission,
+    reply: tokio::sync::oneshot::Sender<Result<()>>,
+}
+
+impl std::fmt::Debug for PendingAttach {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingAttach")
+            .field("workspace", &self.workspace)
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PendingAttach {
+    fn fail(self, error: ApiError) {
+        let _ = self.reply.send(Err(error));
+    }
+}
 
 /// Account and partition metadata for an already authorized Session header.
 #[derive(Clone, Debug, Default)]
@@ -280,7 +308,10 @@ impl Navigation {
             .is_some_and(|account| account.members.contains(session))
     }
 
-    /// Attaches an authorized durable Session to the registration for its execution directory.
+    /// Enrolls the Session in the registration for its execution directory.
+    ///
+    /// # Panics
+    /// The accepted task panics if a prior task poisoned the attachment queue.
     pub fn attach_workspace_session(
         self: &Arc<Self>,
         origin: CallOrigin,
@@ -289,63 +320,142 @@ impl Navigation {
     ) -> Result<BoxFuture<'static, Result<()>>> {
         self.run_mutation(move |owner| {
             Box::pin(async move {
-                let _writer = owner
-                    .writer
-                    .acquire()
-                    .await
-                    .map_err(|_| ApiError::ShuttingDown)?;
                 let header = owner
                     .metadata_header(&session)
                     .await?
                     .ok_or(ApiError::Unavailable)?;
-                let _admission = owner.admit_metadata(&header, &origin)?;
-                let registration =
-                    owner
-                        .workspace
-                        .get(&workspace)
+                let admission = owner.admit_metadata(&header, &origin)?;
+                let (reply, result) = tokio::sync::oneshot::channel();
+                let first = {
+                    let mut pending = owner
+                        .pending_attaches
+                        .lock()
+                        .expect("attachment queue poisoned");
+                    let first = pending.is_empty();
+                    pending.push(PendingAttach {
+                        workspace,
+                        coordinates: header.coordinates().clone(),
+                        session,
+                        admission,
+                        reply,
+                    });
+                    first
+                };
+                if first {
+                    let permit = owner.writer.acquire().await;
+                    let batch = std::mem::take(
+                        &mut *owner
+                            .pending_attaches
+                            .lock()
+                            .expect("attachment queue poisoned"),
+                    );
+                    match permit {
+                        Ok(_permit) => owner.commit_attaches(batch).await,
+                        Err(_) => {
+                            for item in batch {
+                                item.fail(ApiError::ShuttingDown);
+                            }
+                        }
+                    }
+                }
+                result.await.unwrap_or(Err(ApiError::ShuttingDown))
+            })
+        })
+    }
+
+    async fn commit_attaches(&self, batch: Vec<PendingAttach>) {
+        let current = self.document();
+        let mut membership: HashMap<_, _> = batch
+            .iter()
+            .map(|item| (item.session.clone(), None))
+            .collect();
+        for (workspace, account) in &current.workspace_orders {
+            for session in &account.members {
+                if let Some(former) = membership.get_mut(session) {
+                    *former = Some(workspace.clone());
+                }
+            }
+        }
+
+        let mut registrations = HashMap::new();
+        let mut orders: BTreeMap<WorkspaceId, VecDeque<SessionId>> = BTreeMap::new();
+        let order = |id: &WorkspaceId| {
+            current
+                .workspace_orders
+                .get(id)
+                .map_or_else(VecDeque::new, |record| record.members.clone().into())
+        };
+        let mut count = current.counts.order_members;
+        let mut accepted = Vec::with_capacity(batch.len());
+        for item in batch {
+            let registration = match registrations.entry(item.workspace.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                    self.workspace
+                        .get(&item.workspace)
                         .await
+                        .map(|record| record.coordinates)
                         .map_err(|error| match error {
                             WorkspaceError::Unknown(_) => {
                                 ApiError::Invalid("unknown Workspace".into())
                             }
                             _ => ApiError::Unavailable,
-                        })?;
-                if registration.coordinates != *header.coordinates() {
-                    return Err(ApiError::Invalid(
+                        }),
+                ),
+            };
+            match registration {
+                Err(error) => {
+                    item.fail(error.clone());
+                    continue;
+                }
+                Ok(coordinates) if *coordinates != item.coordinates => {
+                    item.fail(ApiError::Invalid(
                         "Session belongs to another directory".into(),
                     ));
+                    continue;
                 }
-                let current = owner.document();
-                let members = current
-                    .workspace_orders
-                    .get(&workspace)
-                    .map_or(&[][..], |row| row.members.as_slice());
-                if members.contains(&session) {
-                    return Ok(());
+                Ok(_) => {}
+            }
+            let former = membership.get_mut(&item.session).expect("batch member");
+            if former.as_ref() != Some(&item.workspace) {
+                if let Some(id) = former.as_ref() {
+                    orders
+                        .entry(id.clone())
+                        .or_insert_with_key(order)
+                        .retain(|id| id != &item.session);
+                } else if count == 8192 {
+                    item.fail(ApiError::Invalid(
+                        "at most 8192 workspace order references".into(),
+                    ));
+                    continue;
+                } else {
+                    count += 1;
                 }
-                let mut changes = Vec::new();
-                // A validated Navigation document gives each identity at most one owner.
-                for (former, ids) in &current.workspace_orders {
-                    if former != &workspace
-                        && let Some(at) = ids.members.iter().position(|id| id == &session)
-                    {
-                        let mut remaining = ids.members.clone();
-                        remaining.remove(at);
-                        changes
-                            .push((former.clone(), (!remaining.is_empty()).then_some(remaining)));
-                        break;
-                    }
-                }
-                let mut order = Vec::with_capacity(members.len() + 1);
-                order.push(session);
-                order.extend_from_slice(members);
-                changes.push((workspace, Some(order)));
-                let change = current.project_orders(changes)?;
-                drop(current);
-                owner.publish(change).await?;
-                Ok(())
-            })
-        })
+                *former = Some(item.workspace.clone());
+                orders
+                    .entry(item.workspace)
+                    .or_insert_with_key(order)
+                    .push_front(item.session);
+            }
+            accepted.push((item.admission, item.reply));
+        }
+        let outcome = if orders.is_empty() {
+            Ok(())
+        } else {
+            let changes = orders
+                .into_iter()
+                .map(|(id, members)| (id, (!members.is_empty()).then(|| Vec::from(members))))
+                .collect();
+            let change = current.project_orders(changes);
+            drop(current);
+            match change {
+                Ok(change) => self.publish(change).await.map(|_| ()),
+                Err(error) => Err(error),
+            }
+        };
+        for (_admission, reply) in accepted {
+            let _ = reply.send(outcome.clone());
+        }
     }
 
     /// Moves a durable Session inside its exact shared Workspace account.

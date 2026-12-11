@@ -8,8 +8,11 @@ access, then prepends its ID to the registration's shared account. Repeated
 attachment leaves its order and the durable revision intact.
 
 The account stores its latest membership change time alongside its ordered list
-of Session IDs. Attaching a new member or changing member order writes both in
-one transaction. Unchanged moves and ordinary Session activity preserve the time. Position is
+of Session IDs. Concurrent attachments share one wait for the writer and commit
+their prepends and former-account removals in arrival order in one transaction.
+Each caller retains its metadata admission through commit and receives its own
+validation result. Moving the last member out of a retired registration removes
+its account. Unchanged moves and ordinary Session activity preserve the time. Position is
 independent of activity, pin and archive state, and device-local ordering.
 Moves require both the member and its anchor to belong to that registration.
 Self moves and already-positioned moves preserve the metadata revision. A
@@ -75,7 +78,8 @@ JSON is refused before activation. The Domain enforces the 8,519,808-byte
 limit on its stored records. Navigation admits at most 8,192 metadata records,
 8,192 order references and 64 pinned Sessions. Cold loading validates the
 stored rows and seeds the pin and membership counts for subsequent edits.
-Only affected records and the revision are encoded and committed in one batch.
+Only affected records and the revision are encoded and committed in one batch
+(including coalesced concurrent `attach_workspace_session` mutations).
 Directory observers receive a coalesced notification after the updated metadata
 is visible. Archive observers wake only when archive membership changes.
 Publication follows durability. Readers retain immutable snapshots; a concurrent

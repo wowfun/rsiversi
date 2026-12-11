@@ -258,6 +258,7 @@ pub struct Navigation {
     metadata_changes: tokio::sync::watch::Sender<()>,
     archive_changes: tokio::sync::watch::Sender<()>,
     writer: Arc<Semaphore>,
+    pending_attaches: Mutex<Vec<workspace_account::PendingAttach>>,
     admission: Arc<Admission>,
 }
 impl Navigation {
@@ -1165,6 +1166,7 @@ impl PluginFactory for NavigationFactory {
             metadata_changes: tokio::sync::watch::channel(()).0,
             archive_changes: tokio::sync::watch::channel(()).0,
             writer: Arc::new(Semaphore::new(1)),
+            pending_attaches: Mutex::new(Vec::new()),
             admission: Admission::new(8, plan.context().runtime().execution().clone()),
         });
         let registrations = endpoint::register(

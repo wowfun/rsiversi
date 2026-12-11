@@ -467,6 +467,7 @@ async fn owner_with_store(store: Arc<rsi_agent_testkit::MemoryStore>) -> Fixture
         metadata_changes: tokio::sync::watch::channel(()).0,
         archive_changes: tokio::sync::watch::channel(()).0,
         writer: Arc::new(Semaphore::new(1)),
+        pending_attaches: Mutex::new(Vec::new()),
         admission: Admission::new(
             8,
             rsi_meta::Execution::native(tokio::runtime::Handle::current()),
@@ -637,13 +638,15 @@ async fn grouping_queries_each_coordinate_once_per_page_pins_and_summary_batch()
     );
     assert_eq!(workspaces.calls.load(SeqCst), 1);
     let exact_reads = store.activity_read_counts();
+    // Unprotected non-blank rows in `query` are admitted directly from the activity snapshot
+    // (0 `session_access` reads); `pinned` and `summaries` each issue 1 batched `session_access` read.
     assert_eq!(
         [
             (page_reads.1, page_reads.2),
             (pin_reads.1, pin_reads.2),
             (exact_reads.1, exact_reads.2)
         ],
-        [(1, 0), (2, 0), (3, 0)]
+        [(0, 0), (1, 0), (2, 0)]
     );
 }
 #[tokio::test]

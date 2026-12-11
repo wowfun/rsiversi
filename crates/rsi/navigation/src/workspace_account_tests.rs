@@ -624,3 +624,118 @@ async fn registration_lookup_failure_stops_unpolled_account_groups() {
     );
     current.close().await;
 }
+
+#[tokio::test]
+async fn concurrent_workspace_attachments_coalesce_commits_and_isolate_invalid_siblings() {
+    let mut current = owner().await;
+    let domain = TestDomain::new(current.domain.spec().clone()).await;
+    let valid_record = workspace_record(
+        ExecutionCoordinates::new(
+            rsi_agent_session_protocol::ExecutionLocation::Local,
+            "/unregistered",
+        )
+        .unwrap(),
+    );
+    let wrong_record = workspace_record(
+        ExecutionCoordinates::new(
+            rsi_agent_session_protocol::ExecutionLocation::Local,
+            "/elsewhere",
+        )
+        .unwrap(),
+    );
+    let workspace = valid_record.id.clone();
+    let wrong_workspace = wrong_record.id.clone();
+    let editable = Arc::get_mut(&mut current).unwrap();
+    editable.domain = domain.domain.clone();
+    editable.workspace = Arc::new(Workspaces {
+        records: [
+            (workspace.clone(), valid_record),
+            (wrong_workspace.clone(), wrong_record),
+        ]
+        .into(),
+        ..Default::default()
+    });
+
+    // Hold the Navigation writer so 5 valid attaches and 1 invalid sibling queue together.
+    let held = current.writer.acquire().await.unwrap();
+    let valid_ids: Vec<_> = (1..=5)
+        .map(|n| SessionId::new(format!("row-{n:03}")).unwrap())
+        .collect();
+    let invalid_id = SessionId::new("row-006").unwrap();
+    let former = WorkspaceId::from_bytes([17; 32]);
+    seed_members(&current, &domain, &former, vec![valid_ids[0].clone()]).await;
+
+    let mut futs = Vec::new();
+    for (index, id) in valid_ids.iter().enumerate() {
+        futs.push(
+            current
+                .attach_workspace_session(CallOrigin::Local, workspace.clone(), id.clone())
+                .unwrap(),
+        );
+        wait_for_pending_attaches(&current, index + 1).await;
+    }
+    let bad_fut = current
+        .attach_workspace_session(CallOrigin::Local, wrong_workspace, invalid_id.clone())
+        .unwrap();
+
+    wait_for_pending_attaches(&current, 6).await;
+    drop(held);
+
+    let (valid_results, bad_result) = tokio::join!(futures_util::future::join_all(futs), bad_fut);
+    for res in valid_results {
+        assert!(res.is_ok(), "valid sibling must succeed: {res:?}");
+    }
+    assert!(
+        matches!(bad_result, Err(ApiError::Invalid(_))),
+        "mismatched-directory sibling must fail cleanly: {bad_result:?}"
+    );
+    assert_eq!(
+        domain.writes(),
+        1,
+        "all 5 concurrent valid attaches must coalesce into one durable write"
+    );
+    let reopened = load_document(&domain.domain).unwrap();
+    assert!(!reopened.workspace_orders.contains_key(&former));
+    let members = &reopened.workspace_orders[&workspace].members;
+    assert!(members.iter().eq(valid_ids.iter().rev()));
+    assert!(!members.contains(&invalid_id));
+    current.close().await;
+}
+
+async fn wait_for_pending_attaches(owner: &Navigation, count: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while owner.pending_attaches.lock().unwrap().len() != count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("admitted attachments queued behind the held writer");
+}
+
+#[tokio::test]
+async fn closing_navigation_settles_all_queued_attaches() {
+    let owner = owner().await;
+    let held = owner.writer.acquire().await.unwrap();
+    let workspace = WorkspaceId::from_bytes([8; 32]);
+    let mut callers = Vec::new();
+    for id in ["row-001", "row-002", "row-003"] {
+        callers.push(
+            owner
+                .attach_workspace_session(
+                    CallOrigin::Local,
+                    workspace.clone(),
+                    SessionId::new(id).unwrap(),
+                )
+                .unwrap(),
+        );
+    }
+    wait_for_pending_attaches(&owner, 3).await;
+    drop(callers.remove(0));
+    tokio::time::timeout(std::time::Duration::from_secs(5), owner.close())
+        .await
+        .expect("closing the writer wakes its pending batch");
+    drop(held);
+    for result in futures_util::future::join_all(callers).await {
+        assert_eq!(result, Err(ApiError::ShuttingDown));
+    }
+}
