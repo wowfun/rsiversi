@@ -97,6 +97,7 @@ import {
   renderHistoricalSurfaceEntry,
 } from "./session-surfaces-view.ts";
 import { createSettingsDialogController } from "./settings-view.ts";
+import { registerWorkflowRun } from "./workflow-run.ts";
 import { registerGeneralSettings } from "./general-settings.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
@@ -1106,6 +1107,7 @@ export function mountWorkbenchApp(
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
   shortcutButton.onclick = toggleShortcuts;
+  const removeWorkflowRun = registerWorkflowRun(slots, controller.mux);
   const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, controller);
   let removePresetSettings: (() => void) | undefined;
   function syncPresetSettings() {
@@ -3955,6 +3957,7 @@ export function mountWorkbenchApp(
       settingsDialog.close();
       removePluginSettingsLink();
       removePresetSettings?.();
+      removeWorkflowRun();
       removeGeneralSettings();
       unsubComposer();
       unsubDisplay();

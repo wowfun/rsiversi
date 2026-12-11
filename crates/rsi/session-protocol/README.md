@@ -583,9 +583,9 @@ child receipts and forward byte offsets at the API client boundary. A new draft
 has no durable inspection and returns NotFound for that read. Its Workflow history
 is empty. A history request without a cursor captures the server's durable control
 watermark; the page returns that seed, and every continuation preserves it. This
-avoids reading a full inspection before the first page. History seed/position and
-detail revision cursors encode u64 values as
-canonical decimal strings, preserving exact action payloads through JavaScript.
+avoids reading a full inspection before the first page. History cursors, each run’s acceptance and current control sequences, and detail
+revision cursors encode u64 values as canonical decimal strings. A browser can
+use the displayed run revision for a continuation without losing precision.
 Script and result fragments contain at most a 16 KiB JSON envelope;
 CAS authentication belongs to the trusted Session service, without range proofs.
 

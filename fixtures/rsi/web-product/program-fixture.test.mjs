@@ -36,7 +36,7 @@ test('terminal cleanup check rejects the real pending feedback as a positive con
   assertNoPendingWorkflowCleanup('Cancelled');
 });
 
-test('native Workflow snapshots follow the foreground Host with a separate launcher', {skip:process.platform!=='linux'}, async () => {
+test('native Workflow snapshots follow the foreground Host with a separate launcher', {skip:!['linux','win32'].includes(process.platform)}, async () => {
   const program=spawn(process.execPath,['-e','process.stdin.resume()'],{stdio:['pipe','ignore','ignore']});
   const exited=once(program,'exit');
   try {

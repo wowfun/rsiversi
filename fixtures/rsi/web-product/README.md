@@ -73,5 +73,6 @@ isolated temporary Service Host homes in Chromium.
 - Workflow verification reads the selected conversation through `session/list-workflows`.
   It checks the completed run again after a Host restart, then checks the cancelled
   run's recorded outcome and the disappearance of its native Node process. Both
-  outcomes must also appear in the conversation's Tasks panel.
+  outcomes must also appear in the conversation's Tasks panel. After restart,
+  Chat and Tasks must show the same two admitted children and their settled outcomes.
   The live conversation check reads the operator's messages through `session/history`.

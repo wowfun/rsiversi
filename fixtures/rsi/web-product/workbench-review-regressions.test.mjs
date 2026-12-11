@@ -156,7 +156,7 @@ const mockMux = {
       binaryBytes: new Uint8Array(0),
     };
   },
-  async call(path, req) {
+  async call(path, req, signal) {
     if (path.includes("/files/complete-reference/")) {
       if (req.input.query === "pending") await new Promise(resolve => { window.__E2E__.finishFileLookup = resolve; });
       if (req.input.query === "notes") return {body:{items:[
@@ -292,7 +292,26 @@ const mockMux = {
       stream.handlers.onItem({kind:"complete", pages:1});
       return true;
     }
-    if (path.endsWith("/session/list-workflows/2/read")) {
+    if (path.endsWith("/session/read-workflow/2/read")) {
+      const {run_id, children_offset, expected_control_seq, result_offset, script_offset} = req.input;
+      if (run_id !== "run-1" || req.target !== "sess_a" || result_offset !== null || script_offset !== null ||
+          (children_offset === 0 ? expected_control_seq !== null : children_offset !== 16 || expected_control_seq !== "9007199254740993")) {
+        throw new Error("Invalid workflow page coordinates");
+      }
+      if (window.__E2E__.holdWorkflowPage) {
+        await new Promise(resolve => signal.addEventListener("abort", () => {
+          window.__E2E__.workflowReadAborted = true;
+          resolve();
+        }, {once:true}));
+      }
+      if (children_offset && window.__E2E__.staleWorkflow) throw new Error("Workflow revision changed");
+      return {target:req.target,body:{run:{session_id:req.target,run_id,phase:"Review notes",progress:"Checked the notes",
+        started:true,outcome:{status:"completed"},control_seq:"9007199254740993"},
+        children:Array.from({length:children_offset ? 1 : 16},(_,i) => ({ordinal:children_offset+i+1,
+          session_id:"sess_child_"+(children_offset+i+1),receipt:{outcome:{status:"completed"}}})),
+        children_offset,next_children_offset:children_offset ? null : 16}};
+    }
+    if (path.endsWith("/session/list-workflows/3/read")) {
       if (req.input?.limit !== 16 || req.input?.cursor !== null) throw new Error("Invalid workflow history request");
       if (!window.__E2E__.retryWorkflowList) throw new Error("Workflow history is unavailable");
       return {target:req.target,body:{next:null,runs:[
@@ -1484,6 +1503,31 @@ window.__E2E__ = {
     await workflows.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'}).click();
     await workflows.getByText('Review notes').waitFor();
     await workflows.getByText(locale === 'en' ? 'Completed' : '已完成', {exact:true}).waitFor();
+    const workflowSummary = workflows.locator('summary').first();
+    const workflowDetail = workflows.locator('.rsi-workflow-detail');
+    const readCount = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.path.includes('/read-workflow/')).length);
+    const beforeOpen = await readCount();
+    await workflowSummary.press('Enter');
+    await workflowDetail.getByText('sess_child_16', {exact:true}).waitFor();
+    assert.equal(await readCount(), beforeOpen + 1);
+    await page.evaluate(() => { window.__E2E__.staleWorkflow = true; });
+    const nextChildren = workflowDetail.getByRole('button', {name:locale === 'en' ? 'More children' : '更多子会话'});
+    await nextChildren.click();
+    await workflowDetail.getByText('Workflow revision changed').waitFor();
+    await page.evaluate(() => { window.__E2E__.staleWorkflow = false; });
+    await workflowDetail.getByRole('button',{name:locale === 'en' ? 'Refresh':'刷新'}).click();
+    await nextChildren.click();
+    await workflowDetail.getByText('sess_child_17', {exact:true}).waitFor();
+    assert.equal(await workflowDetail.locator('li').count(),17);
+    assert.equal(await workflowDetail.locator('li').last().evaluate(row => row === document.activeElement),true);
+    await workflowSummary.press('Space');
+    await workflowDetail.waitFor({state:'detached'});
+    await page.evaluate(() => { window.__E2E__.holdWorkflowPage = true; });
+    await workflowSummary.press('Enter');
+    await workflows.locator('.rsi-workflow-detail[aria-busy]').waitFor();
+    await workflowSummary.press('Space');
+    await page.waitForFunction(() => window.__E2E__.workflowReadAborted);
+    await page.evaluate(() => { window.__E2E__.holdWorkflowPage = false; });
     const jobs = page.locator('[data-section="background-jobs"]');
     await emitJobs([]);
     assert.equal(await jobs.isHidden(), true);
@@ -3195,6 +3239,8 @@ async function checkToolResults(page, locale) {
       ['todo_write', {todos:[{status:'in_progress',content:'Review the build'}]}],
       ['todo_write', {todos:[]}],
       ['custom_tool', {extra:{count:42}}],
+      ['run_workflow',{run:{run_id:'run-1',session_id:'sess_a'},outcome:{status:'completed'},detached:false,value:42}],
+      ['run_workflow',{run:{run_id:'elsewhere',session_id:'sess_b'}},'Recorded foreign locator'],
     ];
     store.setState(s => ({...s,viewMode:'trajectory',entries:tools.map(([toolName,value,output], i) => ({
       id:'tool-sample-'+i, factSeq:i+1, effectId:'effect-'+i, role:'tool', text:'', toolName,
@@ -3272,7 +3318,21 @@ async function checkToolResults(page, locale) {
     assert.match(await (await open(6)).innerText(), zh ? /任务列表已清空/ : /task list was cleared/);
     await close(6);
     assert.equal(JSON.parse(await (await open(7)).innerText()).value.extra.count, 42);
+    await close(7);
     assert.equal(await rpcCount(), count);
+    assert.equal(await (await open(9)).innerText(),'Recorded foreign locator');
+    assert.equal(await rpcCount(), count);
+    await close(9);
+    await details(8).locator('summary').press('Enter');
+    await details(8).getByText('Checked the notes').waitFor();
+    assert.equal(await details(8).locator('.rsi-workflow-value').textContent(),'42');
+    assert.equal(await details(8).locator('li').count(),16);
+    if (process.env.RSI_WEB_REPORT) {
+      await details(8).locator('summary').evaluate(el => el.scrollIntoView({block:'start'}));
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'workflow-detail-'+locale+'.png')});
+    }
+    await details(8).locator('summary').press('Space');
+    await details(8).locator('.rsi-workflow-detail').waitFor({state:'detached'});
     assert.deepEqual(external, []);
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;

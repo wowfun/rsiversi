@@ -1,7 +1,7 @@
 //! Closed Workflow workbench contract. Targets remain ordinary Session authority.
 use crate::{Result, SessionError};
 use rsi_agent_session_protocol::ProgramRunId;
-use rsi_agent_turn_protocol::{ProgramChildView, ProgramOverview};
+use rsi_agent_turn_protocol::{ProgramChildView, ProgramOverview, workflow_sequence as sequence};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -194,50 +194,6 @@ pub struct WorkflowRead {
     pub script_offset: Option<usize>,
 }
 
-mod sequence {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    fn parse<E: Error>(text: &str) -> std::result::Result<u64, E> {
-        rsi_api_protocol::parse_decimal_u64(text)
-            .ok_or_else(|| E::custom("invalid canonical workflow sequence"))
-    }
-    #[allow(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "serde with requires a borrowed field serializer"
-    )]
-    pub fn serialize<S: Serializer>(
-        value: &u64,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.to_string())
-    }
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<u64, D::Error> {
-        parse(&String::deserialize(deserializer)?)
-    }
-    pub mod optional {
-        use super::{Deserialize, Deserializer, Serializer, parse};
-        use serde::Serialize;
-        #[allow(
-            clippy::ref_option,
-            reason = "serde with requires a borrowed field serializer"
-        )]
-        pub fn serialize<S: Serializer>(
-            value: &Option<u64>,
-            serializer: S,
-        ) -> std::result::Result<S::Ok, S::Error> {
-            value.map(|value| value.to_string()).serialize(serializer)
-        }
-        pub fn deserialize<'de, D: Deserializer<'de>>(
-            deserializer: D,
-        ) -> std::result::Result<Option<u64>, D::Error> {
-            Option::<String>::deserialize(deserializer)?
-                .map(|text| parse(&text))
-                .transpose()
-        }
-    }
-}
 impl WorkflowRead {
     /// Child pages contain at most sixteen children; results use 16 KiB envelopes.
     pub fn validate(&self) -> Result<()> {
@@ -428,6 +384,14 @@ mod tests {
     #[test]
     fn workflow_action_cursors_preserve_u64_through_json_values() {
         for sequence in [0, (1u64 << 53) + 1, u64::MAX] {
+            let mut row = overview();
+            row.accepted_control_seq = sequence;
+            row.control_seq = sequence;
+            let encoded = serde_json::to_value(&row).unwrap();
+            assert_eq!(encoded["accepted_control_seq"], sequence.to_string());
+            assert_eq!(encoded["control_seq"], sequence.to_string());
+            let restored: ProgramOverview = serde_json::from_value(encoded).unwrap();
+            assert_eq!(restored.control_seq, sequence);
             let cursor = WorkflowCursor {
                 seed_control_seq: sequence,
                 before_accepted_control_seq: Some(sequence),

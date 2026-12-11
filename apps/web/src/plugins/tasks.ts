@@ -3,15 +3,7 @@ import type { MuxClient } from "../kernel/mux-client.ts";
 import type { SessionObservations } from "../models/session-observations.ts";
 import { SESSION_API } from "../models/session-store.ts";
 import { mountBackgroundJobs } from "./background-jobs.ts";
-
-interface Run {
-  run_id: string;
-  phase: string | null;
-  started: boolean;
-  orphaned: boolean;
-  cancelling: boolean;
-  outcome: {status: "completed" | "cancelled" | "interrupted" | "failed"} | null;
-}
+import { mountWorkflowRun, workflowStatus, type WorkflowRun } from "./workflow-run.ts";
 
 export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObservations | undefined) {
   const doc = root.ownerDocument;
@@ -43,24 +35,48 @@ export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObs
   more.textContent = t("history.more");
   more.hidden = true;
   region.append(refresh, more);
+  let opened: {row:HTMLDetailsElement; dispose:() => void} | undefined;
+  function closeRun() {
+    if (opened) {
+      opened.dispose();
+      opened.row.open = false;
+      opened = undefined;
+    }
+  }
   let next: object | null = null;
   async function load(cursor: object | null) {
     const opener = doc.activeElement;
     region.setAttribute("aria-busy", "true");
     refresh.disabled = more.disabled = true;
     try {
-      const {body} = await mux.call<{body: {runs: Run[]; next: object | null}}>(
-        `/api/v2/${SESSION_API}/session/list-workflows/2/read`,
+      const {body} = await mux.call<{body: {runs: WorkflowRun[]; next: object | null}}>(
+        `/api/v2/${SESSION_API}/session/list-workflows/3/read`,
         {target, input: {cursor, limit: 16}}, read.signal);
       if (read.signal.aborted) return;
-      if (!cursor) list.replaceChildren();
+      if (!cursor) { closeRun(); list.replaceChildren(); }
       for (const run of body.runs) {
         const row = doc.createElement("li");
         row.className = "rsi-task-row";
+        const details = doc.createElement("details");
+        const summary = doc.createElement("summary");
+        const label = doc.createElement("span");
         const status = doc.createElement("small");
-        status.textContent = t("tasks." + (run.outcome?.status ?? (run.orphaned ? "orphaned"
-          : run.cancelling ? "cancelling" : run.started ? "running" : "queued")));
-        row.append(run.phase ?? run.run_id, status);
+        const update = (value: WorkflowRun) => {
+          label.textContent = value.phase ?? value.run_id;
+          status.textContent = workflowStatus(value);
+        };
+        update(run);
+        summary.append(label, status);
+        details.append(summary);
+        details.ontoggle = () => {
+          if (!details.open) {
+            if (opened?.row === details) closeRun();
+          } else if (!read.signal.aborted && details.isConnected && opened?.row !== details) {
+            closeRun();
+            opened = {row:details, dispose:mountWorkflowRun(details, mux, target, run.run_id, update)};
+          }
+        };
+        row.append(details);
         list.append(row);
       }
       next = body.next;
@@ -80,5 +96,5 @@ export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObs
   more.onclick = () => void load(next);
   void load(null);
   const stopJobs = mountBackgroundJobs(root, mux, roster);
-  return () => { read.abort(); stopJobs(); };
+  return () => { read.abort(); closeRun(); stopJobs(); };
 }

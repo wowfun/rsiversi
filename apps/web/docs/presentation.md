@@ -223,8 +223,8 @@ heading, including its byte range. Expanding either read shows the returned
 page. Searches keep their coverage notes, patch results
 display only the recorded hunks, Web results show the recorded sources, and
 Todo results list their declared states. An unknown tool retains its textual
-or structured result. Opening a result issues no execution, file, or network
-read. The session-scoped `tool.call.toolview` outlet selects by recorded tool
+or structured result. These recorded outputs require no follow-up read. A
+workflow locator can open the Session-owned run detail described under Tasks. The session-scoped `tool.call.toolview` outlet selects by recorded tool
 name while the disclosure is expanded and mounted. Closing or unmounting the
 row releases the view. Assistant summaries use the visible Markdown text, including
 link labels and code, in one line. A user-message summary ends at its first masked value.
@@ -490,7 +490,12 @@ When the active or all list is empty, suggested reminders prefill the same draft
 
 The Tasks inspector reads workflow runs for the selected Session. The list
 shows each recorded outcome or current phase and offers continuation and
-retry. Closing the inspector or switching Sessions releases its reads and rows.
+retry. Expanding a run in Tasks or a recorded workflow call in Chat reads the
+same Session-owned detail view. It shows the phase, progress and admitted child
+Sessions in order, with the outcome of each settled child. Opening another
+child page uses the revision displayed by the current page. A stale page
+can be refreshed from the start. A collapsed row sends no detail request.
+Closing the inspector or switching Sessions releases its reads and rows.
 For an attached Session the inspector also subscribes to its background-job
 roster. Live jobs appear first. Finished jobs share a disclosure that starts
 folded while work is running. An empty roster occupies no space. Closing the

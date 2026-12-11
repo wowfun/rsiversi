@@ -754,7 +754,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::Submit, 8),
         (Operation::Observe, 10),
         (Operation::History, 10),
-        (Operation::ConversationHistory, 1),
+        (Operation::ConversationHistory, 2),
         (Operation::InheritedHistory, 1),
         (Operation::ReadMessage, 7),
         (Operation::ReadSummary, 1),
@@ -973,7 +973,7 @@ async fn retained_workflow_history_allows_paging_and_reading_a_run() {
     for seq in (1..=17).rev() {
         let run = json!({
             "session_id": "session", "run_id": format!("program-{seq}"),
-            "accepted_control_seq": seq, "control_seq": seq, "started": true,
+            "accepted_control_seq": seq.to_string(), "control_seq": seq.to_string(), "started": true,
             "detached": false, "cancelling": false, "orphaned": false,
             "children": 0, "settled_children": 0,
             "script_ref": {"sha256": "a".repeat(64), "bytes": 1},

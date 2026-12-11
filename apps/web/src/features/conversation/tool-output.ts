@@ -9,7 +9,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Build a settled result on disclosure. All content comes from the recorded call. */
-export function renderToolOutput(doc: Document, entry: ConversationEntry): HTMLElement {
+export function renderToolOutput(doc: Document, entry: Pick<ConversationEntry, "toolName" | "toolResult" | "isError" | "text">): HTMLElement {
   const body = doc.createElement("div");
   body.className = "rsi-tool-output";
   const result = entry.toolResult;
@@ -167,7 +167,7 @@ export function createToolDisclosure(doc: Document, entry: ConversationEntry, ow
       if (owner) outlet = owner.mountOutlet(output, {
         entryKey: name,
         instanceId: entry.id,
-        props: {toolName: entry.toolName, effectId: entry.effectId, result: entry.toolResult},
+        props: {toolName: entry.toolName, effectId: entry.effectId, result: entry.toolResult, text:entry.text},
         fallback,
       });
       else output.append(fallback());

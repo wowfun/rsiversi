@@ -348,7 +348,8 @@ The [summary read](../session-protocol/README.md) returns one `SessionSummary`.
 Its response bound is the Header bound plus 256 bytes for the wrapper and three
 numeric metadata fields; it creates no attached handle or subscription.
 
-Workflow-readiness and read-workflow are v1. List-workflows is v2:
+Workflow-readiness is v1. Read-workflow v2 and list-workflows v3 return each
+run’s acceptance and current control positions as canonical decimal strings. For history,
 an absent cursor requests the latest history, and the response returns its exact
 server-captured seed. Older-page requests preserve that seed. No preliminary
 Session inspection is needed.

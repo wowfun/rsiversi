@@ -16,6 +16,29 @@ export async function configureProgram({config,node=process.env.RSI_TEST_NODE}) 
 // Sandbox user namespaces may deny /proc/<pid>/cwd or /exe. Match the owning
 // Host's actual descendant chain and (when supplied) its reported namespace PID.
 export async function nativePrograms(service, namespacePid, diagnostic=false) {
+  if (process.platform === 'win32') {
+    const owner = service.foregroundPids[0];
+    const script = `$ErrorActionPreference='Stop'
+      $rows = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate |
+        Select-Object @{n='pid';e={$_.ProcessId}}, @{n='parent';e={$_.ParentProcessId}}, Name,
+          @{n='start_time';e={$_.CreationDate.ToUniversalTime().ToString('o')}}
+      ConvertTo-Json -Compress -InputObject @($rows)`;
+    const rows = JSON.parse(execFileSync('powershell', ['-NoProfile','-NonInteractive','-Command',script],
+      {encoding:'utf8',windowsHide:true}));
+    const byPid = new Map(rows.map(row => [row.pid, row]));
+    const descendants = rows.filter(row => {
+      while (row.parent) {
+        const parent = byPid.get(row.parent);
+        if (!parent || parent.start_time > row.start_time) break;
+        if (parent.pid === owner) return true;
+        row = parent;
+      }
+      return false;
+    }).map(row => ({pid:row.pid,parent:row.parent,name:row.Name,start_time:row.start_time,namespace_pids:[row.pid]}));
+    const selected = descendants.filter(row => row.name.toLowerCase() === 'node.exe' &&
+      (namespacePid === undefined || namespacePid === row.pid));
+    return diagnostic ? {owner,selected,descendants,failures:[]} : selected;
+  }
   const script=`import json,pathlib,sys
 owner=int(sys.argv[1]); ns=int(sys.argv[2]) if sys.argv[2] else None
 rows={}; failures=[]

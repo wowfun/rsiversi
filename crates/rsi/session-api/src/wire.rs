@@ -389,6 +389,7 @@ impl Operation {
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
             Self::History => 10,
+            Self::ListWorkflows => 3,
             Self::Submit => 8,
             Self::ReadMessage => 7,
             Self::ExecuteCommand | Self::Jobs | Self::MutateQueue | Self::Projections => 3,
@@ -398,7 +399,7 @@ impl Operation {
             | Self::PurgeStatus
             | Self::CancelWorkflow
             | Self::GoalControl
-            | Self::ListWorkflows
+            | Self::ReadWorkflow
             | Self::Interactions
             | Self::Questions
             | Self::AnswerQuestion
@@ -752,8 +753,9 @@ mod setup_tests {
     }
     #[test]
     fn closed_review_operations_advertise_the_new_wire_version() {
+        assert_eq!(Operation::ListWorkflows.spec().id.version(), 3);
         for operation in [
-            Operation::ListWorkflows,
+            Operation::ReadWorkflow,
             Operation::Interactions,
             Operation::Questions,
             Operation::AnswerQuestion,

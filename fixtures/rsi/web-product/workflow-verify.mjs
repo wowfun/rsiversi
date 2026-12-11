@@ -6,6 +6,7 @@ import { chromium, firefox } from 'playwright';
 import { startService, waitUntil } from './service.mjs';
 import { configureProgram, nativePrograms } from './program-fixture.mjs';
 import {
+  chooseConversationAction,
   connectWithLocalLaunch,
   createWorkspaceSession,
   launchBrowserOptions,
@@ -48,7 +49,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await connectWithLocalLaunch(page, service.launchUrl);
     const { sessionId, target, workspace } = await createWorkspaceSession(page, service.workspace);
     async function latestRun() {
-      const response = await rsiApi(page, protocols.session, 'session', 'list-workflows', 2, 'read',
+      const response = await rsiApi(page, protocols.session, 'session', 'list-workflows', 3, 'read',
         { target, input: { cursor: null, limit: 1 } });
       assert.equal(response.status, 200, response.rawText);
       return response.body.body.runs[0];
@@ -75,9 +76,24 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
-    await page.getByRole('button', { name: 'Tasks', exact: true }).click();
+    const call = page.locator('details[data-tool-name="run_workflow"]');
+    const fold = page.locator('[data-action="toggle-turn-fold"][aria-expanded="false"]');
+    if (!await call.isVisible() && await fold.count()) await fold.last().click();
+    await call.locator('summary').press('Enter');
+    const detail = call.locator('.rsi-workflow-detail');
+    await detail.locator('li').nth(1).waitFor();
+    const members = await detail.locator('li bdi').allTextContents();
+    assert.equal(new Set(members).size, 2);
+    assert.deepEqual(await detail.locator('li strong').allTextContents(), ['Child 1', 'Child 2']);
+    assert.equal(await detail.locator('li').filter({hasText:'Completed'}).count(), 2);
+    await page.screenshot({ path: join(folder, 'reopened-workflow-chat.png') });
+    await call.locator('summary').press('Space');
+    await chooseConversationAction(page, '[data-dock-tab="tasks"]');
     const workflows = page.getByRole('region', { name: 'Conversation workflows' });
     await workflows.getByText('Completed', { exact: true }).waitFor();
+    await workflows.locator('summary').first().press('Enter');
+    await workflows.locator('li bdi').nth(1).waitFor();
+    assert.deepEqual(await workflows.locator('li bdi').allTextContents(), members);
     await page.screenshot({ path: join(folder, 'completed-wide.png') });
 
     await submitSessionPrompt(page, sessionId, 'WORKFLOW_FIXTURE_CANCEL');
@@ -114,7 +130,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       browser: name,
       version: browser.version(),
       node: identity,
-      completed: { run_id: completed.run_id, status: completed.outcome.status },
+      completed: { run_id: completed.run_id, status: completed.outcome.status, members },
       cancelled: { run_id: cancelled.run_id, status: cancelled.outcome.status },
       ok: true,
     });
