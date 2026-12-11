@@ -14,10 +14,10 @@ use std::{
 mod query;
 
 const MAXIMUM_PAGES: i64 = 1024 * 1024 * 1024 / 4096;
-type CatalogSnapshot = (String, i64, Arc<Vec<(String, Scope, Option<Coverage>)>>);
+type CatalogSnapshot = (i64, Vec<(String, Scope, Option<Coverage>)>);
 struct Database {
     connection: Connection,
-    generation: String,
+    meta: CacheMeta,
     catalog_snapshot: Option<CatalogSnapshot>,
 }
 
@@ -92,7 +92,30 @@ fn source_state_key(source_key: &str) -> String {
     format!("s:{source_key}")
 }
 
-fn read_meta(connection: &Connection) -> Result<(String, i64)> {
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CacheMeta {
+    generation: String,
+    revision: i64,
+}
+
+impl CacheMeta {
+    fn commit(&mut self, tx: rusqlite::Transaction<'_>, generation: Option<String>) -> Result<()> {
+        let revision = self.revision.checked_add(1).ok_or(ApiError::Capacity)?;
+        write_meta(
+            &tx,
+            generation.as_deref().unwrap_or(&self.generation),
+            revision,
+        )?;
+        tx.commit().map_err(sql)?;
+        self.revision = revision;
+        if let Some(generation) = generation {
+            self.generation = generation;
+        }
+        Ok(())
+    }
+}
+
+fn read_meta(connection: &Connection) -> Result<CacheMeta> {
     let mut statement = connection
         .prepare_cached(
             "SELECT CASE WHEN length(CAST(value AS BLOB))<=128 THEN value END FROM state WHERE key=?1",
@@ -117,7 +140,7 @@ fn read_meta(connection: &Connection) -> Result<(String, i64)> {
     {
         return Err(invalid("invalid cache generation"));
     }
-    Ok((generation, revision))
+    Ok(CacheMeta { generation, revision })
 }
 
 fn write_meta(connection: &Connection, generation: &str, revision: i64) -> Result<()> {
@@ -129,14 +152,6 @@ fn write_meta(connection: &Connection, generation: &str, revision: i64) -> Resul
         )
         .map_err(sql)?;
     Ok(())
-}
-
-fn bump_meta(connection: &Connection, next_generation: Option<&str>) -> Result<String> {
-    let (current_generation, revision) = read_meta(connection)?;
-    let next_revision = revision.checked_add(1).ok_or(ApiError::Capacity)?;
-    let generation = next_generation.unwrap_or(&current_generation);
-    write_meta(connection, generation, next_revision)?;
-    Ok(generation.to_owned())
 }
 
 pub(super) fn decode_coverage(bytes: &str, source: ReferenceSource) -> Result<Coverage> {
@@ -208,13 +223,16 @@ fn open(path: &Path) -> Result<Connection> {
 }
 const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=4;";
 
-fn schema(connection: &Connection) -> Result<String> {
+fn schema(connection: &Connection) -> Result<CacheMeta> {
     let transaction = connection.unchecked_transaction().map_err(sql)?;
     transaction.execute_batch(SCHEMA).map_err(sql)?;
     let generation = generation()?;
     write_meta(&transaction, &generation, 0)?;
     transaction.commit().map_err(sql)?;
-    Ok(generation)
+    Ok(CacheMeta {
+        generation,
+        revision: 0,
+    })
 }
 fn expected_schema_layout() -> Result<&'static [(String, String)]> {
     static EXPECTED: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
@@ -232,7 +250,7 @@ fn expected_schema_layout() -> Result<&'static [(String, String)]> {
         .map_err(sql)?;
     Ok(EXPECTED.get_or_init(|| layout).as_slice())
 }
-fn valid(connection: &Connection) -> Result<String> {
+fn valid(connection: &Connection) -> Result<CacheMeta> {
     let page_size: u32 = connection
         .pragma_query_value(None, "page_size", |row| row.get(0))
         .map_err(sql)?;
@@ -256,8 +274,7 @@ fn valid(connection: &Connection) -> Result<String> {
     if actual.as_slice() != expected_schema_layout()? {
         return Err(invalid("obsolete history cache schema"));
     }
-    let (generation, _) = read_meta(connection)?;
-    Ok(generation)
+    read_meta(connection)
 }
 fn source_match(key: &str) -> String {
     format!("source : \"{}\"", key.replace('"', "\"\""))
@@ -352,14 +369,14 @@ fn open_database(path: &Path) -> Result<Database> {
     let journal = path.with_file_name("history.sqlite3-journal");
     let fresh = size == 0 && !journal.try_exists().map_err(invalid)?;
     let result = open(path).and_then(|connection| {
-        let generation = if fresh {
+        let meta = if fresh {
             schema(&connection)?
         } else {
             valid(&connection)?
         };
         Ok(Database {
             connection,
-            generation,
+            meta,
             catalog_snapshot: None,
         })
     });
@@ -374,10 +391,10 @@ fn open_database(path: &Path) -> Result<Database> {
             }
             drop(private_file(path)?);
             let connection = open(path)?;
-            let generation = schema(&connection)?;
+            let meta = schema(&connection)?;
             Ok(Database {
                 connection,
-                generation,
+                meta,
                 catalog_snapshot: None,
             })
         }
@@ -473,9 +490,8 @@ impl Cache {
         let count:i64=tx.query_row("SELECT count(*) FROM state WHERE key>='s:' AND key<'s;'",[],|row|row.get(0)).map_err(invalid)?;
         if count>=4096 && tx.query_row("SELECT 1 FROM state WHERE key=?1",[&state_key],|_|Ok(())).optional().map_err(invalid)?.is_none(){return Err(ApiError::Capacity);}
         tx.execute("INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![state_key,serde_json::to_string(&coverage).map_err(invalid)?]).map_err(sql)?;
-        let next=generation()?;
-        bump_meta(&tx, Some(&next))?;
-        tx.commit().map_err(sql)?;db.generation=next;Ok(Reply::Coverage{coverage})
+        db.meta.commit(tx, Some(generation()?))?;
+        Ok(Reply::Coverage{coverage})
     }).await
     }
     #[expect(
@@ -617,10 +633,7 @@ impl Cache {
             drop(insert_doc);
             drop(upsert_state);
             if changed_any {
-                let next = generation()?;
-                bump_meta(&tx, Some(&next))?;
-                tx.commit().map_err(sql)?;
-                db.generation = next;
+                db.meta.commit(tx, Some(generation()?))?;
             } else {
                 tx.commit().map_err(sql)?;
             }
@@ -645,7 +658,6 @@ impl Cache {
             return Ok(());
         }
         self.run(stop.clone(), move |db| {
-            let next = generation()?;
             let tx = db.connection.transaction().map_err(sql)?;
             {
                 let mut delete = tx
@@ -655,9 +667,7 @@ impl Cache {
                     delete.execute([source_state_key(key)]).map_err(sql)?;
                 }
             }
-            bump_meta(&tx, Some(&next))?;
-            tx.commit().map_err(sql)?;
-            db.generation = next;
+            db.meta.commit(tx, Some(generation()?))?;
             let filter = keys
                 .iter()
                 .map(|key| source_match(key))
@@ -677,7 +687,7 @@ impl Cache {
         stop: CancellationToken,
     ) -> Result<Reply> {
         self.run(stop,move|db|{
-        let start=if let Some(after)=after{if after.generation!=db.generation{return Err(invalid("history cursor expired after rebuild"));}i64::try_from(rsi_history_api::decimal(&after.after)?).map_err(invalid)?}else{0};
+        let start=if let Some(after)=after{if after.generation!=db.meta.generation{return Err(invalid("history cursor expired after rebuild"));}i64::try_from(rsi_history_api::decimal(&after.after)?).map_err(invalid)?}else{0};
         if coverage.indexed_through=="0"{return Ok(Reply::Hits{coverage,hits:vec![],next:None});}
         // Quote every token; callers cannot inject operators, columns or MATCH syntax.
         let lexical=query.split_whitespace().map(|word|format!("\"{}\"",word.replace('"',"\"\""))).collect::<Vec<_>>().join(" AND ");
@@ -698,7 +708,7 @@ impl Cache {
             retained+=length;
             hits.push(hit);last=coordinate;
         }
-        let next=more.then(||Cursor{generation:db.generation.clone(),query,scope,after:last.to_string()});
+        let next=more.then(||Cursor{generation:db.meta.generation.clone(),query,scope,after:last.to_string()});
         // Worst-case JSON escaping can exceed a page before its 64-hit ceiling.
         let reply=Reply::Hits{coverage,hits,next};
         if serde_json::to_vec(&reply).map_err(invalid)?.len()>256*1024 {return Err(invalid("history result byte budget exceeded"));}
@@ -892,6 +902,38 @@ mod tests {
         cache.close().await;
     }
     #[test]
+    fn memory_revision_changes_only_after_the_database_commits() {
+        let mut connection = Connection::open_in_memory().unwrap();
+        let mut meta = schema(&connection).unwrap();
+        connection
+            .execute_batch(
+                "PRAGMA foreign_keys=ON;
+             CREATE TABLE parent(id INTEGER PRIMARY KEY);
+             CREATE TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
+            )
+            .unwrap();
+        let original = meta.clone();
+        let tx = connection.transaction().unwrap();
+        tx.execute("INSERT INTO child VALUES(1)", []).unwrap();
+        assert!(meta.commit(tx, Some(generation().unwrap())).is_err());
+        assert_eq!(meta, original);
+        assert_eq!(read_meta(&connection).unwrap(), original);
+
+        meta.commit(connection.transaction().unwrap(), None)
+            .unwrap();
+        assert_eq!(meta.generation, original.generation);
+        assert_eq!(meta.revision, original.revision + 1);
+        meta.commit(
+            connection.transaction().unwrap(),
+            Some(generation().unwrap()),
+        )
+        .unwrap();
+        assert_ne!(meta.generation, original.generation);
+        assert_eq!(meta.revision, original.revision + 2);
+        assert_eq!(read_meta(&connection).unwrap(), meta);
+    }
+
+    #[test]
     fn startup_validation_does_not_scan_indexed_documents() {
         let mut connection = Connection::open_in_memory().unwrap();
         let generation = schema(&connection).unwrap();
@@ -992,7 +1034,7 @@ mod tests {
         let reopened = Cache::open(path).await.unwrap();
         let second = reopened
             .run(CancellationToken::new(), |db| {
-                Ok(db.generation.clone())
+                Ok(db.meta.clone())
             })
             .await
             .unwrap();

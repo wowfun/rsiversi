@@ -132,8 +132,7 @@ impl Cache {
                 params![state_key, encoded],
             )
             .map_err(sql)?;
-            bump_meta(&tx, None)?;
-            tx.commit().map_err(sql)?;
+            db.meta.commit(tx, None)?;
             Ok(())
         })
         .await
@@ -202,9 +201,10 @@ impl Cache {
             drop(check_stmt);
             drop(insert_stmt);
             if inserted_any {
-                bump_meta(&tx, None)?;
+                db.meta.commit(tx, None)?;
+            } else {
+                tx.commit().map_err(sql)?;
             }
-            tx.commit().map_err(sql)?;
             Ok(())
         })
         .await
@@ -238,65 +238,56 @@ impl Cache {
                 };
                 return Ok(vec![(source_key, source, cov)]);
             }
-            let (meta_gen, revision) = read_meta(&db.connection)?;
-            let snapshot = if let Some((snap_gen, snap_rev, entries)) = &db.catalog_snapshot
-                && *snap_gen == meta_gen
-                && *snap_rev == revision
-            {
-                Arc::clone(entries)
-            } else {
-                let mut retained = 0usize;
-                let mut count = 0usize;
-                let mut scopes: Vec<(String, Scope)> = Vec::new();
-                let mut coverages: BTreeMap<String, Coverage> = BTreeMap::new();
-                {
-                    let mut stmt = db
-                        .connection
-                        .prepare_cached(
-                            "SELECT key,length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB))<=8192 THEN value END FROM state WHERE (key>='c:' AND key<'c;') OR (key>='s:' AND key<'s;') ORDER BY key",
-                        )
-                        .map_err(sql)?;
-                    let mut rows = stmt.query([]).map_err(sql)?;
-                    while let Some(row) = rows.next().map_err(sql)? {
-                        let row_key: String = row.get(0).map_err(sql)?;
-                        let length =
-                            usize::try_from(row.get::<_, i64>(1).map_err(sql)?).map_err(invalid)?;
-                        if let Some(source_key) = row_key.strip_prefix("c:") {
-                            retained = retained.checked_add(length).ok_or(ApiError::Capacity)?;
-                            count += 1;
-                            if length == 0
-                                || length > 8192
-                                || retained > 2 * 1024 * 1024
-                                || count > 4096
-                            {
-                                return Err(ApiError::Capacity);
+            let snapshot = match &mut db.catalog_snapshot {
+                Some((revision, entries)) if *revision == db.meta.revision => entries,
+                slot => {
+                    let mut retained = 0usize;
+                    let mut count = 0usize;
+                    let mut scopes: Vec<(String, Scope)> = Vec::new();
+                    let mut coverages: BTreeMap<String, Coverage> = BTreeMap::new();
+                    {
+                        let mut stmt = db
+                            .connection
+                            .prepare_cached(
+                                "SELECT key,length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB))<=8192 THEN value END FROM state WHERE (key>='c:' AND key<'c;') OR (key>='s:' AND key<'s;') ORDER BY key",
+                            )
+                            .map_err(sql)?;
+                        let mut rows = stmt.query([]).map_err(sql)?;
+                        while let Some(row) = rows.next().map_err(sql)? {
+                            let row_key: String = row.get(0).map_err(sql)?;
+                            let length =
+                                usize::try_from(row.get::<_, i64>(1).map_err(sql)?).map_err(invalid)?;
+                            if let Some(source_key) = row_key.strip_prefix("c:") {
+                                retained = retained.checked_add(length).ok_or(ApiError::Capacity)?;
+                                count += 1;
+                                if length == 0
+                                    || length > 8192
+                                    || retained > 2 * 1024 * 1024
+                                    || count > 4096
+                                {
+                                    return Err(ApiError::Capacity);
+                                }
+                                let encoded: String = row.get(2).map_err(sql)?;
+                                let scope: Scope = serde_json::from_str(&encoded).map_err(invalid)?;
+                                scopes.push((source_key.to_owned(), scope));
+                            } else if let Some(source_key) = row_key.strip_prefix("s:") {
+                                if !(1..=8192).contains(&length) {
+                                    return Err(invalid("history coverage exceeds limit"));
+                                }
+                                let encoded: String = row.get(2).map_err(sql)?;
+                                let parsed: Coverage =
+                                    serde_json::from_str(&encoded).map_err(invalid)?;
+                                parsed.validate()?;
+                                coverages.insert(source_key.to_owned(), parsed);
                             }
-                            let encoded: String = row.get(2).map_err(sql)?;
-                            let scope: Scope = serde_json::from_str(&encoded).map_err(invalid)?;
-                            scopes.push((source_key.to_owned(), scope));
-                        } else if let Some(source_key) = row_key.strip_prefix("s:") {
-                            if !(1..=8192).contains(&length) {
-                                return Err(invalid("history coverage exceeds limit"));
-                            }
-                            let encoded: String = row.get(2).map_err(sql)?;
-                            let parsed: Coverage =
-                                serde_json::from_str(&encoded).map_err(invalid)?;
-                            parsed.validate()?;
-                            coverages.insert(source_key.to_owned(), parsed);
                         }
                     }
+                    let entries = scopes.into_iter().map(|(key, scope)| {
+                        let coverage = coverages.remove(&key);
+                        (key, scope, coverage)
+                    }).collect();
+                    &mut slot.insert((db.meta.revision, entries)).1
                 }
-                let built = Arc::new(
-                    scopes
-                        .into_iter()
-                        .map(|(k, scope)| {
-                            let cov = coverages.remove(&k);
-                            (k, scope, cov)
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                db.catalog_snapshot = Some((meta_gen, revision, Arc::clone(&built)));
-                built
             };
             Ok(snapshot
                 .iter()
@@ -321,10 +312,10 @@ impl Cache {
         stop: CancellationToken,
     ) -> Result<Reply> {
         self.run(stop, move |db| {
-            let (_, revision) = read_meta(&db.connection)?;
+            let revision = db.meta.revision;
             let mut cached_visibility: Option<String> = None;
             let start = if let Some(cursor) = after {
-                if cursor.generation != db.generation
+                if cursor.generation != db.meta.generation
                     || cursor.revision != revision.to_string()
                     || cursor.caller != caller
                     || cursor.visibility != compute_visibility(&sources)?
@@ -367,7 +358,7 @@ impl Cache {
                     None => compute_visibility(&sources)?,
                 };
                 Some(QueryCursor {
-                    generation: db.generation.clone(),
+                    generation: db.meta.generation.clone(),
                     revision: revision.to_string(),
                     query,
                     scope: range,
@@ -392,6 +383,58 @@ impl Cache {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn warm_catalog_and_search_do_not_reread_state() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        let scope: Scope = serde_json::from_value(json!({
+            "workspace": "a".repeat(64), "conversation": {"kind": "external", "id": "one"},
+        }))
+        .unwrap();
+        cache.remember(scope.clone(), stop.clone()).await.unwrap();
+        let first = cache
+            .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
+            .await
+            .unwrap();
+        assert_eq!(first.len(), 1);
+        cache
+            .run(stop.clone(), |db| {
+                db.connection.flush_prepared_statement_cache();
+                db.connection
+                    .authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+                        AuthAction::Read {
+                            table_name: "state",
+                            ..
+                        } => Authorization::Deny,
+                        _ => Authorization::Allow,
+                    }))
+                    .map_err(sql)
+            })
+            .await
+            .unwrap();
+        let second = cache
+            .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
+            .await
+            .unwrap();
+        assert_eq!(second[0].1, scope);
+        let reply = cache
+            .query(
+                QueryScope::AccessibleHost,
+                "needle".into(),
+                None,
+                "caller".into(),
+                vec![],
+                QueryProgress::default(),
+                stop,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Matches { matches, next: None, .. } if matches.is_empty()));
+        cache.close().await;
+    }
 
     #[tokio::test]
     async fn maximum_catalog_query_keeps_admitted_hits_and_excludes_other_sources() {

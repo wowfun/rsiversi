@@ -73,9 +73,10 @@ and backend reads surface Unavailable through the History API.
 Native discovery reads batched metadata-only Store source pages (`list_history_sources`
 / `history_sources_by_id`), deduplicates workspace lookups per coordinate key, memoizes
 immutable non-blank native Header fingerprints and coordinates, and loads known scopes
-and coverages in a single SQLite read backed by an in-memory `(generation, revision)`-keyed
-catalog snapshot inside `Cache`; transcript validation is reserved for actual indexing and
-original reads. `Request::Discover` retains 512-item discovery steps and 256-source
+and coverages together. The exclusive cache writer loads its generation and revision
+when it opens the database. Each metadata-changing transaction publishes the new
+in-memory values after SQLite commits. Catalog readers reuse the snapshot for that
+revision. Transcript validation is reserved for actual indexing and original reads. `Request::Discover` retains 512-item discovery steps and 256-source
 indexing steps (bounded by 16 MiB derived documents and a two-second scheduling slice)
 for resumable progress, whereas `Request::DiscoverQuery` scans and indexes up to 4,096
 sources within one cohesive slice (`16 MiB` and `2 s` bounds), batches validated native
