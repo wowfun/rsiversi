@@ -78,7 +78,8 @@ def benchmark(directory, reference, binary, assets, screenshots, surface="blank"
         native = capture_matrix(runs["native"]["views"])
         baseline = capture_matrix(runs["reference"]["views"])
         paired = [compare(captures, view, baseline[name]) for name, view in native.items()]
-        workload = {"blank": "idle_shell_visual", "shortcuts": "shortcuts_visual", "settings": "settings_visual", "sidebar-more": "sidebar_more_visual"}[surface]
+        workload = {"blank": "idle_shell_visual", "shortcuts": "shortcuts_visual", "settings": "settings_visual", "sidebar-more": "sidebar_more_visual",
+                    "schedule": "schedule_visual"}[surface]
         return {"workload": workload, "platform": sys.platform,
                 "browser": runs["native"]["browser"], "target_ratio": 0.05, "views": paired,
                 "passed": all(view["passed"] for view in paired)}

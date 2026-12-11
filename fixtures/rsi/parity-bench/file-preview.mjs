@@ -634,7 +634,7 @@ async function armInBrowserTimer(page, kind, arg) {
                 ready = Boolean(el && el.querySelector('pre.shiki') && (el.textContent || '').includes(arg));
               }
               if (ready) {
-                resolve(Math.max(0.05, performance.now() - start));
+                resolve(performance.now() - start);
                 return;
               }
               if (performance.now() >= deadline) {

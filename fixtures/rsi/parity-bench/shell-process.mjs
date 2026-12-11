@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { spawn, execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
@@ -349,4 +350,20 @@ export function launchShell({ product, home, reference, binary, assets, environm
     if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'Benchmark process shutdown failed');
   }
   return { child, ticket, homes, env, started, close, diagnostic: () => lastDiagnostic };
+}
+
+export function referenceDesktopLaunch(reference, home, profile, locale) {
+  const app = join(reference, 'apps', 'desktop');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|TEMP|TMP|TMPDIR|LANG|LC_ALL|DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR)$/i.test(key)));
+  Object.assign(env, {HOME:home, DSH_HOME:home, DSH_DESKTOP_USER_DATA_DIR:profile,
+    DSH_DESKTOP_PRIMARY_RUNTIME_DIR:join(app,'.desktop-build','targets',
+      process.platform === 'win32' ? 'win-x64' : 'linux-x64', 'runtime','primary-runtime')});
+  if (process.platform === 'win32') Object.assign(env, {USERPROFILE:home,
+    APPDATA:join(home,'AppData','Roaming'), LOCALAPPDATA:join(home,'AppData','Local')});
+  return {
+    options: {executablePath:createRequire(join(app,'package.json'))('electron'), cwd:app,
+      args:['--user-data-dir=' + profile, '--lang=' + locale, app], env, chromiumSandbox:true, timeout:120000},
+    hostEntry:'/dsh-desktop-host/lib/index.js',
+  };
 }

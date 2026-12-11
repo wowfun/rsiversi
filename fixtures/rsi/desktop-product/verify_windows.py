@@ -46,6 +46,7 @@ def main():
     parser.add_argument('--live-env-file', type=Path)
     parser.add_argument('--live-model')
     parser.add_argument('--restart', action='store_true')
+    parser.add_argument('--idle-memory', action='store_true')
     parser.add_argument('--sandbox-slice', action='store_true')
     args = parser.parse_args()
 
@@ -235,6 +236,8 @@ def main():
             spec_path = (args.report / f'cdp-spec-{mode}.json').resolve()
             spec_path.write_text(json.dumps({
                 'mode': mode,
+                **({'browserPid': desktop_proc.pid, 'hostPid': daemon.pid, 'python': sys.executable}
+                   if mode == 'idle' else {}),
                 'cdp': f'http://127.0.0.1:{cdp_port}',
                 'report': str(args.report.resolve()),
                 'workspace': str(dirs['workspace'].resolve()),
@@ -263,6 +266,10 @@ def main():
             return parsed
 
         phase = 'first-session'
+        if args.idle_memory:
+            first = run_desktop_session('idle')
+            (args.report / 'idle-family.json').write_text(json.dumps(first, indent=2))
+            return
         first = run_desktop_session('first')
         reopened = None
         if args.restart:

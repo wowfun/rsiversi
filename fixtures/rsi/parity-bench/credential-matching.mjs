@@ -73,11 +73,8 @@ try {
         if (i >= 2) samplesMs[name].push(elapsed);
       }
     }
-    const median = values => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
-    const nativeMs = median(samplesMs.native), referenceMs = median(samplesMs.reference);
     return { workload: 'credential_matching', messages: corpus.length, matches: expected,
-      samples_ms: samplesMs, native_median_ms: nativeMs, reference_median_ms: referenceMs,
-      ratio: referenceMs / nativeMs };
+      samples_ms: samplesMs };
   });
   console.log(JSON.stringify({ ...result, browser: browser.version(), platform: process.platform }));
 } finally {

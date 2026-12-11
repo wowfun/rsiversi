@@ -69,7 +69,7 @@ try {
             assert.ok(distinctGlyphs, 'Chinese glyphs look identical in the composer font. Install a Simplified Chinese font.');
           }
           let overlay;
-          if (compact && (surface === 'settings' || surface === 'sidebar-more')) {
+          if (compact && ['settings', 'sidebar-more', 'schedule'].includes(surface)) {
             const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
               : page.getByRole('button', {name: locale === 'en' ? 'Open sidebar' : '打开侧边栏', exact:true});
             await toggle.click();
@@ -87,6 +87,13 @@ try {
             }
             overlay = page.getByRole('dialog', {name:/^(Settings|设置中心|设置)$/});
             await overlay.getByRole('button', {name:/^(Close|关闭)$/}).waitFor();
+          } else if (surface === 'schedule') {
+            if (native) await page.locator('[data-action="open-schedules"]').click();
+            else await page.getByRole('button', {name: locale === 'en' ? 'Automation tasks' : '自动化任务', exact:true}).click();
+            await page.getByRole('searchbox').or(page.getByRole('textbox', {name:/search tasks|搜索任务/i})).first().waitFor();
+            const empty = native ? (locale === 'en' ? 'No active reminders' : '暂无进行中的提醒')
+              : (locale === 'en' ? 'No active automation tasks' : '没有已开启的自动化任务');
+            await page.getByText(empty, {exact:true}).waitFor();
           } else if (surface === 'sidebar-more') {
             const panel = native ? (locale === 'en' ? 'Scheduled reminders' : '计划提醒')
               : (locale === 'en' ? 'Automation tasks' : '自动化任务');

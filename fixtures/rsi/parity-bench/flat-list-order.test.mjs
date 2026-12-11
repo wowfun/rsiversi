@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import test from 'node:test';
+import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
+import {verifyFlatListOrder} from './flat-list-order.mjs';
+
+const {chromium} = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
+
+test('flat-list order covers every identity and title across overlapping viewports', async t => {
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  for (const mode of ['native', 'reference']) {
+    const count = 64;
+    await page.setContent('<section class="rsi-session-scroll" data-sidebar-list-area style="height:100px;overflow:auto"><div style="position:relative"></div></section>');
+    await page.evaluate(({mode, count}) => {
+      const port = document.querySelector('section');
+      const list = port.firstElementChild;
+      list.style.height = count * 20 + 'px';
+      const ids = Array.from({length: count}, (_, i) => count - i);
+      let badTitle = false;
+      const render = () => {
+        const start = mode === 'native' ? Math.floor(port.scrollTop / 20) : 0;
+        const end = mode === 'native' ? start + 6 : count;
+        list.replaceChildren(...ids.slice(start, end).map((id, offset) => {
+          const suffix = String(id).padStart(5, '0');
+          const row = document.createElement('button');
+          row.dataset.rowKey = 'session:conv-' + suffix;
+          const title = document.createElement('span');
+          title.className = 'rsi-session-title';
+          title.textContent = 'Session Corpus ' + suffix + (id === 42 && badTitle ? '0' : '');
+          row.append(document.createElement('span'), title);
+          row.style.cssText = 'position:absolute;height:20px;top:' + ((start + offset) * 20) + 'px';
+          return row;
+        }));
+      };
+      port.onscroll = render;
+      window.swapInterior = () => { [ids[30], ids[31]] = [ids[31], ids[30]]; render(); };
+      window.toggleBadTitle = () => { badTitle = !badTitle; render(); };
+      render();
+    }, {mode, count});
+    assert.equal(await verifyFlatListOrder(page, mode, count), true, mode);
+    await page.evaluate(() => window.toggleBadTitle());
+    assert.equal(await verifyFlatListOrder(page, mode, count), false, mode);
+    await page.evaluate(() => window.toggleBadTitle());
+    await page.evaluate(() => window.swapInterior());
+    assert.equal(await verifyFlatListOrder(page, mode, count), false, mode);
+  }
+});

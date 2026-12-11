@@ -30,6 +30,7 @@ parser.add_argument('--live-env-file', type=Path)
 parser.add_argument('--live-model')
 parser.add_argument('--window-close', action='store_true')
 parser.add_argument('--restart', action='store_true')
+parser.add_argument('--idle-memory', action='store_true')
 parser.add_argument('--host-loss', action='store_true')
 parser.add_argument('--reload', action='store_true')
 parser.add_argument('--automation-fixture', type=Path)
@@ -165,6 +166,9 @@ for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_
     env[key] = str(path.resolve())
 runtime_directory = tempfile.TemporaryDirectory(prefix='rsi-desktop-', dir='/tmp')
 env['XDG_RUNTIME_DIR'] = runtime_directory.name
+if args.idle_memory:
+    (Path(env['HOME']) / 'Documents').mkdir()
+    (Path(env['XDG_CONFIG_HOME']) / 'user-dirs.dirs').write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n')
 config = Path(env['XDG_CONFIG_HOME']) / 'rsiversi'
 host = config / 'host-profiles/fixture'
 host.mkdir(parents=True)
@@ -424,6 +428,23 @@ try:
         raise SystemExit(0)
 
     wait_workbench()
+    if args.idle_memory:
+        from process_memory import find_child, sample_family
+        selected = until(lambda: script("""
+            const composer = document.querySelector('textarea[name="prompt"]');
+            const option = document.querySelector('[data-action="select-blank-workspace"] option:checked');
+            return composer?.checkVisibility() && option?.value ? option.textContent.trim() : null;
+        """))
+        desktop_pid = find_child(process.pid, str(args.binary.resolve()))
+        samples = sample_family([desktop_pid, daemon.pid], desktop_pid)
+        view = script('return {width:innerWidth,height:innerHeight,density:devicePixelRatio,locale:document.documentElement.lang}')
+        screenshot('idle-desktop.png')
+        (args.report / 'idle-family.json').write_text(json.dumps({
+            'renderer': 'WebKitGTK', 'workspace': selected, 'view': view, 'memory_samples': samples,
+        }, indent=2))
+        request_document_close()
+        raise SystemExit(0)
+
     hello = async_script(
         """
         const [protocol, done] = arguments;

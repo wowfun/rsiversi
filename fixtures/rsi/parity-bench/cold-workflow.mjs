@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
-import { startService } from '../web-product/service.mjs';
-import { chooseConversationAction, launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { startService, waitUntil } from '../web-product/service.mjs';
+import { liveTurnTerminal } from '../web-product/evidence.mjs';
+import { chooseConversationAction, launchBrowserOptions, readSessionHistory, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { instrumentBrowserOperations } from './browser-operations.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
+import { browserPid, pageHeapBytes, workbenchPageOptions } from './browser-memory.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
@@ -20,13 +25,15 @@ const file = 'workflow-preview.txt';
 const contents = 'Paired workflow preview text.\n';
 const times = {};
 const operations = process.argv.includes('--browser-operations') ? {} : null;
+const measuringMemory = process.argv.includes('--active-web-memory');
+let memory;
 let probe;
 let service, provider, shell, browser, page, session, workspace, started;
 let phase = 'preparation';
 
 async function openBrowser(ticket) {
   browser = await chromium.launch(launchBrowserOptions());
-  page = await browser.newPage({ locale: 'en', viewport: {width:1440,height:900}, ignoreHTTPSErrors:true });
+  page = await browser.newPage(workbenchPageOptions);
   if (operations && phase === 'auth') {
     await page.addInitScript(instrumentBrowserOperations);
     probe = await page.context().newCDPSession(page);
@@ -96,6 +103,52 @@ async function verifyListenerStopped(ticket) {
   assert.equal(outcome, 'ECONNREFUSED', 'the seed listener must close before the measured launch');
 }
 
+async function restartProduct(beginTiming = false) {
+  await browser.close();
+  browser = page = undefined;
+  if (native) {
+    await service.restart(async () => {
+      assert.equal(service.run(['host','status']).stdout.trim(), 'stopped');
+      await verifyListenerStopped(service.launchUrl);
+      if (beginTiming) started = performance.now();
+    });
+    return service.launchUrl;
+  }
+  await shell.close();
+  await verifyListenerStopped(await shell.ticket);
+  shell = launchReference();
+  if (beginTiming) started = shell.started;
+  return shell.ticket;
+}
+
+async function acknowledgeDurableTurn() {
+  if (native) {
+    let sequence;
+    await waitUntil(async () => {
+      const history = await readSessionHistory(page, session);
+      const facts = history.facts.map(fact => ({...(fact.body ?? fact), seq:fact.seq}));
+      const terminal = liveTurnTerminal(facts, prompt, 0);
+      if (!terminal) return false;
+      assert.equal(terminal.outcome.status, 'completed');
+      assert(terminal.seq <= history.durable_seq);
+      sequence = terminal.seq;
+      return true;
+    }, 'durable terminal for the submitted turn');
+    return {source:'session/history', terminal_seq:sequence};
+  }
+  assert(session.startsWith('session:'));
+  const acknowledgement = await page.evaluate(async id => {
+    const url = new URL('api/session.export', document.baseURI);
+    url.searchParams.set('sessionId', id);
+    url.searchParams.set('includeDescendants', 'false');
+    const response = await fetch(url, {method:'HEAD'});
+    return {status:response.status, type:response.headers.get('content-type')};
+  }, session.slice('session:'.length));
+  assert.equal(acknowledgement.status, 200);
+  assert.equal(acknowledgement.type, 'application/zip');
+  return {source:'session.export', ...acknowledgement};
+}
+
 await mkdir(report,{recursive:true});
 try {
   if (native) {
@@ -125,25 +178,8 @@ try {
   const seedRequests = provider.requests.length;
   const promptOf = request => typeof request === 'string' ? request : request.prompt;
   assert.equal(provider.requests.filter(request => promptOf(request) === seed).length, 1);
-  await browser.close();
-  browser = page = undefined;
-
   phase = 'launch';
-  let ticket;
-  if (native) {
-    await service.restart(async () => {
-      assert.equal(service.run(['host','status']).stdout.trim(), 'stopped');
-      await verifyListenerStopped(service.launchUrl);
-      started = performance.now();
-    });
-    ticket = service.launchUrl;
-  } else {
-    await shell.close();
-    await verifyListenerStopped(await shell.ticket);
-    shell = launchReference();
-    started = shell.started;
-    ticket = await shell.ticket;
-  }
+  const ticket = await restartProduct(true);
   await mark('launch_link');
   phase = 'auth';
   await openBrowser(ticket);
@@ -186,16 +222,58 @@ try {
     await page.getByText(contents.trim(),{exact:true}).last().waitFor();
   }
   await mark('previewed');
+  if (measuringMemory) {
+    phase = 'sample active process family';
+    const browserRoot = await browserPid(browser);
+    let hosts;
+    if (native) {
+      const pid = /\bpid=(\d+)/.exec(service.run(['host','status']).stdout)?.[1];
+      assert(pid, 'resident Host PID missing before sampling');
+      hosts = [...new Set([...service.foregroundPids, Number(pid)])];
+    } else {
+      assert(shell.child.exitCode === null && shell.child.signalCode === null, 'reference Host exited');
+      hosts = [shell.child.pid];
+    }
+    const heap = await pageHeapBytes(page);
+    const sampler = fileURLToPath(new URL('../process_memory.py',import.meta.url));
+    const {stdout} = await promisify(execFile)(process.env.RSI_MEMORY_PYTHON,
+      [sampler,String(browserRoot),'--hosts',...hosts.map(String)], {windowsHide:true});
+    assert(await stop().isVisible(), 'reply must still be streaming after memory sampling');
+    memory = {memory_samples:JSON.parse(stdout), page_heap_bytes:heap};
+  }
   phase = 'settle';
   provider.release(prompt);
   await page.getByText(/Fixture released the model stream\./).last().waitFor();
   await stop().waitFor({state:'hidden'});
   await mark('settled');
+  let durable;
+  if (!operations && !measuringMemory) {
+    phase = 'durable acknowledgement';
+    durable = await acknowledgeDurableTurn();
+    await mark('durable');
+  }
   if (process.argv.includes('--screenshots')) await page.screenshot({path:join(report,'preview.png')});
+  if (durable) {
+    phase = 'reopen durable turn';
+    await openBrowser(await restartProduct());
+    await page.locator('['+attribute+'='+JSON.stringify(session)+']').click();
+    await page.getByText(prompt,{exact:true}).last().waitFor();
+    await page.getByText(/Waiting for fixture release\.[\s\S]*Fixture released the model stream\./).last().waitFor();
+    await stop().waitFor({state:'hidden'});
+    durable.reopened = true;
+  }
+  if (durable && native) {
+    // Both products launch Chromium and create this blank page before navigation.
+    await browser.close();
+    const launch = performance.now();
+    browser = await chromium.launch(launchBrowserOptions());
+    page = await browser.newPage(workbenchPageOptions);
+    times.driver = performance.now() - launch;
+  }
   const requests = provider.requests.slice(seedRequests).map(promptOf);
   assert.deepEqual(requests, [prompt], 'only the submitted turn should request a model during the measured workflow');
   await writeFile(join(report,'result.json'),JSON.stringify({
-    product,browser:browser.version(),...(operations ? {operations} : {times}),seedRequests,requests:requests.length,
+    product,browser:browser.version(),...(memory ?? (operations ? {operations} : {times,durable})),seedRequests,requests:requests.length,
   },null,2));
 } catch (error) {
   if (page && !page.isClosed()) await page.screenshot({path:join(report,'failure.png'),timeout:5000}).catch(()=>{});

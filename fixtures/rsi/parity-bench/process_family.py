@@ -8,69 +8,49 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from process_memory import SAMPLES, sample_family
 
 
-def windows_families(roots, browser_root, samples):
-    # One PerfProc snapshot contains PID, parent PID and private working set.
-    script = r"""
-$ErrorActionPreference="Stop"
-$roots = @(%s)
-$browserRoot = %d
-for ($i=0; $i -lt %d; $i++) {
-  $rows = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess,CreatingProcessID,WorkingSetPrivate
-  $owned = [System.Collections.Generic.Dictionary[uint32,bool]]::new()
-  foreach ($root in $roots) { $owned[[uint32]$root] = $root -eq $browserRoot }
-  do {
-    $previous = $owned.Count
-    foreach ($row in $rows) {
-      if ($row.IDProcess -and !$owned.ContainsKey($row.IDProcess) -and $owned.ContainsKey($row.CreatingProcessID)) {
-        $owned[$row.IDProcess] = $owned[$row.CreatingProcessID]
-      }
-    }
-  } while ($owned.Count -gt $previous)
-  $found = @($rows | Where-Object { $owned.ContainsKey($_.IDProcess) })
-  $browser = @($found | Where-Object { $owned[$_.IDProcess] })
-  foreach ($root in $roots) { if ($root -notin $found.IDProcess) { throw "Process root $root missing from private working sets (observed $($found.IDProcess -join ","))" } }
-  [pscustomobject]@{
-    bytes=[int64](($found | Measure-Object WorkingSetPrivate -Sum).Sum)
-    browser_bytes=[int64](($browser | Measure-Object WorkingSetPrivate -Sum).Sum)
-    processes=$found.Count
-  } | ConvertTo-Json -Compress
-  if ($i+1 -lt %d) { Start-Sleep -Milliseconds 500 }
-}
-""" % (",".join(str(int(pid)) for pid in roots), int(browser_root), samples, samples)
-    raw = subprocess.check_output(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script], text=True
-    )
-    return [json.loads(line) for line in raw.splitlines() if line.strip()]
+def family_comparison(runs):
+    products = {}
+    for product in ("native", "reference"):
+        rows = runs.get(product, {}).get("memory_samples", [])
+        if len(rows) != SAMPLES or not all(
+            type(row.get("bytes")) is int and type(row.get("browser_bytes")) is int
+            and 0 < row["browser_bytes"] < row["bytes"] and row.get("processes", 0) >= 2
+            for row in rows
+        ):
+            return {"status": "untested", "full_family_passed": False}
+        totals = [row["bytes"] for row in rows]
+        products[product] = {"mean_bytes": statistics.mean(totals), "sampled_peak_bytes": max(totals),
+                             "host_mean_bytes": statistics.mean(row["bytes"] - row["browser_bytes"] for row in rows),
+                             "browser_mean_bytes": statistics.mean(row["browser_bytes"] for row in rows)}
+    native, reference = products["native"], products["reference"]
+    avg = reference["mean_bytes"] / native["mean_bytes"]
+    peak = reference["sampled_peak_bytes"] / native["sampled_peak_bytes"]
+    passed = min(avg, peak) >= 10
+    return {"mean_memory_ratio": avg, "peak_memory_ratio": peak, "memory_target": 10, "products": products,
+            "samples_per_product": SAMPLES, "interval_ms": 500, "status": "passed" if passed else "failed",
+            "full_family_passed": passed}
 
 
-def linux_family(roots, browser_root):
-    proc = Path("/proc")
-    parents = {}
-    for stat in proc.glob("[0-9]*/stat"):
-        try:
-            parents[int(stat.parent.name)] = int(stat.read_text().rsplit(")", 1)[1].split()[1])
-        except (FileNotFoundError, ProcessLookupError):
-            continue
-    owned = {pid: pid == browser_root for pid in roots}
-    while descendants := {pid: owned[parent] for pid, parent in parents.items() if parent in owned and pid not in owned}:
-        owned.update(descendants)
-    total = browser_bytes = count = 0
-    for pid, in_browser in owned.items():
-        try:
-            lines = (proc / str(pid) / "smaps_rollup").read_text().splitlines()
-        except (FileNotFoundError, ProcessLookupError):
-            if pid in roots:
-                raise
-            continue
-        pss = next(int(line.split()[1]) for line in lines if line.startswith("Pss:")) * 1024
-        total += pss
-        if in_browser:
-            browser_bytes += pss
-        count += 1
-    return {"bytes": total, "browser_bytes": browser_bytes, "processes": count}
+def browser_diagnostics(runs):
+    blank = runs["blank"]
+    assert all(run["browser"] == blank["browser"] for run in runs.values()), "different Chromium versions"
+    floor = [row["browser_bytes"] for row in blank["memory_samples"]]
+    assert len(floor) == SAMPLES and min(floor) > 0
+    deltas = {}
+    above_noise = True
+    for product in ("native", "reference"):
+        browser = [row["browser_bytes"] for row in runs[product]["memory_samples"]]
+        assert len(browser) == SAMPLES
+        deltas[product] = statistics.mean(browser) - statistics.mean(floor)
+        above_noise &= min(browser) > max(floor)
+    return {"about_blank_mean_bytes": statistics.mean(floor), "about_blank_range_bytes": [min(floor), max(floor)],
+            "browser_delta_bytes": deltas, "browser_delta_status": "measured" if above_noise else "indeterminate",
+            "browser_delta_ratio": deltas["reference"] / deltas["native"] if above_noise else None}
 
 
 if os.name == "nt":
@@ -149,7 +129,7 @@ def prepare_home(home):
     return None
 
 
-def measure(directory, product, reference, binary, assets, samples, screenshots):
+def measure(directory, product, reference, binary, assets, screenshots):
     with tempfile.TemporaryDirectory(prefix="rsi-bench-") as temp:
         home = Path(temp)
         supplied_file = prepare_home(home)
@@ -165,18 +145,7 @@ def measure(directory, product, reference, binary, assets, samples, screenshots)
                 result = json.loads(line)
                 roots = result.pop("roots")
                 browser_root = result.pop("browserRoot")
-                if sys.platform == "win32":
-                    memory = windows_families(roots, browser_root, samples)
-                elif sys.platform.startswith("linux"):
-                    memory = []
-                    for i in range(samples):
-                        if i:
-                            time.sleep(0.5)
-                        memory.append(linux_family(roots, browser_root))
-                else:
-                    raise RuntimeError("This workload supports Linux and Windows")
-                result.update(memory_samples=memory, mean_bytes=statistics.mean(m["bytes"] for m in memory),
-                              peak_bytes=max(m["bytes"] for m in memory), home=allocation(home, supplied_file))
+                result.update(memory_samples=sample_family(roots, browser_root), home=allocation(home, supplied_file))
             finally:
                 driver.stdin.close()
             if driver.wait() != 0:
@@ -187,19 +156,16 @@ def measure(directory, product, reference, binary, assets, samples, screenshots)
 def benchmark(directory, reference, binary, assets, screenshots):
     if screenshots:
         screenshots.mkdir(parents=True, exist_ok=True)
-    runs = {product: measure(directory, product, reference, binary, assets, 5, screenshots)
-            for product in ("native", "reference")}
+    runs = {product: measure(directory, product, reference, binary, assets, screenshots)
+            for product in ("native", "reference", "blank")}
     native, baseline = runs["native"], runs["reference"]
-    avg = baseline["mean_bytes"] / native["mean_bytes"]
-    peak = baseline["peak_bytes"] / native["peak_bytes"]
+    memory = family_comparison(runs)
     disks = measured_disks(reference, binary, assets)
     storage_target = min(500, baseline["home"]["allocated"])
     storage_passed = disks["disk_backed"] and native["home"]["allocated"] <= storage_target
-    memory_passed = min(avg, peak) >= 10
     return {"workload": "idle_shell", "platform": sys.platform, "runs": runs,
             "native_binary": str(binary), "assets": str(assets),
             "memory_metric": "Private Working Set" if os.name == "nt" else "PSS",
-            "mean_memory_ratio": avg, "peak_memory_ratio": peak, "memory_target": 10,
+            **memory, **browser_diagnostics(runs),
             **disks, "idle_storage_target_bytes": storage_target,
-            "memory_passed": memory_passed, "storage_passed": storage_passed,
-            "passed": memory_passed and storage_passed}
+            "storage_passed": storage_passed, "passed": memory["full_family_passed"] and storage_passed}

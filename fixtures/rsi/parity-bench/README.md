@@ -20,10 +20,23 @@ the external process's home override and launch announcement. Those two
 fixture entry points may name the compared product. The product and shared
 measurement helpers remain subject to the external-coupling check.
 
+`--all --binary PATH --assets DIRECTORY` runs the paired workloads sequentially
+on the current platform. Each visual surface and workload uses its own capture
+directory under `--screenshots`. The JSON report retains each result or failure,
+the missing visual surfaces and the nine rows of lifecycle counts. A failed
+measurement, unavailable dependency, missing surface or unknown count makes the
+suite exit unsuccessfully. Browser API diagnostics have a separate result and
+provide no totals for contexts they cannot observe.
+
+The `--shell-visual schedule` capture opens the reminder workspace through the
+sidebar and waits for its search field and settled catalog content in each
+product. The full 16-view matrix includes this surface.
+
 The credential workload runs both shipped matchers synchronously inside one
 browser document on the same deterministic 5,000 messages. Before timing it
 compares every match offset and display string. The reported median uses
-alternating measurement order after warm-up. This measures matching only.
+alternating measurement order after warm-up. Each product supplies nine positive,
+finite samples. A missing or invalid sample fails the timing result. This measures matching only.
 Rendering, clipboard interaction and provider calls have separate checks.
 
 The `--shell` workload starts each product in its own fresh home using the
@@ -45,7 +58,26 @@ All four must use local disk-backed volumes of the same filesystem type. The rep
 checks allocation against both 500 bytes and the reference home, and reports
 the memory and storage results separately. The executable digest identifies
 the measured build independently of the native checkout revision recorded at
-run time. This workload covers the idle shell.
+run time. This workload covers the idle Web shell. Its five whole-family
+samples are spaced by 500 ms. The average and sampled peak must each
+reach a 10× reference/native ratio for `full_family_passed`.
+
+`--active-web-memory` collects the same five samples with a settled seed turn,
+a second reply visibly streaming, and the same text file open in Preview.
+The fixture holds that reply throughout sampling, then verifies its completion.
+Each Web memory workload also samples a fresh, equally configured Chromium
+showing `about:blank`. The report includes page heap and the browser and Host
+portions of the family. It reports the ratio above the blank-browser mean only
+if both product browser ranges lie above the largest blank-browser sample.
+Overlapping ranges and nonpositive deltas are indeterminate.
+Memory collection runs separately from cold-workflow timing. The suite reports distinct
+idle and active whole-family results for Web and Desktop.
+
+`--idle-desktop-memory` opens the native WebKitGTK or WebView2 desktop and the
+reference Electron development project with its prepared primary runtime. Both
+show the selected default workspace and an empty composer at the same viewport,
+language and display density. The sampler includes the resident Host in both
+families. Supply sibling core and desktop executables from the same build.
 
 Use `--shell-visual --binary PATH --assets DIRECTORY` with Python Pillow to
 compare the idle workbench in both products. The runner captures English and
@@ -133,8 +165,17 @@ reference replaces its blank draft before Send becomes available, preparation
 restores the unsent text. The timed turn uses a single fill and send.
 Both local providers hold the same reply open until the preview shows the
 expected file contents. The runner records elapsed milestones, alternates
-product order across three pairs and checks the ratio of median total times
-against 50. Operating-system file caches are shared across runs.
+product order across three complete pairs and measures two endpoints from launch.
+The first is visible settlement. The second is a durable acknowledgement for
+the same session. Native reads the submitted prompt's completed terminal fact
+within the Store watermark. The reference's authenticated archive preflight
+flushes the live writer and reads the persisted session log before responding.
+After timing, both products stop, restart and reopen the same conversation.
+Its last prompt and complete reply must survive with no further model request.
+Both median ratios must reach 50. A separate browser-only launch per pair measures
+Chromium startup through creation of the same blank page. The report compares its
+median to one fiftieth of each reference milestone. Operating-system file caches
+are shared across runs.
 
 Use `--browser-operations` with the same release inputs to count calls made
 in the top-level workbench document during that workflow. Each milestone
@@ -191,3 +232,26 @@ within the clock resolution. Each scale sub-mode requires five positive, finite
 timing samples from each product and a successful work-equivalence check on
 both sides. Separate instrumented runs cover Lifecycle 3 (live streaming)
 and Lifecycle 4 (200-turn process folding).
+
+Use `--session-scale --binary PATH --assets DIRECTORY` to measure multi-session
+directory rendering and FTS5 history search across four independently gated
+sub-modes (`list_3000_first_screen`, `list_3000_scroll_bottom`,
+`search_1000_cold`, and `search_1000_warm`). The directory workload seeds 3,000
+titled sessions with deterministic recency order and hydrates all 3,000 session
+summaries in client memory in grouped workspace view before timing (so neither
+product pre-mounts rows `6..3000` outside timing): `list_3000_first_screen`
+times flat-view activation through newest-row (`conv-03000`) visibility and
+hit-test, and `list_3000_scroll_bottom` times flat-view activation plus 24-step
+progressive scrolling from top to bottom (unlocking nested outer scrollports
+where `@container scroll-state` applies) through oldest-row (`conv-00001`)
+visibility and row-action hit-testability. Outside timing, both products must
+render all 3,000 session identities and their exact visible titles in descending recency order (verifying
+virtualized DOM bounds `<= 48` rows in the native workbench and reload
+persistence of the flat-list view). The FTS5 workload seeds 1,000 sessions with
+body-only search tokens absent from session titles, measures cold index build
+and warm cached queries. Each query must return exactly one row with the target
+session identity and the body-only token. The fixture also verifies
+post-revocation invisibility, external source invalidation, and unfinished index
+resumption. A separate instrumented run covers Lifecycle 8 (session directory
+listing and history search). Each completed list or search phase writes its own
+receipt before teardown. Only a completed paired run supplies the overall result.

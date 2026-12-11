@@ -1,6 +1,8 @@
 import { chromium } from '../web-product/node_modules/playwright/index.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 function parseArgs(argv) {
   const opts = {};
@@ -61,10 +63,21 @@ const isLive = opts.live === true || opts.live === '1';
 const runSandboxSlice = opts.sandboxSlice === true || opts.sandboxSlice === '1';
 const protocol = JSON.parse(await readFile(opts.protocol, 'utf8'));
 
-const browser = await connectWithRetry(cdpUrl);
-try {
-  const page = await findWorkbenchPage(browser);
+async function measureIdle(page) {
+  const workspace = page.locator('[data-action="select-blank-workspace"] option:checked');
+  await page.locator('textarea[name="prompt"]').waitFor();
+  await page.waitForFunction(() => !!document.querySelector('[data-action="select-blank-workspace"]')?.value);
+  const label = await workspace.textContent();
+  const sampler = fileURLToPath(new URL('../process_memory.py', import.meta.url));
+  const samples = JSON.parse(execFileSync(opts.python,
+    [sampler, String(opts.browserPid), '--hosts', String(opts.hostPid)], {encoding:'utf8', windowsHide:true}));
+  await page.screenshot({path:join(reportDir, 'idle-desktop.png')});
+  const view = await page.evaluate(() => ({width:innerWidth,height:innerHeight,density:devicePixelRatio,
+    locale:document.documentElement.lang}));
+  return {renderer:'WebView2', workspace:label.trim(), view, memory_samples:samples};
+}
 
+async function verifySession(page) {
   const hello = await page.evaluate(async (proto) => {
     try {
       const value = await window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'hello' } }));
@@ -346,12 +359,6 @@ try {
     return { status: res.status, body: res.ok ? await res.json() : await res.text() };
   });
 
-  await page.evaluate((proto) => {
-    setTimeout(() => {
-      window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'request_close' } }));
-    }, 0);
-  }, protocol);
-
   const summary = {
     ok: true,
     mode,
@@ -365,6 +372,19 @@ try {
     sandboxSlice,
   };
   await writeFile(join(reportDir, `cdp-${mode}.json`), JSON.stringify(summary, null, 2));
+  return summary;
+}
+
+const browser = await connectWithRetry(cdpUrl);
+try {
+  const page = await findWorkbenchPage(browser);
+  const summary = mode === 'idle' ? await measureIdle(page) : await verifySession(page);
+  await page.evaluate((proto) => {
+    setTimeout(() => {
+      window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'request_close' } }));
+    }, 0);
+  }, protocol);
+
   process.stdout.write(JSON.stringify(summary) + '\n');
 } finally {
   await browser.close().catch(() => {});
