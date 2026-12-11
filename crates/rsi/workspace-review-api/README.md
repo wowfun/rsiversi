@@ -21,8 +21,9 @@ defines how long these outcomes remain available.
 Reads confer no execution, rollback, staging or restore authority.
 
 The `workspace_review/latest` read returns zero or one summary for the authorized
-scope, using the source acceptance sequence, execution coordinate and start
-time to select the newest comparison. Pending captures are visible after their
+scope. When a Turn ID is supplied, it searches only that Turn. It uses the
+source acceptance sequence, execution coordinate and start time to select the
+newest matching comparison. Pending captures are visible after their
 baseline is available. Its summaries reply has no continuation. The paged list
 remains ordered by opaque interval ID.
 

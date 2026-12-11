@@ -2308,6 +2308,7 @@ export function mountWorkbenchApp(
       host: root,
       getKey: item => item.key,
       estimateHeight: (item, mode) => {
+        if (item.kind === "changed-files") return 34;
         if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
         return mode === "trajectory"
           ? 37
@@ -2329,7 +2330,24 @@ export function mountWorkbenchApp(
           }
         }
       },
-      renderItem: (item, _existingEl, mode) => {
+      renderItem: (item, existingEl, mode) => {
+        if (item.kind === "changed-files") {
+          const button = existingEl?.dataset.action === "turn-changed-files" ? existingEl : doc.createElement("button");
+          if (button !== existingEl) {
+            button.setAttribute("type", "button");
+            button.className = "rsi-btn-ghost rsi-turn-changes";
+            button.dataset.action = "turn-changed-files";
+            button.onclick = () => {
+              dock.selectRightTab({kind:"builtin", tab:"review"});
+              rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
+              void controller.loadDiffReview({kind:"open", turn:button.dataset.turnId});
+            };
+          }
+          button.dataset.turnId = item.turnId;
+          button.textContent = t("review.changedFiles");
+          button.setAttribute("aria-label", t("review.turnFiles", {turn:item.turnNumber}));
+          return button;
+        }
         if (item.kind === "turn-fold") {
           return renderTurnFoldEl(item);
         }
@@ -2856,19 +2874,54 @@ export function mountWorkbenchApp(
   let secondaryDispose: (() => void) | undefined;
   let lastRightDockStructure = "";
 
+  function renderReviewResult(content: HTMLElement, state: WorkbenchModelState) {
+    const review = state.reviewPage;
+    if (state.reviewTurn) {
+      const latest = doc.createElement("button");
+      latest.type = "button";
+      latest.className = "rsi-btn";
+      latest.dataset.reviewControl = "latest";
+      latest.textContent = t("review.showLatest");
+      latest.onclick = () => void controller.loadDiffReview();
+      content.append(latest);
+    }
+    if (review?.phase === "partial") {
+      const notice = doc.createElement("p");
+      notice.setAttribute("role", "status");
+      const reasons = review.omissions.map(({kind, count}) => {
+        const label = t(`review.omission.${kind}`);
+        return count > 1 ? t("review.omissionCount", {label, count}) : label;
+      });
+      notice.textContent = reasons.length ? t("review.partialReasons", {reasons:reasons.join(t("review.separator"))}) : t("review.partial");
+      content.append(notice);
+    }
+    if (state.reviewStatus === "expired" || state.reviewStatus === "pending") {
+      const alert = doc.createElement("p");
+      alert.setAttribute("role", "status");
+      alert.textContent = t(state.reviewStatus === "pending" ? "review.pending" : "review.expired");
+      const refresh = doc.createElement("button");
+      refresh.type = "button";
+      refresh.className = "rsi-btn";
+      refresh.dataset.reviewControl = "refresh";
+      refresh.textContent = t("tasks.refresh");
+      refresh.onclick = () => void controller.loadDiffReview({kind:"refresh"});
+      content.append(alert, refresh);
+    } else if (state.reviewHunks.length === 0 && (review?.phase !== "partial" || review.changed_files > 0)) {
+      const empty = doc.createElement("p");
+      empty.textContent = t(!review ? "review.none" : review.changed_files === 0 ? "review.empty" : "review.noHunks");
+      content.appendChild(empty);
+    } else if (state.reviewHunks.length) {
+      renderReviewLines(content, state.reviewHunks, state.reviewFile ?? undefined);
+    }
+  }
+
   function renderSecondaryPane(
     container: HTMLElement,
     tab: RightDockTab,
     state: WorkbenchModelState,
   ) {
     if (tab.kind === "builtin" && tab.tab === "review") {
-      if (state.reviewHunks.length === 0) {
-        const empty = doc.createElement("p");
-        empty.textContent = t(state.reviewPage ? "review.empty" : "review.none");
-        container.append(empty);
-      } else {
-        renderReviewLines(container, state.reviewHunks, state.reviewFile ?? undefined);
-      }
+      renderReviewResult(container, state);
       return;
     }
     if (tab.kind === "builtin" && tab.tab === "tasks") {
@@ -3125,24 +3178,7 @@ export function mountWorkbenchApp(
         content.append(controls);
       }
 
-      if (state.reviewStatus === "expired" || state.reviewStatus === "pending") {
-        const alert = doc.createElement("p");
-        alert.setAttribute("role", "status");
-        alert.textContent = t(state.reviewStatus === "pending" ? "review.pending" : "review.expired");
-        const refresh = doc.createElement("button");
-        refresh.type = "button";
-        refresh.className = "rsi-btn";
-        refresh.dataset.reviewControl = "refresh";
-        refresh.textContent = t("tasks.refresh");
-        refresh.onclick = () => void controller.loadDiffReview();
-        content.append(alert, refresh);
-      } else if (state.reviewHunks.length === 0) {
-        const empty = doc.createElement("p");
-        empty.textContent = t(state.reviewPage ? "review.empty" : "review.none");
-        content.appendChild(empty);
-      } else {
-        renderReviewLines(content, state.reviewHunks, state.reviewFile ?? undefined);
-      }
+      renderReviewResult(content, state);
     } else if (activeBuiltinTab === "terminal") {
       const pane = mountTerminalPane(content, controller);
       readPane = {
@@ -3313,10 +3349,11 @@ export function mountWorkbenchApp(
     if (next.approvals !== prevModel.approvals || next.questions !== prevModel.questions) {
       renderInteractions();
     }
-    const {rightOpen, rightTab} = dock.store.getSnapshot();
+    const {rightOpen, rightTab, secondaryTab} = dock.store.getSnapshot();
+    const splitReview = rightOpen && secondaryTab?.kind === "builtin" && secondaryTab.tab === "review";
     const tab = rightOpen && rightTab.kind === "builtin" ? rightTab.tab : null;
     if (next.historyLoaded && (sessionChanged || !prevModel.historyLoaded)) {
-      if (tab === "review") void controller.loadDiffReview();
+      if (tab === "review" || splitReview) void controller.loadDiffReview();
       if (tab === "files" && !sessionChanged) syncFileManager();
     }
     const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
@@ -3324,7 +3361,11 @@ export function mountWorkbenchApp(
     if (sessionChanged ||
         (tab === "review" && reviewChanged)) {
       renderRightDock();
-    } else if (tab === "terminal") {
+    } else if (splitReview && reviewChanged) {
+      const secondary = rightAside.querySelector<HTMLElement>(".rsi-dock-secondary");
+      if (secondary) { secondary.replaceChildren(); renderReviewResult(secondary, next); }
+    }
+    if (tab === "terminal") {
       if (
         next.terminalOpen !== prevModel.terminalOpen ||
         next.terminalOutput !== prevModel.terminalOutput ||
@@ -3398,6 +3439,9 @@ export function mountWorkbenchApp(
     if (rightChanged || next.isCompactViewport !== prevDock.isCompactViewport) renderTopbar();
     if (rightChanged) {
       renderRightDock();
+      if (secondaryChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review") {
+        void controller.loadDiffReview();
+      }
     } else if (chromeModeChanged && next.rightOpen) {
       rightAside.classList.toggle("is-floating", next.floatMode);
       rightAside.classList.toggle("is-fullscreen", next.fullscreen);

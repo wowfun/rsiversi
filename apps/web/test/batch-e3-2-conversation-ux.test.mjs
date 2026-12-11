@@ -858,8 +858,10 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   const verboseItems = projectFoldedChatItems(turns1, { viewMode: "verbose", collapseTiming: "completion", foldedReplies: "all" }, manual);
 
   // Compact & standard fold all 200 turns (user + fold-bar + finalAssistant = 600 items); standard shows reasoning preview while compact hides it.
-  assert.equal(compactItems.length, 600);
-  assert.equal(standardItems.length, 600);
+  assert.equal(compactItems.length, 800);
+  assert.equal(standardItems.length, 800);
+  assert.deepEqual(compactItems[3], {kind:"changed-files", key:"changes:t-1", turnNumber:1, turnId:"t-1"});
+  assert.equal(verboseItems.filter(item => item.kind === "changed-files").length, 200);
   assert.equal(compactItems[1].kind, "turn-fold");
   assert.equal(compactItems[1].reasoningPreview, "");
   assert.equal(standardItems[1].kind, "turn-fold");
@@ -872,7 +874,7 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   // Manual disclosure expands one turn without touching others
   manual.set(turns1[0].turnKey, true);
   const afterToggle = projectFoldedChatItems(turns1, { viewMode: "standard", collapseTiming: "completion", foldedReplies: "all" }, manual);
-  assert.equal(afterToggle.length, 601);
+  assert.equal(afterToggle.length, 801);
 
   // Plain turn (no tools/reasoning) emits zero noisy fold chrome
   const plainTurns = assembleConversationTurns([
@@ -881,6 +883,7 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   ]);
   const plainProjected = projectFoldedChatItems(plainTurns, { viewMode: "standard", collapseTiming: "completion", foldedReplies: "all" }, new Map());
   assert.equal(plainProjected.filter(i => i.kind === "turn-fold").length, 0);
+  assert.equal(plainProjected.filter(i => i.kind === "changed-files").length, 0);
 
   // Virtualized Turn-Outline Rail for 200 turns
   const { doc } = createFakeDoc();

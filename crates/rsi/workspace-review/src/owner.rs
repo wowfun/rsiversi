@@ -233,7 +233,7 @@ impl WorkspaceReview {
                 return Err(ApiError::ShuttingDown);
             }
             match request {
-                Request::Latest { scope } => return Ok(state.latest(&scope)),
+                Request::Latest { scope, turn } => return Ok(state.latest(&scope, turn.as_ref())),
                 Request::List { scope, after } => {
                     return Ok(state.summaries(&scope, after.as_deref()));
                 }
@@ -303,12 +303,13 @@ impl State {
         }
     }
 
-    fn latest(&self, scope: &Scope) -> Reply {
+    fn latest(&self, scope: &Scope, turn: Option<&rsi_agent_session_protocol::TurnId>) -> Reply {
         let latest = self
             .entries
             .values()
             .filter(|entry| entry.status != EntryStatus::Baseline && &entry.summary.scope == scope)
             .map(|entry| &entry.summary)
+            .filter(|summary| turn.is_none() || summary.turn.as_ref() == turn)
             .max_by_key(|summary| {
                 // The owner constructs these exact decimal coordinates from integers.
                 (
@@ -666,8 +667,9 @@ fn latest_uses_source_order_within_the_visible_scope() {
         entries,
         summary_only: VecDeque::new(),
     }
-    .latest(&scope);
-    rsi_workspace_review_api::validate_reply(&Request::Latest { scope }, &reply).unwrap();
+    .latest(&scope, None);
+    rsi_workspace_review_api::validate_reply(&Request::Latest { scope, turn: None }, &reply)
+        .unwrap();
     let Reply::Summaries { items, next } = reply else {
         panic!("expected latest summary")
     };

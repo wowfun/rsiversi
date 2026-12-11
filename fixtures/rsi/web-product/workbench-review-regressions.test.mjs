@@ -211,8 +211,12 @@ const mockMux = {
       return { body: { status: "saved", current: saved } };
     }
     if (path.includes("/workspace_review/")) {
+      if (req.operation === "latest" && req.turn === "previous-work") return {kind:"summaries",
+        items:[{id:"previous-capture",turn:req.turn,phase:"complete",changed_files:0,omissions:[]}],next:null};
       if (req.operation === "latest") return {kind:"summaries",items:[{id:"interval-a",
-        phase:window.__E2E__.reviewPending ? "pending" : "complete"}],next:null};
+        phase:window.__E2E__.reviewPending ? "pending" : "complete",changed_files:3,omissions:[],
+        ...window.__E2E__.reviewSummary}],next:null};
+      if (window.__E2E__.reviewExpired && req.operation === "files") return {kind:"expired", id:req.id};
       if (req.operation === "files") return {kind:"files", offset:req.offset,
         files:(req.offset ? ["three.txt"] : ["one.txt","two.txt"]).map(path =>
           path === "two.txt" && window.__E2E__.largeReview ? {path,added:10000,removed:0} : {path,added:1,removed:1}), has_more:!req.offset};
@@ -1323,6 +1327,57 @@ window.__E2E__ = {
     const refreshReview = page.locator('[data-review-control="refresh"]');
     await refreshReview.waitFor();
     await page.evaluate(() => { window.__E2E__.reviewPending = false; });
+    const compare = async summary => page.evaluate(async value => {
+      window.__E2E__.reviewSummary = value;
+      const start = window.__E2E__.rpcLog.length;
+      await window.__E2E__.controller.loadDiffReview();
+      return window.__E2E__.rpcLog.slice(start).filter(call => call.path.includes('/workspace_review/')).map(call => call.req.operation);
+    }, summary);
+    const beforeTail = await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      const previous = store.getSnapshot().entries;
+      store.setState(s => ({...s, entries:[
+        {id:"turn-work-user", role:"user", turnId:"previous-work", text:"Read the report"},
+        {id:"turn-work-tool", role:"tool", turnId:"previous-work", toolName:"read", text:"read"},
+        {id:"turn-work-final", role:"assistant", turnId:"previous-work", text:"Done"},
+        {id:"newer-user", role:"user", turnId:"newer", text:"Next"},
+      ]}));
+      return previous;
+    });
+    const changedFiles = page.getByRole('button', {name:locale === 'en' ? 'Changed files for turn 1' : '第 1 轮的变更文件'});
+    await changedFiles.focus();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `turn-changes-${locale}.png`)});
+    await changedFiles.press('Enter');
+    await page.getByText(locale === 'en' ? 'No text changes in the compared files.' : '已比较的文件没有文本变更。').waitFor();
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(call => call.req?.operation === 'latest').req.turn), 'previous-work');
+    await page.getByRole('button', {name:locale === 'en' ? 'Show latest comparison' : '查看最新比较'}).click();
+    await page.locator('.rsi-diff-add').filter({hasText:'+++ one.txt'}).waitFor();
+    await page.evaluate(entries => window.__E2E__.controller.store.setState(s => ({...s, entries})), beforeTail);
+    assert.deepEqual(await compare({changed_files:0}), ['latest']);
+    await page.getByText(locale === 'en' ? 'No text changes in the compared files.' : '已比较的文件没有文本变更。').waitFor();
+    assert.deepEqual(await compare({phase:'partial',changed_files:0,omissions:[{kind:'non_git',count:1}]}), ['latest']);
+    await page.getByText(locale === 'en' ? 'Incomplete comparison. Workspace is outside a Git repository.' : '比较不完整。工作区不在 Git 仓库中。').waitFor();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-non-git-${locale}.png`)});
+    await compare({phase:'partial',omissions:[{kind:'binary',count:2}]});
+    await page.getByText(locale === 'en' ? 'Incomplete comparison. Binary files excluded (2).' : '比较不完整。已排除二进制文件（2）。').waitFor();
+    await page.locator('.rsi-diff-add').filter({hasText:"+++ one.txt"}).waitFor();
+    await chooseConversationAction(page, 'button[data-dock-tab="tasks"]');
+    const splitButton = page.locator('[data-dock-action="split"]');
+    const fullscreen = page.locator('[data-dock-action="fullscreen"]');
+    const needsWidth = await page.locator('#rsi-inspector').evaluate(el => el.clientWidth < 560);
+    if (needsWidth) await fullscreen.click();
+    await splitButton.click();
+    const secondary = page.locator('.rsi-dock-secondary');
+    await secondary.getByText(locale === 'en' ? 'Incomplete comparison. Binary files excluded (2).' : '比较不完整。已排除二进制文件（2）。').waitFor();
+    await compare({changed_files:0});
+    await secondary.getByText(locale === 'en' ? 'No text changes in the compared files.' : '已比较的文件没有文本变更。').waitFor();
+    await splitButton.click();
+    if (needsWidth) await fullscreen.click();
+    await chooseConversationAction(page, 'button[data-dock-tab="review"]');
+    await page.evaluate(() => { window.__E2E__.reviewExpired = true; });
+    await compare({});
+    await page.getByText(locale === 'en' ? 'This comparison has expired. Refresh to inspect the latest capture.' : '此次比较已过期，请刷新查看最新记录。').waitFor();
+    await page.evaluate(() => { window.__E2E__.reviewExpired = false; });
     await refreshReview.click();
     const reviewFile = page.getByRole('combobox', {name: locale === 'en' ? 'Changed file' : '变更文件'});
     await reviewFile.waitFor();

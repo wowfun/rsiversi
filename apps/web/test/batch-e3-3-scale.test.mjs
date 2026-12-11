@@ -823,6 +823,8 @@ test("projectFoldedChatItems memoizes frozen projection by locale and invalidate
     const zhFold = zhProjection.find(item => item.kind === "turn-fold");
     const enFold = first.find(item => item.kind === "turn-fold");
     assert.ok(zhFold && enFold && zhFold.summaryText !== enFold.summaryText);
+    assert.equal(enFold.summaryText, "Completed · 1 step");
+    assert.equal(zhFold.summaryText, "已完成 · 1 步");
 
     const manual = new Map([[turns[0].turnKey, true]]);
     const manualProj = projectFoldedChatItems(turns, policy, manual);

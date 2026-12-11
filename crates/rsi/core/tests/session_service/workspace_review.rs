@@ -119,6 +119,7 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     let Reply::Summaries { items, .. } = client
         .call(Request::Latest {
             scope: scope.clone(),
+            turn: None,
         })
         .await
         .unwrap()
@@ -127,6 +128,15 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     };
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].phase, Phase::Pending);
+    let reviewed_turn = items[0].turn.clone().expect("native comparison turn");
+    let other = client
+        .call(Request::Latest {
+            scope: scope.clone(),
+            turn: Some(rsi_agent_session_protocol::TurnId::new("another-turn").unwrap()),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(other, Reply::Summaries {items, next:None} if items.is_empty()));
     let id = items[0].id.clone();
     assert!(
         client
@@ -152,6 +162,7 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
             let Reply::Summaries { items, .. } = client
                 .call(Request::Latest {
                     scope: scope.clone(),
+                    turn: Some(reviewed_turn.clone()),
                 })
                 .await
                 .unwrap()

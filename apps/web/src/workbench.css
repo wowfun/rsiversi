@@ -3211,6 +3211,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 
 /* Batch E3.2: Topbar actions, reading-width handles, SessionPanel, folding, turn rail, virtual sessions, rich composer, lightbox */
 .rsi-session-jobs { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rsi-turn-changes { width: fit-content; max-width: 100%; }
 .rsi-topbar-actions {
   display: flex;
   align-items: center;

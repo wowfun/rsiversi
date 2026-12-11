@@ -200,6 +200,8 @@ pub enum Request {
     Latest {
         /// Current source.
         scope: Scope,
+        /// Limit the lookup to this Turn when inspecting its transcript.
+        turn: Option<TurnId>,
     },
     /// Page available comparisons by interval ID.
     List {
@@ -233,7 +235,7 @@ impl Request {
     /// Borrows the exact authorization scope.
     pub fn scope(&self) -> &Scope {
         match self {
-            Self::Latest { scope }
+            Self::Latest { scope, .. }
             | Self::List { scope, .. }
             | Self::Files { scope, .. }
             | Self::Diff { scope, .. } => scope,
@@ -402,7 +404,7 @@ impl Client {
 pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
     match (request, reply) {
         (
-            Request::Latest { scope } | Request::List { scope, .. },
+            Request::Latest { scope, .. } | Request::List { scope, .. },
             Reply::Summaries { items, next },
         ) => {
             if items.len() > 32 {
@@ -418,6 +420,13 @@ pub fn validate_reply(request: &Request, reply: &Reply) -> Result<()> {
             };
             for item in items {
                 item.validate()?;
+                if let Request::Latest {
+                    turn: Some(turn), ..
+                } = request
+                    && item.turn.as_ref() != Some(turn)
+                {
+                    return Err(invalid("comparison turn mismatch"));
+                }
                 if &item.scope != scope || previous.is_some_and(|p| p >= item.id.as_str()) {
                     return Err(invalid("interval scope or order mismatch"));
                 }
@@ -686,7 +695,10 @@ mod tests {
             .validate()
             .is_err()
         );
-        let latest = Request::Latest { scope: scope() };
+        let latest = Request::Latest {
+            scope: scope(),
+            turn: None,
+        };
         assert!(
             validate_reply(
                 &latest,

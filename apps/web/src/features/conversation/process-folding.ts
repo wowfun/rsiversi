@@ -17,6 +17,7 @@ export interface AssembledTurn {
   processEntries: ConversationEntry[];
   finalAssistantEntry: ConversationEntry | null;
   hasReasoning: boolean;
+  hasTool: boolean;
   reasoningPreview: string;
   stepCount: number;
   isStreaming: boolean;
@@ -30,6 +31,7 @@ export interface FoldingPolicy {
 }
 
 export type FoldedChatItem =
+  | {kind: "changed-files"; key: string; turnNumber: number; turnId: string}
   | {
       kind: "entry";
       key: string;
@@ -89,11 +91,6 @@ export function assembleConversationTurns(
   const flush = () => {
     if (!current) return;
     const turnNumber = turns.length + 1;
-    const all = [...current.userEntries, ...current.assistantAndTools];
-    if (all.length === 0) {
-      current = null;
-      return;
-    }
 
     // Identify the final visible assistant text reply in this turn (if any).
     let finalAssistantIdx = -1;
@@ -108,6 +105,7 @@ export function assembleConversationTurns(
     const finalAssistantEntry = finalAssistantIdx >= 0 ? current.assistantAndTools[finalAssistantIdx]! : null;
     const processEntries: ConversationEntry[] = [];
     let hasReasoning = false;
+    let hasTool = false;
     let reasoningPreview = "";
     let stepCount = 0;
     let isStreaming = false;
@@ -123,6 +121,7 @@ export function assembleConversationTurns(
         if (!reasoningPreview) reasoningPreview = firstReasoningLine(item.reasoning);
       }
       if (item.role === "tool") {
+        hasTool = true;
         stepCount += 1;
         processEntries.push(item);
       } else if (i !== finalAssistantIdx) {
@@ -134,7 +133,7 @@ export function assembleConversationTurns(
     }
 
     const firstUser = current.userEntries[0];
-    const anchorEntryId = firstUser?.id ?? finalAssistantEntry?.id ?? all[0]!.id;
+    const anchorEntryId = firstUser?.id ?? finalAssistantEntry?.id ?? current.assistantAndTools[0]!.id;
     const turnKey = current.turnId ? `turn:${current.turnId}` : `turn:#${turnNumber}:${anchorEntryId}`;
 
     turns.push({
@@ -148,6 +147,7 @@ export function assembleConversationTurns(
       processEntries,
       finalAssistantEntry,
       hasReasoning,
+      hasTool,
       reasoningPreview,
       stepCount,
       isStreaming,
@@ -192,7 +192,8 @@ function cachedStepSummary(locale: string, key: string, count: number): string {
   const cacheKey = `${locale}\0${key}\0${count}`;
   let text = summaryTextCache.get(cacheKey);
   if (text === undefined) {
-    text = t(key, { count });
+    const steps = t(count === 1 ? "fold.oneStep" : "fold.steps", {count});
+    text = t(key, {steps});
     if (summaryTextCache.size > 512) summaryTextCache.clear();
     summaryTextCache.set(cacheKey, text);
   }
@@ -295,6 +296,9 @@ export function projectFoldedChatItems(
         entry: turn.finalAssistantEntry,
         showReasoningPreview: expanded && (settledReasoningPreview || Boolean(turn.finalAssistantEntry.streaming)),
       });
+    }
+    if (completed && turn.hasTool && turn.turnId) {
+      items.push({kind:"changed-files", key:`changes:${turn.turnId}`, turnNumber:turn.turnNumber, turnId:turn.turnId});
     }
   }
 

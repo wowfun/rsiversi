@@ -660,7 +660,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
         };
       }
       if (path.includes("workspace_review/latest")) {
-        return {kind:"summaries", items:[{id:"b".repeat(32),phase:"complete"}], next:null};
+        return {kind:"summaries", items:[{id:"b".repeat(32),phase:"complete",changed_files:1,omissions:[]}], next:null};
       }
       if (path.includes("workspace_review/files")) {
         return {kind:"files",files:[{path:"card.txt", added:1, removed:1}], has_more:false};
@@ -1857,7 +1857,7 @@ test("review file paging keeps the chosen capture and pending reads return immed
       if (!path.includes("/workspace_review/")) return {body:[]};
       calls.push([request.operation, request.id, request.offset, request.path]);
       if (request.operation === "latest") {
-        return {kind:"summaries", items:[{id:interval,phase:pending ? "pending" : "complete"}], next:null};
+        return {kind:"summaries", items:[{id:interval,phase:pending ? "pending" : "complete",changed_files:3,omissions:[]}], next:null};
       }
       if (request.operation === "files") {
         return {kind:"files", files:(request.offset ? ["third"] : ["first","second"]).map(path=>({path,added:1,removed:0})),

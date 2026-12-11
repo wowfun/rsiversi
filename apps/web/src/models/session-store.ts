@@ -308,14 +308,19 @@ type QuestionAnswer = {answers: string[]; review?: never} |
   {answers: []; review: {binding: string; choice_id: string; feedback: string | null}};
 
 type ReviewScope = { workspace: string; conversation: {kind: "native"; id: string} };
-type ReviewAction = {kind: "open"; path?: string} | {kind: "select"; path: string} |
+type ReviewAction = {kind: "open"; path?: string; turn?: string} | {kind: "refresh"} | {kind: "select"; path: string} |
   {kind: "page"; direction: "next" | "previous"};
-interface ReviewPage {
+interface ReviewPage extends ReviewSummary {
   scope: ReviewScope;
-  id: string;
   offset: number;
   previous: number[];
   next: number | null;
+}
+interface ReviewSummary {
+  id: string;
+  phase: "pending" | "partial" | "complete";
+  changed_files: number;
+  omissions: {kind: string; count: number}[];
 }
 
 export interface ReviewChangedFile {
@@ -411,6 +416,7 @@ export interface WorkbenchModelState {
   questions: PendingQuestionItem[];
   reviewStatus: "idle" | "ready" | "pending" | "expired";
   reviewPage?: ReviewPage;
+  reviewTurn?: string;
   reviewFiles: ReviewChangedFile[];
   reviewFile: string | null;
   reviewHunks: ParsedDiffHunk[];
@@ -465,7 +471,7 @@ export function completeWorkspacePaths(
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
 export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/6/directory-picker";
-const REVIEW_API = "rsi-workspace-review-api/7";
+const REVIEW_API = "rsi-workspace-review-api/8";
 
 const utf8Encoder = new TextEncoder();
 
@@ -1331,7 +1337,7 @@ export class WorkbenchController {
         ...workspace,
         activeSessionId: null,
         lastTerminalTurn: undefined,
-        reviewStatus: "idle", reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
+        reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
         activeSummary: undefined,
         terminalOpen: false,
         terminalOutput: "",
@@ -1796,7 +1802,7 @@ export class WorkbenchController {
         activeWorkspaceId: finalWsId,
         activeWorkspace: finalWsPath,
         ...(wsChanged ? emptyWorkspacePlugins(finalMatchedWs) : {}),
-        reviewStatus: "idle", reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
+        reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
         activeSummary: typeof selection === "string"
           ? s.sessions.find(row => row.sessionId === sessionId) ?? (s.activeSessionId === sessionId ? s.activeSummary : undefined)
           : selection,
@@ -1841,7 +1847,7 @@ export class WorkbenchController {
         activeWorkspaceId: preTargetWsId,
         activeWorkspace: preTargetWsPath,
         ...(preWsChanged ? emptyWorkspacePlugins(preMatchedWs) : {}),
-        reviewStatus: "idle", reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
+        reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
         activeSummary: typeof selection === "string"
           ? s.sessions.find(row => row.sessionId === sessionId) ?? (s.activeSessionId === sessionId ? s.activeSummary : undefined)
           : selection,
@@ -2913,7 +2919,8 @@ export class WorkbenchController {
     this.#reviewRead?.abort();
     const snap = this.store.getSnapshot();
     const {activeSessionId, reviewPage: current} = snap;
-    const empty = {reviewPage:undefined, reviewFile:null, reviewFiles:[], reviewHunks:[]};
+    const reviewTurn = action.kind === "open" ? action.turn : snap.reviewTurn;
+    const empty = {reviewTurn, reviewPage:undefined, reviewFile:null, reviewFiles:[], reviewHunks:[]};
     if (!activeSessionId) {
       this.store.setState(s => ({...s, ...empty, reviewStatus:"ready"}));
       return;
@@ -2930,24 +2937,28 @@ export class WorkbenchController {
     try {
       let page = current;
       let files = snap.reviewFiles;
-      if (!page || action.kind === "open") {
+      if (!page || action.kind === "open" || action.kind === "refresh") {
         const scope: ReviewScope = current?.scope ?? {
           workspace: await computeWorkspaceKey(workspace),
           conversation:{kind:"native", id:activeSessionId},
         };
-        const {items} = await call<{items: {id:string; phase:string}[]}>("latest", {scope});
+        const {items} = await call<{items: ReviewSummary[]}>("latest", {scope, ...(reviewTurn && {turn:reviewTurn})});
         const latest = items[0];
         if (!latest || latest.phase === "pending") {
           status(latest ? "pending" : "ready");
           return;
         }
-        page = {scope, id:latest.id, offset:0, previous:[], next:null};
+        page = {...latest, scope, offset:0, previous:[], next:null};
       } else if (action.kind === "page") {
         const {direction} = action;
         const offset = direction === "next" ? page.next : page.previous.at(-1);
         if (offset == null) return;
         const previous = direction === "next" ? [...page.previous, page.offset] : page.previous.slice(0,-1);
         page = {...page, offset, previous, next:null};
+      }
+      if (page.changed_files === 0) {
+        if (!read.signal.aborted) this.store.setState(s => ({...s, ...empty, reviewStatus:"ready", reviewPage:page}));
+        return;
       }
       if (page !== current) {
         const list = await call<{kind:"expired"} | {kind:"files"; has_more:boolean; files:ReviewChangedFile[]}>(
@@ -2957,7 +2968,7 @@ export class WorkbenchController {
         if (list.has_more && !files.length) throw Error("Invalid review file cursor");
         page.next = list.has_more ? page.offset + files.length : null;
       }
-      const requestedPath = action.kind === "page" ? undefined : action.path;
+      const requestedPath = action.kind === "open" || action.kind === "select" ? action.path : undefined;
       const target = requestedPath ?? files[0]?.path ?? null;
       const parser = new StreamingDiffParser();
       if (target) {
@@ -2974,7 +2985,7 @@ export class WorkbenchController {
           offset = diff.next_offset;
         }
       }
-      if (!read.signal.aborted) this.store.setState(s => ({...s, reviewStatus:"ready", reviewPage:page,
+      if (!read.signal.aborted) this.store.setState(s => ({...s, reviewStatus:"ready", reviewTurn, reviewPage:page,
         reviewFiles:files, reviewFile:target, reviewHunks:parser.finish()}));
     } catch (error) {
       if (!read.signal.aborted) this.store.setState(s => ({...s, lastError:sessionErrorMessage(error)}));

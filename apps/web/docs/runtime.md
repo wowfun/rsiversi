@@ -137,6 +137,13 @@ running job with a current execution origin. Job status comes from the roster.
 
 The Review pane opens the most recently accepted comparison in the active
 conversation. A pending capture shows its status until the user refreshes.
+The pane shows omissions alongside partial file lists. A finished comparison
+with complete coverage can confirm zero text changes. An unavailable or expired
+comparison, including a non-Git workspace, has its own status. A changed file
+without textual hunks can still be a rename or a mode change.
+At the end of a conversation Turn with recorded tool activity, Changed files
+opens the comparison for that Turn. Selecting it reads the authorized Turn on
+demand. A missing or evicted comparison leaves the Turn's result unavailable.
 The changed-file picker and its page controls retain the selected comparison.
 Opening a file from a session action resolves the current comparison, including
 when that file also appeared in an earlier one.
