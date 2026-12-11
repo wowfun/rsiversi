@@ -72,10 +72,9 @@ readers. First publication retains that Header for the attached handle.
 Derived conversation tail reads (`conversation_history_before`) project visible
 user, assistant (text + reasoning), and tool entries in one pass over the
 selected backward page without re-encoding `ModelAttemptSettled` chunks or
-loading unrequested Headers, and cache up to 16 recent session tails keyed by
-`(session_id, limit)` validated against the current `(durable_seq,
-durable_control_seq)` watermarks so reopened sessions serve in `O(1)` while
-automatically bypassing stale snapshots on any new durable commit.
+loading unrequested Headers. The Host retains up to 16 immutable tail pages
+keyed by Session ID and limit. Readers share the same page while its Fact and
+control watermarks match the Store. An earlier cursor bypasses the cache.
 Attachment retains its lifecycle gate before reading a Header. This joins any
 concurrent retirement even when no older handle survives; durable tombstones
 reject later attachments without retaining every retired identity in memory.

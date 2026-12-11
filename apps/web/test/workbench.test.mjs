@@ -1742,6 +1742,37 @@ test("human claims in one turn resolve only their own optimistic message", async
   ]);
 });
 
+test("live tool results retain intent metadata from the opening and earlier history pages", async () => {
+  let observe;
+  const surface = {kind:"sandbox_esm",surfaceId:"preview", title:"Preview"};
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {},
+    subscribe(path, request, handlers) {
+      if (path.includes("/session/observe/")) observe = handlers.onItem;
+      return () => {};
+    },
+    async call(path, {target,input}) {
+      if (!path.includes("/session/conversation-history/")) return {};
+      const opening = input.before === null;
+      return {target,body:{entries:[],durable_seq:3,durable_control_seq:0,running:true,
+        has_more:opening, next_before_seq:opening ? 2 : null, unmatched_tool_intents:opening
+          ? [{effect_id:"mount",name:"ui_mount",historical_surface:surface}]
+          : [{effect_id:"read",name:"read_file"}]}};
+    },
+  });
+  await controller.selectSession("cross-cut");
+  await controller.loadEarlierHistory();
+  for (const [seq,effect_id] of [[4,"read"],[5,"mount"]]) {
+    observe({body:{kind:"fact", fact:{seq,type:"tool_result",effect_id,turn_id:"t",
+      result:{value:null,content:[],is_error:false}}}});
+  }
+  const [read,mount] = controller.store.getSnapshot().entries;
+  assert.equal(read.toolName, "read_file");
+  assert.equal(mount.toolName, "ui_mount");
+  assert.deepEqual(mount.historicalSurface, surface);
+  controller.dispose();
+});
+
 test("earlier history joins split turns and tools without losing a concurrent live update", async () => {
   let finishEarlier;
   let reads = 0;

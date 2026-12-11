@@ -133,7 +133,11 @@ projection (`entries` with assembled visible text, reasoning, tool results and
 historical `ui_mount` surface summaries, `settled_effects`, `running`,
 `last_terminal_turn`, `before_seq`, `has_more`, and exact `(durable_seq,
 durable_control_seq)` watermarks) without sending raw step snapshots or Base64
-`ModelAttemptSettled` chunks to Chat views. Both pages return the
+`ModelAttemptSettled` chunks to Chat views. Tool result entries carry the
+original typed outcome. An intent awaiting a later result contributes only its
+effect ID, tool name and optional historical surface summary. A client can
+pair that metadata with a result from a later page or the live observation.
+Both pages return the
 durable Fact and control watermarks together so observation can resume directly
 after that snapshot, and skip Header decoding when neither workspace coordinates
 nor fork inheritance inspection is required. The child-targeted

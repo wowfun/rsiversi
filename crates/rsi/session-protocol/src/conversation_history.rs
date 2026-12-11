@@ -53,9 +53,9 @@ pub struct ConversationEntryView {
     /// Registered Tool name for tool entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
-    /// Bounded tool result JSON payload for tool entries.
+    /// Original bounded tool outcome for tool entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_result: Option<serde_json::Value>,
+    pub tool_result: Option<rsi_tools_protocol::ToolResult>,
     /// Read-only historical `ui_mount` surface summary when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub historical_surface: Option<serde_json::Value>,
@@ -146,31 +146,38 @@ fn extract_historical_surface(args: &serde_json::Value) -> Option<serde_json::Va
 
 /// Projects one validated raw [`SessionHistoryPage`] into a compact [`ConversationHistoryPage`].
 #[must_use]
-pub fn project_history_page(page: &SessionHistoryPage) -> ConversationHistoryPage {
+pub fn project_history_page(page: SessionHistoryPage) -> ConversationHistoryPage {
     project_facts(
         page.durable_control_seq,
         page.before_seq,
         page.durable_seq,
         page.has_more,
         page.has_more
-            .then(|| page.facts.first().map(rsi_agent_session_protocol::SessionFact::seq))
+            .then(|| {
+                page.facts
+                    .first()
+                    .map(rsi_agent_session_protocol::SessionFact::seq)
+            })
             .flatten(),
-        &page.facts,
+        page.facts,
     )
 }
 
 /// Projects a filtered Store conversation window into a compact [`ConversationHistoryPage`].
 #[must_use]
 pub fn project_conversation_window(
-    window: &rsi_agent_store_protocol::StoreConversationFactWindow,
+    window: rsi_agent_store_protocol::StoreConversationFactWindow,
 ) -> ConversationHistoryPage {
     project_facts(
         window.durable_control_seq,
         window.before_seq,
         window.durable_seq,
         window.has_more,
-        window.has_more.then_some(window.first_scanned_seq).flatten(),
-        &window.facts,
+        window
+            .has_more
+            .then_some(window.first_scanned_seq)
+            .flatten(),
+        window.facts,
     )
 }
 
@@ -180,19 +187,18 @@ fn project_facts(
     durable_seq: u64,
     has_more: bool,
     next_before_seq: Option<u64>,
-    facts: &[rsi_agent_session_protocol::SessionFact],
+    facts: Vec<rsi_agent_session_protocol::SessionFact>,
 ) -> ConversationHistoryPage {
     let mut entries = Vec::new();
     let mut settled_effects = Vec::new();
-    let mut tool_intents: HashMap<&str, (&str, &serde_json::Value)> = HashMap::new();
-    let mut matched_tool_intents: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut tool_intents = HashMap::new();
     let mut running = false;
     let mut last_terminal_turn = None;
 
     for fact in facts {
         let seq = fact.seq();
         let ms = fact.timestamp_ms();
-        match fact.body() {
+        match fact.into_body() {
             SessionFactBody::TurnAccepted { turn_id, text, .. } => {
                 running = true;
                 if !text.is_empty() {
@@ -204,7 +210,7 @@ fn project_facts(
                         fact_seq: Some(seq),
                         timestamp_ms: Some(ms),
                         message_id: None,
-                        text: text.clone(),
+                        text,
                         prompt_text: None,
                         reasoning: None,
                         tool_name: None,
@@ -230,8 +236,8 @@ fn project_facts(
                     for block in content {
                         match block {
                             AgentMessageContent::Text { text } => {
-                                text_parts.push(text.clone());
-                                prompt_text.push_str(text);
+                                prompt_text.push_str(&text);
+                                text_parts.push(text);
                             }
                             AgentMessageContent::File { file } => {
                                 let name = file.name();
@@ -269,7 +275,7 @@ fn project_facts(
                 effect_id,
                 attempt,
                 purpose,
-            } if *purpose == ModelEventPurpose::Conversation => {
+            } if purpose == ModelEventPurpose::Conversation => {
                 let effect_str = effect_id.as_str().to_owned();
                 settled_effects.push(effect_str.clone());
                 let (text, reasoning) = attempt
@@ -300,7 +306,10 @@ fn project_facts(
                 arguments,
                 ..
             } => {
-                tool_intents.insert(effect_id.as_str(), (name.as_str(), arguments));
+                let surface = (name == "ui_mount")
+                    .then(|| extract_historical_surface(&arguments))
+                    .flatten();
+                tool_intents.insert(effect_id, (name, surface));
             }
             SessionFactBody::ToolResult {
                 turn_id,
@@ -308,21 +317,11 @@ fn project_facts(
                 result,
                 ..
             } => {
-                let intent = tool_intents.get(effect_id.as_str()).copied();
-                if intent.is_some() {
-                    matched_tool_intents.insert(effect_id.as_str());
-                }
-                let tool_name = intent.map_or("tool", |(name, _)| name).to_owned();
-                let raw_result = serde_json::to_value(result).unwrap_or_else(|_| serde_json::json!({}));
-                let is_error = raw_result
-                    .get("is_error")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(false);
-                let historical_surface = if !is_error && tool_name == "ui_mount" {
-                    intent.and_then(|(_, args)| extract_historical_surface(args))
-                } else {
-                    None
-                };
+                let (tool_name, surface) = tool_intents
+                    .remove(&effect_id)
+                    .unwrap_or_else(|| ("tool".to_owned(), None));
+                let is_error = result.is_error;
+                let historical_surface = if is_error { None } else { surface };
                 entries.push(ConversationEntryView {
                     id: format!("tool-{seq}"),
                     role: ConversationEntryRole::Tool,
@@ -335,7 +334,7 @@ fn project_facts(
                     prompt_text: None,
                     reasoning: None,
                     tool_name: Some(tool_name),
-                    tool_result: Some(raw_result),
+                    tool_result: Some(result),
                     historical_surface,
                     is_error,
                 });
@@ -350,14 +349,13 @@ fn project_facts(
 
     let unmatched_tool_intents = tool_intents
         .into_iter()
-        .filter(|(effect_id, _)| !matched_tool_intents.contains(effect_id))
-        .map(|(effect_id, (name, args))| ConversationToolIntentView {
-            effect_id: effect_id.to_owned(),
-            name: name.to_owned(),
-            historical_surface: (name == "ui_mount")
-                .then(|| extract_historical_surface(args))
-                .flatten(),
-        })
+        .map(
+            |(effect_id, (name, historical_surface))| ConversationToolIntentView {
+                effect_id: effect_id.as_str().to_owned(),
+                name,
+                historical_surface,
+            },
+        )
         .collect();
 
     ConversationHistoryPage {
@@ -371,5 +369,74 @@ fn project_facts(
         settled_effects,
         unmatched_tool_intents,
         entries,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_agent_session_protocol::{EffectId, SessionFact, ToolOrigin, TurnId};
+    use rsi_tools_protocol::{ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity};
+    use serde_json::json;
+
+    #[test]
+    fn page_moves_settled_tool_output_and_returns_only_unmatched_intents() {
+        let turn = TurnId::new("turn").unwrap();
+        let identity = |id: &str| ToolResultIdentity::new("owner", id, id, "b".repeat(64)).unwrap();
+        let intent =
+            |seq, id: &str, name: &str| {
+                SessionFact::new(seq, seq, SessionFactBody::ToolIntent {
+                turn_id: turn.clone(),
+                effect_id: EffectId::new(id).unwrap(),
+                origin: ToolOrigin::Model { effect_id: EffectId::new("model").unwrap() },
+                program_role: ToolProgramRole::Unavailable,
+                identity: identity(id),
+                name: name.into(),
+                arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview"}),
+                approval: None,
+                parallel_safe: false,
+            }).unwrap()
+            };
+        let read = intent(1, "a", "read_file");
+        let mount = intent(2, "b", "ui_mount");
+        let result = ToolResult::new(
+            json!("file unreadable"),
+            vec![ToolContent::Text {
+                text: "permission denied".into(),
+            }],
+            true,
+        )
+        .unwrap();
+        let wire = serde_json::to_value(&result).unwrap();
+        let buffer = result.value.as_str().unwrap().as_ptr();
+        let settled = SessionFact::new(
+            3,
+            3,
+            SessionFactBody::ToolResult {
+                turn_id: turn,
+                effect_id: EffectId::new("a").unwrap(),
+                identity: identity("a"),
+                result,
+                conclusion: None,
+            },
+        )
+        .unwrap();
+        let page = project_facts(0, 4, 3, false, None, vec![read, mount, settled]);
+        let [entry] = page.entries.as_slice() else {
+            panic!("expected one result")
+        };
+        assert!(entry.is_error);
+        assert_eq!(entry.tool_name.as_deref(), Some("read_file"));
+        let outcome = entry.tool_result.as_ref().unwrap();
+        assert_eq!(outcome.value.as_str().unwrap().as_ptr(), buffer);
+        assert_eq!(serde_json::to_value(outcome).unwrap(), wire);
+        let [pending] = page.unmatched_tool_intents.as_slice() else {
+            panic!("expected one intent")
+        };
+        assert_eq!(pending.effect_id, "b");
+        assert_eq!(
+            pending.historical_surface,
+            Some(json!({"kind":"sandbox_esm","surfaceId":"view","title":"Preview"}))
+        );
     }
 }

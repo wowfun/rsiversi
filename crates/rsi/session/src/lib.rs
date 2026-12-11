@@ -2697,7 +2697,7 @@ impl SessionHandle for LocalSessionHandle {
         &self,
         exclusive_before_seq: Option<u64>,
         limit: usize,
-    ) -> Result<rsi_session_protocol::ConversationHistoryPage> {
+    ) -> Result<Arc<rsi_session_protocol::ConversationHistoryPage>> {
         self.read_until_retired(async {
             let _admission = self.admit()?;
             if limit == 0 || limit > MAXIMUM_FACTS_PER_READ {
@@ -2706,7 +2706,7 @@ impl SessionHandle for LocalSessionHandle {
                 )));
             }
             if !self.reconcile_fresh_read().await? {
-                return Ok(rsi_session_protocol::ConversationHistoryPage {
+                return Ok(Arc::new(rsi_session_protocol::ConversationHistoryPage {
                     durable_control_seq: 0,
                     before_seq: 1,
                     durable_seq: 0,
@@ -2717,7 +2717,7 @@ impl SessionHandle for LocalSessionHandle {
                     settled_effects: Vec::new(),
                     unmatched_tool_intents: Vec::new(),
                     entries: Vec::new(),
-                });
+                }));
             }
             if exclusive_before_seq.is_none() {
                 let watermarks = self
@@ -2749,12 +2749,12 @@ impl SessionHandle for LocalSessionHandle {
                 )
                 .await
                 .map_err(map_store_error)?;
-            let projected = rsi_session_protocol::project_conversation_window(&window);
+            let projected = Arc::new(rsi_session_protocol::project_conversation_window(window));
             if exclusive_before_seq.is_none() {
                 self.conversation_tails
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(self.session_id().clone(), limit, &projected);
+                    .insert(self.session_id().clone(), limit, Arc::clone(&projected));
             }
             Ok(projected)
         })

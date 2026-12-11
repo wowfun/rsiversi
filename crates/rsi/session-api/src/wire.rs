@@ -485,7 +485,7 @@ pub(crate) struct ConversationHistoryReply {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub has_inherited: bool,
     pub target: SessionId,
-    pub body: rsi_session_protocol::ConversationHistoryPage,
+    pub body: std::sync::Arc<rsi_session_protocol::ConversationHistoryPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coordinates: Option<rsi_agent_session_protocol::ExecutionCoordinates>,
 }

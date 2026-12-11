@@ -77,10 +77,14 @@ are fenced by a monotonic attachment generation and `AbortController` so stale
 in-flight replies from superseded sessions are aborted and discarded. In browser
 runtimes, live subscriptions (`interactions`, `model-observe`, `observe`, and
 `session-surfaces/observe`) start after first paint anchored at the snapshot's
-exact `(durable_seq, durable_control_seq)` watermarks so zero durable or live
-events during the snapshot-to-subscribe window are missed or duplicated, while
-immediate prompt submission and cancellation remain available right after first
-paint. Live snapshots own their blocks. The decoder admits each live page
+exact `(durable_seq, durable_control_seq)` watermarks. A tool intent can precede
+that cut or a backward page boundary. Its name and historical surface summary
+follow its effect into the result. The attachment releases this metadata on
+settlement and releases outstanding intents on teardown. No tool argument
+buffer is needed to join these events. The resumable streams cover events
+that arrive between taking the snapshot and subscribing. Prompt submission
+and cancellation remain available after first paint. Live snapshots own their
+blocks. The decoder admits each live page
 against the declared encoded prefix size and event offset and checks the final
 page count and reservation before publishing a snapshot.
 

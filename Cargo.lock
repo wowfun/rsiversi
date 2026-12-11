@@ -7865,6 +7865,7 @@ dependencies = [
  "rsi-meta-contract",
  "rsi-pty-protocol",
  "rsi-sandbox",
+ "rsi-tools-protocol",
  "rsi-user-questions-protocol",
  "rsi-workspace-protocol",
  "serde",

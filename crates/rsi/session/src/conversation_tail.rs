@@ -2,7 +2,7 @@
 
 use rsi_agent_session_protocol::SessionId;
 use rsi_session_protocol::ConversationHistoryPage;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 const MAX_CACHED_TAILS: usize = 16;
 
@@ -10,9 +10,7 @@ const MAX_CACHED_TAILS: usize = 16;
 struct Entry {
     session_id: SessionId,
     limit: usize,
-    durable_seq: u64,
-    durable_control_seq: u64,
-    page: ConversationHistoryPage,
+    page: Arc<ConversationHistoryPage>,
 }
 
 #[derive(Debug, Default)]
@@ -27,13 +25,15 @@ impl TailCache {
         limit: usize,
         durable_seq: u64,
         durable_control_seq: u64,
-    ) -> Option<ConversationHistoryPage> {
+    ) -> Option<Arc<ConversationHistoryPage>> {
         let index = self
             .entries
             .iter()
             .position(|entry| &entry.session_id == session_id && entry.limit == limit)?;
         let entry = self.entries.remove(index)?;
-        if entry.durable_seq == durable_seq && entry.durable_control_seq == durable_control_seq {
+        if entry.page.durable_seq == durable_seq
+            && entry.page.durable_control_seq == durable_control_seq
+        {
             let page = entry.page.clone();
             self.entries.push_front(entry);
             Some(page)
@@ -42,7 +42,12 @@ impl TailCache {
         }
     }
 
-    pub(crate) fn insert(&mut self, session_id: SessionId, limit: usize, page: &ConversationHistoryPage) {
+    pub(crate) fn insert(
+        &mut self,
+        session_id: SessionId,
+        limit: usize,
+        page: Arc<ConversationHistoryPage>,
+    ) {
         if let Some(index) = self
             .entries
             .iter()
@@ -56,9 +61,34 @@ impl TailCache {
         self.entries.push_front(Entry {
             session_id,
             limit,
-            durable_seq: page.durable_seq,
-            durable_control_seq: page.durable_control_seq,
-            page: page.clone(),
+            page,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matching_watermarks_share_the_page_and_control_changes_invalidate_it() {
+        let page = Arc::new(ConversationHistoryPage {
+            durable_control_seq: 2,
+            before_seq: 5,
+            durable_seq: 4,
+            has_more: false,
+            next_before_seq: None,
+            running: false,
+            last_terminal_turn: None,
+            settled_effects: vec![],
+            unmatched_tool_intents: vec![],
+            entries: vec![],
+        });
+        let session = SessionId::new("tail").unwrap();
+        let mut cache = TailCache::default();
+        cache.insert(session.clone(), 16, Arc::clone(&page));
+        assert!(Arc::ptr_eq(&page, &cache.get(&session, 16, 4, 2).unwrap()));
+        assert!(cache.get(&session, 16, 4, 3).is_none());
+        assert!(cache.get(&session, 16, 4, 2).is_none());
     }
 }

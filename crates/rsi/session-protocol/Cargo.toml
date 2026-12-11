@@ -35,6 +35,7 @@ rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
 rsi-approval-protocol = { path = "../../rsi-approval/protocol" }
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-user-questions-protocol = { path = "../../rsi-user-questions/protocol" }
+rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
 
 [lints]
 workspace = true

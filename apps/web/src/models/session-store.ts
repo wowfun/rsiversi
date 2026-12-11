@@ -517,9 +517,14 @@ function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummar
   return undefined;
 }
 
+interface ToolIntentSummary {
+  name: string;
+  historical_surface?: HistoricalSurfaceSummary;
+}
+
 function projectConversationFact(
   factWrapper: Record<string, unknown>,
-  toolIntentsByEffect: Map<string, { name: string; arguments: unknown }>,
+  toolIntentsByEffect: Map<string, ToolIntentSummary>,
 ): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; turnId?: string; messageId?: string; settledEffect?: string; entry?: ConversationEntry } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
@@ -588,19 +593,21 @@ function projectConversationFact(
       };
     }
   } else if (kind === "tool_intent" && typeof factBody.effect_id === "string") {
+    const name = String(factBody.name ?? "tool");
     toolIntentsByEffect.set(factBody.effect_id, {
-      name: String(factBody.name ?? "tool"),
-      arguments: factBody.arguments,
+      name,
+      historical_surface: name === "ui_mount" ? extractHistoricalSurfaceSummary(factBody.arguments) : undefined,
     });
   } else if (kind === "tool_result") {
     const effectId = typeof factBody.effect_id === "string" ? factBody.effect_id : undefined;
     const intent = effectId ? toolIntentsByEffect.get(effectId) : undefined;
+    if (intent) toolIntentsByEffect.delete(effectId!);
     const toolName = String(factBody.name ?? intent?.name ?? "tool");
     const rawResult = (factBody.result ?? {}) as Record<string, unknown>;
     const isError = Boolean(rawResult.is_error ?? false);
     const historicalSurface =
       !isError && toolName === "ui_mount"
-        ? extractHistoricalSurfaceSummary(intent?.arguments ?? factBody.arguments)
+        ? intent?.historical_surface
         : undefined;
     entry = {
       id: `tool-${seq}`,
@@ -615,6 +622,7 @@ function projectConversationFact(
       toolResult: rawResult,
     };
   } else if (kind === "turn_terminal") {
+    toolIntentsByEffect.clear();
     sawTurnTerminal = true;
   }
 
@@ -806,11 +814,7 @@ interface HistoryPageSnapshot {
   coordinates?: WorkspaceCoordinates;
   entries: Array<{ messageId?: string; entry: ConversationEntry }>;
   settledEffects: string[];
-  unmatchedToolIntents: Array<{
-    effect_id: string;
-    name: string;
-    historical_surface?: HistoricalSurfaceSummary;
-  }>;
+  unmatchedToolIntents: Array<ToolIntentSummary & {effect_id:string}>;
   running: boolean;
   lastTerminalTurn?: string;
   durableSeq: number;
@@ -885,7 +889,7 @@ export class WorkbenchController {
   #localDrafts = new Map<string, SessionSummaryItem>();
   #workspaceRead?: Promise<void>;
   #attachedWorkspace?: WorkspaceCoordinates;
-  #toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
+  #toolIntentsByEffect = new Map<string, ToolIntentSummary>();
   #stopInteractions?: () => void;
   #stopModel?: () => void;
   #cancelLiveFrame?: () => void;
@@ -1745,8 +1749,6 @@ export class WorkbenchController {
     this.#attachAbort = attachAbort;
     const liveDecoder = new ModelLiveDecoder();
     const reconciler = new LiveTurnReconciler();
-    const toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
-    this.#toolIntentsByEffect = toolIntentsByEffect;
 
     if (this.#terminals.some(tab => tab.sessionId !== sessionId)) {
       this.#clearTerminals();
@@ -1945,6 +1947,7 @@ export class WorkbenchController {
       if (postWsChanged) this.#watchWorkspacePlugins();
     }
     const { durableSeq, durableControlSeq } = page;
+    for (const intent of page.unmatchedToolIntents) this.#toolIntentsByEffect.set(intent.effect_id, intent);
 
     if (page.hasInherited && page.before === null) void this.loadEarlierHistory();
 
@@ -2033,7 +2036,7 @@ export class WorkbenchController {
                 const fact = obs.fact as Record<string, unknown>;
                 if (typeof fact.seq !== "number" || fact.seq <= observedFactSeq) return;
                 observedFactSeq = fact.seq;
-                const signals = projectConversationFact(fact, toolIntentsByEffect);
+                const signals = projectConversationFact(fact, this.#toolIntentsByEffect);
                 if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
                     signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
                   void this.refreshInteractions(sessionId, seq);
@@ -2184,11 +2187,6 @@ export class WorkbenchController {
       historical_surface?: HistoricalSurfaceSummary;
       is_error?: boolean;
     };
-    type WireToolIntent = {
-      effect_id: string;
-      name: string;
-      historical_surface?: HistoricalSurfaceSummary;
-    };
     type Reply = {
       target: string;
       coordinates?: WorkspaceCoordinates;
@@ -2196,7 +2194,7 @@ export class WorkbenchController {
       body: {
         entries: WireEntry[];
         settled_effects?: string[];
-        unmatched_tool_intents?: WireToolIntent[];
+        unmatched_tool_intents?: HistoryPageSnapshot["unmatchedToolIntents"];
         running?: boolean;
         last_terminal_turn?: string;
         durable_seq: number;
@@ -2317,10 +2315,12 @@ export class WorkbenchController {
           : older.concat(s.entries.map(entry => {
               const intent = entry.role === "tool" && entry.effectId ? intents.get(entry.effectId) : undefined;
               if (!intent) return entry;
+              intents.delete(intent.effect_id);
               const toolName = entry.toolName && entry.toolName !== "tool" ? entry.toolName : intent.name;
               const historicalSurface = entry.historicalSurface ?? (!entry.isError ? intent.historical_surface : undefined);
               return { ...entry, toolName, historicalSurface };
             }));
+        for (const [id, intent] of intents) this.#toolIntentsByEffect.set(id, intent);
         return {
           ...s,
           entries: merged,
@@ -4078,6 +4078,7 @@ export class WorkbenchController {
   }
 
   #disposeSessionStreams(): void {
+    this.#toolIntentsByEffect.clear();
     this.#attachAbort?.abort();
     this.#attachAbort = undefined;
     this.#pendingStreamAttach?.cancel();
