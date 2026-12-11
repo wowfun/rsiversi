@@ -1,3 +1,4 @@
+import type { OpenChildChat } from "../features/conversation/child-chat.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import type { SessionObservations } from "../models/session-observations.ts";
@@ -5,7 +6,8 @@ import { SESSION_API } from "../models/session-store.ts";
 import { mountBackgroundJobs } from "./background-jobs.ts";
 import { mountWorkflowRun, workflowStatus, type WorkflowRun } from "./workflow-run.ts";
 
-export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObservations | undefined) {
+export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObservations | undefined,
+  openChild: OpenChildChat) {
   const doc = root.ownerDocument;
   const region = doc.createElement("section");
   region.className = "rsi-tasks-section";
@@ -73,7 +75,7 @@ export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObs
             if (opened?.row === details) closeRun();
           } else if (!read.signal.aborted && details.isConnected && opened?.row !== details) {
             closeRun();
-            opened = {row:details, dispose:mountWorkflowRun(details, mux, target, run.run_id, update)};
+            opened = {row:details, dispose:mountWorkflowRun(details, mux, target, run.run_id, openChild, update)};
           }
         };
         row.append(details);

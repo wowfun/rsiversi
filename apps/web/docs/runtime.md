@@ -188,3 +188,9 @@ all temporary `Blob` URLs on drop, cancel, Session switch, tab close, or `pagehi
 Right-dock `Browser` tabs store only lightweight local `{ title, url }` checkpoints
 outside Host SQLite storage and require an explicit **Restore** or **Reload** action
 after restart before framing the saved target.
+
+A child conversation opened in the right pane authenticates its selection
+against the current parent's finite Agent subtree. It then reads pages of the
+child's own conversation projection using that device's existing Session access.
+The pane owns the cancellation signal for both reads. It creates no child
+controller, background subscription or writable attachment.

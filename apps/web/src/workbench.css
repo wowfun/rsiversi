@@ -1031,6 +1031,14 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-workflow-detail li + li { margin-block-start: 6px; }
 .rsi-workflow-detail bdi { display: block; color: var(--rsi-text-muted); font-size: 0.85em; }
 .rsi-workflow-detail :is(p, ol):empty { display: none; }
+.rsi-workflow-child { padding: 3px 0; border: 0; color: var(--rsi-link, LinkText); background: none; font: inherit; cursor: pointer; }
+.rsi-workflow-child:hover { text-decoration: underline; }
+.rsi-child-chat { padding: 8px; overflow-wrap: anywhere; }
+.rsi-child-chat ol { list-style: none; margin: 0; padding: 0; }
+.rsi-child-chat li { padding-block: 8px; border-block-end: 1px solid var(--rsi-border); }
+.rsi-child-chat li > div { white-space: pre-wrap; }
+.rsi-child-chat p:empty { display: none; }
+.rsi-child-history-actions { display: flex; justify-content: flex-end; gap: 6px; }
 .rsi-workflow-value { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rsi-tasks-section summary { cursor: pointer; padding: 6px 0; }
 .rsi-tasks-section p:empty { display: none; }

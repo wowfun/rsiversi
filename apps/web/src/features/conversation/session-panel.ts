@@ -144,6 +144,7 @@ export interface SessionPanelOptions {
   storage?: SessionPanelStorage | null;
   activitySlots?: ActivitySlots;
   onSelectSubagent: (id: string) => void;
+  onInspectSubagent?: (id: string, label: string) => void;
   onSelectFoldMode: (mode: "compact" | "standard" | "verbose") => void;
   onEndInsetChange?: (insetPx: number) => void;
   onOpenRequest?: () => void;
@@ -282,7 +283,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const agents = lastData.telemetry?.activeSubagents;
     if (activeTurns || agents?.length) {
       if (!activity) {
-        activity = createSessionActivity(doc, options.activitySlots ?? {}, options.onSelectSubagent);
+        activity = createSessionActivity(doc, options.activitySlots ?? {}, options.onSelectSubagent, options.onInspectSubagent);
         panel.append(activity.element);
       }
       activity.update(lastData.sessionId, activeTurns, agents ?? []);

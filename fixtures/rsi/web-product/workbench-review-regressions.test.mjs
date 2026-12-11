@@ -468,6 +468,23 @@ const mockMux = {
     if (path.includes("session/select-model/1")) {
       return { ok: true };
     }
+    if (path.endsWith("/session/inspect/10/read") && window.__E2E__.childPaneProbe) {
+      if (req.target !== "sess_a") throw Error("Incorrect parent read");
+      return {target:req.target,body:{tree:{descendants:window.__E2E__.childRemoved ? [] : [{task_name:"Review",parent_session_id:"sess_a",status:{session_id:"sess_child_1"}}]}}};
+    }
+    if (path.includes("session/conversation-history/2") && req.target === "sess_child_1") {
+      if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
+      if (window.__E2E__.holdChildHistory) {
+        await new Promise(resolve => signal.addEventListener("abort", () => {
+          window.__E2E__.childHistoryAborted = true; resolve();
+        },{once:true}));
+      }
+      const initial = req.input.before === null;
+      const entry = initial ? {id:"reply",role:"assistant",text:"Review **complete**",fact_seq:2}
+        : {id:"request",role:"user",text:"Review the notes",fact_seq:1};
+      return {target:req.target,body:{entries:[entry],durable_seq:2,durable_control_seq:10,
+        has_more:initial,next_before_seq:initial ? 2 : null}};
+    }
     if (path.includes("session/conversation-history/2")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
@@ -3331,6 +3348,38 @@ async function checkToolResults(page, locale) {
       await details(8).locator('summary').evaluate(el => el.scrollIntoView({block:'start'}));
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'workflow-detail-'+locale+'.png')});
     }
+    await page.evaluate(() => { window.__E2E__.childPaneProbe = true; });
+    const childRows = details(8).locator('[data-action="open-child-chat"]');
+    const childPane = page.getByRole('region', {name:zh ? '子会话' : 'Child conversation',exact:true});
+    const closePane = page.locator('#rsi-inspector .rsi-dock-header').getByRole('button',{name:zh ? '关闭' : 'Close',exact:true});
+    const childReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => ['sess_child_1','sess_child_2'].includes(x.req?.target)
+      && x.path.includes('/conversation-history/')).length);
+    const initialReads = await childReads();
+    await childRows.nth(1).click();
+    await childPane.getByText(zh ? '当前会话的智能体树中没有此子会话。' : 'This child is no longer in the selected conversation’s agent tree.').waitFor();
+    assert.equal(await childReads(),initialReads);
+    await closePane.click();
+    await childRows.first().click();
+    await childPane.getByText('complete',{exact:true}).waitFor();
+    assert.equal(await childReads(),initialReads+1);
+    await childPane.getByRole('button',{name:zh ? '加载更早的消息' : 'Load earlier messages'}).click();
+    await childPane.locator('li').first().getByText('Review the notes').waitFor();
+    assert.equal(await childPane.locator('textarea').count(),0);
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId),'sess_a');
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'child-chat-'+locale+'.png')});
+    await page.evaluate(() => { window.__E2E__.childRemoved = true; });
+    const refreshChild = childPane.getByRole('button',{name:zh ? '刷新':'Refresh'});
+    await refreshChild.click();
+    await childPane.getByRole('status').getByText(zh ? /智能体树/ : /agent tree/).waitFor();
+    assert.equal(await childPane.locator('li').count(),0);
+    assert.equal(await childPane.getByRole('button',{name:zh ? '加载更早的消息':'Load earlier messages'}).count(),0);
+    await page.evaluate(() => { window.__E2E__.childRemoved = false; window.__E2E__.holdChildHistory = true; });
+    await childPane.getByRole('button',{name:zh ? '刷新':'Refresh'}).click();
+    await page.waitForFunction(() => window.__E2E__.rpcLog.filter(x => x.req?.target === 'sess_child_1'
+      && x.path.includes('/conversation-history/')).length >= 3);
+    await closePane.click();
+    await page.waitForFunction(() => window.__E2E__.childHistoryAborted);
+    await page.evaluate(() => { window.__E2E__.holdChildHistory = false; window.__E2E__.childPaneProbe = false; });
     await details(8).locator('summary').press('Space');
     await details(8).locator('.rsi-workflow-detail').waitFor({state:'detached'});
     assert.deepEqual(external, []);

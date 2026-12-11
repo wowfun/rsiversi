@@ -84,9 +84,34 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await detail.locator('li').nth(1).waitFor();
     const members = await detail.locator('li bdi').allTextContents();
     assert.equal(new Set(members).size, 2);
-    assert.deepEqual(await detail.locator('li strong').allTextContents(), ['Child 1', 'Child 2']);
+    assert.deepEqual(await detail.locator('li > :first-child').allTextContents(), ['Child 1', 'Child 2']);
     assert.equal(await detail.locator('li').filter({hasText:'Completed'}).count(), 2);
     await page.screenshot({ path: join(folder, 'reopened-workflow-chat.png') });
+    const pane = page.getByRole('region', { name: 'Child conversation', exact: true });
+    const childValues = [];
+    for (const [index, child] of (await detail.getByRole('button', { name: /^Child [12]$/ }).all()).entries()) {
+      await child.click();
+      const result = pane.locator('details[data-tool-name="report_result"]');
+      await result.locator('summary').press('Enter');
+      const output = result.locator('.rsi-tool-output');
+      await output.waitFor();
+      const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 2, 'read',
+        { target: members[index], input: { before: null, limit: 32, include_inherited: false } });
+      assert.equal(history.status, 200);
+      const rows = history.body.body.entries;
+      assert.equal(await pane.locator('ol > li').count(), rows.length);
+      const recorded = rows.find(row => row.tool_name === 'report_result');
+      const value = recorded.tool_result.value.n;
+      assert.equal(typeof value, 'number');
+      assert.match(await output.textContent(), new RegExp(String(value)));
+      childValues.push(value);
+      assert.equal(await pane.getByText('WORKFLOW_FIXTURE_COMPLETE', { exact: true }).count(), 0);
+      assert.equal(await pane.locator('textarea').count(), 0);
+      assert.equal(await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id'), sessionId);
+      if (index === 0) await page.screenshot({ path: join(folder, 'reopened-child-chat.png') });
+      await page.locator('#rsi-inspector .rsi-dock-header').getByRole('button', { name: 'Close', exact: true }).click();
+    }
+    assert.deepEqual(childValues.toSorted((a, b) => a - b), [19, 23]);
     await call.locator('summary').press('Space');
     await chooseConversationAction(page, '[data-dock-tab="tasks"]');
     const workflows = page.getByRole('region', { name: 'Conversation workflows' });
@@ -130,7 +155,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       browser: name,
       version: browser.version(),
       node: identity,
-      completed: { run_id: completed.run_id, status: completed.outcome.status, members },
+      completed: { run_id: completed.run_id, status: completed.outcome.status, members, childValues },
       cancelled: { run_id: cancelled.run_id, status: cancelled.outcome.status },
       ok: true,
     });

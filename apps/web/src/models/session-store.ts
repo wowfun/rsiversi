@@ -2175,11 +2175,20 @@ export class WorkbenchController {
     );
   }
 
+  async openChildHistory(root: string, child: string, signal: AbortSignal) {
+    const {body} = await this.mux.call<{body:{tree:{descendants:{status:{session_id:string}}[]}}}>(
+      `/api/v2/${SESSION_API}/session/inspect/10/read`, {target:root, input:null}, signal);
+    if (!body.tree.descendants.some(row => row.status.session_id === child)) throw new Error(t("childChat.outsideTree"));
+    return (before: number | null) =>
+      this.#readHistoryPage(child, before, false, signal, {limit:32, includeInherited:false});
+  }
+
   async #readHistoryPage(
     sessionId: string,
     before: number | null,
     includeCoordinates = false,
     signal?: AbortSignal,
+    options?: {limit:number; includeInherited:boolean},
   ): Promise<HistoryPageSnapshot> {
     type WireEntry = {
       id: string;
@@ -2220,8 +2229,8 @@ export class WorkbenchController {
         target: sessionId,
         input: {
           before,
-          limit: 128,
-          include_inherited: true,
+          limit: options?.limit ?? 128,
+          include_inherited: options?.includeInherited ?? true,
           ...(includeCoordinates && { include_coordinates: true }),
         },
       },

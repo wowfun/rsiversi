@@ -496,6 +496,13 @@ Sessions in order, with the outcome of each settled child. Opening another
 child page uses the revision displayed by the current page. A stale page
 can be refreshed from the start. A collapsed row sends no detail request.
 Closing the inspector or switching Sessions releases its reads and rows.
+An admitted workflow child or a subagent in Session activity can open its
+conversation beside the parent. The right pane shows the child's own recorded
+messages, including masked user text and disclosed tool results. It offers
+earlier messages and an explicit refresh. If refresh cannot reopen the child,
+the pane clears its previous rows and cursor. The parent keeps its selection and
+composer. Closing the pane or switching parent Sessions releases outstanding
+reads. The pane retains no messages in browser storage.
 For an attached Session the inspector also subscribes to its background-job
 roster. Live jobs appear first. Finished jobs share a disclosure that starts
 folded while work is running. An empty roster occupies no space. Closing the

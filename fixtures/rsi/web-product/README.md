@@ -59,7 +59,7 @@ isolated temporary Service Host homes in Chromium.
   `RSI_LIVE_MODEL`, the three DeepSeek token limits, and a fresh `RSI_WEB_REPORT`
   directory as for the other live scenarios.
 - **Domain Acceptance Probes**:
-  - `workflow-verify.mjs`: Canonical `run_workflow` completion, restart durability, and Node child reaping on cancellation.
+  - `workflow-verify.mjs`: Canonical `run_workflow` completion, restart durability, read-only child results beside the parent conversation, and Node child reaping on cancellation.
   - `terminal-verify.mjs`: Checks the Host's reason for declining a terminal on a blank session, publishes the session with one local fixture turn, then opens and closes the PTY. Only executed shell output can contain the expected marker. Terminal operations make zero model requests.
   - `sheet-verify.mjs` opens generated XLSX, XLS, CSV and TSV files in the mounted Files inspector using a paired Host and Web build. It checks the served preview policy, keyboard selection, copy, visible worksheets, virtual rendering and localized errors.
   - `job-roster-verify.mjs` submits a background shell job through the composer and opens its output from the session header. A paired device observes completion and reads retained output after the fixture releases the process. With `--stop`, a locally launched owner stops the running job through Tasks. Both paths check the finished outcome and the disappearance of the active count.

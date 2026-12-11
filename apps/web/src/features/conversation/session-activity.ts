@@ -10,7 +10,8 @@ export interface ActiveSubagent {
 type ActivitySlot = `conversation.session.panel.activity.item.${"status" | "details" | "content"}`;
 export type ActivitySlots = Readonly<Partial<Record<ActivitySlot, SlotAuthorityHandle>>>;
 
-function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, select: (id: string) => void) {
+function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, select: (id: string) => void,
+  inspect?: (id: string, label: string) => void) {
   const element = doc.createElement("li");
   const open = doc.createElement("button");
   open.type = "button";
@@ -21,6 +22,13 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, 
   const id = doc.createElement("code");
   id.textContent = item.sessionId;
   disclosure.append(summary, id);
+  let beside: HTMLButtonElement | undefined;
+  if (inspect) {
+    beside = doc.createElement("button");
+    beside.type = "button";
+    beside.onclick = () => inspect(item.sessionId, open.textContent || item.sessionId);
+    disclosure.append(beside);
+  }
   element.append(open, status, disclosure);
   const props = { itemId: item.sessionId };
   const fallback = doc.createTextNode("");
@@ -56,6 +64,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, 
     element,
     update(next: ActiveSubagent) {
       open.textContent = next.taskName || next.sessionId;
+      if (beside) beside.textContent = t("childChat.openBeside");
       open.title = t("sessionPanel.openSubagent", { name: open.textContent });
       summary.textContent = t("sessionPanel.itemDetails");
       summary.setAttribute("aria-label", t("sessionPanel.subagentDetails", { name: open.textContent }));
@@ -66,6 +75,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, 
       }
     },
     dispose() {
+      if (beside) beside.onclick = null;
       open.removeEventListener("click", activate);
       disclosure.removeEventListener("toggle", toggle);
       clearExpanded();
@@ -75,7 +85,8 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: ActiveSubagent, 
   };
 }
 
-export function createSessionActivity(doc: Document, slots: ActivitySlots, select: (id: string) => void) {
+export function createSessionActivity(doc: Document, slots: ActivitySlots, select: (id: string) => void,
+  inspect?: (id: string, label: string) => void) {
   const element = doc.createElement("section");
   element.className = "rsi-session-panel-section";
   element.dataset.panelSection = "activity";
@@ -113,7 +124,7 @@ export function createSessionActivity(doc: Document, slots: ActivitySlots, selec
       const previous = rows;
       rows = new Map();
       agents.forEach((agent, index) => {
-        const row = previous.get(agent.sessionId) ?? subagentRow(doc, slots, agent, select);
+        const row = previous.get(agent.sessionId) ?? subagentRow(doc, slots, agent, select, inspect);
         previous.delete(agent.sessionId);
         rows.set(agent.sessionId, row);
         row.update(agent);

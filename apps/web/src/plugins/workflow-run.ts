@@ -1,3 +1,4 @@
+import type { OpenChildChat } from "../features/conversation/child-chat.ts";
 import { renderToolOutput } from "../features/conversation/tool-output.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
@@ -32,7 +33,7 @@ export function workflowStatus(run: WorkflowRun) {
 }
 
 export function mountWorkflowRun(host: HTMLElement, mux: MuxClient, target: string, runId: string,
-  updateSummary?: (run: WorkflowRun) => void) {
+  openChild: OpenChildChat, updateSummary?: (run: WorkflowRun) => void) {
   const doc = host.ownerDocument;
   const region = doc.createElement("div");
   region.className = "rsi-workflow-detail";
@@ -74,8 +75,13 @@ export function mountWorkflowRun(host: HTMLElement, mux: MuxClient, target: stri
       if (!paging) children.replaceChildren();
       for (const child of body.children) {
         const row = doc.createElement("li");
-        const title = doc.createElement("strong");
+        const title = doc.createElement("button");
+        title.type = "button";
+        title.className = "rsi-workflow-child";
+        title.dataset.action = "open-child-chat";
         title.textContent = t("workflow.child", {ordinal:child.ordinal});
+        title.title = t("childChat.openBeside");
+        title.onclick = () => openChild(target, child.session_id, t("workflow.child", {ordinal:child.ordinal}));
         const id = doc.createElement("bdi");
         id.textContent = child.session_id;
         const outcome = child.receipt?.outcome;
@@ -109,7 +115,7 @@ export function mountWorkflowRun(host: HTMLElement, mux: MuxClient, target: stri
   return () => { scope.abort(); region.remove(); };
 }
 
-export function registerWorkflowRun(slots: SlotRegistry, mux: MuxClient) {
+export function registerWorkflowRun(slots: SlotRegistry, mux: MuxClient, openChild: OpenChildChat) {
   return slots.forGeneration("rsi.workflow", "rsi.workflow").register({
     slot:"tool.call.toolview", id:"workflow", key:"run_workflow", order:100,
     render(host, context) {
@@ -121,7 +127,7 @@ export function registerWorkflowRun(slots: SlotRegistry, mux: MuxClient) {
           text:String(context.props?.text ?? "")}));
         return;
       }
-      const dispose = mountWorkflowRun(host, mux, context.sessionId, run.run_id);
+      const dispose = mountWorkflowRun(host, mux, context.sessionId, run.run_id, openChild);
       if (value?.value !== undefined && value.value !== null) {
         const output = host.ownerDocument.createElement("pre");
         output.className = "rsi-workflow-value";

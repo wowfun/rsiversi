@@ -4,6 +4,7 @@ import { singleRootSlot } from "./single-root-slot.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
+import { createChildChat } from "../features/conversation/child-chat.ts";
 import { createToolDisclosure } from "../features/conversation/tool-output.ts";
 import { createSessionPanel, type SessionTelemetrySnapshot } from "../features/conversation/session-panel.ts";
 import {
@@ -561,10 +562,15 @@ export function mountWorkbenchApp(
     onWidthChange: () => syncStagePanels(),
   });
 
+  const childChat = createChildChat(controller, slots, dock);
   const sessionPanel = createSessionPanel({
     doc,
     activitySlots: composition.handles,
     onSelectSubagent: id => { void controller.selectSession(id); },
+    onInspectSubagent(id, label) {
+      const parent = controller.store.getSnapshot().activeSessionId;
+      if (parent) childChat.open(parent, id, label);
+    },
     onSelectFoldMode: mode => {
       controller.preferences.setDisplay("transcript_view", mode);
     },
@@ -1107,7 +1113,7 @@ export function mountWorkbenchApp(
   shortcutButton.type = "button";
   shortcutButton.className = "rsi-btn";
   shortcutButton.onclick = toggleShortcuts;
-  const removeWorkflowRun = registerWorkflowRun(slots, controller.mux);
+  const removeWorkflowRun = registerWorkflowRun(slots, controller.mux, childChat.open);
   const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, controller);
   let removePresetSettings: (() => void) | undefined;
   function syncPresetSettings() {
@@ -3017,7 +3023,7 @@ export function mountWorkbenchApp(
       return;
     }
     if (tab.kind === "builtin" && tab.tab === "tasks") {
-      secondaryDispose = mountTasks(container, controller.mux, observationsFor(state.activeSessionId));
+      secondaryDispose = mountTasks(container, controller.mux, observationsFor(state.activeSessionId), childChat.open);
       return;
     }
     if (tab.kind === "builtin" && tab.tab === "files" && state.activeSessionId) {
@@ -3286,7 +3292,7 @@ export function mountWorkbenchApp(
       const { activeSessionId: sessionId } = state;
       readPane = {
         tab: "tasks", sessionId, locale: localeStore.getSnapshot(),
-        dispose: mountTasks(content, controller.mux, observationsFor(sessionId)),
+        dispose: mountTasks(content, controller.mux, observationsFor(sessionId), childChat.open),
       };
     }
 
@@ -3371,6 +3377,7 @@ export function mountWorkbenchApp(
       if (modelScope === "turn") {
         modelScope = "session";
       }
+      childChat.close();
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     }
@@ -3957,6 +3964,7 @@ export function mountWorkbenchApp(
       settingsDialog.close();
       removePluginSettingsLink();
       removePresetSettings?.();
+      childChat.close();
       removeWorkflowRun();
       removeGeneralSettings();
       unsubComposer();
