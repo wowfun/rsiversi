@@ -4,40 +4,66 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import { chooseConversationAction, connectWithDeviceReceipt, launchBrowserOptions, registerWorkspace, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
+const owner = process.argv.includes('--stop');
 assert(report, 'Set RSI_WEB_REPORT to a new report directory');
 await mkdir(report, {recursive:true});
 let service, browser, page;
 try {
-  service = await startService({binary:paired.binary, assets:paired.assets, report});
+  service = await startService({binary:paired.binary, assets:paired.assets, report, localWeb:owner});
   browser = await chromium.launch(launchBrowserOptions());
   page = await browser.newPage({ignoreHTTPSErrors:true, locale:'en', viewport:{width:1440,height:900}});
-  await connectWithDeviceReceipt(page, service.origin, service.register('background job verification'));
+  if (owner) await connectWithLocalLaunch(page, service.launchUrl);
+  else await connectWithDeviceReceipt(page, service.origin, service.register('background job verification'));
   await registerWorkspace(page, service.workspace);
   await page.reload();
   await waitForWorkbench(page);
   await page.locator('textarea[name="prompt"]').fill('Please observe background job.');
   await page.locator('[data-action="send-prompt"]').click();
-  await chooseConversationAction(page, '[data-dock-tab="tasks"]');
+  const badge = page.getByRole('button', {name:'Jobs (1)', exact:true});
+  await badge.focus();
+  await badge.press('Enter');
   const jobs = page.getByRole('region', {name:'Background jobs'});
   await jobs.getByText('Running', {exact:true}).waitFor();
-  await jobs.getByRole('button', {name:/job-ready/}).click();
+  assert(await jobs.evaluate(el => el === document.activeElement));
+  const session = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
+  const permission = await rsiApi(page, protocols.session, 'session', 'is-host-owner', 1, 'read', {target:session, input:null});
+  assert.equal(permission.status, 200);
+  assert.equal(permission.body.body, owner);
+  const heading = jobs.locator('button.rsi-job-heading').filter({hasText:'job-ready'});
+  await heading.click();
   await jobs.locator('pre').filter({hasText:'job-ready'}).waitFor();
   await page.screenshot({path:join(report,'running.png')});
-  await writeFile(join(service.workspace,'job-release'), 'release\n');
+  const stop = jobs.getByRole('button', {name:/^Stop /});
+  if (owner) {
+    await page.setViewportSize({width:390,height:844});
+    await jobs.waitFor({state:'hidden'});
+    await badge.click();
+    await jobs.getByText('Running', {exact:true}).waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await stop.focus();
+    await page.screenshot({path:join(report,'stop-compact.png')});
+    await stop.press('Enter');
+  } else {
+    assert.equal(await stop.count(), 0);
+    await writeFile(join(service.workspace,'job-release'), 'release\n');
+  }
+  await badge.waitFor({state:'hidden'});
   const summary = jobs.locator('summary');
   await summary.filter({hasText:'Finished (1)'}).waitFor();
   if (!await jobs.locator('details').evaluate(el => el.open)) await summary.click();
-  await jobs.getByText('Completed', {exact:true}).waitFor();
-  const finishedJob = jobs.getByRole('button', {name:/job-ready/});
-  if (await finishedJob.getAttribute('aria-expanded') !== 'true') await finishedJob.click();
-  await jobs.locator('pre').filter({hasText:'job-done'}).waitFor();
-  await page.screenshot({path:join(report,'completed.png')});
+  const outcome = owner ? 'Cancelled' : 'Completed';
+  await jobs.getByText(outcome, {exact:true}).waitFor();
+  if (await heading.getAttribute('aria-expanded') !== 'true') await heading.click();
+  const retained = owner ? 'job-ready' : 'job-done';
+  await jobs.locator('pre').filter({hasText:retained}).waitFor();
+  await page.screenshot({path:join(report,owner ? 'cancelled.png' : 'completed.png')});
   await writeFile(join(report,'result.json'), JSON.stringify({
     browser:browser.version(), platform:process.platform, provider_requests:service.provider.requests.length,
-    running:true, completed:true, running_output:'job-ready', retained_output:'job-done',
+    host_owner:owner, running:true, outcome, header_cleared:true,
+    running_output:'job-ready', retained_output:retained, binary_sha256:await paired.sha256(),
   },null,2));
 } catch (error) {
   if (page) {

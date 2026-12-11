@@ -128,6 +128,13 @@ A published conversation's sidebar row supports pinning and unpinning by mouse,
 keyboard or touch. A pinned row keeps its pin control visible. The navigation
 owner supplies the pin order and preserves both custom and first-prompt titles.
 
+The header observes running and stopping background jobs when the active
+Session publishes and reconnects the roster when its transport returns.
+Opening that control focuses the job list in Tasks. The header and Tasks share
+one roster subscription. Opening an individual job observes its output until
+the row closes or leaves the view. The Host owner can request a stop for a
+running job with a current execution origin. Job status comes from the roster.
+
 The Review pane opens the most recently accepted comparison in the active
 conversation. A pending capture shows its status until the user refreshes.
 The changed-file picker and its page controls retain the selected comparison.

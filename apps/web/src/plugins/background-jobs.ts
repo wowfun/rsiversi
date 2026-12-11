@@ -1,3 +1,4 @@
+import { createStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { decodeBase64Strict } from "../models/model-live.ts";
@@ -15,7 +16,7 @@ interface Job {
 
 type Tail = {base64: string; truncated: boolean};
 type Sample = {status: Job["status"]; stdout: Tail; stderr: Tail};
-type Row = {node: HTMLLIElement; heading: HTMLElement; name: HTMLElement; state: HTMLElement; job: Job};
+type Row = {node: HTMLLIElement; heading: HTMLElement; name: HTMLElement; state: HTMLElement; job: Job; stop?: HTMLButtonElement};
 
 function live(status: Job["status"]) {
   return status === "running" || status === "stopping";
@@ -64,11 +65,57 @@ function openOutput(row: Row, mux: MuxClient, target: string) {
   };
 }
 
-export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, target: string) {
+type Roster = {active: Job[]; finished: Job[]; error?: string};
+export function observeSessionJobs(mux: MuxClient, target: string) {
+  const state = createStore<Roster | null>(null);
+  let stop: (() => void) | undefined;
+  const failed = (error: string) => state.setState({active: [], finished: [], error});
+  function connect() {
+    stop?.();
+    state.setState(null);
+    try {
+      stop = mux.subscribe<{source: string; stopped?: boolean; body: Job[]}>(
+        `/api/v2/${SESSION_API}/session/surface-observe/4/stream`,
+        {target, input:{sources: 1 << 5, cursor:{control_seq:0, fact_seq:0}}},
+        {
+          onItem: frame => {
+            if (frame.stopped || frame.source !== "background_jobs") return failed(t("tasks.jobsStopped"));
+            const active: Job[] = [], finished: Job[] = [];
+            for (const job of frame.body) (live(job.status) ? active : finished).push(job);
+            active.sort((a, b) => b.started_ms - a.started_ms);
+            finished.sort((a, b) => (b.finished_ms ?? b.started_ms) - (a.finished_ms ?? a.started_ms));
+            state.setState({active, finished});
+          },
+          onError: error => failed(error.message),
+          onEnd: () => { if (!state.getSnapshot()?.error) failed(t("tasks.jobsStopped")); },
+        },
+      );
+    } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
+  }
+  function disconnect() {
+    stop?.();
+    stop = undefined;
+  }
+  return {target, state, retry: connect, dispose: disconnect,
+    setAvailable(available: boolean) {
+      if (available && !stop) connect();
+      else if (!available && stop) { disconnect(); state.setState(null); }
+    },
+  };
+}
+
+export type SessionJobs = ReturnType<typeof observeSessionJobs>;
+
+export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, roster: SessionJobs) {
+  const {target} = roster;
+  const reads = new AbortController();
+  let canStop: boolean | undefined;
+  let checkingOwner = false;
   const doc = root.ownerDocument;
   const region = doc.createElement("section");
   region.className = "rsi-tasks-section";
   region.dataset.section = "background-jobs";
+  region.tabIndex = -1;
   const title = doc.createElement("h3");
   title.textContent = t("tasks.jobs");
   region.setAttribute("aria-label", title.textContent);
@@ -120,6 +167,34 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, target: s
     if (row.name.textContent !== job.name) row.name.textContent = job.name;
     const status = t(`tasks.${job.status}`);
     if (row.state.textContent !== status) row.state.textContent = status;
+    if (canStop && job.status === "running" && job.origin) {
+      if (!row.stop) {
+        const button = doc.createElement("button");
+        button.type = "button";
+        button.className = "rsi-btn rsi-job-stop";
+        button.textContent = t("tasks.stopJob");
+        button.onclick = async () => {
+          button.disabled = true;
+          notice.textContent = "";
+          try {
+            await mux.call(`/api/v2/${SESSION_API}/session/stop-background-job/1/mutation`,
+              {target, input:{id:job.id, origin:job.origin}});
+          } catch (error) {
+            if (!region.contains(button)) return;
+            notice.textContent = error instanceof Error ? error.message : String(error);
+            button.disabled = false;
+          }
+        };
+        row.node.insertBefore(button, row.heading.nextSibling);
+        row.stop = button;
+      }
+      row.stop.setAttribute("aria-label", t("tasks.stopNamedJob", {name:job.name}));
+    } else if (row.stop) {
+      const focused = doc.activeElement === row.stop;
+      row.stop.remove();
+      row.stop = undefined;
+      if (focused) (row.heading instanceof HTMLButtonElement ? row.heading : region).focus();
+    }
     return row.node;
   }
   function group(parent: HTMLElement) {
@@ -162,7 +237,6 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, target: s
   region.append(title, active, finished, notice, retry);
   root.prepend(region);
 
-  let stop: (() => void) | undefined;
   function releaseHidden() {
     for (const [id, row] of mounted) {
       if (region.contains(row.node)) continue;
@@ -170,51 +244,33 @@ export function mountBackgroundJobs(root: HTMLElement, mux: MuxClient, target: s
       mounted.delete(id);
     }
   }
-  function render(rows: Job[]) {
+  function refresh() {
+    const snapshot = roster.state.getSnapshot();
+    const activeJobs = snapshot?.active ?? [];
+    const settled = snapshot?.finished ?? [];
     const firstFinished = finished.hidden;
-    rows.sort((a, b) => (b.finished_ms ?? b.started_ms) - (a.finished_ms ?? a.started_ms));
-    const live: Job[] = [];
-    const settled: Job[] = [];
-    for (const job of rows) {
-      (job.finished_ms === null ? live : settled).push(job);
-    }
     finished.hidden = !settled.length;
-    if (firstFinished && settled.length) finished.open = !live.length;
+    if (firstFinished && settled.length) finished.open = !activeJobs.length;
     summary.textContent = t("tasks.finishedJobs", {count: settled.length});
-    setActive(live);
+    setActive(activeJobs);
     setFinished(settled);
     releaseHidden();
-    region.hidden = !rows.length;
-    region.removeAttribute("aria-busy");
+    region.hidden = !snapshot?.error && !activeJobs.length && !settled.length;
+    region.setAttribute("aria-busy", String(snapshot === null));
+    retry.hidden = !snapshot?.error;
+    if (snapshot?.error) notice.textContent = snapshot.error;
+    if (canStop === undefined && !checkingOwner && activeJobs.some(job => job.status === "running" && job.origin)) {
+      checkingOwner = true;
+      void mux.call<{body:boolean}>(`/api/v2/${SESSION_API}/session/is-host-owner/1/read`,
+        {target, input:null}, reads.signal).then(reply => {
+          if (reads.signal.aborted) return;
+          canStop = reply.body;
+          if (canStop) refresh();
+        }).catch(() => {}).finally(() => { checkingOwner = false; });
+    }
   }
-  function failed(message: string) {
-    render([]);
-    region.hidden = false;
-    notice.textContent = message;
-    retry.hidden = false;
-  }
-  function connect() {
-    stop?.();
-    region.hidden = finished.hidden = retry.hidden = true;
-    region.setAttribute("aria-busy", "true");
-    notice.textContent = "";
-    try {
-      // BackgroundJobs is bit 5 in the Session surface view.
-      stop = mux.subscribe<{ source: string; stopped?: boolean; body: Job[] }>(
-        `/api/v2/${SESSION_API}/session/surface-observe/4/stream`,
-        {target, input:{sources: 1 << 5, cursor:{control_seq:0, fact_seq:0}}},
-        {
-          onItem: frame => {
-            if (frame.stopped || frame.source !== "background_jobs") failed(t("tasks.jobsStopped"));
-            else render(frame.body);
-          },
-          onError: error => failed(error.message),
-          onEnd: () => { if (retry.hidden) failed(t("tasks.jobsStopped")); },
-        },
-      );
-    } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
-  }
-  retry.onclick = connect;
-  connect();
-  return () => { collapse(); stop?.(); };
+  retry.onclick = () => { notice.textContent = ""; roster.retry(); };
+  const unsubscribe = roster.state.subscribe(refresh);
+  refresh();
+  return () => { unsubscribe(); reads.abort(); collapse(); };
 }

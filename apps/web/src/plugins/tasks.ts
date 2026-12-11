@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { SESSION_API } from "../models/session-store.ts";
-import { mountBackgroundJobs } from "./background-jobs.ts";
+import { mountBackgroundJobs, type SessionJobs } from "./background-jobs.ts";
 
 interface ScheduleGroup {
   archived: boolean;
@@ -21,7 +21,8 @@ interface Run {
 type Cursor = object | null;
 type Rows = { items: { label: string; status: string }[]; next: Cursor };
 
-export function mountTasks(root: HTMLElement, mux: MuxClient, target: string | null) {
+export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionJobs | undefined) {
+  const target = roster?.target;
   const reads = new AbortController();
   const doc = root.ownerDocument;
   const api = `/api/v2/${SESSION_API}/session/`;
@@ -101,7 +102,7 @@ export function mountTasks(root: HTMLElement, mux: MuxClient, target: string | n
       status: run.outcome?.status ?? (run.orphaned ? "orphaned" : run.cancelling ? "cancelling" : run.started ? "running" : "queued"),
     })), next: body.next};
   });
-  const stopJobs = target ? mountBackgroundJobs(root, mux, target) : undefined;
+  const stopJobs = roster ? mountBackgroundJobs(root, mux, roster) : undefined;
   return () => {
     reads.abort();
     stopJobs?.();

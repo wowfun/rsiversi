@@ -1019,7 +1019,9 @@ pre,
 .rsi-job-heading[aria-expanded="true"] span { white-space: pre-wrap; }
 button.rsi-job-heading::after { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
 button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg); }
-.rsi-job-output { padding: 0 8px 6px; }
+.rsi-task-row:has(> .rsi-job-stop) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.rsi-job-stop { margin-inline-end: 4px; }
+.rsi-job-output { grid-column: 1 / -1; padding: 0 8px 6px; }
 .rsi-job-output pre { margin: 0; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .rsi-tasks-section h3 { font-size: 1rem; margin: 0 0 8px; }
 .rsi-tasks-section:not([hidden]) ~ .rsi-tasks-section { margin-top: 20px; }
@@ -3208,6 +3210,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 
 /* Batch E3.2: Topbar actions, reading-width handles, SessionPanel, folding, turn rail, virtual sessions, rich composer, lightbox */
+.rsi-session-jobs { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .rsi-topbar-actions {
   display: flex;
   align-items: center;

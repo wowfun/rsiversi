@@ -163,6 +163,8 @@ const mockMux = {
       })), incomplete: false}};
     }
     rpcLog.push({ path, req });
+    if (path.endsWith("/session/is-host-owner/1/read")) return {target:req.target, body:true};
+    if (path.endsWith("/session/stop-background-job/1/mutation")) return {target:req.target, body:null};
     if (path.endsWith("/mcp-configuration/status/1/read")) return {
       settings_pending: false, fresh_ready: true, fresh_error: null, servers: [],
     };
@@ -1219,7 +1221,34 @@ window.__E2E__ = {
     await page.keyboard.press('Escape');
     await page.evaluate(() => window.__E2E__.removeNextGeneration());
 
-    await chooseConversationAction(page, '[data-dock-tab="tasks"]');
+    const jobStreamCounts = await page.evaluate(() => {
+      const {controller, streams} = window.__E2E__;
+      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/4/stream') && s.req.input.sources === 32).length;
+      const previous = controller.store.getSnapshot();
+      controller.store.setState(s => ({...s,activeSummary:{...s.activeSummary,draftKind:'local'}}));
+      const draft = count();
+      controller.store.setState(() => previous);
+      const published = count();
+      controller.store.setState(s => ({...s,connected:false}));
+      const offline = count();
+      controller.store.setState(() => previous);
+      return [draft, published, offline, count()];
+    });
+    assert.deepEqual(jobStreamCounts, [0,1,0,1]);
+    const emitJobs = rows => page.evaluate(items => {
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
+      if (stream.req.input.sources !== 32) throw new Error('Expected a background-jobs-only subscription');
+      stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
+    }, rows);
+    const runningJob = {id:'job-progress',origin:'effect-1',name:'Preparing the report',status:'running',started_ms:100,finished_ms:null,output_retained:false};
+    const badge = page.locator('[data-action="open-session-jobs"]');
+    await emitJobs([runningJob]);
+    assert.equal(await badge.textContent(), locale === 'en' ? 'Jobs (1)' : '后台任务（1）');
+    await badge.focus();
+    await badge.press('Enter');
+    assert.equal(await page.locator('[data-section="background-jobs"]').evaluate(el => el === document.activeElement), true);
+    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s =>
+      s.path.endsWith('/session/surface-observe/4/stream') && s.req.input.sources === 32).length), 1);
     const schedules = page.getByRole('region', {name:locale === 'en' ? 'Scheduled reminders' : '计划提醒'});
     const workflows = page.getByRole('region', {name:locale === 'en' ? 'Conversation workflows' : '会话工作流'});
     await workflows.getByText('Workflow history is unavailable').waitFor();
@@ -1233,18 +1262,13 @@ window.__E2E__ = {
     await workflows.getByText('Review notes').waitFor();
     await workflows.getByText(locale === 'en' ? 'Completed' : '已完成', {exact:true}).waitFor();
     const jobs = page.locator('[data-section="background-jobs"]');
-    const emitJobs = rows => page.evaluate(items => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
-      if (stream.req.input.sources !== 32) throw new Error('Expected a background-jobs-only subscription');
-      stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
-    }, rows);
     await emitJobs([]);
     assert.equal(await jobs.isHidden(), true);
-    const runningJob = {id:'job-progress',origin:'effect-1',name:'Preparing the report',status:'running',started_ms:100,finished_ms:null,output_retained:false};
+    assert.equal(await badge.isHidden(), true);
     const savedJob = {id:'job-saved',origin:'effect-2',name:'Saved notes',status:'completed',started_ms:20,finished_ms:70,output_retained:false};
     await emitJobs([savedJob, runningJob]);
     await jobs.getByText('Preparing the report').waitFor();
-    const peek = jobs.getByRole('button', {name:/Preparing the report/});
+    const peek = jobs.getByRole('button', {name:/^Preparing the report/});
     const countOutputs = () => page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('background-job-output')).length);
     assert.equal(await countOutputs(), 0);
     await peek.focus();
@@ -1262,7 +1286,16 @@ window.__E2E__ = {
     await jobs.locator('summary').click();
     await jobs.getByText('Saved notes').waitFor();
     assert.equal(await jobs.getByRole('button', {name:/Saved notes/}).count(), 0);
+    const stopJob = jobs.getByRole('button', {name:locale === 'en' ? 'Stop Preparing the report' : '停止Preparing the report'});
+    await stopJob.focus();
+    await stopJob.press('Enter');
+    assert.equal(await stopJob.isDisabled(), true);
+    assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
+      path.endsWith('/session/stop-background-job/1/mutation')).map(({req}) => req)), [
+      {target:'sess_a',input:{id:'job-progress',origin:'effect-1'}},
+    ]);
     await emitJobs([{...runningJob,status:'stopping'},savedJob]);
+    assert.equal(await stopJob.count(), 0);
     await jobs.getByText(locale === 'en' ? 'Stopping' : '正在停止', {exact:true}).waitFor();
     assert.equal(await jobs.getByText('Saved notes').isVisible(), true);
     assert.equal(await peek.getAttribute('aria-expanded'), 'true');
@@ -1273,7 +1306,7 @@ window.__E2E__ = {
     assert.equal(await jobs.getByRole('listitem').count(), 5);
     await jobs.getByRole('button', {name:locale === 'en' ? 'Show 2 more' : '再显示 2 项'}).click();
     assert.equal(await jobs.getByRole('listitem').count(), 7);
-    await jobs.getByRole('button', {name:/Job 0/}).click();
+    await jobs.getByRole('button', {name:/^Job 0/}).click();
     assert.equal(await countOutputs(), 1);
     await jobs.getByRole('button', {name:locale === 'en' ? 'Show less' : '收起'}).click();
     assert.equal(await jobs.getByRole('listitem').count(), 5);
@@ -1408,8 +1441,9 @@ window.__E2E__ = {
 
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
-    assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].some(s =>
-      s.path.endsWith('/session/surface-observe/4/stream'))), false);
+    assert.deepEqual(await page.evaluate(() => [...window.__E2E__.streams.values()]
+      .filter(s => s.path.endsWith('/session/surface-observe/4/stream'))
+      .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 32]]);
     const command = page.locator('input[name="terminal-command"]');
     await command.fill('echo unfinished');
     const terminalDraft = await command.evaluate(input => {

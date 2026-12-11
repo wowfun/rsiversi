@@ -27,6 +27,7 @@ import { sidebarPanels } from "./sidebar-panels.ts";
 import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { mountTasks } from "./tasks.ts";
+import { observeSessionJobs, type SessionJobs } from "./background-jobs.ts";
 import { renderReviewLines } from "./review-lines.ts";
 import { mountWorkspaceFiles, type WorkspaceFilesMutationHost } from "./workspace-files.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
@@ -1371,10 +1372,46 @@ export function mountWorkbenchApp(
     },
   });
 
+  const jobsButton = doc.createElement("button");
+  jobsButton.type = "button";
+  jobsButton.className = "rsi-btn-ghost rsi-session-jobs";
+  jobsButton.dataset.action = "open-session-jobs";
+  jobsButton.onclick = () => {
+    dock.selectRightTab({kind:"builtin", tab:"tasks"});
+    rightAside.querySelector<HTMLElement>('[data-section="background-jobs"]')?.focus();
+  };
+  let jobs: SessionJobs | undefined;
+  let unsubscribeJobs: (() => void) | undefined;
+  function updateJobCount() {
+    const count = jobs?.state.getSnapshot()?.active.length ?? 0;
+    if (!count && doc.activeElement === jobsButton) {
+      topbar.querySelector<HTMLButtonElement>('[data-action="conversation-actions"]')?.focus();
+    }
+    jobsButton.hidden = count === 0;
+    if (count) {
+      const label = t("tasks.activeJobs", {count});
+      if (jobsButton.textContent !== label) jobsButton.textContent = label;
+    }
+  }
+  function jobsFor(sessionId: string | null) {
+    if ((jobs?.target ?? null) !== sessionId) {
+      unsubscribeJobs?.();
+      jobs?.dispose();
+      jobs = sessionId ? observeSessionJobs(controller.mux, sessionId) : undefined;
+      unsubscribeJobs = jobs?.state.subscribe(updateJobCount);
+    }
+    return jobs;
+  }
+  function syncJobs(state: WorkbenchModelState) {
+    jobsFor(state.activeSessionId)?.setAvailable(state.connected && state.historyLoaded && !state.activeSummary?.draftKind);
+  }
+
   const renderTopbar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
 
+    syncJobs(state);
+    updateJobCount();
     topbar.replaceChildren();
     const showNavigation = dockState.isCompactViewport && !dockState.leftOpen;
     if (state.activeSessionId) {
@@ -1561,7 +1598,7 @@ export function mountWorkbenchApp(
       sessionOpenInApp.refresh();
       const topbarActions = doc.createElement("div");
       topbarActions.className = "rsi-topbar-actions";
-      topbarActions.append(sessionOpenInApp.element, sessionPanel.toggleButton, tools);
+      topbarActions.append(jobsButton, sessionOpenInApp.element, sessionPanel.toggleButton, tools);
       topbar.append(topbarActions, dockToggles);
     } else {
       topbar.append(tools, dockToggles);
@@ -2835,7 +2872,7 @@ export function mountWorkbenchApp(
       return;
     }
     if (tab.kind === "builtin" && tab.tab === "tasks") {
-      secondaryDispose = mountTasks(container, controller.mux, state.activeSessionId);
+      secondaryDispose = mountTasks(container, controller.mux, jobsFor(state.activeSessionId));
       return;
     }
     if (tab.kind === "builtin" && tab.tab === "files" && state.activeSessionId) {
@@ -3120,7 +3157,7 @@ export function mountWorkbenchApp(
       const { activeSessionId: sessionId } = state;
       readPane = {
         tab: "tasks", sessionId, locale: localeStore.getSnapshot(),
-        dispose: mountTasks(content, controller.mux, sessionId),
+        dispose: mountTasks(content, controller.mux, jobsFor(sessionId)),
       };
     }
 
@@ -3220,6 +3257,8 @@ export function mountWorkbenchApp(
     }
     if (sessionChanged) renderTopbar();
     else {
+      if (next.historyLoaded !== prevModel.historyLoaded || next.connected !== prevModel.connected ||
+          next.activeSummary?.draftKind !== prevModel.activeSummary?.draftKind) syncJobs(next);
       if (next.activeSessionId && (next.sessions !== prevModel.sessions || next.activeSummary !== prevModel.activeSummary)) renderConversationTitle();
       if (next.activeSessionId && (next.activeWorkspace !== prevModel.activeWorkspace || next.activeWorkspaceId !== prevModel.activeWorkspaceId)) {
         sessionOpenInApp.refresh();
@@ -3776,6 +3815,8 @@ export function mountWorkbenchApp(
       pluginWorkspace?.dispose();
       root.querySelector<HTMLDialogElement>("dialog.rsi-feedback[open]")?.close();
       root.querySelector<HTMLDialogElement>("dialog.rsi-shortcuts[open]")?.close();
+      unsubscribeJobs?.();
+      jobs?.dispose();
       sessionOpenInApp.dispose();
       readPane?.dispose();
       secondaryDispose?.();
