@@ -38,9 +38,21 @@ Plan mode denies model-initiated scheduling mutations.
 A Session holds at most 16 reminders and spends at most 100 automatic parent
 Turns across its lifetime, including deleted reminders. Prompt text is limited
 to 2 KiB UTF-8. `after` and `at` create one-shot reminders; `every` requires at
-least one minute and keeps its original UTC anchor. A late recurring reminder
+least one minute and keeps its original UTC anchor. A `cron` rule takes a numeric
+five-field `expression` (minute, hour, day of month, month, day of week) and an
+IANA `time_zone` (`UTC` or an Area/Location name). The expression is bounded
+to 512 UTF-8 bytes and the zone to 255. Fields accept lists, inclusive ranges, wildcards and steps on
+ranges and wildcards. Sunday is 0 or 7. When both day fields are restricted,
+either may match. When either starts with a wildcard, both must match.
+A missing local minute in a clock change is skipped. A repeated minute runs
+once, at its earlier instant. Creation requires a future occurrence.
+The durable rule retains the expression and zone alongside its UTC deadline.
+A late recurring reminder
 coalesces missed occurrences into one Turn, then advances to the next anchored
-time. The earliest active deadline runs first, with reminder ID breaking ties.
+or calendar occurrence. The reservation identifies the latest due occurrence
+even after a long pause. Its mailbox identity is `schedule-round-<round>` in
+the owning Session, whose lifetime allocation never reuses a round.
+The earliest active deadline runs first, with reminder ID breaking ties.
 Arithmetic is checked. One due reminder reserves through the shared idle
 continuation admission; Busy neither spends budget nor revokes the owner.
 Ordinary Tool execution remains available during the resulting finite Turn.

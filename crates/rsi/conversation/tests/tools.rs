@@ -172,7 +172,12 @@ fn created_task_requires_its_successful_result_and_exact_intent_in_either_read_o
         let created = state.schedule_creation().unwrap();
         assert_eq!(created.id, "new-task");
         assert_eq!(created.title, "Review changes");
-        assert_eq!(created.interval_ms, Some(3_600_000));
+        assert_eq!(
+            created.recurrence,
+            rsi_conversation::ScheduleCadence::Every {
+                interval_ms: 3_600_000
+            }
+        );
     }
     let mut other = ToolState::from_fact(&settled).unwrap();
     other.observe(&fact(4, "intent", "owner"));
@@ -184,6 +189,40 @@ fn created_task_requires_its_successful_result_and_exact_intent_in_either_read_o
     let mut failed = ToolState::from_fact(&intent).unwrap();
     failed.observe(&SessionFact::new(6, 1, body).unwrap());
     assert!(failed.schedule_creation().is_none());
+}
+
+#[test]
+fn calendar_creation_keeps_the_expression_and_zone_in_the_original_turn() {
+    let mut body = fact(6, "result", "owner").body().clone();
+    let SessionFactBody::ToolResult { result, .. } = &mut body else {
+        unreachable!()
+    };
+    *result = ToolResult::new(
+        json!({
+            "status":"created_armed", "request_id":"weekdays", "state":{"reminders":[{
+                "id":"weekdays", "prompt":"Daily notes", "recurrence":{
+                    "kind":"cron", "expression":"30 9 * * 1-5", "time_zone":"America/New_York"
+                }
+            }]}
+        }),
+        vec![],
+        false,
+    )
+    .unwrap();
+    let mut intent = fact(4, "intent", "owner").body().clone();
+    let SessionFactBody::ToolIntent { name, .. } = &mut intent else {
+        unreachable!()
+    };
+    *name = "schedule_create".into();
+    let mut state = ToolState::from_fact(&SessionFact::new(4, 1, intent).unwrap()).unwrap();
+    state.observe(&SessionFact::new(6, 1, body).unwrap());
+    assert_eq!(
+        state.schedule_creation().unwrap().recurrence,
+        rsi_conversation::ScheduleCadence::Cron {
+            expression: "30 9 * * 1-5".into(),
+            time_zone: "America/New_York".into(),
+        }
+    );
 }
 
 #[test]

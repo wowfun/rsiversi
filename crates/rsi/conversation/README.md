@@ -67,7 +67,8 @@ failure independently of event arrival order. The Turn presentation can sum
 these per-request readings. Whole-Session accounting belongs to the ordered
 metrics reducer.
 A successful `schedule_create` result paired with its exact intent supplies the
-created reminder's ID, single-line title and recurrence. The transcript can
+created reminder's ID, single-line title and recurrence. For a calendar
+reminder the recurrence carries the five-field expression and IANA zone. The transcript can
 reconstruct the creation from its original turn without retaining the reminders
 array or performing another read.
 

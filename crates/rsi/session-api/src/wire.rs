@@ -382,18 +382,16 @@ impl Operation {
             Self::Cancel => 5,
             Self::Terminal | Self::TerminalOutput | Self::MessageStatus => 4,
             Self::Create => 12,
-            Self::SurfaceObserve | Self::ModelObserve => 4,
+            Self::SurfaceObserve
+            | Self::ModelObserve
+            | Self::ScheduledTasks
+            | Self::ScheduledTasksObserve => 4,
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
             Self::History => 10,
             Self::Submit => 8,
             Self::ReadMessage => 7,
-            Self::ExecuteCommand
-            | Self::Jobs
-            | Self::MutateQueue
-            | Self::Projections
-            | Self::ScheduledTasks
-            | Self::ScheduledTasksObserve => 3,
+            Self::ExecuteCommand | Self::Jobs | Self::MutateQueue | Self::Projections => 3,
             Self::Commands
             | Self::Purge
             | Self::PurgeStatus

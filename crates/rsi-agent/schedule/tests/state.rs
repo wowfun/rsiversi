@@ -78,7 +78,9 @@ fn one_minute_floor_applies_to_creation_and_durable_reminders() {
     create(&mut state, 60_000).unwrap();
     assert_eq!(state.next_due(), Some(61_000));
     state.validate().unwrap();
-    state.reminders[0].interval_ms = Some(59_999);
+    state.reminders[0].recurrence = rsi_agent_schedule::Recurrence::Every {
+        interval_ms: 59_999,
+    };
     assert!(state.validate().is_err());
 }
 
@@ -304,4 +306,176 @@ fn resume_can_reconcile_the_last_accepted_round_without_replenishing_it() {
         state.delete(&reminder).unwrap();
     }
     assert_eq!(state.allocated_rounds, 100);
+}
+
+fn utc(text: &str) -> u64 {
+    text.parse::<jiff::Timestamp>()
+        .unwrap()
+        .as_millisecond()
+        .try_into()
+        .unwrap()
+}
+
+fn cron_rule(expression: &str, zone: &str) -> Result<ScheduleRule, serde_json::Error> {
+    serde_json::from_value(
+        serde_json::json!({"kind":"cron","expression":expression,"time_zone":zone}),
+    )
+}
+
+#[test]
+fn cron_skips_the_gap_and_runs_only_the_earlier_fold_after_reopen() {
+    for (expression, start, expected, next) in [
+        (
+            "30 2 * * *",
+            "2026-03-07T08:00Z",
+            "2026-03-09T06:30Z",
+            "2026-03-10T06:30Z",
+        ),
+        (
+            "45 1 * * *",
+            "2026-10-31T12:00Z",
+            "2026-11-01T05:45Z",
+            "2026-11-02T06:45Z",
+        ),
+    ] {
+        let mut state = ScheduleState::default();
+        state
+            .create(
+                id("calendar"),
+                "Check".into(),
+                cron_rule(expression, "America/New_York").unwrap(),
+                utc(start),
+            )
+            .unwrap();
+        assert_eq!(state.next_due(), Some(utc(expected)));
+        let mut reopened: ScheduleState =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        reopened.validate().unwrap();
+        let input = reopened.reserve(utc(expected)).unwrap();
+        assert_eq!(
+            reopened.reservation.as_ref().unwrap().occurrence_ms,
+            utc(expected)
+        );
+        assert_eq!(reopened.allocated_rounds, 1);
+        reopened.settle(&input.message_id).unwrap();
+        assert_eq!(reopened.next_due(), Some(utc(next)));
+        assert!(reopened.reserve(utc(expected) + 3_600_000).is_err());
+    }
+}
+
+#[test]
+fn overdue_cron_coalesces_to_the_latest_occurrence_and_keeps_its_accepted_message() {
+    let mut state = ScheduleState::default();
+    state
+        .create(
+            id("morning"),
+            "Check".into(),
+            cron_rule("45 1 * * *", "America/New_York").unwrap(),
+            utc("2025-01-01T00:00Z"),
+        )
+        .unwrap();
+    state.resume(&[id("morning")]).unwrap();
+    // 01:30 EST is the second pass. Today's 01:45 EDT has already occurred.
+    let msg = state.reserve(utc("2026-11-01T06:30Z")).unwrap().message_id;
+    assert_eq!(msg.as_str(), "schedule-round-1");
+    assert_eq!(
+        state.reservation.as_ref().unwrap().occurrence_ms,
+        utc("2026-11-01T05:45Z")
+    );
+    let mut reopened: ScheduleState =
+        serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+    assert!(reopened.reserve(utc("2026-11-01T06:45Z")).is_err());
+    assert_eq!(reopened.reservation.as_ref().unwrap().input.message_id, msg);
+    reopened.settle(&msg).unwrap();
+    assert_eq!(reopened.next_due(), Some(utc("2026-11-02T06:45Z")));
+    assert_eq!(reopened.allocated_rounds, 1);
+}
+
+#[test]
+fn cron_validates_numeric_fields_and_resolves_vixie_days_in_the_explicit_zone() {
+    for (expr, zone, start, expected) in [
+        (
+            "0 0 13 * 5",
+            "UTC",
+            "2026-09-01T00:00Z",
+            "2026-09-04T00:00Z",
+        ),
+        (
+            "0 0 */2 * 5",
+            "UTC",
+            "2026-09-01T00:00Z",
+            "2026-09-11T00:00Z",
+        ),
+        (
+            "0,30 6-8/2 * * 7",
+            "Pacific/Kiritimati",
+            "2026-09-05T16:00Z",
+            "2026-09-05T16:30Z",
+        ),
+        (
+            "0 0 29 2 *",
+            "UTC",
+            "2096-03-01T00:00Z",
+            "2104-02-29T00:00Z",
+        ),
+    ] {
+        let mut state = ScheduleState::default();
+        state
+            .create(
+                id("target"),
+                "Check".into(),
+                cron_rule(expr, zone).unwrap(),
+                utc(start),
+            )
+            .unwrap();
+        assert_eq!(state.next_due(), Some(utc(expected)), "{expr} in {zone}");
+    }
+    for expression in [
+        "* * * *",
+        "* * * * * *",
+        "0/2 * * * *",
+        "0 24 * * *",
+        "*/0 * * * *",
+        "0 * 31-28 * *",
+        "*, 8 * * *",
+        "0 0 * * Mon",
+    ] {
+        assert!(cron_rule(expression, "UTC").is_err(), "{expression}");
+    }
+    for zone in ["Earth/Unknown", "Etc/Unknown", "EST", "+05:00"] {
+        assert!(cron_rule("* * * * *", zone).is_err(), "{zone}");
+    }
+    let mut state = ScheduleState::default();
+    assert!(
+        state
+            .create(
+                id("impossible"),
+                "Check".into(),
+                cron_rule("0 0 31 2 *", "UTC").unwrap(),
+                utc("2026-01-01T00:00Z")
+            )
+            .is_err()
+    );
+    assert!(state.reminders.is_empty());
+}
+
+#[test]
+fn backward_clock_change_crossing_midnight_keeps_the_elapsed_local_date() {
+    let mut state = ScheduleState::default();
+    state
+        .create(
+            id("night"),
+            "Check".into(),
+            cron_rule("30 1 * * *", "Antarctica/Casey").unwrap(),
+            utc("2010-03-01T00:00Z"),
+        )
+        .unwrap();
+    // At this instant the clock is on March 4 again. March 5 at 01:30
+    // already ran with the previous +11 offset.
+    state.reserve(utc("2010-03-04T15:30Z")).unwrap();
+    assert_eq!(
+        state.reservation.unwrap().occurrence_ms,
+        utc("2010-03-04T14:30Z")
+    );
+    assert_eq!(state.reminders[0].due_ms, utc("2010-03-05T17:30Z"));
 }

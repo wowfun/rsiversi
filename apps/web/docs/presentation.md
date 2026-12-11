@@ -473,7 +473,8 @@ workflow runs for the selected Session. Selecting **Scheduled reminders** in
 the sidebar opens the inspector and focuses its close button, including before
 the first Session is created. Each list has its own continuation
 and retry action. An empty scan with a continuation offers the next page.
-Reminders show their delivery state and workflows show their recorded outcome
+Reminders show their delivery state. Calendar reminders also show their cron
+expression and IANA time zone beside the prompt. Workflows show their recorded outcome
 or current phase. Closing the inspector or switching Sessions cancels the
 reads and releases their rows.
 For an attached Session the inspector also subscribes to its background-job

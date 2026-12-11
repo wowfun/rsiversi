@@ -5319,6 +5319,7 @@ name = "rsi-agent-schedule"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "jiff",
  "rsi-agent-composition-protocol",
  "rsi-agent-session-protocol",
  "rsi-agent-turn-protocol",

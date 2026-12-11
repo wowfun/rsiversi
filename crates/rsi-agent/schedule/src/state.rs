@@ -1,12 +1,11 @@
 //! Validated durable data and effect-free timer arithmetic.
 use rsi_agent_session_protocol::{ContinuationInput, DomainRequestId, MessageId};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub(crate) const MIN_INTERVAL_MS: u64 = 60_000;
 
-/// Explicit supported UTC timer rules; no local timezone or cron interpretation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+/// Relative, absolute or calendar-based timer requested by the caller.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScheduleRule {
     /// One occurrence after a positive delay.
@@ -24,6 +23,24 @@ pub enum ScheduleRule {
         /// Interval, at least one minute.
         interval_ms: u64,
     },
+    /// Five-field recurrence in an explicit IANA time zone.
+    Cron(Box<crate::CronSchedule>),
+}
+
+/// Recurrence retained after the first UTC deadline has been resolved.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub enum Recurrence {
+    /// A single deadline.
+    Once,
+    /// Fixed interval from the first deadline.
+    Every {
+        /// Interval between occurrences in milliseconds.
+        interval_ms: u64,
+    },
+    /// Civil-time recurrence in its selected zone.
+    Cron(Box<crate::CronSchedule>),
 }
 /// Durable reminder. Active intent alone never authorizes a timer.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -38,11 +55,11 @@ pub struct Reminder {
     pub anchor_ms: u64,
     /// Next unaccepted occurrence.
     pub due_ms: u64,
-    /// Recurrence interval; absent for a one-shot.
-    pub interval_ms: Option<u64>,
+    /// Rule for deadlines following the first occurrence.
+    pub recurrence: Recurrence,
     /// Durable intent, independent of process-local arming.
     pub active: bool,
-    /// A one-shot occurrence has already been accepted.
+    /// The final occurrence has already been accepted.
     pub consumed: bool,
     /// Most recent automatic or operator delivery to the linked Session.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -111,11 +128,19 @@ pub fn validate_reminders<'a>(
         if !ids.insert(&reminder.id)
             || reminder.anchor_ms == 0
             || reminder.due_ms < reminder.anchor_ms
-            || reminder.interval_ms.is_some_and(|interval| {
-                interval < MIN_INTERVAL_MS || (reminder.due_ms - reminder.anchor_ms) % interval != 0
-            })
-            || (reminder.interval_ms.is_none() && reminder.due_ms != reminder.anchor_ms)
-            || (reminder.consumed && (reminder.active || reminder.interval_ms.is_some()))
+            || match &reminder.recurrence {
+                Recurrence::Once => reminder.due_ms != reminder.anchor_ms,
+                Recurrence::Every { interval_ms } => {
+                    *interval_ms < MIN_INTERVAL_MS
+                        || !(reminder.due_ms - reminder.anchor_ms).is_multiple_of(*interval_ms)
+                        || reminder.consumed
+                }
+                Recurrence::Cron(_) => i64::try_from(reminder.due_ms)
+                    .ok()
+                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
+                    .is_none(),
+            }
+            || (reminder.consumed && reminder.active)
             || reminder
                 .last_delivery
                 .as_ref()
@@ -197,26 +222,26 @@ impl ScheduleState {
         {
             return Err("Schedule allowance, reminder capacity or identity is unavailable".into());
         }
-        let (due_ms, interval_ms) = match rule {
-            ScheduleRule::After { delay_ms } if delay_ms > 0 => (now_ms.checked_add(delay_ms).ok_or("Schedule time overflow")?, None),
-            ScheduleRule::At { at_ms } if at_ms > now_ms => (at_ms, None),
-            ScheduleRule::Every { interval_ms } if interval_ms >= MIN_INTERVAL_MS => (now_ms.checked_add(interval_ms).ok_or("Schedule time overflow")?, Some(interval_ms)),
+        let (due_ms, recurrence) = match rule {
+            ScheduleRule::After { delay_ms } if delay_ms > 0 =>
+                (now_ms.checked_add(delay_ms).ok_or("Schedule time overflow")?, Recurrence::Once),
+            ScheduleRule::At { at_ms } if at_ms > now_ms => (at_ms, Recurrence::Once),
+            ScheduleRule::Every { interval_ms } if interval_ms >= MIN_INTERVAL_MS =>
+                (now_ms.checked_add(interval_ms).ok_or("Schedule time overflow")?, Recurrence::Every { interval_ms }),
+            ScheduleRule::Cron(cron) => (cron.next_after(now_ms).ok_or("cron has no future occurrence")?, Recurrence::Cron(cron)),
             _ => return Err("Schedule requires a future instant, positive delay or interval of at least one minute".into()),
         };
-        if due_ms == 0 {
-            return Err("invalid Schedule time".into());
-        }
         self.reminders.push(Reminder {
             id,
             prompt: text,
             anchor_ms: due_ms,
             due_ms,
-            interval_ms,
+            recurrence,
             active: true,
             consumed: false,
             last_delivery: None,
         });
-        self.validate()
+        Ok(())
     }
     /// Selects exactly the retained reminders to resume; no budget reset.
     ///
@@ -331,29 +356,20 @@ impl ScheduleState {
             .filter(|(_, r)| r.active && r.eligible_at() <= now_ms)
             .min_by_key(|(_, r)| (r.due_ms, &r.id))
             .ok_or("no due Schedule round")?;
-        let occurrence_ms = if let Some(interval) = reminder.interval_ms {
-            let elapsed = now_ms
-                .checked_sub(reminder.anchor_ms)
-                .ok_or("invalid Schedule clock")?;
-            reminder
-                .anchor_ms
-                .checked_add(
-                    (elapsed / interval)
-                        .checked_mul(interval)
-                        .ok_or("Schedule time overflow")?,
-                )
-                .ok_or("Schedule time overflow")?
-        } else {
-            reminder.due_ms
+        let (occurrence_ms, next) = match &reminder.recurrence {
+            Recurrence::Once => (reminder.due_ms, None),
+            Recurrence::Every { interval_ms } => {
+                let occurrence = now_ms - (now_ms - reminder.anchor_ms) % interval_ms;
+                let next = occurrence
+                    .checked_add(*interval_ms)
+                    .ok_or("Schedule time overflow")?;
+                (occurrence, Some(next))
+            }
+            Recurrence::Cron(cron) => (
+                cron.latest_due(now_ms, reminder.due_ms),
+                cron.next_after(now_ms),
+            ),
         };
-        let next = reminder
-            .interval_ms
-            .map(|interval| {
-                occurrence_ms
-                    .checked_add(interval)
-                    .ok_or("Schedule time overflow")
-            })
-            .transpose()?;
         let round = self
             .allocated_rounds
             .checked_add(1)
@@ -421,11 +437,7 @@ pub fn request_id(round: u64, operation: &str) -> Result<DomainRequestId, String
     DomainRequestId::new(format!("schedule-{operation}-{round}")).map_err(|e| e.to_string())
 }
 fn message_id(round: u64) -> Result<MessageId, String> {
-    MessageId::new(format!(
-        "schedule-{:x}",
-        Sha256::digest(format!("schedule-round-{round}"))
-    ))
-    .map_err(|e| e.to_string())
+    MessageId::new(format!("schedule-round-{round}")).map_err(|e| e.to_string())
 }
 fn prompt(text: &str) -> Result<(), String> {
     if text.trim().is_empty()
@@ -478,6 +490,18 @@ rsi_persistence_testkit::payload_contract!(
             .run_now(
                 &DomainRequestId::new("fixture").unwrap(),
                 MessageId::new("manual").unwrap(),
+                361_000,
+            )
+            .unwrap();
+        samples.push(state.clone());
+        state
+            .create(
+                DomainRequestId::new("calendar").unwrap(),
+                "Review the weekly changes".into(),
+                serde_json::from_value(serde_json::json!({
+                    "kind":"cron", "expression":"30 9 * * 1-5", "time_zone":"America/New_York"
+                }))
+                .unwrap(),
                 361_000,
             )
             .unwrap();

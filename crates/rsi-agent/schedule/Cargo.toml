@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 async-trait.workspace = true
+jiff.workspace = true
 rsi-agent-composition-protocol = { path = "../composition-protocol" }
 rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-agent-turn-protocol = { path = "../turn-protocol" }

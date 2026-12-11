@@ -274,12 +274,12 @@ const mockMux = {
       {status: "available", entry: {session: "pin-id", path: "/older", metadata: {title: "Older pinned conversation"}}},
       {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
     ] : []};
-    if (path.endsWith("/session/scheduled-tasks/3/read")) {
+    if (path.endsWith("/session/scheduled-tasks/4/read")) {
       if (req === null) return {sessions:[], next:{token:"schedules-cut"}};
       if (req?.token !== "schedules-cut") throw new Error("Invalid scheduled task cursor");
       return {next:null, sessions:[{archived:false, exhausted:false, reminders:[
-        {rule:{prompt:"Send the review notes",active:false,consumed:false},executing:false},
-        {rule:{prompt:"Remind me once",active:false,consumed:true},executing:false},
+        {rule:{prompt:"Send the review notes",active:false,consumed:false,recurrence:{kind:"cron",expression:"0 9 * * 1-5",time_zone:"America/New_York"}},executing:false},
+        {rule:{prompt:"Remind me once",active:false,consumed:true,recurrence:{kind:"once"}},executing:false},
       ]}]};
     }
     if (path.endsWith("/session/list-workflows/2/read")) {
@@ -1392,8 +1392,12 @@ window.__E2E__ = {
     await workflows.getByText('Workflow history is unavailable').waitFor();
     await schedules.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).click();
     await schedules.getByText('Send the review notes').waitFor();
+    await schedules.getByText('0 9 * * 1-5 · America/New_York', {exact:true}).waitFor();
     await schedules.getByText(locale === 'en' ? 'Paused' : '已暂停', {exact:true}).waitFor();
     await schedules.getByText(locale === 'en' ? 'Delivered' : '已送达', {exact:true}).waitFor();
+    if (process.env.RSI_WEB_REPORT) {
+      await schedules.screenshot({path:join(process.env.RSI_WEB_REPORT, 'calendar-reminders-' + locale + '.png')});
+    }
     assert.equal(await schedules.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'}).evaluate(el => el === document.activeElement), true);
     await page.evaluate(() => { window.__E2E__.retryWorkflowList = true; });
     await workflows.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'}).click();

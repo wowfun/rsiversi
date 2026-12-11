@@ -84,8 +84,28 @@ pub struct ScheduleCreation {
     pub id: String,
     /// First nonempty instruction line, bounded for the transcript.
     pub title: String,
-    /// Interval at creation. A one-shot has no interval.
-    pub interval_ms: Option<u64>,
+    /// Calendar or fixed-rate display data from the creation receipt.
+    pub recurrence: ScheduleCadence,
+}
+
+/// Recurrence displayed on a created reminder.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduleCadence {
+    /// Single delivery.
+    Once,
+    /// Repeats at a fixed interval.
+    Every {
+        /// Milliseconds between occurrences.
+        interval_ms: u64,
+    },
+    /// Repeats at local wall times in the given zone.
+    Cron {
+        /// Five-field expression supplied at creation.
+        expression: String,
+        /// IANA time zone supplied at creation.
+        time_zone: String,
+    },
 }
 impl ScheduleCreation {
     fn from_result(value: &serde_json::Value) -> Option<Box<Self>> {
@@ -107,14 +127,39 @@ impl ScheduleCreation {
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty())?;
-        let interval_ms = match row.get("interval_ms")? {
-            serde_json::Value::Null => None,
-            interval => Some(interval.as_u64().filter(|ms| *ms > 0)?),
+        let recurrence = if let Some(rule) = row.get("recurrence") {
+            match rule.get("kind")?.as_str()? {
+                "once" => ScheduleCadence::Once,
+                "every" => ScheduleCadence::Every {
+                    interval_ms: rule.get("interval_ms")?.as_u64().filter(|ms| *ms > 0)?,
+                },
+                "cron" => ScheduleCadence::Cron {
+                    expression: rule
+                        .get("expression")?
+                        .as_str()
+                        .filter(|text| !text.is_empty() && text.len() <= 512)?
+                        .into(),
+                    time_zone: rule
+                        .get("time_zone")?
+                        .as_str()
+                        .filter(|text| !text.is_empty() && text.len() <= 255)?
+                        .into(),
+                },
+                _ => return None,
+            }
+        } else {
+            // Old Tool results remain displayable in the canonical conversation log.
+            match row.get("interval_ms")? {
+                serde_json::Value::Null => ScheduleCadence::Once,
+                interval => ScheduleCadence::Every {
+                    interval_ms: interval.as_u64().filter(|ms| *ms > 0)?,
+                },
+            }
         };
         Some(Box::new(Self {
             id: id.into(),
             title: line.chars().take(128).collect(),
-            interval_ms,
+            recurrence,
         }))
     }
 }
@@ -301,7 +346,16 @@ impl ToolState {
     pub fn owned_bytes(&self) -> usize {
         self.key.capacity()
             + self.schedule_candidate.as_deref().map_or(0, |task| {
-                std::mem::size_of::<ScheduleCreation>() + task.id.capacity() + task.title.capacity()
+                std::mem::size_of::<ScheduleCreation>()
+                    + task.id.capacity()
+                    + task.title.capacity()
+                    + match &task.recurrence {
+                        ScheduleCadence::Cron {
+                            expression,
+                            time_zone,
+                        } => expression.capacity() + time_zone.capacity(),
+                        _ => 0,
+                    }
             })
             + self.origin.as_ref().map_or(0, |origin| match origin {
                 ToolOrigin::Model { effect_id } => effect_id.as_str().len(),

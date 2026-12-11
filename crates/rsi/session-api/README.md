@@ -19,8 +19,9 @@ The caller can run or delete a scheduled task through the
 `run-scheduled-task` and `delete-scheduled-task` mutations. Run queues one explicit follow-up in the
 linked Session. Delete removes the reminder. Both use the Session protection
 and mutation admission of an attached writer.
-The caller-scoped `scheduled-tasks` v3 Data read and
-`scheduled-tasks-observe` v3 Subscription report current execution holds and the linked
+The caller-scoped `scheduled-tasks` v4 Data read and
+`scheduled-tasks-observe` v4 Subscription report the one-shot, interval or
+zoned cron recurrence, current execution holds and the linked
 Session archive state alongside visible reminders without
 attaching their Sessions. The subscription sends changed, zero-based pages of up
 to eight Session groups and completes each update with its page count. A shorter

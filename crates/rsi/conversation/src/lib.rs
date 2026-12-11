@@ -34,7 +34,7 @@ pub use identity::{BlockIdentity, compaction_key};
 pub use index::{MAXIMUM_BLOCK_SOURCES, SourceAdmission, SourceIndex, SourceIndexError};
 pub use media::MediaSource;
 pub use source::{FactField, FieldValue, SourceRef, select_field};
-pub use tool::{OutputRef, ScheduleCreation, ToolPhase, ToolState};
+pub use tool::{OutputRef, ScheduleCadence, ScheduleCreation, ToolPhase, ToolState};
 pub use window::{FieldWindow, MAXIMUM_WINDOW_BYTES, WindowError};
 
 /// Distinguishes an execution error from a failed process returned by a Tool.

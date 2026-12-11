@@ -7,7 +7,15 @@ import type { SessionObservations } from "../models/session-observations.ts";
 interface ScheduleGroup {
   archived: boolean;
   exhausted: boolean;
-  reminders: { executing: boolean; rule: { prompt: string; active: boolean; consumed: boolean } }[];
+  reminders: {
+    executing: boolean;
+    rule: {
+      prompt: string;
+      active: boolean;
+      consumed: boolean;
+      recurrence: { kind: "once" | "every" } | { kind: "cron"; expression: string; time_zone: string };
+    };
+  }[];
 }
 
 interface Run {
@@ -20,7 +28,7 @@ interface Run {
 }
 
 type Cursor = object | null;
-type Rows = { items: { label: string; status: string }[]; next: Cursor };
+type Rows = { items: { label: string; detail?: string; status: string }[]; next: Cursor };
 
 export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObservations | undefined) {
   const target = roster?.target;
@@ -65,7 +73,13 @@ export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObs
           row.className = "rsi-task-row";
           const status = doc.createElement("small");
           status.textContent = t(`tasks.${item.status}`);
-          row.append(item.label, status);
+          row.append(item.label);
+          if (item.detail) {
+            const detail = doc.createElement("small");
+            detail.textContent = item.detail;
+            row.append(detail);
+          }
+          row.append(status);
           list.append(row);
         }
         next = page.next;
@@ -87,9 +101,10 @@ export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObs
 
   section(t("tasks.schedules"), t("tasks.noSchedules"), async after => {
     const page = await mux.call<{sessions: ScheduleGroup[]; next: Cursor}>(
-      api + "scheduled-tasks/3/read", after, reads.signal);
+      api + "scheduled-tasks/4/read", after, reads.signal);
     const items = page.sessions.flatMap(group => group.reminders.map(({rule, executing}) => ({
       label: rule.prompt,
+      detail: rule.recurrence.kind === "cron" ? `${rule.recurrence.expression} · ${rule.recurrence.time_zone}` : undefined,
       status: executing ? "delivering" : rule.consumed ? "delivered" : !rule.active ? "paused"
         : group.archived ? "archived" : group.exhausted ? "exhausted" : "scheduled",
     })));

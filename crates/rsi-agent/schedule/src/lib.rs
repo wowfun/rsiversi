@@ -1,12 +1,14 @@
 //! Bounded reminder intent and generation-owned scheduling interface.
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
+mod cron;
+pub use cron::CronSchedule;
 mod state;
 pub use state::*;
 /// Durable reminder domain identity.
 pub const SCHEDULE_DOMAIN: &str = "rsi.schedule";
 /// Current durable reminder codec, shared with exact-version authority consumers.
-pub const SCHEDULE_CODEC_VERSION: u32 = 2;
+pub const SCHEDULE_CODEC_VERSION: u32 = 3;
 /// Internal atomic reservation command.
 pub const SCHEDULE_RESERVE: &str = "rsi.schedule.reserve";
 /// Internal terminal settlement command.

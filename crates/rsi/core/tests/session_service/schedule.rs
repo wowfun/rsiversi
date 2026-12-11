@@ -575,6 +575,18 @@ async fn overdue_delivery_after_restart(target: RestartTarget) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_coalesces_only_enabled_recurrences_at_the_original_anchor() {
+    verify_restarted_recurrence(serde_json::json!({"kind":"every","interval_ms":60000})).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_coalesces_calendar_occurrences_and_keeps_paused_reminders_disarmed() {
+    verify_restarted_recurrence(serde_json::json!({
+        "kind":"cron","expression":"* * * * *","time_zone":"Pacific/Kiritimati"
+    }))
+    .await;
+}
+
+async fn verify_restarted_recurrence(rule: serde_json::Value) {
     let calls = Arc::new(AtomicUsize::new(0));
     let recurring = Arc::new(Mutex::new(None::<String>));
     let app = Router::new().route("/v1/chat/completions", post({
@@ -583,10 +595,11 @@ async fn restart_coalesces_only_enabled_recurrences_at_the_original_anchor() {
         move || {
             let idx = calls.fetch_add(1, Ordering::SeqCst);
             let selected = recurring.lock().unwrap().clone();
+            let rule = rule.clone();
             async move {
                 match idx {
                     0 => response(Some(("repeat", "schedule_create", serde_json::json!({
-                        "prompt":"Check daily report", "rule":{"kind":"every","interval_ms":60000}
+                        "prompt":"Check daily report", "rule":rule
                     })))),
                     2 => response(Some(("single", "schedule_create", serde_json::json!({
                         "prompt":"Leave this reminder disabled", "rule":{"kind":"after","delay_ms":1000}
