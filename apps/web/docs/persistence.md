@@ -55,4 +55,11 @@ Presentation-only layout and transcript view preferences live in browser-local
   clear the overlay in memory.
 - `rsi.transcript.view`: compact JSON `{ view, timing, replies }` for
   presentation-only process folding preferences, written only when changed from
-  defaults.
+  defaults. Interactive mode switches in browser windows coalesce writes via a
+  `250 ms` write-behind timer flushed immediately on `pagehide` /
+  `visibilitychange` (zero synchronous `localStorage` writes during active
+  folding transitions).
+- `rsi.navigation.groupBy`: optional string `"flat"`, written only when the
+  operator switches the session list out of the default `"workspace"` grouping
+  (`+0 B` Host disk, zero writes on boot or in `"workspace"` mode), and removed
+  when switched back to `"workspace"`.

@@ -23,6 +23,7 @@ export interface VirtualListOptions<T, M extends string = string> {
   overscanPx?: number | ((mode: M) => number);
   getFocusTarget?: (el: HTMLElement) => HTMLElement | null;
   onUnmountItem?: (key: string, el: HTMLElement) => void;
+  fixedHeights?: boolean;
 }
 
 export interface VirtualListController<T, M extends string = string> {
@@ -71,12 +72,14 @@ export function createVirtualList<T, M extends string = string>(
     overscanPx = DEFAULT_OVERSCAN_PX,
     getFocusTarget,
     onUnmountItem,
+    fixedHeights = false,
   } = options;
 
   const lifetime = new AbortController();
   const heightsByMode = new Map<M, Map<string, number>>();
   const mounted = new Map<string, HTMLElement>();
   const elementToKey = new WeakMap<Element, string>();
+  const frozenKeyCache = new WeakMap<readonly T[], { keys: string[]; keyToIndex: Map<string, number> }>();
   const spacers: HTMLElement[] = [];
 
   let items: readonly T[] = [];
@@ -91,9 +94,13 @@ export function createVirtualList<T, M extends string = string>(
   let disableVirtualization = false;
   let windowStart = 0;
   let windowEnd = 0;
+  let hasReconciledVirtualized = false;
+  const noPins: readonly number[] = [];
+  let lastPinned = noPins;
+  let cachedHostTopOffset = 0;
+  let hostTopDirty = true;
   let pinnedToEnd = false;
   let pointerDownKey: string | null = null;
-  let scrollFrame: number | undefined;
   let disposed = false;
 
   const ensureModeHeights = (targetMode: M): Map<string, number> => {
@@ -123,11 +130,11 @@ export function createVirtualList<T, M extends string = string>(
     if (heights.length !== n) heights = new Float64Array(n);
     if (offsets.length !== n + 1) offsets = new Float64Array(n + 1);
     const modeHeights = ensureModeHeights(mode);
+    const hasMeasured = modeHeights.size > 0;
     let y = 0;
     for (let i = 0; i < n; i++) {
       offsets[i] = y;
-      const key = keys[i]!;
-      const h = modeHeights.get(key) ?? Math.max(1, estimateHeight(items[i]!, mode));
+      const h = (hasMeasured ? modeHeights.get(keys[i]!) : undefined) ?? Math.max(1, estimateHeight(items[i]!, mode));
       heights[i] = h;
       y += h + (i + 1 < n ? gap : 0);
     }
@@ -151,19 +158,30 @@ export function createVirtualList<T, M extends string = string>(
   };
 
   const getHostTopOffset = (): number => {
-    const firstChild = host.firstElementChild as HTMLElement | null;
-    if (
-      firstChild &&
-      typeof scrollPort.getBoundingClientRect === "function" &&
-      typeof firstChild.getBoundingClientRect === "function"
-    ) {
-      const portRect = scrollPort.getBoundingClientRect();
-      const firstRect = firstChild.getBoundingClientRect();
-      if (portRect.height > 0 || firstRect.top !== 0 || portRect.top !== 0) {
-        return Math.max(0, firstRect.top - portRect.top + scrollPort.scrollTop);
+    if (!hostTopDirty) return cachedHostTopOffset;
+    if (typeof scrollPort.getBoundingClientRect === "function") {
+      let targetRect: DOMRect | null = null;
+      if (typeof host.getBoundingClientRect === "function") {
+        const rect = host.getBoundingClientRect();
+        if (rect.width > 0 || rect.height > 0) targetRect = rect;
+      }
+      if (!targetRect) {
+        const firstChild = host.firstElementChild as HTMLElement | null;
+        if (firstChild && typeof firstChild.getBoundingClientRect === "function") {
+          const rect = firstChild.getBoundingClientRect();
+          if (rect.width > 0 || rect.height > 0) targetRect = rect;
+        }
+      }
+      if (targetRect) {
+        const portRect = scrollPort.getBoundingClientRect();
+        if (portRect.width > 0 || portRect.height > 0) {
+          cachedHostTopOffset = Math.max(0, targetRect.top - portRect.top + scrollPort.scrollTop);
+          hostTopDirty = false;
+          return cachedHostTopOffset;
+        }
       }
     }
-    return 0;
+    return cachedHostTopOffset;
   };
 
   const findContainingKey = (node: Node | null): string | null => {
@@ -178,12 +196,14 @@ export function createVirtualList<T, M extends string = string>(
     return null;
   };
 
-  const collectPinnedIndices = (): Set<number> => {
-    const pinned = new Set<number>();
+  const collectPinnedIndices = (): readonly number[] => {
+    let pinned: number[] | undefined;
     const pinKey = (key: string | null) => {
       if (!key) return;
       const idx = keyToIndex.get(key);
-      if (idx !== undefined) pinned.add(idx);
+      if (idx === undefined) return;
+      if (!pinned) pinned = [idx];
+      else if (!pinned.includes(idx)) pinned.push(idx);
     };
     pinKey(pointerDownKey);
     if (doc.activeElement && host.contains(doc.activeElement)) {
@@ -195,7 +215,7 @@ export function createVirtualList<T, M extends string = string>(
       pinKey(findContainingKey(range.startContainer));
       pinKey(findContainingKey(range.endContainer));
     }
-    return pinned;
+    return pinned?.sort((a, b) => a - b) ?? noPins;
   };
 
   let resizeObserver: ResizeObserver | undefined;
@@ -227,6 +247,8 @@ export function createVirtualList<T, M extends string = string>(
     }
     if (!changed) return;
 
+    hostTopDirty = true;
+    hasReconciledVirtualized = false;
     recomputeLayout();
 
     if (virtualized) {
@@ -242,7 +264,7 @@ export function createVirtualList<T, M extends string = string>(
     }
   };
 
-  if (typeof ResizeObserver !== "undefined") {
+  if (!fixedHeights && typeof ResizeObserver !== "undefined") {
     resizeObserver = new ResizeObserver(entries => {
       if (disposed) return;
       const batch: Array<readonly [string, number]> = [];
@@ -264,6 +286,7 @@ export function createVirtualList<T, M extends string = string>(
 
   const unmountElement = (key: string, el: HTMLElement) => {
     resizeObserver?.unobserve(el);
+    elementToKey.delete(el);
     el.remove();
     mounted.delete(key);
     onUnmountItem?.(key, el);
@@ -285,8 +308,7 @@ export function createVirtualList<T, M extends string = string>(
       }
       return [start, n];
     }
-    const hostTop = getHostTopOffset();
-    const relTop = Math.max(0, scrollPort.scrollTop - hostTop);
+    const relTop = scrollPort.scrollTop <= 0 ? 0 : Math.max(0, scrollPort.scrollTop - getHostTopOffset());
     const viewTop = Math.max(0, relTop - currentOverscan);
     const viewBottom = relTop + viewportHeight + currentOverscan;
     const start = findIndexAtOffset(viewTop);
@@ -299,25 +321,25 @@ export function createVirtualList<T, M extends string = string>(
   const reconcile = (forceReRender: boolean, explicitWindow?: [number, number]) => {
     const n = items.length;
     if (!virtualized) {
+      hasReconciledVirtualized = false;
+      lastPinned = noPins;
       for (const sp of spacers) {
         sp.hidden = true;
         sp.remove();
       }
-      const keep = new Set<string>();
-      for (let i = 0; i < n; i++) keep.add(keys[i]!);
       for (const [key, el] of mounted) {
-        if (!keep.has(key)) unmountElement(key, el);
+        if (!keyToIndex.has(key)) unmountElement(key, el);
       }
       let cursor: ChildNode | null = host.firstChild;
       for (let i = 0; i < n; i++) {
         const key = keys[i]!;
         const existing = mounted.get(key);
-        const el =
-          existing && !forceReRender
-            ? renderItem(items[i]!, existing, mode)
-            : renderItem(items[i]!, existing, mode);
+        const el = renderItem(items[i]!, existing, mode);
         if (el !== existing) {
-          if (existing) resizeObserver?.unobserve(existing);
+          if (existing) {
+            if (cursor === existing) cursor = existing.nextSibling;
+            unmountElement(key, existing);
+          }
           mounted.set(key, el);
           elementToKey.set(el, key);
           resizeObserver?.observe(el);
@@ -331,57 +353,80 @@ export function createVirtualList<T, M extends string = string>(
     }
 
     const [start, end] = explicitWindow ?? computeWindow(false);
+    const pinned = collectPinnedIndices();
+    if (
+      !forceReRender &&
+      !explicitWindow &&
+      hasReconciledVirtualized &&
+      start === windowStart &&
+      end === windowEnd &&
+      (pinned === lastPinned || (pinned.length === lastPinned.length && pinned.every((idx, i) => idx === lastPinned[i])))
+    ) {
+      return;
+    }
     windowStart = start;
     windowEnd = end;
-
-    const pinned = collectPinnedIndices();
+    lastPinned = pinned;
+    hasReconciledVirtualized = true;
     const indices: number[] = [];
     for (const idx of pinned) {
       if (idx < start) indices.push(idx);
     }
-    indices.sort((a, b) => a - b);
     for (let i = start; i < end; i++) indices.push(i);
-    const afterPinned: number[] = [];
     for (const idx of pinned) {
-      if (idx >= end) afterPinned.push(idx);
+      if (idx >= end) indices.push(idx);
     }
-    afterPinned.sort((a, b) => a - b);
-    for (const idx of afterPinned) indices.push(idx);
 
-    const desiredKeys = new Set<string>();
-    for (const idx of indices) desiredKeys.add(keys[idx]!);
+    const recycleInPlace = fixedHeights && pinned.length === 0;
+    const evicted: Array<[string, HTMLElement]> = [];
     for (const [key, el] of mounted) {
-      if (!desiredKeys.has(key)) unmountElement(key, el);
+      const idx = keyToIndex.get(key);
+      if (idx !== undefined && ((idx >= start && idx < end) || pinned.includes(idx))) continue;
+      if (recycleInPlace) evicted.push([key, el]);
+      else unmountElement(key, el);
     }
 
     // Build ordered node sequence: alternating spacers for unmounted slices [prevEnd, idx) and mounted items.
     const desiredNodes: HTMLElement[] = [];
     let spacerSlot = 0;
     let prevEnd = 0;
+    let evictIdx = 0;
 
     const pushGapSpacer = (rangeStart: number, rangeEnd: number) => {
       const count = rangeEnd - rangeStart;
       if (count <= 0) return;
       const sp = getSpacer(spacerSlot++);
       const h = spacerHeightForRange(offsets, heights, rangeStart, rangeEnd);
-      sp.style.height = `${h}px`;
-      sp.hidden = false;
+      const nextHeight = `${h}px`;
+      if (sp.style.height !== nextHeight) sp.style.height = nextHeight;
+      if (sp.hidden) sp.hidden = false;
       desiredNodes.push(sp);
     };
 
     for (const idx of indices) {
       pushGapSpacer(prevEnd, idx);
       const key = keys[idx]!;
-      const existing = mounted.get(key);
+      let existing = mounted.get(key);
+      let previousKey = key;
+      if (!existing && recycleInPlace && evictIdx < evicted.length) {
+        const [oldKey, recycledEl] = evicted[evictIdx++]!;
+        mounted.delete(oldKey);
+        existing = recycledEl;
+        previousKey = oldKey;
+      }
       const el = renderItem(items[idx]!, existing, mode);
-      if (el !== existing) {
-        if (existing) resizeObserver?.unobserve(existing);
+      if (previousKey !== key || el !== existing) {
+        if (existing && el !== existing) unmountElement(previousKey, existing);
         mounted.set(key, el);
         elementToKey.set(el, key);
-        resizeObserver?.observe(el);
+        if (el !== existing) resizeObserver?.observe(el);
       }
       desiredNodes.push(el);
       prevEnd = idx + 1;
+    }
+    for (let i = evictIdx; i < evicted.length; i++) {
+      const [oldKey, leftoverEl] = evicted[i]!;
+      unmountElement(oldKey, leftoverEl);
     }
     pushGapSpacer(prevEnd, n);
 
@@ -406,21 +451,14 @@ export function createVirtualList<T, M extends string = string>(
 
   const onScroll = () => {
     if (disposed) return;
-    if (scrollPort.scrollHeight - scrollPort.scrollTop - scrollPort.clientHeight > 160) {
+    if (
+      pinnedToEnd &&
+      scrollPort.scrollHeight - scrollPort.scrollTop - scrollPort.clientHeight > 160
+    ) {
       pinnedToEnd = false;
     }
     if (!virtualized) return;
-    const raf =
-      typeof requestAnimationFrame === "function" ? requestAnimationFrame : undefined;
-    if (!raf) {
-      reconcile(false);
-      return;
-    }
-    if (scrollFrame !== undefined) return;
-    scrollFrame = raf(() => {
-      scrollFrame = undefined;
-      if (!disposed && virtualized) reconcile(false);
-    });
+    reconcile(false);
   };
 
   scrollPort.addEventListener("scroll", onScroll, {
@@ -510,17 +548,27 @@ export function createVirtualList<T, M extends string = string>(
   return {
     update(nextItems, nextMode, opts = {}) {
       if (disposed) return;
+      hostTopDirty = true;
+      hasReconciledVirtualized = false;
       items = nextItems;
       mode = nextMode;
       gap = getGap(nextMode);
       disableVirtualization = Boolean(opts.disableVirtualization);
-      keys = new Array<string>(items.length);
-      keyToIndex = new Map<string, number>();
-      for (let i = 0; i < items.length; i++) {
-        const k = getKey(items[i]!);
-        keys[i] = k;
-        keyToIndex.set(k, i);
+      const frozen = Object.isFrozen(nextItems);
+      let cached = frozen ? frozenKeyCache.get(nextItems) : undefined;
+      if (!cached) {
+        const nextKeys = new Array<string>(items.length);
+        const nextMap = new Map<string, number>();
+        for (let i = 0; i < items.length; i++) {
+          const k = getKey(items[i]!);
+          nextKeys[i] = k;
+          nextMap.set(k, i);
+        }
+        cached = { keys: nextKeys, keyToIndex: nextMap };
+        if (frozen) frozenKeyCache.set(nextItems, cached);
       }
+      keys = cached.keys;
+      keyToIndex = cached.keyToIndex;
 
       const shouldVirtualize = !disableVirtualization && items.length > threshold;
       virtualized = shouldVirtualize;
@@ -573,6 +621,7 @@ export function createVirtualList<T, M extends string = string>(
 
       pinnedToEnd = false;
       reconcile(Boolean(opts.forceReRender));
+      if (hostTopDirty) getHostTopOffset();
     },
 
     captureAnchor() {
@@ -639,10 +688,6 @@ export function createVirtualList<T, M extends string = string>(
       if (disposed) return;
       disposed = true;
       lifetime.abort();
-      if (scrollFrame !== undefined && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(scrollFrame);
-        scrollFrame = undefined;
-      }
       resizeObserver?.disconnect();
       for (const [key, el] of mounted) {
         el.remove();

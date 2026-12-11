@@ -554,16 +554,14 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
     assert.equal(creditFrames().length, 1, "a retired stream cannot consume another credit grant");
     assert.equal(streamEnded, true);
 
-    // Byte-watermark replenishment: 2 items totaling >= 256 KiB replenish immediately before 32 items.
+    // Item-based replenishment only: large items below MUX_CREDIT_REPLENISH_ITEMS (32) do not emit premature GrantCredit frames.
     const bigPayload = JSON.stringify({ data: "x".repeat(140 * 1024) });
     client.subscribe("/api/v2/rsi-session-api/57/session/export/2/stream", {}, {
       onItem: () => {},
     });
     deliverText("85", 2, bigPayload);
-    assert.equal(creditFrames().length, 1);
     deliverText("85", 2, bigPayload);
-    assert.equal(creditFrames().length, 2);
-    assert.deepEqual(JSON.parse(creditFrames()[1].body), { credits: 2 });
+    assert.equal(creditFrames().length, 1);
 
     // Multi-chunk Text (90/91/92) + BinaryChunk (0x8a) reassembly delivers intact JSON + tight ArrayBuffer.
     const rawPromise = client.callRaw("/api/v2/rsi-session-files-api/9/files/read/1/read", { path: "a.bin" });

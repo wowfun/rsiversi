@@ -134,6 +134,7 @@ export interface SessionPanelController {
   readonly contextMeterPill: HTMLButtonElement;
   isOpen(): boolean;
   getLayoutMode(): "closed" | "docked" | "overlay";
+  setFoldMode(mode: TranscriptViewMode): void;
   update(data: SessionPanelViewData, stageWidth: number, readingWidth: number): void;
   dispose(): void;
 }
@@ -162,6 +163,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   let layoutMode: "closed" | "docked" | "overlay" = "closed";
   let lastStageWidth = 1200;
   let lastReadingWidth = 760;
+  let foldButtons: HTMLButtonElement[] = [];
   let lastData: SessionPanelViewData = {
     sessionId: null,
     viewMode: "chat",
@@ -272,9 +274,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const { occupancy, activeTurns } = updateIndicators();
     if (layoutMode === "closed") {
       releaseActivity();
+      foldButtons = [];
       if (panel.childElementCount > 0) panel.replaceChildren();
       return;
     }
+    foldButtons = [];
     const agents = lastData.telemetry?.activeSubagents;
     if (activeTurns || agents?.length) {
       if (!activity) {
@@ -466,12 +470,25 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       btn.setAttribute("aria-pressed", String(isSelected));
       btn.textContent = t(labelKey);
       btn.addEventListener("click", () => onSelectFoldMode(mode));
+      foldButtons.push(btn);
       foldGroup.append(btn);
     }
     foldSection.append(foldTitle, foldGroup);
     panel.insertBefore(foldSection, activity?.element ?? null);
 
 
+  }
+
+  function setFoldMode(mode: TranscriptViewMode): void {
+    if (lastData.foldMode === mode) return;
+    lastData = { ...lastData, foldMode: mode };
+    if (layoutMode === "closed" || foldButtons.length === 0) return;
+    const activeNormalized = mode === "detailed" ? "standard" : mode;
+    for (const btn of foldButtons) {
+      const isSelected = btn.dataset.foldMode === activeNormalized;
+      btn.classList.toggle("is-active", isSelected);
+      btn.setAttribute("aria-pressed", String(isSelected));
+    }
   }
 
   function setOpen(next: boolean): void {
@@ -521,6 +538,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     contextMeterPill,
     isOpen: () => layoutMode !== "closed",
     getLayoutMode: () => layoutMode,
+    setFoldMode,
     update(data, stageWidth, readingWidth) {
       const previousSession = lastData.sessionId;
       lastData = data;

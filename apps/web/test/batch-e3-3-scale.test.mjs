@@ -1,0 +1,974 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createStore } from "../src/kernel/store.ts";
+import { createVirtualList } from "../src/primitives/virtual-list.ts";
+import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
+import { openHistorySearch } from "../src/plugins/history-search.ts";
+import { mountWorkbenchApp } from "../src/plugins/workbench-view.ts";
+import { DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
+import { SlotRegistry } from "../src/kernel/slots.ts";
+import { setLocale } from "../src/kernel/i18n.ts";
+import { createSessionPanel } from "../src/features/conversation/session-panel.ts";
+import {
+  assembleConversationTurns,
+  projectFoldedChatItems,
+} from "../src/features/conversation/process-folding.ts";
+import { WorkbenchController } from "../src/models/session-store.ts";
+
+class FakeClassList {
+  #el;
+  constructor(el) {
+    this.#el = el;
+  }
+  #parts() {
+    return new Set(this.#el.className.split(/\s+/).filter(Boolean));
+  }
+  #write(set) {
+    this.#el.className = [...set].join(" ");
+  }
+  add(...names) {
+    const s = this.#parts();
+    for (const n of names) s.add(n);
+    this.#write(s);
+  }
+  remove(...names) {
+    const s = this.#parts();
+    for (const n of names) s.delete(n);
+    this.#write(s);
+  }
+  toggle(name, force) {
+    const s = this.#parts();
+    const on = force === undefined ? !s.has(name) : Boolean(force);
+    if (on) s.add(name);
+    else s.delete(name);
+    this.#write(s);
+    return on;
+  }
+  contains(name) {
+    return this.#parts().has(name);
+  }
+}
+
+class FakeStyle {
+  #props = new Map();
+  setProperty(k, v) {
+    this.#props.set(k, String(v));
+  }
+  getPropertyValue(k) {
+    return this.#props.get(k) ?? "";
+  }
+  removeProperty(k) {
+    this.#props.delete(k);
+  }
+  get height() {
+    return this.#props.get("height") ?? "";
+  }
+  set height(v) {
+    this.#props.set("height", String(v));
+  }
+  get transform() {
+    return this.#props.get("transform") ?? "";
+  }
+  set transform(v) {
+    this.#props.set("transform", String(v));
+  }
+  get display() {
+    return this.#props.get("display") ?? "";
+  }
+  set display(v) {
+    this.#props.set("display", String(v));
+  }
+}
+
+class FakeNode {
+  constructor(doc) {
+    this.ownerDocument = doc;
+    this.parentElement = null;
+    this.parentNode = null;
+    this.childNodes = [];
+  }
+  get isConnected() {
+    let cur = this;
+    while (cur) {
+      if (cur === this.ownerDocument.body || cur === this.ownerDocument.documentElement) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 && idx + 1 < this.parentNode.childNodes.length ? this.parentNode.childNodes[idx + 1] : null;
+  }
+  get previousSibling() {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx > 0 ? this.parentNode.childNodes[idx - 1] : null;
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
+    this.parentNode = null;
+    this.parentElement = null;
+  }
+}
+
+class FakeText extends FakeNode {
+  constructor(data, doc) {
+    super(doc);
+    this.nodeType = 3;
+    this.data = String(data);
+  }
+  get textContent() {
+    return this.data;
+  }
+  set textContent(v) {
+    this.data = String(v);
+  }
+  get length() {
+    return this.data.length;
+  }
+  substringData(offset, count) {
+    return this.data.slice(offset, offset + count);
+  }
+}
+
+class FakeElement extends FakeNode {
+  constructor(tag, doc) {
+    super(doc);
+    this.nodeType = 1;
+    this.tagName = tag.toUpperCase();
+    this.localName = tag.toLowerCase();
+    this.className = "";
+    this.classList = new FakeClassList(this);
+    this.style = new FakeStyle();
+    this.attrs = new Map();
+    this.listeners = new Map();
+    this.hidden = false;
+    this.disabled = false;
+    this.open = false;
+    this.checked = false;
+    this.value = "";
+    this.id = "";
+    this.title = "";
+    this.type = "";
+    this.scrollTop = 0;
+    this.clientHeight = 500;
+    this.clientWidth = 1000;
+    this._scrollHeight = 500;
+    this.onclick = null;
+    this.onchange = null;
+    this.dataset = new Proxy(
+      {},
+      {
+        get: (_, prop) => {
+          const attr = "data-" + String(prop).replace(/[A-Z]/g, m => "-" + m.toLowerCase());
+          return this.attrs.get(attr);
+        },
+        set: (_, prop, val) => {
+          const attr = "data-" + String(prop).replace(/[A-Z]/g, m => "-" + m.toLowerCase());
+          this.attrs.set(attr, String(val));
+          return true;
+        },
+        deleteProperty: (_, prop) => {
+          const attr = "data-" + String(prop).replace(/[A-Z]/g, m => "-" + m.toLowerCase());
+          this.attrs.delete(attr);
+          return true;
+        },
+      },
+    );
+  }
+  get scrollHeight() {
+    const h = parseFloat(this.style.height);
+    if (Number.isFinite(h) && h > this._scrollHeight) return h;
+    let childMax = this._scrollHeight;
+    for (const c of this.children) {
+      const ch = parseFloat(c.style.height);
+      if (Number.isFinite(ch) && ch > childMax) childMax = ch;
+    }
+    return childMax;
+  }
+  set scrollHeight(v) {
+    this._scrollHeight = v;
+  }
+  get children() {
+    const els = this.childNodes.filter(n => n.nodeType === 1);
+    els.item = i => els[i] ?? null;
+    return els;
+  }
+  get childElementCount() {
+    return this.children.length;
+  }
+  get firstChild() {
+    return this.childNodes[0] ?? null;
+  }
+  get lastChild() {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get firstElementChild() {
+    return this.children[0] ?? null;
+  }
+  get lastElementChild() {
+    const els = this.children;
+    return els[els.length - 1] ?? null;
+  }
+  get textContent() {
+    return this.childNodes.map(n => n.textContent ?? "").join("");
+  }
+  set textContent(v) {
+    for (const c of this.childNodes) {
+      c.parentNode = null;
+      c.parentElement = null;
+    }
+    this.childNodes = [];
+    if (v !== null && v !== undefined && String(v) !== "") {
+      this.appendChild(new FakeText(String(v), this.ownerDocument));
+    }
+  }
+  hasChildNodes() {
+    return this.childNodes.length > 0;
+  }
+  appendChild(node) {
+    if (node.parentNode) node.remove();
+    node.parentNode = this;
+    node.parentElement = this;
+    this.childNodes.push(node);
+    return node;
+  }
+  insertBefore(node, ref) {
+    if (!ref) return this.appendChild(node);
+    if (node.parentNode) node.remove();
+    const idx = this.childNodes.indexOf(ref);
+    if (idx < 0) return this.appendChild(node);
+    node.parentNode = this;
+    node.parentElement = this;
+    this.childNodes.splice(idx, 0, node);
+    return node;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      this.appendChild(typeof n === "string" ? new FakeText(n, this.ownerDocument) : n);
+    }
+  }
+  prepend(...nodes) {
+    const first = this.childNodes[0] ?? null;
+    for (const n of nodes) {
+      this.insertBefore(typeof n === "string" ? new FakeText(n, this.ownerDocument) : n, first);
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.childNodes) {
+      c.parentNode = null;
+      c.parentElement = null;
+    }
+    this.childNodes = [];
+    this.append(...nodes);
+  }
+  setAttribute(name, val) {
+    if (name === "id") this.id = String(val);
+    else if (name === "class") this.className = String(val);
+    this.attrs.set(name, String(val));
+  }
+  getAttribute(name) {
+    if (name === "id") return this.id || null;
+    return this.attrs.get(name) ?? null;
+  }
+  removeAttribute(name) {
+    this.attrs.delete(name);
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add(fn);
+  }
+  removeEventListener(type, fn) {
+    this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(ev) {
+    const event = {
+      target: this,
+      currentTarget: this,
+      defaultPrevented: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {},
+      ...ev,
+    };
+    const handlers = [...(this.listeners.get(event.type) ?? [])];
+    for (const fn of handlers) fn.call(this, event);
+    if (event.type === "click" && typeof this.onclick === "function") this.onclick(event);
+    if (event.type === "change" && typeof this.onchange === "function") this.onchange(event);
+    return !event.defaultPrevented;
+  }
+  click() {
+    this.dispatchEvent({ type: "click" });
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+  }
+  showModal() {
+    this.open = true;
+  }
+  close() {
+    this.open = false;
+    this.dispatchEvent({ type: "close" });
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  getBoundingClientRect() {
+    return { top: 0, bottom: 40, left: 0, right: 200, width: 200, height: 40 };
+  }
+  matches(selector) {
+    return selector
+      .split(",")
+      .map(s => s.trim())
+      .some(sel => this.#matchesSingle(sel));
+  }
+  #matchesSingle(sel) {
+    if (!sel) return false;
+    let rest = sel;
+    const tagMatch = rest.match(/^[a-zA-Z0-9_-]+/);
+    if (tagMatch) {
+      if (this.localName !== tagMatch[0].toLowerCase()) return false;
+      rest = rest.slice(tagMatch[0].length);
+    }
+    while (rest.length > 0) {
+      if (rest[0] === ".") {
+        const m = rest.slice(1).match(/^[a-zA-Z0-9_-]+/);
+        if (!m || !this.classList.contains(m[0])) return false;
+        rest = rest.slice(1 + m[0].length);
+      } else if (rest[0] === "#") {
+        const m = rest.slice(1).match(/^[a-zA-Z0-9_-]+/);
+        if (!m || this.id !== m[0]) return false;
+        rest = rest.slice(1 + m[0].length);
+      } else if (rest[0] === "[") {
+        const end = rest.indexOf("]");
+        if (end < 0) return false;
+        const inner = rest.slice(1, end);
+        const eq = inner.indexOf("=");
+        if (eq < 0) {
+          if (!this.attrs.has(inner)) return false;
+        } else {
+          const k = inner.slice(0, eq).trim();
+          const v = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, "");
+          if (this.getAttribute(k) !== v) return false;
+        }
+        rest = rest.slice(end + 1);
+      } else {
+        return false;
+      }
+    }
+    return true;
+  }
+  closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (cur.nodeType === 1 && cur.matches(selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    const out = [];
+    const visit = el => {
+      for (const child of el.children) {
+        if (child.matches(selector)) out.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+function createFakeEnv() {
+  const storageMap = new Map();
+  let setItemCount = 0;
+  let removeItemCount = 0;
+  const localStorage = {
+    getItem(k) {
+      return storageMap.has(k) ? storageMap.get(k) : null;
+    },
+    setItem(k, v) {
+      setItemCount++;
+      storageMap.set(k, String(v));
+    },
+    removeItem(k) {
+      removeItemCount++;
+      storageMap.delete(k);
+    },
+    clear() {
+      storageMap.clear();
+    },
+    get _writes() {
+      return setItemCount;
+    },
+    get _removes() {
+      return removeItemCount;
+    },
+  };
+  const win = {
+    localStorage,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    innerWidth: 1440,
+    innerHeight: 900,
+    addEventListener() {},
+    removeEventListener() {},
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  };
+  const doc = {
+    defaultView: win,
+    activeElement: null,
+    createElement(tag) {
+      return new FakeElement(tag, doc);
+    },
+    createElementNS(_ns, tag) {
+      return new FakeElement(tag, doc);
+    },
+    createTextNode(data) {
+      return new FakeText(data, doc);
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  doc.documentElement = new FakeElement("html", doc);
+  doc.body = new FakeElement("body", doc);
+  doc.documentElement.appendChild(doc.body);
+  return { doc, win, localStorage };
+}
+
+test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-pages 256-session batches continuously", async () => {
+  const { doc, localStorage } = createFakeEnv();
+  const makeBatch = (start, count) =>
+    Array.from({ length: count }, (_, idx) => ({
+      sessionId: `conv-${String(start + idx).padStart(5, "0")}`,
+      title: `Session Corpus ${String(start + idx).padStart(5, "0")}`,
+      cwd: "/tmp/ws",
+      workspaceId: "ws-1",
+      lastActivityMs: 1_700_000_000_000 + (3000 - (start + idx)) * 1000,
+      attention: false,
+    }));
+
+  const store = createStore({
+    workspaces: [{ id: "ws-1", name: "ws", path: "/tmp/ws", location: { kind: "local" } }],
+    sessions: makeBatch(1, 256),
+    activeWorkspaceId: "ws-1",
+    activeWorkspace: "/tmp/ws",
+    activeSessionId: null,
+    activeSummary: undefined,
+    recentNext: "cursor-256",
+    recentError: null,
+    canArchive: true,
+  });
+
+  const refreshCalls = [];
+  const controller = {
+    store,
+    prefetchSessionHistory() {},
+    async selectSession() {},
+    async refreshRecentSessions(direction, limit) {
+      refreshCalls.push({ direction, limit });
+      const snap = store.getSnapshot();
+      const loaded = snap.sessions.length;
+      if (loaded >= 768) {
+        store.setState(s => ({ ...s, recentNext: null }));
+        return;
+      }
+      const nextBatch = makeBatch(loaded + 1, 256);
+      const total = loaded + nextBatch.length;
+      store.setState(s => ({
+        ...s,
+        sessions: [...s.sessions, ...nextBatch],
+        recentNext: total >= 768 ? null : `cursor-${total}`,
+      }));
+    },
+  };
+
+  const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  doc.body.appendChild(browser.root);
+  browser.render();
+
+  assert.equal(browser.getGroupBy(), "workspace");
+  assert.equal(localStorage._writes, 0, "default workspace mode must perform zero localStorage writes");
+  assert.equal(localStorage.getItem("rsi.navigation.groupBy"), null);
+
+  // Switch to flat mode -> persists "flat" and renders virtualized list.
+  browser.setGroupBy("flat");
+  assert.equal(localStorage.getItem("rsi.navigation.groupBy"), "flat");
+  assert.equal(localStorage._writes, 1);
+
+  // Scroll to bottom -> continuous auto-paging fetches remaining batches at limit=256.
+  browser.root.scrollTop = browser.root.scrollHeight;
+  browser.root.dispatchEvent({ type: "scroll" });
+  for (let i = 0; i < 10; i++) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+    if (store.getSnapshot().recentNext === null) break;
+    browser.render();
+    browser.root.scrollTop = browser.root.scrollHeight;
+  }
+
+  assert.equal(store.getSnapshot().sessions.length, 768);
+  assert.equal(store.getSnapshot().recentNext, null);
+  assert.ok(refreshCalls.length >= 2 && refreshCalls.every(c => c.direction === "next" && c.limit === 256));
+
+  const mountedFlatRows = browser.root.querySelectorAll(".rsi-session-flat-row").length;
+  assert.ok(mountedFlatRows > 0 && mountedFlatRows <= 48, `expected <= 48 mounted flat rows, got ${mountedFlatRows}`);
+
+  // Remounting reads persisted "flat" directly without extra writes.
+  const browser2 = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+  assert.equal(browser2.getGroupBy(), "flat");
+  assert.equal(localStorage._writes, 1);
+
+  // Switching back to "workspace" removes the key.
+  browser2.setGroupBy("workspace");
+  assert.equal(localStorage.getItem("rsi.navigation.groupBy"), null);
+  assert.equal(localStorage._removes, 1);
+
+  browser.dispose();
+  browser2.dispose();
+});
+
+test("history search cancels the title request and uses the displayed result and discovery cursors", async () => {
+  const { doc, win } = createFakeEnv();
+  const prevWindow = globalThis.window;
+  const prevHTMLElement = globalThis.HTMLElement;
+  globalThis.window = win;
+  globalThis.HTMLElement = FakeElement;
+
+  const titleSearchCalls = [];
+  const muxCalls = [];
+  const store = createStore({
+    sessions: [
+      { sessionId: "s-1", title: "Session One", cwd: "/tmp/ws", attention: false },
+    ],
+  });
+
+  const controller = {
+    store,
+    mux: {
+      async call(path, body) {
+        muxCalls.push({ path, body });
+        if (path.endsWith("/history/discover_query/2/mutation") || path.endsWith("/history/query/2/read")) {
+          const partial = muxCalls.length < 3;
+          return {
+            kind: "matches",
+            progress: {
+              discovery_complete: !partial,
+              pending_sources: Number(partial),
+              metadata_unavailable: false,
+              capacity_limited: false,
+              continuation: partial ? "index-" + muxCalls.length : null,
+            },
+            matches: [{
+              label: "Session One",
+              scope: { workspace: "ws-1", conversation: { kind: "native", id: "s-1" } },
+              hit: { preview: "BODY_ONLY_TOKEN_42 matched in message" },
+            }],
+            next: muxCalls.length === 1 ? { after: "hit-1" } : null,
+          };
+        }
+        throw new Error(`unexpected mux call: ${path}`);
+      },
+    },
+    async searchConversations(query) {
+      titleSearchCalls.push(query);
+      return { entries: [], next: null, can_archive: false };
+    },
+    async selectSession() {},
+    async archiveSession() {},
+  };
+
+  try {
+    openHistorySearch(doc.body, controller);
+    const dialog = doc.body.querySelector("dialog.rsi-history-search");
+    assert.ok(dialog);
+    const form = dialog.querySelector("form");
+    const input = dialog.querySelector("input[role='searchbox']");
+    assert.ok(form && input);
+
+    input.value = "BODY_ONLY_TOKEN_42";
+    input.dispatchEvent({ type: "input", isComposing: false });
+    form.dispatchEvent({ type: "submit" });
+
+    // Wait beyond the 250ms title search debounce window to prove cancelTitles() stopped it.
+    await new Promise(resolve => setTimeout(resolve, 320));
+
+    assert.equal(titleSearchCalls.length, 0, "form submit must cancel pending debounced title search RPC");
+    assert.equal(muxCalls.filter(c => c.path.includes("discover_query/2/mutation")).length, 1);
+    assert.equal(muxCalls.filter(c => c.path.includes("query/2/read")).length, 0);
+    const rows = dialog.querySelector("[data-history='messages']");
+    assert.equal(rows.children.length, 1);
+    dialog.querySelector("footer").children[0].click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(rows.children.length, 2);
+    dialog.querySelector("[data-action='index-history']").click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(rows.children.length, 1);
+    assert.equal(dialog.querySelector("[data-action='index-history']"), null);
+    input.value = "another query";
+    form.dispatchEvent({ type: "submit" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(muxCalls.map(({body}) => [body.operation, body.after]), [
+      ["discover_query", null], ["query", {after:"hit-1"}],
+      ["discover_query", "index-2"], ["discover_query", null],
+    ]);
+    dialog.close();
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.HTMLElement = prevHTMLElement;
+  }
+});
+
+test("process folding switches Compact <-> Standard <-> Verbose in-place without rebuilding .rsi-entry-body", async () => {
+  const { doc, win } = createFakeEnv();
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevHTMLElement = globalThis.HTMLElement;
+  const prevHTMLButtonElement = globalThis.HTMLButtonElement;
+  const prevHTMLDetailsElement = globalThis.HTMLDetailsElement;
+  const prevHTMLDialogElement = globalThis.HTMLDialogElement;
+  const prevElement = globalThis.Element;
+  const prevText = globalThis.Text;
+  const prevCSS = globalThis.CSS;
+  const prevMatchMedia = globalThis.matchMedia;
+  const prevNodeFilter = globalThis.NodeFilter;
+  globalThis.window = win;
+  globalThis.document = doc;
+  globalThis.HTMLElement = FakeElement;
+  globalThis.HTMLButtonElement = FakeElement;
+  globalThis.HTMLDetailsElement = FakeElement;
+  globalThis.HTMLDialogElement = FakeElement;
+  globalThis.Element = FakeElement;
+  globalThis.Text = FakeText;
+  globalThis.CSS = { escape: s => String(s), supports: () => false };
+  globalThis.matchMedia = win.matchMedia;
+  globalThis.NodeFilter = { SHOW_TEXT: 4 };
+  doc.createTreeWalker = () => ({ nextNode: () => null });
+
+  const mux = {
+    hostEpoch: "epoch-1",
+    onStatusChange: () => () => {},
+    close() {},
+    async call() {
+      return {};
+    },
+    subscribe() {
+      return () => {};
+    },
+  };
+  const controller = new WorkbenchController(mux);
+  const slots = new SlotRegistry();
+  const hostEl = doc.createElement("div");
+  doc.body.appendChild(hostEl);
+
+  const entries = [
+    { id: "user-1", role: "user", turnId: "t1", factSeq: 1, text: "Turn 1 prompt" },
+    {
+      id: "assistant-1",
+      role: "assistant",
+      turnId: "t1",
+      effectId: "e1",
+      factSeq: 2,
+      reasoning: "Step-by-step reasoning for turn 1",
+      text: "Final answer for **turn 1**",
+    },
+  ];
+  controller.store.setState(s => ({
+    ...s,
+    activeSessionId: "conv-fold",
+    historyLoaded: true,
+    viewMode: "chat",
+    entries,
+  }));
+
+  let view;
+  try {
+    view = mountWorkbenchApp(hostEl, {
+      controller,
+      slots,
+      bridge: new DesktopBridgeClient(),
+    });
+
+    const getArticle = () => hostEl.querySelector("article[data-entry-id='assistant-1']");
+    const getBody = () => getArticle()?.querySelector(".rsi-entry-body") ?? null;
+    const getDetails = () => getArticle()?.querySelector("details.rsi-reasoning") ?? null;
+    const getFold = () => hostEl.querySelector(".rsi-turn-fold");
+
+    // Start in Standard mode (folded by default on completed turn): fold preview shown, body mounted.
+    controller.preferences.setDisplay("transcript_view", "standard");
+    const initialBody = getBody();
+    assert.ok(initialBody, "assistant entry body must be mounted");
+    assert.ok(getFold()?.querySelector(".rsi-turn-fold-preview"), "standard mode shows reasoning preview on fold row");
+    assert.equal(getDetails(), null, "folded standard mode hides inline reasoning details");
+
+    // Manually expand turn in Standard mode -> details mounted closed (open === false), body preserved.
+    getFold().querySelector("button.rsi-turn-fold-toggle").click();
+    assert.strictEqual(getBody(), initialBody, "manual expand in standard must preserve .rsi-entry-body");
+    assert.ok(getDetails(), "expanded standard mode mounts reasoning disclosure");
+    assert.equal(getDetails().open, false, "expanded standard mode keeps reasoning collapsed");
+
+    // Switch Standard -> Verbose: details opens in-place without replacing .rsi-entry-body.
+    controller.preferences.setDisplay("transcript_view", "verbose");
+    assert.strictEqual(getBody(), initialBody, "Standard -> Verbose must preserve .rsi-entry-body DOM node");
+    assert.equal(getFold(), null, "verbose mode hides turn fold wrapper");
+    assert.ok(getDetails());
+    assert.equal(getDetails().open, true, "verbose mode opens reasoning disclosure");
+
+    // Switch Verbose -> Standard (manual disclosure retained): details collapses back to open === false in-place!
+    controller.preferences.setDisplay("transcript_view", "standard");
+    assert.strictEqual(getBody(), initialBody, "Verbose -> Standard must preserve .rsi-entry-body DOM node");
+    assert.ok(getDetails());
+    assert.equal(getDetails().open, false, "Verbose -> Standard must collapse reasoning disclosure back to false");
+
+    // Switch Standard -> Compact: details removed in-place without replacing .rsi-entry-body!
+    controller.preferences.setDisplay("transcript_view", "compact");
+    assert.strictEqual(getBody(), initialBody, "Standard -> Compact must preserve .rsi-entry-body DOM node");
+    assert.equal(getDetails(), null, "compact mode removes reasoning disclosure");
+
+    // Switch Compact -> Verbose: details recreated open === true in-place!
+    controller.preferences.setDisplay("transcript_view", "verbose");
+    assert.strictEqual(getBody(), initialBody, "Compact -> Verbose must preserve .rsi-entry-body DOM node");
+    assert.ok(getDetails());
+    assert.equal(getDetails().open, true);
+  } finally {
+    view?.dispose();
+    controller.preferences.setDisplay("transcript_view", "standard");
+    controller.dispose();
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.HTMLElement = prevHTMLElement;
+    globalThis.HTMLButtonElement = prevHTMLButtonElement;
+    globalThis.HTMLDetailsElement = prevHTMLDetailsElement;
+    globalThis.HTMLDialogElement = prevHTMLDialogElement;
+    globalThis.Element = prevElement;
+    globalThis.Text = prevText;
+    globalThis.CSS = prevCSS;
+    globalThis.matchMedia = prevMatchMedia;
+    globalThis.NodeFilter = prevNodeFilter;
+  }
+});
+
+test("SessionPanel.setFoldMode updates buttons in-place preserving element identity and focus", () => {
+  const { doc } = createFakeEnv();
+  const selected = [];
+  const panelCtrl = createSessionPanel({
+    doc,
+    storage: null,
+    onSelectFoldMode: mode => selected.push(mode),
+  });
+  doc.body.append(panelCtrl.toggleButton, panelCtrl.panel);
+  panelCtrl.update(
+    {
+      sessionId: "session-1",
+      viewMode: "chat",
+      cwd: "/repo",
+      location: { kind: "local" },
+      sandboxMode: "",
+      workspacePluginCount: 0,
+      activeSessionRunning: false,
+      foldMode: "standard",
+      telemetry: null,
+    },
+    1440,
+    760,
+  );
+  const compactBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="compact"]');
+  const standardBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="standard"]');
+  const verboseBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="verbose"]');
+  assert.ok(compactBtn && standardBtn && verboseBtn);
+  assert.equal(standardBtn.getAttribute("aria-pressed"), "true");
+
+  panelCtrl.setFoldMode("verbose");
+  assert.strictEqual(panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="verbose"]'), verboseBtn);
+  assert.equal(verboseBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(verboseBtn.classList.contains("is-active"), true);
+  assert.equal(standardBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(standardBtn.classList.contains("is-active"), false);
+
+  panelCtrl.setFoldMode("compact");
+  assert.strictEqual(panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="compact"]'), compactBtn);
+  assert.equal(compactBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(verboseBtn.getAttribute("aria-pressed"), "false");
+  panelCtrl.dispose();
+});
+
+test("projectFoldedChatItems memoizes frozen projection by locale and invalidates on locale or manual override", () => {
+  const turns = assembleConversationTurns([
+    { id: "u1", role: "user", turnId: "t1", factSeq: 1, text: "Prompt 1" },
+    { id: "a1", role: "assistant", turnId: "t1", factSeq: 2, reasoning: "Think 1", text: "Answer 1" },
+  ]);
+  const policy = { viewMode: "standard", collapseTiming: "completion", foldedReplies: "all" };
+  const emptyManual = new Map();
+  setLocale("en");
+  try {
+    const first = projectFoldedChatItems(turns, policy, emptyManual);
+    const second = projectFoldedChatItems(turns, policy, emptyManual);
+    assert.strictEqual(first, second, "identical turns + policy + empty manual must reuse frozen projection");
+    assert.equal(Object.isFrozen(first), true);
+
+    setLocale("zh-CN");
+    const zhProjection = projectFoldedChatItems(turns, policy, emptyManual);
+    assert.notStrictEqual(zhProjection, first, "locale change must produce localized projection");
+    const zhFold = zhProjection.find(item => item.kind === "turn-fold");
+    const enFold = first.find(item => item.kind === "turn-fold");
+    assert.ok(zhFold && enFold && zhFold.summaryText !== enFold.summaryText);
+
+    const manual = new Map([[turns[0].turnKey, true]]);
+    const manualProj = projectFoldedChatItems(turns, policy, manual);
+    assert.notStrictEqual(manualProj, zhProjection, "non-empty manualDisclosures must bypass memoized default");
+    assert.equal(manualProj.find(item => item.kind === "turn-fold")?.expanded, true);
+  } finally {
+    setLocale("en");
+  }
+});
+
+test("workspace-browser flat scroll reconciles synchronously without rAF delay and recycles <=96 pooled row elements across 3,000 sessions", () => {
+  const { doc } = createFakeEnv();
+  const prevRaf = globalThis.requestAnimationFrame;
+  let rafCalls = 0;
+  // Stub rAF so any deferred scroll reconciliation would never run synchronously.
+  globalThis.requestAnimationFrame = () => {
+    rafCalls += 1;
+    return rafCalls;
+  };
+  let divCreations = 0;
+  const origCreateElement = doc.createElement;
+  doc.createElement = tag => {
+    const el = origCreateElement.call(doc, tag);
+    if (tag === "div") divCreations += 1;
+    return el;
+  };
+
+  try {
+    const sessions = Array.from({ length: 3000 }, (_, i) => {
+      const n = 3000 - i;
+      return {
+        sessionId: `conv-${String(n).padStart(5, "0")}`,
+        title: `Session Corpus ${String(n).padStart(5, "0")}`,
+        cwd: "/tmp/ws",
+        workspaceId: "ws-1",
+        lastActivityMs: 1_700_000_000_000 + n * 1000,
+        attention: false,
+      };
+    });
+    const store = createStore({
+      workspaces: [{ id: "ws-1", name: "ws", path: "/tmp/ws", location: { kind: "local" } }],
+      sessions,
+      activeWorkspaceId: "ws-1",
+      activeWorkspace: "/tmp/ws",
+      activeSessionId: "conv-03000",
+      activeSummary: undefined,
+      recentNext: null,
+      recentError: null,
+      canArchive: true,
+    });
+    const selected = [];
+    const controller = {
+      store,
+      prefetchSessionHistory() {},
+      async selectSession(item) {
+        selected.push(item.sessionId);
+      },
+      async refreshRecentSessions() {},
+    };
+    const browser = createWorkspaceBrowser(doc, controller, () => {}, () => {}, () => true);
+    browser.root.clientHeight = 800;
+    doc.body.appendChild(browser.root);
+    browser.setGroupBy("flat");
+
+    const maxTop = Math.max(1, 3000 * 34 - browser.root.clientHeight);
+    for (let step = 1; step <= 24; step++) {
+      browser.root.scrollTop = Math.round((maxTop * step) / 24);
+      browser.root.dispatchEvent({ type: "scroll" });
+    }
+    assert.equal(rafCalls, 0, "onScroll must reconcile synchronously without waiting on requestAnimationFrame");
+    const oldest = browser.root.querySelector('[data-row-key="session:conv-00001"]');
+    assert.ok(oldest, "oldest session row must be mounted synchronously at bottom");
+    assert.ok(
+      divCreations <= 96,
+      `expected pooled flat row recycling to create <=96 div elements across 24 steps of 3,000 sessions, got ${divCreations}`,
+    );
+
+    oldest.onclick?.();
+    assert.deepEqual(selected, ["conv-00001"], "pooled row click handler must dispatch to the rebound current item");
+  } finally {
+    globalThis.requestAnimationFrame = prevRaf;
+  }
+});
+
+test("createVirtualList measures host.firstElementChild when host uses display:contents (0x0 rect) at nonzero scrollTop", () => {
+  const { doc } = createFakeEnv();
+  const scrollPort = doc.createElement("div");
+  const host = doc.createElement("div");
+  scrollPort.clientHeight = 800;
+  scrollPort.getBoundingClientRect = () => ({ top: 50, bottom: 850, left: 0, right: 800, width: 800, height: 800 });
+  // Simulate CSS `display: contents` where host itself has a 0x0 bounding rect.
+  host.getBoundingClientRect = () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 });
+  scrollPort.appendChild(host);
+  doc.body.appendChild(scrollPort);
+
+  const items = Array.from({ length: 400 }, (_, i) => ({ id: `item-${i}` }));
+  const vl = createVirtualList({
+    doc,
+    scrollPort,
+    host,
+    threshold: 160,
+    estimateHeight: () => 50,
+    getKey: item => item.id,
+    renderItem: item => {
+      const el = doc.createElement("div");
+      el.dataset.key = item.id;
+      el.getBoundingClientRect = () => ({
+        top: 50 + 24 - scrollPort.scrollTop,
+        bottom: 50 + 24 + 50 - scrollPort.scrollTop,
+        left: 0,
+        right: 760,
+        width: 760,
+        height: 50,
+      });
+      return el;
+    },
+  });
+
+  // Update while already scrolled down; make spacers report real box geometry matching offsets[0] === 0.
+  scrollPort.scrollTop = 12_000;
+  const origCreateElement = doc.createElement;
+  doc.createElement = tag => {
+    const el = origCreateElement.call(doc, tag);
+    el.getBoundingClientRect = () => ({
+      top: 50 + 24 - scrollPort.scrollTop,
+      bottom: 50 + 24 + 100 - scrollPort.scrollTop,
+      left: 0,
+      right: 760,
+      width: 760,
+      height: 100,
+    });
+    return el;
+  };
+  try {
+    vl.update(items, "chat");
+    const total = vl.getTotalHeight();
+    scrollPort.scrollHeight = total + 24;
+    scrollPort.scrollTop = scrollPort.scrollHeight;
+    scrollPort.dispatchEvent({ type: "scroll" });
+
+    assert.ok(
+      vl.getMountedElement("item-399"),
+      "tail item must mount at bottom instead of pinning to index 0 via 0x0 display:contents host rect",
+    );
+  } finally {
+    doc.createElement = origCreateElement;
+    vl.dispose();
+  }
+});

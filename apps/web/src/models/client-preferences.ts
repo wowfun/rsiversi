@@ -84,6 +84,45 @@ function persistTranscriptDisplay(next: DisplayPreferences): void {
   }
 }
 
+let pendingDisplayToPersist: DisplayPreferences | undefined;
+let displayPersistTimer: number | undefined;
+let displayFlushBound = false;
+
+function flushPendingTranscriptDisplay(): void {
+  if (displayPersistTimer !== undefined && typeof window !== "undefined") {
+    window.clearTimeout(displayPersistTimer);
+    displayPersistTimer = undefined;
+  }
+  const next = pendingDisplayToPersist;
+  if (!next) return;
+  pendingDisplayToPersist = undefined;
+  persistTranscriptDisplay(next);
+}
+
+function schedulePersistTranscriptDisplay(next: DisplayPreferences): void {
+  const isBrowser = typeof window !== "undefined"
+    && typeof window.addEventListener === "function"
+    && typeof window.requestAnimationFrame === "function";
+  if (!isBrowser) {
+    persistTranscriptDisplay(next);
+    return;
+  }
+  pendingDisplayToPersist = next;
+  if (!displayFlushBound) {
+    displayFlushBound = true;
+    window.addEventListener("pagehide", flushPendingTranscriptDisplay);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") flushPendingTranscriptDisplay();
+      });
+    }
+  }
+  if (displayPersistTimer !== undefined) {
+    window.clearTimeout(displayPersistTimer);
+  }
+  displayPersistTimer = window.setTimeout(flushPendingTranscriptDisplay, 250);
+}
+
 export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: boolean): Delivery {
   if (!busy) return "next_turn";
   return (web.busy_submit === "steer") !== alternate ? "steer" : "next_turn";
@@ -116,7 +155,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       if (current[key] === value) return current;
       const next = { ...current, [key]: value };
       if (key === "transcript_view" || key === "collapse_timing" || key === "folded_replies") {
-        persistTranscriptDisplay(next);
+        schedulePersistTranscriptDisplay(next);
       }
       return next;
     });

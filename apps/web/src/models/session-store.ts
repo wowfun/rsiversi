@@ -869,6 +869,7 @@ export class WorkbenchController {
   #toolIntentsByEffect = new Map<string, { name: string; arguments: unknown }>();
   #stopInteractions?: () => void;
   #stopModel?: () => void;
+  #cancelLiveFrame?: () => void;
   #stopObservation?: () => void;
   #stopSurfaces?: () => void;
   #durableTurnRunning = false;
@@ -1443,6 +1444,23 @@ export class WorkbenchController {
     this.store.setState({...state, sessions, activeSummary});
   }
 
+  #touchListedSessionActivity(session: string): boolean {
+    const state = this.store.getSnapshot();
+    const index = state.sessions.findIndex(row => row.sessionId === session);
+    if (index < 0) return false;
+    const row = state.sessions[index]!;
+    if (row.draftKind || row.blank || !row.title) return false;
+    const updated = { ...row, lastActivityMs: Date.now() };
+    const sessions = index === 0
+      ? state.sessions.with(0, updated)
+      : [updated, ...state.sessions.slice(0, index), ...state.sessions.slice(index + 1)];
+    const activeSummary = state.activeSessionId === session && state.activeSummary
+      ? { ...state.activeSummary, lastActivityMs: updated.lastActivityMs }
+      : state.activeSummary;
+    this.store.setState({ ...state, sessions, activeSummary });
+    return true;
+  }
+
   async renameSession(target: RenameTarget, title: string) {
     await renameConversation(this.mux, target, title);
     this.#showSessionTitle(target.session, title);
@@ -1938,6 +1956,33 @@ export class WorkbenchController {
           },
         );
         let observedFactSeq = durableSeq;
+        let pendingLiveFlush = false;
+        const flushLiveEntries = () => {
+          pendingLiveFlush = false;
+          this.#cancelLiveFrame = undefined;
+          if (seq !== this.#selectionSeq) return;
+          const liveEntries = reconciler.visibleLiveMessages();
+          this.store.setState(s => ({
+            ...s, liveEntries,
+            activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
+          }));
+        };
+        const cancelQueuedLiveFrame = () => {
+          if (!pendingLiveFlush) return;
+          pendingLiveFlush = false;
+          this.#cancelLiveFrame?.();
+          this.#cancelLiveFrame = undefined;
+        };
+        const scheduleLiveFlush = () => {
+          if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+            if (pendingLiveFlush) return;
+            pendingLiveFlush = true;
+            const rafId = window.requestAnimationFrame(() => flushLiveEntries());
+            this.#cancelLiveFrame = () => window.cancelAnimationFrame(rafId);
+            return;
+          }
+          flushLiveEntries();
+        };
         this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
           `/api/v2/${SESSION_API}/session/model-observe/4/stream`,
           { target, input: null },
@@ -1946,15 +1991,12 @@ export class WorkbenchController {
               if (seq !== this.#selectionSeq || wrapper.body.purpose !== "conversation") return;
               const snapshot = liveDecoder.push(wrapper.body);
               if (snapshot && reconciler.applyLiveSnapshot(snapshot, observedFactSeq)) {
-                const liveEntries = reconciler.visibleLiveMessages();
-                this.store.setState(s => ({
-                  ...s, liveEntries,
-                  activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
-                }));
+                scheduleLiveFlush();
               }
             },
             onError: () => {
               if (seq !== this.#selectionSeq) return;
+              cancelQueuedLiveFrame();
               liveDecoder.resetForReconnect();
             },
           },
@@ -1980,6 +2022,9 @@ export class WorkbenchController {
                 const { entry } = signals;
                 const retired = signals.settledEffect !== undefined && reconciler.markDurableSettled(signals.settledEffect);
                 if (entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
+                  if (retired || signals.sawTurnTerminal) {
+                    cancelQueuedLiveFrame();
+                  }
                   if (signals.sawTurnTerminal) {
                     this.#durableTurnRunning = false;
                   } else if (signals.sawTurnAccepted) {
@@ -2009,7 +2054,7 @@ export class WorkbenchController {
                       void this.refreshSessionSurfaces(sessionId, seq);
                     }
                   }
-                  if (signals.sawTurnTerminal) {
+                  if (signals.sawTurnTerminal && (this.#recentRead || !this.#touchListedSessionActivity(sessionId))) {
                     void this.refreshRecentSessions();
                   }
                 }
@@ -2451,7 +2496,9 @@ export class WorkbenchController {
         if (reload) await this.#attachSession(activeSessionId);
         else this.#ensureSurfacesSubscription(activeSessionId, this.#selectionSeq);
       }
-      void this.refreshRecentSessions();
+      if (reload || this.#recentRead || !this.#touchListedSessionActivity(activeSessionId)) {
+        void this.refreshRecentSessions();
+      }
       return {};
     };
     try {
@@ -3998,9 +4045,10 @@ export class WorkbenchController {
     this.#reviewRead?.abort();
     this.#stopInteractions?.();
     this.#stopModel?.();
+    this.#cancelLiveFrame?.();
     this.#stopObservation?.();
     this.#stopSurfaces?.();
-    this.#stopInteractions = this.#stopModel = this.#stopObservation = this.#stopSurfaces = undefined;
+    this.#stopInteractions = this.#stopModel = this.#cancelLiveFrame = this.#stopObservation = this.#stopSurfaces = undefined;
   }
 
   dispose(): void {

@@ -347,3 +347,27 @@ test("createViewerLruPool(2) bounds hot viewers to <=2 and createBoundedPreviewT
   parent.abort(new Error("pane closed"));
   await assert.rejects(() => childTask.promise, /pane closed/);
 });
+
+test("changing a row's rendered element releases the old node in either layout", () => {
+  for (const threshold of [1, 8]) {
+    const doc = makeFakeDoc();
+    const scrollPort = doc.createElement("section");
+    const host = doc.createElement("div");
+    scrollPort.append(host);
+    doc.root.append(scrollPort);
+    const removed = [];
+    const list = createVirtualList({
+      doc, host, scrollPort, threshold, getKey: id => id, getGap: () => 0,
+      estimateHeight: () => 32,
+      renderItem: (_id, existing, mode) => existing?.tagName === mode ? existing : doc.createElement(mode),
+      onUnmountItem: (key, element) => removed.push([key, element]),
+    });
+    list.update(["a", "b"], "DIV");
+    const original = list.getMountedElement("a");
+    list.update(["a", "b"], "BUTTON");
+    assert.equal(original.parentNode, null);
+    assert.equal(removed.find(([id]) => id === "a")?.[1], original);
+    assert.deepEqual(host.children.map(row => row.tagName), ["BUTTON", "BUTTON"]);
+    list.dispose();
+  }
+});

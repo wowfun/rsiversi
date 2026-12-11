@@ -96,6 +96,16 @@ and enforce the complete client composition contract:
     supports per-mode overscan (`220 px` for compact Trajectory rows, `600 px`
     for Chat), and accounts for flex-column gaps via `sum(heights) + (k - 1) * gap`
     with `spacer.hidden = k <= 0` so zero-item spacers add zero extra gap.
+    It reconciles synchronously on `scroll` with an unchanged-window fast-path,
+    compares pinned row positions directly, and releases a replaced row when
+    the renderer changes its element even below the virtualization threshold.
+    caches `hostTopOffset` between layout updates so scrolling does not force a
+    pre-reconcile layout read, and supports `fixedHeights: true` to skip
+    `ResizeObserver` registration and recycle connected item slots in-place
+    without detaching/re-inserting DOM nodes on unpinned window shifts (paired
+    with `contain: layout style paint` on `.rsi-session-flat-row`, `68 px`
+    (`2 × 34 px`) flat-list overscan, and a bounded `<= 96` pool in
+    `workspace-browser.ts`).
     Collapsed Trajectory rows render lightweight summary toggles (preserving
     unmasked user prefixes and rendered Markdown previews) and hydrate full
     message bodies and action bars lazily when expanded or switched to Chat. It

@@ -8,7 +8,6 @@ export const MUX_HEADER_BYTES = 13;
 export const MUX_BINARY_CHUNK_HEADER_BYTES = 5;
 export const MUX_STREAM_INITIAL_CREDITS = 64;
 export const MUX_CREDIT_REPLENISH_ITEMS = 32;
-export const MUX_CREDIT_REPLENISH_BYTES = 256 * 1024;
 
 export const MuxFrameKind = {
   OpenCall: 0x01,
@@ -174,7 +173,6 @@ interface PendingCall {
 
 interface ActiveStream {
   deliveredSinceReplenish: number;
-  bytesSinceReplenish: number;
   pendingAsync: number;
   chain: Promise<void>;
   closed: boolean;
@@ -517,17 +515,12 @@ export class MuxClient {
     return id;
   }
 
-  #replenishStreamCredit(muxId: number, stream: ActiveStream, itemBytes: number): void {
+  #replenishStreamCredit(muxId: number, stream: ActiveStream): void {
     if (stream.closed) return;
     stream.deliveredSinceReplenish += 1;
-    stream.bytesSinceReplenish += itemBytes;
-    if (
-      stream.deliveredSinceReplenish >= MUX_CREDIT_REPLENISH_ITEMS ||
-      stream.bytesSinceReplenish >= MUX_CREDIT_REPLENISH_BYTES
-    ) {
+    if (stream.deliveredSinceReplenish >= MUX_CREDIT_REPLENISH_ITEMS) {
       const credits = stream.deliveredSinceReplenish;
       stream.deliveredSinceReplenish = 0;
-      stream.bytesSinceReplenish = 0;
       if (this.#streams.get(muxId) === stream) {
         this.#sendText(`06:${muxId}\n{"credits":${credits}}`);
       }
@@ -596,7 +589,6 @@ export class MuxClient {
     const muxId = frame.muxId;
     const rawJson = frame.jsonBytes;
     const rawBin = frame.binaryBytes;
-    const itemBytes = (frame.jsonText?.length ?? rawJson.byteLength) + rawBin.byteLength;
 
     switch (frame.kind) {
       case MuxFrameKind.StreamReady:
@@ -619,14 +611,14 @@ export class MuxClient {
                 .then(() => maybePromise)
                 .then(() => {
                   stream.pendingAsync -= 1;
-                  this.#replenishStreamCredit(muxId, stream, itemBytes);
+                  this.#replenishStreamCredit(muxId, stream);
                 })
                 .catch(err => {
                   stream.pendingAsync = Math.max(0, stream.pendingAsync - 1);
                   this.#failStream(muxId, stream, err);
                 });
             } else {
-              this.#replenishStreamCredit(muxId, stream, itemBytes);
+              this.#replenishStreamCredit(muxId, stream);
             }
           } catch (err) {
             this.#failStream(muxId, stream, err);
@@ -638,7 +630,7 @@ export class MuxClient {
               if (stream.closed) return;
               const decoded = parseFrameJson(frame);
               await stream.handlers.onItem(decoded, rawJson, rawBin);
-              this.#replenishStreamCredit(muxId, stream, itemBytes);
+              this.#replenishStreamCredit(muxId, stream);
             })
             .catch(err => {
               this.#failStream(muxId, stream, err);
@@ -808,7 +800,6 @@ export class MuxClient {
     const muxId = this.#allocId();
     const entry: ActiveStream = {
       deliveredSinceReplenish: 0,
-      bytesSinceReplenish: 0,
       pendingAsync: 0,
       chain: Promise.resolve(),
       closed: false,

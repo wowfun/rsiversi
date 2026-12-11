@@ -3696,6 +3696,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   align-items: center;
   height: 34px;
   min-height: 34px;
+  contain: layout style paint;
 }
 .rsi-session-flat-row .rsi-session-item {
   flex: 1;

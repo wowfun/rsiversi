@@ -1,4 +1,4 @@
-import { t } from "../../kernel/i18n.ts";
+import { localeStore, t } from "../../kernel/i18n.ts";
 import type {
   CollapseTiming,
   FoldedReplies,
@@ -185,6 +185,20 @@ export function assembleConversationTurns(
   return turns;
 }
 
+const summaryTextCache = new Map<string, string>();
+const projectedCache = new WeakMap<readonly AssembledTurn[], Map<string, readonly FoldedChatItem[]>>();
+
+function cachedStepSummary(locale: string, key: string, count: number): string {
+  const cacheKey = `${locale}\0${key}\0${count}`;
+  let text = summaryTextCache.get(cacheKey);
+  if (text === undefined) {
+    text = t(key, { count });
+    if (summaryTextCache.size > 512) summaryTextCache.clear();
+    summaryTextCache.set(cacheKey, text);
+  }
+  return text;
+}
+
 /**
  * Projects assembled turns into a flat virtualizable Chat item list according to
  * `Compact | Standard | Detailed | Verbose` policy without mutating or re-folding turns.
@@ -193,7 +207,17 @@ export function projectFoldedChatItems(
   turns: readonly AssembledTurn[],
   policy: FoldingPolicy,
   manualDisclosures: ReadonlyMap<string, boolean>,
-): FoldedChatItem[] {
+): readonly FoldedChatItem[] {
+  const locale = localeStore.getSnapshot();
+  const canCache = manualDisclosures.size === 0;
+  const policyKey = canCache
+    ? `${locale}\0${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}`
+    : "";
+  if (canCache) {
+    const hit = projectedCache.get(turns)?.get(policyKey);
+    if (hit) return hit;
+  }
+
   const isVerbose = policy.viewMode === "verbose";
   const isCompact = policy.viewMode === "compact";
   const settledReasoningPreview = !isCompact;
@@ -231,11 +255,12 @@ export function projectFoldedChatItems(
         : !shouldFoldByDefault;
 
     if (!isVerbose && hasProcess) {
-      const summaryText = turn.hasError
-        ? t("fold.failedSteps", { count: turn.stepCount })
+      const summaryKey = turn.hasError
+        ? "fold.failedSteps"
         : turn.isStreaming
-          ? t("fold.runningSteps", { count: turn.stepCount })
-          : t("fold.completedSteps", { count: turn.stepCount });
+          ? "fold.runningSteps"
+          : "fold.completedSteps";
+      const summaryText = cachedStepSummary(locale, summaryKey, turn.stepCount);
       items.push({
         kind: "turn-fold",
         key: `fold:${turn.turnKey}`,
@@ -271,6 +296,16 @@ export function projectFoldedChatItems(
         showReasoningPreview: expanded && (settledReasoningPreview || Boolean(turn.finalAssistantEntry.streaming)),
       });
     }
+  }
+
+  if (canCache) {
+    Object.freeze(items);
+    let byPolicy = projectedCache.get(turns);
+    if (!byPolicy) {
+      byPolicy = new Map();
+      projectedCache.set(turns, byPolicy);
+    }
+    byPolicy.set(policyKey, items);
   }
 
   return items;

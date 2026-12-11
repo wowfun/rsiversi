@@ -190,8 +190,13 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     nav,
     tooltip,
     update(nextTurns, nextStageWidth, nextActive) {
+      const resolvedW = nextStageWidth > 0 ? nextStageWidth : stageWidth;
+      nav.dataset.turnCount = String(nextTurns.length);
+      if (nextTurns === turns && resolvedW === stageWidth && nextActive === active) {
+        return;
+      }
       turns = nextTurns;
-      if (nextStageWidth > 0) stageWidth = nextStageWidth;
+      stageWidth = resolvedW;
       active = nextActive;
       if (activeTurn > turns.length && turns.length > 0) {
         activeTurn = turns.length;
