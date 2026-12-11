@@ -1,3 +1,4 @@
+import { createSessionActivity, type ActiveSubagent, type ActivitySlots } from "./session-activity.ts";
 import { sandboxLabels, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 import type { TranscriptViewMode } from "../../models/client-preferences.ts";
@@ -23,7 +24,7 @@ export interface SessionTelemetrySnapshot {
   cachedInputTokens?: number;
   attempts?: number;
   runningTurns?: number;
-  subagentCount?: number;
+  activeSubagents?: ActiveSubagent[];
   mcpServersTotal?: number;
   mcpServersReady?: number;
   mcpToolsCount?: number;
@@ -140,6 +141,8 @@ export interface SessionPanelController {
 export interface SessionPanelOptions {
   doc: Document;
   storage?: SessionPanelStorage | null;
+  activitySlots?: ActivitySlots;
+  onSelectSubagent: (id: string) => void;
   onSelectFoldMode: (mode: "compact" | "standard" | "verbose") => void;
   onEndInsetChange?: (insetPx: number) => void;
   onOpenRequest?: () => void;
@@ -187,6 +190,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   panel.dataset.sessionPanel = "true";
   panel.hidden = true;
 
+  let activity: ReturnType<typeof createSessionActivity> | undefined;
+  const releaseActivity = () => {
+    activity?.clear();
+    activity?.element.remove();
+    activity = undefined;
+  };
   const contextMeterPill = doc.createElement("button");
   contextMeterPill.type = "button";
   contextMeterPill.className = "rsi-context-meter-pill";
@@ -228,8 +237,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function updateIndicators(): {
     occupancy: { used: number; window: number; percent: number } | null;
     activeTurns: number;
-    subagents: number;
-    totalActive: number;
   } {
     const occupancy = computeContextOccupancy(
       lastData.telemetry?.contextUsedTokens,
@@ -249,7 +256,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       if (contextMeterPill.childNodes.length) contextMeterPill.replaceChildren();
     }
     const activeTurns = lastData.activeSessionRunning ? 1 : lastData.telemetry?.runningTurns ?? 0;
-    const subagents = lastData.telemetry?.subagentCount ?? 0;
+    const subagents = lastData.telemetry?.activeSubagents?.length ?? 0;
     const totalActive = activeTurns + subagents;
     toggleBadge.hidden = totalActive === 0;
     toggleBadge.textContent = totalActive > 0 ? String(totalActive) : "";
@@ -258,16 +265,31 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     } else {
       toggleBadge.remove();
     }
-    return { occupancy, activeTurns, subagents, totalActive };
+    return { occupancy, activeTurns };
   }
 
   function renderPanelBody(): void {
-    const { occupancy, activeTurns, subagents, totalActive } = updateIndicators();
+    const { occupancy, activeTurns } = updateIndicators();
     if (layoutMode === "closed") {
+      releaseActivity();
       if (panel.childElementCount > 0) panel.replaceChildren();
       return;
     }
-    panel.replaceChildren();
+    const agents = lastData.telemetry?.activeSubagents;
+    if (activeTurns || agents?.length) {
+      if (!activity) {
+        activity = createSessionActivity(doc, options.activitySlots ?? {}, options.onSelectSubagent);
+        panel.append(activity.element);
+      }
+      activity.update(lastData.sessionId, activeTurns, agents ?? []);
+    } else {
+      releaseActivity();
+    }
+    if (activity) {
+      while (panel.firstChild && panel.firstChild !== activity.element) panel.firstChild.remove();
+    } else {
+      panel.replaceChildren();
+    }
 
     const header = doc.createElement("div");
     header.className = "rsi-session-panel-head";
@@ -285,7 +307,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       toggleButton.focus();
     });
     header.append(heading, closeBtn);
-    panel.append(header);
+    panel.insertBefore(header, activity?.element ?? null);
 
     // 1. Environment section
     const envSection = doc.createElement("section");
@@ -332,7 +354,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     sandboxRow.append(sandboxLabel, sandboxVal);
 
     envSection.append(cwdRow, targetRow, sandboxRow);
-    panel.append(envSection);
+    panel.insertBefore(envSection, activity?.element ?? null);
 
     // 2. Context usage meter section
     const ctxSection = doc.createElement("section");
@@ -388,7 +410,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       empty.textContent = t("sessionPanel.contextEmpty");
       ctxSection.append(empty);
     }
-    panel.append(ctxSection);
+    panel.insertBefore(ctxSection, activity?.element ?? null);
 
     // 3. Tools & MCP section
     const toolsSection = doc.createElement("section");
@@ -418,7 +440,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         : t("sessionPanel.mcpNone");
       toolsSection.append(mcpLine);
     }
-    panel.append(toolsSection);
+    panel.insertBefore(toolsSection, activity?.element ?? null);
 
     // 4. Work Details (`Compact | Standard | Verbose`) quick switcher
     const foldSection = doc.createElement("section");
@@ -447,30 +469,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       foldGroup.append(btn);
     }
     foldSection.append(foldTitle, foldGroup);
-    panel.append(foldSection);
+    panel.insertBefore(foldSection, activity?.element ?? null);
 
-    // 5. Activity section (only when running turns or subagents exist)
-    if (totalActive > 0) {
-      const actSection = doc.createElement("section");
-      actSection.className = "rsi-session-panel-section";
-      actSection.dataset.panelSection = "activity";
-      const actTitle = doc.createElement("h3");
-      actTitle.textContent = t("sessionPanel.activity");
-      actSection.append(actTitle);
-      if (activeTurns > 0) {
-        const line = doc.createElement("p");
-        line.className = "rsi-session-panel-note";
-        line.textContent = t("sessionPanel.activeTurns", { count: activeTurns });
-        actSection.append(line);
-      }
-      if (subagents > 0) {
-        const line = doc.createElement("p");
-        line.className = "rsi-session-panel-note";
-        line.textContent = t("sessionPanel.activeSubagents", { count: subagents });
-        actSection.append(line);
-      }
-      panel.append(actSection);
-    }
+
   }
 
   function setOpen(next: boolean): void {
@@ -532,6 +533,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       doc.removeEventListener("keydown", onKeyDown, true);
       doc.removeEventListener("pointerdown", onPointerDown, true);
       onEndInsetChange?.(0);
+      releaseActivity();
       panel.remove();
       toggleButton.remove();
       contextMeterPill.remove();

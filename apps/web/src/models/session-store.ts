@@ -2629,7 +2629,8 @@ export class WorkbenchController {
       includePanelDetails ? this.mux.call<{
         body?: {
           active_turn_id: string | null;
-          tree: {descendants: Array<{status: {
+          tree: {descendants: Array<{task_name: string; status: {
+            session_id: string;
             has_open_turn: boolean; has_active_activation: boolean;
             has_waking_message: boolean; has_active_program: boolean;
           }}>};
@@ -2656,8 +2657,13 @@ export class WorkbenchController {
     const inspect = inspectRes?.body;
     if (inspect) {
       snapshot.runningTurns = inspect.active_turn_id ? 1 : 0;
-      snapshot.subagentCount = inspect.tree.descendants.reduce((count, {status}) =>
-        count + Number(status.has_open_turn || status.has_active_activation || status.has_waking_message || status.has_active_program), 0);
+      snapshot.activeSubagents = [];
+      for (const {status, task_name} of inspect.tree.descendants) {
+        const running = status.has_open_turn || status.has_active_activation || status.has_active_program;
+        if (running || status.has_waking_message) snapshot.activeSubagents.push({
+          sessionId: status.session_id, taskName: task_name, status: running ? "running" : "waiting",
+        });
+      }
     }
     if (mcpRes) {
       snapshot.mcpServersTotal = mcpRes.servers.length;

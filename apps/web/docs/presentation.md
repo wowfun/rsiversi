@@ -741,7 +741,11 @@ Cached input uses the model's reported cache-read count. A ready MCP server
 contributes its selected tools. The MCP summary appears once configuration status is available, including
 an explicit empty state for zero configured servers. Activity includes the
 current open turn and descendants with open turns, active activations, waking
-messages or unfinished programs. With at least `348px` of end gutter and `32px`
+messages or unfinished programs. Each active descendant exposes its task name and a
+button opening that Session through standard Session selection. A queued waking
+message alone shows Waiting. The row disclosure shows its Session identity and
+mounts the keyed details and expanded content for that item while open. Closing
+the panel or selecting another Session releases its item outlets. With at least `348px` of end gutter and `32px`
 of start clearance the panel follows the [docking preference](persistence.md).
 The narrower presentation opens a `280px` overlay on request. Both presentations
 size to their contents and scroll within the transcript area, keeping the

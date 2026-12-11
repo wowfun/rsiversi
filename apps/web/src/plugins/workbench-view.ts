@@ -553,6 +553,8 @@ export function mountWorkbenchApp(
 
   const sessionPanel = createSessionPanel({
     doc,
+    activitySlots: composition.handles,
+    onSelectSubagent: id => { void controller.selectSession(id); },
     onSelectFoldMode: mode => {
       controller.preferences.setDisplay("transcript_view", mode);
     },

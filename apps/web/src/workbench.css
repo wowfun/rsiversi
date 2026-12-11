@@ -3428,6 +3428,33 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.rsi-session-panel-section h4 {
+  margin: 0;
+  font-size: inherit;
+}
+.rsi-panel-subagents {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.rsi-panel-subagents li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.rsi-panel-subagents button {
+  justify-self: start;
+  max-width: 100%;
+  text-align: start;
+}
+.rsi-panel-subagents details {
+  grid-column: 1 / -1;
+}
+.rsi-panel-subagents summary {
+  cursor: pointer;
+}
 .rsi-session-panel-note {
   margin: 0;
   font-size: 0.84rem;
