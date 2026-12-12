@@ -523,25 +523,18 @@ export function mountWorkbenchApp(
   let panelAbort: AbortController | undefined;
   let telemetryAbort: AbortController | undefined;
   let lastDurableTurns: readonly AssembledTurn[] = [];
-  let syncingStagePanels = false;
   const manualDisclosures = new Map<string, boolean>();
   let foldRevision = 0;
-
-  const getStageWidth = () => {
-    const rect = typeof conversationBody.getBoundingClientRect === "function"
-      ? conversationBody.getBoundingClientRect()
-      : null;
-    if (rect && rect.width > 0) return rect.width;
-    return conversationBody.clientWidth || 1200;
-  };
-
-  let syncStagePanels = () => {};
 
   const readingWidth = createReadingWidthController({
     doc,
     stage: conversationBody,
     scrollPort: transcript,
-    onWidthChange: () => syncStagePanels(),
+    onWidthChange(width, reading) {
+      sessionPanel.resize(width, reading);
+      const state = controller.store.getSnapshot();
+      turnOutline.update(lastDurableTurns, width, Boolean(state.activeSessionId) && state.viewMode === "chat");
+    },
   });
 
   const childChat = createChildChat(controller, slots, dock);
@@ -556,11 +549,7 @@ export function mountWorkbenchApp(
     onSelectFoldMode: mode => {
       controller.preferences.setDisplay("transcript_view", mode);
     },
-    onEndInsetChange: inset => {
-      readingWidth.setEndInset(inset);
-      if (inset > 0) conversationBody.dataset.panelDocked = "true";
-      else delete conversationBody.dataset.panelDocked;
-    },
+    onEndInsetChange: readingWidth.setEndInset,
     onOpenRequest: () => {
       void refreshPanelDetails();
     },
@@ -734,8 +723,8 @@ export function mountWorkbenchApp(
   const transcriptArea = doc.createElement("div");
   transcriptArea.className = "rsi-transcript-area";
   transcriptArea.append(transcript, sessionPanel.panel);
-  conversationBody.append(transcriptArea, surfaceStrip, interactionZone, inputDock, composerForm,
-    statistics.dock, statistics.popup);
+  conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
+    surfaceStrip, interactionZone, inputDock, composerForm, statistics.dock, statistics.popup);
   function syncStatistics() {
     const {activeSessionId, viewMode} = controller.store.getSnapshot();
     statistics.update(viewMode === "chat" ? activeSessionId : null, activeTelemetry,
@@ -743,40 +732,29 @@ export function mountWorkbenchApp(
   }
   mainArea.append(topbar, errorBanner, trajectoryTools, conversationBody);
 
-  syncStagePanels = () => {
-    if (syncingStagePanels) return;
-    syncingStagePanels = true;
-    try {
-      const state = controller.store.getSnapshot();
-      const hasActive = Boolean(state.activeSessionId);
-      const isChat = hasActive && state.viewMode === "chat" && !mainArea.classList.contains("rsi-new-conversation");
-      readingWidth.setActive(isChat);
-      const stageW = getStageWidth();
-      const summaryItem = state.sessions.find(item => item.sessionId === state.activeSessionId);
-      const activeWs = state.workspaces.find(w => w.id === state.activeWorkspaceId);
-      const location = summaryItem?.workspaceCoordinates?.location ?? activeWs?.location ?? { kind: "local" as const };
-      const cwd = summaryItem?.cwd || state.activeWorkspace || activeWs?.path || "/";
-      sessionPanel.update(
-        {
-          sessionId: state.activeSessionId,
-          viewMode: state.viewMode,
-          cwd,
-          location,
-          workspacePluginCount: state.mountedWorkspacePlugins.length,
-          activeSessionRunning: state.activeSessionRunning,
-          foldMode: controller.preferences.displayStore.getSnapshot().transcript_view,
-          telemetry: activeTelemetry,
-          details: panelDetails,
-        },
-        stageW,
-        readingWidth.getResolvedWidth(),
-      );
-      turnOutline.update(lastDurableTurns, stageW, isChat);
-      syncStatistics();
-    } finally {
-      syncingStagePanels = false;
-    }
-  };
+  function syncStagePanels() {
+    const state = controller.store.getSnapshot();
+    const hasActive = Boolean(state.activeSessionId);
+    const isChat = hasActive && state.viewMode === "chat" && !mainArea.classList.contains("rsi-new-conversation");
+    readingWidth.setActive(isChat);
+    const summaryItem = state.sessions.find(item => item.sessionId === state.activeSessionId);
+    const activeWs = state.workspaces.find(w => w.id === state.activeWorkspaceId);
+    const location = summaryItem?.workspaceCoordinates?.location ?? activeWs?.location ?? { kind: "local" as const };
+    const cwd = summaryItem?.cwd || state.activeWorkspace || activeWs?.path || "/";
+    sessionPanel.update({
+      sessionId: state.activeSessionId,
+      viewMode: state.viewMode,
+      cwd,
+      location,
+      workspacePluginCount: state.mountedWorkspacePlugins.length,
+      activeSessionRunning: state.activeSessionRunning,
+      foldMode: controller.preferences.displayStore.getSnapshot().transcript_view,
+      telemetry: activeTelemetry,
+      details: panelDetails,
+    });
+    turnOutline.update(lastDurableTurns, readingWidth.getColumnWidth(), isChat);
+    syncStatistics();
+  }
 
   async function refreshPanelDetails() {
     const sid = controller.store.getSnapshot().activeSessionId;
@@ -2802,7 +2780,7 @@ export function mountWorkbenchApp(
     const turns = durableRows.getTurns();
     if (lastDurableTurns !== turns) {
       lastDurableTurns = turns;
-      turnOutline.update(turns, getStageWidth(), Boolean(state.activeSessionId) && state.viewMode === "chat");
+      turnOutline.update(turns, readingWidth.getColumnWidth(), Boolean(state.activeSessionId) && state.viewMode === "chat");
     }
   };
   trajectoryFilter.addEventListener("input", () => {
@@ -4001,7 +3979,6 @@ export function mountWorkbenchApp(
       const previous = dock.store.getSnapshot();
       dock.syncViewportWidth(window.innerWidth);
       if (dock.store.getSnapshot() === previous) syncInspectorWidth();
-      syncStagePanels();
     };
     const startComposition = () => { composing = true; };
     const endComposition = () => { composing = false; compositionEnded = true; };

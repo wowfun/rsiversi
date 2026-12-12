@@ -377,6 +377,9 @@ class FakeElement {
     this.append(row);
     return row;
   }
+  setPointerCapture(id) { this.captured = id; }
+  hasPointerCapture(id) { return this.captured === id; }
+  releasePointerCapture(id) { this.captured = undefined; }
   addEventListener(type, fn) {
     let list = this.listeners.get(type);
     if (!list) {
@@ -416,6 +419,9 @@ class FakeElement {
 function createFakeDoc() {
   const winListeners = new Map();
   const win = {
+    ResizeObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame(callback) { this.frame = callback; return 1; },
+    cancelAnimationFrame() { delete this.frame; },
     addEventListener(type, fn) {
       let list = winListeners.get(type);
       if (!list) {
@@ -508,12 +514,12 @@ function createMockStorage(initial = {}) {
 test("reading-width #1: dual-side drag uses 2x symmetric when centered and 1x when panel docked", () => {
   const { doc } = createFakeDoc();
   const stage = doc.createElement("div");
-  stage.clientWidth = 1400;
   const scrollPort = doc.createElement("div");
   doc.body.append(stage);
   const storage = createMockStorage();
 
-  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  stage.clientWidth = 1400;
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
   rw.setActive(true);
   // Default width at 1400px: clamp(680, 1400 * 0.64 = 896, 880) = 880
   assert.equal(rw.getResolvedWidth(), 880);
@@ -549,7 +555,8 @@ test("reading-width #2: keyboard resize, reset, ARIA separator attributes, and e
   const stage = doc.createElement("div");
   const scrollPort = doc.createElement("div");
   const storage = createMockStorage();
-  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  stage.clientWidth = 1400;
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
   rw.setActive(true);
 
   assert.equal(rw.rightHandle.getAttribute("role"), "separator");
@@ -568,6 +575,9 @@ test("reading-width #2: keyboard resize, reset, ARIA separator attributes, and e
   assert.equal(rw.getSavedPreference(), CONTENT_MIN);
   rw.rightHandle.dispatchEvent({ type: "keydown", key: "End" });
   assert.equal(rw.getSavedPreference(), computeMaxReadingWidth(1400));
+  const atLimit = storage.writes.length;
+  rw.rightHandle.dispatchEvent({ type: "keydown", key: "End" });
+  assert.equal(storage.writes.length, atLimit);
   rw.rightHandle.dispatchEvent({ type: "keydown", key: "Backspace" });
   assert.equal(rw.getSavedPreference(), null);
   assert.equal(storage.getItem(READING_WIDTH_STORAGE_KEY), null);
@@ -590,17 +600,78 @@ test("reading-width #3: Escape cancel mid-drag restores pre-drag width with zero
   const stage = doc.createElement("div");
   const scrollPort = doc.createElement("div");
   const storage = createMockStorage({ [READING_WIDTH_STORAGE_KEY]: "900" });
-  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  stage.clientWidth = 1400;
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
   rw.setActive(true);
   assert.equal(rw.getResolvedWidth(), 900);
 
   rw.rightHandle.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 1, clientX: 500, clientY: 100 });
   rw.rightHandle.dispatchEvent({ type: "pointermove", pointerId: 1, clientX: 580, clientY: 100 });
   win.dispatchEvent({ type: "keydown", key: "Escape" });
-
+  assert.equal(win.frame, undefined);
+  assert.equal(rw.rightHandle.hasPointerCapture(1), false);
   assert.equal(rw.getResolvedWidth(), 900);
   assert.equal(rw.getSavedPreference(), 900);
   assert.equal(storage.writes.length, 0);
+  rw.dispose();
+});
+
+test("reading handles coalesce input and use local pointer coordinates without layout reads", () => {
+  const {doc} = createFakeDoc();
+  const stage = doc.createElement("div");
+  stage.clientWidth = 1400;
+  let reads = 0;
+  const rect = () => { reads++; return {top:20, height:500, width:1400}; };
+  stage.getBoundingClientRect = rect;
+  const rw = createReadingWidthController({doc, stage, scrollPort:stage, storage:null});
+  const handle = rw.rightHandle;
+  handle.getBoundingClientRect = rect;
+  rw.setActive(true);
+  const frames = [];
+  doc.defaultView.requestAnimationFrame = cb => frames.push(cb);
+  const send = (type, clientX) => handle.dispatchEvent({type, pointerId:1, button:0, offsetY:120, clientY:140, clientX});
+  send("pointerdown", 50);
+  for (let x = 51; x <= 65; x++) send("pointermove", x);
+  assert.equal(frames.length, 1);
+  frames[0]();
+  assert.equal(handle.style.getPropertyValue("--rsi-width-handle-y"), "120px");
+  assert.equal(rw.getResolvedWidth(), 910);
+  send("pointerup", 66);
+  assert.equal(rw.getResolvedWidth(), 912);
+  assert.equal(reads, 0);
+  rw.dispose();
+});
+
+test("a released drag includes the last unpainted movement", () => {
+  const {doc} = createFakeDoc();
+  const stage = doc.createElement("div");
+  stage.clientWidth = 1400;
+  const storage = createMockStorage();
+  const rw = createReadingWidthController({doc, stage, scrollPort:stage, storage});
+  rw.setActive(true);
+  rw.rightHandle.dispatchEvent({type:"pointerdown", button:0, pointerId:1, clientX:500, clientY:0});
+  rw.rightHandle.dispatchEvent({type:"pointerup", pointerId:1, clientX:515});
+  assert.equal(rw.getSavedPreference(), 910);
+  assert.equal(storage.writes.length, 1);
+  rw.dispose();
+});
+
+test("changing dock mode applies the new scale only to subsequent movement", () => {
+  const {doc} = createFakeDoc();
+  const stage = doc.createElement("div");
+  stage.clientWidth = 1400;
+  const rw = createReadingWidthController({doc, stage, scrollPort:stage, storage:null});
+  rw.setActive(true);
+  rw.setEndInset(348);
+  const send = (type, clientX) => rw.leftHandle.dispatchEvent({type, pointerId:3, button:0, clientX, clientY:40});
+  send("pointerdown", 160);
+  send("pointermove", 130);
+  doc.defaultView.frame();
+  assert.equal(rw.getResolvedWidth(), 910);
+  rw.setEndInset(0);
+  send("pointermove", 120);
+  send("pointerup", 120);
+  assert.equal(rw.getSavedPreference(), 930);
   rw.dispose();
 });
 
@@ -609,7 +680,8 @@ test("reading-width #4: click without movement produces zero storage writes", ()
   const stage = doc.createElement("div");
   const scrollPort = doc.createElement("div");
   const storage = createMockStorage();
-  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  stage.clientWidth = 1400;
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
   rw.setActive(true);
 
   rw.rightHandle.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 1, clientX: 500, clientY: 100 });
@@ -625,18 +697,25 @@ test("reading-width #5: narrow-then-widen clamps visually without mutating saved
   const stage = doc.createElement("div");
   const scrollPort = doc.createElement("div");
   const storage = createMockStorage({ [READING_WIDTH_STORAGE_KEY]: "1100" });
-  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  stage.clientWidth = 1400;
+  let resize;
+  doc.defaultView.ResizeObserver = class {
+    constructor(callback) { resize = inlineSize => callback([{borderBoxSize:[{inlineSize}]}]); }
+    observe(element) { assert.equal(element, stage); }
+    disconnect() {}
+  };
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
   rw.setActive(true);
   assert.equal(rw.getResolvedWidth(), 1100);
 
   // Narrow viewport to 860px -> max = 860 - 176 = 684px
-  rw.setColumnWidth(860);
+  resize(860);
   assert.equal(rw.getResolvedWidth(), 684);
   assert.equal(rw.getSavedPreference(), 1100);
   assert.equal(storage.writes.length, 0);
 
   // Widen back to 1400px -> restores 1100px
-  rw.setColumnWidth(1400);
+  resize(1400);
   assert.equal(rw.getResolvedWidth(), 1100);
   assert.equal(storage.writes.length, 0);
   rw.dispose();
@@ -653,8 +732,11 @@ test("reading-width #6: reopen persistence, blank/trajectory exclusion, and whee
   assert.equal(parseStoredReadingWidth("100"), null);
   assert.equal(parseStoredReadingWidth("99999"), null);
   assert.equal(resolveReadingWidth(1400, 1020), 1020);
+  assert.equal(computeMaxReadingWidth(5120), 4096);
+  assert.equal(computeMaxReadingWidth(800), resolveReadingWidth(800, null));
 
-  const rw = createReadingWidthController({ doc, stage, scrollPort, storage, getColumnWidth: () => 1400 });
+  stage.clientWidth = 1400;
+  const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
   // Inactive (blank Hero / Trajectory): handles hidden & no inline override
   assert.equal(rw.leftHandle.hidden, true);
   assert.equal(rw.rightHandle.hidden, true);
@@ -689,10 +771,11 @@ test("SessionPanel: details cancel pending MCP reads across sessions and dismiss
     doc, storage:null,
     readMcpSummary: signal => new Promise(resolve => requests.push({signal, resolve})),
   });
+  panel.resize(1400, 760);
   const select = sessionId => panel.update({
     sessionId, viewMode:"chat", cwd:"/repo", location:{kind:"local"}, activeSessionRunning:false,
     foldMode:"standard", workspacePluginCount:0, telemetry:null,
-  }, 1400, 760);
+  });
   const toggle = () => panel.panel.querySelector('[data-action="session-details"]').click();
   select("first");
   toggle();
@@ -761,9 +844,22 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
       subagents: {byParent: new Map([["sess_1", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1},
     },
   };
-  panel.update({...viewData, telemetry: null, details: undefined}, 1400, 760);
+  panel.update({...viewData, telemetry: null, details: undefined});
+  panel.resize(0, 760);
+  assert.equal(panel.getLayoutMode(), "closed");
+  assert.equal(openedCount, 0);
+  panel.resize(1400, 760);
+  let relabels = 0;
+  const label = panel.toggleButton.setAttribute.bind(panel.toggleButton);
+  panel.toggleButton.setAttribute = (name, value) => {
+    if (name === "aria-label") relabels++;
+    label(name, value);
+  };
+  panel.resize(1500, 760);
+  assert.equal(openedCount, 1);
   assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]'), null);
-  panel.update(viewData, 1400, 760);
+  panel.update(viewData);
+  assert.equal(relabels, 0);
   const details = panel.panel.querySelector('[data-action="session-details"]');
   assert.ok(details);
   assert.equal(details.getAttribute('aria-expanded'), 'false');
@@ -777,7 +873,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(mcpReads.length, 1);
   assert.equal(details.getAttribute('aria-expanded'), 'true');
   assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]').textContent, "No MCP servers configured");
-  panel.update(viewData, 1400, 760);
+  panel.update(viewData);
   assert.equal(panel.getLayoutMode(), "docked");
   assert.equal(panel.contextMeterPill.hidden, false);
   assert.match(panel.contextMeterPill.textContent, /50%/);
@@ -803,7 +899,8 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   const mode = panel.panel.querySelector('[data-session-sandbox]');
   const close = panel.panel.querySelector('[data-action="close-session-panel"]');
   close.focus();
-  panel.update({...viewData}, 1350, 740);
+  panel.resize(1350, 740);
+  panel.update({...viewData});
   assert.ok(doc.activeElement === close && close.isConnected, "resizing a docked panel preserves keyboard focus");
   panel.setSandbox("workspace-write");
   assert.equal(mode.dataset.sessionSandbox, "workspace-write");
@@ -817,33 +914,36 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   verboseBtn.click();
   assert.deepEqual(foldModes, ["verbose"]);
   verboseBtn.focus();
-  panel.update({...viewData, foldMode:"verbose", telemetry:{ ...viewData.telemetry, contextUsedTokens:32_000 }}, 1350, 740);
+  panel.update({...viewData, foldMode:"verbose", telemetry:{ ...viewData.telemetry, contextUsedTokens:32_000 }});
   assert.ok(verboseBtn.isConnected && doc.activeElement === verboseBtn);
   assert.equal(verboseBtn.getAttribute("aria-pressed"), "true");
   assert.equal(panel.panel.querySelector("[data-context-percent]").dataset.contextPercent, "25");
   assert.equal(mcpReads.length, 2);
 
   const writesBeforeOverlay = storage.writes.length;
-  panel.update(viewData, 1000, 760);
+  panel.resize(1000, 760);
+  panel.update(viewData);
   assert.equal(panel.getLayoutMode(), "closed");
   panel.toggleButton.click();
   assert.equal(panel.getLayoutMode(), "overlay");
-  panel.update({ ...viewData, sessionId: "second" }, 1000, 760);
+  panel.update({ ...viewData, sessionId: "second" });
   assert.equal(panel.getLayoutMode(), "closed");
-  panel.update(viewData, 1000, 760);
+  panel.update(viewData);
   assert.equal(panel.getLayoutMode(), "closed");
   panel.toggleButton.click();
   assert.equal(insets.at(-1), 0);
   doc.dispatchEvent({ type: "keydown", key: "Escape" });
   assert.equal(panel.getLayoutMode(), "closed");
   panel.toggleButton.click();
-  panel.update({ ...viewData, viewMode: "trajectory" }, 1000, 760);
-  panel.update(viewData, 1000, 760);
+  panel.update({ ...viewData, viewMode: "trajectory" });
+  panel.update(viewData);
   assert.equal(panel.getLayoutMode(), "closed");
   panel.toggleButton.click();
-  panel.update(viewData, 1400, 760);
+  panel.resize(1400, 760);
+  panel.update(viewData);
   assert.equal(panel.getLayoutMode(), "docked");
-  panel.update(viewData, 1000, 760);
+  panel.resize(1000, 760);
+  panel.update(viewData);
   assert.equal(panel.getLayoutMode(), "closed");
   assert.equal(storage.writes.length, writesBeforeOverlay);
   panel.dispose();
@@ -877,7 +977,8 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   const view = {sessionId: "parent", viewMode: "chat", cwd: "/", location: {kind: "local"},
     workspacePluginCount: 0, activeSessionRunning: false, foldMode: "standard",
     details: {subagents: {byParent: new Map([["parent", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1}}};
-  panel.update(view, 1600, 700);
+  panel.resize(1600, 700);
+  panel.update(view);
   const row = panel.panel.querySelector("li");
   const button = row.querySelector("button");
   const detail = row.querySelector("details");
@@ -888,14 +989,15 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   detail.open = true;
   detail.dispatchEvent({type: "toggle"});
   assert.deepEqual(rendered.slice(1), [["details", "child", undefined], ["content", "child", undefined]]);
-  panel.update(view, 1550, 700);
+  panel.resize(1550, 700);
+  panel.update(view);
   assert.equal(panel.panel.querySelector("li"), row);
   assert.equal(detail.open, true);
   assert.deepEqual(disposed, []);
   detail.open = false;
   detail.dispatchEvent({type: "toggle"});
   assert.deepEqual(disposed, ["details", "content"]);
-  panel.update({...view, sessionId: "other", details: undefined}, 1550, 700);
+  panel.update({...view, sessionId: "other", details: undefined});
   assert.equal(panel.panel.querySelector("li"), null);
   button.click();
   assert.deepEqual(opened, ["child"]);
@@ -915,7 +1017,8 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
     location:{kind:"local"}, cwd:"/", workspacePluginCount:0, details:{subagents:agents}};
   const tasks = Array.from({length:16}, (_,i) => ({id:i+1,subject:"Inspect " + i,
     status:i ? "pending" : "in_progress",owner:i ? undefined : "agent"}));
-  panel.update(data,1600,700);
+  panel.resize(1600, 700);
+  panel.update(data);
   panel.setTeam("parent",{total:33,completed:10,tasks,enabled:true});
   const section = panel.panel.querySelector('[data-panel-section="shared-tasks"]');
   assert.match(section.textContent, /10 of 33 complete/);
@@ -924,7 +1027,7 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
   assert.equal(section.querySelectorAll("li").length, 5);
   section.querySelector("button").onclick();
   assert.equal(section.querySelectorAll("li").length, 16);
-  panel.update({...data,sessionId:"child",details:undefined},1600,700);
+  panel.update({...data,sessionId:"child",details:undefined});
   assert.equal(panel.panel.querySelector('[data-panel-section="shared-tasks"]'),null);
   panel.setTeam("child",{total:16,completed:0,tasks,enabled:true});
   assert.equal(section.querySelectorAll("li").length, 5);
@@ -944,7 +1047,8 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   ])};
   const view = {sessionId: "parent", viewMode: "chat", foldMode: "standard", activeSessionRunning: false,
     location: {kind: "local"}, cwd: "/", workspacePluginCount: 0, details: {subagents}};
-  panel.update(view, 1600, 700);
+  panel.resize(1600, 700);
+  panel.update(view);
   const row = panel.panel.querySelector("li");
   assert.equal(panel.panel.querySelectorAll("li").length, 1);
   assert.match(row.textContent, /Inactive/);
@@ -956,7 +1060,8 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   assert.match(grandchild.textContent, /Check evidence.*Waiting/);
   grandchild.querySelector("button").click();
   assert.deepEqual(opened, ["proof"]);
-  panel.update({...view, details: {...view.details, subagents: {...subagents}}}, 1590, 700);
+  panel.resize(1590, 700);
+  panel.update({...view, details: {...view.details, subagents: {...subagents}}});
   assert.equal(detail.querySelector("li"), grandchild);
   detail.open = false;
   detail.dispatchEvent({type: "toggle"});
@@ -1165,8 +1270,16 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   doc.body.append(stage);
   const jumped = [];
   const rail = createTurnOutlineRail({ doc, stage, onJumpToTurn: turn => jumped.push(turn.turnNumber) });
-  rail.nav.querySelector(".rsi-turn-rail-viewport").clientHeight = 420;
+  const viewport = rail.nav.querySelector(".rsi-turn-rail-viewport");
+  let measurements = 0;
+  Object.defineProperty(viewport, "clientHeight", {get() { measurements++; return 420; }});
+  rail.update(turns1, 0, true);
+  assert.equal(rail.nav.hidden, true);
+  assert.equal(rail.getVisibleMarkCount(), 0);
   rail.update(turns1, 1280, true);
+  const measured = measurements;
+  rail.update(turns1, 1180, true);
+  assert.equal(measurements, measured);
   assert.equal(rail.nav.hidden, false);
   assert.ok(rail.getVisibleMarkCount() <= 60, `expected virtualized turn marks <= 60, got ${rail.getVisibleMarkCount()}`);
   rail.setActiveTurn(3);

@@ -125,7 +125,8 @@ export interface SessionPanelController {
   setFoldMode(mode: TranscriptViewMode): void;
   setSandbox(mode: SandboxMode): void;
   setTeam(target: string | undefined, board?: TeamSummary): void;
-  update(data: SessionPanelViewData, stageWidth: number, readingWidth: number): void;
+  update(data: SessionPanelViewData): void;
+  resize(stageWidth: number, readingWidth: number): void;
   dispose(): void;
 }
 
@@ -153,8 +154,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   }
   let overlaySession: string | null = null;
   let layoutMode: "closed" | "docked" | "overlay" = "closed";
-  let lastStageWidth = 1200;
-  let lastReadingWidth = 760;
+  let fits = false;
   const foldButtons: HTMLButtonElement[] = [];
   let occupancy: ReturnType<typeof computeContextOccupancy> = null;
   let locale = localeStore.getSnapshot();
@@ -292,7 +292,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const wasOpen = layoutMode !== "closed";
     const wasDocked = layoutMode === "docked";
     const canShow = lastData.sessionId !== null && lastData.viewMode === "chat";
-    const fits = hasDockRoom(lastStageWidth, lastReadingWidth);
     if (!canShow || fits || overlaySession !== lastData.sessionId) overlaySession = null;
     layoutMode = "closed";
     if (canShow) {
@@ -304,7 +303,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     toggleButton.disabled = !canShow;
     toggleButton.setAttribute("aria-expanded", String(effectiveOpen));
     if (!effectiveOpen || previousSession !== lastData.sessionId) closeDetails();
-    contextMeterPill.hidden = !canShow || !occupancy;
     const toggleLabel = !canShow
       ? t("sessionPanel.unavailable")
       : effectiveOpen
@@ -524,7 +522,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   }
 
   function setOpen(next: boolean): void {
-    if (hasDockRoom(lastStageWidth, lastReadingWidth)) {
+    if (fits) {
       pinned = next;
       try {
         if (pinned) storage?.removeItem(SESSION_PANEL_PINNED_KEY);
@@ -584,17 +582,27 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       board = next;
       showSharedTasks();
     },
-    update(data, stageWidth, readingWidth) {
-      const previous = lastData;
+    resize(stageWidth, readingWidth) {
+      const room = hasDockRoom(stageWidth, readingWidth);
+      if (room === fits) return;
+      fits = room;
       const previousMode = layoutMode;
-      const changedLocale = locale !== localeStore.getSnapshot();
-      locale = localeStore.getSnapshot();
+      applyLayout();
+      if (previousMode !== layoutMode) renderPanelBody();
+    },
+    update(data) {
+      const previous = lastData;
+      const nextLocale = localeStore.getSnapshot();
+      const changedLocale = locale !== nextLocale;
+      locale = nextLocale;
       lastData = data;
-      lastStageWidth = stageWidth > 0 ? stageWidth : lastStageWidth;
-      lastReadingWidth = readingWidth > 0 ? readingWidth : lastReadingWidth;
       const meterChanged = previous.telemetry !== data.telemetry || changedLocale;
       if (meterChanged) updateMeter();
-      applyLayout(previous.sessionId);
+      const viewChanged = changedLocale || previous.sessionId !== data.sessionId || previous.viewMode !== data.viewMode;
+      if (viewChanged) applyLayout(previous.sessionId);
+      if (viewChanged || meterChanged) {
+        contextMeterPill.hidden = data.sessionId === null || data.viewMode !== "chat" || !occupancy;
+      }
       const environmentChanged = previous.location.kind !== data.location.kind ||
         (previous.location.kind === "ssh" && data.location.kind === "ssh" && previous.location.target !== data.location.target);
       if (!details.hidden) {
@@ -602,8 +610,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
         if (changedLocale) renderFoldControls();
         else if (previous.foldMode !== data.foldMode) selectFold(data.foldMode);
       }
-      if (previousMode !== layoutMode || changedLocale || previous.sessionId !== data.sessionId ||
-          previous.viewMode !== data.viewMode || previous.cwd !== data.cwd ||
+      if (viewChanged || previous.cwd !== data.cwd ||
           environmentChanged ||
           previous.activeSessionRunning !== data.activeSessionRunning ||
           previous.details !== data.details) renderPanelBody();

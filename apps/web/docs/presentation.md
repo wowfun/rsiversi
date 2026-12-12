@@ -142,8 +142,11 @@ allows at least 300 pixels, caps the inspector at 70% of the frame and reserves
 drawer uses its own responsive width. User
 messages use a right-aligned bubble. The conversation and composer share a
 centered reading column. In Chat the text width follows 64% of the conversation
-pane, between 680 and 880 pixels when space permits. Its composer is up to
-32 pixels wider. Both keep 16 pixels of side clearance on small screens.
+pane, between 680 and 880 pixels when space permits. The composer keeps at
+least 16 pixels of side clearance. Chat text sits 16 pixels inside each edge
+of the composer, allowing space for the scrollbar. With a docked Session
+panel the column shifts only as far as needed to clear the panel. The reply,
+composer, statistics and width handles follow the same horizontal position.
 The composer carries the keyboard focus ring. Its
 model button displays the current selection and opens the model, reasoning
 effort and scope controls together.
@@ -979,11 +982,18 @@ choice remains visible.
 Active Chat conversations mount dual-side reading-width drag handles
 (`[data-action="resize-reading-width"]`, `data-side="left" | "right"`) inside
 the conversation stage margins (`CONTENT_MIN = 640`, `CONTENT_EDGE_BUDGET = 176`,
-`maxWidth = max(640, columnWidth - 176)`, default adaptive
+`maxWidth = clamp(680, columnWidth - 176, 4096)`, default adaptive
 `clamp(680px, 64%, 880px)`). Handles are excluded on blank Hero views, in
-Trajectory mode, and in embedded conversation mounts. Dragging uses `2x`
-symmetric scaling while centered and `1x` locked-edge scaling whenever the
-docked `SessionPanel` reserves `--rsi-chat-end-inset`. Wide Markdown tables
+Trajectory mode, and in embedded conversation mounts. The column size
+observer supplies the reading controls, Session panel and Turn outline.
+Until a visible width is known the panel has no docking space. Transcript
+updates reuse the measured width. Resizing within a docking or outline
+visibility range leaves the existing controls and keyboard focus in place.
+Dragging uses `2x` symmetric scaling while
+centered and `1x` scaling while the panel holds the end edge in place.
+Each frame applies the new displacement at the current scale. Release
+includes the final pointer position. Returning to the origin or cancelling
+preserves the saved preference. Wide Markdown tables
 (`>= 4` columns) stack their concrete `<table>` element above the handles
 (`z-index: 1`) while empty margins stay draggable; vertical wheel events over
 handles scroll the transcript while `Ctrl+wheel` passes through untouched to

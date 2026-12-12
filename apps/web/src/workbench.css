@@ -1251,11 +1251,14 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  padding: 24px max(16px, calc((100% - var(--rsi-reading-width)) / 2));
+  padding: 16px var(--rsi-chat-end) 16px var(--rsi-chat-start);
+  margin-inline-end: 2px;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  contain: layout style;
+  /* Wide tables share the handles' stacking context. */
+  contain: style;
 }
 
 .rsi-empty-state {
@@ -1523,15 +1526,13 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   overflow: hidden;
   --rsi-reading-width: clamp(680px, 64cqw, 880px);
   --rsi-column-width: min(calc(100% - 32px), calc(var(--rsi-reading-width) + 32px));
+  --rsi-chat-space: calc(100% - var(--rsi-reading-width) - var(--rsi-scrollbar-width) - 2px);
+  --rsi-chat-end: max(32px, var(--rsi-chat-space) / 2, var(--rsi-chat-end-inset, 0px));
+  --rsi-chat-start: max(32px, var(--rsi-chat-space) - var(--rsi-chat-end));
 }
-.rsi-conversation-body[data-panel-docked="true"] .rsi-transcript:not([aria-labelledby="rsi-tab-trajectory"]) {
-  padding-inline-start: 32px;
-  padding-inline-end: max(calc(var(--rsi-chat-end-inset, 348px) + 16px), calc(100% - 32px - var(--rsi-reading-width)));
-}
-.rsi-conversation-body[data-panel-docked="true"] :is(.rsi-composer, .rsi-stat-dock) {
+.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock) {
   align-self: flex-start;
-  margin-inline-start: 16px;
-  width: min(calc(100% - var(--rsi-chat-end-inset, 348px) - 32px), calc(var(--rsi-reading-width) + 32px));
+  margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
 .rsi-new-conversation .rsi-conversation-body {
   display: flex;
@@ -1548,8 +1549,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-new-conversation .rsi-transcript {
   flex: none;
   margin-top: auto;
+  margin-inline-end: 0;
   padding: 0;
   overflow: visible;
+  scrollbar-gutter: auto;
 }
 .rsi-new-conversation .rsi-empty-state {
   --rsi-workspace-gap: 8px;
@@ -4142,22 +4145,16 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   outline: none;
 }
 .rsi-width-handle[data-side="left"] {
-  left: calc(50% - var(--rsi-reading-width) / 2 - 24px);
+  left: max(0px, calc(var(--rsi-chat-start) - 40px));
 }
 .rsi-width-handle[data-side="right"] {
-  left: calc(50% + var(--rsi-reading-width) / 2);
-}
-.rsi-conversation-body[data-panel-docked="true"] .rsi-width-handle[data-side="left"] {
-  left: 8px;
-}
-.rsi-conversation-body[data-panel-docked="true"] .rsi-width-handle[data-side="right"] {
-  left: calc(32px + var(--rsi-reading-width));
+  left: calc(var(--rsi-chat-start) + var(--rsi-reading-width) + 16px);
 }
 .rsi-width-handle::after {
   content: "";
   position: absolute;
   left: 50%;
-  top: var(--rsi-width-handle-y, 50%);
+  top: clamp(36px, var(--rsi-width-handle-y, 50%), 100% - 36px);
   transform: translate(-50%, -50%);
   width: 3px;
   height: 44px;
@@ -4174,7 +4171,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   width: 4px;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--rsi-accent) 30%, transparent);
 }
-@media (width < 768px) {
+@container (width < 768px) {
   .rsi-width-handle { display: none; }
 }
 

@@ -418,6 +418,7 @@ function createFakeEnv() {
     },
   };
   const win = {
+    ResizeObserver: class { observe() {} disconnect() {} },
     localStorage,
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
@@ -826,6 +827,7 @@ test("SessionPanel.setFoldMode updates buttons in-place preserving element ident
     onSelectFoldMode: mode => selected.push(mode),
   });
   doc.body.append(panelCtrl.toggleButton, panelCtrl.panel);
+  panelCtrl.resize(1440, 760);
   panelCtrl.update(
     {
       sessionId: "session-1",
@@ -837,8 +839,6 @@ test("SessionPanel.setFoldMode updates buttons in-place preserving element ident
       foldMode: "standard",
       telemetry: null,
     },
-    1440,
-    760,
   );
   panelCtrl.panel.querySelector('[data-action="session-details"]').click();
   const compactBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="compact"]');

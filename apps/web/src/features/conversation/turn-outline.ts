@@ -49,8 +49,7 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
 
   let turns: readonly AssembledTurn[] = [];
   let activeTurn = 1;
-  let stageWidth = 1200;
-  let active = false;
+  let visible = false;
   let hoveredIndex = -1;
   let focusedIndex = -1;
   let scrollRaf: number | null = null;
@@ -90,7 +89,6 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
   }
 
   function renderWindow(): void {
-    const visible = active && turns.length >= 2 && stageWidth > TURN_RAIL_MIN_WIDTH_PX;
     nav.hidden = !visible;
     if (!visible) {
       hideTooltip();
@@ -190,14 +188,11 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     nav,
     tooltip,
     update(nextTurns, nextStageWidth, nextActive) {
-      const resolvedW = nextStageWidth > 0 ? nextStageWidth : stageWidth;
-      if (nextTurns === turns && resolvedW === stageWidth && nextActive === active) {
-        return;
-      }
+      const show = nextActive && nextTurns.length >= 2 && nextStageWidth > TURN_RAIL_MIN_WIDTH_PX;
+      if (nextTurns === turns && show === visible) return;
+      visible = show;
       nav.dataset.turnCount = String(nextTurns.length);
       turns = nextTurns;
-      stageWidth = resolvedW;
-      active = nextActive;
       if (activeTurn > turns.length && turns.length > 0) {
         activeTurn = turns.length;
       }

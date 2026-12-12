@@ -4293,23 +4293,71 @@ async function checkCodeBlockLayout(page) {
 async function checkReadingColumn(page) {
   const viewport = page.viewportSize();
   try {
-    for (const width of [1440, 1040, 390]) {
+    for (const width of [1920, 1440, 1040, 1024, 1023, 768, 767, 390]) {
       await page.setViewportSize({width, height:900});
       const sizes = await page.evaluate(async () => {
         // ResizeObserver updates the Session panel inset after the viewport changes.
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         const pane = document.querySelector('.rsi-pane-main');
         const transcript = pane.querySelector('.rsi-transcript');
-        const reply = transcript.querySelector('[data-entry-id="wide-code"]');
-        return {pane:pane.clientWidth, docked:transcript.closest('.rsi-conversation-body')?.dataset.panelDocked, gutter:transcript.offsetWidth - transcript.clientWidth,
-          text:reply.getBoundingClientRect().width, composer:pane.querySelector('.rsi-composer').getBoundingClientRect().width};
+        const reply = transcript.querySelector('[data-entry-id="wide-code"]').getBoundingClientRect();
+        const composer = pane.querySelector('.rsi-composer').getBoundingClientRect();
+        const panel = pane.querySelector('[data-session-panel][data-mode="docked"]')?.getBoundingClientRect();
+        return {pane:pane.clientWidth, gutter:pane.clientWidth - transcript.clientWidth,
+          text:reply.width, composer:composer.width, left:reply.left - composer.left,
+          right:composer.right - reply.right, space:panel && panel.left - reply.right,
+          start:composer.left - pane.getBoundingClientRect().left};
       });
       const preferred = Math.min(880, Math.max(680, sizes.pane * 0.64));
-      const text = Math.min(sizes.pane - 32, preferred) - sizes.gutter;
+      const text = Math.min(sizes.pane - 64 - sizes.gutter, preferred);
       const composer = Math.min(sizes.pane - 32, preferred + 32);
       assert(Math.abs(sizes.text - text) <= 1 && Math.abs(sizes.composer - composer) <= 1,
         JSON.stringify({width, ...sizes, expectedText:text, expectedComposer:composer}));
+      assert(Math.abs(sizes.left - 16) <= 1 && sizes.right >= 15, JSON.stringify(sizes));
+      if (sizes.space !== undefined) assert(sizes.space >= 40, JSON.stringify(sizes));
+      if (width === 1440) {
+        assert(sizes.space < 50, JSON.stringify(sizes));
+        const handle = page.locator('.rsi-width-handle[data-side="left"]');
+        const box = await handle.boundingBox();
+        const x = Math.round(box.x + box.width / 2);
+        const y = Math.round(box.y + box.height / 2);
+        const value = async () => Number(await handle.getAttribute("aria-valuenow"));
+        const original = await value();
+        for (const selector of ['.rsi-width-handle[data-side="left"]', '.rsi-width-handle[data-side="right"]',
+          '[data-action="send-prompt"]']) {
+          assert(await page.locator(selector).evaluate(el => {
+            const box = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+          }), selector);
+        }
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 28, y, {steps:4});
+        await page.mouse.up();
+        assert.equal(await value(), original - 28);
+        await page.mouse.down();
+        await page.mouse.move(x + 48, y);
+        await page.keyboard.press("Escape");
+        await page.mouse.up();
+        assert.equal(await value(), original - 28);
+        await handle.press("Delete");
+        assert.equal(await value(), original);
+        assert(await handle.evaluate(el => el === document.activeElement));
+      }
+      if (width === 1920) assert(Math.abs(sizes.start * 2 + composer - sizes.pane) <= 8, JSON.stringify(sizes));
     }
+    await page.setViewportSize({width:1440, height:900});
+    await page.evaluate(() => {
+      const columns = Array.from({length:10}, (_, i) => String(i));
+      const text = [columns.join(" | "), columns.map(() => "---").join(" | "), columns.join(" | ")].join("\n");
+      window.__E2E__.controller.store.setState(state => ({
+        ...state, entries:[{id:"wide-table", role:"assistant", text}],
+      }));
+    });
+    const table = page.locator('[data-entry-id="wide-table"] .rsi-md-table-wide');
+    await table.locator("td").first().click();
+    await table.press("ArrowRight");
+    await page.waitForFunction(() => document.querySelector('[data-entry-id="wide-table"] .rsi-md-table-wide').scrollLeft > 0);
   } finally {
     await page.setViewportSize(viewport);
   }
