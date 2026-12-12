@@ -5,7 +5,8 @@ import { readDocx, readPptx } from "../viewers/openxml-doc.js";
 import { readPdf } from "../viewers/pdf-parser.js";
 import { readOpenXml } from "../viewers/openxml-sheet.js";
 import { languageFromPath, tokenizeLine } from "../src/primitives/syntax-highlight.ts";
-import { numberHunkLines, pairSplitRows, parseHunkLineStarts } from "../src/plugins/review-lines.ts";
+import { StreamingDiffParser, MAXIMUM_DIFF_LINE_BYTES } from "../src/models/review-diff.ts";
+import { pairSplitRows } from "../src/plugins/review-lines.ts";
 
 function buildSamplePdf(pageTexts, rotate = 0) {
   const chunks = [];
@@ -348,22 +349,25 @@ test("single-pass syntax tokenizer and unified/split diff pairing handle keyword
   assert.ok(toks.some(t => t.kind === "num"));
   assert.ok(toks.some(t => t.kind === "cmt"));
 
-  assert.deepEqual(parseHunkLineStarts("@@ -10,4 +20,5 @@ fn main()"), { oldStart: 10, newStart: 20 });
-  const numbered = numberHunkLines({
-    header: "@@ -10,3 +20,4 @@",
-    lines: [
-      { kind: "context", text: "const a = 1;" },
-      { kind: "del", text: "const b = 2;" },
-      { kind: "add", text: "const b = 20;" },
-      { kind: "add", text: "const c = 30;" },
-    ],
-  });
-  const split = pairSplitRows(numbered);
+  const parser = new StreamingDiffParser();
+  parser.pushChunk("@@ -10,2 +20,3 @@ fn main()\n const a = 1;\n-const b = 2;\n+const b = 20;\n+const c = 30;\n");
+  const [{lines}] = parser.finish();
+  const split = pairSplitRows(lines, 0, lines.length);
   assert.equal(split.length, 3);
   assert.equal(split[0].left?.oldLine, 10);
   assert.equal(split[0].right?.newLine, 20);
-  assert.equal(split[1].left?.line.text, "const b = 2;");
-  assert.equal(split[1].right?.line.text, "const b = 20;");
+  assert.equal(split[1].left?.text, "const b = 2;");
+  assert.equal(split[1].right?.text, "const b = 20;");
   assert.equal(split[2].left, null);
-  assert.equal(split[2].right?.line.text, "const c = 30;");
+  assert.equal(split[2].right?.text, "const c = 30;");
+});
+
+test("split review uses parser coordinates after truncation and pairs only the visible lines", () => {
+  const parser = new StreamingDiffParser();
+  parser.pushChunk("@@ -5,4 +7,3 @@\n-" + "x".repeat(MAXIMUM_DIFF_LINE_BYTES) + "\n before\n-one\n-two\n+next\n+extra\n");
+  const [{lines}] = parser.finish();
+  const page = pairSplitRows(lines, 1, 5);
+  assert.deepEqual(page.map(({left,right}) => [left?.oldLine, right?.newLine]), [[6,7],[7,8],[8,undefined]]);
+  assert.equal(page[1].right, lines[4]);
+  assert.deepEqual(pairSplitRows(lines, 5, 6), [{left:null,right:lines[5]}]);
 });

@@ -13,59 +13,26 @@ export type DiffViewMode = "unified" | "split";
 
 let lastDiffViewMode: DiffViewMode = "unified";
 
-export interface NumberedDiffLine {
-  readonly line: ParsedDiffLine;
-  readonly oldLine: number | null;
-  readonly newLine: number | null;
+interface SplitDiffRow {
+  readonly left: ParsedDiffLine | null;
+  readonly right: ParsedDiffLine | null;
 }
 
-export interface SplitDiffRow {
-  readonly left: NumberedDiffLine | null;
-  readonly right: NumberedDiffLine | null;
-}
-
-export function parseHunkLineStarts(header: string): { oldStart: number; newStart: number } {
-  const match = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(header);
-  if (!match) return { oldStart: 1, newStart: 1 };
-  return { oldStart: Number(match[1]), newStart: Number(match[2]) };
-}
-
-export function numberHunkLines(hunk: ParsedDiffHunk): NumberedDiffLine[] {
-  let { oldStart, newStart } = parseHunkLineStarts(hunk.header);
-  const out: NumberedDiffLine[] = [];
-  for (const line of hunk.lines) {
-    if (line.kind === "context") {
-      out.push({ line, oldLine: oldStart++, newLine: newStart++ });
-    } else if (line.kind === "del") {
-      out.push({ line, oldLine: oldStart++, newLine: null });
-    } else if (line.kind === "add") {
-      out.push({ line, oldLine: null, newLine: newStart++ });
-    } else {
-      out.push({ line, oldLine: null, newLine: null });
-    }
-  }
-  return out;
-}
-
-export function pairSplitRows(lines: readonly NumberedDiffLine[]): SplitDiffRow[] {
+export function pairSplitRows(lines: readonly ParsedDiffLine[], start: number, end: number): SplitDiffRow[] {
   const rows: SplitDiffRow[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const cur = lines[i]!;
-    if (cur.line.kind === "del") {
-      const dels: NumberedDiffLine[] = [];
-      while (i < lines.length && lines[i]!.line.kind === "del") dels.push(lines[i++]!);
-      const adds: NumberedDiffLine[] = [];
-      while (i < lines.length && lines[i]!.line.kind === "add") adds.push(lines[i++]!);
-      const count = Math.max(dels.length, adds.length);
-      for (let k = 0; k < count; k++) {
-        rows.push({ left: dels[k] ?? null, right: adds[k] ?? null });
+  let i = start;
+  while (i < end) {
+    const line = lines[i]!;
+    if (line.kind === "del") {
+      let del = i;
+      while (i < end && lines[i]!.kind === "del") i++;
+      const addStart = i;
+      while (i < end && lines[i]!.kind === "add") i++;
+      for (let add = addStart; del < addStart || add < i; del++, add++) {
+        rows.push({ left: del < addStart ? lines[del]! : null, right: add < i ? lines[add]! : null });
       }
-    } else if (cur.line.kind === "add") {
-      rows.push({ left: null, right: cur });
-      i++;
     } else {
-      rows.push({ left: cur, right: cur });
+      rows.push({left: line.kind === "add" ? null : line, right: line});
       i++;
     }
   }
@@ -125,89 +92,54 @@ export function renderReviewLines(
     const contents = doc.createDocumentFragment();
     const highlightTargets: HighlightTarget[] = [];
 
+    function cell(line: ParsedDiffLine | null, number: number | null) {
+      const el = doc.createElement("div");
+      if (!line) {
+        el.className = "rsi-diff-cell rsi-diff-empty";
+        return el;
+      }
+      el.className = `rsi-diff-line rsi-diff-${line.kind}`;
+      if (mode === "split") el.classList.add("rsi-diff-cell");
+      if (number !== null) el.dataset.ln = String(number);
+      const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : line.kind === "context" ? " " : "";
+      const textNode = doc.createTextNode(prefix + line.text);
+      el.append(textNode);
+      if (lang !== "text" && line.kind !== "meta") {
+        highlightTargets.push({textNode, text:line.text, offset:prefix.length});
+      }
+      return el;
+    }
+
     for (let index = firstHunk; index < hunks.length && left > 0; index++) {
       const hunk = hunks[index]!;
       const take = Math.min(left, rowCount(hunk) - skip);
-      const section = doc.createElement("section");
-      section.className = "rsi-diff-hunk";
       const header = doc.createElement("div");
       header.className = "rsi-diff-header";
       header.textContent = hunk.header;
-      section.append(header);
+      contents.append(header);
       if (hunk.truncation === "line_too_long") {
         const warning = doc.createElement("div");
         warning.className = "rsi-diff-warn";
         warning.textContent = t("review.truncatedLine");
-        section.append(warning);
+        contents.append(warning);
       }
-      const numbered = numberHunkLines(hunk);
-      const slice = numbered.slice(skip, Math.min(skip + take, numbered.length));
+      const end = Math.min(skip + take, hunk.lines.length);
       const pre = doc.createElement("pre");
-      pre.className = mode === "split" ? "rsi-diff-lines is-split" : "rsi-diff-lines";
-
+      pre.className = "rsi-diff-lines";
       if (mode === "unified") {
-        for (const entry of slice) {
-          const { line } = entry;
-          const row = doc.createElement("div");
-          row.className = `rsi-diff-line rsi-diff-${line.kind}`;
-          const ln = entry.newLine ?? entry.oldLine;
-          if (ln !== null) row.dataset.ln = String(ln);
-          const prefix =
-            line.kind === "add" ? "+" : line.kind === "del" ? "-" : line.kind === "context" ? " " : "";
-          const textNode = doc.createTextNode(prefix + line.text);
-          row.append(textNode);
-          if (lang !== "text" && (line.kind === "add" || line.kind === "del" || line.kind === "context")) {
-            highlightTargets.push({ textNode, text: line.text, offset: prefix.length });
-          }
-          pre.append(row);
+        for (let i = skip; i < end; i++) {
+          const line = hunk.lines[i]!;
+          pre.append(cell(line, line.newLine ?? line.oldLine));
         }
       } else {
-        const splitRows = pairSplitRows(slice);
-        for (const pair of splitRows) {
+        for (const {left, right} of pairSplitRows(hunk.lines, skip, end)) {
           const row = doc.createElement("div");
           row.className = "rsi-diff-split-row";
-
-          const leftCell = doc.createElement("div");
-          if (pair.left) {
-            leftCell.className = `rsi-diff-line rsi-diff-cell rsi-diff-${pair.left.line.kind}`;
-            if (pair.left.oldLine !== null) leftCell.dataset.ln = String(pair.left.oldLine);
-            const pfx = pair.left.line.kind === "del" ? "-" : pair.left.line.kind === "context" ? " " : "";
-            const tn = doc.createTextNode(pfx + pair.left.line.text);
-            leftCell.append(tn);
-            if (
-              lang !== "text" &&
-              (pair.left.line.kind === "del" || pair.left.line.kind === "context")
-            ) {
-              highlightTargets.push({ textNode: tn, text: pair.left.line.text, offset: pfx.length });
-            }
-          } else {
-            leftCell.className = "rsi-diff-cell rsi-diff-empty";
-          }
-
-          const rightCell = doc.createElement("div");
-          if (pair.right) {
-            rightCell.className = `rsi-diff-line rsi-diff-cell rsi-diff-${pair.right.line.kind}`;
-            if (pair.right.newLine !== null) rightCell.dataset.ln = String(pair.right.newLine);
-            const pfx = pair.right.line.kind === "add" ? "+" : pair.right.line.kind === "context" ? " " : "";
-            const tn = doc.createTextNode(pfx + pair.right.line.text);
-            rightCell.append(tn);
-            if (
-              lang !== "text" &&
-              (pair.right.line.kind === "add" || pair.right.line.kind === "context")
-            ) {
-              highlightTargets.push({ textNode: tn, text: pair.right.line.text, offset: pfx.length });
-            }
-          } else {
-            rightCell.className = "rsi-diff-cell rsi-diff-empty";
-          }
-
-          row.append(leftCell, rightCell);
+          row.append(cell(left, left?.oldLine ?? null), cell(right, right?.newLine ?? null));
           pre.append(row);
         }
       }
-
-      section.append(pre);
-      contents.append(section);
+      contents.append(pre);
       left -= take;
       skip = 0;
     }

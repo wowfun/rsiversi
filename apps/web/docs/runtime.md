@@ -208,7 +208,10 @@ An empty comparison describes the captured changes in that interval.
 
 Large text comparisons can be browsed a page at a time, including a jump to
 any page. Each page retains the original hunk header, line order and text.
-Changing the displayed lines of an already loaded file is local to the pane.
+The streaming parser assigns source and destination line numbers once,
+including the positions consumed by truncated lines. Unified and split
+views read the selected page's lines directly. Paging and switching views
+do not renumber the hunk or fetch the file again.
 Widening an open drawer keeps its displayed page and keyboard focus.
 
 Multi-tab live terminals address `session/terminal-shells/1/read`,

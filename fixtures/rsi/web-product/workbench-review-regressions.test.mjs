@@ -1999,10 +1999,27 @@ window.__E2E__ = {
     assert(drawing.bodyElements < 500, JSON.stringify(drawing));
     const linePage = page.getByRole('spinbutton', {name:locale === 'en' ? 'Diff page' : '差异页码'});
     const lastPage = await linePage.getAttribute('max');
+    await page.evaluate(() => {
+      const fixture = window.__E2E__;
+      const hunk = fixture.controller.store.getSnapshot().reviewHunks[0];
+      fixture.offPageReads = 0;
+      hunk.lines = new Proxy(hunk.lines, {
+        get(lines, key) {
+          if (typeof key === "string" && Number(key) < 9984) fixture.offPageReads++;
+          return lines[key];
+        },
+      });
+    });
     await linePage.fill(lastPage);
     await linePage.press('Enter');
     await diffRow.filter({hasText:/^\+line 10000$/}).waitFor();
     assert(await linePage.evaluate(el=>el===document.activeElement));
+    for (const mode of ["split","unified"]) {
+      await page.locator(`[data-diff-mode="${mode}"]`).click();
+      assert.equal(await diffRow.last().getAttribute("data-ln"),"10000");
+    }
+    const offPageReads = await page.evaluate(() => window.__E2E__.offPageReads);
+    assert.equal(offPageReads,0,"last page read lines from earlier pages");
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(call=>call.req?.operation === "diff").length), drawing.diffReads);
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-last-${locale}.png`)});
@@ -2041,6 +2058,8 @@ window.__E2E__ = {
     await diffRow.filter({hasText:/^\+fragment 97$/}).waitFor();
     const mountedNodes = await page.evaluate(() => document.body.querySelectorAll("*").length);
     assert(mountedNodes < 500, `mounted ${mountedNodes} elements for a page of short fragments`);
+    if (process.env.RSI_WEB_REPORT) await writeFile(join(process.env.RSI_WEB_REPORT, `review-fragments-${locale}.json`),
+      JSON.stringify({mountedNodes,offPageReads}));
 
     const expectedRemoteKey = createHash('sha256').update('ssh\0build\0/repo/a').digest('hex');
     await page.evaluate(() => { void window.__E2E__.controller.selectSession('remote-review'); });
