@@ -111,8 +111,12 @@ both native exports and the launcher are verified before publication.
 `fixture-dist` binds the document bundle identity to its captured build-family
 digest. This lets evidence fixtures verify the exact native/assets publication;
 it does not make that digest a production wire-compatibility requirement.
-Capture takes its initial file-identity observations as it selects the present
-Git paths. It reuses a regular file whose size and SHA-256 match the source.
+Capture selects present Git paths and records their initial file identities.
+Before copying, it clears obsolete inputs from its private staging tree,
+including leftovers from an interrupted build. The Web and Desktop generated
+directories stay separate. Cleanup stays under the selected cache and rejects
+redirected staging directories and source parent links. Capture reuses
+a regular file whose size and bytes match the source.
 Only new or changed contents need a temporary file for atomic replacement.
 The final verification still checks the checkout against the captured bytes.
 Before compilation and publication, the verifier walks the captured tree and

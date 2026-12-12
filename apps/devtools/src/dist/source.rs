@@ -11,7 +11,7 @@ const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 // Outputs created inside the capture by the paired Web/Desktop stages.
 const GENERATED: [&str; 2] = ["apps/web/node_modules", "apps/desktop/gen"];
 
-pub(super) fn capture(root: &Path, destination: &Path, previous: Option<&Value>) -> Result<Value> {
+pub(super) fn capture(root: &Path, destination: &Path) -> Result<Value> {
     let result = std::process::Command::new("git")
         .args([
             "ls-files",
@@ -26,13 +26,12 @@ pub(super) fn capture(root: &Path, destination: &Path, previous: Option<&Value>)
         return Err("source publication requires a Git checkout".into());
     }
     let paths = String::from_utf8(result.stdout)?;
-    capture_names(root, destination, paths.split_terminator('\0'), previous)
+    capture_names(root, destination, paths.split_terminator('\0'))
 }
 fn capture_names<'a>(
     root: &Path,
     destination: &Path,
     names: impl IntoIterator<Item = &'a str>,
-    previous: Option<&Value>,
 ) -> Result<Value> {
     let root = root.canonicalize()?;
     fs::create_dir_all(destination)?;
@@ -52,20 +51,10 @@ fn capture_names<'a>(
             Err(error) => return Err(error.into()),
         }
     }
+    remove_obsolete(destination, &stamps)?;
     let mut verified_sources = BTreeSet::new();
     let mut verified_targets = BTreeSet::new();
-    if let Some(previous) = previous.and_then(Value::as_object) {
-        for name in previous.keys().filter(|n| !stamps.contains_key(n.as_str())) {
-            valid_name(name)?;
-            parents(destination, name, &mut verified_targets)?;
-            let path = destination.join(name);
-            if fs::symlink_metadata(&path).is_ok() {
-                writable(&path)?;
-                fs::remove_file(path)?;
-            }
-        }
-    }
-    let mut records = BTreeMap::new();
+    let mut records = serde_json::Map::new();
     for (&name, expected) in &stamps {
         let path = root.join(name);
         let target = destination.join(name);
@@ -102,7 +91,7 @@ fn capture_names<'a>(
                     }
                 }
             }
-            records.insert(name, json!({"kind":"symlink","target":link}));
+            records.insert(name.to_owned(), json!({"kind":"symlink","target":link}));
         } else if before.is_file() {
             if before.len() > MAX_SOURCE_BYTES {
                 return Err(format!("source file exceeds 64 MiB: {name}").into());
@@ -122,7 +111,7 @@ fn capture_names<'a>(
                 )?;
             }
             records.insert(
-                name,
+                name.to_owned(),
                 json!({"kind":"file","sha256":digest,"bytes":bytes,"executable":executable}),
             );
         } else {
@@ -139,7 +128,7 @@ fn capture_names<'a>(
             return Err(format!("source bytes changed during capture: {name}").into());
         }
     }
-    Ok(serde_json::to_value(records)?)
+    Ok(Value::Object(records))
 }
 fn copy_source(input: &mut (impl Read + Seek), size: u64, target: &Path) -> Result<(String, u64)> {
     if fs::symlink_metadata(target).is_ok_and(|info| info.is_file() && info.len() == size)
@@ -387,10 +376,32 @@ pub(super) fn executable(path: &Path) -> Result<()> {
     let _ = path;
     Ok(())
 }
-pub(super) fn verify(root: &Path, records: &Value) -> Result<()> {
-    let records = records.as_object().ok_or("invalid capture records")?;
+fn remove_obsolete<T>(destination: &Path, stamps: &BTreeMap<&str, T>) -> Result<()> {
+    walk_inputs(destination, |name, path, kind| {
+        if stamps.contains_key(name) {
+            return Ok(());
+        }
+        if kind.is_symlink() {
+            let prefix = format!("{name}/");
+            if stamps
+                .range(prefix.as_str()..)
+                .next()
+                .is_some_and(|(next, _)| next.starts_with(&prefix))
+            {
+                return Err("capture parent must be an ordinary directory".into());
+            }
+        }
+        #[cfg(windows)]
+        writable(path)?;
+        fs::remove_file(path)?;
+        Ok(())
+    })
+}
+fn walk_inputs(
+    root: &Path,
+    mut visit: impl FnMut(&str, &Path, fs::FileType) -> Result<()>,
+) -> Result<()> {
     let mut directories = vec![root.to_owned()];
-    let mut verified = 0;
     while let Some(directory) = directories.pop() {
         if !fs::symlink_metadata(&directory)?.is_dir() {
             return Err(format!("captured directory changed: {}", directory.display()).into());
@@ -413,36 +424,45 @@ pub(super) fn verify(root: &Path, records: &Value) -> Result<()> {
                 }
                 continue;
             }
-            let record = records
-                .get(name)
-                .ok_or_else(|| format!("uncaptured source added: {name}"))?;
-            if record["kind"] == "symlink" {
-                if !kind.is_symlink()
-                    || fs::read_link(&path)?
-                        != Path::new(record["target"].as_str().ok_or("missing link target")?)
-                {
-                    return Err(format!("captured symlink changed: {name}").into());
-                }
-            } else {
-                if !kind.is_file() || hash_file(&path)? != record["sha256"] {
-                    return Err(format!("captured source bytes changed: {name}").into());
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let expected = if record["executable"] == true {
-                        0o555
-                    } else {
-                        0o444
-                    };
-                    if entry.metadata()?.permissions().mode() & 0o777 != expected {
-                        return Err(format!("captured source mode changed: {name}").into());
-                    }
-                }
-            }
-            verified += 1;
+            visit(name, &path, kind)?;
         }
     }
+    Ok(())
+}
+pub(super) fn verify(root: &Path, records: &Value) -> Result<()> {
+    let records = records.as_object().ok_or("invalid capture records")?;
+    let mut verified = 0;
+    walk_inputs(root, |name, path, kind| {
+        let record = records
+            .get(name)
+            .ok_or_else(|| format!("uncaptured source added: {name}"))?;
+        if record["kind"] == "symlink" {
+            if !kind.is_symlink()
+                || fs::read_link(path)?
+                    != Path::new(record["target"].as_str().ok_or("missing link target")?)
+            {
+                return Err(format!("captured symlink changed: {name}").into());
+            }
+        } else {
+            if !kind.is_file() || hash_file(path)? != record["sha256"] {
+                return Err(format!("captured source bytes changed: {name}").into());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let expected = if record["executable"] == true {
+                    0o555
+                } else {
+                    0o444
+                };
+                if fs::symlink_metadata(path)?.permissions().mode() & 0o777 != expected {
+                    return Err(format!("captured source mode changed: {name}").into());
+                }
+            }
+        }
+        verified += 1;
+        Ok(())
+    })?;
     if verified != records.len() {
         return Err(format!(
             "captured sources missing: verified {verified} of {}",
@@ -491,7 +511,7 @@ mod tests {
         let file = input.join(&relative);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, b"fixture").unwrap();
-        let records = capture_names(&input, &output, [relative.as_str()], None).unwrap();
+        let records = capture_names(&input, &output, [relative.as_str()]).unwrap();
         verify(&output, &records).unwrap();
         assert_eq!(fs::read(output.join(relative)).unwrap(), b"fixture");
     }
@@ -507,7 +527,7 @@ mod tests {
             .set_len(64 * 1024 * 1024 + 1)
             .unwrap();
         fs::write(output.join("large"), b"previous").unwrap();
-        let error = capture_names(&input, &output, ["large"], None).unwrap_err();
+        let error = capture_names(&input, &output, ["large"]).unwrap_err();
         assert!(error.to_string().contains("64 MiB"), "{error}");
         assert_eq!(fs::read(output.join("large")).unwrap(), b"previous");
     }
@@ -641,15 +661,30 @@ mod tests {
             let path = root.path().join(&name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, b"source").unwrap();
-            let error = capture_names(
-                root.path(),
-                &root.path().join("capture"),
-                [name.as_str()],
-                None,
-            )
-            .unwrap_err();
+            let error = capture_names(root.path(), &root.path().join("capture"), [name.as_str()])
+                .unwrap_err();
             assert!(error.to_string().contains("reserved generated directory"));
         }
+    }
+    #[test]
+    fn fresh_capture_discards_interrupted_inputs_but_rejects_later_additions() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("input");
+        let out = t.path().join("output");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("keep"), b"present").unwrap();
+        fs::create_dir_all(out.join("unpublished")).unwrap();
+        let orphan = out.join("unpublished/old.json");
+        fs::write(&orphan, b"stale").unwrap();
+        let generated = out.join("apps/desktop/gen/asset");
+        fs::create_dir_all(generated.parent().unwrap()).unwrap();
+        fs::write(&generated, b"generated").unwrap();
+        let records = capture_names(&root, &out, ["keep"]).unwrap();
+        assert!(!orphan.exists());
+        assert_eq!(fs::read(generated).unwrap(), b"generated");
+        verify(&out, &records).unwrap();
+        fs::write(orphan, b"added").unwrap();
+        assert!(verify(&out, &records).is_err());
     }
     #[test]
     fn capture_preserves_dirty_bytes_reuses_unchanged_files_and_rejects_new_inputs() {
@@ -659,9 +694,9 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(root.join("keep"), b"dirty\0bytes").unwrap();
         fs::write(root.join("removed"), b"old").unwrap();
-        let first = capture_names(&root, &out, ["keep", "removed"], None).unwrap();
+        capture_names(&root, &out, ["keep", "removed"]).unwrap();
         let time = fs::metadata(out.join("keep")).unwrap().modified().unwrap();
-        let second = capture_names(&root, &out, ["keep"], Some(&first)).unwrap();
+        let second = capture_names(&root, &out, ["keep"]).unwrap();
         assert_eq!(
             fs::metadata(out.join("keep")).unwrap().modified().unwrap(),
             time
@@ -684,7 +719,7 @@ mod tests {
         fs::create_dir(&input).unwrap();
         let name = r"sub\file";
         fs::write(input.join(name), "literal").unwrap();
-        let records = capture_names(&input, &output, [name], None).unwrap();
+        let records = capture_names(&input, &output, [name]).unwrap();
         verify(&output, &records).unwrap();
         fs::create_dir(output.join("sub")).unwrap();
         fs::rename(output.join(name), output.join("sub/file")).unwrap();
@@ -699,7 +734,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         fs::write(t.path().join("outside"), b"no").unwrap();
         std::os::unix::fs::symlink("../outside", root.join("escape")).unwrap();
-        assert!(capture_names(&root, &t.path().join("output"), ["escape"], None).is_err());
+        assert!(capture_names(&root, &t.path().join("output"), ["escape"]).is_err());
     }
     #[test]
     fn captures_git_dirty_and_untracked_sources_but_not_ignored_build_output() {
@@ -723,12 +758,12 @@ mod tests {
         fs::write(root.join("deleted"), "removed from working tree").unwrap();
         git(&["add", "."]);
         let out = t.path().join("output");
-        let before = capture(&root, &out, None).unwrap();
+        capture(&root, &out).unwrap();
         fs::remove_file(root.join("deleted")).unwrap();
         fs::write(root.join("tracked"), "dirty").unwrap();
         fs::write(root.join("new"), "untracked").unwrap();
         fs::write(root.join("ignored"), "build").unwrap();
-        let files = capture(&root, &out, Some(&before)).unwrap();
+        let files = capture(&root, &out).unwrap();
         assert_eq!(fs::read_to_string(out.join("tracked")).unwrap(), "dirty");
         assert_eq!(fs::read_to_string(out.join("new")).unwrap(), "untracked");
         assert!(!out.join("ignored").exists());
@@ -755,7 +790,7 @@ mod tests {
         symlink(&root, &alias).unwrap();
         let out = t.path().join("output");
         let names = ["sub/run", "alias", "missing"];
-        let files = capture_names(&alias, &out, names, None).unwrap();
+        let files = capture_names(&alias, &out, names).unwrap();
         verify(&out, &files).unwrap();
         assert_eq!(
             fs::read_link(out.join("alias")).unwrap(),
@@ -765,7 +800,7 @@ mod tests {
         assert!(verify(&out, &files).is_err());
         fs::rename(out.join("sub"), out.join("old")).unwrap();
         symlink(root.join("sub"), out.join("sub")).unwrap();
-        assert!(capture_names(&root, &out, names, Some(&files)).is_err());
+        assert!(capture_names(&root, &out, names).is_err());
         assert!(verify(&out, &files).is_err());
         assert_eq!(fs::read_to_string(root.join("sub/run")).unwrap(), "script");
     }

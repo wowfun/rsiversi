@@ -355,6 +355,17 @@ fn hash_file(path: &Path) -> Result<String> {
         }
     }
 }
+fn capture_workspace(cache: &Path, kind: Kind) -> Result<PathBuf> {
+    let build = cache.join("build");
+    let work = build.join(kind.name());
+    for dir in [&build, &work] {
+        fs::create_dir_all(dir)?;
+        if !fs::symlink_metadata(dir)?.is_dir() {
+            return Err("fixture staging requires ordinary directories".into());
+        }
+    }
+    Ok(work)
+}
 #[allow(clippy::too_many_lines)] // One ordered producer binds captured source, toolchains, compilation and receipt before publication.
 fn build(
     root: &Path,
@@ -363,23 +374,11 @@ fn build(
     options: &Options,
     managed: bool,
 ) -> Result<String> {
-    let work = cache.join("build").join(options.kind.name());
+    let work = capture_workspace(cache, options.kind)?;
     let captured = work.join("source");
-    fs::create_dir_all(&work)?;
     let manifest_path = work.join("build-family.json");
-    let previous = match read_manifest(&manifest_path) {
-        Ok(value) => value,
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            Value::Null
-        }
-        Err(error) => return Err(error),
-    };
     let capture = Stage::new("Capture and verify source");
-    let files = source::capture(root, &captured, previous.get("files"))?;
+    let files = source::capture(root, &captured)?;
     capture.complete();
     let profile = if options.debug { "debug" } else { "release" };
     let mut runner = Runner::new(
@@ -867,6 +866,15 @@ mod tests {
             publication::current(cache).unwrap().as_deref(),
             Some("00000000000000000003")
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn capture_rejects_redirected_staging_before_preparing_children() {
+        let cache = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), cache.path().join("build")).unwrap();
+        assert!(capture_workspace(cache.path(), Kind::Web).is_err());
+        assert!(!outside.path().join("web").exists());
     }
     #[test]
     fn cached_manifests_are_bounded_before_json_admission() {
