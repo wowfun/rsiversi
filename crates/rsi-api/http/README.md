@@ -318,7 +318,9 @@ without extra discovery round trips. When `BrowserSessionBootstrap` is attached
 and a `GET /` (or `GET /index.html`) request carries a valid, non-revoked browser
 device cookie passing `application_device` Fetch Metadata checks, the listener
 returns the authenticated single-document HTML under `Cache-Control: private, no-store`
-and `Vary: Cookie`; otherwise `GET /` serves the public unauthenticated asset
+and `Vary: Cookie`. The root has one inert JSON payload with the preferences
+and manifest. Only a fixed light or dark theme is projected onto the HTML tag
+for first paint. Otherwise `GET /` serves the public unauthenticated asset
 (`Cache-Control: no-store`, `Vary: Cookie`) without returning `401` or disclosing
 private state. Bearer
 credentials and expected-device mismatches are rejected. A ticket can replace an

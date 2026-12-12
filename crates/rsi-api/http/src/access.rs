@@ -322,25 +322,30 @@ impl Access {
     }
 }
 
-pub(crate) fn bootstrap_json(
-    endpoint: &rsi_api_protocol::EndpointId,
-    device_id: &DeviceId,
-    epoch: &rsi_api_protocol::HostEpoch,
-    extra: Option<&crate::BrowserBootstrapData>,
-) -> serde_json::Value {
-    let mut obj = serde_json::Map::new();
-    obj.insert("endpoint_id".into(), serde_json::json!(endpoint));
-    obj.insert("device_id".into(), serde_json::json!(device_id));
-    obj.insert("host_epoch".into(), serde_json::json!(epoch));
-    if let Some(extra) = extra {
-        if let Some(prefs) = &extra.profile_preferences {
-            obj.insert("profile_preferences".into(), prefs.clone());
-        }
-        if let Some(manifest) = &extra.boot_manifest {
-            obj.insert("boot_manifest".into(), manifest.clone());
-        }
+#[derive(serde::Serialize)]
+pub(crate) struct BootstrapPayload<'a> {
+    endpoint_id: &'a rsi_api_protocol::EndpointId,
+    device_id: &'a DeviceId,
+    host_epoch: &'a rsi_api_protocol::HostEpoch,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_preferences: Option<&'a serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    boot_manifest: Option<&'a serde_json::Value>,
+}
+
+pub(crate) fn bootstrap_json<'a>(
+    endpoint_id: &'a rsi_api_protocol::EndpointId,
+    device_id: &'a DeviceId,
+    host_epoch: &'a rsi_api_protocol::HostEpoch,
+    extra: Option<&'a crate::BrowserBootstrapData>,
+) -> BootstrapPayload<'a> {
+    BootstrapPayload {
+        endpoint_id,
+        device_id,
+        host_epoch,
+        profile_preferences: extra.and_then(|data| data.profile_preferences.as_ref()),
+        boot_manifest: extra.and_then(|data| data.boot_manifest.as_ref()),
     }
-    serde_json::Value::Object(obj)
 }
 
 fn authenticate_token(

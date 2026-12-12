@@ -223,8 +223,22 @@ async fn single_document_boot_enforces_all_auth_modes_headers_escaping_and_cross
     assert_eq!(auth_doc.headers().get("vary").unwrap(), "Cookie");
     let auth_html = auth_doc.text().await.unwrap();
     assert!(auth_html.contains("data-theme=\"dark\""));
-    assert!(auth_html.contains("O&#39;Brien &amp; &lt;script>"));
-    assert!(auth_html.contains(r#"<script id="rsi-authenticated-bootstrap" type="application/json">"#));
+    assert!(!auth_html.contains("data-rsi-preferences"));
+    assert_eq!(auth_html.matches("O'Brien").count(), 1);
+    let embedded = auth_html
+        .split_once(r#"id="rsi-authenticated-bootstrap" type="application/json">"#)
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(embedded).unwrap(),
+        ticket_json
+    );
+    assert!(
+        auth_html.contains(r#"<script id="rsi-authenticated-bootstrap" type="application/json">"#)
+    );
     assert!(auth_html.contains(r"\u003c/script>"));
     assert!(!auth_html.contains("</script>alert"));
 

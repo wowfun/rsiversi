@@ -595,16 +595,14 @@ impl State {
                     Some(&extra),
                 );
                 let mut response = render_authenticated_root_document(
-                    asset,
+                    &asset,
                     request.headers(),
                     origin,
                     &payload,
-                    extra.profile_preferences.as_ref(),
                 )?;
-                response.headers_mut().insert(
-                    http::header::VARY,
-                    http::HeaderValue::from_static("Cookie"),
-                );
+                response
+                    .headers_mut()
+                    .insert(http::header::VARY, http::HeaderValue::from_static("Cookie"));
                 response
                     .extensions_mut()
                     .insert(crate::upstream::ApplicationCache(
@@ -797,12 +795,14 @@ pub(crate) fn full(bytes: Bytes) -> Body {
 }
 
 fn render_authenticated_root_document(
-    asset: crate::HttpAsset,
+    asset: &crate::HttpAsset,
     headers: &http::HeaderMap,
     origin: &str,
-    payload: &serde_json::Value,
-    profile_preferences: Option<&serde_json::Value>,
+    payload: &crate::access::BootstrapPayload<'_>,
 ) -> Result<Response<Body>> {
+    const SCRIPT_OPEN: &str =
+        r#"<script id="rsi-authenticated-bootstrap" type="application/json">"#;
+    const SCRIPT_CLOSE: &str = "</script>";
     if headers.contains_key("range") {
         return Err(ApiError::Invalid(
             "asset requests do not accept byte ranges".into(),
@@ -812,62 +812,40 @@ fn render_authenticated_root_document(
         .map_err(|_| ApiError::Backend("root document is not UTF-8".into()))?;
     let json = serde_json::to_string(payload)
         .map_err(|_| ApiError::Backend("bootstrap payload serialization failed".into()))?;
-    let escaped_json = if json.contains('<') {
-        json.replace('<', "\\u003c")
-    } else {
-        json
-    };
-    let mut html_attrs = String::new();
-    if let Some(prefs) = profile_preferences {
-        let prefs_json = serde_json::to_string(prefs)
-            .map_err(|_| ApiError::Backend("preferences serialization failed".into()))?;
-        html_attrs.push_str(" data-rsi-preferences='");
-        let mut start = 0;
-        for (idx, special) in prefs_json.match_indices(['&', '\'', '<']) {
-            html_attrs.push_str(&prefs_json[start..idx]);
-            html_attrs.push_str(match special {
-                "&" => "&amp;",
-                "'" => "&#39;",
-                _ => "&lt;",
-            });
-            start = idx + 1;
-        }
-        html_attrs.push_str(&prefs_json[start..]);
-        html_attrs.push('\'');
-        match prefs["value"]["appearance"]["theme"].as_str() {
-            Some("light") => html_attrs.push_str(" data-theme=\"light\""),
-            Some("dark") => html_attrs.push_str(" data-theme=\"dark\""),
-            _ => {}
-        }
-    }
-    const SCRIPT_OPEN: &str = r#"<script id="rsi-authenticated-bootstrap" type="application/json">"#;
-    const SCRIPT_CLOSE: &str = "</script>";
-    let mut rendered = String::with_capacity(
-        raw_html.len() + html_attrs.len() + SCRIPT_OPEN.len() + escaped_json.len() + SCRIPT_CLOSE.len(),
-    );
-    let mut cursor = 0;
-    if !html_attrs.is_empty()
-        && let Some(html_pos) = raw_html.find("<html")
+    let theme = match payload
+        .profile_preferences
+        .and_then(|prefs| prefs["value"]["appearance"]["theme"].as_str())
     {
-        let insert_at = html_pos + "<html".len();
-        rendered.push_str(&raw_html[cursor..insert_at]);
-        rendered.push_str(&html_attrs);
-        cursor = insert_at;
+        Some("light") => " data-theme=\"light\"",
+        Some("dark") => " data-theme=\"dark\"",
+        _ => "",
+    };
+    let mut rendered = String::with_capacity(
+        raw_html.len() + theme.len() + SCRIPT_OPEN.len() + json.len() + SCRIPT_CLOSE.len(),
+    );
+    let mut root = raw_html;
+    if !theme.is_empty()
+        && let Some((before, after)) = raw_html.split_once("<html")
+    {
+        rendered.push_str(before);
+        rendered.push_str("<html");
+        rendered.push_str(theme);
+        root = after;
     }
-    if let Some(head_end_rel) = raw_html[cursor..].find("</head>") {
-        let head_end = cursor + head_end_rel;
-        rendered.push_str(&raw_html[cursor..head_end]);
-        rendered.push_str(SCRIPT_OPEN);
-        rendered.push_str(&escaped_json);
-        rendered.push_str(SCRIPT_CLOSE);
-        rendered.push_str(&raw_html[head_end..]);
-    } else {
-        rendered.push_str(&raw_html[cursor..]);
-        rendered.push_str(SCRIPT_OPEN);
-        rendered.push_str(&escaped_json);
-        rendered.push_str(SCRIPT_CLOSE);
+    let (head, rest) = root.split_at(root.find("</head>").unwrap_or(root.len()));
+    rendered.push_str(head);
+    rendered.push_str(SCRIPT_OPEN);
+    // JSON string quoting does not escape the HTML script end tag.
+    let mut start = 0;
+    for (index, _) in json.match_indices('<') {
+        rendered.push_str(&json[start..index]);
+        rendered.push_str("\\u003c");
+        start = index + 1;
     }
-    let body_bytes = Bytes::from(rendered.into_bytes());
+    rendered.push_str(&json[start..]);
+    rendered.push_str(SCRIPT_CLOSE);
+    rendered.push_str(rest);
+    let body_bytes = Bytes::from(rendered);
     Ok(Response::builder()
         .status(200)
         .header("content-type", asset.kind.mime())

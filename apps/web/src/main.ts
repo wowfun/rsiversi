@@ -12,22 +12,9 @@ export interface WorkbenchBootPayload {
   boot_manifest?: WebBootManifest;
 }
 
-function applyBootPreferencesToDocument(doc: Document, prefs: ClientPreferenceSnapshot): void {
-  doc.documentElement.dataset.rsiPreferences = JSON.stringify(prefs);
-  const theme = (prefs as { value?: { appearance?: { theme?: unknown } } })?.value?.appearance?.theme;
-  if (theme === "light" || theme === "dark") {
-    doc.documentElement.dataset.theme = theme;
-  } else {
-    delete doc.documentElement.dataset.theme;
-  }
-}
-
 export async function bootOwnedWorkbench(bootstrap?: WorkbenchBootPayload | null): Promise<void> {
   if (typeof document === "undefined") return;
 
-  if (bootstrap?.profile_preferences) {
-    applyBootPreferencesToDocument(document, bootstrap.profile_preferences);
-  }
   const rawPrefs = document.documentElement.dataset.rsiPreferences;
   const bootPreferences =
     bootstrap?.profile_preferences ??

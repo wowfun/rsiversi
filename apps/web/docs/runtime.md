@@ -41,6 +41,9 @@ or explicitly continue with the existing session. When no `#rsi-launch=` ticket
 is present and `GET /` delivered an authenticated inline
 `<script id="rsi-authenticated-bootstrap" type="application/json">` payload,
 `app.js` adopts it directly and opens `/api/v2/mux` with zero pre-mux POSTs.
+The workbench reads this preference snapshot directly in memory. Standalone
+`/document/` carries its own snapshot in the document attribute. Neither
+entry path serializes a second copy in the DOM.
 Unauthenticated visits (including HTTPS) reveal the device-receipt login form;
 `POST /api/v2/login` returns the same bootstrap payload for in-place mounting at
 `/`. Local launch tickets are exchanged only on the HTTP loopback listener. A
