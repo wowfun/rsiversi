@@ -2,7 +2,7 @@ import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { systemPresetText, t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
 
-export const CONFIG_API = "rsi-configuration-api/9";
+export const CONFIG_API = "rsi-configuration-api/10";
 export const MODELS_API = "rsi-ai-models-api/3";
 export const SETTINGS_API = "rsi-settings-api/6";
 
@@ -170,13 +170,29 @@ export interface HostPluginPage {
 
 export const HOST_PLUGIN_PAGE_SIZE = 32;
 
-interface ProfileTarget {
+export interface ProfileTarget {
   root: string;
   profile: string;
   leaf: string;
 }
 
+export interface LeafPreview {
+  host_epoch: string;
+  target: ProfileTarget;
+  plugin: string;
+  digest: string;
+  previous_version: string;
+  previous_enabled: boolean;
+  enabled: boolean;
+  effective_enabled: boolean;
+}
+
+export type LeafOutcome =
+  | {state:"saved"; version: string | null; directory_synced: boolean; application: string}
+  | {state:"failed"; failure:{kind: string}};
+
 export interface ProfileCatalogPage {
+  selected: string | null;
   root: string | null;
   profiles: string[];
   leaves: Array<{
@@ -511,20 +527,27 @@ export class SetupController {
 
   readProfilePage(profile: string | null, after: string | null, signal: AbortSignal) {
     return this.mux.call<ProfileCatalogPage>(
-      `/api/v2/${CONFIG_API}/profile-leaves/catalog/3/read`, {profile, after}, signal,
+      `/api/v2/${CONFIG_API}/profile-leaves/catalog/4/read`, {profile, after}, signal,
     );
   }
 
-  async setProfileLeaf(target: ProfileTarget, enabled: boolean, signal: AbortSignal) {
-    const change = {kind: "enabled", enabled};
-    const prefix = `/api/v2/${CONFIG_API}/profile-leaves/`;
-    const {host_epoch, digest} = await this.mux.call<{host_epoch: string; digest: string}>(
-      prefix + "preview/3/read", {target, change}, signal,
+  previewProfileLeaf(target: ProfileTarget, enabled: boolean, signal: AbortSignal) {
+    return this.mux.call<LeafPreview>(
+      `/api/v2/${CONFIG_API}/profile-leaves/preview/4/read`, {target, change: {kind: "enabled", enabled}}, signal,
     );
-    const {outcome} = await this.mux.call<{outcome: {state: string; application?: string; failure?: {kind: string}}}>(
-      prefix + "commit/3/mutation", {target, change, host_epoch, digest}, signal,
+  }
+
+  async commitProfileLeaf({target, host_epoch, digest, enabled}: LeafPreview, signal?: AbortSignal) {
+    const {outcome} = await this.mux.call<{outcome: LeafOutcome}>(
+      `/api/v2/${CONFIG_API}/profile-leaves/commit/4/mutation`,
+      {target, change: {kind: "enabled", enabled}, host_epoch, digest}, signal,
     );
     return outcome;
+  }
+
+  async setProfileLeaf(target: ProfileTarget, enabled: boolean, signal: AbortSignal) {
+    const preview = await this.previewProfileLeaf(target, enabled, signal);
+    return this.commitProfileLeaf(preview, signal);
   }
 
   async refreshProviderSettings(): Promise<void> {

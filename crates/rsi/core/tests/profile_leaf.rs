@@ -158,6 +158,26 @@ async fn imported_leaf_uses_prepared_exact_json_root_override_without_rewriting_
     f.runtime.shutdown().await;
 }
 #[tokio::test]
+async fn repeated_toggles_do_not_accumulate_steps_or_erase_user_comments() {
+    for original in [
+        "format=1\n[[steps]]\nkind='plugin'\nid='target'\nplugin='fixture.validate'\n[[steps]]\nkind='patch'\ntarget='target'\nenabled = false # keep\n",
+        "format=1\nsteps=[{kind='plugin',id='target',plugin='fixture.validate'}, {kind='patch',target='target',enabled=false}] # keep\n",
+    ] {
+        let f = Fixture::new(original);
+        for enabled in [true, false, true] {
+            let edit = f.edit("target", HostLeafEdit::Enabled(enabled)).unwrap();
+            assert_eq!(edit.effective().leaves.len(), usize::from(enabled));
+            edit.commit_once().unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(&f.path).unwrap(),
+            original.replace("false", "true")
+        );
+        f.runtime.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn disabled_ancestors_and_non_leaf_targets_never_expand_edit_authority() {
     let f = Fixture::new(
         "format=1\n[[steps]]\nkind='group'\nid='disabled'\nenabled=false\n[[steps.nodes]]\nkind='plugin'\nid='target'\nplugin='fixture.validate'\n",

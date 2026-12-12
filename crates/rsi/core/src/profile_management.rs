@@ -212,13 +212,6 @@ struct State {
     document: Arc<GrantDocument>,
     gates: BTreeMap<Grant, Gate>,
 }
-struct Proposal {
-    preview: wire::Preview,
-    previous_digest: String,
-    host: Arc<rsi_host::Host>,
-    bytes: Vec<u8>,
-}
-
 pub(crate) struct Manager {
     source: Arc<source::Source>,
     context: Context,

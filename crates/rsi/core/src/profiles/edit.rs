@@ -2,7 +2,7 @@ use super::{
     ApplicationProfileId, HostProfileId, MAXIMUM_PROFILE_DOCUMENT_BYTES, ProfileCatalog,
     ProfileCatalogError, STANDARD_HOST_PROFILE, reject_builtin_target, reject_legacy_application,
 };
-use rsi_files_native_fs::open_absolute_directory_no_follow;
+use rsi_files_native_fs::{FileStamp, file_stamp, open_absolute_directory_no_follow};
 use rsi_host::{Host, HostProfileEditPreview};
 use sha2::{Digest as _, Sha256};
 use std::fs::File;
@@ -72,6 +72,8 @@ pub struct ProfileEditReceipt {
     pub path: PathBuf,
     /// Complete prospective source-program digest accepted by pure preview.
     pub source_digest: String,
+    /// Opaque source version if the published file generation could be observed.
+    pub version: Option<String>,
     /// Whether directory sync completed after successful atomic replacement.
     pub directory_synced: bool,
 }
@@ -85,6 +87,7 @@ pub struct ProfileEdit<'host> {
     #[cfg(windows)]
     directory_identity: [u8; 24],
     original: Vec<u8>,
+    original_stamp: FileStamp,
     proposed: Vec<u8>,
     effective: HostProfileEditPreview,
     review_digest: String,
@@ -151,12 +154,22 @@ impl<'host> ProfileEdit<'host> {
         }
         let parent = path.parent().ok_or(ProfileEditError::InvalidSource)?;
         let directory = open_edit_directory(parent)?;
+        let original = read_root(&directory, &path)?;
+        Self::review(host, path, directory, original, contents.to_vec())
+    }
+
+    fn review(
+        host: &'host Host,
+        path: PathBuf,
+        directory: EditDirectory,
+        original: RootFile,
+        proposed: Vec<u8>,
+    ) -> Result<Self, ProfileEditError> {
         #[cfg(windows)]
         let directory_identity = directory.version()?.identity;
-        let original = read_root(&directory, &path)?.0;
-        let effective = host.preview_file_edit(&path, contents)?;
+        let effective = host.preview_file_edit(&path, &proposed)?;
         let mut review = Sha256::new();
-        super::hash_component(&mut review, b"domain", b"rsi.profile.edit.v1");
+        super::hash_component(&mut review, b"domain", b"rsi.profile.edit.v2");
         super::hash_path(&mut review, b"path", &path);
         #[cfg(unix)]
         {
@@ -176,7 +189,8 @@ impl<'host> ProfileEdit<'host> {
         {
             super::hash_component(&mut review, b"directory-identity", &directory_identity);
         }
-        super::hash_component(&mut review, b"original", &sha256(&original));
+        super::hash_component(&mut review, b"original", &original.bytes);
+        hash_stamp(&mut review, &original.stamp);
         super::hash_component(
             &mut review,
             b"proposed",
@@ -189,8 +203,9 @@ impl<'host> ProfileEdit<'host> {
             directory,
             #[cfg(windows)]
             directory_identity,
-            original,
-            proposed: contents.to_vec(),
+            original: original.bytes,
+            original_stamp: original.stamp,
+            proposed,
             effective,
             review_digest: hex::encode(review.finalize()),
             prepared: false,
@@ -234,6 +249,10 @@ impl<'host> ProfileEdit<'host> {
         &self.path
     }
 
+    pub(crate) fn previous_version(&self, source_digest: &str) -> String {
+        source_version(source_digest, &self.original_stamp)
+    }
+
     /// Stable comparison key for the root, proposal and frozen composition, not a credential.
     pub fn review_digest(&self) -> &str {
         &self.review_digest
@@ -253,7 +272,11 @@ impl<'host> ProfileEdit<'host> {
             file.write_all(&self.proposed)?;
             file.sync_all()?;
         }
-        drop(staged.file.take());
+        #[cfg(windows)]
+        let staged_id = {
+            let file = staged.file.take().expect("staged file handle");
+            file_stamp(&file)?.file_id
+        };
         self.check_root()?;
         self.check_dependencies()?;
         let target_name = self
@@ -273,9 +296,18 @@ impl<'host> ProfileEdit<'host> {
         staged.published = true;
         // No fallible operation after publication may pretend the source was unwritten.
         let directory_synced = self.directory.sync_all().is_ok();
+        #[cfg(unix)]
+        let stamp = staged.file.as_ref().and_then(|file| file_stamp(file).ok());
+        #[cfg(windows)]
+        let stamp = open_root(&self.directory, &self.path)
+            .ok()
+            .and_then(|file| file_stamp(&file).ok())
+            .filter(|stamp| stamp.file_id == staged_id);
+        let digest = self.effective.proposed.source_digest();
         Ok(ProfileEditReceipt {
-            path: self.path.clone(),
-            source_digest: self.effective.proposed.source_digest().to_owned(),
+            path: self.path,
+            source_digest: digest.to_owned(),
+            version: stamp.map(|stamp| source_version(digest, &stamp)),
             directory_synced,
         })
     }
@@ -328,11 +360,11 @@ impl<'host> ProfileEdit<'host> {
                 return Err(ProfileEditError::Conflict);
             }
         }
-        let (bytes, mode) = read_root(&self.directory, &self.path)?;
-        if sha256(&bytes) != sha256(&self.original) {
+        let current = read_root(&self.directory, &self.path)?;
+        if current.stamp != self.original_stamp || current.bytes != self.original {
             return Err(ProfileEditError::Conflict);
         }
-        Ok(mode)
+        Ok(current.mode)
     }
 
     fn check_dependencies(&self) -> Result<(), ProfileEditError> {
@@ -386,8 +418,30 @@ fn strip_verbatim_disk_prefix(path: &Path) -> PathBuf {
     }
 }
 
+fn hash_stamp(hash: &mut Sha256, stamp: &FileStamp) {
+    hash.update(stamp.file_id);
+    for (secs, sub) in [stamp.modified, stamp.changed] {
+        hash.update(secs.to_le_bytes());
+        hash.update(sub.to_le_bytes());
+    }
+}
+
+fn source_version(digest: &str, stamp: &FileStamp) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"rsi.profile.version.v1\0");
+    hash.update(digest);
+    hash_stamp(&mut hash, stamp);
+    hex::encode(hash.finalize())
+}
+
+struct RootFile {
+    bytes: Vec<u8>,
+    stamp: FileStamp,
+    mode: u32,
+}
+
 #[cfg(unix)]
-pub(super) fn read_root(directory: &File, path: &Path) -> Result<(Vec<u8>, u32), ProfileEditError> {
+fn open_root(directory: &File, path: &Path) -> Result<File, ProfileEditError> {
     let name = path.file_name().ok_or(ProfileEditError::InvalidSource)?;
     let file = openat(
         directory,
@@ -395,60 +449,46 @@ pub(super) fn read_root(directory: &File, path: &Path) -> Result<(Vec<u8>, u32),
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
         Mode::empty(),
     )
-    .map(File::from)
     .map_err(std::io::Error::from)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(ProfileEditError::InvalidSource);
-    }
-    if metadata.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES as u64 {
-        return Err(ProfileEditError::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    file.take(MAXIMUM_PROFILE_DOCUMENT_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
-        return Err(ProfileEditError::TooLarge);
-    }
-    Ok((bytes, metadata.mode()))
+    Ok(file.into())
 }
 
 #[cfg(windows)]
-pub(super) fn read_root(
-    directory: &rsi_files_native_fs::Directory,
-    path: &Path,
-) -> Result<(Vec<u8>, u32), ProfileEditError> {
+fn open_root(directory: &EditDirectory, path: &Path) -> Result<File, ProfileEditError> {
     let name = Path::new(path.file_name().ok_or(ProfileEditError::InvalidSource)?);
-    match directory.child_kind(name) {
-        Ok(rsi_files_native_fs::EntryKind::File) => {}
-        Ok(_) => return Err(ProfileEditError::InvalidSource),
-        Err(error) if rsi_files_native_fs::is_link_rejection(&error) => {
-            return Err(ProfileEditError::InvalidSource);
+    rsi_files_native_fs::open_relative_file_no_follow(directory, name).map_err(|error| {
+        if rsi_files_native_fs::is_link_rejection(&error) {
+            ProfileEditError::InvalidSource
+        } else {
+            ProfileEditError::Io(error)
         }
-        Err(error) => return Err(ProfileEditError::Io(error)),
-    }
-    let file =
-        rsi_files_native_fs::open_relative_file_no_follow(directory, name).map_err(|error| {
-            if rsi_files_native_fs::is_link_rejection(&error) {
-                ProfileEditError::InvalidSource
-            } else {
-                ProfileEditError::Io(error)
-            }
-        })?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(ProfileEditError::InvalidSource);
-    }
-    if metadata.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES as u64 {
+    })
+}
+
+fn read_root(directory: &EditDirectory, path: &Path) -> Result<RootFile, ProfileEditError> {
+    let file = open_root(directory, path)?;
+    let stamp = file_stamp(&file).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            ProfileEditError::InvalidSource
+        } else {
+            ProfileEditError::Io(error)
+        }
+    })?;
+    if stamp.len > MAXIMUM_PROFILE_DOCUMENT_BYTES as u64 {
         return Err(ProfileEditError::TooLarge);
     }
-    let mut bytes = Vec::new();
+    #[cfg(unix)]
+    let mode = file.metadata()?.mode();
+    #[cfg(windows)]
+    let mode = 0;
+    let mut bytes =
+        Vec::with_capacity(usize::try_from(stamp.len).map_err(|_| ProfileEditError::TooLarge)?);
     file.take(MAXIMUM_PROFILE_DOCUMENT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
         return Err(ProfileEditError::TooLarge);
     }
-    Ok((bytes, 0))
+    Ok(RootFile { bytes, stamp, mode })
 }
 
 struct Staged<'directory> {

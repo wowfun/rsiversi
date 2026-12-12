@@ -152,7 +152,12 @@ The Plugins wire contract is v3. It includes an explicit target, asynchronous
 resident-generation lookup, health/watcher evidence and the typed last update
 attempt. Earlier versions are unsupported; in-tree clients use v3 together.
 
-Host Profile leaf management uses separate `profile-leaves` version 3 operations.
+Host Profile leaf management uses `profile-leaves` catalog, preview and commit
+v4. Grants and set-grant use v3. Catalog identifies the selected writable
+Host Profile when the running source belongs to the user catalog. A built-in,
+packaged or unrelated file supplies no editable selection.
+Catalog pages contain up to 64 profiles or leaves. The 128 KiB catalog
+reply limit accommodates all 64 bounded identities even with JSON escaping.
 Its exact root identity, user Profile, leaf and enable/disable/configuration
 operation require an explicit Local-issued scope grant for human clients, including
 a Local caller. Device callers also retain their existing configuration admission.
@@ -175,6 +180,13 @@ be explicitly reset or replaced with fresh state before startup; boot does not
 silently discard grants or migrate their authority.
 
 The source owner returns bounded redacted catalog metadata and stateless previews.
+Preview reports the opaque `previous_version` of the existing source. A
+successful commit reports the published `version` when the owner can observe
+it. Versions cover the effective source program and the exact root file
+generation, including a replacement that restores identical bytes. To undo
+an edit, match the saved version, plugin and target against a fresh preview
+of the inverse. Only submit that reviewed inverse. An absent version or a
+mismatch leaves the current source untouched.
 A preview binds original source, dependencies, the proposed change and the frozen
 catalog to one Host epoch and review digest. It retains no source, Host, permit or
 server ticket after the call. Commit supplies the target, literal change and review

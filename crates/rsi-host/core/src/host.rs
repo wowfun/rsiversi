@@ -245,6 +245,18 @@ impl Host {
         self.preview_program(ProfileProgram::from_file(path))
     }
 
+    /// Returns the redacted tree, including disabled nodes, after resolving enabled factories.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn snapshot_file(&self, path: impl Into<std::path::PathBuf>) -> Result<ProfileSnapshot> {
+        let program = self.configured_program(ProfileProgram::from_file(path));
+        let candidate = ProfileCompiler::new(self.environment.clone(), self.limits.profile.clone())
+            .compile(&program)?;
+        for leaf in candidate.leaves() {
+            self.catalog.resolve(leaf.plugin())?;
+        }
+        Ok(candidate.snapshot())
+    }
+
     /// Purely compiles and resolves one explicit immutable source program.
     pub fn preview_program(&self, program: ProfileProgram) -> Result<HostProfilePreview> {
         let program = self.configured_program(program);

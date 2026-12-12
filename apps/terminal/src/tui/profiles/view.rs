@@ -167,6 +167,7 @@ impl Ui {
             wire::Outcome::Saved {
                 directory_synced,
                 application,
+                ..
             } => format!(
                 "Source: saved\nDirectory synced: {directory_synced}\nRuntime at completion: {application:?}"
             ),

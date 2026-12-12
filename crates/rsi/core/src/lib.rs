@@ -269,6 +269,7 @@ impl RunningRsi {
         Self::start_service(
             composition,
             rsi_host::ProfileProgram::from_file(profile_path),
+            Some(profile_path),
             None,
             None,
         )
@@ -280,7 +281,14 @@ impl RunningRsi {
         composition: StandardComposition,
         profile: &HostProfileDocument,
     ) -> Result<Self> {
-        Self::start_service(composition, service_program(profile), None, None).await
+        Self::start_service(
+            composition,
+            service_program(profile),
+            profile.path.as_deref(),
+            None,
+            None,
+        )
+        .await
     }
 
     /// Boots a standard service subtree within the caller's application Runtime.
@@ -290,7 +298,14 @@ impl RunningRsi {
         profile: &HostProfileDocument,
         parent: &rsi_meta::Context,
     ) -> Result<Self> {
-        Self::start_service(composition, service_program(profile), None, Some(parent)).await
+        Self::start_service(
+            composition,
+            service_program(profile),
+            profile.path.as_deref(),
+            None,
+            Some(parent),
+        )
+        .await
     }
 
     #[cfg(any(target_os = "linux", windows))]
@@ -303,6 +318,7 @@ impl RunningRsi {
         Self::start_service(
             composition,
             service_program(profile),
+            profile.path.as_deref(),
             Some(launch_key.to_owned()),
             parent,
         )
@@ -312,9 +328,25 @@ impl RunningRsi {
     async fn start_service(
         mut composition: StandardComposition,
         program: rsi_host::ProfileProgram,
+        source: Option<&Path>,
         launch_key: Option<String>,
         parent: Option<&rsi_meta::Context>,
     ) -> Result<Self> {
+        composition.selected_profile = source.and_then(|path| {
+            let relative = path
+                .strip_prefix(
+                    composition
+                        .paths()
+                        .config()
+                        .join(profiles::HOST_PROFILE_DIRECTORY),
+                )
+                .ok()?;
+            if relative.file_name()? != profiles::HOST_PROFILE_FILE {
+                return None;
+            }
+            let id = relative.parent()?.to_str()?;
+            HostProfileId::new(id.to_owned()).ok()
+        });
         let program = program.with_watch_policy(composition.source_watch.clone());
         composition.agent_store_factory = rsi_agent_store_sqlite::SqliteStoreFactory::default();
         let (startup, ready) = tokio::sync::watch::channel(false);

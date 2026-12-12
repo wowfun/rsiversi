@@ -123,6 +123,7 @@ async fn decoded_mutation_metadata_cannot_claim_another_review_or_known_failure(
         target: target(),
         operation: ChangeKind::Disable,
         digest: "c".repeat(64),
+        previous_version: "e".repeat(64),
         source_digest: "d".repeat(64),
         plugin: "fixture.plugin".into(),
         previous_enabled: true,
@@ -140,6 +141,7 @@ async fn decoded_mutation_metadata_cannot_claim_another_review_or_known_failure(
             serde_json::to_value(ChangeResult {
                 preview: other,
                 outcome: Outcome::Saved {
+                    version: Some("b".repeat(64)),
                     directory_synced: true,
                     application: Application::Applied,
                 },
@@ -225,6 +227,48 @@ fn exact_configuration_and_closed_source_identity_are_bounded_before_use() {
     assert!(serde_json::from_value::<Target>(json!({"root":"a".repeat(64),"profile":"editable","leaf":"fixture.plugin","path":"secret"})).is_err());
 }
 #[test]
+fn a_full_page_of_escaped_leaf_identifiers_fits_the_catalog_reply() {
+    let epoch = HostEpoch::generate().unwrap();
+    let profile = "p".repeat(255);
+    let page = Catalog {
+        host_epoch: epoch.clone(),
+        principal: Principal::Local,
+        root: Some(target().root),
+        selected: Some(profile.clone()),
+        profiles: vec![],
+        leaves: (0..64)
+            .map(|n| Leaf {
+                target: Target {
+                    profile: profile.clone(),
+                    leaf: format!("{n:02}{}", "\\".repeat(254)),
+                    ..target()
+                },
+                plugin: "\"".repeat(256),
+                enabled: false,
+                effective_enabled: false,
+                allowed: vec![
+                    ChangeKind::Enable,
+                    ChangeKind::Disable,
+                    ChangeKind::Configuration,
+                ],
+            })
+            .collect(),
+        next: None,
+    };
+    page.validate(
+        &CatalogRequest {
+            profile: Some(profile),
+            after: None,
+        },
+        &epoch,
+    )
+    .unwrap();
+    let bytes = serde_json::to_vec(&page).unwrap().len();
+    assert!(bytes > 64 * 1024);
+    assert!(bytes <= Operation::Catalog.spec().maximum_response_bytes);
+}
+
+#[test]
 fn prepared_preview_and_catalog_reject_identity_confusion_without_rejecting_byte_limited_pages() {
     let epoch = HostEpoch::generate().unwrap();
     let mut preview = Preview {
@@ -232,6 +276,7 @@ fn prepared_preview_and_catalog_reject_identity_confusion_without_rejecting_byte
         target: target(),
         operation: ChangeKind::Disable,
         digest: "c".repeat(64),
+        previous_version: "e".repeat(64),
         source_digest: "d".repeat(64),
         plugin: "fixture.plugin".into(),
         previous_enabled: true,
@@ -239,6 +284,21 @@ fn prepared_preview_and_catalog_reject_identity_confusion_without_rejecting_byte
         effective_enabled: false,
     };
     preview.validate(&epoch).unwrap();
+    preview.previous_version.pop();
+    assert!(preview.validate(&epoch).is_err());
+    preview.previous_version.push('e');
+    for version in [None, Some("f".repeat(64)), Some(String::new())] {
+        let invalid = version.as_deref() == Some("");
+        let receipt = ChangeResult {
+            preview: preview.clone(),
+            outcome: Outcome::Saved {
+                version,
+                directory_synced: true,
+                application: Application::Pending,
+            },
+        };
+        assert_eq!(receipt.validate(&epoch).is_err(), invalid);
+    }
     preview.enabled = true;
     assert!(preview.validate(&epoch).is_err());
     preview.enabled = false;
@@ -265,6 +325,7 @@ fn prepared_preview_and_catalog_reject_identity_confusion_without_rejecting_byte
         host_epoch: epoch.clone(),
         principal: Principal::Local,
         root: Some(target().root),
+        selected: Some("editable".into()),
         profiles: vec![],
         leaves: vec![leaf.clone()],
         next: Some(leaf.target.leaf.clone()),

@@ -122,6 +122,7 @@ const SHIPPED_PRESET_REVISION: &str = env!("RSI_SHIPPED_PRESET_REVISION");
 #[derive(Clone, Debug)]
 pub struct StandardComposition {
     pub(crate) launch_service: Option<HostProfileDocument>,
+    pub(crate) selected_profile: Option<crate::HostProfileId>,
     pub(crate) source_watch: rsi_meta_profile::SourceWatchPolicy,
     pub(crate) host_launcher: Option<Arc<dyn crate::LocalHostLauncher>>,
     applications: crate::ApplicationCatalogMetadata,
@@ -864,6 +865,21 @@ impl StandardComposition {
     }
 
     #[cfg(unix)]
+    pub(crate) fn native_catalog_is_current(&self) -> crate::Result<bool> {
+        let Some(staging) = &self.native_staging else {
+            return Ok(true);
+        };
+        let current = staging
+            .manager
+            .catalog()
+            .map_err(|error| crate::RsiError::Boot(error.to_string()))?;
+        Ok(self
+            .native_catalog
+            .as_ref()
+            .is_some_and(|reviewed| reviewed.same_generation(&current)))
+    }
+
+    #[cfg(unix)]
     pub(crate) fn service_catalog_source(
         &self,
         launch_key: Option<String>,
@@ -923,6 +939,7 @@ impl StandardComposition {
         Self {
             applications,
             launch_service: None,
+            selected_profile: None,
             source_watch: false.into(),
             host_launcher: None,
             credential_store: Arc::new(FileSecretStore::with_trusted_root_alias(

@@ -207,7 +207,7 @@ const mockMux = {
           : resolve({target:req.target, body:accepted});
       });
     }
-    if (path.endsWith("/profile-leaves/catalog/3/read")) {
+    if (path.endsWith("/profile-leaves/catalog/4/read")) {
       const page = {root:wsA, host_epoch:"catalog-epoch", profiles:[], leaves:[], next:null};
       if (!req.profile) {
         page.profiles = req.after ? ["omega"] : ["alpha", "beta"];
@@ -222,8 +222,12 @@ const mockMux = {
       }
       return page;
     }
-    if (path.endsWith("/profile-leaves/preview/3/read")) return {digest:shaV1, host_epoch:"preview-epoch"};
-    if (path.endsWith("/profile-leaves/commit/3/mutation")) {
+    if (path.endsWith("/profile-leaves/preview/4/read")) return {
+      target:req.target, plugin:"rsi.fixture", digest:shaV1, previous_version:shaV1,
+      host_epoch:"preview-epoch", previous_enabled:!req.change.enabled,
+      enabled:req.change.enabled, effective_enabled:req.change.enabled,
+    };
+    if (path.endsWith("/profile-leaves/commit/4/mutation")) {
       window.__E2E__.savedLeaf = req.target.leaf;
       return {outcome:{state:"saved", application:"applied", directory_synced:true}};
     }

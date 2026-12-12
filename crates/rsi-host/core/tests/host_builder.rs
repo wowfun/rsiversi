@@ -476,7 +476,9 @@ fn edit_preview_resolves_the_frozen_catalog_and_can_repair_invalid_source_withou
     let host = builder.build().unwrap();
     let preview = host.preview_file_edit(&path, after).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert!(preview.previous.is_some());
+    let current = host.snapshot_file(&path).unwrap();
+    assert_eq!(preview.previous.as_ref(), Some(&current));
+    assert!(current.nodes().is_empty());
     assert_eq!(preview.proposed.nodes()[0].id(), "leaf");
     assert_eq!(preview.changes.as_ref().unwrap()[0].id, "leaf");
     assert_eq!(preview.leaves[0].plugin_id, "test.preview");
@@ -498,6 +500,14 @@ fn edit_preview_resolves_the_frozen_catalog_and_can_repair_invalid_source_withou
         .unwrap()
         .replace("test.preview", "unknown");
     assert!(host.preview_file_edit(&path, unknown.as_bytes()).is_err());
+    std::fs::write(&path, &unknown).unwrap();
+    assert!(host.snapshot_file(&path).is_err());
+    std::fs::write(
+        &path,
+        unknown.replace("id = 'leaf'", "id = 'leaf'\nenabled = false"),
+    )
+    .unwrap();
+    assert!(!host.snapshot_file(&path).unwrap().nodes()[0].enabled());
 }
 
 #[tokio::test]

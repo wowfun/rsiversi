@@ -1,4 +1,4 @@
-use super::{Arc, Failure, Manager, Principal, Proposal, Reply, wire};
+use super::{Failure, Manager, Principal, Reply, wire};
 use crate::{HostLeafEdit, HostProfileId, ProfileCatalog, ProfileEditError, StandardComposition};
 use rsi_api_protocol::ApiError;
 use rsi_meta_profile::{ProfileControlContract, ProfileHealth, ProfileInstanceState, SnapshotNode};
@@ -58,19 +58,17 @@ impl Source {
         }
         Ok(())
     }
-    fn host(&self) -> Result<Arc<rsi_host::Host>, Failure> {
-        #[cfg_attr(not(unix), allow(unused_mut))]
-        let mut composition = self.composition.clone();
+    fn composition(&self) -> Result<std::borrow::Cow<'_, StandardComposition>, Failure> {
         #[cfg(unix)]
-        if let Some(staging) = composition.native_staging() {
-            composition = composition
+        if let Some(staging) = self.composition.native_staging() {
+            return self
+                .composition
+                .clone()
                 .with_native_staging(staging)
-                .map_err(|_| Failure::Source)?;
+                .map(std::borrow::Cow::Owned)
+                .map_err(|_| Failure::Source);
         }
-        composition
-            .preview_service(self.local_api.as_deref())
-            .map(Arc::new)
-            .map_err(|_| Failure::Source)
+        Ok(std::borrow::Cow::Borrowed(&self.composition))
     }
     fn catalog(
         &self,
@@ -82,6 +80,10 @@ impl Source {
         let mut result = wire::Catalog {
             host_epoch: epoch,
             principal,
+            selected: root
+                .as_ref()
+                .and(self.composition.selected_profile.as_ref())
+                .map(|id| id.as_str().to_owned()),
             root,
             profiles: vec![],
             leaves: vec![],
@@ -92,45 +94,33 @@ impl Source {
         };
         if let Some(profile) = &request.profile {
             let id = HostProfileId::new(profile.clone()).map_err(|_| Failure::Source)?;
-            let host = self.host()?;
-            let bytes = self.catalog.host_edit_source(&id).map_err(failure)?;
-            let edit = self
-                .catalog
-                .preview_host_edit(&host, &id, &bytes)
-                .map_err(failure)?;
-            leaves(
-                edit.effective().proposed.nodes(),
-                true,
-                root,
-                profile,
-                &mut result.leaves,
-            );
-            result
-                .leaves
-                .sort_by(|a, b| a.target.leaf.cmp(&b.target.leaf));
-            result.leaves.retain(|leaf| {
-                request
-                    .after
-                    .as_ref()
-                    .is_none_or(|after| &leaf.target.leaf > after)
-            });
-            let mut bytes = 1024;
-            let count = result
-                .leaves
-                .iter()
-                .take(64)
-                .take_while(|leaf| {
-                    bytes += serde_json::to_vec(leaf).expect("typed leaf").len() + 64;
-                    bytes <= 60 * 1024
-                })
-                .count();
-            if result.leaves.len() > count {
-                result.next = result
-                    .leaves
-                    .get(count.saturating_sub(1))
-                    .map(|leaf| leaf.target.leaf.clone());
+            let host = self
+                .composition()?
+                .preview_service(self.local_api.as_deref())
+                .map_err(|_| Failure::Source)?;
+            let snapshot = self.catalog.host_snapshot(&host, &id).map_err(failure)?;
+            let after = request.after.as_deref().unwrap_or_default();
+            let mut rows = vec![];
+            leaves(snapshot.nodes(), true, after, &mut rows);
+            rows.sort_unstable_by_key(|(node, _)| node.id());
+            if rows.len() > 64 {
+                rows.truncate(64);
+                result.next = rows.last().map(|(node, _)| node.id().into());
             }
-            result.leaves.truncate(count);
+            result.leaves = rows
+                .into_iter()
+                .map(|(node, effective_enabled)| wire::Leaf {
+                    target: wire::Target {
+                        root: root.clone(),
+                        profile: profile.clone(),
+                        leaf: node.id().into(),
+                    },
+                    plugin: node.plugin().expect("selected leaf").as_str().into(),
+                    enabled: node.enabled(),
+                    effective_enabled,
+                    allowed: vec![],
+                })
+                .collect();
         } else {
             result.profiles = self
                 .catalog
@@ -149,14 +139,22 @@ impl Source {
         self.require_root(root)?;
         Ok(result)
     }
-    fn prepare(
+    fn with_edit<T>(
         &self,
         epoch: rsi_api_protocol::HostEpoch,
         runtime: &rsi_meta::Runtime,
-        request: &wire::PreviewRequest,
-    ) -> Result<Proposal, Failure> {
+        request: wire::PreviewRequest,
+        review: impl FnOnce(
+            wire::Preview,
+            crate::ProfileEdit<'_>,
+            &StandardComposition,
+        ) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
         self.require_root(&request.target.root)?;
-        let host = self.host()?;
+        let composition = self.composition()?;
+        let host = composition
+            .preview_service(self.local_api.as_deref())
+            .map_err(|_| Failure::Source)?;
         let id = HostProfileId::new(request.target.profile.clone()).map_err(|_| Failure::Source)?;
         let change = match &request.change {
             wire::Change::Enabled { enabled } => HostLeafEdit::Enabled(*enabled),
@@ -171,101 +169,37 @@ impl Source {
             .previous
             .as_ref()
             .ok_or(Failure::Conflict)?;
-        let mut before = vec![];
-        leaves(
-            previous.nodes(),
-            true,
-            &request.target.root,
-            &request.target.profile,
-            &mut before,
-        );
-        let mut after = vec![];
-        leaves(
-            edit.effective().proposed.nodes(),
-            true,
-            &request.target.root,
-            &request.target.profile,
-            &mut after,
-        );
-        let before = before
-            .iter()
-            .find(|leaf| leaf.target == request.target)
-            .ok_or(Failure::NotLeaf)?;
-        let after = after
-            .iter()
-            .find(|leaf| leaf.target == request.target)
+        let (before, after, effective_enabled) = edit
+            .leaf_states(&request.target.leaf)
             .ok_or(Failure::NotLeaf)?;
         let preview = wire::Preview {
             host_epoch: epoch,
-            target: request.target.clone(),
+            target: request.target,
             operation: request.change.kind(),
             digest: edit.review_digest().into(),
+            previous_version: edit.previous_version(previous.source_digest()),
             source_digest: edit.effective().proposed.source_digest().into(),
-            plugin: after.plugin.clone(),
-            previous_enabled: before.enabled,
-            enabled: after.enabled,
-            effective_enabled: after.effective_enabled,
+            plugin: after.plugin().ok_or(Failure::NotLeaf)?.as_str().into(),
+            previous_enabled: before.enabled(),
+            enabled: after.enabled(),
+            effective_enabled,
         };
-        self.require_root(&request.target.root)?;
-        let previous_digest = previous.source_digest().to_owned();
-        let bytes = edit.proposed_source().to_vec();
-        drop(edit);
-        Ok(Proposal {
-            preview,
-            previous_digest,
-            host,
-            bytes,
-        })
-    }
-    fn publish(&self, proposal: Proposal) -> Result<crate::ProfileEditReceipt, Failure> {
-        self.require_root(&proposal.preview.target.root)?;
-        if self
-            .host()?
-            .composition_digest()
-            .map_err(|_| Failure::Source)?
-            != proposal
-                .host
-                .composition_digest()
-                .map_err(|_| Failure::Source)?
-        {
-            return Err(Failure::Conflict);
-        }
-        let id =
-            HostProfileId::new(proposal.preview.target.profile).map_err(|_| Failure::Source)?;
-        let edit = self
-            .catalog
-            .preview_host_edit(&proposal.host, &id, &proposal.bytes)
-            .map_err(failure)?;
-        if edit.review_digest() != proposal.preview.digest {
-            return Err(Failure::Conflict);
-        }
-        self.require_root(&proposal.preview.target.root)?;
-        edit.commit_once().map_err(failure)
+        self.require_root(&preview.target.root)?;
+        review(preview, edit, &composition)
     }
 }
-fn leaves(
-    nodes: &[SnapshotNode],
+fn leaves<'a>(
+    nodes: &'a [SnapshotNode],
     parent: bool,
-    root: &str,
-    profile: &str,
-    output: &mut Vec<wire::Leaf>,
+    after: &str,
+    output: &mut Vec<(&'a SnapshotNode, bool)>,
 ) {
     for node in nodes {
         let effective = parent && node.enabled();
-        if let Some(plugin) = node.plugin() {
-            output.push(wire::Leaf {
-                target: wire::Target {
-                    root: root.into(),
-                    profile: profile.into(),
-                    leaf: node.id().into(),
-                },
-                plugin: plugin.as_str().into(),
-                enabled: node.enabled(),
-                effective_enabled: effective,
-                allowed: vec![],
-            });
+        if node.plugin().is_some() && node.id() > after {
+            output.push((node, effective));
         }
-        leaves(node.children(), effective, root, profile, output);
+        leaves(node.children(), effective, after, output);
     }
 }
 fn failure(error: ProfileEditError) -> Failure {
@@ -325,9 +259,7 @@ impl Manager {
             .runtime()
             .execution()
             .prepare(move || {
-                source
-                    .prepare(epoch, &runtime, &request)
-                    .map(|proposal| proposal.preview)
+                source.with_edit(epoch, &runtime, request, |preview, _, _| Ok(preview))
             })
             .await
             .map_err(|_| ApiError::Unavailable)
@@ -355,20 +287,30 @@ impl Manager {
             .runtime()
             .execution()
             .prepare(move || {
-                let proposal = source.prepare(
-                    epoch,
-                    &runtime,
-                    &wire::PreviewRequest {
-                        target: request.target,
-                        change: request.change,
-                    },
-                )?;
-                if proposal.preview.digest != request.digest {
-                    return Err(Failure::Conflict);
-                }
-                let preview = proposal.preview.clone();
-                let previous = proposal.previous_digest.clone();
-                Ok((preview, previous, source.publish(proposal)))
+                let query = wire::PreviewRequest {
+                    target: request.target,
+                    change: request.change,
+                };
+                source.with_edit(epoch, &runtime, query, |preview, edit, _composition| {
+                    if preview.digest != request.digest {
+                        return Err(Failure::Conflict);
+                    }
+                    #[cfg(unix)]
+                    if !_composition
+                        .native_catalog_is_current()
+                        .map_err(|_| Failure::Source)?
+                    {
+                        return Err(Failure::Conflict);
+                    }
+                    let previous = edit
+                        .effective()
+                        .previous
+                        .as_ref()
+                        .ok_or(Failure::Conflict)?
+                        .source_digest()
+                        .to_owned();
+                    Ok((preview, previous, edit.commit_once().map_err(failure)))
+                })
             })
             .await
             .map_err(|_| ApiError::OutcomeUnknown)?
@@ -378,6 +320,7 @@ impl Manager {
         };
         let outcome = match result {
             Ok(result) => wire::Outcome::Saved {
+                version: result.version,
                 directory_synced: result.directory_synced,
                 application: self.application(&preview.source_digest, &previous),
             },

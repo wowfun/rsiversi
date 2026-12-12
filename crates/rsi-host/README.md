@@ -128,6 +128,10 @@ During explicit product assembly, builder `has_local_contract` and
 may use these to share repeated declarations. The registering methods continue
 to reject duplicates and conflicting keys; no factory code runs during lookup.
 
+Native `Host::snapshot_file` returns the redacted tree of an existing file,
+including disabled leaves. It resolves enabled factories without preparing
+them. A read of the current tree needs no edit or comparison tree.
+
 Native `Host::preview_file_edit` applies the frozen catalog, fragments, launch
 patches and environment to a prospective root edit. It returns the prior compiled
 tree when available, the complete redacted proposed tree and differences, exact

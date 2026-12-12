@@ -246,6 +246,7 @@ async fn profile_leaf_owner_revalidates_grants_and_review_before_publication() {
             .await
             .unwrap();
     let page = catalog(&running, CallOrigin::Local, "editable").await;
+    assert_eq!(page.selected.as_deref(), Some("fixture"));
     let leaf = page
         .leaves
         .iter()
@@ -354,6 +355,15 @@ async fn profile_leaf_owner_revalidates_grants_and_review_before_publication() {
         },
     };
     grant(&running, enable.clone(), true).await;
+    let Outcome::Saved {
+        version: Some(initial),
+        ..
+    } = receipt.outcome
+    else {
+        panic!("the source owner must return a version after a successful replacement");
+    };
+    let mut version = initial.clone();
+    let mut original_inverse = None;
     for index in 0..260 {
         let request = PreviewRequest {
             target: request.target.clone(),
@@ -365,6 +375,25 @@ async fn profile_leaf_owner_revalidates_grants_and_review_before_publication() {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(preview.previous_version, version);
+        if index == 0 {
+            original_inverse = Some(commit(&preview));
+        } else if index == 2 {
+            assert_eq!(std::fs::read(&editable).unwrap(), bytes);
+            assert_ne!(preview.previous_version, initial);
+            assert_eq!(
+                call::<ChangeResult>(
+                    &running,
+                    CallOrigin::Local,
+                    Operation::Commit,
+                    original_inverse.as_ref().unwrap()
+                )
+                .await
+                .unwrap()
+                .unwrap_err(),
+                Failure::Conflict
+            );
+        }
         let result: ChangeResult = call(
             &running,
             CallOrigin::Local,
@@ -374,11 +403,16 @@ async fn profile_leaf_owner_revalidates_grants_and_review_before_publication() {
         .await
         .unwrap()
         .unwrap();
-        assert!(
-            matches!(result.outcome, Outcome::Saved { .. }),
-            "change {index}: {result:?}"
-        );
+        let Outcome::Saved {
+            version: Some(next),
+            ..
+        } = result.outcome
+        else {
+            panic!("change {index}: {result:?}");
+        };
+        version = next;
     }
+    assert_eq!(std::fs::read(&editable).unwrap(), bytes);
     grant(&running, enable, false).await;
     assert_eq!(std::fs::read(&fixture.profile).unwrap(), source);
     assert!(running.shutdown().await.is_clean());

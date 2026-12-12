@@ -1042,6 +1042,17 @@ resolved factory before publication. ProgramRuntimeFactory rejects missing or
 invalid Node configuration, including for custom instance names.
 Disabled leaves may remain unconfigured until an explicit configuration edit.
 
+The [leaf editor](../configuration-api/README.md) changes only the selected
+root. A final single-field patch for the same leaf and field can be updated
+in place, preserving comments. Other steps and included sources remain
+untouched. Publication uses the prepared edit under the Profile writer.
+The review binds the opened file generation as well as its original bytes.
+The service uses a frozen Host per request. Where native addons are
+available it rechecks admission and the selected immutable catalog before
+publication. A replaced generation requires a fresh review.
+The writer checks the root and dependencies before and after staging. A
+failure to observe the published generation cannot undo a successful rename.
+
 ## Local deployment Automation enablement
 
 The Linux standard catalog includes a disabled Automation leaf during pure Host

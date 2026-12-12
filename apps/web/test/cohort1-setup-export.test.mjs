@@ -455,7 +455,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
   try {
     const client = new MuxClient();
     const okRes = await client.httpCall(
-      "/api/v2/rsi-configuration-api/9/provider-credentials/set/2/mutation",
+      "/api/v2/rsi-configuration-api/10/provider-credentials/set/2/mutation",
       { provider: "deepseek", slot: "default", secret: "sk-test" },
     );
     assert.deepEqual(okRes, { ok: true });
@@ -475,7 +475,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
     await assert.rejects(
       () =>
         client.httpCall(
-          "/api/v2/rsi-configuration-api/9/providers/replace/1/mutation",
+          "/api/v2/rsi-configuration-api/10/providers/replace/1/mutation",
           {},
         ),
       err => err instanceof MuxCallError && err.kind === "api",
@@ -488,7 +488,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
     await assert.rejects(
       () =>
         client.httpCall(
-          "/api/v2/rsi-configuration-api/9/providers/replace/1/mutation",
+          "/api/v2/rsi-configuration-api/10/providers/replace/1/mutation",
           {},
         ),
       err => err instanceof MuxCallError && err.kind === "outcome_unknown",

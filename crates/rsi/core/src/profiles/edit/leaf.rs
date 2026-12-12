@@ -20,15 +20,24 @@ impl std::fmt::Debug for HostLeafEdit<'_> {
     }
 }
 impl ProfileCatalog {
-    pub(crate) fn host_edit_source(&self, id: &HostProfileId) -> Result<Vec<u8>, ProfileEditError> {
+    pub(crate) fn host_snapshot(
+        &self,
+        host: &Host,
+        id: &HostProfileId,
+    ) -> Result<rsi_meta_profile::ProfileSnapshot, ProfileEditError> {
         reject_builtin_target(
             "Host Profile",
             id.as_str(),
             id.as_str() == STANDARD_HOST_PROFILE,
         )?;
         let path = self.host_path(id);
-        let directory = open_edit_directory(path.parent().ok_or(ProfileEditError::InvalidSource)?)?;
-        Ok(read_root(&directory, &path)?.0)
+        let parent = path.parent().ok_or(ProfileEditError::InvalidSource)?;
+        let opened = open_absolute_directory_no_follow(parent)?;
+        let snapshot = host.snapshot_file(&path)?;
+        if opened.stamp()?.file_id != open_absolute_directory_no_follow(parent)?.stamp()?.file_id {
+            return Err(ProfileEditError::Conflict);
+        }
+        Ok(snapshot)
     }
     /// Reviews one strict leaf override in the selected writable root.
     /// The caller owns preparation admission; no source changes until commit.
@@ -50,53 +59,25 @@ impl ProfileCatalog {
         }
         let path = self.host_path(id);
         let directory = open_edit_directory(path.parent().ok_or(ProfileEditError::InvalidSource)?)?;
-        let original = read_root(&directory, &path)?.0;
-        let mut override_step = Table::new();
-        override_step.insert("kind", toml_edit::value("patch"));
-        override_step.insert("target", toml_edit::value(instance));
-        match change {
-            HostLeafEdit::Enabled(value) => {
-                override_step.insert("enabled", toml_edit::value(value));
-            }
-            HostLeafEdit::Configuration(value) => {
-                rsi_configuration_api::leaf::validate_configuration(value)
-                    .map_err(|_| ProfileEditError::ConfigurationBounds)?;
-                let json = serde_json::to_string(value)
-                    .map_err(|_| ProfileEditError::ConfigurationBounds)?;
-                override_step.insert("config_json", toml_edit::value(json));
-            }
+        let original = read_root(&directory, &path)?;
+        let proposed = patch(&original.bytes, instance, change)?;
+        if proposed.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
+            return Err(ProfileEditError::TooLarge);
         }
-        let text = std::str::from_utf8(&original).map_err(|_| ProfileEditError::InvalidSource)?;
-        let mut document = text
-            .parse::<DocumentMut>()
-            .map_err(|_| ProfileEditError::InvalidSource)?;
-        if !document.contains_key("steps") {
-            document.insert("steps", Item::ArrayOfTables(ArrayOfTables::new()));
-        }
-        let steps = document
-            .get_mut("steps")
-            .ok_or(ProfileEditError::InvalidSource)?;
-        if let Some(steps) = steps.as_array_of_tables_mut() {
-            steps.push(override_step);
-        } else if let Some(steps) = steps.as_array_mut() {
-            steps.push(override_step.into_inline_table());
-        } else {
-            return Err(ProfileEditError::InvalidSource);
-        }
-        let proposed = document.to_string();
-        let mut edit = match self.preview_host_edit(host, id, proposed.as_bytes()) {
+        let mut edit = match ProfileEdit::review(host, path.clone(), directory, original, proposed)
+        {
             Ok(edit) => edit,
-            Err(error) => {
-                // A missing patch target may fail compilation before a proposed
-                // tree exists. Keep the public NotLeaf rejection on that path.
-                let previous = host.preview_file_edit(&path, &original)?;
-                if find(previous.proposed.nodes(), instance, None)
-                    .is_none_or(|(leaf, _)| leaf.plugin().is_none())
+            Err(error @ ProfileEditError::Preview(_)) => {
+                // The compiler may reject a missing patch target before it has a proposed tree.
+                let snapshot = host.snapshot_file(&path)?;
+                if find(snapshot.nodes(), instance, None)
+                    .is_none_or(|(node, _)| node.plugin().is_none())
                 {
                     return Err(ProfileEditError::NotLeaf);
                 }
                 return Err(error);
             }
+            Err(error) => return Err(error),
         };
         let previous = edit
             .effective
@@ -129,10 +110,7 @@ impl ProfileCatalog {
         if let (HostLeafEdit::Enabled(true), Some(parent)) = (change, blocked) {
             return Err(ProfileEditError::DisabledAncestor(parent.into()));
         }
-        if edit.original != original {
-            return Err(ProfileEditError::Conflict);
-        }
-        let prepared = host.prepare_file_edit(runtime, &path, proposed.as_bytes())?;
+        let prepared = host.prepare_file_edit(runtime, &path, edit.proposed_source())?;
         if prepared != edit.effective {
             return Err(ProfileEditError::Conflict);
         }
@@ -166,4 +144,71 @@ fn find<'a>(
         }
     }
     None
+}
+
+fn patch(
+    bytes: &[u8],
+    instance: &str,
+    change: HostLeafEdit<'_>,
+) -> Result<Vec<u8>, ProfileEditError> {
+    let (field, mut literal) = match change {
+        HostLeafEdit::Enabled(value) => ("enabled", toml_edit::Value::from(value)),
+        HostLeafEdit::Configuration(value) => {
+            rsi_configuration_api::leaf::validate_configuration(value)
+                .map_err(|_| ProfileEditError::ConfigurationBounds)?;
+            let json =
+                serde_json::to_string(value).map_err(|_| ProfileEditError::ConfigurationBounds)?;
+            ("config_json", toml_edit::Value::from(json))
+        }
+    };
+    let mut document = std::str::from_utf8(bytes)
+        .map_err(|_| ProfileEditError::InvalidSource)?
+        .parse::<DocumentMut>()
+        .map_err(|_| ProfileEditError::InvalidSource)?;
+    let steps = document
+        .entry("steps")
+        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    let count = if let Some(steps) = steps.as_array_of_tables() {
+        steps.len()
+    } else {
+        steps
+            .as_array()
+            .ok_or(ProfileEditError::InvalidSource)?
+            .len()
+    };
+    if let Some(i) = count.checked_sub(1)
+        && let Some(step) = steps.get_mut(i).and_then(Item::as_table_like_mut)
+        && step.len() == 3
+        && step.get("kind").and_then(Item::as_str) == Some("patch")
+        && step.get("target").and_then(Item::as_str) == Some(instance)
+        && let Some(previous) = step.get_mut(field).and_then(Item::as_value_mut)
+    {
+        *literal.decor_mut() = std::mem::take(previous.decor_mut());
+        *previous = literal;
+    } else {
+        let mut step = Table::new();
+        step.insert("kind", toml_edit::value("patch"));
+        step.insert("target", toml_edit::value(instance));
+        step.insert(field, Item::Value(literal));
+        if let Some(array) = steps.as_array_of_tables_mut() {
+            array.push(step);
+        } else {
+            steps
+                .as_array_mut()
+                .ok_or(ProfileEditError::InvalidSource)?
+                .push(step.into_inline_table());
+        }
+    }
+    Ok(document.to_string().into_bytes())
+}
+
+impl ProfileEdit<'_> {
+    pub(crate) fn leaf_states(
+        &self,
+        instance: &str,
+    ) -> Option<(&SnapshotNode, &SnapshotNode, bool)> {
+        let (previous, _) = find(self.effective.previous.as_ref()?.nodes(), instance, None)?;
+        let (proposed, blocked) = find(self.effective.proposed.nodes(), instance, None)?;
+        Some((previous, proposed, blocked.is_none() && proposed.enabled()))
+    }
 }

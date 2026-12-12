@@ -441,6 +441,11 @@ pub struct StandardAddonSet {
 }
 
 impl StandardAddonSet {
+    #[cfg(unix)]
+    pub(crate) fn same_generation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.addons, &other.addons)
+    }
+
     pub(crate) fn exported_contracts(&self) -> impl Iterator<Item = (&str, &str)> {
         self.addons.iter().flat_map(|addon| {
             addon

@@ -229,6 +229,8 @@ pub struct Preview {
     pub operation: ChangeKind,
     /// Review digest including original bytes, dependencies, proposal and composition.
     pub digest: String,
+    /// Opaque version of the existing root and evaluated source program.
+    pub previous_version: String,
     /// Proposed complete source digest.
     pub source_digest: String,
     /// Selected plugin key, with no configuration value.
@@ -294,14 +296,16 @@ pub enum Application {
     /// Current owner no longer establishes application state.
     Unknown,
 }
-/// Retained source write outcome; lost replies are queried, never implicitly repeated.
+/// Publication result. A lost reply requires a new source inspection.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
-    /// Exact operation still owned.
+    /// A client has submitted the edit and is waiting for a reply.
     Pending,
     /// Atomic source replacement returned successfully.
     Saved {
+        /// Published source version, absent when it could not be observed after rename.
+        version: Option<String>,
         /// Directory durability result after publication.
         directory_synced: bool,
         /// Independent current Profile observation.
@@ -312,7 +316,7 @@ pub enum Outcome {
         /// Closed reason.
         failure: Failure,
     },
-    /// Owner cannot prove source write outcome.
+    /// A client lost the reply and cannot determine whether publication succeeded.
     Unknown,
 }
 /// Direct operation result, not retained for later lookup.
@@ -358,6 +362,8 @@ pub struct Catalog {
     pub principal: Principal,
     /// Exact root identity if present.
     pub root: Option<String>,
+    /// Currently running user Profile, when the Host is using a writable catalog root.
+    pub selected: Option<String>,
     /// Profiles when no profile was selected; at most 64.
     pub profiles: Vec<String>,
     /// Leaves in the selected profile; at most 64.
@@ -396,7 +402,10 @@ impl Operation {
                     Self::Grants => "grants",
                     Self::SetGrant => "set-grant",
                 },
-                3,
+                match self {
+                    Self::Catalog | Self::Preview | Self::Commit => 4,
+                    Self::Grants | Self::SetGrant => 3,
+                },
             )
             .expect("static profile operation"),
             access: if matches!(self, Self::Grants | Self::SetGrant) {
@@ -412,7 +421,11 @@ impl Operation {
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: 128 * 1024,
-            maximum_response_bytes: 64 * 1024,
+            maximum_response_bytes: if matches!(self, Self::Catalog) {
+                128 * 1024
+            } else {
+                64 * 1024
+            },
         }
     }
 }

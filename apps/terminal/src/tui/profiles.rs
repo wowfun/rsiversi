@@ -347,6 +347,7 @@ mod tests {
             },
             operation: ChangeKind::Disable,
             digest: "b".repeat(64),
+            previous_version: "d".repeat(64),
             source_digest: "c".repeat(64),
             plugin: "sample".into(),
             previous_enabled: true,
@@ -401,6 +402,7 @@ mod tests {
             Choice::Run(LeafCommand::Read { .. }, After::Browse) | Choice::Browse
         )));
         ui.view.result.as_mut().unwrap().outcome = wire::Outcome::Saved {
+            version: Some("e".repeat(64)),
             directory_synced: true,
             application: wire::Application::Applied,
         };

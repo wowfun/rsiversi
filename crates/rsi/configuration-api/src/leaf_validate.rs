@@ -129,6 +129,7 @@ impl Preview {
             return Err(invalid());
         }
         hex(&self.digest, 64)?;
+        hex(&self.previous_version, 64)?;
         hex(&self.source_digest, 64)?;
         validate_leaf(&self.plugin)?;
         self.target.validate()?;
@@ -145,10 +146,14 @@ impl ChangeResult {
     /// Validates identity and separate source/runtime outcome.
     pub fn validate(&self, epoch: &HostEpoch) -> Result<()> {
         self.preview.validate(epoch)?;
-        if let Outcome::Failed { failure } = &self.outcome {
-            failure.validate()?;
+        match &self.outcome {
+            Outcome::Failed { failure } => failure.validate(),
+            Outcome::Saved {
+                version: Some(version),
+                ..
+            } => hex(version, 64),
+            Outcome::Saved { version: None, .. } | Outcome::Pending | Outcome::Unknown => Ok(()),
         }
-        Ok(())
     }
 }
 impl CatalogRequest {
@@ -176,7 +181,14 @@ impl Catalog {
         }
         if let Some(root) = &self.root {
             hex(root, 64)?;
-        } else if !self.profiles.is_empty() || !self.leaves.is_empty() || self.next.is_some() {
+            if let Some(id) = &self.selected {
+                profile(id)?;
+            }
+        } else if self.selected.is_some()
+            || !self.profiles.is_empty()
+            || !self.leaves.is_empty()
+            || self.next.is_some()
+        {
             return Err(invalid());
         }
         let ids = if let Some(selected) = &request.profile {
