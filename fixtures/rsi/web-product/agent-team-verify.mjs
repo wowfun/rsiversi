@@ -64,7 +64,10 @@ try {
   const section = panel.locator('[data-panel-section="shared-tasks"]');
   const open = async () => {
     await selector.click();
-    await page.locator('.rsi-team-mode summary').press('Enter');
+    const summary = menu.locator('.rsi-team-mode summary:visible');
+    await summary.focus();
+    assert.equal(await summary.evaluate(el => el === document.activeElement),true);
+    await page.keyboard.press('Enter');
     await waitUntil(() => toggle.isEnabled(), 'Team switch ready');
     assert.equal(await toggle.evaluate(el => el === document.activeElement),true);
   };
