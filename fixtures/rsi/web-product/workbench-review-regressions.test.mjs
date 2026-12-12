@@ -661,7 +661,7 @@ const mockMux = {
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
       ]}}};
     }
-    if (path.includes("session/conversation-history/4") && req.target === "sess_child_1") {
+    if (path.includes("session/conversation-history/5") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -672,18 +672,18 @@ const mockMux = {
       const entry = initial ? {id:"reply",role:"assistant",text:"Review **complete**",fact_seq:2}
         : {id:"request",role:"user",text:"Review the notes",fact_seq:1};
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
-        has_more:initial,next_before_seq:initial ? 2 : null}};
+        next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/4")) {
+    if (path.includes("session/conversation-history/5")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
         const location = target === "remote-review" ? {kind:"ssh",target:"build"} : {kind:"local"};
         return {target, coordinates:req.input.include_coordinates ? {location,path:"/repo/a"} : undefined,
-          body:{is_root:true,durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
+          body:{is_root:true,durable_control_seq:0, durable_seq:0, running:false, entries:[]}};
       }
       if (target === "usage-fixture") {
-        return {target,body:{is_root:true,durable_control_seq:0,durable_seq:16,has_more:false,running:false,last_terminal_turn:"two",entries:[
+        return {target,body:{is_root:true,durable_control_seq:0,durable_seq:16,running:false,last_terminal_turn:"two",entries:[
           {id:"user-1",role:"user",turn_id:"one",text:"Find the smallest file."},
           {id:"assistant-1",role:"assistant",turn_id:"one",text:"The smallest file is notes.txt."},
           {id:"user-2",role:"user",turn_id:"two",text:"How long is it?"},
@@ -696,11 +696,11 @@ const mockMux = {
       if (target === "paged-fixture") {
         const start = req.input.before === null ? 33 : 1;
         if (req.input.before !== null && req.input.before !== 33) throw Error("Unexpected history cursor");
-        return {target,body:{is_root:true,durable_control_seq:0, durable_seq:64, has_more:start === 33, next_before_seq:start === 33 ? 33 : null, running:false, entries:Array.from({length:32}, (_, i) => ({
+        return {target,body:{is_root:true,durable_control_seq:0, durable_seq:64, next_before_seq:start === 33 ? 33 : null, running:false, entries:Array.from({length:32}, (_, i) => ({
           id:"user-" + (start + i), role:"user", turn_id:"t-" + (start + i), fact_seq:start + i, text:"Message " + (start + i),
         }))}};
       }
-      return {target,body:{is_root:true,durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
+      return {target,body:{is_root:true,durable_control_seq:0, durable_seq:0, running:false, entries:[]}};
     }
     if (path.includes("session/terminal-shells/1/read")) {
       return {target:req.target, body:{location:{kind:"local"},sandbox:"workspace-write",program:"bash",arguments:[],

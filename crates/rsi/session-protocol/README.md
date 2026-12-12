@@ -61,6 +61,13 @@ Each text and reasoning preview retains up to 64 KiB, with an explicit
 truncation flag. Exports preserve full selected messages. Ancestor coordinates
 are read-only and never advance local observation cursors.
 
+The latest conversation page carries pending Human queue slots and the pause
+flag from its Store window. A slot retains its original order across edits.
+These are pending inputs until the model-visible claim. A metadata-only page
+does not expose a copy of any queued message body. The projected page's
+optional `next_before_seq` is the earliest scanned Fact sequence when earlier
+local Facts remain. Filtering every row still advances that cursor.
+
 A surface can follow durable records, model prefixes, interactions, projections
 and live Goal state through one caller-scoped Session attachment. Each item
 identifies its source. Durable replay resumes at the last delivered Fact and

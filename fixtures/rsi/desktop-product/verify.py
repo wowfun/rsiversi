@@ -560,10 +560,28 @@ try:
             if not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks, args.attention)):
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
+    geometry = script("return {overflow: document.documentElement.scrollWidth - innerWidth, origin: location.origin}")
+    assert geometry['overflow'] <= 1, geometry
+
+    def reopen_conversation():
+        wait_workbench()
+        assert script('return location.origin') == geometry['origin'], 'Desktop changed the storage Origin'
+        until(lambda: script("return [...document.querySelectorAll('.rsi-session-item')].some(el => el.dataset.sessionId === arguments[0])", [session_id]))
+        click(f'.rsi-session-item[data-session-id="{session_id}"]')
+        until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === arguments[0]", [session_id]))
+        if submitted_text:
+            until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
+        if secret:
+            until(live_complete)
+
+    def reload_conversation():
+        call('POST', root + '/refresh', {})
+        reopen_conversation()
+
     if args.queue:
         phase = 'queued-message'
         from queue_scenario import verify as verify_queue
-        verify_queue(script, click, enter, until, screenshot, args.report, requests)
+        verify_queue(script, click, enter, chord, until, screenshot, args.report, requests, reload_conversation)
     screenshot('conversation.png')
     if args.presentation:
         phase = 'appearance'
@@ -594,8 +612,6 @@ try:
         from action_cards import check
         phase = 'create-page'
         check(script, click, until, screenshot)
-    geometry = script("return {overflow: document.documentElement.scrollWidth - innerWidth, origin: location.origin}")
-    assert geometry['overflow'] <= 1, geometry
 
     if args.export:
         phase = 'export'
@@ -699,24 +715,10 @@ try:
             json.dumps({'vetoed_attempt': attempt, 'visible_after_seconds': 31, 'input_preserved': True}, indent=2)
         )
 
-    initial_origin = geometry['origin']
-
-    def reopen_conversation():
-        wait_workbench()
-        assert script('return location.origin') == initial_origin, 'Desktop changed the storage Origin'
-        until(lambda: script("return [...document.querySelectorAll('.rsi-session-item')].some(el => el.dataset.sessionId === arguments[0])", [session_id]))
-        click(f'.rsi-session-item[data-session-id="{session_id}"]')
-        until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === arguments[0]", [session_id]))
-        if submitted_text:
-            until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
-        if secret:
-            until(live_complete)
-
     if args.reload:
         phase = 'document-reload'
         fill_unsent()
-        call('POST', root + '/refresh', {})
-        reopen_conversation()
+        reload_conversation()
         assert script('return document.querySelector(\'textarea[name="prompt"]\').value') == ''
         screenshot('reloaded.png')
         (args.report / 'reload.json').write_text(json.dumps({
@@ -792,7 +794,7 @@ try:
         screenshot('restored-shortcut.png')
         chord('\ue00c')
         request_document_close()
-        (args.report / 'restart.json').write_text(json.dumps({'origin': initial_origin, 'retained_session': session_id, 'saved_text_checked': submitted_text is not None, 'search_shortcut': 'Mod+Alt+KeyY'}))
+        (args.report / 'restart.json').write_text(json.dumps({'origin': geometry['origin'], 'retained_session': session_id, 'saved_text_checked': submitted_text is not None, 'search_shortcut': 'Mod+Alt+KeyY'}))
         successful_closes = 1 if args.host_loss else 2
         until(lambda: (args.report / 'webdriver.log').read_text().count('desktop: cleanup completed with status 0') == successful_closes, 45)
         if args.host_loss:

@@ -20,8 +20,8 @@ async function selectCards(compact) {
   fixture.version = 'a'.repeat(64);
   let view = {revision:0,state:{producers:{}}};
   mux.call = async (path, req, signal) => {
-    if (path.endsWith('/conversation-history/4/read') && req.target === 'cards') {
-      return {target:req.target,body:{is_root:true,durable_control_seq:0,durable_seq:16,has_more:false,running:false,
+    if (path.endsWith('/conversation-history/5/read') && req.target === 'cards') {
+      return {target:req.target,body:{is_root:true,durable_control_seq:0,durable_seq:16,running:false,
         last_terminal_turn:'two',turn_usage:{one:turn,two:turn},entries:[
           {role:'user',text:'When should I check the garden?',turn_id:'one',id:'q1',fact_seq:1},
           {role:'assistant',text:answer(page),turn_id:'one',id:'a1',fact_seq:4},

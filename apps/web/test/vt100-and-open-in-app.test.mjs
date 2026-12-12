@@ -290,7 +290,7 @@ function terminalSession({ catalog, attach, close }) {
     },
     async call(path, {target, input}) {
       if (path.includes("/session/conversation-history/")) {
-        return {target, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false}};
+        return {target, body:{entries:[], durable_control_seq:0, durable_seq:0, running:false}};
       }
       if (path.includes("/session/terminal-shells/")) {
         calls.push("catalog");
@@ -462,7 +462,7 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
       if (path.includes("/session/conversation-history/")) {
         return {
           target: payload.target,
-          body: { entries: [], durable_control_seq: 0, durable_seq: 0, has_more: false, running: false },
+          body: { entries: [], durable_control_seq: 0, durable_seq: 0, running: false },
           coordinates: { location: { kind: "local" }, path: "/workspace" },
         };
       }
@@ -715,10 +715,10 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
     onStatusChange: () => () => {},
     subscribe: () => () => {},
     async call(path, payload) {
-      if (path.includes(`${SESSION_API}/session/conversation-history/4/read`)) {
+      if (path.includes(`${SESSION_API}/session/conversation-history/5/read`)) {
         return {
           target: payload.target,
-          body: { entries: [], durable_control_seq: 0, durable_seq: 0, has_more: false, running: false },
+          body: { entries: [], durable_control_seq: 0, durable_seq: 0, running: false },
           coordinates: { location: { kind: "local" }, path: "/workspace" },
         };
       }

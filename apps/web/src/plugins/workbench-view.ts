@@ -35,6 +35,7 @@ import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { createTeamMode } from "../features/composer/team-mode.ts";
+import { createInputQueue } from "./input-queue.ts";
 import { createGoalBar } from "./goal-bar.ts";
 import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { mountTasks } from "./tasks.ts";
@@ -410,6 +411,7 @@ export function mountWorkbenchApp(
     renderModelOptions();
   });
 
+  const inputQueue = createInputQueue(doc, controller.mux, slots, () => promptInput.focus());
   const goalBar = createGoalBar(doc, controller.mux, slots, () => promptInput.focus());
   const statistics = createUsageControls(doc, slots);
   const inputDock = doc.createElement("div");
@@ -3279,6 +3281,7 @@ export function mountWorkbenchApp(
   }
 
   let observedModel = controller.store.getSnapshot();
+  inputQueue.render(observedModel.activeSessionId, observedModel.queue);
   let prevSetup = controller.setup.store.getSnapshot();
   let prevDock = dock.store.getSnapshot();
 
@@ -3309,6 +3312,7 @@ export function mountWorkbenchApp(
       renderAttachments();
     }
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
+    if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
     if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
     if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
@@ -3546,6 +3550,7 @@ export function mountWorkbenchApp(
     renderComposerLabels();
     updatePlanMode();
     goalBar.localize();
+    inputQueue.render(observedModel.activeSessionId, observedModel.queue);
     teamMode.render();
     renderModelOptions();
     renderAttachments();
@@ -3829,6 +3834,7 @@ export function mountWorkbenchApp(
       if (guarded || ev.defaultPrevented || ev.repeat || ev.getModifierState("AltGraph")) return;
       const target = ev.target instanceof Element ? ev.target : null;
       if (modelMenu.matches(":popover-open") || target?.closest(":popover-open")) return;
+      if (target === doc.body && doc.querySelector("dialog:modal")) return;
       const dialog = target?.closest("dialog[open]");
       if (dialog) {
         if (dialog.matches(".rsi-modal")) {
@@ -3927,6 +3933,7 @@ export function mountWorkbenchApp(
       unsubscribeObservations?.();
       observations?.dispose();
       planSlot?.dispose();
+      inputQueue.dispose();
       goalBar.dispose();
       teamMode.dispose();
       showInputDock(undefined);

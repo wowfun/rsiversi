@@ -256,10 +256,24 @@ A permission update preserves the panel's other controls and keyboard focus.
 Submissions leave the sandbox override unset so the Host applies the current
 policy. An attached terminal reports its own OS sandbox independently.
 The composer follows the [profile submission preferences](../../../crates/rsi/client-preferences/README.md).
-The workbench displays an optimistic message while submission is in flight.
-It takes turn activity from the Host's history and live observations. A rejected
-message leaves the current turn's controls available. Stop requests cancellation
-and keeps queued input. The composer leaves its busy state when it observes the
+The workbench shows the submitted message while acceptance is in flight.
+While a turn runs, pending messages appear immediately above the composer
+and follow its reading column. The queue scrolls separately. Accepting
+another input or editing an input in place retains the existing row controls.
+A claim moves the input to the transcript. The current queue
+survives a reconnect or reopening the conversation. Stop requests cancellation
+and pauses the queue. A new waking message lets retained input run first.
+The paused queue explains how to resume it. Activating a queued item reads
+that exact message. A single text block can be edited in place. Mixed
+content remains intact and can be withdrawn as a unit. An edit preserves the
+original delivery and invocation settings. Editing or removing a pending
+message never cancels a turn that already claimed it. A stale edit cannot
+replace the newer message. Closing the editor restores keyboard focus to the
+slot, another queued input or the composer when the queue is empty. A
+rejected edit retains the proposed text and leaves focus inside the editor.
+Submissions and cancellation use
+Host history and live observations for turn activity. A rejected message
+leaves the current turn's controls available. The composer leaves its busy state when it observes the
 turn end. While a turn is active
 the primary Send control describes its delivery. The other
 delivery is available to touch and keyboard users. Repeating an uncertain send
@@ -267,7 +281,9 @@ with the same text and ordered file references retains its original message ID,
 delivery and call settings. Renaming an attachment starts a new message even
 when its contents are identical.
 The composer places attachment and permission controls at the start of the
-toolbar, with model selection and Send at the end. Its compact icon buttons
+toolbar, with model selection and Send at the end. When the two groups
+would overlap, the trailing controls wrap together and remain aligned to
+the end of the composer. Its compact icon buttons
 have localized accessible names. Send becomes available when the draft has
 text or an attached file and all its uploads have finished. A pending upload
 keeps the draft editable and explains the wait beside the attachment controls. Once
@@ -812,7 +828,9 @@ Choosing anywhere on an editable command row opens the inline shortcut editor
 edit icon marks editable rows on touch/coarse-pointer devices, on hover, and on
 keyboard focus.
 Escape dismisses an open navigation drawer while the browser is still reading
-custom shortcuts. Rebindable commands wait for the saved bindings.
+custom shortcuts. An open modal keeps keyboard priority even if a disabled or
+removed control temporarily leaves focus on the document. Rebindable commands
+wait for the saved bindings.
 On Desktop, the primary modifier with Equal or Plus increases the conversation,
 code and terminal font sizes together. The primary modifier with Minus decreases
 them. Each role stops at its own limit. A gesture saves the changed sizes in

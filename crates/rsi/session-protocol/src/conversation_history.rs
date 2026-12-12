@@ -126,6 +126,20 @@ impl ConversationTurnUsage {
     }
 }
 
+/// Identity and read coordinates for a pending human message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationQueuedInput {
+    /// Initial identity, stable across replacements.
+    pub slot_id: rsi_agent_session_protocol::QueueSlotId,
+    /// Original slot order, independent of replacement time.
+    pub slot_seq: u64,
+    /// Exact immutable message in this slot.
+    pub message_id: rsi_agent_session_protocol::MessageId,
+    /// Control that accepted this version of the input.
+    pub accepted_control_seq: u64,
+}
+
 /// Server-derived conversation page with exact `(durable_seq, durable_control_seq)` watermarks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,11 +152,15 @@ pub struct ConversationHistoryPage {
     pub before_seq: u64,
     /// Durable Fact watermark at snapshot capture.
     pub durable_seq: u64,
-    /// Whether earlier local Facts remain before this page.
-    pub has_more: bool,
-    /// Exact backward cursor to request the preceding page when `has_more` is true.
+    /// Exact backward cursor, present when earlier local Facts remain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_before_seq: Option<u64>,
+    /// Latest pending human inputs in their original queue order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<ConversationQueuedInput>,
+    /// Whether queued work awaits a new waking input.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inbox_paused: bool,
     /// Whether a durable Turn is open at the end of this scanned window.
     pub running: bool,
     /// Last terminal Turn observed within this scanned window.
@@ -206,7 +224,6 @@ pub fn project_history_page(page: SessionHistoryPage, is_root: bool) -> Conversa
         page.durable_control_seq,
         page.before_seq,
         page.durable_seq,
-        page.has_more,
         page.has_more
             .then(|| {
                 page.facts
@@ -224,18 +241,31 @@ pub fn project_conversation_window(
     window: rsi_agent_store_protocol::StoreConversationFactWindow,
     is_root: bool,
 ) -> ConversationHistoryPage {
-    project_facts(
+    let mut page = project_facts(
         is_root,
         window.durable_control_seq,
         window.before_seq,
         window.durable_seq,
-        window.has_more,
         window
             .has_more
             .then_some(window.first_scanned_seq)
             .flatten(),
         window.facts,
-    )
+    );
+    page.inbox_paused = window.inbox_paused;
+    page.pending = window
+        .pending
+        .into_iter()
+        .filter(|row| row.source_kind == rsi_agent_session_protocol::AgentMessageSourceKind::Human)
+        .map(|row| ConversationQueuedInput {
+            slot_id: row.queue_slot.id,
+            slot_seq: row.queue_slot.control_seq,
+            message_id: row.message_id,
+            accepted_control_seq: row.accepted_control_seq,
+        })
+        .collect();
+    page.pending.sort_unstable_by_key(|row| row.slot_seq);
+    page
 }
 
 impl ConversationEntryView {
@@ -420,7 +450,6 @@ fn project_facts(
     durable_control_seq: u64,
     before_seq: u64,
     durable_seq: u64,
-    has_more: bool,
     next_before_seq: Option<u64>,
     facts: Vec<rsi_agent_session_protocol::SessionFact>,
 ) -> ConversationHistoryPage {
@@ -429,8 +458,9 @@ fn project_facts(
         durable_control_seq,
         before_seq,
         durable_seq,
-        has_more,
         next_before_seq,
+        pending: Vec::new(),
+        inbox_paused: false,
         running: false,
         last_terminal_turn: None,
         turn_usage: BTreeMap::new(),
@@ -613,8 +643,8 @@ mod tests {
             result: None,
         });
         let tail = facts.split_off(4);
-        let first = project_facts(true, 0, 5, 6, false, None, facts.clone());
-        let last = project_facts(true, 0, 7, 6, true, Some(5), tail.clone());
+        let first = project_facts(true, 0, 5, 6, None, facts.clone());
+        let last = project_facts(true, 0, 7, 6, Some(5), tail.clone());
         let before = &first.turn_usage[&turn_id];
         assert!(first.is_root && before.admitted && before.completed.is_none());
         assert_eq!((before.started, before.settled), (2, 1));
@@ -622,7 +652,7 @@ mod tests {
         assert!(!after.admitted && after.completed == Some(true));
         assert_eq!((after.started, after.settled), (0, 1));
         facts.extend(tail);
-        let page = project_facts(true, 0, 7, 6, false, None, facts);
+        let page = project_facts(true, 0, 7, 6, None, facts);
         assert_eq!(page.entries.len(), 2);
         assert_eq!(page.entries[1].text, "answer");
         assert_eq!(page.settled_effects, ["answer"]);
@@ -677,8 +707,27 @@ mod tests {
             },
         )
         .unwrap();
-        let page = project_facts(true, 0, 2, 1, false, None, vec![fact]);
+        let page = project_facts(true, 0, 2, 1, None, vec![fact]);
         assert_eq!(page.turn_usage[&turn_id].completed, Some(false));
+    }
+
+    #[test]
+    fn filtered_window_uses_the_scan_cursor_even_without_a_visible_entry() {
+        let window = rsi_agent_store_protocol::StoreConversationFactWindow {
+            pending: Vec::new(),
+            inbox_paused: false,
+            durable_control_seq: 2,
+            durable_seq: 12,
+            before_seq: 13,
+            has_more: true,
+            first_scanned_seq: Some(8),
+            facts: Vec::new(),
+        };
+        let page = project_conversation_window(window, true);
+        assert!(page.entries.is_empty());
+        let wire = serde_json::to_value(&page).unwrap();
+        assert_eq!(wire["next_before_seq"], 8);
+        assert!(wire.get("has_more").is_none());
     }
 
     #[test]
@@ -742,7 +791,7 @@ mod tests {
             },
         )
         .unwrap();
-        let page = project_facts(false, 0, 4, 3, false, None, vec![read, mount, settled]);
+        let page = project_facts(false, 0, 4, 3, None, vec![read, mount, settled]);
         assert!(!page.is_root);
         let [entry] = page.entries.as_slice() else {
             panic!("expected one result")

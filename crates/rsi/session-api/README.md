@@ -129,14 +129,20 @@ read-summary v1. Create admits an optional fork selection before an accepted Tur
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
 `history` v10 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v4 accepts a
+authoritative raw `SessionFact` page. `conversation-history` v5 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
 projection (`entries` with assembled visible text, reasoning, tool results and
 historical `ui_mount` surface summaries, `settled_effects`, `running`,
-`last_terminal_turn`, `before_seq`, `has_more`, and exact `(durable_seq,
+`last_terminal_turn`, `before_seq`, optional `next_before_seq`, and exact `(durable_seq,
 durable_control_seq)` watermarks) without sending raw step snapshots or Base64
-`ModelAttemptSettled` chunks to Chat views. Tool result entries carry the
+`ModelAttemptSettled` chunks to Chat views. Follow `next_before_seq` to
+request the preceding page, even when this page has no visible entries.
+Omission ends local pagination. For a latest page, optional
+`pending` and `inbox_paused` convey the
+[conversation queue](../session-protocol/README.md) at those watermarks.
+Omission means empty and unpaused. Earlier pages never replace the current
+queue. Tool result entries carry the
 original typed outcome. A Program subcall also carries the coordinator effect
 ID and admission ordinal recorded on its intent. An intent awaiting a later
 result contributes its effect ID, Tool name, optional subcall origin and

@@ -2492,55 +2492,6 @@ async fn exact_message_read_does_not_decode_unrelated_pending_payloads() {
 }
 
 #[tokio::test]
-async fn inbox_pause_survives_reopen_and_rejects_projection_tampering() {
-    let temporary = tempfile::tempdir().unwrap();
-    let id = SessionId::new("inbox-pause").unwrap();
-    let store = SqliteStore::open(temporary.path()).unwrap();
-    rsi_agent_testkit::assert_inbox_pause_store_contract(&store, header("inbox-pause")).await;
-    drop(store);
-    SqliteStore::verify(temporary.path()).unwrap();
-    let store = SqliteStore::open(temporary.path()).unwrap();
-    assert!(
-        store
-            .read_agent_mailbox_summary(&id)
-            .await
-            .unwrap()
-            .inbox_paused
-    );
-    assert!(
-        store
-            .list_ready_messages(&id, None, 10)
-            .await
-            .unwrap()
-            .messages
-            .is_empty()
-    );
-    assert!(
-        store
-            .list_ready_roots(None, 10)
-            .await
-            .unwrap()
-            .roots
-            .is_empty()
-    );
-    drop(store);
-    let connection = Connection::open(temporary.path().join("sessions.sqlite3")).unwrap();
-    connection
-        .execute(
-            "UPDATE sessions SET meta_json = json_remove(meta_json, '$.p') WHERE session_id = ?1",
-            [id.as_str()],
-        )
-        .unwrap();
-    drop(connection);
-    assert!(SqliteStore::verify(temporary.path()).is_err());
-    let store = SqliteStore::open(temporary.path()).unwrap();
-    assert!(matches!(
-        store.read_agent_mailbox(&id, MailboxRead::All).await,
-        Err(StoreError::Corrupt(_))
-    ));
-}
-
-#[tokio::test]
 async fn queue_store_atomic_order_and_receipt_contract() {
     let temporary = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(temporary.path()).unwrap();
@@ -2631,6 +2582,13 @@ async fn pending_option_projection_avoids_payload_reads_and_detects_index_drift_
         store.inspect_session(&session).await.unwrap().pending,
         pending
     );
+    let latest = store
+        .read_conversation_facts_before(&session, 0, 1, 8192)
+        .await
+        .unwrap();
+    assert_eq!(latest.pending, pending);
+    assert_eq!(latest.durable_control_seq, 2);
+    assert!(!latest.inbox_paused);
     log_tamper::rewrite_raw_records(
         root.path(),
         &connection,

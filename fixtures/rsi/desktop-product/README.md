@@ -271,7 +271,10 @@ settings and does not claim native Windows or macOS behavior.
 the primary Send control and stops the current turn. The queued message must
 stay pending with the draft intact. Submitting the draft wakes the queue.
 The deterministic provider must receive the held, queued and waking messages
-in order once each. The last two settle in the transcript in that order.
+in order once each. The last two settle in the transcript in that order. The fixture also
+edits one pending slot, withdraws a separate one and rereads the remaining
+message after document refresh before waking it. No unclaimed message can
+appear as a submitted transcript row.
 
 `--ui-alignment` copies a code block and pastes its text into the composer on
 a private Xvfb display, opens a child of the isolated workspace in the

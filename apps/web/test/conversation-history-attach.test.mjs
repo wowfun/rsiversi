@@ -68,7 +68,6 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
         last_terminal_turn: "t-c",
         durable_seq: 42,
         durable_control_seq: 7,
-        has_more: false,
         running: false,
         entries: [{ id: "user-41", role: "user", turn_id: "t-c", fact_seq: 41, text: "Final C" }],
       },
@@ -79,7 +78,6 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
       body: {
         durable_seq: 10,
         durable_control_seq: 1,
-        has_more: false,
         running: false,
         entries: [{ id: "user-1", role: "user", turn_id: "t-a", fact_seq: 1, text: "Stale A" }],
       },
@@ -89,7 +87,6 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
       body: {
         durable_seq: 20,
         durable_control_seq: 2,
-        has_more: false,
         running: false,
         entries: [{ id: "user-2", role: "user", turn_id: "t-b", fact_seq: 2, text: "Stale B" }],
       },
@@ -138,7 +135,6 @@ test("post-paint deferred subscriptions replay from snapshot watermarks with sin
             body: {
               durable_seq: 100,
               durable_control_seq: 12,
-              has_more: false,
               running: true,
               entries: [
                 { id: "user-99", role: "user", turn_id: "turn-10", fact_seq: 99, text: "Question 10" },

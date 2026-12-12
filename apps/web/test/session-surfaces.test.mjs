@@ -116,7 +116,6 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
           return {target, body:{
             durable_control_seq: 0,
             durable_seq: 4,
-            has_more: false,
             running: false,
             entries: [
               {
@@ -155,7 +154,7 @@ test("WorkbenchController tracks live SessionSurfaces over observe/1, resets on 
             ],
           }};
         }
-        return { target, body: { entries: [], durable_control_seq: 0, durable_seq: 0, has_more: false, running: false } };
+        return { target, body: { entries: [], durable_control_seq: 0, durable_seq: 0, running: false } };
       }
       return {};
     },

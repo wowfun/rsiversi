@@ -62,11 +62,11 @@ test("history, an older page and live settlement share a cursor and release read
     },
     async call(path, req) {
       if (!path.includes("/session/conversation-history/")) return {body:[]};
-      assert.match(path, /conversation-history\/4\/read$/);
+      assert.match(path, /conversation-history\/5\/read$/);
       reads.push(req.input.before);
       const head = req.target === "first" && req.input.before === null;
       return {target:req.target,body:{
-        is_root:req.target==="first", durable_control_seq:0, durable_seq:15, entries:[], has_more:head, next_before_seq:head ? 8 : null,
+        is_root:req.target==="first", durable_control_seq:0, durable_seq:15, entries:[], next_before_seq:head ? 8 : null,
         running:head, turn_usage:req.target !== "first" ? undefined : head ? {
           older:{...part,admitted:false,started:0},
           current:{...part,completed:undefined,started:2},

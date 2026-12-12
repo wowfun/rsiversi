@@ -88,6 +88,71 @@ pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str =
        AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
      ORDER BY json_extract(r.payload, '$.r') LIMIT ?2";
 
+fn read_pending_metadata(
+    connection: &Connection,
+    session_id: &SessionId,
+) -> Result<Vec<rsi_agent_store_protocol::StorePendingMessage>> {
+    use rsi_agent_session_protocol::{MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery};
+    use rsi_agent_store_protocol::StorePendingMessage;
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT CASE WHEN octet_length(payload) <= ?3 THEN payload END
+             FROM store_records
+             WHERE substr(record_key, 1, 3) = 'pm:'
+               AND json_extract(payload, '$.s') = ?1
+             ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
+        )
+        .map_err(sql_error)?;
+    let rows = statement
+        .query_map(
+            params![
+                session_id.as_str(),
+                i64::try_from(MAXIMUM_PENDING_AGENT_MESSAGES + 1).expect("bounded mailbox"),
+                i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
+                    .expect("bounded record"),
+            ],
+            |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
+        )
+        .map_err(sql_error)?;
+    let mut pending = Vec::new();
+    for row in rows {
+        let raw = row.map_err(sql_error)?;
+        let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
+        let permits_promotion = matches!(rec.src.as_str(), "completion" | "program")
+            || (rec.d == "steer" && rec.bt.is_some());
+        pending.push(StorePendingMessage {
+            queue_slot: rsi_agent_session_protocol::QueueSlot {
+                id: rsi_agent_session_protocol::QueueSlotId::new(rec.qs)
+                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                timestamp_ms: rec.qt,
+                control_seq: rec.qc,
+            },
+            source_kind: crate::append::decode_message_source(rec.src.as_bytes())?,
+            has_turn_options: rec.o,
+            permits_promotion,
+            message_id: MessageId::new(rec.m)
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+            delivery: match rec.d.as_str() {
+                "next_turn" => MessageDelivery::NextTurn,
+                "next_step" => MessageDelivery::NextStep,
+                "steer" => MessageDelivery::Steer,
+                _ => return Err(StoreError::Corrupt("invalid inspected delivery".into())),
+            },
+            target: super::append::mailbox_target(rec.rc.is_some()),
+            bound_turn_id: rec
+                .bt
+                .map(TurnId::new)
+                .transpose()
+                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+            accepted_control_seq: rec.ac,
+        });
+    }
+    if pending.len() > MAXIMUM_PENDING_AGENT_MESSAGES {
+        return Err(StoreError::Corrupt("pending message limit exceeded".into()));
+    }
+    Ok(pending)
+}
+
 impl SqliteStore {
     async fn read_summary_row(&self, session_id: &SessionId) -> Result<StoreRecentSession> {
         if self.inner.connections.get().is_none() {
@@ -1638,6 +1703,8 @@ impl SessionStore for SqliteStore {
                 ));
             }
             Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                pending: Vec::new(),
+                inbox_paused: false,
                 durable_control_seq: 0,
                 before_seq,
                 durable_seq: 0,
@@ -1731,8 +1798,15 @@ impl SessionStore for SqliteStore {
                 )?
             };
             let has_more = first_scanned_seq.is_some_and(|seq| seq > 1);
+            let pending = if exclusive_before_seq == 0 && state.control_seq != 0 {
+                read_pending_metadata(&transaction, &session_id)?
+            } else {
+                Vec::new()
+            };
             transaction.commit().map_err(sql_error)?;
             Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                pending,
+                inbox_paused: exclusive_before_seq == 0 && state.meta.p,
                 durable_control_seq: state.control_seq,
                 before_seq,
                 durable_seq,
@@ -2903,8 +2977,7 @@ impl SessionStore for SqliteStore {
         &self,
         session_id: &SessionId,
     ) -> Result<rsi_agent_store_protocol::StoreSessionInspection> {
-        use rsi_agent_session_protocol::MessageDelivery;
-        use rsi_agent_store_protocol::{StorePendingMessage, StoreSessionInspection};
+        use rsi_agent_store_protocol::StoreSessionInspection;
         let blank_inspection = |header: SessionHeader| {
             let id = header.session_id().clone();
             StoreSessionInspection {
@@ -2946,61 +3019,7 @@ impl SessionStore for SqliteStore {
             move |transaction, tree| {
                 let (header, _) = read_session_header_row(transaction, &session_id)?;
                 let watermarks = live_watermarks(transaction, session_id.clone())?;
-                let mut statement = transaction
-                    .prepare(&format!(
-                        "SELECT {} FROM store_records
-                         WHERE substr(record_key, 1, 3) = 'pm:'
-                           AND json_extract(payload, '$.s') = ?1
-                         ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
-                        append::PENDING_MESSAGE_PAYLOAD_EXPR
-                    ))
-                    .map_err(sql_error)?;
-                let rows = statement
-                    .query_map(
-                        params![
-                            session_id.as_str(),
-                            i64::try_from(
-                                rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
-                            )
-                            .expect("bounded mailbox")
-                        ],
-                        |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-                    )
-                    .map_err(sql_error)?;
-                let mut pending = Vec::new();
-                for row in rows {
-                    let raw = row.map_err(sql_error)?;
-                    let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
-                    let permits_promotion = matches!(rec.src.as_str(), "completion" | "program")
-                        || (rec.d == "steer" && rec.bt.is_some());
-                    pending.push(StorePendingMessage {
-                        queue_slot: rsi_agent_session_protocol::QueueSlot {
-                            id: rsi_agent_session_protocol::QueueSlotId::new(rec.qs)
-                                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                            timestamp_ms: rec.qt,
-                            control_seq: rec.qc,
-                        },
-                        source_kind: crate::append::decode_message_source(rec.src.as_bytes())?,
-                        has_turn_options: rec.o,
-                        permits_promotion,
-                        message_id: MessageId::new(rec.m)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        delivery: match rec.d.as_str() {
-                            "next_turn" => MessageDelivery::NextTurn,
-                            "next_step" => MessageDelivery::NextStep,
-                            "steer" => MessageDelivery::Steer,
-                            _ => return Err(StoreError::Corrupt("invalid inspected delivery".into())),
-                        },
-                        target: super::append::mailbox_target(rec.rc.is_some()),
-                        bound_turn_id: rec
-                            .bt
-                            .map(TurnId::new)
-                            .transpose()
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        accepted_control_seq: rec.ac,
-                    });
-                }
-                drop(statement);
+                let pending = read_pending_metadata(transaction, &session_id)?;
                 let (ot_lo, ot_hi) = catalog_records::session_prefix_bounds(
                     catalog_records::OT_PREFIX,
                     session_id.as_str(),

@@ -24,7 +24,7 @@ test("the transcript hands off each live reply only when its own settlement arri
     },
     async call(path) {
       if (!path.includes("/session/conversation-history/")) return {body:[]};
-      return {target:"s",body:{durable_seq:2,durable_control_seq:0,has_more:false,running:false,
+      return {target:"s",body:{durable_seq:2,durable_control_seq:0,running:false,
         settled_effects:["reply"],
         entries:[{id:"assistant-reply",role:"assistant",turn_id:"t",effect_id:"reply",fact_seq:2,text:"界🦀"}]}};
     },

@@ -57,6 +57,76 @@ impl MemorySession {
             .values()
             .filter(|m| matches!(m.state, StoreAgentMessageState::Pending))
     }
+    fn pending_metadata(&self) -> Vec<rsi_agent_store_protocol::StorePendingMessage> {
+        use rsi_agent_store_protocol::StorePendingMessage;
+        let mut pending = self
+            .pending()
+            .map(|entry| StorePendingMessage {
+                queue_slot: entry.queue_slot.clone(),
+                source_kind: entry.message.source.kind(),
+                has_turn_options: entry.message.options
+                    != rsi_agent_session_protocol::MessageOptions::default(),
+                permits_promotion: entry.permits_promotion(),
+                message_id: entry.message.message_id.clone(),
+                delivery: entry.delivery,
+                target: entry.target,
+                bound_turn_id: entry.bound_turn_id.clone(),
+                accepted_control_seq: entry.accepted_control_seq,
+            })
+            .collect::<Vec<_>>();
+        pending.sort_by_key(|entry| entry.accepted_control_seq);
+        pending
+    }
+
+    fn backward_page(
+        &self,
+        exclusive_before_seq: u64,
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> Result<StoreBackwardFactPage> {
+        let durable_seq = self.facts.last().map_or(0, |fact| fact.seq());
+        let maximum_before = durable_seq
+            .checked_add(1)
+            .ok_or_else(|| StoreError::Corrupt("durable sequence is exhausted".into()))?;
+        let before_seq = if exclusive_before_seq == 0 {
+            maximum_before
+        } else {
+            exclusive_before_seq
+        };
+        if before_seq > maximum_before {
+            return Err(StoreError::Invalid(
+                "backward Fact cursor exceeds one past the durable tail".into(),
+            ));
+        }
+        let take = usize::try_from(before_seq - 1)
+            .map_err(|_| StoreError::Invalid("Fact cursor does not fit memory".into()))?;
+        let mut facts = Vec::new();
+        let mut encoded_bytes = 0_usize;
+        for fact in self.facts.iter().take(take).rev() {
+            let projected = encoded_bytes
+                .checked_add(fact.encoded_len())
+                .ok_or_else(|| StoreError::Corrupt("backward Fact page size overflow".into()))?;
+            if facts.len() == limit
+                || !admit_page_record(projected, maximum_bytes, facts.is_empty())?
+            {
+                break;
+            }
+            encoded_bytes = projected;
+            facts.push(fact.as_ref().clone());
+        }
+        facts.reverse();
+        let has_more = facts.first().is_some_and(|fact| fact.seq() > 1);
+        let page = StoreBackwardFactPage {
+            durable_control_seq: self.controls.last().map_or(0, AgentControlRecord::seq),
+            before_seq,
+            facts,
+            durable_seq,
+            has_more,
+        };
+        page.validate()?;
+        Ok(page)
+    }
+
     fn waking(&self) -> bool {
         !self.inbox_paused && !self.ready.is_empty()
     }
@@ -1217,47 +1287,33 @@ impl SessionStore for MemoryStore {
             .sessions
             .get(session_id)
             .ok_or_else(|| StoreError::NotFound(session_id.as_str().into()))?;
-        let durable_seq = session.facts.last().map_or(0, |fact| fact.seq());
-        let maximum_before = durable_seq
-            .checked_add(1)
-            .ok_or_else(|| StoreError::Corrupt("durable sequence is exhausted".into()))?;
-        let before_seq = if exclusive_before_seq == 0 {
-            maximum_before
-        } else {
-            exclusive_before_seq
-        };
-        if before_seq > maximum_before {
-            return Err(StoreError::Invalid(
-                "backward Fact cursor exceeds one past the durable tail".into(),
-            ));
+        session.backward_page(exclusive_before_seq, limit, maximum_bytes)
+    }
+
+    async fn read_conversation_facts_before(
+        &self,
+        session_id: &SessionId,
+        exclusive_before_seq: u64,
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> Result<rsi_agent_store_protocol::StoreConversationFactWindow> {
+        rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
+        let state = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = state
+            .sessions
+            .get(session_id)
+            .ok_or_else(|| StoreError::NotFound(session_id.as_str().into()))?;
+        let mut window = rsi_agent_store_protocol::StoreConversationFactWindow::from(
+            session.backward_page(exclusive_before_seq, limit, maximum_bytes)?,
+        );
+        if exclusive_before_seq == 0 {
+            window.pending = session.pending_metadata();
+            window.inbox_paused = session.inbox_paused;
         }
-        let take = usize::try_from(before_seq - 1)
-            .map_err(|_| StoreError::Invalid("Fact cursor does not fit memory".into()))?;
-        let mut facts = Vec::new();
-        let mut encoded_bytes = 0_usize;
-        for fact in session.facts.iter().take(take).rev() {
-            let projected = encoded_bytes
-                .checked_add(fact.encoded_len())
-                .ok_or_else(|| StoreError::Corrupt("backward Fact page size overflow".into()))?;
-            if facts.len() == limit
-                || !admit_page_record(projected, maximum_bytes, facts.is_empty())?
-            {
-                break;
-            }
-            encoded_bytes = projected;
-            facts.push(fact.as_ref().clone());
-        }
-        facts.reverse();
-        let has_more = facts.first().is_some_and(|fact| fact.seq() > 1);
-        let page = StoreBackwardFactPage {
-            durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
-            before_seq,
-            facts,
-            durable_seq,
-            has_more,
-        };
-        page.validate()?;
-        Ok(page)
+        Ok(window)
     }
 
     async fn read_turn_facts(
@@ -1737,7 +1793,7 @@ impl SessionStore for MemoryStore {
         &self,
         session_id: &SessionId,
     ) -> Result<rsi_agent_store_protocol::StoreSessionInspection> {
-        use rsi_agent_store_protocol::{StorePendingMessage, StoreSessionInspection};
+        use rsi_agent_store_protocol::StoreSessionInspection;
         let state = self
             .inner
             .lock()
@@ -1746,27 +1802,11 @@ impl SessionStore for MemoryStore {
             .sessions
             .get(session_id)
             .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-        let mut pending = session
-            .pending()
-            .map(|entry| StorePendingMessage {
-                queue_slot: entry.queue_slot.clone(),
-                source_kind: entry.message.source.kind(),
-                has_turn_options: entry.message.options
-                    != rsi_agent_session_protocol::MessageOptions::default(),
-                permits_promotion: entry.permits_promotion(),
-                message_id: entry.message.message_id.clone(),
-                delivery: entry.delivery,
-                target: entry.target,
-                bound_turn_id: entry.bound_turn_id.clone(),
-                accepted_control_seq: entry.accepted_control_seq,
-            })
-            .collect::<Vec<_>>();
-        pending.sort_by_key(|entry| entry.accepted_control_seq);
         let inspection = StoreSessionInspection {
             header: session.header.clone(),
             durable_fact_seq: session.facts.last().map_or(0, |fact| fact.seq()),
             durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
-            pending,
+            pending: session.pending_metadata(),
             active_turn_id: session
                 .turns
                 .iter()

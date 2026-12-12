@@ -899,3 +899,52 @@ fn fixture_bytes(name: &str, path: &Path) -> (String, Vec<u8>) {
         (name.to_owned(), std::fs::read(path).unwrap())
     }
 }
+
+#[tokio::test]
+async fn inbox_pause_survives_reopen_and_rejects_projection_tampering() {
+    let temporary = tempfile::tempdir().unwrap();
+    let id = SessionId::new("inbox-pause").unwrap();
+    let store = SqliteStore::open(temporary.path()).unwrap();
+    rsi_agent_testkit::assert_inbox_pause_store_contract(&store, header("inbox-pause")).await;
+    drop(store);
+    SqliteStore::verify(temporary.path()).unwrap();
+    let store = SqliteStore::open(temporary.path()).unwrap();
+    assert!(
+        store
+            .read_agent_mailbox_summary(&id)
+            .await
+            .unwrap()
+            .inbox_paused
+    );
+    assert!(
+        store
+            .list_ready_messages(&id, None, 10)
+            .await
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_ready_roots(None, 10)
+            .await
+            .unwrap()
+            .roots
+            .is_empty()
+    );
+    drop(store);
+    let connection = Connection::open(temporary.path().join("sessions.sqlite3")).unwrap();
+    connection
+        .execute(
+            "UPDATE sessions SET meta_json = json_remove(meta_json, '$.p') WHERE session_id = ?1",
+            [id.as_str()],
+        )
+        .unwrap();
+    drop(connection);
+    assert!(SqliteStore::verify(temporary.path()).is_err());
+    let store = SqliteStore::open(temporary.path()).unwrap();
+    assert!(matches!(
+        store.read_agent_mailbox(&id, rsi_agent_store_protocol::MailboxRead::All).await,
+        Err(StoreError::Corrupt(_))
+    ));
+}

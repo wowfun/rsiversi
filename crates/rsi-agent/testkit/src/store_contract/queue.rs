@@ -145,6 +145,18 @@ pub async fn assert_inbox_pause_store_contract(store: &dyn SessionStore, header:
     );
     let inspection = store.inspect_session(&id).await.unwrap();
     assert!(inspection.tree.session.inbox_paused);
+    let latest = store
+        .read_conversation_facts_before(&id, 0, 1, 8192)
+        .await
+        .unwrap();
+    assert!(latest.inbox_paused);
+    assert_eq!(latest.pending, inspection.pending);
+    assert_eq!(latest.durable_control_seq, inspection.durable_control_seq);
+    let older = store
+        .read_conversation_facts_before(&id, latest.before_seq, 1, 8192)
+        .await
+        .unwrap();
+    assert!(!older.inbox_paused && older.pending.is_empty());
     assert!(!inspection.tree.session.has_waking_message);
     assert_eq!(inspection.pending.len(), 1);
     assert!(

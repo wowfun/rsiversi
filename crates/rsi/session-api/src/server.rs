@@ -525,7 +525,7 @@ async fn read_conversation_history(
     let body = session
         .conversation_history_before(request.input.before, request.input.limit)
         .await?;
-    let inspect_origin = request.input.include_inherited && !body.has_more;
+    let inspect_origin = request.input.include_inherited && body.next_before_seq.is_none();
     let (coordinates, has_inherited) = if request.input.include_coordinates || inspect_origin {
         let header = session.header().await?;
         let inherited = inspect_origin

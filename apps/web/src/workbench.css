@@ -1577,7 +1577,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   --rsi-chat-end: max(32px, var(--rsi-chat-space) / 2, var(--rsi-chat-end-inset, 0px));
   --rsi-chat-start: max(32px, var(--rsi-chat-space) - var(--rsi-chat-end));
 }
-.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock) {
+.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock, .rsi-input-queue) {
   align-self: flex-start;
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
@@ -1954,9 +1954,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-send { background: light-dark(rgb(65, 118, 230), rgb(122, 170, 255)); color: #fff; }
 .rsi-send:disabled { opacity: 0.4; cursor: default; }
 .rsi-permission-trigger { anchor-name: --permission-trigger; }
-.rsi-composer-bar .rsi-composer-group { flex-wrap: nowrap; min-width: 0; }
+.rsi-composer-bar .rsi-composer-group { flex: none; max-width: 100%; }
 .rsi-composer-bar .rsi-composer-group:empty { display: none; }
-.rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; }
+.rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; justify-content: flex-end; }
 
 .rsi-composer:has(.rsi-composer-input:focus-visible) {
   outline: 2px solid var(--rsi-accent);
@@ -2079,7 +2079,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 .rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger) {
   display: inline-flex;
@@ -2105,6 +2105,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-composer-bar button:has(+ :popover-open) [data-icon="chevron-down"] { transform: rotate(180deg); }
 
 @container (max-width: 460px) {
+  .rsi-composer-bar .rsi-btn { padding-inline: 8px; }
   .rsi-composer-bar:has(.rsi-permission-trigger:not([hidden])) :is(.rsi-permission-trigger, [data-action="model-options"]) {
     flex: none;
     & > svg:first-child { display: block; }
@@ -4017,6 +4018,55 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 
 /* Batch E3.2: Topbar actions, reading-width handles, SessionPanel, folding, turn rail, virtual sessions, rich composer, lightbox */
+.rsi-input-queue {
+  width: var(--rsi-column-width);
+  margin: 0 auto;
+  padding: 4px 8px 8px;
+  max-height: min(220px, 24dvh);
+  overflow: auto;
+  font-size: 13px;
+}
+.rsi-input-queue strong {
+  display: block;
+  margin: 0 8px 2px;
+  font-weight: 500;
+  color: var(--rsi-text-muted);
+}
+.rsi-input-queue > button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  text-align: start;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 8px;
+}
+.rsi-input-queue button[aria-disabled] {
+  cursor: default;
+  color: var(--rsi-text-muted);
+}
+.rsi-input-queue button span {
+  flex: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.rsi-input-queue button svg { color: var(--rsi-text-muted); }
+.rsi-queue-dialog { width: min(500px, calc(100% - 32px)); }
+.rsi-queue-dialog h2 { font-size: 16px; margin: 0 0 12px; }
+.rsi-queue-dialog textarea { width: 100%; resize: vertical; }
+.rsi-queue-dialog p:empty { display: none; }
+.rsi-queue-dialog footer { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 16px; }
+.rsi-queue-dialog footer button:first-child { color: var(--rsi-danger); margin-inline-end: auto; }
+@media (max-width: 430px) {
+  .rsi-queue-dialog { padding: 16px; }
+  .rsi-queue-dialog footer button:first-child { flex-basis: 100%; }
+}
+@media (pointer: coarse) {
+  .rsi-input-queue > button, .rsi-queue-dialog button { min-height: 44px; }
+  .rsi-queue-dialog textarea { font-size: 16px; }
+}
+
 .rsi-goal-bar {
   display: flex;
   flex-wrap: wrap;

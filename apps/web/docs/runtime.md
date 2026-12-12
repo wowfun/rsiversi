@@ -98,7 +98,7 @@ retaining a second copy for display. A settled attempt outside the transcript
 needs only its usage record. Oversized structural events arrive as contiguous
 `event_part` records. Only their complete JSON text is parsed and admitted at
 the original event boundary. Initial conversation opens and earlier-page loads request the
-server-derived [`session/conversation-history/4/read`](../../../crates/rsi/session-api/README.md)
+server-derived [`session/conversation-history/5/read`](../../../crates/rsi/session-api/README.md)
 projection so opening a saved session performs zero main-thread transcript
 decoding. The selected attachment merges Turn usage at the same cut as its
 transcript. Earlier pages can complete a partial Turn. Live settlements
@@ -107,13 +107,21 @@ are fenced by a monotonic attachment generation and `AbortController` so stale
 in-flight replies from superseded sessions are aborted and discarded. In browser
 runtimes, live subscriptions (`interactions`, `model-observe`, `observe`, and
 `session-surfaces/observe`) start after first paint anchored at the snapshot's
-exact `(durable_seq, durable_control_seq)` watermarks. A tool intent can precede
+exact `(durable_seq, durable_control_seq)` watermarks. The latest page seeds
+the Human input queue at this same cut. Acceptance, replacement, claim,
+discard, pause and resume arrive through the existing control stream. The
+document retains no separate queue journal and requests a missing message body
+only on demand. Pagination follows the server's `next_before_seq` even
+across a fully filtered page. A tool intent can precede
 that cut or a backward page boundary. Its name and historical surface summary
 follow its effect into the result. The attachment releases this metadata on
 settlement and releases outstanding intents on teardown. No tool argument
 buffer is needed to join these events. The resumable streams cover events
 that arrive between taking the snapshot and subscribing. Prompt submission
-and cancellation remain available after first paint. Live snapshots own their
+and cancellation remain available after first paint. After an uncertain
+submission, retrying unchanged text, attachments and frozen references reuses
+the original request, including delivery and model options. Replacing or
+removing a reference creates a fresh input. Live snapshots own their
 blocks. The decoder admits each live page
 against the declared encoded prefix size and event offset and checks the final
 page count and reservation before publishing a snapshot.
@@ -218,7 +226,7 @@ Widening an open drawer keeps its displayed page and keyboard focus.
 
 Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal/4/mutation`, `session/terminal-input/1/mutation`, and
-`session/terminal-output/5/stream` under `rsi-session-api` v63.
+`session/terminal-output/5/stream` under `rsi-session-api` v64.
 The mux requests the [binary page format](../../../crates/rsi/session-api/README.md)
 and feeds the attachment directly to the VT100 screen. The first
 open uses the same catalog read for shell choices and live bindings.

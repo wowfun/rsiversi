@@ -1,3 +1,4 @@
+import { emptyQueue, queueControl, removeQueued, restoredQueue, submitting, type InputQueue, type QueueSlot } from "./input-queue.ts";
 import { TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnUsagePage } from "./usage.ts";
 import { completeWorkspacePaths } from "./workspace-files.ts";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
@@ -403,6 +404,7 @@ export interface TerminalTabView {
 export const MAX_TERMINAL_TABS = 8;
 
 export interface WorkbenchModelState {
+  queue: InputQueue;
   connected: boolean;
   workspaces: WorkspaceItem[];
   activeWorkspaceId: string | null;
@@ -445,7 +447,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/63";
+export const SESSION_API = "rsi-session-api/64";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -793,6 +795,7 @@ class ComposerDraft {
 }
 
 interface HistoryPageSnapshot {
+  queue: InputQueue;
   coordinates?: WorkspaceCoordinates;
   entries: Array<{ messageId?: string; entry: ConversationEntry }>;
   settledEffects: string[];
@@ -830,6 +833,7 @@ export class WorkbenchController {
     recentError: null,
     canArchive: false,
     activeSessionId: null,
+    queue: emptyQueue,
     historyLoaded: false,
     activeSessionRunning: false,
     viewMode: "chat",
@@ -1350,6 +1354,7 @@ export class WorkbenchController {
         ...s,
         ...workspace,
         activeSessionId: null,
+        queue: emptyQueue,
         lastTerminalTurn: undefined,
         reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
         activeSummary: undefined,
@@ -1815,6 +1820,7 @@ export class WorkbenchController {
         draft,
         lastError: draft.error,
         activeSessionRunning: running,
+        queue: page.queue,
         lastTerminalTurn: page.lastTerminalTurn,
         historyLoaded: true,
         sessionModelSelection: null,
@@ -1863,6 +1869,7 @@ export class WorkbenchController {
         sessionModelSelection: null,
         sessionModelUnavailableReason: null,
         turnModelOverride: bindingPending ? s.turnModelOverride : null,
+        queue: emptyQueue,
         entries: bindingPending ? s.entries : [],
         inheritedEntries: [], earlierHistoryBefore: null,
         loadingEarlierHistory: false,
@@ -1891,7 +1898,9 @@ export class WorkbenchController {
         }
         running = page.running;
         if (pending?.length) {
-          entries.push(...pending);
+          for (const row of pending) {
+            if (!page.queue.items.some(item => row.id === `optimistic-${item.message_id}`)) entries.push(row);
+          }
           running ||= this.store.getSnapshot().activeSessionRunning;
         }
       } catch (err) {
@@ -1930,6 +1939,7 @@ export class WorkbenchController {
         entries,
         earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
         activeSessionRunning: running,
+        queue: page.queue,
         lastTerminalTurn: page.lastTerminalTurn,
       }));
       if (postWsChanged) this.#watchWorkspacePlugins();
@@ -2020,6 +2030,9 @@ export class WorkbenchController {
               const obs = (wrapper?.body ?? wrapper) as Record<string, unknown>;
               if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
                 this.#observeControlRevision(obs.durable_control_seq);
+                const state = this.store.getSnapshot();
+                const queue = queueControl(state.queue, state.activeSessionRunning, obs.record);
+                if (queue !== state.queue) this.store.setState(s => ({...s, queue}));
               } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
                 const fact = obs.fact as Record<string, unknown>;
                 if (typeof fact.seq !== "number" || fact.seq <= observedFactSeq) return;
@@ -2195,16 +2208,17 @@ export class WorkbenchController {
         turn_usage?: TurnUsagePage;
         is_root: boolean;
         unmatched_tool_intents?: HistoryPageSnapshot["unmatchedToolIntents"];
+        pending?: QueueSlot[];
+        inbox_paused?: boolean;
         running?: boolean;
         last_terminal_turn?: string;
         durable_seq: number;
         durable_control_seq: number;
-        has_more: boolean;
-        next_before_seq?: number | null;
+        next_before_seq?: number;
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/4/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/5/read`,
       {
         target: sessionId,
         input: {
@@ -2227,20 +2241,18 @@ export class WorkbenchController {
       last_terminal_turn,
       durable_seq,
       durable_control_seq,
-      has_more,
-      next_before_seq,
+      next_before_seq: nextCursor = null,
     } = reply.body;
-    const nextCursor = has_more ? Number(next_before_seq ?? entries[0]?.fact_seq ?? 0) : null;
     if (
       !Array.isArray(entries) ||
       !Number.isSafeInteger(durable_seq) ||
       durable_seq < 0 ||
       !Number.isSafeInteger(durable_control_seq) ||
       durable_control_seq < 0 ||
-      (has_more &&
+      (nextCursor !== null &&
         (!Number.isSafeInteger(nextCursor) ||
-          nextCursor! <= 0 ||
-          (before !== null && nextCursor! >= before)))
+          nextCursor <= 0 ||
+          (before !== null && nextCursor >= before)))
     ) {
       throw new Error("Invalid session history page");
     }
@@ -2269,6 +2281,7 @@ export class WorkbenchController {
       isRoot: reply.body.is_root === true,
       settledEffects: Array.isArray(settled_effects) ? settled_effects : [],
       unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
+      queue: restoredQueue(reply.body.pending, reply.body.inbox_paused),
       running: Boolean(running),
       lastTerminalTurn: typeof last_terminal_turn === "string" ? last_terminal_turn : undefined,
       durableSeq: durable_seq,
@@ -2470,7 +2483,10 @@ export class WorkbenchController {
     const selected = () => this.store.getSnapshot().activeSessionId === activeSessionId;
 
     const retry = draft.retry;
-    const sameMessage = retry && retry.text === text && retry.files.length === attachments.length &&
+    const refStart = Number(hasText) + attachments.length;
+    const sameMessage = retry && retry.input.content.length === refStart + references.length &&
+      references.every((ref, i) => ref.raw === retry.input.content[refStart + i]!.reference) &&
+      retry.text === text && retry.files.length === attachments.length &&
       retry.files.every((file, i) => {
         const current = attachments[i]!;
         return file === current || (file.id === current.id && file.name === current.name && file.bytes === current.bytes);
@@ -2494,21 +2510,15 @@ export class WorkbenchController {
     const messageId = input.message_id;
     const optimisticId = `optimistic-${messageId}`;
     if (selected()) {
-      this.store.setState(s => ({
-        ...s,
-        entries: [
-          ...s.entries.filter(e => e.id !== optimisticId),
-          {
-            id: optimisticId,
-            role: "user",
-            text: hasText
-              ? text
-              : attachments.length > 0
-                ? attachments.map(a => `[${a.name}]`).join(" ")
-                : references.map(r => `@${r.label}`).join(" "),
-          },
-        ],
-      }));
+      const label = hasText ? text : attachments.length
+        ? attachments.map(a => `[${a.name}]`).join(" ")
+        : references.map(r => `@${r.label}`).join(" ");
+      this.store.setState(s => {
+        if (s.activeSessionRunning || s.queue.items.length) {
+          return {...s, queue:submitting(s.queue, messageId, label)};
+        }
+        return {...s, entries:[...s.entries, {id:optimisticId, role:"user", text:label}]};
+      });
     }
 
     const accepted = async (reload: boolean) => {
@@ -2550,6 +2560,7 @@ export class WorkbenchController {
       if (selected()) {
         this.store.setState(s => ({
           ...s,
+          queue: removeQueued(s.queue, messageId),
           entries: s.entries.filter(e => e.id !== optimisticId), lastError: draft.error,
         }));
         if (!historyLoaded && this.mux.connected) await this.#attachSession(activeSessionId);

@@ -44,7 +44,7 @@ test("late registry pages bind a searched Session only to its attached execution
       }
       if (path.includes("/conversation-history/")) {
         const coordinates = request.target === "build" ? remote.coordinates : {location:{kind:"ssh",target:"other"},path:"/repo"};
-        return {target:request.target, coordinates, body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
+        return {target:request.target, coordinates, body:{durable_control_seq:0, durable_seq:0, running:false, entries:[]}};
       }
       return {body:[]};
     },
@@ -292,8 +292,8 @@ test("WorkbenchController projects inline loaded workspace plugins with zero loa
           {session:"sess_b1", metadata:{title:"B1"}, workspace:wsB, path:"/repo/b", location:{kind:"local"}, last_activity_ms:"42"},
         ], next:null};
       }
-      if (path.endsWith("/session/conversation-history/4/read")) {
-        return {target:req.target, body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
+      if (path.endsWith("/session/conversation-history/5/read")) {
+        return {target:req.target, body:{durable_control_seq:0, durable_seq:0, running:false, entries:[]}};
       }
       return {};
     },

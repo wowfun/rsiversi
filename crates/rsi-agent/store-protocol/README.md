@@ -310,6 +310,10 @@ cut. Index and offline validation reject missing, mismatched or fabricated
 terminal correlations. The schema cutover is explicit; old database files are
 preserved and never automatically rewritten.
 
+The latest conversation window includes pending message metadata and the
+inbox pause flag at its Fact and control cursors. A window requested with an
+explicit backward cursor omits the inbox. Neither read loads queued content.
+
 `inspect_session` is one bounded read snapshot of immutable Header, durable
 Fact/control cursors, pending-message metadata, current Turn and activation
 phase, and complete bounded descendant activity. It decodes no message bodies

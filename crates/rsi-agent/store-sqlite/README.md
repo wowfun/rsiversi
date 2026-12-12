@@ -179,6 +179,8 @@ history provenance and Agent execution ownership. A mailbox row retains routing,
 coordinates. Body reads follow the indexed acceptance to its canonical control
 in the same snapshot. Typed decoding transfers the accepted message.
 Metadata-only queue inspection and summary queries do not decode control bodies.
+A latest conversation read shares the inspection query over the pending-message
+index in the same read transaction as the tail. Older pages skip that query.
 Within an atomic append, earlier controls in the same batch are available by
 sequence as typed input. Reading a control from an earlier commit uses the
 indexed frame in the transaction's SQLite snapshot. Both paths apply the
