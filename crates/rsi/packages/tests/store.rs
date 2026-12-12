@@ -396,7 +396,9 @@ fn candidate_leases_survive_gc_and_handoff_without_persisting_staging() {
 
 #[test]
 fn candidate_process_loss_releases_only_temporary_roots() {
-    use std::io::{BufRead, Write};
+    // The child publishes its lease on a separate pipe from libtest's progress
+    // output, then keeps the lease until the parent closes its input.
+    use std::io::BufRead;
     const CHILD: &str = "RSI_STAGING_PROCESS_TEST";
     if let Some(root) = std::env::var_os(CHILD) {
         let root = std::path::PathBuf::from(root);
@@ -410,10 +412,8 @@ fn candidate_process_loss_releases_only_temporary_roots() {
                 || Ok(()),
             )
             .unwrap();
-        println!("LEASED {}", candidate.packages["candidate"]);
-        std::io::stdout().flush().unwrap();
-        let mut input = String::new();
-        std::io::stdin().read_line(&mut input).unwrap();
+        eprintln!("{}", candidate.packages["candidate"]);
+        std::io::stdin().read_line(&mut String::new()).unwrap();
         // Simulate abrupt loss: no Rust destructors release the process lease.
         std::process::exit(71);
     }
@@ -432,19 +432,20 @@ fn candidate_process_loss_releases_only_temporary_roots() {
             "--exact",
             "candidate_process_loss_releases_only_temporary_roots",
             "--nocapture",
+            "--test-threads=1",
         ])
         .env(CHILD, root.path())
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let digest = std::io::BufReader::new(child.stdout.take().unwrap())
+    let digest = std::io::BufReader::new(child.stderr.take().unwrap())
         .lines()
-        .map(std::result::Result::unwrap)
-        .find_map(|line| line.strip_prefix("LEASED ").map(str::to_owned))
+        .next()
+        .unwrap()
         .unwrap();
     let retained = store.collect().unwrap();
-    child.stdin.take().unwrap().write_all(b"exit\n").unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(71));
     assert!(retained.is_empty());
     assert_eq!(store.collect().unwrap(), [digest]);
