@@ -41,6 +41,35 @@ fn adjacent(left: &CompactionSelection, right: &CompactionSelection) -> bool {
         && left.session == right.session
 }
 
+fn message_bytes(messages: &[Message]) -> Result<usize> {
+    messages
+        .iter()
+        .try_fold(0, |sum, message| Ok(sum + encoded_message_bytes(message)?))
+}
+
+fn shrink_selections(
+    selections: Vec<CompactionSelection>,
+    projected: &crate::pruning::ProjectedTurns<'_>,
+) -> Result<Vec<CompactionSelection>> {
+    let sizes = selections
+        .iter()
+        .map(|selection| {
+            let start = selection.first as usize;
+            let end = start + selection.count as usize;
+            message_bytes(&projected[&selection_key(selection)][start..end])
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut remaining = sizes.iter().sum::<usize>() / 2;
+    Ok(selections
+        .into_iter()
+        .zip(sizes)
+        .filter_map(|(selection, bytes)| {
+            remaining = remaining.checked_sub(bytes)?;
+            Some(selection)
+        })
+        .collect())
+}
+
 /// Source coordinates follow conversation order, including gaps left by protected input.
 fn selection_ranges(
     selections: &[CompactionSelection],
@@ -921,7 +950,10 @@ impl ContextFold {
         } else {
             let units =
                 self.selectable_units(projected, matches!(trigger, CompactionTrigger::Manual))?;
-            let selected = self.compaction_selections_from(shrink, projected, &units)?;
+            let mut selected = self.compaction_selections_from(projected, &units)?;
+            if shrink {
+                selected = shrink_selections(selected, projected)?;
+            }
             if selected.is_empty() {
                 return if matches!(trigger, CompactionTrigger::Manual)
                     || (optional && matches!(trigger, CompactionTrigger::Usage { .. }))
@@ -932,6 +964,13 @@ impl ContextFold {
                 };
             }
             self.ensure_protected_fit(&units, limits)?;
+            selected.dedup_by(|next, previous| {
+                if adjacent(previous, next) {
+                    previous.count += next.count;
+                    return true;
+                }
+                false
+            });
             selected
         };
         let (view_sha256, original_bytes) = view_digest(view)?;
@@ -1152,7 +1191,11 @@ impl ContextFold {
         Ok(units)
     }
 
-    fn protected_tail_start(&self, units: &[InteractionUnit<'_>]) -> usize {
+    fn protected_tail_start(
+        &self,
+        units: &[InteractionUnit<'_>],
+        projected: &crate::pruning::ProjectedTurns<'_>,
+    ) -> Result<usize> {
         let mut tail_start = units.len();
         let mut tail_bytes: usize = 0;
         let mut tail_messages = 0_usize;
@@ -1163,19 +1206,19 @@ impl ContextFold {
             / 2)
         .max(1);
         while tail_start > 0 {
-            let bytes = units[tail_start - 1].bytes;
-            let count = units[tail_start - 1].count;
-            if tail_start != units.len()
-                && (tail_bytes.saturating_add(bytes) > TAIL_BYTES
-                    || tail_messages.saturating_add(count) > tail_message_limit)
-            {
+            let unit = &units[tail_start - 1];
+            tail_messages += unit.count;
+            if tail_start != units.len() && tail_messages > tail_message_limit {
+                break;
+            }
+            tail_bytes +=
+                message_bytes(&projected[unit.turn][unit.first..unit.first + unit.count])?;
+            if tail_start != units.len() && tail_bytes > TAIL_BYTES {
                 break;
             }
             tail_start -= 1;
-            tail_bytes = tail_bytes.saturating_add(bytes);
-            tail_messages = tail_messages.saturating_add(count);
         }
-        tail_start
+        Ok(tail_start)
     }
 
     fn region_selections(
@@ -1250,7 +1293,7 @@ impl ContextFold {
         let tail_start = if manual_single_unit {
             units.iter().rposition(|unit| unit.complete).unwrap_or(0)
         } else {
-            self.protected_tail_start(&units)
+            self.protected_tail_start(&units, projected)?
         };
         Ok(units
             .into_iter()
@@ -1275,17 +1318,15 @@ impl ContextFold {
 
     fn compaction_selections_from(
         &self,
-        shrink: bool,
         projected: &crate::pruning::ProjectedTurns<'_>,
         units: &[InteractionUnit<'_>],
     ) -> Result<Vec<CompactionSelection>> {
         let state = self.semantic();
         let mut selected = Vec::new();
-        let mut selected_bytes = Vec::new();
         let mut last_turn = None;
         let mut source_count = 0;
         let mut encoded_bytes = 0;
-        let mut request_bytes = crate::encoded_bytes(&summary_request(
+        let mut request_bytes = summary_request(
             "[]".into(),
             8192,
             Some(
@@ -1294,16 +1335,13 @@ impl ContextFold {
                 )
                 .map_err(|error| invalid(error.to_string()))?,
             ),
-        )?)?;
+        )?
+        .encoded_weight();
         if let Some(summary) = &state.summary {
             request_bytes += quoted_bytes(summary.text.message()?.as_ref())? + 1;
         }
         for &InteractionUnit {
-            turn,
-            first,
-            count,
-            bytes,
-            ..
+            turn, first, count, ..
         } in units
         {
             let new_source = last_turn != Some(turn);
@@ -1330,11 +1368,11 @@ impl ContextFold {
             let messages = &projected[turn][first..first + count];
             // The placeholder already includes the array brackets. Count a
             // separator per unit, including one conservative trailing comma.
-            let source = messages
-                .iter()
-                .map(|message| crate::without_unscoped_provider_message(Cow::Borrowed(message)))
-                .collect::<Result<Vec<_>>>()?;
-            let source_bytes = quoted_bytes(&source)? - 1;
+            let mut source_bytes = 0;
+            for message in messages {
+                let source = crate::without_unscoped_provider_message(Cow::Borrowed(message))?;
+                source_bytes += quoted_bytes(&source)? + 1;
+            }
             if request_bytes + source_bytes > rsi_ai_protocol::MAX_REQUEST_BYTES {
                 continue;
             }
@@ -1345,80 +1383,12 @@ impl ContextFold {
                 source_count += 1;
             }
             selected.push(selection);
-            if shrink {
-                selected_bytes.push(bytes);
-            }
         }
-        if shrink {
-            let mut remaining = selected_bytes.iter().sum::<usize>() / 2;
-            selected = selected
-                .into_iter()
-                .zip(selected_bytes)
-                .filter_map(|(selection, bytes)| {
-                    if bytes > remaining {
-                        return None;
-                    }
-                    remaining -= bytes;
-                    Some(selection)
-                })
-                .collect();
-        }
-        selected.dedup_by(|next, previous| {
-            if adjacent(previous, next) {
-                previous.count += next.count;
-                true
-            } else {
-                false
-            }
-        });
         Ok(selected)
     }
 
-    pub(crate) fn summary_eligible(&self, plan: &ContextCompactionPlan) -> bool {
+    fn summary_sources_match(&self, plan: &ContextCompactionPlan) -> bool {
         let state = self.semantic();
-        let manual_single_unit = plan.version == MANUAL_SINGLE_UNIT_VERSION
-            && matches!(plan.trigger, CompactionTrigger::Manual);
-        if (plan.version != 2 && !manual_single_unit)
-            || plan.builder != state.identity
-            || plan.prior.as_ref() != state.selected_prior(&plan.trigger).map(|s| &s.prior)
-        {
-            return false;
-        }
-        if let Some(prior) = &plan.prior {
-            let visible = if &prior.session == self.header.session_id() {
-                prior.finished_seq <= self.through_seq
-            } else {
-                self.header.history_origin().is_some_and(|origin| {
-                    prior.session == origin.parent_session_id
-                        && prior.finished_seq > origin.resolved_after_seq
-                        && prior.finished_seq <= origin.resolved_terminal_seq
-                })
-            };
-            if !visible {
-                return false;
-            }
-        }
-        let Ok(projected) = self.projected_turns() else {
-            return false;
-        };
-        let same_positions = |selections: Vec<CompactionSelection>| {
-            selection_ranges(&selections).eq(selection_ranges(&plan.selections))
-        };
-        let selected = if let CompactionTrigger::Region { start, end } = plan.trigger {
-            self.region_selections(&projected, start, end)
-                .is_ok_and(same_positions)
-        } else {
-            let Ok(units) = self.selectable_units(&projected, manual_single_unit) else {
-                return false;
-            };
-            [false, true].into_iter().any(|shrink| {
-                self.compaction_selections_from(shrink, &projected, &units)
-                    .is_ok_and(same_positions)
-            })
-        };
-        if !selected {
-            return false;
-        }
         if plan.session != *self.header.session_id()
             && self
                 .header
@@ -1467,6 +1437,57 @@ impl ContextFold {
                 .binary_search(&(&selection.session, &selection.turn))
                 .is_err()
         }) {
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn summary_eligible(&self, plan: &ContextCompactionPlan) -> bool {
+        let state = self.semantic();
+        let manual_single_unit = plan.version == MANUAL_SINGLE_UNIT_VERSION
+            && matches!(plan.trigger, CompactionTrigger::Manual);
+        if (plan.version != 2 && !manual_single_unit)
+            || plan.builder != state.identity
+            || plan.prior.as_ref() != state.selected_prior(&plan.trigger).map(|s| &s.prior)
+            || !self.summary_sources_match(plan)
+        {
+            return false;
+        }
+        if let Some(prior) = &plan.prior {
+            let visible = if &prior.session == self.header.session_id() {
+                prior.finished_seq <= self.through_seq
+            } else {
+                self.header.history_origin().is_some_and(|origin| {
+                    prior.session == origin.parent_session_id
+                        && prior.finished_seq > origin.resolved_after_seq
+                        && prior.finished_seq <= origin.resolved_terminal_seq
+                })
+            };
+            if !visible {
+                return false;
+            }
+        }
+        let Ok(projected) = self.projected_turns() else {
+            return false;
+        };
+        let same_positions = |selections: &[CompactionSelection]| {
+            selection_ranges(selections).eq(selection_ranges(&plan.selections))
+        };
+        let selected = if let CompactionTrigger::Region { start, end } = plan.trigger {
+            self.region_selections(&projected, start, end)
+                .is_ok_and(|selections| same_positions(&selections))
+        } else {
+            let Ok(units) = self.selectable_units(&projected, manual_single_unit) else {
+                return false;
+            };
+            let Ok(selections) = self.compaction_selections_from(&projected, &units) else {
+                return false;
+            };
+            same_positions(&selections)
+                || shrink_selections(selections, &projected)
+                    .is_ok_and(|retry| same_positions(&retry))
+        };
+        if !selected {
             return false;
         }
         self.semantic_messages_from(
@@ -1655,13 +1676,7 @@ impl ContextFold {
         let mut replacements = replacements
             .into_iter()
             .map(|(id, replacement)| {
-                let bytes = replacement
-                    .messages
-                    .iter()
-                    .try_fold(0usize, |sum, message| {
-                        sum.checked_add(encoded_message_bytes(message)?)
-                            .ok_or_else(|| invalid("compaction byte overflow"))
-                    })?;
+                let bytes = message_bytes(&replacement.messages)?;
                 Ok((id, (replacement, bytes)))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;

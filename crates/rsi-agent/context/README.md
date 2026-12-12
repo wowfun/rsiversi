@@ -294,8 +294,11 @@ pairing across the conversation and retains only units with Tool results for
 the pruning pass. The latest complete unit keeps its full result. Compaction
 measures candidate units in conversation order and charges the source binding
 once per selected Turn, including when protected messages separate its ranges. The
-frozen plan owns its selected coordinates. Replay eligibility shares one
-projection across its checks.
+frozen plan owns its selected coordinates. Only tail protection and a smaller
+retry need the unquoted weight of individual interaction units. Replay derives
+both permitted selections from one pass over the quoted input on the same
+projection. The smaller retry uses at most half the unquoted bytes of the
+admitted units, skipping a whole unit when it exceeds the remaining allowance.
 Planning and replay hash the borrowed semantic view directly into a counting
 SHA-256 writer, without copying unchanged messages or buffering their JSON.
 Provider-private reasoning is removed under the same projection rules as ordinary

@@ -1,7 +1,7 @@
 //! Pure, coordinate-preserving views of original interaction units.
 
 use crate::TurnKey;
-use crate::{ContextError, Result, encoded_message_bytes};
+use crate::{ContextError, Result};
 use rsi_ai_protocol::{Message, MessageContent, MessageRole};
 use std::{borrow::Cow, collections::BTreeMap};
 pub(crate) type ProjectedTurns<'a> = BTreeMap<&'a TurnKey, Cow<'a, [Message]>>;
@@ -21,7 +21,6 @@ pub(crate) struct InteractionUnit<'a> {
     pub turn: &'a TurnKey,
     pub first: usize,
     pub count: usize,
-    pub bytes: usize,
     pub complete: bool,
 }
 
@@ -43,12 +42,6 @@ pub(crate) fn units<'a>(
             first: shape.first,
             count: shape.count,
             complete: shape.complete,
-            bytes: messages[shape.first..shape.first + shape.count]
-                .iter()
-                .try_fold(0usize, |sum, message| {
-                    sum.checked_add(encoded_message_bytes(message)?)
-                        .ok_or(ContextError::TooLarge)
-                })?,
         })
     })
 }

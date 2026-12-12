@@ -2294,6 +2294,23 @@ fn summary_retry_halves_bytes_and_can_skip_an_oversized_whole_unit() {
             .unwrap()
             .contains(&"x".repeat(1_000_000))
     );
+    let effect = EffectId::new("smaller-retry").unwrap();
+    append(
+        &mut state,
+        &mut history,
+        model_bodies(
+            "current",
+            "smaller-retry",
+            ModelPurpose::ContextCompaction(Box::new(retry.plan)),
+            "Smaller checkpoint.",
+            None,
+            FinishReason::Stop,
+        ),
+    );
+    assert!(state.summary_installed(&effect));
+    let mut replay = cursor();
+    replay.ingest(ContextPage::Canonical(&history)).unwrap();
+    assert!(replay.summary_installed(&effect));
 }
 
 #[test]
