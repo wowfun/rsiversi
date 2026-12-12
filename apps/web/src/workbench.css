@@ -836,6 +836,13 @@ pre,
 }
 .rsi-file-nav-header { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
 .rsi-file-nav-header input[type="search"] { flex: 1 1 auto; min-width: 0; margin: 0; }
+.rsi-file-nav-header button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 32px;
+  height: 32px;
+  padding: 0;
+}
 .rsi-file-inline-form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px; }
 .rsi-file-inline-form input { flex: 1 1 120px; min-width: 0; }
 .rsi-file-row { display: flex; align-items: flex-start; gap: 2px; }

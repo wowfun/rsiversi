@@ -36,6 +36,16 @@ try {
   await page.locator('.rsi-session-item[data-session-id="' + sessionId + '"]').click();
   await chooseConversationAction(page, '[data-dock-tab="files"]');
   const nav = page.locator('#rsi-file-navigator');
+  const toolbar = [];
+  for (const name of ['New file', 'New folder']) {
+    const action = nav.getByRole('button', {name, exact:true});
+    await action.waitFor();
+    const {width, height, y} = await action.boundingBox();
+    assert(width >= 24 && height >= 24);
+    toolbar.push({name, width, height, y});
+  }
+  assert.equal(toolbar[1].height, toolbar[0].height, 'folder creation must fit a single line');
+  assert.equal(toolbar[1].y, toolbar[0].y);
   async function menu(name, action) {
     const directory = nav.locator('details').filter({has: page.getByText(folder, {exact:true})}).first();
     if (name !== folder && !await directory.evaluate(el => el.open)) await directory.locator('summary').first().click();
@@ -67,7 +77,7 @@ try {
   await confirm.click();
   await waitUntil(() => access(join(service.workspace, created)).then(() => false, err => err.code === 'ENOENT'), 'removed created file');
   assert.equal(await readFile(join(service.workspace, renamed), 'utf8'), 'Updated notes.');
-  await writeFile(join(report, 'result.json'), JSON.stringify({ok:true, browser:browser.version(), original, renamed, created, watchedPreview:true, sha256:await paired.sha256()}, null, 2));
+  await writeFile(join(report, 'result.json'), JSON.stringify({ok:true, browser:browser.version(), toolbar, original, renamed, created, watchedPreview:true, sha256:await paired.sha256()}, null, 2));
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error), errors:[]});
   throw error;

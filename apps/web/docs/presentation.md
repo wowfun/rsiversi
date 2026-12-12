@@ -44,7 +44,8 @@ when auto-opened) on unmount. The right-dock strip exposes a scrollable WAI-ARIA
 mode (`FloatLayer` clamped within viewport bounds with at least `20px` top
 clearance), and fullscreen toggle.
 
-The Workspace Files navigator exposes right-click and visible-button `file-actions`
+The Workspace Files navigator keeps search and two labelled, single-line
+icon buttons for creating a file or folder in one row. It exposes right-click and visible-button `file-actions`
 context menus (`New File`, `New Folder`, `Rename`, single-shot `Delete`, `Download`,
 `Save As`, and `Copy Image` for raster previews, disabling write actions on read-only
 or SSH sessions), gesture-bound cross-pane `file-drag`, live `files/watch/1` tree and

@@ -3405,6 +3405,7 @@ export function mountWorkbenchApp(
     if (next.sandboxMode !== prevModel.sandboxMode) {
       sandboxSelect.value = next.sandboxMode;
       permissionPresets.sync(next.sandboxMode);
+      if (readPane?.tab === "files") readPane.sync?.();
     }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||

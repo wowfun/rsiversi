@@ -17,6 +17,8 @@ export type WorkbenchIcon =
   | "plugins"
   | "back"
   | "folder"
+  | "file-plus"
+  | "folder-plus"
   | "folder-open"
   | "edit"
   | "edit-sm"
@@ -150,6 +152,18 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["circle", 5, 12, 1.8],
       ["circle", 12, 12, 1.8],
       ["circle", 19, 12, 1.8],
+    ],
+  },
+  "file-plus": {
+    viewBox: "0 0 24 24",
+    nodes: [
+      ["path", "M13 2.75H6A1.75 1.75 0 0 0 4.25 4.5v15A1.75 1.75 0 0 0 6 21.25h12a1.75 1.75 0 0 0 1.75-1.75V9.5L13 2.75V8a1.5 1.5 0 0 0 1.5 1.5h5.25M9 14.5h6m-3-3v6"],
+    ],
+  },
+  "folder-plus": {
+    viewBox: "0 0 24 24",
+    nodes: [
+      ["path", "M2.25 6a2 2 0 0 1 2-2h5l3 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4.25a2 2 0 0 1-2-2zM9 13.5h6m-3-3v6"],
     ],
   },
   folder: {

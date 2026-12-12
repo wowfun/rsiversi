@@ -7,6 +7,7 @@ import {
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
+import { icon } from "../primitives/icon.ts";
 import { createVirtualList, type VirtualListController } from "../primitives/virtual-list.ts";
 import {
   copyImageBytes,
@@ -92,17 +93,24 @@ export function mountWorkspaceFiles(
   search.autocomplete = "off";
   search.spellcheck = false;
 
-  const newFileBtn = button("+");
-  newFileBtn.title = t("files.newFile");
-  newFileBtn.setAttribute("aria-label", t("files.newFile"));
-  newFileBtn.dataset.fileToolbarAction = "new-file";
-
-  const newFolderBtn = button("📁+");
-  newFolderBtn.title = t("files.newFolder");
-  newFolderBtn.setAttribute("aria-label", t("files.newFolder"));
-  newFolderBtn.dataset.fileToolbarAction = "new-folder";
-
-  navTop.append(search, newFileBtn, newFolderBtn);
+  navTop.append(search);
+  const createButtons = (["file", "directory"] as const).map(kind => {
+    const action = button("");
+    action.dataset.fileToolbarAction = kind === "file" ? "new-file" : "new-folder";
+    action.setAttribute("aria-label", t(kind === "file" ? "files.newFile" : "files.newFolder"));
+    action.append(icon(doc, kind === "file" ? "file-plus" : "folder-plus"));
+    action.addEventListener("click", () => promptCreate(kind));
+    navTop.append(action);
+    return action;
+  });
+  function syncCreationActions() {
+    const blocked = mutationBlock();
+    for (const action of createButtons) {
+      action.disabled = Boolean(blocked);
+      action.title = blocked ? t(blocked) : action.getAttribute("aria-label")!;
+    }
+  }
+  syncCreationActions();
 
   const actionStatus = doc.createElement("p");
   actionStatus.className = "rsi-file-action-status";
@@ -494,9 +502,6 @@ export function mountWorkspaceFiles(
       },
     );
   }
-
-  newFileBtn.addEventListener("click", () => promptCreate("file"));
-  newFolderBtn.addEventListener("click", () => promptCreate("directory"));
 
   previewActionsBtn.addEventListener("click", () => {
     if (!selected) return;
@@ -1047,6 +1052,7 @@ export function mountWorkspaceFiles(
   search.addEventListener("compositionend", queryFiles);
 
   function offerFileManager(localWorkspace: string) {
+    syncCreationActions();
     localWorkspaceRoot = localWorkspace;
     const notice = doc.createElement("p");
     notice.setAttribute("role", "status");
@@ -1108,6 +1114,7 @@ export function mountWorkspaceFiles(
 
   return {
     offerFileManager,
+    sync: syncCreationActions,
     openFile: (file: WorkspaceFileSelection) => open(file, true),
     focusFiles() {
       showNavigator(true);

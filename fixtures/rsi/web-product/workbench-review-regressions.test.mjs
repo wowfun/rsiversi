@@ -1784,6 +1784,9 @@ window.__E2E__ = {
     const beforeRemoteFiles = await desktopReads();
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     await page.locator('.rsi-file-list summary').first().waitFor();
+    const creation = page.locator('#rsi-file-navigator [data-file-toolbar-action]');
+    const buttonsDisabled = () => creation.evaluateAll(actions => actions.map(el => el.disabled));
+    assert.deepEqual(await buttonsDisabled(), [true, true]);
     assert.equal(await desktopReads(), beforeRemoteFiles);
     assert.equal(await reveal.count(), 0);
     await page.evaluate(() => {
@@ -1797,6 +1800,7 @@ window.__E2E__ = {
     await page.evaluate(() => window.__E2E__.releaseReviewHistory());
     await reveal.waitFor();
     assert.equal(await desktopReads(), beforeRemoteFiles + 1);
+    assert.deepEqual(await buttonsDisabled(), [false, false]);
     assert.equal(await earlyFind.inputValue(), 'notes');
     assert(await earlyFind.evaluate(input => input === document.activeElement));
     await chooseConversationAction(page, 'button[data-dock-tab="review"]');
@@ -1829,6 +1833,20 @@ window.__E2E__ = {
     const findFile = page.getByRole('searchbox', {name:locale === 'en' ? 'Find files by name' : '按名称查找文件'});
     await findFile.waitFor();
     assert(await findFile.evaluate(el => document.activeElement === el));
+    const sandboxBefore = await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      const previous = store.getSnapshot().sandboxMode;
+      store.setState(s => ({...s, sandboxMode:'read-only'}));
+      return previous;
+    });
+    assert.deepEqual(await buttonsDisabled(), [true, true]);
+    await page.evaluate(sandboxMode => window.__E2E__.controller.store.setState(s => ({...s, sandboxMode})), sandboxBefore);
+    assert.deepEqual(await buttonsDisabled(), [false, false]);
+    await findFile.press('Tab');
+    assert.equal(await creation.first().evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await creation.last().evaluate(el => el === document.activeElement), true);
+    await findFile.focus();
     assert(await findFile.evaluate(el => {
       const style = getComputedStyle(el);
       const width = parseFloat(style.outlineWidth);
