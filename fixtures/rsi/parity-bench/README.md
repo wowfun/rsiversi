@@ -256,7 +256,11 @@ sub-modes (`list_3000_first_screen`, `list_3000_scroll_bottom`,
 titled sessions with deterministic recency order and hydrates all 3,000 session
 summaries in client memory in grouped workspace view before timing. Native
 preparation follows the directory's public page control, waits for each busy
-state to clear and fails on a reported read error. Neither product activates
+state to clear and fails on a reported read error. The reference restores the
+newest seeded Session for each directory and search launch via its client
+selection preference. Starting without a
+selection creates an extra blank Session. Before measuring, its grouped view
+must select that Session and show the five newest corpus rows. Neither product activates
 the flat list or pre-mounts rows `6..3000` during preparation.
 `list_3000_first_screen`
 times flat-view activation through newest-row (`conv-03000`) visibility and

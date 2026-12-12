@@ -1059,18 +1059,31 @@ ${winAcpEnv}`,
 
 /* ---------- Reference Runner (Part 1: 3,000 List, Part 2: 1,000 FTS5) ---------- */
 
-async function dismissReferenceIntro(page) {
-  const continueBtn = page.getByRole('button', { name: 'Continue', exact: true });
-  await continueBtn.click();
-  await page.getByRole('heading', { name: 'Preview Notice', exact: true }).waitFor({ state: 'hidden', timeout: 60_000 });
-  const editor = page.locator('[data-composer-input][contenteditable="true"]');
-  const onboarding = page.getByRole('heading', { name: 'Get started' });
-  await onboarding.or(editor).first().waitFor({ timeout: 30_000 });
-  if (await onboarding.isVisible()) {
-    await page.getByRole('button', { name: 'Close', exact: true }).click();
-    await onboarding.waitFor({ state: 'hidden', timeout: 30_000 });
+async function openReferenceDirectory(browser, link, sessions) {
+  const context = await browser.newContext({
+    storageState: {cookies: [], origins: [{
+      origin: new URL(link).origin,
+      localStorage: [{name: 'dsh.sessions.current', value: JSON.stringify({sessionId: sessions.at(-1).id})}],
+    }]},
+    ignoreHTTPSErrors: true,
+    locale: 'en',
+    viewport: { width: 1440, height: 900 },
+  });
+  if (ceremonyOnly) {
+    await context.addInitScript(instrumentBrowserOperations, true);
   }
-  await editor.waitFor({ state: 'visible' });
+  const page = await context.newPage();
+  page.setDefaultTimeout(120_000);
+  await page.goto(link, { waitUntil: 'domcontentloaded' });
+  const newestKey = 'session:' + sessions.at(-1).id;
+  await page.locator(`[data-row-key="${newestKey}"][aria-selected="true"]`).waitFor();
+  await page.locator('[data-composer-input][contenteditable="true"]').waitFor();
+  assert.deepEqual(
+    await page.locator('[data-row-key^="session:"]').evaluateAll(rows => rows.map(row => row.dataset.rowKey)),
+    sessions.slice(-5).reverse().map(({id}) => 'session:' + id),
+    'The grouped reference directory must contain only the newest corpus rows',
+  );
+  return {context, page, newestKey};
 }
 
 async function runReferenceList3000() {
@@ -1100,21 +1113,7 @@ async function runReferenceList3000() {
   const browser = await chromium.launch(launchBrowserOptions());
   let failure;
   try {
-    const link = await shell.ticket;
-    const context = await browser.newContext({
-      ignoreHTTPSErrors: true,
-      locale: 'en',
-      viewport: { width: 1440, height: 900 },
-    });
-    if (ceremonyOnly) {
-      await context.addInitScript(instrumentBrowserOperations, true);
-    }
-    const page = await context.newPage();
-    page.setDefaultTimeout(120_000);
-    await page.goto(link, { waitUntil: 'domcontentloaded' });
-    await dismissReferenceIntro(page);
-
-    const newestKey = `session:conv-${pad5(LIST_COUNT)}`;
+    const {page, newestKey} = await openReferenceDirectory(browser, await shell.ticket, sessions);
     const oldestKey = `session:conv-${pad5(1)}`;
     const viewBtn = page.getByRole('button', { name: 'View options', exact: true });
     await viewBtn.waitFor({ state: 'visible' });
@@ -1245,19 +1244,7 @@ async function runReferenceFts1000(ftsRows) {
         reference,
         environment: { DEEPSEEK_API_KEY: 'isolated-fixture-secret' },
       });
-      const link = await activeShell.ticket;
-      const context = await browser.newContext({
-        ignoreHTTPSErrors: true,
-        locale: 'en',
-        viewport: { width: 1440, height: 900 },
-      });
-      if (ceremonyOnly) {
-        await context.addInitScript(instrumentBrowserOperations, true);
-      }
-      const page = await context.newPage();
-      page.setDefaultTimeout(120_000);
-      await page.goto(link, { waitUntil: 'domcontentloaded' });
-      await dismissReferenceIntro(page);
+      const {context, page} = await openReferenceDirectory(browser, await activeShell.ticket, ftsRows);
       const searchBtn = page.getByRole('button', { name: 'Search sessions', exact: true });
       await searchBtn.waitFor({ state: 'visible' });
       await searchBtn.click();

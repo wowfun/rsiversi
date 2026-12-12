@@ -75,6 +75,15 @@ test('flat-list order covers every identity and title across overlapping viewpor
     await page.evaluate(() => window.toggleBadTitle());
     assert.equal(await verifyFlatListOrder(page, mode, count), false, mode);
     await page.evaluate(() => window.toggleBadTitle());
+    if (mode === 'reference') {
+      await page.evaluate(() => {
+        const blank = document.createElement('button');
+        blank.dataset.rowKey = 'session:temporary-blank';
+        document.querySelector('section').prepend(blank);
+      });
+      assert.equal(await verifyFlatListOrder(page, mode, count), false, 'an automatic blank changes the workload');
+      await page.locator('[data-row-key="session:temporary-blank"]').evaluate(el => el.remove());
+    }
     await page.evaluate(() => window.swapInterior());
     assert.equal(await verifyFlatListOrder(page, mode, count), false, mode);
   }
