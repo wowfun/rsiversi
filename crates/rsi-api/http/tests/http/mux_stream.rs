@@ -456,11 +456,10 @@ async fn verify_mux_latency_and_semantics<S>(
     mut_release.add_permits(1);
     assert_eq!(mut_executions.load(Ordering::SeqCst), 1);
 
-    // 5. CloseStream cancels active subscription cleanly.
-    socket
-        .send(Message::Text("07:1\n".into()))
-        .await
-        .unwrap();
+    // 5. Two closes for the same active subscription release it once.
+    for _ in 0..2 {
+        socket.send(Message::Text("07:1\n".into())).await.unwrap();
+    }
     tokio::time::timeout(Duration::from_secs(2), async {
         while stream_dropped.load(Ordering::SeqCst) == 0 {
             tokio::task::yield_now().await;

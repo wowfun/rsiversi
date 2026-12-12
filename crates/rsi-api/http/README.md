@@ -233,7 +233,8 @@ intermediate per-part flushes or artificial timer delays, cancels all active
 calls and subscriptions immediately if the
 writer exits, cancels incomplete pre-dispatch calls on `AbortPending` while
 reporting post-dispatch lost mutations as `OutcomeUnknown`, and carries raw UTF-8
-JSON and binary slices verbatim.
+JSON and binary slices verbatim. Closing a subscription detaches its stream handle
+before cancelling it. Repeated closes are harmless.
 
 When `StreamingUploadContract` is supplied, `POST /api/v2/media/publish-file` accepts
 authenticated `application/octet-stream` uploads (`X-Rsi-Csrf: 1` for cookie callers,

@@ -625,16 +625,15 @@ impl MuxSession {
         Ok(())
     }
 
-    fn close_stream(&self, mux_id: u32) -> Result<()> {
-        if let Some(ctrl) = self
+    fn close_stream(&self, mux_id: u32) {
+        let stream = self
             .active_streams
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&mux_id)
-        {
+            .remove(&mux_id);
+        if let Some(ctrl) = stream {
             ctrl.close.cancel();
         }
-        Ok(())
     }
 
     async fn handle_text_frame(
@@ -671,7 +670,10 @@ impl MuxSession {
             MuxClientTextFrame::GrantCredit { mux_id, json } => {
                 self.grant_credit(mux_id, json.as_bytes())
             }
-            MuxClientTextFrame::CloseStream { mux_id } => self.close_stream(mux_id),
+            MuxClientTextFrame::CloseStream { mux_id } => {
+                self.close_stream(mux_id);
+                Ok(())
+            }
         }
     }
 
@@ -749,7 +751,10 @@ impl MuxSession {
                 }
                 self.grant_credit(frame.mux_id, frame.json)
             }
-            MuxFrameKind::CloseStream => self.close_stream(frame.mux_id),
+            MuxFrameKind::CloseStream => {
+                self.close_stream(frame.mux_id);
+                Ok(())
+            }
             _ => Err(ApiError::Invalid("server frame sent by client".into())),
         }
     }
