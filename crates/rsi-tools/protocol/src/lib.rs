@@ -12,7 +12,6 @@ use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use std::any::{Any, TypeId};
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
@@ -1670,24 +1669,19 @@ pub fn parse_tool_arguments(text: &str) -> Result<Value> {
         )));
     }
     let mut deserializer = serde_json::Deserializer::from_str(text);
-    let mut budget = JsonBudget { nodes: 0 };
-    // This first pass preserves duplicate-key evidence that `Value` drops. Its
-    // result is deliberately not authoritative: with `arbitrary_precision`,
-    // serde_json presents non-i64/u64 numbers to custom visitors through a
-    // private tagged map. Reparse through serde_json's own `Value` visitor to
-    // preserve the exact Number, then validate that canonical representation.
-    let _duplicate_checked = StrictValueSeed {
+    let mut remaining = MAXIMUM_TOOL_JSON_NODES;
+    let value = StrictValueSeed {
         depth: 0,
-        budget: &mut budget,
+        remaining: &mut remaining,
     }
     .deserialize(&mut deserializer)
+    .and_then(|value| deserializer.end().map(|()| value))
     .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-    deserializer
-        .end()
-        .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-    let value =
-        serde_json::from_str(text).map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-    validate_json("tool arguments", &value)?;
+    // Compact encoding can grow only by an inserted '+' per unsigned
+    // exponent. Even if every node were such a number, most inputs fit.
+    if text.len() > MAXIMUM_TOOL_JSON_BYTES - MAXIMUM_TOOL_JSON_NODES {
+        output::bounded_json_len(&value, MAXIMUM_TOOL_JSON_BYTES, "tool arguments")?;
+    }
     Ok(value)
 }
 
@@ -1696,30 +1690,21 @@ fn validate_json_number(kind: &str, number: &Number) -> Result<()> {
         return Ok(());
     }
     let raw = number.as_str();
-    let represented = machine_number(raw).ok_or_else(|| {
-        ToolError::InvalidInput(format!(
-            "{kind} contains a number that cannot be represented"
-        ))
-    })?;
-    if !decimal_values_equal(raw, represented.as_str()) {
+    let represented = raw
+        .parse::<f64>()
+        .ok()
+        .and_then(Number::from_f64)
+        .ok_or_else(|| {
+            ToolError::InvalidInput(format!(
+                "{kind} contains a number that cannot be represented"
+            ))
+        })?;
+    if raw != represented.as_str() && !decimal_values_equal(raw, represented.as_str()) {
         return Err(ToolError::InvalidInput(format!(
             "{kind} contains a number that cannot round-trip exactly"
         )));
     }
     Ok(())
-}
-
-fn machine_number(raw: &str) -> Option<Number> {
-    if !raw.bytes().any(|byte| matches!(byte, b'.' | b'e' | b'E')) {
-        if raw.starts_with('-') {
-            if let Ok(value) = raw.parse::<i64>() {
-                return Some(value.into());
-            }
-        } else if let Ok(value) = raw.parse::<u64>() {
-            return Some(value.into());
-        }
-    }
-    raw.parse::<f64>().ok().and_then(Number::from_f64)
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -1785,13 +1770,9 @@ fn parse_decimal_exponent(text: &str) -> Option<i128> {
         .checked_mul(if negative { -1 } else { 1 })
 }
 
-struct JsonBudget {
-    nodes: usize,
-}
-
 struct StrictValueSeed<'budget> {
     depth: usize,
-    budget: &'budget mut JsonBudget,
+    remaining: &'budget mut usize,
 }
 
 impl<'de> DeserializeSeed<'de> for StrictValueSeed<'_> {
@@ -1806,29 +1787,17 @@ impl<'de> DeserializeSeed<'de> for StrictValueSeed<'_> {
                 "tool arguments exceed the JSON depth bound",
             ));
         }
-        self.budget.nodes = self
-            .budget
-            .nodes
-            .checked_add(1)
-            .ok_or_else(|| serde::de::Error::custom("tool JSON node count overflowed"))?;
-        if self.budget.nodes > MAXIMUM_TOOL_JSON_NODES {
+        if *self.remaining == 0 {
             return Err(serde::de::Error::custom(
                 "tool arguments exceed the JSON node bound",
             ));
         }
-        deserializer.deserialize_any(StrictValueVisitor {
-            depth: self.depth,
-            budget: self.budget,
-        })
+        *self.remaining -= 1;
+        deserializer.deserialize_any(self)
     }
 }
 
-struct StrictValueVisitor<'budget> {
-    depth: usize,
-    budget: &'budget mut JsonBudget,
-}
-
-impl<'de> Visitor<'de> for StrictValueVisitor<'_> {
+impl<'de> Visitor<'de> for StrictValueSeed<'_> {
     type Value = Value;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1836,10 +1805,6 @@ impl<'de> Visitor<'de> for StrictValueVisitor<'_> {
     }
 
     fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
         Ok(Value::Null)
     }
 
@@ -1855,21 +1820,8 @@ impl<'de> Visitor<'de> for StrictValueVisitor<'_> {
         Ok(Value::Number(value.into()))
     }
 
-    fn visit_f64<E>(self, value: f64) -> std::result::Result<Self::Value, E>
-    where
-        E: serde::de::Error,
-    {
-        serde_json::Number::from_f64(value)
-            .map(Value::Number)
-            .ok_or_else(|| E::custom("tool arguments contain a non-finite number"))
-    }
-
     fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
         Ok(Value::String(value.into()))
-    }
-
-    fn visit_string<E>(self, value: String) -> std::result::Result<Self::Value, E> {
-        Ok(Value::String(value))
     }
 
     fn visit_seq<A>(self, mut sequence: A) -> std::result::Result<Self::Value, A::Error>
@@ -1879,7 +1831,7 @@ impl<'de> Visitor<'de> for StrictValueVisitor<'_> {
         let mut values = Vec::new();
         while let Some(value) = sequence.next_element_seed(StrictValueSeed {
             depth: self.depth + 1,
-            budget: self.budget,
+            remaining: self.remaining,
         })? {
             values.push(value);
         }
@@ -1890,19 +1842,32 @@ impl<'de> Visitor<'de> for StrictValueVisitor<'_> {
     where
         A: MapAccess<'de>,
     {
-        let mut keys = BTreeSet::new();
         let mut values = serde_json::Map::new();
         while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key.clone()) {
-                return Err(serde::de::Error::custom(format!(
-                    "tool arguments contain duplicate object key `{key}`"
-                )));
+            // Mirror serde_json::Value's arbitrary_precision discriminator.
+            // This synthetic map carries one scalar, with no child node.
+            if values.is_empty() && key == "$serde_json::private::Number" {
+                let number = map
+                    .next_value::<String>()?
+                    .parse::<Number>()
+                    .map_err(serde::de::Error::custom)?;
+                validate_json_number("tool arguments", &number)
+                    .map_err(serde::de::Error::custom)?;
+                return Ok(Value::Number(number));
             }
-            let value = map.next_value_seed(StrictValueSeed {
+            let slot = match values.entry(key) {
+                serde_json::map::Entry::Vacant(slot) => slot,
+                serde_json::map::Entry::Occupied(slot) => {
+                    return Err(serde::de::Error::custom(format_args!(
+                        "tool arguments contain duplicate object key `{}`",
+                        slot.key()
+                    )));
+                }
+            };
+            slot.insert(map.next_value_seed(StrictValueSeed {
                 depth: self.depth + 1,
-                budget: self.budget,
-            })?;
-            values.insert(key, value);
+                remaining: self.remaining,
+            })?);
         }
         Ok(Value::Object(values))
     }

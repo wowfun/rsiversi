@@ -86,6 +86,7 @@ fn strict_tool_arguments_reject_duplicate_keys_at_every_depth() {
         r#"{"a":1,"a":2}"#,
         r#"{"outer":{"a":1,"a":2}}"#,
         r#"[{"a":1,"a":2}]"#,
+        r#"{"nested":[{"a":1,"\u0061":2}]}"#,
     ] {
         assert!(parse_tool_arguments(text).is_err(), "accepted {text}");
     }
@@ -104,6 +105,44 @@ fn strict_tool_arguments_enforce_depth_and_trailing_data() {
     );
     assert!(parse_tool_arguments(&too_deep).is_err());
     assert!(parse_tool_arguments("{} true").is_err());
+}
+
+#[test]
+fn decimals_are_single_values_at_the_depth_and_node_limits() {
+    let nested = format!(
+        "{}1.25{}",
+        "[".repeat(MAXIMUM_TOOL_JSON_DEPTH),
+        "]".repeat(MAXIMUM_TOOL_JSON_DEPTH)
+    );
+    assert_eq!(parse_tool_arguments(&nested).unwrap().to_string(), nested);
+
+    let mut wide = format!("[{}1.25]", "0,".repeat(MAXIMUM_TOOL_JSON_NODES - 2));
+    assert_eq!(parse_tool_arguments(&wide).unwrap().to_string(), wide);
+    wide.insert_str(1, "0,");
+    assert!(parse_tool_arguments(&wide).is_err());
+}
+
+#[test]
+fn arguments_preserve_number_spelling_and_bound_exponent_expansion() {
+    let wire = r#"{"z":[-0.0,1.25e-2,1.00,18446744073709551615],"a":1E0}"#;
+    let parsed = parse_tool_arguments(wire).unwrap();
+    assert_eq!(
+        parsed.to_string(),
+        serde_json::from_str::<serde_json::Value>(wire)
+            .unwrap()
+            .to_string()
+    );
+    let mut text = format!(
+        r#"[1e0,"{}"]"#,
+        "x".repeat(MAXIMUM_TOOL_JSON_BYTES - r#"[1e+0,""]"#.len())
+    );
+    assert_eq!(
+        parse_tool_arguments(&text).unwrap().to_string().len(),
+        MAXIMUM_TOOL_JSON_BYTES
+    );
+    text.insert(6, 'x');
+    assert_eq!(text.len(), MAXIMUM_TOOL_JSON_BYTES);
+    assert!(parse_tool_arguments(&text).is_err());
 }
 
 #[test]

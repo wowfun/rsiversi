@@ -37,14 +37,19 @@ content item). They are evictable cache references, separate from durable Media.
 Canonical program values are unchanged by retention. The orchestrator's
 `ToolExecutionSession` extension supplies a Session-owned Spill scope; the
 existing invocation identity identifies the execution. Neither comes from model arguments.
- Canonical JSON values are distinct
-from ordered model-facing text and Media references. Every typed JSON value is
+
+Canonical JSON values are distinct from ordered model-facing text and Media
+references. Every typed JSON value is
 bounded by encoded bytes, nesting depth, and node count; callers importing a
 Tool definition into a narrower capability must revalidate that capability's
 own limits. Model-produced numbers are accepted only when their exact decimal
 value survives the canonical `serde_json::Value` representation. Serializable
 calls and execution policies revalidate those invariants during
 deserialization rather than relying on a later runtime consumer.
+The argument decoder builds one ordered value. It detects duplicate decoded
+keys in each object as it fills it and charges one node per JSON value,
+including one for a decimal at any depth. The byte limit applies both to the
+input and to its compact encoding, which can grow during exponent normalization.
 Checking an existing JSON value borrows its tree. Traversal space depends on
 the bounded nesting depth, independently of the number of siblings.
 
