@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[dependencies]
+hex.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 cap-std.workspace = true
 libc.workspace = true

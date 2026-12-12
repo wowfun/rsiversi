@@ -19,6 +19,11 @@ file handle. They do not duplicate the parent or reopen its absolute path.
 Single-child kind lookup uses the retained directory without enumeration or link
 traversal; accumulated sibling archives cannot block a lookup by capacity.
 
+An opened regular file's `FileStamp` supplies one opaque version for conditional
+edits and watch notifications. It carries the file identity, byte length and
+both native timestamps at full precision. Consumers compare stamps directly
+in process and encode the version only where a text token is needed.
+
 Private staging creation, single-component hard-link publication and removal use
 retained directory handles. Publication never replaces an existing destination;
 callers own content verification, synchronization order and recovery. Windows

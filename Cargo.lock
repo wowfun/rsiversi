@@ -6696,6 +6696,7 @@ name = "rsi-files-native-fs"
 version = "0.0.1"
 dependencies = [
  "cap-std",
+ "hex",
  "libc",
  "rustix 1.1.4",
  "tempfile",

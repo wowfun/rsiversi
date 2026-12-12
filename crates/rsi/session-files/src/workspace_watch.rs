@@ -1,10 +1,8 @@
 //! Bounded, symlink-safe Session-authorized workspace watch hub and external stamp scanner.
-use crate::mutations::{
-    FilesMutationError, stamp_version, validate_workspace_relative_path,
-};
+use crate::mutations::{FilesMutationError, validate_workspace_relative_path};
 use rsi_files_native_fs::{
     EntryKind, file_stamp, is_link_rejection, open_absolute_directory_no_follow,
-    open_relative_directory_no_follow, open_relative_file_no_follow,
+    open_relative_directory_no_follow, open_relative_file_no_follow, stamp_version,
 };
 use serde::{Deserialize, Serialize};
 use std::{

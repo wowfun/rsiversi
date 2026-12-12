@@ -1,10 +1,10 @@
 //! Handle-relative, symlink-safe workspace file mutations under explicit Session write authority.
 use base64::Engine as _;
 use rsi_files_native_fs::{
-    Directory, DirectoryCreationError, EntryKind, FileStamp, create_directory_no_follow,
+    Directory, DirectoryCreationError, EntryKind, create_directory_no_follow,
     create_relative_workspace_file_no_follow, file_stamp, is_link_rejection,
     open_absolute_directory_no_follow, open_relative_directory_no_follow,
-    open_relative_file_no_follow, remove_child_tree_no_follow,
+    open_relative_file_no_follow, remove_child_tree_no_follow, stamp_version,
 };
 use rsi_files_protocol::MAXIMUM_FILE_PATH_BYTES;
 use serde::{Deserialize, Serialize};
@@ -198,31 +198,6 @@ pub struct RenameEntryReceipt {
 pub struct DeleteEntryReceipt {
     /// Removed workspace-relative path.
     pub path: String,
-}
-
-/// Opaque version from the complete opened-file stamp.
-pub(crate) fn stamp_version(stamp: &FileStamp) -> String {
-    format!(
-        "{:x}:{:x}:{:x}:{:x}:{:x}:{}",
-        stamp.len,
-        stamp.modified.0,
-        stamp.modified.1,
-        stamp.changed.0,
-        stamp.changed.1,
-        hex::encode(stamp.file_id)
-    )
-}
-
-#[test]
-fn same_length_files_with_distinct_subsecond_status_changes_have_distinct_versions() {
-    let earlier = FileStamp {
-        len: 4,
-        modified: (100, 0),
-        changed: (101, 20),
-        file_id: [3; 24],
-    };
-    let later = FileStamp { changed: (101, 21), ..earlier };
-    assert_ne!(stamp_version(&earlier), stamp_version(&later));
 }
 
 /// Validates a `/`-separated workspace-relative path and returns its normal path segments.
