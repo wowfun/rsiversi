@@ -1580,7 +1580,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body {
   --rsi-column-width: min(calc(100% - 34px - var(--rsi-scrollbar-width)), calc(var(--rsi-reading-width) + 32px));
 }
-.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock, .rsi-input-queue) {
+.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock, .rsi-input-queue, .rsi-interactions) {
   align-self: flex-start;
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
@@ -1764,22 +1764,21 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 .rsi-interactions {
-  padding: 8px 16px;
+  width: var(--rsi-column-width);
+  align-self: center;
+  padding-block: 8px;
   flex: 0 0 auto;
   max-block-size: 55dvh;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  border-top: 1px solid var(--rsi-border);
-  background: var(--rsi-surface-muted);
 }
 
 .rsi-interaction-card {
-  width: min(100%, calc(var(--rsi-reading-width) + 32px));
-  align-self: center;
-  padding: 10px 12px;
-  border-radius: 8px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  overflow-wrap: anywhere;
   background: var(--rsi-surface);
   border: 1px solid var(--rsi-border);
   display: flex;
@@ -1821,10 +1820,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 6px;
 }
 
-.rsi-review-controls textarea { resize: vertical; }
+.rsi-review-controls textarea { resize: vertical; min-width: 0; }
 
 @media (pointer: coarse) {
-  .rsi-approval-actions button, .rsi-review-controls button { min-block-size: 44px; }
+  .rsi-interaction-card :is(button, input, textarea) { min-block-size: 44px; }
 }
 
 .rsi-composer {

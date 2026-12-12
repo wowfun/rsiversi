@@ -1,5 +1,6 @@
 """Deterministic providers keep prompts and Tool rounds distinct from runtime context."""
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from unittest.mock import Mock
 
 from attention import provider_reply as attention
 from external import provider_reply as external
-from plan_review import provider_reply as plan_review
+from plan_review import FEEDBACK, PROMPT, provider_reply as plan_review
 from provider_input import LIVE_MARKER, current_input, live_prompt, live_receipt
 from tasks import ProviderControl
 from typed_results import provider_reply as typed_results
@@ -44,7 +45,6 @@ class ProviderInputTest(unittest.TestCase):
         for route, prompt, expected in [
             (attention, 'desktop attention question', 'ask_user'),
             (external, 'start an external delegation', 'external_agent'),
-            (plan_review, 'PLAN_REVIEW_DESKTOP', 'plan_write'),
             (typed_results, 'desktop typed profile catalog', 'host_profile'),
             (workflow, 'WORKFLOW_DESKTOP', 'run_workflow'),
             (workspace_review, 'REVIEW_PATCH', 'apply_patch'),
@@ -57,6 +57,27 @@ class ProviderInputTest(unittest.TestCase):
                              {'role': 'tool', 'tool_call_id': 'review', 'content': '{}'},
                              {'role': 'user', 'content': 'Updated runtime context'}]
                 self.assertIsNone(route({'messages': messages}))
+
+    def test_review_uses_the_saved_plan_and_records_only_observed_outcomes(self):
+        messages = self.messages(PROMPT)
+        body = {'messages': messages}
+        self.assertEqual(plan_review(body, {})['tool_calls'][0]['function']['name'], 'plan_write')
+        saved = {'plan_ref': {'effect_id': 'saved'}}
+        messages.append({'role': 'tool', 'tool_call_id': 'save', 'content': json.dumps(saved)})
+        call = plan_review(body, {})['tool_calls'][0]['function']
+        self.assertEqual(call['name'], 'request_plan_execution')
+        self.assertEqual(json.loads(call['arguments']), saved)
+        messages.append({'role': 'tool', 'tool_call_id': 'review', 'content': json.dumps({
+            **saved, 'decision': 'approve_execute', 'feedback': FEEDBACK,
+        })})
+        messages.append({'role': 'user', 'content': 'Plan mode is disabled.'})
+        receipt = {}
+        self.assertIsNone(plan_review(body, receipt))
+        self.assertEqual(receipt, dict(approved=True, same_plan=True, feedback=True, left_mode=True))
+        messages.pop()
+        messages[-1]['content'] = json.dumps(dict(plan_ref={}, decision='request_changes', feedback=''))
+        self.assertIsNone(plan_review(body, receipt))
+        self.assertEqual(receipt, dict(approved=False, same_plan=False, feedback=False, left_mode=False))
 
     def test_task_provider_continues_its_existing_tool_round(self):
         provider = ProviderControl()

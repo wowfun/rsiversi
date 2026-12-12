@@ -244,17 +244,16 @@ folder selection. Only `--clipboard` additionally replaces the Windows
 clipboard with a test bitmap and verifies the returned PNG. Use this option
 in an isolated Windows session.
 
-`--plan-review` adds an actual native WebKit closed-plan review using a
-deterministic provider. It checks literal plan text, three choices, native
-feedback input and that the next model request observes the committed mode exit.
-After committing the plan-mode command, it waits for the Main message composer
-to clear before typing the next prompt; the hidden device-receipt field cannot
-establish composer readiness.
-The screenshots and requests are native Desktop evidence, separate from live
-model or browser-only checks.
-
-The Linux desktop CI mode loop includes `--plan-review`, collecting its native
-WebKitGTK acceptance evidence alongside the other isolated modes.
+`--plan-review` selects `/plan` through the native WebKitGTK composer and
+waits for its plan indicator and empty input. The command makes no model
+request. A deterministic provider then saves a plan and requests approval
+for that exact revision. The inline card must present the literal document,
+three choices and editable feedback. It shares the active conversation's
+reading column, including after a resize to 390 px and back. Approving it
+on the compact surface must dismiss the card,
+leave plan mode and deliver the choice and feedback to the next model
+request. The report keeps the observed checks and screenshots. It never
+retains full provider requests.
 
 `--presentation` changes the Profile theme and conversation font size through
 Settings in WebKitGTK. It checks the rendered transcript size, resolved color

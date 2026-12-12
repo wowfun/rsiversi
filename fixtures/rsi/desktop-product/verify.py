@@ -72,8 +72,8 @@ if args.profiles and not args.profile_probe:
     parser.error('--profiles requires --profile-probe for explicit Local grant setup')
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
-if args.queue and args.live_env_file:
-    parser.error('queue scenario requires its deterministic held response')
+if (args.queue or args.plan_review) and args.live_env_file:
+    parser.error('queue and plan review require their deterministic provider responses')
 if args.tasks and (args.live_env_file or args.close_timeout):
     parser.error('task mechanisms require the ordinary deterministic product scenario')
 if args.dock and not args.terminals:
@@ -101,14 +101,15 @@ class Provider(BaseHTTPRequestHandler):
             self.send_error(413)
             return
         body = json.loads(self.rfile.read(size))
-        requests.append({'model': body.get('model'), 'messages': len(body.get('messages', []))})
+        request = {'model': body.get('model'), 'messages': len(body.get('messages', []))}
+        requests.append(request)
         if active_workspace:
             active_workspace.respond(self, body)
             return
         if args.queue:
             from queue_scenario import HOLD, latest_prompt
             prompt = latest_prompt(body.get('messages', []))
-            requests[-1]['prompt'] = prompt
+            request['prompt'] = prompt
             if prompt == HOLD:
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
@@ -141,7 +142,7 @@ class Provider(BaseHTTPRequestHandler):
             delegation = workflow_reply(body)
         elif args.plan_review:
             from plan_review import provider_reply as plan_reply
-            delegation = plan_reply(body)
+            delegation = plan_reply(body, request)
         elif args.workspace_review:
             from workspace_review import reply as review_reply
             delegation = review_reply(body)
@@ -359,6 +360,11 @@ try:
             requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
         """)
 
+    def resize_window(width, height):
+        call('POST', root + '/window/rect', {'width': width, 'height': height})
+        until(lambda: script("return innerWidth === arguments[0] && innerHeight === arguments[1]", [width, height]))
+        painted()
+
     def screenshot(name):
         painted()
         (args.report / name).write_bytes(base64.b64decode(call('GET', root + '/screenshot'), validate=True))
@@ -515,6 +521,10 @@ try:
         elif args.queue:
             from queue_scenario import HOLD
             prompt_text = HOLD
+        elif args.plan_review:
+            phase = 'enter-plan-mode'
+            from plan_review import enter_mode
+            prompt_text = enter_mode(script, click, enter, until, requests)
         elif args.workspace_review:
             prompt_text = 'REVIEW_PATCH'
         elif args.workflows:
@@ -557,7 +567,11 @@ try:
             live_result = live_receipt(workspace, model, requests)
         else:
             until(lambda: len(requests) >= 1, 45)
-            if not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks, args.attention)):
+            if args.plan_review:
+                phase = 'plan-review'
+                from plan_review import verify as verify_plan
+                verify_plan(script, click, enter, until, screenshot, args.report, requests, resize_window)
+            elif not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks, args.attention)):
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
     geometry = script("return {overflow: document.documentElement.scrollWidth - innerWidth, origin: location.origin}")
@@ -592,11 +606,6 @@ try:
         from history import verify as verify_history
         verify_history(script, click, enter, chord, until, screenshot, args.report, session_id,
                        LIVE_MARKER if secret else '桌面首次对话')
-
-    def resize_window(width, height):
-        call('POST', root + '/window/rect', {'width': width, 'height': height})
-        until(lambda: script("return innerWidth === arguments[0] && innerHeight === arguments[1]", [width, height]))
-        painted()
 
     if args.ui_alignment:
         phase = 'ui-alignment'

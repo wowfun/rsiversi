@@ -4970,13 +4970,28 @@ async function checkClosedReview(page, locale) {
   assert.deepEqual(await card.getByRole('button').allTextContents(), [locale === "en" ? "Approve and execute" : "批准并执行", "Revise"]);
   assert.equal(await card.locator('.rsi-review-document').textContent(), plan);
   assert.equal(await card.locator('em').count(), 0);
-  assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-  assert(await card.getByRole("button").evaluateAll(buttons => buttons.every(button => {
-    const r = button.getBoundingClientRect();
-    return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-  })), "the decisions must be visible and clickable above the composer");
   const feedback = card.getByRole('textbox', {name:locale === 'en' ? 'Feedback (optional)' : '反馈（选填）'});
   await feedback.fill("  Keep examples. 界  ");
+  const viewport = page.viewportSize();
+  for (const size of [{width:390, height:844}, viewport]) {
+    await page.setViewportSize(size);
+    const layout = await card.evaluate(async el => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const box = el.getBoundingClientRect();
+      const composer = document.querySelector('.rsi-composer').getBoundingClientRect();
+      const buttons = [...el.querySelectorAll('button')];
+      return {
+        aligned: Math.max(Math.abs(box.left - composer.left), Math.abs(box.right - composer.right)) <= 1,
+        fits: el.scrollWidth <= el.clientWidth + 1,
+        hit: buttons.every(button => {
+          const r = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        }),
+      };
+    });
+    assert.deepEqual(layout, {aligned:true, fits:true, hit:true}, JSON.stringify({size, layout}));
+  }
+  assert.equal(await feedback.inputValue(), "  Keep examples. 界  ");
   await feedback.press('Enter');
   assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c=>c.path.includes("/answer-question/")).length), 0);
   const revise = card.getByRole('button',{name:'Revise'});

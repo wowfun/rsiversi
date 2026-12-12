@@ -1,52 +1,99 @@
-"""Closed plan review through the Linux Tauri bridge and actual WebKit input."""
+"""Closed plan review through the native composer and WebKitGTK input."""
 import json
 from provider_input import current_input
-from controls import FOCUS_INPUT
-
-requests = []
 
 
-def provider_reply(body):
-    messages = body.get('messages', [])
+PROMPT = 'PLAN_REVIEW_DESKTOP'
+FEEDBACK = 'Verified through native WebKit input'
+PLAN = {'title': 'Native Desktop plan',
+        'body': 'Inspect source and verify the isolated change.\n<em>Literal plan text</em>'}
+
+
+def provider_reply(body, request):
+    messages = body['messages']
     index = current_input(messages)
-    if index < 0 or 'PLAN_REVIEW_DESKTOP' not in str(messages[index].get('content', '')):
+    if index < 0 or PROMPT not in str(messages[index]['content']):
         return None
-    requests.append(body)
-    results = {m.get('tool_call_id'): m for m in messages[index+1:] if m['role'] == 'tool'}
-    if 'review' in results:
+    tools = {m['tool_call_id']: m['content'] for m in messages[index+1:] if m['role'] == 'tool'}
+    if 'review' in tools:
+        result = json.loads(tools['review'])
+        request['approved'] = result['decision'] == 'approve_execute'
+        request['same_plan'] = result['plan_ref'] == json.loads(tools['save'])['plan_ref']
+        request['feedback'] = result['feedback'] == FEEDBACK
+        request['left_mode'] = any('Plan mode is disabled' in str(m.get('content', ''))
+                                   for m in messages if m['role'] != 'tool')
         return None
-    if 'save' in results:
-        saved = json.loads(results['save']['content'])
-        identity, name, arguments = 'review', 'request_plan_execution', {'plan_ref': saved['plan_ref']}
+    if 'save' in tools:
+        name = 'request_plan_execution'
+        arguments = {'plan_ref': json.loads(tools['save'])['plan_ref']}
+        identity = 'review'
     else:
-        identity, name, arguments = 'save', 'plan_write', {'title': 'Native Desktop plan', 'body': 'Inspect source and verify the isolated change.\n<em>Literal plan text</em>'}
-    return {'tool_calls': [{'index': 0, 'id': identity, 'type': 'function', 'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
+        name, arguments, identity = 'plan_write', PLAN, 'save'
+    request['call'] = name
+    return {'tool_calls': [{'index': 0, 'id': identity, 'type': 'function',
+                            'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
 
 
-def verify(script, button, fill, until, screenshot, report):
-    button('Navigation options'); button('Needs attention')
-    button('Verbose')
-    fill('[aria-label="Main conversation"] .composer textarea', '/plan')
-    button('Send')
-    until(lambda: script('return document.querySelector(".command-receipt")?.textContent.includes("Committed")'))
-    until(lambda: script(FOCUS_INPUT, ['[aria-label="Main conversation"] .composer textarea', 'value']) == '')
-    fill('[aria-label="Main conversation"] .composer textarea', 'PLAN_REVIEW_DESKTOP')
-    button('Send')
-    until(lambda: script('return [...document.querySelectorAll(".attention-navigation button")].some(e=>e.textContent==="Answer question 1")'))
-    button('Answer question 1')
-    until(lambda: script('return document.querySelector(".resource-content .review-plan")'))
-    assert script('return document.querySelector(".resource-content .review-plan").textContent.includes("<em>Literal plan text</em>")')
-    assert not script('return document.querySelector(".resource-content .review-plan em")')
-    assert script('return ["Approve and execute","Request changes","Decline and end turn"].every(label=>[...document.querySelectorAll(".resource-content button")].some(b=>b.textContent===label&&!b.disabled))')
-    assert script('const e=document.querySelector(".resource-content");return e.scrollWidth<=e.clientWidth+1')
+def enter_mode(script, click, enter, until, requests):
+    enter('textarea[name="prompt"]', '/plan')
+    until(lambda: script("return document.querySelector('.rsi-autocomplete-item[role=option] span')?.textContent === '/plan'"))
+    click('.rsi-autocomplete-item[role=option]')
+    until(lambda: script("return !!document.querySelector('[data-command-pill=plan]')"))
+    click('[data-action="send-prompt"]')
+    until(lambda: script("""
+        return !!document.querySelector('button.rsi-plan-chip:not([hidden])') &&
+               !document.querySelector('[data-command-pill=plan]') &&
+               document.querySelector('textarea[name="prompt"]').value === '';
+    """))
+    assert not requests
+    return PROMPT
+
+
+def verify(script, click, enter, until, screenshot, report, requests, resize):
+    until(lambda: script("return !!document.querySelector('.rsi-review-document')"), 45)
+    card = script("""
+        const plan = document.querySelector('.rsi-review-document');
+        return {text:plan.textContent, literal:!plan.childElementCount,
+                fits:plan.scrollWidth <= plan.clientWidth + 1,
+                choices:[...document.querySelectorAll('.rsi-review-controls button')].map(b => b.textContent)};
+    """)
+    assert card.pop('text') == PLAN['title'] + '\n\n' + PLAN['body']
+    assert card['literal'] and card['fits']
+    assert card['choices'] == ['Approve and execute', 'Request changes', 'Decline and end turn']
+    def layout():
+        return script("""
+            const card = document.querySelector('.rsi-interaction-card');
+            const r = card.getBoundingClientRect();
+            const input = document.querySelector('.rsi-composer').getBoundingClientRect();
+            return {width:innerWidth, left:r.left, right:r.right, composer:[input.left, input.right],
+                    overflow:card.scrollWidth - card.clientWidth,
+                    hit:[...card.querySelectorAll('button')].map(button => {
+                        const b = button.getBoundingClientRect();
+                        return button.contains(document.elementFromPoint(b.x + b.width/2, b.y + b.height/2));
+                    })};
+        """)
+
+    enter('.rsi-review-controls textarea', FEEDBACK)
+    width, height = script('return [innerWidth, innerHeight]')
+    views = [layout()]
     screenshot('plan-review-native.png')
-    fill('textarea[aria-label="Optional review feedback"]', 'Verified through native WebKit input')
-    button('Approve and execute')
-    until(lambda: script('return !document.querySelector(".resource-content .review-plan")'))
-    until(lambda: len(requests) == 3 and script('return document.querySelector(".pane-status")?.textContent==="Completed"'))
-    assert 'Plan mode is disabled' in json.dumps(requests[2]['messages'])
-    assert 'Verified through native WebKit input' in json.dumps(requests[2]['messages'])
+    resize(390, 844)
+    views.append(layout())
+    screenshot('plan-review-compact.png')
+    assert script("return document.querySelector('.rsi-review-controls textarea').value") == FEEDBACK
+    for view in views:
+        left, right = view['composer']
+        assert max(abs(left - view['left']), abs(right - view['right']), view['overflow']) <= 1, views
+        assert all(view['hit']), views
+    click('.rsi-review-controls button')
+    until(lambda: script("""
+        return !document.querySelector('.rsi-review-document, button.rsi-plan-chip:not([hidden])') &&
+               document.querySelector('[data-action="stop-turn"]')?.hidden &&
+               [...document.querySelectorAll('.rsi-entry-assistant')].some(
+                   row => row.textContent.includes('Desktop conversation verified.'));
+    """), 45)
+    assert [r.get('call') for r in requests] == ['plan_write', 'request_plan_execution', None]
+    assert all(requests[2][k] for k in ('approved', 'same_plan', 'feedback', 'left_mode'))
+    resize(width, height)
     screenshot('plan-approved-native.png')
-    (report / 'plan-review.json').write_text(json.dumps({'ok': True, 'native_bridge': True, 'literal_plan': True, 'closed_choices': True, 'feedback': True, 'approval_visible_to_next_model': True, 'mock_requests': 3}, indent=2))
-    (report / 'plan-review-requests.json').write_text(json.dumps(requests, indent=2))
-    button('Standard')
+    (report / 'plan-review.json').write_text(json.dumps({**card, 'views': views, 'requests': requests}, indent=2))

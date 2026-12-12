@@ -431,6 +431,10 @@ Both buttons address the exact owning Session and
 request and are disabled while a decision is being sent. A transport failure
 leaves the request available to retry. An unavailable receipt dismisses the
 stale request and tells the operator it has ended. HTTP-only access reads the two lists independently.
+Pending questions, approvals and reviews share the active composer's width
+and placement when the Session panel is open or the reading width changes.
+Long documents scroll within the card. Answers and decision buttons wrap
+within the visible column and keep the same controls across a resize.
 Switching conversations scopes outstanding answers to their original Session.
 Ordinary questions preserve the operator's nonblank answers verbatim. A closed
 review displays the complete submitted text, its offered decisions and optional
