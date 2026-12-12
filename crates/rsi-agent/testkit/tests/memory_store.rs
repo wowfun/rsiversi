@@ -101,6 +101,85 @@ async fn memory_domains_preserve_atomic_revisions_receipts_and_history() {
 }
 
 #[tokio::test]
+async fn late_commit_failure_restores_the_mailbox_and_allows_the_same_retry() {
+    use rsi_agent_session_protocol::{
+        AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageContent,
+        AgentMessageSource, MessageDelivery, MessageId, MessageOptions, MessageTarget,
+    };
+    use rsi_agent_store_protocol::{AtomicAgentCommit, AtomicSessionAppend};
+
+    let store = MemoryStore::new();
+    let session = header().session_id().clone();
+    let missing = SessionId::new("missing-root").unwrap();
+    for seq in [1, 2] {
+        let id = MessageId::new(format!("pending-{seq}")).unwrap();
+        let accepted = AgentControlRecord::new(
+            seq,
+            seq,
+            AgentControlRecordBody::MessageAccepted {
+                message: AgentMessage {
+                    message_id: id.clone(),
+                    source: AgentMessageSource::Human { attribution: None },
+                    content: vec![AgentMessageContent::Text {
+                        text: "task".into(),
+                    }],
+                    options: MessageOptions::default(),
+                },
+                root_session_id: session.clone(),
+                delivery: MessageDelivery::NextTurn,
+                bound_turn_id: None,
+                target: MessageTarget::NextTurn,
+                wake_required: true,
+            },
+        )
+        .unwrap();
+        let mut commit = AtomicAgentCommit {
+            sessions: vec![AtomicSessionAppend {
+                session_id: session.clone(),
+                expected_fact_seq: 0,
+                expected_control_seq: seq - 1,
+                header: (seq == 1).then(header),
+                facts: Vec::new(),
+                controls: vec![accepted],
+            }],
+            required_active_activations: Vec::new(),
+            quiescent_descendants_of: Some(missing.clone().into()),
+        };
+        let result = store.commit_agent(commit.clone()).await;
+        assert!(matches!(result, Err(StoreError::NotFound(_))));
+        if seq == 1 {
+            assert!(matches!(
+                store.header(&session).await,
+                Err(StoreError::NotFound(_))
+            ));
+        } else {
+            assert!(!store.agent_message_exists(&session, &id).await.unwrap());
+        }
+        assert_eq!(
+            store
+                .list_ready_messages(&session, None, 3)
+                .await
+                .unwrap()
+                .messages
+                .len() as u64,
+            seq - 1
+        );
+        commit.quiescent_descendants_of = None;
+        store.commit_agent(commit).await.unwrap();
+        assert!(store.agent_message_exists(&session, &id).await.unwrap());
+        assert_eq!(
+            store
+                .list_ready_messages(&session, None, 3)
+                .await
+                .unwrap()
+                .messages
+                .len() as u64,
+            seq
+        );
+    }
+}
+
+#[tokio::test]
 async fn memory_store_is_compare_and_append_and_failure_injection_is_precommit() {
     let store = MemoryStore::new();
     let session = SessionId::new("memory-session").unwrap();

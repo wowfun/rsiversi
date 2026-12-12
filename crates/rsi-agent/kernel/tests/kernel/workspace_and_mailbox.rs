@@ -543,8 +543,8 @@ async fn only_a_live_ancestor_can_interrupt_a_descendant_turn() {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)] // The exact 256-node boundary requires constructing every durable child identity.
-async fn spawn_rejects_the_two_hundred_fifty_seventh_tree_session() {
+#[allow(clippy::too_many_lines)] // Exercise the full durable tree with a real identity for each child.
+async fn spawn_rejects_new_child_at_durable_tree_limit() {
     let store = Arc::new(MemoryStore::new());
     let kernel = kernel(store.clone()).await;
     let worker = kernel.start_workers();
@@ -568,70 +568,68 @@ async fn spawn_rejects_the_two_hundred_fifty_seventh_tree_session() {
     let caller = control_tool_caller(&kernel, &root_claim).await;
     let parent_header = root_claim.header().clone();
     let parent_fingerprint = parent_header.fingerprint().unwrap();
-    let sessions = (1..rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES)
-        .map(|index| {
-            let child_id = SessionId::new(format!("session-tree-capacity-child-{index}")).unwrap();
-            let origin = rsi_agent_session_protocol::ForkOrigin {
-                parent: rsi_agent_session_protocol::HistoryOrigin {
-                    parent_session_id: root_id.clone(),
-                    parent_header_fingerprint: parent_fingerprint.clone(),
-                    point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
-                        turn_id: root_claim.turn_id().clone(),
-                    },
-                    resolved_after_seq: 0,
-                    resolved_terminal_seq: 0,
-                    resolved_terminal_control_seq: 0,
-                    requested_turns: ForkTurnSelection::None,
-                    effective_turns: 0,
-                }
-                .into(),
-                root_session_id: root_id.clone(),
-                path: AgentPath::new(vec![u16::try_from(index).unwrap()]).unwrap(),
-                task_name: format!("capacity-child-{index}"),
-            };
-            let child_header = parent_header
-                .forked_child(
-                    child_id.clone(),
-                    50,
-                    origin,
-                    rsi_agent_session_protocol::ModelSelection::baseline(parent_header.settings()),
-                    None,
-                )
-                .unwrap();
-            rsi_agent_store_protocol::AtomicSessionAppend {
-                session_id: child_id.clone(),
-                expected_fact_seq: 0,
-                expected_control_seq: 0,
-                header: Some(child_header),
-                facts: Vec::new(),
-                controls: vec![
-                    rsi_agent_session_protocol::AgentControlRecord::new(
-                        1,
-                        50,
-                        AgentControlRecordBody::MessageAccepted {
-                            message: AgentMessage {
-                                message_id: MessageId::new(format!(
-                                    "message-tree-capacity-child-{index}"
-                                ))
-                                .unwrap(),
-                                source: AgentMessageSource::Human { attribution: None },
-                                content: vec![AgentMessageContent::Text {
-                                    text: "remain ready".into(),
-                                }],
-                                options: MessageOptions::default(),
-                            },
-                            root_session_id: root_id.clone(),
-                            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
-                            bound_turn_id: None,
-                            target: MessageTarget::NextTurn,
-                            wake_required: true,
-                        },
-                    )
-                    .unwrap(),
-                ],
+    let sessions = (1..rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES).map(|index| {
+        let child_id = SessionId::new(format!("session-tree-capacity-child-{index}")).unwrap();
+        let origin = rsi_agent_session_protocol::ForkOrigin {
+            parent: rsi_agent_session_protocol::HistoryOrigin {
+                parent_session_id: root_id.clone(),
+                parent_header_fingerprint: parent_fingerprint.clone(),
+                point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
+                    turn_id: root_claim.turn_id().clone(),
+                },
+                resolved_after_seq: 0,
+                resolved_terminal_seq: 0,
+                resolved_terminal_control_seq: 0,
+                requested_turns: ForkTurnSelection::None,
+                effective_turns: 0,
             }
-        })
-        .collect::<Vec<_>>();
+            .into(),
+            root_session_id: root_id.clone(),
+            path: AgentPath::new(vec![u16::try_from(index).unwrap()]).unwrap(),
+            task_name: format!("capacity-child-{index}"),
+        };
+        let child_header = parent_header
+            .forked_child(
+                child_id.clone(),
+                50,
+                origin,
+                rsi_agent_session_protocol::ModelSelection::baseline(parent_header.settings()),
+                None,
+            )
+            .unwrap();
+        rsi_agent_store_protocol::AtomicSessionAppend {
+            session_id: child_id.clone(),
+            expected_fact_seq: 0,
+            expected_control_seq: 0,
+            header: Some(child_header),
+            facts: Vec::new(),
+            controls: vec![
+                rsi_agent_session_protocol::AgentControlRecord::new(
+                    1,
+                    50,
+                    AgentControlRecordBody::MessageAccepted {
+                        message: AgentMessage {
+                            message_id: MessageId::new(format!(
+                                "message-tree-capacity-child-{index}"
+                            ))
+                            .unwrap(),
+                            source: AgentMessageSource::Human { attribution: None },
+                            content: vec![AgentMessageContent::Text {
+                                text: "remain ready".into(),
+                            }],
+                            options: MessageOptions::default(),
+                        },
+                        root_session_id: root_id.clone(),
+                        delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+                        bound_turn_id: None,
+                        target: MessageTarget::NextTurn,
+                        wake_required: true,
+                    },
+                )
+                .unwrap(),
+            ],
+        }
+    });
     for session in sessions {
         store
             .commit_agent(rsi_agent_store_protocol::AtomicAgentCommit {

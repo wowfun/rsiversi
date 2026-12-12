@@ -28,6 +28,9 @@ fn first_prompt_title(facts: &[Arc<SessionFact>]) -> Option<String> {
 impl MemorySession {
     fn blank(header: SessionHeader) -> Self {
         Self {
+            messages: BTreeMap::new(),
+            queue_slots: BTreeMap::new(),
+            ready: BTreeMap::new(),
             prompt_title: None,
             last_activity_ms: header.created_at_ms(),
             header,
@@ -48,6 +51,14 @@ impl MemorySession {
             domain_requests: BTreeMap::new(),
             domain_usage: BTreeMap::new(),
         }
+    }
+    fn pending(&self) -> impl Iterator<Item = &StoreAgentMessage> {
+        self.messages
+            .values()
+            .filter(|m| matches!(m.state, StoreAgentMessageState::Pending))
+    }
+    fn waking(&self) -> bool {
+        !self.inbox_paused && !self.ready.is_empty()
     }
     fn is_blank(&self) -> bool {
         self.facts.is_empty() && self.controls.is_empty()
@@ -333,18 +344,18 @@ impl SessionStore for MemoryStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut notices = state
-            .agent_messages
+            .sessions
             .iter()
-            .filter(|(_, entry)| {
-                matches!(entry.state, StoreAgentMessageState::Pending)
-                    && matches!(
-                        entry.message.source,
-                        rsi_agent_session_protocol::AgentMessageSource::Program { .. }
-                    )
-            })
-            .map(|((session_id, message_id), _)| StoreProgramNotice {
-                session_id: session_id.clone(),
-                message_id: message_id.clone(),
+            .flat_map(|(id, session)| {
+                session
+                    .pending()
+                    .filter(|entry| {
+                        matches!(entry.message.source, AgentMessageSource::Program { .. })
+                    })
+                    .map(move |entry| StoreProgramNotice {
+                        session_id: id.clone(),
+                        message_id: entry.message.message_id.clone(),
+                    })
             })
             .filter(|key| after.is_none_or(|after| key > after))
             .take(limit + 1)
@@ -637,10 +648,6 @@ impl SessionStore for MemoryStore {
         })
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "The append boundary validates and applies one locked in-memory transaction."
-    )]
     async fn append(&self, batch: AppendBatch) -> Result<AppendCommit> {
         batch.validate()?;
         let commit = AppendCommit {
@@ -734,18 +741,32 @@ impl SessionStore for MemoryStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         validate_memory_activation_guards(&state, &commit)?;
-        let mut candidate = state.clone();
-        let graph = rsi_agent_store_protocol::ProgramGraphChecks::capture(&commit.sessions);
-        let mut watermarks = Vec::with_capacity(commit.sessions.len());
-        for append in commit.sessions {
-            watermarks.push(apply_atomic_memory_append(&mut candidate, append)?);
+        let ids: Vec<_> = commit
+            .sessions
+            .iter()
+            .map(|append| append.session_id.clone())
+            .collect();
+        let before = state.before_append(&ids);
+        match state.apply_commit(commit) {
+            Ok(result) => {
+                for id in &ids {
+                    let previous = before
+                        .sessions
+                        .get(id)
+                        .map(|session| session.last_activity_ms);
+                    if previous.is_none() {
+                        let created = state.sessions[id].header.created_at_ms();
+                        state.recent_sessions.insert((created, id.clone()));
+                    }
+                    index_activity(&mut state, id, previous);
+                }
+                Ok(result)
+            }
+            Err(error) => {
+                state.rollback(&ids, before);
+                Err(error)
+            }
         }
-        graph.validate(&super::program_graph::Graph(&candidate))?;
-        validate_memory_quiescence_guard(&candidate, commit.quiescent_descendants_of.as_ref())?;
-        *state = candidate;
-        Ok(AtomicAgentCommitResult {
-            sessions: watermarks,
-        })
     }
 
     async fn validate_session(&self, session_id: &SessionId) -> Result<()> {
@@ -791,7 +812,7 @@ impl SessionStore for MemoryStore {
                         has_open_turn: session
                             .turns
                             .values()
-                            .any(|turn| turn.terminal_seq.is_none()),
+                            .any(|turn| turn.terminal_fact.is_none()),
                     })
                     .ok_or_else(|| StoreError::NotFound(id.to_string()))
             })
@@ -1003,13 +1024,14 @@ impl SessionStore for MemoryStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.sessions.contains_key(session) {
-            return Err(StoreError::NotFound(session.to_string()));
-        }
-        Ok(state
+        let owner = state
+            .sessions
+            .get(session)
+            .ok_or_else(|| StoreError::NotFound(session.to_string()))?;
+        Ok(owner
             .queue_slots
-            .get(&(session.clone(), slot.clone()))
-            .and_then(|id| state.agent_messages.get(&(session.clone(), id.clone())))
+            .get(slot)
+            .and_then(|id| owner.messages.get(id))
             .cloned())
     }
     async fn read_queue_mutation(
@@ -1320,9 +1342,9 @@ impl SessionStore for MemoryStore {
             })?;
         let accepted = session
             .facts
-            .get(usize::try_from(boundary.accepted_seq - 1).expect("bounded sequence"))
+            .get(usize::try_from(boundary.accepted_fact - 1).expect("bounded sequence"))
             .expect("turn index acceptance points into Facts");
-        let terminal = boundary.terminal_seq.map(|seq| {
+        let terminal = boundary.terminal_fact.map(|seq| {
             session
                 .facts
                 .get(usize::try_from(seq - 1).expect("bounded sequence"))
@@ -1368,9 +1390,9 @@ impl SessionStore for MemoryStore {
                     turn: invoking_turn_id.to_string(),
                 })?;
         let exclusive_before = match point {
-            rsi_agent_session_protocol::ForkPoint::BeforeTurn { .. } => invoking.accepted_seq,
+            rsi_agent_session_protocol::ForkPoint::BeforeTurn { .. } => invoking.accepted_fact,
             rsi_agent_session_protocol::ForkPoint::ThroughTurn { .. } => invoking
-                .terminal_seq
+                .terminal_fact
                 .and_then(|seq| seq.checked_add(1))
                 .ok_or_else(|| {
                     StoreError::Invalid(
@@ -1382,9 +1404,9 @@ impl SessionStore for MemoryStore {
             .turns
             .iter()
             .filter_map(|(turn_id, turn)| {
-                turn.terminal_seq
+                turn.terminal_fact
                     .filter(|terminal| *terminal < exclusive_before)
-                    .map(|terminal| (terminal, turn.accepted_seq, turn_id))
+                    .map(|terminal| (terminal, turn.accepted_fact, turn_id))
             })
             .collect::<Vec<_>>();
         completed.sort_unstable();
@@ -1414,8 +1436,8 @@ impl SessionStore for MemoryStore {
                 .turns
                 .iter()
                 .filter(|(_, turn)| {
-                    turn.accepted_seq > resolved_after_seq
-                        && turn.accepted_seq <= resolved_terminal_seq
+                    turn.accepted_fact > resolved_after_seq
+                        && turn.accepted_fact <= resolved_terminal_seq
                 })
                 .map(|(turn_id, _)| turn_id)
                 .collect::<BTreeSet<_>>();
@@ -1440,7 +1462,7 @@ impl SessionStore for MemoryStore {
                 session
                     .turns
                     .get(*turn_id)
-                    .and_then(|turn| turn.terminal_control_seq)
+                    .and_then(|turn| turn.terminal_control)
                     .ok_or_else(|| {
                         StoreError::Corrupt(
                             "completed Turn has no terminal control boundary".into(),
@@ -1482,10 +1504,10 @@ impl SessionStore for MemoryStore {
             .turns
             .iter()
             .filter_map(|(turn_id, boundary)| {
-                (boundary.terminal_seq.is_none() && boundary.accepted_seq > after_accepted_seq)
+                (boundary.terminal_fact.is_none() && boundary.accepted_fact > after_accepted_seq)
                     .then_some(StoreOpenTurn {
                         turn_id: turn_id.clone(),
-                        accepted_seq: boundary.accepted_seq,
+                        accepted_seq: boundary.accepted_fact,
                     })
             })
             .collect::<Vec<_>>();
@@ -1615,7 +1637,7 @@ impl SessionStore for MemoryStore {
                     && session
                         .turns
                         .values()
-                        .any(|boundary| boundary.terminal_seq.is_none())
+                        .any(|boundary| boundary.terminal_fact.is_none())
             })
             .map(|(session_id, _)| session_id.clone())
             .take(limit + 1)
@@ -1684,13 +1706,9 @@ impl SessionStore for MemoryStore {
             .get(session_id)
             .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
         let mut pending = if include_pending {
-            state
-                .agent_messages
-                .iter()
-                .filter(|((id, _), entry)| {
-                    id == session_id && matches!(entry.state, StoreAgentMessageState::Pending)
-                })
-                .map(|((_, id), entry)| (entry.accepted_control_seq, id))
+            session
+                .pending()
+                .map(|entry| (entry.accepted_control_seq, &entry.message.message_id))
                 .collect::<Vec<_>>()
         } else {
             vec![]
@@ -1708,13 +1726,9 @@ impl SessionStore for MemoryStore {
             has_open_turn: session
                 .turns
                 .values()
-                .any(|turn| turn.terminal_seq.is_none()),
+                .any(|turn| turn.terminal_fact.is_none()),
             has_active_activation: state.active_activations.contains_key(session_id),
-            has_waking_message: !session.inbox_paused
-                && state
-                    .ready_keys
-                    .keys()
-                    .any(|(candidate, _)| candidate == session_id),
+            has_waking_message: session.waking(),
             pending_message_ids: pending.into_iter().map(|(_, id)| id.clone()).collect(),
         })
     }
@@ -1732,13 +1746,9 @@ impl SessionStore for MemoryStore {
             .sessions
             .get(session_id)
             .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-        let mut pending = state
-            .agent_messages
-            .iter()
-            .filter(|((candidate, _), entry)| {
-                candidate == session_id && matches!(entry.state, StoreAgentMessageState::Pending)
-            })
-            .map(|(_, entry)| StorePendingMessage {
+        let mut pending = session
+            .pending()
+            .map(|entry| StorePendingMessage {
                 queue_slot: entry.queue_slot.clone(),
                 source_kind: entry.message.source.kind(),
                 has_turn_options: entry.message.options
@@ -1760,8 +1770,8 @@ impl SessionStore for MemoryStore {
             active_turn_id: session
                 .turns
                 .iter()
-                .filter(|(_, turn)| turn.terminal_seq.is_none())
-                .min_by_key(|(_, turn)| turn.accepted_seq)
+                .filter(|(_, turn)| turn.terminal_fact.is_none())
+                .min_by_key(|(_, turn)| turn.accepted_fact)
                 .map(|(id, _)| id.clone()),
             activation_phase: state
                 .active_activations
@@ -1778,14 +1788,12 @@ impl SessionStore for MemoryStore {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.sessions.contains_key(session) {
-            return Err(StoreError::NotFound(session.to_string()));
-        }
-        Ok(state
-            .agent_messages
-            .contains_key(&(session.clone(), message.clone())))
+        let owner = state
+            .sessions
+            .get(session)
+            .ok_or_else(|| StoreError::NotFound(session.to_string()))?;
+        Ok(owner.messages.contains_key(message))
     }
-
     async fn read_mailbox_selection(
         &self,
         session_id: &SessionId,
@@ -1804,15 +1812,12 @@ impl SessionStore for MemoryStore {
             .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
         let selected = selection
             .message()
-            .and_then(|id| state.agent_messages.get(&(session_id.clone(), id.clone())))
+            .and_then(|id| session.messages.get(id))
             .cloned();
         let mut pending = Vec::new();
         let mut has_ordinary_pending_turn = false;
         if !matches!(selection, MailboxSelection::Exact(_)) {
-            for ((candidate, _), entry) in &state.agent_messages {
-                if candidate != session_id || entry.state != StoreAgentMessageState::Pending {
-                    continue;
-                }
+            for entry in session.pending() {
                 let source_kind = entry.message.source.kind();
                 has_ordinary_pending_turn |= matches!(
                     selection,
@@ -1867,19 +1872,10 @@ impl SessionStore for MemoryStore {
         let durable_control_seq = session.controls.last().map_or(0, AgentControlRecord::seq);
         let durable_fact_seq = session.facts.last().map_or(0, |fact| fact.seq());
         let selected = match query {
-            MailboxRead::WithMessage(id) => {
-                state.agent_messages.get(&(session_id.clone(), id)).cloned()
-            }
+            MailboxRead::WithMessage(id) => session.messages.get(&id).cloned(),
             MailboxRead::All => None,
         };
-        let mut pending = state
-            .agent_messages
-            .iter()
-            .filter_map(|((candidate, _), entry)| {
-                (candidate == session_id && matches!(entry.state, StoreAgentMessageState::Pending))
-                    .then_some(entry)
-            })
-            .collect::<Vec<_>>();
+        let mut pending = session.pending().collect::<Vec<_>>();
         pending.sort_by_key(|entry| entry.accepted_control_seq);
         let pending_count = pending.len();
         let mut encoded_bytes = 0_usize;
@@ -1923,10 +1919,7 @@ impl SessionStore for MemoryStore {
         let mut injected_commands = 0;
         let mut promotable = Vec::new();
         let mut continuations = Vec::new();
-        for ((candidate, _), entry) in &state.agent_messages {
-            if candidate != session_id || !matches!(entry.state, StoreAgentMessageState::Pending) {
-                continue;
-            }
+        for entry in session.pending() {
             pending_count += 1;
             if matches!(
                 entry.message.source,
@@ -1983,12 +1976,22 @@ impl SessionStore for MemoryStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut children = state
             .agent_children
-            .iter()
-            .filter(|((parent, child), _)| {
-                parent == parent_session_id && after.is_none_or(|after| child > after)
-            })
-            .map(|(_, child)| child.clone())
+            .get(parent_session_id)
+            .into_iter()
+            .flatten()
+            .filter(|child| after.is_none_or(|after| *child > after))
             .take(limit + 1)
+            .map(|id| {
+                let origin = state.sessions[id]
+                    .header
+                    .fork_origin()
+                    .expect("indexed child");
+                StoreAgentChild {
+                    session_id: id.clone(),
+                    path: origin.path.clone(),
+                    task_name: origin.task_name.clone(),
+                }
+            })
             .collect::<Vec<_>>();
         let has_more = children.len() > limit;
         children.truncate(limit);
@@ -2280,7 +2283,7 @@ fn apply_domain_updates(
         }
         if let Some(turn_id) = commit.source().turn_id() {
             let live = session.turns.get(turn_id).is_some_and(|turn| {
-                turn.terminal_seq
+                turn.terminal_fact
                     .is_none_or(|terminal| terminal >= minimum_fact_seq)
             });
             if !live {
@@ -2380,6 +2383,61 @@ fn validate_cas_references(
     Ok(())
 }
 
+impl MemoryState {
+    // AtomicAgentCommit names all writers (up to three sessions). The graph and
+    // quiescence checks still see the entire store while its lock is held.
+    fn before_append(&self, ids: &[SessionId]) -> Self {
+        let mut before = Self::default();
+        for id in ids {
+            if let Some(session) = self.sessions.get(id) {
+                before.sessions.insert(id.clone(), session.clone());
+                for key in session.ready.values() {
+                    before
+                        .ready_messages
+                        .insert(key.clone(), self.ready_messages[key].clone());
+                }
+                if let Some(active) = self.active_activations.get(id) {
+                    before.active_activations.insert(id.clone(), active.clone());
+                }
+            }
+        }
+        before
+    }
+
+    fn apply_commit(&mut self, commit: AtomicAgentCommit) -> Result<AtomicAgentCommitResult> {
+        let graph = rsi_agent_store_protocol::ProgramGraphChecks::capture(&commit.sessions);
+        let mut sessions = Vec::with_capacity(commit.sessions.len());
+        for append in commit.sessions {
+            sessions.push(apply_atomic_memory_append(self, append)?);
+        }
+        graph.validate(&super::program_graph::Graph(self))?;
+        validate_memory_quiescence_guard(self, commit.quiescent_descendants_of.as_ref())?;
+        Ok(AtomicAgentCommitResult { sessions })
+    }
+
+    fn rollback(&mut self, ids: &[SessionId], before: Self) {
+        for id in ids {
+            self.active_activations.remove(id);
+            if let Some(added) = self.sessions.remove(id)
+                && !before.sessions.contains_key(id)
+                && let Some(origin) = added.header.fork_origin()
+            {
+                let parent = origin.parent.session_id();
+                let children = self.agent_children.get_mut(parent).expect("indexed parent");
+                children.remove(id);
+                if children.is_empty() {
+                    self.agent_children.remove(parent);
+                }
+            }
+        }
+        self.ready_messages
+            .retain(|(_, _, id, _), _| !ids.contains(id));
+        self.sessions.extend(before.sessions);
+        self.active_activations.extend(before.active_activations);
+        self.ready_messages.extend(before.ready_messages);
+    }
+}
+
 #[allow(clippy::too_many_lines)] // Keep the mechanical atomic-append mirror auditable as one transaction state transition.
 fn apply_atomic_memory_append(
     state: &mut MemoryState,
@@ -2399,8 +2457,9 @@ fn apply_atomic_memory_append(
             rsi_agent_store_protocol::StoreFactAppend::Inline(fact) => Ok(Arc::clone(fact)),
             rsi_agent_store_protocol::StoreFactAppend::Claimed(claim) => {
                 let entry = state
-                    .agent_messages
-                    .get(&(append.session_id.clone(), claim.message_id.clone()))
+                    .sessions
+                    .get(&append.session_id)
+                    .and_then(|s| s.messages.get(claim.message_id))
                     .ok_or_else(|| StoreError::Corrupt("claim acceptance is absent".into()))?;
                 entry.validate_claim_turn(claim.turn_id)?;
                 claim.materialize(entry.message.clone()).map(Arc::new)
@@ -2420,10 +2479,6 @@ fn apply_atomic_memory_append(
         &append.facts,
         &append.controls,
     );
-    let previous = state
-        .sessions
-        .get(&append.session_id)
-        .map(|session| session.last_activity_ms);
     let session_id = append.session_id.clone();
     let minimum_claimed_fact_seq = append
         .expected_fact_seq
@@ -2472,9 +2527,6 @@ fn apply_atomic_memory_append(
         validate_memory_agent_node(state, &header)?;
         let turns = index_appended_turns(&append.session_id, &[], &BTreeMap::new(), &append.facts)?;
         let model_coordinates = index_model_coordinates(&BTreeSet::new(), &append.facts)?;
-        state
-            .recent_sessions
-            .insert((header.created_at_ms(), session_id.clone()));
         index_agent_child(state, &header);
         state.sessions.insert(
             session_id.clone(),
@@ -2502,16 +2554,16 @@ fn apply_atomic_memory_append(
                 append.controls.get(index + 1).map(AgentControlRecord::body)
             && receipt.outcome == rsi_agent_session_protocol::QueueMutationOutcome::Withdrawn
         {
-            let predecessor = state
-                .agent_messages
-                .get(&(session_id.clone(), message_id.clone()))
+            let predecessor = state.sessions[&session_id]
+                .messages
+                .get(message_id)
                 .ok_or_else(|| StoreError::Corrupt("queue predecessor is absent".into()))?;
             rsi_agent_store_protocol::validate_queue_withdrawal(predecessor, receipt)?;
         }
         if let AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } = record.body() {
-            let predecessor = state
-                .agent_messages
-                .get(&(session_id.clone(), predecessor_id.clone()))
+            let predecessor = state.sessions[&session_id]
+                .messages
+                .get(predecessor_id)
                 .ok_or_else(|| StoreError::Corrupt("queue predecessor is absent".into()))?;
             rsi_agent_store_protocol::validate_queue_successor(
                 predecessor,
@@ -2520,11 +2572,10 @@ fn apply_atomic_memory_append(
                 &append.controls[index + 2],
             )?;
         }
-        let controls = std::slice::from_ref(record);
-        apply_program_updates(state, &session_id, controls)?;
-        apply_message_updates(state, &session_id, minimum_claimed_fact_seq, controls)?;
-        apply_ready_updates(state, &session_id, controls)?;
-        apply_activation_updates(state, &session_id, controls)?;
+        apply_program_update(state, &session_id, record)?;
+        apply_message_update(state, &session_id, minimum_claimed_fact_seq, record)?;
+        apply_ready_update(state, &session_id, record);
+        apply_activation_update(state, &session_id, record)?;
     }
     let session = state
         .sessions
@@ -2574,98 +2625,83 @@ fn apply_atomic_memory_append(
             .turns
             .get_mut(turn_id)
             .ok_or_else(|| StoreError::Corrupt("terminal marker lost its Turn".into()))?;
-        if boundary.terminal_seq != Some(*terminal_fact_seq)
-            || boundary.terminal_control_seq.is_some()
+        if boundary.terminal_fact != Some(*terminal_fact_seq) || boundary.terminal_control.is_some()
         {
             return Err(StoreError::Corrupt(
                 "terminal marker differs from its Fact".into(),
             ));
         }
-        boundary.terminal_control_seq = Some(record.seq());
+        boundary.terminal_control = Some(record.seq());
     }
-    let result = StoreSessionWatermarks {
-        session_id: session_id.clone(),
+    Ok(StoreSessionWatermarks {
+        session_id,
         durable_fact_seq: session.facts.last().map_or(0, |fact| fact.seq()),
         durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
-    };
-    index_activity(state, &session_id, previous);
-    Ok(result)
+    })
 }
 
-fn apply_program_updates(
+fn apply_program_update(
     state: &mut MemoryState,
     session_id: &SessionId,
-    controls: &[AgentControlRecord],
+    record: &AgentControlRecord,
 ) -> Result<()> {
-    let occupied = state
-        .agent_messages
-        .iter()
-        .filter(|((id, _), entry)| {
-            id == session_id && matches!(entry.state, StoreAgentMessageState::Pending)
-        })
-        .count()
-        + state
-            .active_activations
-            .values()
-            .filter(|active| {
-                active.parent_session_id.as_ref() == Some(session_id)
-                    && active.completion_reserved_bytes.is_some()
-            })
-            .count();
+    let AgentControlRecordBody::ProgramRun { run_id, event } = record.body() else {
+        return Ok(());
+    };
+    let accepted = matches!(
+        event,
+        rsi_agent_session_protocol::ProgramRunEvent::Accepted { .. }
+    );
+    if accepted {
+        let occupied = state.sessions[session_id].pending().count()
+            + state
+                .active_activations
+                .values()
+                .filter(|active| {
+                    active.parent_session_id.as_ref() == Some(session_id)
+                        && active.completion_reserved_bytes.is_some()
+                })
+                .count();
+        if occupied >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES {
+            return Err(StoreError::Invalid(
+                "program completion notice has no reserved mailbox slot".into(),
+            ));
+        }
+    }
     let session = state
         .sessions
         .get_mut(session_id)
         .expect("program update Session");
-    for record in controls {
-        if let AgentControlRecordBody::ProgramRun { run_id, event } = record.body() {
-            if matches!(
-                event,
-                rsi_agent_session_protocol::ProgramRunEvent::Accepted { .. }
-            ) && occupied >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
-            {
-                return Err(StoreError::Invalid(
-                    "program completion notice has no reserved mailbox slot".into(),
-                ));
-            }
-            let previous = session.programs.get(run_id).map(|(head, _)| head);
-            let head = rsi_agent_store_protocol::program_head_after(session_id, previous, record)?;
-            if matches!(
-                event,
-                rsi_agent_session_protocol::ProgramRunEvent::Accepted { .. }
-            ) && session
-                .programs
-                .values()
-                .any(|(old, _)| !old.terminal || old.creator_turn_id == head.creator_turn_id)
-            {
-                return Err(StoreError::Invalid(
-                    "program acceptance repeats a creator Turn or overlaps an unfinished run"
-                        .into(),
-                ));
-            }
-            let entry = session
-                .programs
-                .entry(run_id.clone())
-                .or_insert_with(|| (head.clone(), Vec::new()));
-            entry.0 = head;
-            entry.1.push(record.seq());
-        }
+    let previous = session.programs.get(run_id).map(|(head, _)| head);
+    let head = rsi_agent_store_protocol::program_head_after(session_id, previous, record)?;
+    if accepted
+        && session
+            .programs
+            .values()
+            .any(|(old, _)| !old.terminal || old.creator_turn_id == head.creator_turn_id)
+    {
+        return Err(StoreError::Invalid(
+            "program acceptance repeats a creator Turn or overlaps an unfinished run".into(),
+        ));
+    }
+    if let Some(entry) = session.programs.get_mut(run_id) {
+        entry.0 = head;
+        entry.1.push(record.seq());
+    } else {
+        session
+            .programs
+            .insert(run_id.clone(), (head, vec![record.seq()]));
     }
     Ok(())
 }
 
 fn index_agent_child(state: &mut MemoryState, header: &SessionHeader) {
     if let Some(origin) = header.fork_origin() {
-        state.agent_children.insert(
-            (
-                origin.parent.session_id().clone(),
-                header.session_id().clone(),
-            ),
-            StoreAgentChild {
-                session_id: header.session_id().clone(),
-                path: origin.path.clone(),
-                task_name: origin.task_name.clone(),
-            },
-        );
+        state
+            .agent_children
+            .entry(origin.parent.session_id().clone())
+            .or_default()
+            .insert(header.session_id().clone());
     }
 }
 
@@ -2678,34 +2714,29 @@ fn validate_memory_agent_node(state: &MemoryState, header: &SessionHeader) -> Re
         .get(origin.parent.session_id())
         .ok_or_else(|| StoreError::Invalid("Agent parent session is not durable".into()))?;
     rsi_agent_store_protocol::validate_agent_parent(header, &parent.header)?;
-    let child_count = state
+    let mut tree_size = 1;
+    for child in state
         .sessions
         .values()
-        .filter(|session| {
-            session
-                .header
-                .fork_origin()
-                .is_some_and(|candidate| candidate.root_session_id == origin.root_session_id)
-        })
-        .count();
-    if child_count.saturating_add(1) >= rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES
+        .filter_map(|s| s.header.fork_origin())
     {
-        return Err(StoreError::Invalid(
-            "Agent tree exceeds its durable node bound".into(),
-        ));
-    }
-    for ((parent_session_id, _), child) in &state.agent_children {
-        let same_tree = state
-            .sessions
-            .get(&child.session_id)
-            .and_then(|session| session.header.fork_origin())
-            .is_some_and(|candidate| candidate.root_session_id == origin.root_session_id);
-        if same_tree && child.path == origin.path {
+        if child.root_session_id != origin.root_session_id {
+            continue;
+        }
+        tree_size += 1;
+        if tree_size >= rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES {
+            return Err(StoreError::Invalid(
+                "Agent tree exceeds its durable node bound".into(),
+            ));
+        }
+        if child.path == origin.path {
             return Err(StoreError::Invalid(
                 "Agent tree path is already present".into(),
             ));
         }
-        if parent_session_id == origin.parent.session_id() && child.task_name == origin.task_name {
+        if child.parent.session_id() == origin.parent.session_id()
+            && child.task_name == origin.task_name
+        {
             return Err(StoreError::Invalid(
                 "Agent task name is already present below its parent".into(),
             ));
@@ -2715,231 +2746,223 @@ fn validate_memory_agent_node(state: &MemoryState, header: &SessionHeader) -> Re
 }
 
 #[allow(clippy::too_many_lines)] // Keep one closed atomic mailbox-index transition table auditable in source order.
-fn apply_message_updates(
+fn apply_message_update(
     state: &mut MemoryState,
     session_id: &SessionId,
     minimum_claimed_fact_seq: u64,
-    controls: &[AgentControlRecord],
+    record: &AgentControlRecord,
 ) -> Result<()> {
-    for record in controls {
-        match record.body() {
-            AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => {
-                let entry = state
-                    .agent_messages
-                    .get_mut(&(session_id.clone(), predecessor_id.clone()))
-                    .ok_or_else(|| StoreError::Corrupt("queue predecessor is absent".into()))?;
-                entry.state = StoreAgentMessageState::Discarded {
-                    reason: rsi_agent_session_protocol::MessageDiscardReason::Replaced,
-                    control_seq: record.seq(),
-                };
+    match record.body() {
+        AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => {
+            let entry = state
+                .sessions
+                .get_mut(session_id)
+                .expect("appending session")
+                .messages
+                .get_mut(predecessor_id)
+                .ok_or_else(|| StoreError::Corrupt("queue predecessor is absent".into()))?;
+            entry.state = StoreAgentMessageState::Discarded {
+                reason: rsi_agent_session_protocol::MessageDiscardReason::Replaced,
+                control_seq: record.seq(),
+            };
+        }
+        AgentControlRecordBody::QueueMutationRecorded { receipt } => {
+            let session = state
+                .sessions
+                .get_mut(session_id)
+                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
+            if session
+                .queue_mutations
+                .insert(receipt.operation_id.clone(), record.seq())
+                .is_some()
+            {
+                return Err(StoreError::Invalid(
+                    "queue receipt identity conflict".into(),
+                ));
             }
-            AgentControlRecordBody::QueueMutationRecorded { receipt } => {
-                let session = state
-                    .sessions
-                    .get_mut(session_id)
-                    .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-                if session
-                    .queue_mutations
-                    .insert(receipt.operation_id.clone(), record.seq())
-                    .is_some()
-                {
-                    return Err(StoreError::Invalid(
-                        "queue receipt identity conflict".into(),
-                    ));
-                }
+        }
+        AgentControlRecordBody::MessageAccepted {
+            message,
+            delivery,
+            bound_turn_id,
+            root_session_id,
+            target,
+            wake_required,
+        } => {
+            let header = &state
+                .sessions
+                .get(session_id)
+                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?
+                .header;
+            let expected_root = header
+                .fork_origin()
+                .map_or(header.session_id(), |origin| &origin.root_session_id);
+            if root_session_id != expected_root {
+                return Err(StoreError::Invalid(
+                    "Agent message root differs from its target Session root".into(),
+                ));
             }
-            AgentControlRecordBody::MessageAccepted {
-                message,
-                delivery,
-                bound_turn_id,
-                root_session_id,
-                target,
-                wake_required,
-            } => {
-                let header = &state
-                    .sessions
-                    .get(session_id)
-                    .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?
-                    .header;
-                let expected_root = header
-                    .fork_origin()
-                    .map_or(header.session_id(), |origin| &origin.root_session_id);
-                if root_session_id != expected_root {
-                    return Err(StoreError::Invalid(
-                        "Agent message root differs from its target Session root".into(),
-                    ));
-                }
-                let pending = state
-                    .agent_messages
-                    .iter()
-                    .filter(|((candidate, _), entry)| {
-                        candidate == session_id
-                            && matches!(entry.state, StoreAgentMessageState::Pending)
-                    })
-                    .count();
-                let reservations = memory_completion_reservations(state, session_id);
-                if pending.saturating_add(reservations)
-                    >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
-                {
-                    return Err(StoreError::Invalid(
-                        "mailbox exceeds its pending-message bound".into(),
-                    ));
-                }
-                let queue_slot = state
-                    .sessions
-                    .get(session_id)
-                    .and_then(|session| {
-                        record
-                            .seq()
-                            .checked_sub(2)
-                            .and_then(|index| usize::try_from(index).ok())
-                            .and_then(|index| session.controls.get(index))
-                    })
-                    .and_then(|previous| match previous.body() {
-                        AgentControlRecordBody::MessageSuccessor {
-                            slot, successor_id, ..
-                        } if successor_id == &message.message_id => Some(slot.clone()),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| {
-                        rsi_agent_session_protocol::QueueSlot::initial(
-                            &message.message_id,
-                            record.timestamp_ms(),
-                            record.seq(),
-                        )
-                    });
-                state.queue_slots.insert(
-                    (session_id.clone(), queue_slot.id.clone()),
-                    message.message_id.clone(),
-                );
-                let key = (session_id.clone(), message.message_id.clone());
-                if state
-                    .agent_messages
-                    .insert(
-                        key,
-                        StoreAgentMessage {
-                            queue_slot,
-                            delivery: *delivery,
-                            bound_turn_id: bound_turn_id.clone(),
-                            accepted_timestamp_ms: record.timestamp_ms(),
-                            message: message.clone(),
-                            encoded_message_bytes: serde_json::to_vec(message)
-                                .map_err(|error| StoreError::Invalid(error.to_string()))?
-                                .len(),
-                            root_session_id: root_session_id.clone(),
-                            target: *target,
-                            wake_required: *wake_required,
-                            accepted_control_seq: record.seq(),
-                            state: StoreAgentMessageState::Pending,
-                        },
+            let pending = state.sessions[session_id].pending().count();
+            let reservations = memory_completion_reservations(state, session_id);
+            if pending.saturating_add(reservations)
+                >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
+            {
+                return Err(StoreError::Invalid(
+                    "mailbox exceeds its pending-message bound".into(),
+                ));
+            }
+            let queue_slot = state
+                .sessions
+                .get(session_id)
+                .and_then(|session| {
+                    record
+                        .seq()
+                        .checked_sub(2)
+                        .and_then(|index| usize::try_from(index).ok())
+                        .and_then(|index| session.controls.get(index))
+                })
+                .and_then(|previous| match previous.body() {
+                    AgentControlRecordBody::MessageSuccessor {
+                        slot, successor_id, ..
+                    } if successor_id == &message.message_id => Some(slot.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| {
+                    rsi_agent_session_protocol::QueueSlot::initial(
+                        &message.message_id,
+                        record.timestamp_ms(),
+                        record.seq(),
                     )
-                    .is_some()
-                {
-                    return Err(StoreError::Corrupt(
-                        "mailbox index repeats a message identity".into(),
-                    ));
-                }
+                });
+            let session = state
+                .sessions
+                .get_mut(session_id)
+                .expect("appending session");
+            session
+                .queue_slots
+                .insert(queue_slot.id.clone(), message.message_id.clone());
+            if session
+                .messages
+                .insert(
+                    message.message_id.clone(),
+                    StoreAgentMessage {
+                        queue_slot,
+                        delivery: *delivery,
+                        bound_turn_id: bound_turn_id.clone(),
+                        accepted_timestamp_ms: record.timestamp_ms(),
+                        message: message.clone(),
+                        encoded_message_bytes: message
+                            .encoded_len()
+                            .map_err(|error| StoreError::Invalid(error.to_string()))?,
+                        root_session_id: root_session_id.clone(),
+                        target: *target,
+                        wake_required: *wake_required,
+                        accepted_control_seq: record.seq(),
+                        state: StoreAgentMessageState::Pending,
+                    },
+                )
+                .is_some()
+            {
+                return Err(StoreError::Corrupt(
+                    "mailbox index repeats a message identity".into(),
+                ));
             }
-            AgentControlRecordBody::MessageClaimed {
-                message_id,
-                activation_id,
+        }
+        AgentControlRecordBody::MessageClaimed {
+            message_id,
+            activation_id,
+            turn_id,
+            step_id,
+            claimed_fact_seq,
+        } => {
+            let session = state
+                .sessions
+                .get_mut(session_id)
+                .expect("appending session");
+            let message = session.messages.get_mut(message_id).ok_or_else(|| {
+                StoreError::Corrupt("mailbox claim has no indexed message".into())
+            })?;
+            if !matches!(message.state, StoreAgentMessageState::Pending) {
+                return Err(StoreError::Corrupt(
+                    "mailbox claim references a non-pending message".into(),
+                ));
+            }
+            message.validate_claim_turn(turn_id)?;
+            let fact = usize::try_from(*claimed_fact_seq)
+                .ok()
+                .and_then(|sequence| sequence.checked_sub(1))
+                .and_then(|index| session.facts.get(index));
+            validate_message_claim_fact(
+                &message.message,
                 turn_id,
                 step_id,
-                claimed_fact_seq,
-            } => {
-                let key = (session_id.clone(), message_id.clone());
-                let message = state
-                    .agent_messages
-                    .get(&key)
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("mailbox claim has no indexed message".into())
-                    })?
-                    .clone();
-                if !matches!(message.state, StoreAgentMessageState::Pending) {
-                    return Err(StoreError::Corrupt(
-                        "mailbox claim references a non-pending message".into(),
-                    ));
-                }
-                message.validate_claim_turn(turn_id)?;
-                let fact = usize::try_from(*claimed_fact_seq)
-                    .ok()
-                    .and_then(|sequence| sequence.checked_sub(1))
-                    .and_then(|index| {
-                        state
-                            .sessions
-                            .get(session_id)
-                            .and_then(|session| session.facts.get(index))
-                    });
-                validate_message_claim_fact(
-                    &message.message,
-                    turn_id,
-                    step_id,
-                    minimum_claimed_fact_seq,
-                    fact.map(AsRef::as_ref),
-                )?;
-                let entry = state
-                    .agent_messages
-                    .get_mut(&key)
-                    .expect("validated mailbox message remains indexed");
-                entry.state = StoreAgentMessageState::Claimed {
-                    activation_id: activation_id.clone(),
-                    turn_id: turn_id.clone(),
-                    step_id: step_id.clone(),
-                    claimed_fact_seq: *claimed_fact_seq,
-                };
-            }
-            AgentControlRecordBody::MessagePromoted { message_id } => {
-                let entry = state
-                    .agent_messages
-                    .get_mut(&(session_id.clone(), message_id.clone()))
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("mailbox promotion has no indexed message".into())
-                    })?;
-                if !matches!(entry.state, StoreAgentMessageState::Pending)
-                    || entry.target != MessageTarget::NextStep
-                    || entry.wake_required
-                    || !entry.permits_promotion()
-                {
-                    return Err(StoreError::Corrupt(
-                        "mailbox promotion requires eligible pending next-Step input".into(),
-                    ));
-                }
-                entry.target = MessageTarget::NextTurn;
-                entry.wake_required = true;
-            }
-            AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
-                let entry = state
-                    .agent_messages
-                    .get_mut(&(session_id.clone(), message_id.clone()))
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("mailbox discard has no indexed message".into())
-                    })?;
-                if !matches!(entry.state, StoreAgentMessageState::Pending) {
-                    return Err(StoreError::Corrupt(
-                        "mailbox discard references a non-pending message".into(),
-                    ));
-                }
-                entry.state = StoreAgentMessageState::Discarded {
-                    reason: *reason,
-                    control_seq: record.seq(),
-                };
-            }
-            AgentControlRecordBody::ActivationStarted { .. }
-            | AgentControlRecordBody::ActivationWaitingForDescendants { .. }
-            | AgentControlRecordBody::ActivationSettled { .. }
-            | AgentControlRecordBody::WaitParked { .. }
-            | AgentControlRecordBody::WaitResumed { .. }
-            | AgentControlRecordBody::CompletionReserved { .. }
-            | AgentControlRecordBody::TurnBoundaryRecorded { .. }
-            | AgentControlRecordBody::DomainStateCommitted { .. }
-            | AgentControlRecordBody::ProgramRun { .. }
-            | AgentControlRecordBody::ProgramCompletionReserved { .. }
-            | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
-            | AgentControlRecordBody::MessageFeedbackChanged { .. }
-            | AgentControlRecordBody::WorkingDirectoryChanged { .. }
-            | AgentControlRecordBody::InboxPaused
-            | AgentControlRecordBody::InboxResumed => {}
+                minimum_claimed_fact_seq,
+                fact.map(AsRef::as_ref),
+            )?;
+            message.state = StoreAgentMessageState::Claimed {
+                activation_id: activation_id.clone(),
+                turn_id: turn_id.clone(),
+                step_id: step_id.clone(),
+                claimed_fact_seq: *claimed_fact_seq,
+            };
         }
+        AgentControlRecordBody::MessagePromoted { message_id } => {
+            let entry = state
+                .sessions
+                .get_mut(session_id)
+                .expect("appending session")
+                .messages
+                .get_mut(message_id)
+                .ok_or_else(|| {
+                    StoreError::Corrupt("mailbox promotion has no indexed message".into())
+                })?;
+            if !matches!(entry.state, StoreAgentMessageState::Pending)
+                || entry.target != MessageTarget::NextStep
+                || entry.wake_required
+                || !entry.permits_promotion()
+            {
+                return Err(StoreError::Corrupt(
+                    "mailbox promotion requires eligible pending next-Step input".into(),
+                ));
+            }
+            entry.target = MessageTarget::NextTurn;
+            entry.wake_required = true;
+        }
+        AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
+            let entry = state
+                .sessions
+                .get_mut(session_id)
+                .expect("appending session")
+                .messages
+                .get_mut(message_id)
+                .ok_or_else(|| {
+                    StoreError::Corrupt("mailbox discard has no indexed message".into())
+                })?;
+            if !matches!(entry.state, StoreAgentMessageState::Pending) {
+                return Err(StoreError::Corrupt(
+                    "mailbox discard references a non-pending message".into(),
+                ));
+            }
+            entry.state = StoreAgentMessageState::Discarded {
+                reason: *reason,
+                control_seq: record.seq(),
+            };
+        }
+        AgentControlRecordBody::ActivationStarted { .. }
+        | AgentControlRecordBody::ActivationWaitingForDescendants { .. }
+        | AgentControlRecordBody::ActivationSettled { .. }
+        | AgentControlRecordBody::WaitParked { .. }
+        | AgentControlRecordBody::WaitResumed { .. }
+        | AgentControlRecordBody::CompletionReserved { .. }
+        | AgentControlRecordBody::TurnBoundaryRecorded { .. }
+        | AgentControlRecordBody::DomainStateCommitted { .. }
+        | AgentControlRecordBody::ProgramRun { .. }
+        | AgentControlRecordBody::ProgramCompletionReserved { .. }
+        | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
+        | AgentControlRecordBody::MessageFeedbackChanged { .. }
+        | AgentControlRecordBody::WorkingDirectoryChanged { .. }
+        | AgentControlRecordBody::InboxPaused
+        | AgentControlRecordBody::InboxResumed => {}
     }
     Ok(())
 }
@@ -2994,362 +3017,292 @@ fn validate_memory_quiescence_guard(
 }
 
 #[allow(clippy::too_many_lines)] // One closed control vocabulary updates the activation projection in a single scan.
-fn apply_activation_updates(
+fn apply_activation_update(
     state: &mut MemoryState,
     session_id: &SessionId,
-    controls: &[AgentControlRecord],
+    record: &AgentControlRecord,
 ) -> Result<()> {
-    for record in controls {
-        match record.body() {
-            AgentControlRecordBody::ProgramCompletionReserved {
-                activation_id,
+    match record.body() {
+        AgentControlRecordBody::ProgramCompletionReserved {
+            activation_id,
+            run_id,
+            ordinal,
+        } => {
+            rsi_agent_store_protocol::validate_program_completion_sink(
+                &state.sessions[session_id].header,
                 run_id,
-                ordinal,
-            } => {
-                rsi_agent_store_protocol::validate_program_completion_sink(
-                    &state.sessions[session_id].header,
-                    run_id,
-                    *ordinal,
-                )?;
-                let active = state
-                    .active_activations
-                    .get_mut(session_id)
-                    .ok_or_else(|| StoreError::Corrupt("program sink has no activation".into()))?;
-                if active.activation_id != *activation_id
-                    || active.completion_reserved_bytes.is_some()
-                    || active.completion_to_program
-                {
-                    return Err(StoreError::Invalid(
-                        "program sink is already reserved or mismatched".into(),
-                    ));
-                }
-                active.completion_to_program = true;
+                *ordinal,
+            )?;
+            let active = state
+                .active_activations
+                .get_mut(session_id)
+                .ok_or_else(|| StoreError::Corrupt("program sink has no activation".into()))?;
+            if active.activation_id != *activation_id
+                || active.completion_reserved_bytes.is_some()
+                || active.completion_to_program
+            {
+                return Err(StoreError::Invalid(
+                    "program sink is already reserved or mismatched".into(),
+                ));
             }
-
-            AgentControlRecordBody::ActivationStarted {
-                activation_id,
-                parent_session_id,
-                root_session_id,
-                path,
-            } => {
-                let header = &state
-                    .sessions
-                    .get(session_id)
-                    .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?
-                    .header;
-                rsi_agent_store_protocol::validate_activation_lineage(
-                    header,
-                    root_session_id,
-                    parent_session_id.as_ref(),
-                    path,
-                )?;
-                if state.active_activations.contains_key(session_id) {
-                    return Err(StoreError::Corrupt(
-                        "activation start follows an unsettled activation".into(),
-                    ));
-                }
-                state.active_activations.insert(
-                    session_id.clone(),
-                    StoreActiveActivation {
-                        activation_id: activation_id.clone(),
-                        parent_session_id: parent_session_id.clone(),
-                        turn_id: None,
-                        phase: StoreActivationPhase::Running,
-                        completion_reserved_bytes: None,
-                        completion_to_program: false,
-                    },
-                );
-            }
-            AgentControlRecordBody::ActivationWaitingForDescendants { activation_id } => {
-                let activation = state
-                    .active_activations
-                    .get_mut(session_id)
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("activation wait has no active activation".into())
-                    })?;
-                if &activation.activation_id != activation_id
-                    || activation.phase != StoreActivationPhase::Running
-                {
-                    return Err(StoreError::Corrupt(
-                        "activation wait does not match a running activation".into(),
-                    ));
-                }
-                activation.phase = StoreActivationPhase::WaitingForDescendants;
-            }
-            AgentControlRecordBody::CompletionReserved {
-                activation_id,
-                parent_session_id,
-                maximum_bytes,
-            } => {
-                let pending = state
-                    .agent_messages
-                    .iter()
-                    .filter(|((candidate, _), entry)| {
-                        candidate == parent_session_id
-                            && matches!(entry.state, StoreAgentMessageState::Pending)
-                    })
-                    .count();
-                let reservations = memory_completion_reservations(state, parent_session_id);
-                if pending.saturating_add(reservations)
-                    >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
-                {
-                    return Err(StoreError::Invalid(
-                        "parent mailbox has no completion-reservation capacity".into(),
-                    ));
-                }
-                let activation = state
-                    .active_activations
-                    .get_mut(session_id)
-                    .ok_or_else(|| {
-                        StoreError::Corrupt(
-                            "completion reservation has no active activation".into(),
-                        )
-                    })?;
-                if &activation.activation_id != activation_id
-                    || activation.parent_session_id.as_ref() != Some(parent_session_id)
-                    || activation.completion_reserved_bytes.is_some()
-                    || activation.completion_to_program
-                {
-                    return Err(StoreError::Corrupt(
-                        "completion reservation disagrees with its active child".into(),
-                    ));
-                }
-                activation.completion_reserved_bytes = Some(*maximum_bytes);
-            }
-            AgentControlRecordBody::MessageClaimed {
-                activation_id,
-                turn_id,
-                ..
-            } => {
-                let activation = state
-                    .active_activations
-                    .get_mut(session_id)
-                    .ok_or_else(|| {
-                        StoreError::Corrupt("message claim has no active activation".into())
-                    })?;
-                if &activation.activation_id != activation_id
-                    || activation
-                        .turn_id
-                        .as_ref()
-                        .is_some_and(|active_turn| active_turn != turn_id)
-                {
-                    return Err(StoreError::Corrupt(
-                        "message claim disagrees with its active activation".into(),
-                    ));
-                }
-                activation.turn_id.get_or_insert_with(|| turn_id.clone());
-            }
-            AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
-                let activation = state.active_activations.get(session_id).ok_or_else(|| {
-                    StoreError::Corrupt("activation settlement has no active activation".into())
-                })?;
-                if &activation.activation_id != activation_id
-                    || activation.parent_session_id.is_some()
-                        && activation.completion_reserved_bytes.is_none()
-                        && !activation.completion_to_program
-                        && state.sessions[session_id]
-                            .header
-                            .completion_parent()
-                            .is_some()
-                {
-                    return Err(StoreError::Corrupt(
-                        "activation settlement disagrees with its active reservation".into(),
-                    ));
-                }
-                state.active_activations.remove(session_id);
-            }
-            AgentControlRecordBody::WaitParked {
-                activation_id,
-                turn_id,
-                ..
-            } => {
-                let activation = state
-                    .active_activations
-                    .get_mut(session_id)
-                    .ok_or_else(|| StoreError::Corrupt("parked wait has no activation".into()))?;
-                if &activation.activation_id != activation_id
-                    || activation.turn_id.as_ref() != Some(turn_id)
-                    || activation.phase != StoreActivationPhase::Running
-                {
-                    return Err(StoreError::Corrupt(
-                        "parked wait disagrees with its running activation".into(),
-                    ));
-                }
-                activation.phase = StoreActivationPhase::Parked;
-            }
-            AgentControlRecordBody::WaitResumed {
-                activation_id,
-                turn_id,
-                ..
-            } => {
-                let activation = state
-                    .active_activations
-                    .get_mut(session_id)
-                    .ok_or_else(|| StoreError::Corrupt("resumed wait has no activation".into()))?;
-                if &activation.activation_id != activation_id
-                    || activation.turn_id.as_ref() != Some(turn_id)
-                    || activation.phase != StoreActivationPhase::Parked
-                {
-                    return Err(StoreError::Corrupt(
-                        "resumed wait disagrees with its parked activation".into(),
-                    ));
-                }
-                activation.phase = StoreActivationPhase::Running;
-            }
-            AgentControlRecordBody::MessageAccepted {
-                bound_turn_id: Some(bound),
-                ..
-            } => {
-                if !state
-                    .active_activations
-                    .get(session_id)
-                    .is_some_and(|active| {
-                        active.turn_id.as_ref() == Some(bound)
-                            && matches!(
-                                active.phase,
-                                StoreActivationPhase::Running | StoreActivationPhase::Parked
-                            )
-                    })
-                {
-                    return Err(StoreError::Invalid(
-                        "steering binding requires the current activation Turn".into(),
-                    ));
-                }
-            }
-            AgentControlRecordBody::MessageAccepted {
-                bound_turn_id: None,
-                ..
-            }
-            | AgentControlRecordBody::MessagePromoted { .. }
-            | AgentControlRecordBody::MessageDiscarded { .. }
-            | AgentControlRecordBody::TurnBoundaryRecorded { .. }
-            | AgentControlRecordBody::DomainStateCommitted { .. }
-            | AgentControlRecordBody::MessageSuccessor { .. }
-            | AgentControlRecordBody::QueueMutationRecorded { .. }
-            | AgentControlRecordBody::ProgramRun { .. }
-            | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
-            | AgentControlRecordBody::MessageFeedbackChanged { .. }
-            | AgentControlRecordBody::WorkingDirectoryChanged { .. }
-            | AgentControlRecordBody::InboxPaused
-            | AgentControlRecordBody::InboxResumed => {}
+            active.completion_to_program = true;
         }
+
+        AgentControlRecordBody::ActivationStarted {
+            activation_id,
+            parent_session_id,
+            root_session_id,
+            path,
+        } => {
+            let header = &state
+                .sessions
+                .get(session_id)
+                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?
+                .header;
+            rsi_agent_store_protocol::validate_activation_lineage(
+                header,
+                root_session_id,
+                parent_session_id.as_ref(),
+                path,
+            )?;
+            if state.active_activations.contains_key(session_id) {
+                return Err(StoreError::Corrupt(
+                    "activation start follows an unsettled activation".into(),
+                ));
+            }
+            state.active_activations.insert(
+                session_id.clone(),
+                StoreActiveActivation {
+                    activation_id: activation_id.clone(),
+                    parent_session_id: parent_session_id.clone(),
+                    turn_id: None,
+                    phase: StoreActivationPhase::Running,
+                    completion_reserved_bytes: None,
+                    completion_to_program: false,
+                },
+            );
+        }
+        AgentControlRecordBody::ActivationWaitingForDescendants { activation_id } => {
+            let activation = state
+                .active_activations
+                .get_mut(session_id)
+                .ok_or_else(|| {
+                    StoreError::Corrupt("activation wait has no active activation".into())
+                })?;
+            if &activation.activation_id != activation_id
+                || activation.phase != StoreActivationPhase::Running
+            {
+                return Err(StoreError::Corrupt(
+                    "activation wait does not match a running activation".into(),
+                ));
+            }
+            activation.phase = StoreActivationPhase::WaitingForDescendants;
+        }
+        AgentControlRecordBody::CompletionReserved {
+            activation_id,
+            parent_session_id,
+            maximum_bytes,
+        } => {
+            let pending = state
+                .sessions
+                .get(parent_session_id)
+                .map_or(0, |s| s.pending().count());
+            let reservations = memory_completion_reservations(state, parent_session_id);
+            if pending.saturating_add(reservations)
+                >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
+            {
+                return Err(StoreError::Invalid(
+                    "parent mailbox has no completion-reservation capacity".into(),
+                ));
+            }
+            let activation = state
+                .active_activations
+                .get_mut(session_id)
+                .ok_or_else(|| {
+                    StoreError::Corrupt("completion reservation has no active activation".into())
+                })?;
+            if &activation.activation_id != activation_id
+                || activation.parent_session_id.as_ref() != Some(parent_session_id)
+                || activation.completion_reserved_bytes.is_some()
+                || activation.completion_to_program
+            {
+                return Err(StoreError::Corrupt(
+                    "completion reservation disagrees with its active child".into(),
+                ));
+            }
+            activation.completion_reserved_bytes = Some(*maximum_bytes);
+        }
+        AgentControlRecordBody::MessageClaimed {
+            activation_id,
+            turn_id,
+            ..
+        } => {
+            let activation = state
+                .active_activations
+                .get_mut(session_id)
+                .ok_or_else(|| {
+                    StoreError::Corrupt("message claim has no active activation".into())
+                })?;
+            if &activation.activation_id != activation_id
+                || activation
+                    .turn_id
+                    .as_ref()
+                    .is_some_and(|active_turn| active_turn != turn_id)
+            {
+                return Err(StoreError::Corrupt(
+                    "message claim disagrees with its active activation".into(),
+                ));
+            }
+            activation.turn_id.get_or_insert_with(|| turn_id.clone());
+        }
+        AgentControlRecordBody::ActivationSettled { activation_id, .. } => {
+            let activation = state.active_activations.get(session_id).ok_or_else(|| {
+                StoreError::Corrupt("activation settlement has no active activation".into())
+            })?;
+            if &activation.activation_id != activation_id
+                || activation.parent_session_id.is_some()
+                    && activation.completion_reserved_bytes.is_none()
+                    && !activation.completion_to_program
+                    && state.sessions[session_id]
+                        .header
+                        .completion_parent()
+                        .is_some()
+            {
+                return Err(StoreError::Corrupt(
+                    "activation settlement disagrees with its active reservation".into(),
+                ));
+            }
+            state.active_activations.remove(session_id);
+        }
+        AgentControlRecordBody::WaitParked {
+            activation_id,
+            turn_id,
+            ..
+        } => {
+            let activation = state
+                .active_activations
+                .get_mut(session_id)
+                .ok_or_else(|| StoreError::Corrupt("parked wait has no activation".into()))?;
+            if &activation.activation_id != activation_id
+                || activation.turn_id.as_ref() != Some(turn_id)
+                || activation.phase != StoreActivationPhase::Running
+            {
+                return Err(StoreError::Corrupt(
+                    "parked wait disagrees with its running activation".into(),
+                ));
+            }
+            activation.phase = StoreActivationPhase::Parked;
+        }
+        AgentControlRecordBody::WaitResumed {
+            activation_id,
+            turn_id,
+            ..
+        } => {
+            let activation = state
+                .active_activations
+                .get_mut(session_id)
+                .ok_or_else(|| StoreError::Corrupt("resumed wait has no activation".into()))?;
+            if &activation.activation_id != activation_id
+                || activation.turn_id.as_ref() != Some(turn_id)
+                || activation.phase != StoreActivationPhase::Parked
+            {
+                return Err(StoreError::Corrupt(
+                    "resumed wait disagrees with its parked activation".into(),
+                ));
+            }
+            activation.phase = StoreActivationPhase::Running;
+        }
+        AgentControlRecordBody::MessageAccepted {
+            bound_turn_id: Some(bound),
+            ..
+        } => {
+            if !state
+                .active_activations
+                .get(session_id)
+                .is_some_and(|active| {
+                    active.turn_id.as_ref() == Some(bound)
+                        && matches!(
+                            active.phase,
+                            StoreActivationPhase::Running | StoreActivationPhase::Parked
+                        )
+                })
+            {
+                return Err(StoreError::Invalid(
+                    "steering binding requires the current activation Turn".into(),
+                ));
+            }
+        }
+        AgentControlRecordBody::MessageAccepted {
+            bound_turn_id: None,
+            ..
+        }
+        | AgentControlRecordBody::MessagePromoted { .. }
+        | AgentControlRecordBody::MessageDiscarded { .. }
+        | AgentControlRecordBody::TurnBoundaryRecorded { .. }
+        | AgentControlRecordBody::DomainStateCommitted { .. }
+        | AgentControlRecordBody::MessageSuccessor { .. }
+        | AgentControlRecordBody::QueueMutationRecorded { .. }
+        | AgentControlRecordBody::ProgramRun { .. }
+        | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
+        | AgentControlRecordBody::MessageFeedbackChanged { .. }
+        | AgentControlRecordBody::WorkingDirectoryChanged { .. }
+        | AgentControlRecordBody::InboxPaused
+        | AgentControlRecordBody::InboxResumed => {}
     }
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "One ordered projection reducer covers every control variant without a second dispatch."
-)]
-fn apply_ready_updates(
-    state: &mut MemoryState,
-    session_id: &SessionId,
-    controls: &[AgentControlRecord],
-) -> Result<()> {
-    for record in controls {
-        match record.body() {
-            AgentControlRecordBody::MessageAccepted {
-                message,
-                root_session_id,
-                target,
-                wake_required: true,
-                ..
-            } => {
-                let message_key = (session_id.clone(), message.message_id.clone());
-                if state.ready_keys.contains_key(&message_key) {
-                    return Err(StoreError::Corrupt(
-                        "ready index repeats a message identity".into(),
-                    ));
-                }
-                let slot = &state
-                    .agent_messages
-                    .get(&message_key)
-                    .ok_or_else(|| StoreError::Corrupt("ready message is absent".into()))?
-                    .queue_slot;
-                let key = (
-                    root_session_id.clone(),
-                    slot.timestamp_ms,
-                    session_id.clone(),
-                    slot.control_seq,
-                );
-                state.ready_messages.insert(
-                    key.clone(),
-                    StoreReadyMessage {
-                        session_id: session_id.clone(),
-                        message_id: message.message_id.clone(),
-                        source_kind: message.source.kind(),
-                        control_seq: slot.control_seq,
-                        timestamp_ms: slot.timestamp_ms,
-                        target: *target,
-                    },
-                );
-                state.ready_keys.insert(message_key, key);
-            }
-            AgentControlRecordBody::MessageSuccessor {
-                predecessor_id: message_id,
-                ..
-            }
-            | AgentControlRecordBody::MessageClaimed { message_id, .. }
-            | AgentControlRecordBody::MessageDiscarded { message_id, .. } => {
-                let message_key = (session_id.clone(), message_id.clone());
-                if let Some(key) = state.ready_keys.remove(&message_key) {
-                    state.ready_messages.remove(&key);
-                }
-            }
-            AgentControlRecordBody::MessagePromoted { message_id } => {
-                let message_key = (session_id.clone(), message_id.clone());
-                if state.ready_keys.contains_key(&message_key) {
-                    return Err(StoreError::Corrupt(
-                        "ready index repeats a promoted message identity".into(),
-                    ));
-                }
-                let entry = state.agent_messages.get(&message_key).ok_or_else(|| {
-                    StoreError::Corrupt("ready promotion has no indexed message".into())
-                })?;
-                let (timestamp_ms, control_seq) =
-                    entry.promotion_order(record.timestamp_ms(), record.seq());
-                let key = (
-                    entry.root_session_id.clone(),
-                    timestamp_ms,
-                    session_id.clone(),
-                    control_seq,
-                );
-                state.ready_messages.insert(
-                    key.clone(),
-                    StoreReadyMessage {
-                        session_id: session_id.clone(),
-                        message_id: message_id.clone(),
-                        source_kind: entry.message.source.kind(),
-                        control_seq,
-                        timestamp_ms,
-                        target: MessageTarget::NextTurn,
-                    },
-                );
-                state.ready_keys.insert(message_key, key);
-            }
-            AgentControlRecordBody::MessageAccepted {
-                wake_required: false,
-                ..
-            }
-            | AgentControlRecordBody::ActivationStarted { .. }
-            | AgentControlRecordBody::ActivationWaitingForDescendants { .. }
-            | AgentControlRecordBody::ActivationSettled { .. }
-            | AgentControlRecordBody::WaitParked { .. }
-            | AgentControlRecordBody::WaitResumed { .. }
-            | AgentControlRecordBody::CompletionReserved { .. }
-            | AgentControlRecordBody::TurnBoundaryRecorded { .. }
-            | AgentControlRecordBody::DomainStateCommitted { .. }
-            | AgentControlRecordBody::ProgramRun { .. }
-            | AgentControlRecordBody::QueueMutationRecorded { .. }
-            | AgentControlRecordBody::ProgramCompletionReserved { .. }
-            | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
-            | AgentControlRecordBody::MessageFeedbackChanged { .. }
-            | AgentControlRecordBody::WorkingDirectoryChanged { .. }
-            | AgentControlRecordBody::InboxPaused
-            | AgentControlRecordBody::InboxResumed => {}
+fn apply_ready_update(state: &mut MemoryState, id: &SessionId, record: &AgentControlRecord) {
+    use AgentControlRecordBody::{
+        MessageAccepted, MessageClaimed, MessageDiscarded, MessagePromoted, MessageSuccessor,
+    };
+    let message_id = match record.body() {
+        MessageAccepted {
+            message,
+            wake_required: true,
+            ..
+        } => &message.message_id,
+        MessagePromoted { message_id } => message_id,
+        MessageSuccessor {
+            predecessor_id: message_id,
+            ..
         }
-    }
-    Ok(())
+        | MessageClaimed { message_id, .. }
+        | MessageDiscarded { message_id, .. } => {
+            let session = state.sessions.get_mut(id).expect("appending session");
+            if let Some(key) = session.ready.remove(message_id) {
+                state.ready_messages.remove(&key);
+            }
+            return;
+        }
+        _ => return,
+    };
+    // Acceptance and promotion already checked the transition in the mailbox.
+    let session = state.sessions.get_mut(id).expect("appending session");
+    let entry = &session.messages[message_id];
+    let (timestamp_ms, control_seq) = if matches!(record.body(), MessagePromoted { .. }) {
+        entry.promotion_order(record.timestamp_ms(), record.seq())
+    } else {
+        (entry.queue_slot.timestamp_ms, entry.queue_slot.control_seq)
+    };
+    let key = (
+        entry.root_session_id.clone(),
+        timestamp_ms,
+        id.clone(),
+        control_seq,
+    );
+    state.ready_messages.insert(
+        key.clone(),
+        StoreReadyMessage {
+            session_id: id.clone(),
+            message_id: message_id.clone(),
+            source_kind: entry.message.source.kind(),
+            control_seq,
+            timestamp_ms,
+            target: entry.target,
+        },
+    );
+    session.ready.insert(message_id.clone(), key);
 }
 
 fn index_appended_turns(
@@ -3372,8 +3325,8 @@ fn index_appended_turns(
                     if c == command_id && e == effect_id && prior.stage() == stage))
             } else {
                 matches!(event, rsi_agent_session_protocol::ManualCompactionEvent::Prepared(prepared) if &prepared.plan.session == session_id)
-                    && !turns.iter().any(|(id, turn)| updates.get(id).unwrap_or(turn).terminal_seq.is_none())
-                    && !updates.values().any(|turn| turn.terminal_seq.is_none())
+                    && !turns.iter().any(|(id, turn)| updates.get(id).unwrap_or(turn).terminal_fact.is_none())
+                    && !updates.values().any(|turn| turn.terminal_fact.is_none())
                     && !existing.iter().chain(&facts[..index]).any(|f| matches!(f.body(), SessionFactBody::ManualCompaction { command_id: id, .. } if id == command_id))
             };
             if !valid {
@@ -3394,9 +3347,9 @@ fn index_appended_turns(
                 updates.insert(
                     turn_id.clone(),
                     MemoryTurnBoundary {
-                        accepted_seq: fact.seq(),
-                        terminal_seq: None,
-                        terminal_control_seq: None,
+                        accepted_fact: fact.seq(),
+                        terminal_fact: None,
+                        terminal_control: None,
                     },
                 );
             }
@@ -3409,16 +3362,16 @@ fn index_appended_turns(
                     updates.insert(turn_id.clone(), boundary);
                 }
                 let boundary = updates.get_mut(turn_id).expect("boundary was inserted");
-                if boundary.terminal_seq.is_some() {
+                if boundary.terminal_fact.is_some() {
                     return Err(StoreError::Corrupt(role.rejected_message().into()));
                 }
-                boundary.terminal_seq = Some(fact.seq());
+                boundary.terminal_fact = Some(fact.seq());
             }
             StoreFactTurnRole::Event => {
                 if updates
                     .get(turn_id)
                     .or_else(|| turns.get(turn_id))
-                    .is_none_or(|boundary| boundary.terminal_seq.is_some())
+                    .is_none_or(|boundary| boundary.terminal_fact.is_some())
                 {
                     return Err(StoreError::Corrupt(role.rejected_message().into()));
                 }
@@ -3445,36 +3398,27 @@ fn memory_agent_subtree(
             has_open_turn: session
                 .turns
                 .values()
-                .any(|turn| turn.terminal_seq.is_none()),
+                .any(|turn| turn.terminal_fact.is_none()),
             has_active_activation: state.active_activations.contains_key(id),
             has_active_program: session.programs.values().any(|(head, _)| !head.terminal),
-            has_waking_message: !session.inbox_paused
-                && state
-                    .ready_keys
-                    .keys()
-                    .any(|(candidate, _)| candidate == id),
+            has_waking_message: session.waking(),
         })
     };
     let session = status(root)?;
-    let mut visited = BTreeSet::from([root.clone()]);
-    let mut pending = vec![root.clone()];
+    // Headers are immutable. Each child is admitted only under an existing
+    // parent, so the index cannot contain cycles or multiple parent edges.
+    let mut pending = vec![root];
     let mut descendants = Vec::new();
     while let Some(parent) = pending.pop() {
-        for ((candidate, id), child) in &state.agent_children {
-            if candidate != &parent {
-                continue;
-            }
-            if visited.len() >= rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES
-                || !visited.insert(id.clone())
-            {
-                return Err(StoreError::Corrupt(
-                    "Agent subtree exceeds its node bound or contains a cycle".into(),
-                ));
-            }
-            pending.push(id.clone());
+        let Some(children) = state.agent_children.get(parent) else {
+            continue;
+        };
+        for id in children {
+            let header = &state.sessions[id].header;
+            let child = header.fork_origin().expect("indexed child");
+            pending.push(id);
             descendants.push(StoreAgentDescendantStatus {
-                execution_owner: state.sessions[id]
-                    .header
+                execution_owner: header
                     .execution_owner()
                     .cloned()
                     .ok_or_else(|| StoreError::Corrupt("child execution owner is absent".into()))?,

@@ -10,6 +10,13 @@ lifecycle and composition tests only.
 Its validation boundary checks Session existence: every stored value is already
 typed and every mutation preserves the mechanical invariants under the same
 lock. It has no raw-file corruption or disk-reopen boundary to revalidate.
+An atomic Agent commit saves only the touched sessions and their mailbox and
+activation rows. A failed graph or quiescence check restores them before
+releasing the lock. Activity and recency indexes change only after acceptance.
+Unrelated sessions, read diagnostics and CAS allocations stay in place.
+Each session owns its mailbox, queue slots and ready positions. Cross-session
+reads use the ordered ready index and the direct children of each parent.
+The child header owns its path and task name.
 
 The reusable mechanical conformance harness runs unchanged against Memory and
 SQLite. Backend-specific corruption, filesystem, reopen, and writer-lease

@@ -14,8 +14,9 @@ impl ProgramGraphRead for Graph<'_> {
     }
     fn message(&self, session: &SessionId, message: &MessageId) -> Result<StoreAgentMessage> {
         self.0
-            .agent_messages
-            .get(&(session.clone(), message.clone()))
+            .sessions
+            .get(session)
+            .and_then(|owner| owner.messages.get(message))
             .cloned()
             .ok_or_else(missing)
     }

@@ -120,18 +120,7 @@ pub async fn assert_activity_store_contract(store: &dyn SessionStore, template: 
     let remote_id = seed(store, template, "activity-remote", 30, remote.clone()).await;
     filtered_recent(store, local.location(), &a, &b).await;
     filtered_cursors(store, &a, &b, &remote).await;
-    let global = store
-        .list_session_activity(&ExecutionLocations::all(), ActivityScope::All, None, 3)
-        .await
-        .unwrap();
-    assert_eq!(
-        global
-            .sessions
-            .iter()
-            .map(|row| &row.session_id)
-            .collect::<Vec<_>>(),
-        vec![&remote_id, &b, &a]
-    );
+    global_order(store, [&remote_id, &b, &a]).await;
     let first = store
         .list_session_activity(
             &ExecutionLocations::all(),
@@ -193,24 +182,7 @@ pub async fn assert_activity_store_contract(store: &dyn SessionStore, template: 
     assert_eq!(continuation.newest.as_ref().unwrap().session_id, a);
     assert_eq!(continuation.newest.as_ref().unwrap().last_activity_ms, 50);
     rollback_does_not_advance(store, &a, &local, continuation.newest.clone()).await;
-    assert_eq!(
-        store
-            .session_order_seed(&ExecutionLocations::all(), Some(&local))
-            .await
-            .unwrap(),
-        StoreOrderSeed::from_members(vec![
-            (a.clone(), local.clone(), 10, 50),
-            (b, local.clone(), 20, 21)
-        ])
-        .unwrap()
-    );
-    assert_eq!(
-        store
-            .session_order_seed(&ExecutionLocations::all(), Some(&remote))
-            .await
-            .unwrap(),
-        StoreOrderSeed::from_members(vec![(remote_id, remote.clone(), 30, 31)]).unwrap()
-    );
+    order_seeds(store, &local, &remote, &a, b, remote_id).await;
     new_human(store, &a).await;
     let final_page = store
         .list_session_activity(
@@ -223,6 +195,53 @@ pub async fn assert_activity_store_contract(store: &dyn SessionStore, template: 
         .unwrap();
     assert_eq!(final_page.sessions[0].last_activity_ms, 60);
     workspace_without_facts(store, template, &local).await;
+}
+
+async fn global_order(store: &dyn SessionStore, expected: [&SessionId; 3]) {
+    let global = store
+        .list_session_activity(
+            &ExecutionLocations::all(),
+            ActivityScope::All,
+            None,
+            expected.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        global
+            .sessions
+            .iter()
+            .map(|row| &row.session_id)
+            .eq(expected)
+    );
+}
+
+async fn order_seeds(
+    store: &dyn SessionStore,
+    local: &ExecutionCoordinates,
+    remote: &ExecutionCoordinates,
+    a: &SessionId,
+    b: SessionId,
+    remote_id: SessionId,
+) {
+    assert_eq!(
+        store
+            .session_order_seed(&ExecutionLocations::all(), Some(local))
+            .await
+            .unwrap(),
+        StoreOrderSeed::from_members(vec![
+            (a.clone(), local.clone(), 10, 50),
+            (b, local.clone(), 20, 21)
+        ])
+        .unwrap()
+    );
+    assert_eq!(
+        store
+            .session_order_seed(&ExecutionLocations::all(), Some(remote))
+            .await
+            .unwrap(),
+        StoreOrderSeed::from_members(vec![(remote_id, remote.clone(), 30, 31)]).unwrap()
+    );
 }
 
 async fn workspace_without_facts(

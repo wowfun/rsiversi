@@ -57,7 +57,7 @@ pub struct MemoryStore {
     cas_read_pause: Mutex<Option<ActivityCutPause>>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct MemoryState {
     sessions: BTreeMap<SessionId, MemorySession>,
     recent_sessions: BTreeSet<(u64, SessionId)>,
@@ -67,15 +67,15 @@ struct MemoryState {
     cas: BTreeMap<String, Arc<[u8]>>,
     fact_read_cursors: Vec<u64>,
     ready_messages: BTreeMap<(SessionId, u64, SessionId, u64), StoreReadyMessage>,
-    ready_keys: BTreeMap<(SessionId, MessageId), (SessionId, u64, SessionId, u64)>,
-    queue_slots: BTreeMap<(SessionId, rsi_agent_session_protocol::QueueSlotId), MessageId>,
-    agent_messages: BTreeMap<(SessionId, MessageId), StoreAgentMessage>,
-    agent_children: BTreeMap<(SessionId, SessionId), StoreAgentChild>,
+    agent_children: BTreeMap<SessionId, BTreeSet<SessionId>>,
     active_activations: BTreeMap<SessionId, StoreActiveActivation>,
 }
 
 #[derive(Clone, Debug)]
 struct MemorySession {
+    messages: BTreeMap<MessageId, StoreAgentMessage>,
+    queue_slots: BTreeMap<rsi_agent_session_protocol::QueueSlotId, MessageId>,
+    ready: BTreeMap<MessageId, (SessionId, u64, SessionId, u64)>,
     prompt_title: Option<String>,
     working_directory: Option<rsi_agent_store_protocol::WorkingDirectoryChange>,
     inbox_paused: bool,
@@ -102,9 +102,9 @@ struct MemorySession {
 
 #[derive(Clone, Debug)]
 struct MemoryTurnBoundary {
-    accepted_seq: u64,
-    terminal_seq: Option<u64>,
-    terminal_control_seq: Option<u64>,
+    accepted_fact: u64,
+    terminal_fact: Option<u64>,
+    terminal_control: Option<u64>,
 }
 
 impl MemoryStore {
