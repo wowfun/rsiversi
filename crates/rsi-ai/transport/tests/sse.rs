@@ -1,7 +1,8 @@
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use rsi_ai_transport::{
-    ByteStream, DEFAULT_SSE_FRAME_BYTES, MAX_PROVIDER_SSE_FRAME_BYTES, SseTermination, decode_sse,
+    ByteStream, DEFAULT_SSE_FRAME_BYTES, MAX_HTTP_RESPONSE_ITEM_BYTES,
+    MAX_PROVIDER_SSE_FRAME_BYTES, SseTermination, decode_sse,
 };
 use std::sync::{
     Arc,
@@ -28,7 +29,7 @@ fn observed_chunk(part: &'static str, observed: Arc<AtomicBool>) -> ByteStream {
 fn bounded_owned_chunks(part: &str) -> ByteStream {
     let chunks = part
         .as_bytes()
-        .chunks(DEFAULT_SSE_FRAME_BYTES)
+        .chunks(MAX_HTTP_RESPONSE_ITEM_BYTES)
         .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
         .collect::<Vec<_>>();
     Box::pin(stream::iter(chunks))
@@ -171,20 +172,36 @@ async fn eof_terminated_sse_preserves_a_literal_done_event() {
 }
 
 #[tokio::test]
-async fn sse_rejects_a_frame_over_the_bound_before_allocating_unboundedly() {
-    let oversized = format!("data: {}\n\n", "x".repeat(256 * 1024 + 1));
-    let mut values = decode_sse(
-        bounded_owned_chunks(&oversized),
-        SseTermination::Eof,
-        DEFAULT_SSE_FRAME_BYTES,
-    );
+async fn frame_limit_counts_the_normalized_line_ending_across_http_items() {
+    let limit = MAX_HTTP_RESPONSE_ITEM_BYTES + 128;
+    let valid = format!("data: {}\r\n\r\n", "x".repeat(limit - "data: \n".len()));
+    let mut values = decode_sse(bounded_owned_chunks(&valid), SseTermination::Eof, limit);
+    let value = values.next().await.unwrap().unwrap();
+    assert_eq!(value.as_str().len(), limit - "data: \n".len());
+    assert!(values.next().await.is_none());
+    let oversized = format!("data: {}\n\n", "x".repeat(limit - "data: ".len()));
+    let mut values = decode_sse(bounded_owned_chunks(&oversized), SseTermination::Eof, limit);
     let error = values.next().await.expect("error").expect_err("oversized");
     assert_eq!(error.code(), "sse.frame_too_large");
 }
 
 #[tokio::test]
+async fn invalid_utf8_in_data_or_ignored_fields_rejects_the_frame() {
+    for wire in [
+        &b": \xff\ndata: ok\n\n"[..],
+        b"data: \xc3\ndata: \xa9\n\n",
+        b"data: ok\nevent: \xff\n\n",
+    ] {
+        assert_eq!(
+            decoded(vec![Bytes::from_static(wire)], SseTermination::Eof).await,
+            [Err("sse.invalid_utf8".into())]
+        );
+    }
+}
+
+#[tokio::test]
 async fn sse_rejects_one_oversized_transport_item_before_yielding_from_it() {
-    let item = "data: x\n\n".repeat(DEFAULT_SSE_FRAME_BYTES / "data: x\n\n".len() + 1);
+    let item = "data: x\n\n".repeat(MAX_HTTP_RESPONSE_ITEM_BYTES / "data: x\n\n".len() + 1);
     let body: ByteStream = Box::pin(stream::once(async move { Ok(Bytes::from(item)) }));
     let mut values = decode_sse(body, SseTermination::Eof, MAX_PROVIDER_SSE_FRAME_BYTES);
 
@@ -282,7 +299,7 @@ async fn overlapping_large_claims_do_not_serialize_small_frames() {
 async fn overlapping_claims_can_both_grow_past_the_initial_unit() {
     let _exclusive = OVERLAPPING_ADMISSION_TEST_LOCK.lock().await;
     let overlapping_limit = MAX_PROVIDER_SSE_FRAME_BYTES / 2 + 1;
-    let payload = "x".repeat(DEFAULT_SSE_FRAME_BYTES + 1);
+    let payload = "x".repeat(MAX_HTTP_RESPONSE_ITEM_BYTES + 1);
     let frame = format!("data: {payload}\n\n");
     let mut first = decode_sse(
         bounded_owned_chunks(&frame),

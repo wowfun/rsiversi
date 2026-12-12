@@ -74,6 +74,11 @@ async fn small_frames_allocate_in_proportion_to_payload() {
             let stats = TRACKED.replace(None).unwrap();
             eprintln!("payload={payload} chunk={width} events={count} {stats:?}");
             assert_eq!(count, EVENTS);
+            // One payload allocation per complete small frame, plus stream setup.
+            assert!(stats.allocations <= EVENTS + 10, "{stats:?}");
+            if width == bytes.len() {
+                assert_eq!(stats.reallocations, 0, "{stats:?}");
+            }
             assert!(stats.largest < 64 * 1024, "{stats:?}");
             assert!(stats.requested <= EVENTS * 8 * 1024, "{stats:?}");
         }

@@ -2,7 +2,7 @@ use crate::{
     ByteStream, MAX_HTTP_RESPONSE_ITEM_BYTES, MAX_PROVIDER_SSE_FRAME_BYTES, SseTermination,
     TransportError,
 };
-use async_stream::stream;
+use async_stream::try_stream;
 use futures_util::{Stream, StreamExt as _};
 use memchr::{memchr, memchr2};
 use std::{
@@ -52,7 +52,6 @@ impl fmt::Debug for SseData {
 }
 
 /// Decodes SSE framing incrementally under one provider-selected finite frame bound.
-#[allow(clippy::too_many_lines)] // One state machine owns cross-chunk CR/LF and frame grammar.
 pub fn decode_sse(
     body: ByteStream,
     termination: SseTermination,
@@ -63,215 +62,118 @@ pub fn decode_sse(
 
 /// Decodes frames with an optional network-read idle allowance. Local admission
 /// and downstream consumer waits never charge this allowance.
-#[allow(clippy::too_many_lines)]
 pub fn decode_sse_with_idle(
     mut body: ByteStream,
     termination: SseTermination,
     maximum_frame_bytes: usize,
     idle_timeout: Option<std::time::Duration>,
 ) -> SseStream {
-    Box::pin(stream! {
-        if let Err(error) = validate_frame_limit(maximum_frame_bytes) {
-            yield Err(error);
-            return;
-        }
-        let mut admission = match FrameAdmission::begin(
-            Arc::clone(&FRAME_ADMISSION),
-            maximum_frame_bytes,
-        ).await {
-            Ok(admission) => Some(admission),
-            Err(error) => {
-                yield Err(error);
-                return;
-            }
-        };
+    Box::pin(try_stream! {
+        validate_frame_limit(maximum_frame_bytes)?;
+        let begin = || FrameAdmission::begin(Arc::clone(&FRAME_ADMISSION), maximum_frame_bytes);
+        let mut admission = begin().await?;
         let mut frame = Vec::new();
-        let mut line_start = 0_usize;
+        let mut line_start = 0;
         let mut previous_was_cr = false;
-        let mut done = false;
         let mut remaining = idle_timeout;
         loop {
             tokio::task::consume_budget().await;
-            if remaining.is_some_and(|remaining| remaining.is_zero()) {
-                yield Err(TransportError::new("http.timeout", "SSE stream idle timeout")); return;
-            }
-            let started = tokio::time::Instant::now();
-            let next = if let Some(remaining) = remaining {
-                if let Ok(next) = tokio::time::timeout(remaining, body.next()).await {
-                    next
-                } else {
-                    yield Err(TransportError::new("http.timeout", "SSE stream idle timeout"));
-                    return;
+            let next = if let Some(time) = &mut remaining {
+                if time.is_zero() {
+                    Err(idle_error())?;
                 }
-            } else { body.next().await };
-            remaining = remaining.map(|remaining| remaining.saturating_sub(started.elapsed()));
-            let Some(chunk) = next else { break; };
-            let chunk = match chunk {
-                Ok(chunk) => chunk,
-                Err(error) => {
-                    yield Err(error);
-                    return;
-                }
+                let started = tokio::time::Instant::now();
+                let next = tokio::time::timeout(*time, body.next()).await.map_err(|_| idle_error())?;
+                *time = time.saturating_sub(started.elapsed());
+                next
+            } else {
+                body.next().await
             };
+            let Some(chunk) = next else { break; };
+            let chunk = chunk?;
             if chunk.len() > MAX_HTTP_RESPONSE_ITEM_BYTES {
-                yield Err(TransportError::new(
+                Err(TransportError::new(
                     "sse.transport_item_too_large",
-                    format!(
-                        "SSE transport item exceeds {MAX_HTTP_RESPONSE_ITEM_BYTES} bytes"
-                    ),
-                ));
-                return;
+                    format!("SSE transport item exceeds {MAX_HTTP_RESPONSE_ITEM_BYTES} bytes"),
+                ))?;
             }
             if chunk.is_empty() {
                 continue;
             }
-            let mut offset = 0;
-            if previous_was_cr && chunk.first() == Some(&b'\n') {
-                offset = 1;
-            }
+            let mut offset = usize::from(previous_was_cr && chunk[0] == b'\n');
             previous_was_cr = false;
             while offset < chunk.len() {
-                let Some(relative) = memchr2(b'\r', b'\n', &chunk[offset..]) else {
-                    let projected = frame
-                        .len()
-                        .saturating_add(chunk.len() - offset);
-                    if projected > maximum_frame_bytes {
-                        yield Err(frame_too_large(maximum_frame_bytes));
-                        return;
-                    }
-                    if let Err(error) = prepare_frame_capacity(
-                        &mut frame,
-                        &mut admission,
-                        projected,
-                        maximum_frame_bytes,
-                    ).await {
-                        yield Err(error);
-                        return;
-                    }
-                    frame.extend_from_slice(&chunk[offset..]);
-                    previous_was_cr = false;
-                    break;
-                };
-                let terminator = offset + relative;
-                let projected_line = frame.len().saturating_add(terminator - offset);
-                if projected_line > maximum_frame_bytes {
-                    yield Err(frame_too_large(maximum_frame_bytes));
-                    return;
-                }
-                if let Err(error) = prepare_frame_capacity(
-                    &mut frame,
-                    &mut admission,
-                    projected_line,
-                    maximum_frame_bytes,
-                ).await {
-                    yield Err(error);
-                    return;
-                }
-                frame.extend_from_slice(&chunk[offset..terminator]);
-                if frame.len() == line_start {
-                    let complete = std::mem::take(&mut frame);
+                let end = memchr2(b'\r', b'\n', &chunk[offset..])
+                    .map_or(chunk.len(), |length| offset + length);
+                let terminated = end < chunk.len();
+                if end == offset && frame.len() == line_start {
+                    let decoded = decode_sse_frame(std::mem::take(&mut frame))?;
                     line_start = 0;
-                    let decoded = match decode_sse_frame(complete) {
-                        Ok(decoded) => decoded,
-                        Err(error) => {
-                            yield Err(error);
-                            return;
-                        }
-                    };
                     remaining = idle_timeout;
-                    match decoded {
-                        Some(data)
-                            if termination == SseTermination::DoneSentinel
-                                && data == "[DONE]" =>
-                        {
-                            drop(admission.take());
-                            done = true;
-                            break;
-                        }
-                        Some(mut data) => {
-                            let Some(frame_admission) = admission.take() else {
-                                yield Err(invalid_admission_state());
-                                return;
-                            };
-                            data.shrink_to_fit();
-                            let lease = frame_admission.seal(data.capacity());
-                            yield Ok(SseData {
-                                data,
-                                _admission: lease,
-                            });
-                        }
-                        None => drop(admission.take()),
-                    }
-                    admission = match FrameAdmission::begin(
-                        Arc::clone(&FRAME_ADMISSION),
-                        maximum_frame_bytes,
-                    ).await {
-                        Ok(next) => Some(next),
-                        Err(error) => {
-                            yield Err(error);
+                    if let Some(mut data) = decoded {
+                        if termination == SseTermination::DoneSentinel && data == "[DONE]" {
                             return;
                         }
-                    };
-                } else {
-                    let projected_frame = frame.len().saturating_add(1);
-                    if projected_frame > maximum_frame_bytes {
-                        yield Err(frame_too_large(maximum_frame_bytes));
-                        return;
+                        if admission.allocated_units > 1
+                            && admission.pool.units_for_bytes(data.len().max(1)) < admission.allocated_units
+                        {
+                            data.shrink_to_fit();
+                        }
+                        let lease = admission.seal(data.capacity());
+                        yield SseData { data, _admission: lease };
+                    } else {
+                        drop(admission);
                     }
-                    if let Err(error) = prepare_frame_capacity(
-                        &mut frame,
-                        &mut admission,
-                        projected_frame,
-                        maximum_frame_bytes,
-                    ).await {
-                        yield Err(error);
-                        return;
+                    admission = begin().await?;
+                } else {
+                    let projected = frame.len() + (end - offset) + usize::from(terminated);
+                    if projected > maximum_frame_bytes {
+                        Err(frame_too_large(maximum_frame_bytes))?;
+                    }
+                    if projected > frame.capacity() {
+                        let capacity = if terminated && frame.is_empty() {
+                            projected
+                        } else {
+                            next_frame_capacity(frame.capacity(), projected, maximum_frame_bytes)
+                        };
+                        prepare_frame_capacity(&mut frame, &mut admission, capacity).await;
+                    }
+                    frame.extend_from_slice(&chunk[offset..end]);
+                    if !terminated {
+                        break;
                     }
                     frame.push(b'\n');
                     line_start = frame.len();
                 }
-                previous_was_cr = chunk[terminator] == b'\r';
-                offset = terminator + 1;
-                if previous_was_cr && chunk.get(offset) == Some(&b'\n') {
-                    offset += 1;
-                    previous_was_cr = false;
+                offset = end + 1;
+                if chunk[end] == b'\r' {
+                    previous_was_cr = offset == chunk.len();
+                    if chunk.get(offset) == Some(&b'\n') {
+                        offset += 1;
+                    }
                 }
             }
-            if done {
-                break;
-            }
-        }
-        if done {
-            return;
         }
         if !frame.is_empty() {
-            yield Err(TransportError::new(
-                "sse.incomplete_frame",
-                "SSE stream ended inside a frame",
-            ));
-            return;
+            Err(TransportError::new("sse.incomplete_frame", "SSE stream ended inside a frame"))?;
         }
         if termination == SseTermination::DoneSentinel {
-            yield Err(TransportError::new(
-                "sse.missing_done",
-                "SSE stream ended without [DONE]",
-            ));
+            Err(TransportError::new("sse.missing_done", "SSE stream ended without [DONE]"))?;
         }
     })
 }
 
+fn idle_error() -> TransportError {
+    TransportError::new("http.timeout", "SSE stream idle timeout")
+}
+
 async fn prepare_frame_capacity(
     frame: &mut Vec<u8>,
-    admission: &mut Option<FrameAdmission>,
-    projected_len: usize,
-    maximum_frame_bytes: usize,
-) -> Result<(), TransportError> {
-    let capacity = next_frame_capacity(frame.capacity(), projected_len, maximum_frame_bytes);
-    ensure_admitted(admission, capacity.max(1)).await?;
-    if frame.capacity() < capacity {
-        frame.reserve_exact(capacity - frame.len());
-    }
-    Ok(())
+    admission: &mut FrameAdmission,
+    capacity: usize,
+) {
+    admission.ensure_bytes(capacity).await;
+    frame.reserve_exact(capacity - frame.len());
 }
 
 fn next_frame_capacity(
@@ -279,30 +181,10 @@ fn next_frame_capacity(
     projected_len: usize,
     maximum_frame_bytes: usize,
 ) -> usize {
-    if projected_len <= current_capacity {
-        return current_capacity;
-    }
-    current_capacity
-        .checked_mul(2)
-        .unwrap_or(maximum_frame_bytes)
+    (current_capacity * 2)
         .max(1_024)
         .max(projected_len.next_power_of_two())
         .min(maximum_frame_bytes)
-}
-
-async fn ensure_admitted(
-    admission: &mut Option<FrameAdmission>,
-    projected_bytes: usize,
-) -> Result<(), TransportError> {
-    let admission = admission.as_mut().ok_or_else(invalid_admission_state)?;
-    admission.ensure_bytes(projected_bytes).await
-}
-
-fn invalid_admission_state() -> TransportError {
-    TransportError::new(
-        "sse.invalid_admission_state",
-        "SSE decoder lost the current frame admission",
-    )
 }
 
 fn validate_frame_limit(maximum_frame_bytes: usize) -> Result<(), TransportError> {
@@ -323,8 +205,7 @@ fn frame_too_large(maximum_frame_bytes: usize) -> TransportError {
 }
 
 fn decode_sse_frame(mut frame: Vec<u8>) -> Result<Option<String>, TransportError> {
-    std::str::from_utf8(&frame)
-        .map_err(|_| TransportError::new("sse.invalid_utf8", "SSE frame is not valid UTF-8"))?;
+    let invalid_utf8 = || TransportError::new("sse.invalid_utf8", "SSE frame is not valid UTF-8");
     let mut read = 0;
     let mut write = 0;
     let mut found = false;
@@ -344,16 +225,18 @@ fn decode_sse_frame(mut frame: Vec<u8>) -> Result<Option<String>, TransportError
             frame.copy_within(value_start..line_end, write);
             write += line_end - value_start;
             found = true;
+        } else {
+            std::str::from_utf8(line).map_err(|_| invalid_utf8())?;
         }
-        read = line_end.saturating_add(1);
+        read = line_end + 1;
     }
     if !found {
         return Ok(None);
     }
     frame.truncate(write);
-    Ok(Some(String::from_utf8(frame).expect(
-        "validated SSE frame remains UTF-8 after compaction",
-    )))
+    String::from_utf8(frame)
+        .map(Some)
+        .map_err(|_| invalid_utf8())
 }
 
 #[derive(Debug)]
@@ -405,16 +288,11 @@ impl AdmissionPool {
     }
 
     fn units_for_bytes(&self, bytes: usize) -> usize {
-        bytes.saturating_add(self.unit_bytes - 1) / self.unit_bytes
+        bytes.div_ceil(self.unit_bytes)
     }
 
-    fn register_claim(&self, maximum_units: usize) -> Result<u64, TransportError> {
-        if maximum_units == 0 || maximum_units > self.total_units {
-            return Err(TransportError::new(
-                "sse.invalid_frame_limit",
-                "SSE frame admission claim exceeds the process budget",
-            ));
-        }
+    fn register_claim(&self, maximum_units: usize) -> Result<(u64, usize), TransportError> {
+        debug_assert!((1..=self.total_units).contains(&maximum_units));
         let mut state = self.lock();
         if state.claims.len() >= MAXIMUM_ADMISSION_CLAIMS {
             return Err(TransportError::new(
@@ -422,162 +300,101 @@ impl AdmissionPool {
                 "SSE unfinished-frame admission capacity is exhausted",
             ));
         }
-        state.next_claim = state.next_claim.checked_add(1).ok_or_else(|| {
-            TransportError::new(
-                "sse.admission_exhausted",
-                "SSE frame admission identity space is exhausted",
-            )
-        })?;
+        state.next_claim += 1;
         let claim = state.next_claim;
-        state.declared_maximum_units = state
-            .declared_maximum_units
-            .checked_add(maximum_units)
-            .ok_or_else(|| {
-                TransportError::new(
-                    "sse.admission_exhausted",
-                    "SSE frame admission declaration space is exhausted",
-                )
-            })?;
+        state.declared_maximum_units += maximum_units;
+        // Most streams can all grow to their ceilings. Never bypass an older waiter.
+        let allocated_units = usize::from(
+            state.waiters.is_empty()
+                && state.fixed_units + state.declared_maximum_units <= self.total_units,
+        );
         state.claims.insert(
             claim,
             Claim {
                 maximum_units,
-                allocated_units: 0,
+                allocated_units,
             },
         );
-        Ok(claim)
+        Ok((claim, allocated_units))
     }
 
-    async fn wait_for(
-        self: &Arc<Self>,
-        claim: u64,
-        target_units: usize,
-        kind: WaitKind,
-    ) -> Result<(), TransportError> {
-        let changed = Arc::new(Notify::new());
-        let ticket = {
+    async fn wait_for(&self, claim: u64, target_units: usize) {
+        let (ticket, changed) = {
             let mut state = self.lock();
-            let current = state.claims.get(&claim).ok_or_else(|| {
-                TransportError::new(
-                    "sse.admission_closed",
-                    "SSE frame admission claim is absent",
-                )
-            })?;
-            if target_units <= current.allocated_units || target_units > current.maximum_units {
-                return Err(TransportError::new(
-                    "sse.invalid_frame_limit",
-                    "SSE frame admission target is outside its declared claim",
-                ));
+            let current = state.claims[&claim];
+            debug_assert!(
+                target_units > current.allocated_units && target_units <= current.maximum_units
+            );
+            if state.waiters.is_empty()
+                && state.fixed_units + state.declared_maximum_units <= self.total_units
+            {
+                state.claims.get_mut(&claim).unwrap().allocated_units = target_units;
+                return;
             }
-            state.next_ticket = state.next_ticket.checked_add(1).ok_or_else(|| {
-                TransportError::new(
-                    "sse.admission_exhausted",
-                    "SSE frame admission ticket space is exhausted",
-                )
-            })?;
+            state.next_ticket += 1;
             let ticket = state.next_ticket;
+            let changed = Arc::new(Notify::new());
             state.waiters.insert(
                 ticket,
                 Waiter {
                     claim,
                     target_units,
-                    kind,
+                    kind: if current.allocated_units == 0 {
+                        WaitKind::Begin
+                    } else {
+                        WaitKind::Growth
+                    },
                     changed: Arc::clone(&changed),
                 },
             );
-            ticket
+            self.schedule_waiters(state);
+            (ticket, changed)
         };
         let mut registration = WaitRegistration {
-            pool: Arc::clone(self),
+            pool: self,
             ticket,
             active: true,
         };
-        self.schedule_waiters();
-        loop {
-            let notified = changed.notified();
-            tokio::pin!(notified);
-            let _enabled = notified.as_mut().enable();
-            if !self.lock().waiters.contains_key(&ticket) {
-                registration.active = false;
-                return Ok(());
-            }
-            notified.await;
-        }
+        // There is exactly one waiter for this notification. A grant before
+        // the first poll leaves a permit for it.
+        changed.notified().await;
+        registration.active = false;
     }
 
-    fn schedule_waiters(&self) {
-        loop {
-            let changed = {
-                let mut state = self.lock();
-                let Some(ticket) = select_waiter(&state, self.total_units) else {
-                    return;
-                };
-                let waiter = state
-                    .waiters
-                    .remove(&ticket)
-                    .expect("selected SSE admission waiter exists");
-                let claim = state
-                    .claims
-                    .get_mut(&waiter.claim)
-                    .expect("SSE admission waiter retains its claim");
-                claim.allocated_units = waiter.target_units;
-                waiter.changed
+    fn schedule_waiters<'a>(&'a self, mut state: std::sync::MutexGuard<'a, AdmissionState>) {
+        while !state.waiters.is_empty() {
+            let Some(ticket) = select_waiter(&state, self.total_units) else {
+                return;
             };
-            changed.notify_one();
+            let waiter = state.waiters.remove(&ticket).expect("selected waiter");
+            state
+                .claims
+                .get_mut(&waiter.claim)
+                .expect("waiting claim")
+                .allocated_units = waiter.target_units;
+            let more = !state.waiters.is_empty();
+            drop(state);
+            waiter.changed.notify_one();
+            if !more {
+                return;
+            }
+            state = self.lock();
         }
     }
 
-    fn remove_waiter(&self, ticket: u64) {
-        let removed = self.lock().waiters.remove(&ticket).is_some();
-        if removed {
-            self.schedule_waiters();
-        }
-    }
-
-    fn remove_claim(&self, claim: u64) {
+    fn finish_claim(&self, claim: u64, retained: usize) {
         let mut state = self.lock();
-        let removed = state.claims.remove(&claim);
-        if let Some(removed) = removed {
-            state.declared_maximum_units = state
-                .declared_maximum_units
-                .checked_sub(removed.maximum_units)
-                .expect("SSE claim maximum is released exactly once");
-        }
-        state.waiters.retain(|_, waiter| waiter.claim != claim);
-        drop(state);
-        if removed.is_some() {
-            self.schedule_waiters();
-        }
-    }
-
-    fn seal_claim(&self, claim: u64, actual_units: usize) {
-        let mut state = self.lock();
-        let current = state
-            .claims
-            .remove(&claim)
-            .expect("sealed SSE frame admission claim exists");
-        state.declared_maximum_units = state
-            .declared_maximum_units
-            .checked_sub(current.maximum_units)
-            .expect("sealed SSE claim maximum is released exactly once");
-        assert!(actual_units > 0);
-        assert!(actual_units <= current.allocated_units);
-        state.fixed_units = state
-            .fixed_units
-            .checked_add(actual_units)
-            .expect("bounded SSE admission cannot overflow");
-        drop(state);
-        self.schedule_waiters();
+        let current = state.claims.remove(&claim).expect("unfinished frame");
+        debug_assert!(retained <= current.allocated_units);
+        state.declared_maximum_units -= current.maximum_units;
+        state.fixed_units += retained;
+        self.schedule_waiters(state);
     }
 
     fn release_fixed(&self, units: usize) {
         let mut state = self.lock();
-        state.fixed_units = state
-            .fixed_units
-            .checked_sub(units)
-            .expect("SSE delivered admission is released exactly once");
-        drop(state);
-        self.schedule_waiters();
+        state.fixed_units -= units;
+        self.schedule_waiters(state);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, AdmissionState> {
@@ -781,16 +598,16 @@ fn slow_safe_after_grant(state: &AdmissionState, waiter: &Waiter, total_units: u
     true
 }
 
-struct WaitRegistration {
-    pool: Arc<AdmissionPool>,
+struct WaitRegistration<'a> {
+    pool: &'a AdmissionPool,
     ticket: u64,
     active: bool,
 }
 
-impl Drop for WaitRegistration {
+impl Drop for WaitRegistration<'_> {
     fn drop(&mut self) {
         if self.active {
-            self.pool.remove_waiter(self.ticket);
+            self.pool.lock().waiters.remove(&self.ticket);
         }
     }
 }
@@ -807,40 +624,33 @@ impl FrameAdmission {
         maximum_frame_bytes: usize,
     ) -> Result<Self, TransportError> {
         let maximum_units = pool.units_for_bytes(maximum_frame_bytes);
-        let claim = pool.register_claim(maximum_units)?;
-        let mut registration = ClaimRegistration {
-            pool: Arc::clone(&pool),
-            claim: Some(claim),
-        };
-        pool.wait_for(claim, 1, WaitKind::Begin).await?;
-        registration.claim = None;
-        Ok(Self {
+        let (claim, allocated_units) = pool.register_claim(maximum_units)?;
+        let mut admission = Self {
             pool,
             claim: Some(claim),
-            allocated_units: 1,
-        })
+            allocated_units,
+        };
+        if allocated_units == 0 {
+            admission.pool.wait_for(claim, 1).await;
+            admission.allocated_units = 1;
+        }
+        Ok(admission)
     }
 
-    async fn ensure_bytes(&mut self, bytes: usize) -> Result<(), TransportError> {
-        let target_units = self.pool.units_for_bytes(bytes.max(1));
-        if target_units <= self.allocated_units {
-            return Ok(());
+    async fn ensure_bytes(&mut self, bytes: usize) {
+        let target_units = self.pool.units_for_bytes(bytes);
+        if target_units > self.allocated_units {
+            self.pool
+                .wait_for(self.claim.expect("unfinished frame"), target_units)
+                .await;
+            self.allocated_units = target_units;
         }
-        self.pool
-            .wait_for(
-                self.claim.expect("unfinished SSE frame admission exists"),
-                target_units,
-                WaitKind::Growth,
-            )
-            .await?;
-        self.allocated_units = target_units;
-        Ok(())
     }
 
     fn seal(mut self, actual_bytes: usize) -> FrameLease {
         let units = self.pool.units_for_bytes(actual_bytes.max(1));
         let claim = self.claim.take().expect("unfinished SSE admission exists");
-        self.pool.seal_claim(claim, units);
+        self.pool.finish_claim(claim, units);
         FrameLease {
             pool: Arc::clone(&self.pool),
             units,
@@ -851,20 +661,7 @@ impl FrameAdmission {
 impl Drop for FrameAdmission {
     fn drop(&mut self) {
         if let Some(claim) = self.claim.take() {
-            self.pool.remove_claim(claim);
-        }
-    }
-}
-
-struct ClaimRegistration {
-    pool: Arc<AdmissionPool>,
-    claim: Option<u64>,
-}
-
-impl Drop for ClaimRegistration {
-    fn drop(&mut self) {
-        if let Some(claim) = self.claim.take() {
-            self.pool.remove_claim(claim);
+            self.pool.finish_claim(claim, 0);
         }
     }
 }
@@ -1204,23 +1001,16 @@ mod tests {
     #[tokio::test]
     async fn physical_capacity_is_covered_until_the_completed_value_drops() {
         let pool = Arc::new(AdmissionPool::new(ADMISSION_UNIT_BYTES, 4));
-        let mut admission = Some(
-            FrameAdmission::begin(pool.clone(), 2 * ADMISSION_UNIT_BYTES)
-                .await
-                .unwrap(),
-        );
+        let mut admission = FrameAdmission::begin(pool.clone(), 2 * ADMISSION_UNIT_BYTES)
+            .await
+            .unwrap();
         let mut frame = Vec::new();
         for length in [1, 1_025, ADMISSION_UNIT_BYTES + 1] {
-            prepare_frame_capacity(&mut frame, &mut admission, length, 2 * ADMISSION_UNIT_BYTES)
-                .await
-                .unwrap();
+            prepare_frame_capacity(&mut frame, &mut admission, length).await;
             assert!(frame.capacity() >= length);
-            assert!(
-                frame.capacity()
-                    <= admission.as_ref().unwrap().allocated_units * ADMISSION_UNIT_BYTES
-            );
+            assert!(frame.capacity() <= admission.allocated_units * ADMISSION_UNIT_BYTES);
         }
-        let lease = admission.take().unwrap().seal(frame.capacity());
+        let lease = admission.seal(frame.capacity());
         assert!(pool.lock().claims.is_empty());
         assert_eq!(pool.lock().fixed_units, lease.units);
         drop(frame);
@@ -1273,14 +1063,14 @@ mod tests {
     async fn sealed_actual_units_remain_fixed_until_the_value_drops() {
         let pool = Arc::new(AdmissionPool::new(1, 3));
         let mut first = FrameAdmission::begin(Arc::clone(&pool), 2).await.unwrap();
-        first.ensure_bytes(2).await.unwrap();
+        first.ensure_bytes(2).await;
         let mut second = FrameAdmission::begin(Arc::clone(&pool), 2).await.unwrap();
         let lease = first.seal(2);
         assert_eq!(pool.lock().fixed_units, 2);
         assert_eq!(pool.lock().claims.len(), 1);
         let growth = tokio::spawn(async move {
-            second.ensure_bytes(2).await?;
-            Ok::<_, TransportError>(second)
+            second.ensure_bytes(2).await;
+            second
         });
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
             while pool.lock().waiters.is_empty() {
@@ -1291,7 +1081,7 @@ mod tests {
         .expect("growth did not wait behind the sealed value");
         assert!(!growth.is_finished());
         drop(lease);
-        let second = growth.await.unwrap().unwrap();
+        let second = growth.await.unwrap();
         assert_eq!(pool.lock().fixed_units, 0);
         drop(second);
     }

@@ -22,7 +22,8 @@ transport's absolute bound. The production HTTP transport normalizes upstream
 body chunks into items of at most 256 KiB before the decoder can retain one
 across a yielded event; injected transports must honor the same item contract.
 Larger wire frames remain valid when delivered as multiple bounded items.
-Delta-oriented protocols use the 256 KiB default.
+Delta-oriented protocols use a 16 MiB default frame ceiling. A single
+transport item is still limited to 256 KiB.
 OpenAI Responses uses a larger bounded ceiling because a terminal event may
 carry the complete response; normalized event-count and output-byte limits
 remain separate semantic gates. The decoder admits retained bytes in 256 KiB
@@ -36,10 +37,12 @@ partitioning, including split UTF-8 and mixed CR, LF and CRLF endings; the CR
 flag describes only the last consumed byte. A delivered `data` value owns
 its actual units until the consumer drops it. Cancellation removes a queued
 growth claim, and no admission lock is held while waiting for bytes or capacity.
-Frame storage starts at at most 1 KiB and grows geometrically up to the exact
-provider ceiling within already acquired admission. Physical allocation is
-independent of the 256 KiB accounting unit. Completion charges actual retained
-capacity even if the allocator cannot shrink it.
+Frame storage grows geometrically up to the provider ceiling within already
+acquired admission. A complete first line can use its actual length. The
+decoder compacts data in place, validates all fields and charges the retained
+capacity. It only requests a shrink when that can release admission units.
+An uncontended claim whose declared maximum fits alongside all other claims
+needs neither a wait ticket nor a completion simulation.
 At most 1,024 unfinished claims exist. Admission state changes run one bounded
 scheduler that wakes only the waiters it actually grants; waiter tasks do not
 repeat global safe-state simulations after a broadcast wake-up.

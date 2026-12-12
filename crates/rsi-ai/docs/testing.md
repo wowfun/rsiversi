@@ -11,7 +11,8 @@ Provider tests use local HTTP servers and assert paths, headers, bodies,
 provider-specific setting rejection, stream translation, reasoning and Tool
 replay, usage, media resolution, request-level atomic media admission, multipart
 body projection, last-waiter admission cancellation, and error classification.
-Transport tests fragment SSE, apply provider-selected finite frame bounds,
+Transport tests fragment SSE, distinguish individual HTTP item limits from
+provider-selected frame limits, measure allocations for small decoded events,
 exercise admission growth and waiter cancellation, prove overlapping large
 claims can make progress without an unsafe allocation state, prove an
 ungrantable growth waiter cannot block a separately safe new-frame admission, exercise
