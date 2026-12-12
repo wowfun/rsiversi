@@ -95,6 +95,10 @@ impl Receipt {
             config
                 .validate()
                 .map_err(|e| AssetError::Invalid(e.to_string()))?;
+        } else if config.trusted_inline_styles {
+            return Err(AssetError::Invalid(
+                "document policy differs from its receipt".into(),
+            ));
         }
         Ok(())
     }
@@ -243,13 +247,6 @@ pub(super) fn verify(
                 )));
             }
         }
-    }
-    let inline = receipt
-        .document
-        .as_ref()
-        .is_some_and(|document| document.trusted_inline_styles);
-    if files["/index.html"].policy != super::application_policy(inline) {
-        return Err(failure("document policy differs from its receipt".into()));
     }
     receipt
         .desktop_bridge

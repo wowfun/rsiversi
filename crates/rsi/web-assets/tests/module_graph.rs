@@ -109,6 +109,64 @@ fn install_web_module_package(
 }
 
 #[test]
+fn workbench_document_policy_stays_with_its_document() {
+    use rsi_api_http::DocumentPolicy;
+    use rsi_web_assets::WorkbenchSource;
+
+    let files: &[(&str, &[u8])] = &[
+        ("index.html", b"<html><head></head><body></body></html>"),
+        ("preview-local.html", b"preview"),
+        ("preview-online.html", b"online"),
+        ("plugin-sandbox.html", b"plugin"),
+        ("main.js", b"export {};"),
+    ];
+    let tree = pack_workbench_tree(files);
+    let dir = tempfile::tempdir().unwrap();
+    for (name, data) in files {
+        std::fs::write(dir.path().join(name), data).unwrap();
+    }
+    for source in [
+        WorkbenchSource::Archive(&tree),
+        WorkbenchSource::Directory(dir.path()),
+    ] {
+        let graph = Arc::new(
+            WebModuleGraph::with_budget(
+                ByteBudget::new(32 * 1024).unwrap(),
+                ProtocolDescriptor {
+                    name: "rsi.desktop.bridge".into(),
+                    version: 10,
+                },
+            )
+            .unwrap(),
+        );
+        graph
+            .stage_workbench(source, None, &[], true)
+            .unwrap()
+            .publish(None)
+            .unwrap();
+        let policy = |path| graph.get_asset(path).unwrap().unwrap().policy;
+        assert_eq!(
+            policy("/document/preview-local.html"),
+            DocumentPolicy::SandboxLocalPreview
+        );
+        assert_eq!(
+            policy("/document/preview-online.html"),
+            DocumentPolicy::SandboxHttps
+        );
+        assert_eq!(
+            policy("/document/plugin-sandbox.html"),
+            DocumentPolicy::SandboxLocal
+        );
+        assert_eq!(policy("/document/main.js"), DocumentPolicy::default());
+        let DocumentPolicy::TrustedExtensionApplication { frame_paths, .. } = policy("/document/")
+        else {
+            panic!("missing inline style policy");
+        };
+        assert!(frame_paths.iter().any(|path| path == "/download-worker.js"));
+    }
+}
+
+#[test]
 fn module_graph_lease_failure_rollback_and_reload_fence() {
     let temp = tempfile::tempdir().unwrap();
     let store = PackageStore::open(&temp.path().join("packages")).unwrap();

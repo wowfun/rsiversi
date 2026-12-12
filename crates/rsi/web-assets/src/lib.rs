@@ -4,7 +4,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 use async_trait::async_trait;
-use rsi_api_http::{AssetType, HttpAsset, HttpAssetsContract};
+use rsi_api_http::{AssetType, DocumentPolicy, HttpAsset, HttpAssetsContract};
 use rsi_api_protocol::{ByteBudget, MAXIMUM_API_BYTES, RetainedBytes};
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
@@ -366,13 +366,7 @@ fn load(
             shared_atoms.push(atom);
         }
         let asset = HttpAsset {
-            policy: match name.as_str() {
-                "preview-local.html" => rsi_api_http::DocumentPolicy::SandboxLocalPreview,
-                "plugin-sandbox.html" => rsi_api_http::DocumentPolicy::SandboxLocal,
-                "preview-online.html" => rsi_api_http::DocumentPolicy::SandboxHttps,
-                "index.html" => application_policy(config.trusted_inline_styles),
-                _ => rsi_api_http::DocumentPolicy::default(),
-            },
+            policy: workbench_policy(name, config.trusted_inline_styles),
             kind: kind(name).expect("validated extension"),
             bytes,
         };
@@ -436,7 +430,14 @@ fn parse_desktop_bridge_meta(
     })?;
     Ok(Some(desc))
 }
-fn application_policy(inline: bool) -> rsi_api_http::DocumentPolicy {
+fn workbench_policy(name: &str, inline: bool) -> DocumentPolicy {
+    match name {
+        "preview-local.html" => return DocumentPolicy::SandboxLocalPreview,
+        "plugin-sandbox.html" => return DocumentPolicy::SandboxLocal,
+        "preview-online.html" => return DocumentPolicy::SandboxHttps,
+        "index.html" => {}
+        _ => return DocumentPolicy::default(),
+    }
     let frame_paths = vec![
         "/preview-local.html".into(),
         "/preview-online.html".into(),
@@ -445,13 +446,13 @@ fn application_policy(inline: bool) -> rsi_api_http::DocumentPolicy {
         "/download-worker.js".into(),
     ];
     if inline {
-        rsi_api_http::DocumentPolicy::TrustedExtensionApplication {
+        DocumentPolicy::TrustedExtensionApplication {
             frame_paths,
             remote_images: true,
             remote_frames: true,
         }
     } else {
-        rsi_api_http::DocumentPolicy::Application {
+        DocumentPolicy::Application {
             frame_paths,
             remote_images: true,
             remote_frames: true,

@@ -360,6 +360,19 @@ fn verified_host() -> rsi_host::Host {
 }
 
 #[tokio::test]
+async fn bootstrap_only_receipt_cannot_enable_inline_styles() {
+    let root = bundle();
+    let started = verified_host()
+        .start(Profile::new(vec![ProfileEntry::new(
+            "assets",
+            "assets",
+            serde_json::json!({"directory":root.path(),"trusted_inline_styles":true}),
+        )]))
+        .await;
+    assert_assets_unavailable(started).await;
+}
+
+#[tokio::test]
 async fn receiptless_localized_launcher_retains_its_bridge_descriptor() {
     let root = tempfile::tempdir().unwrap();
     let html = format!(

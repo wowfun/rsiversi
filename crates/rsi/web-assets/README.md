@@ -40,10 +40,18 @@ The native `check_bundle` example accepts one absolute bundle directory and admi
 the default bundle through this provider in an isolated Host, reports retained
 bytes, then shuts it down. Build callers use it instead of copying admission policy.
 
+The directory provider and the module graph use the same policies for the
+workbench, whether supplied as a directory, package or archive. Only the
+workbench root `index.html` receives the application frame permissions and
+the selected inline style setting. The local file preview may create blob
+workers. The plugin sandbox stays local, and an explicitly supplied
+`preview-online.html` receives the HTTPS sandbox policy. Other resources,
+including enabled module files, use the default policy. A root style
+change therefore leaves the module assets reusable.
+
 The application document admits HTTP(S) image sources for transcript Markdown
 and enables `remote_frames: true` so user-opened right-dock HTTP(S) `Browser`
 tabs can frame non-application `http:` and `https:` targets.
-Only the shipped local file preview receives the blob-worker document policy.
 The application frame policy permits `/preview-local.html`, `/preview-online.html`,
 the opaque-origin `/plugin-sandbox.html` execution frame (`DocumentPolicy::SandboxLocal`),
 the `/downloads/`
