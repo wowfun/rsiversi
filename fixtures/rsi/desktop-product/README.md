@@ -73,10 +73,6 @@ the draft editor through its input listener.
 Value reads resolve the current input after each native gesture, and typing
 acquires focus again after deletion. A rendered replacement must not leave the
 fixture polling an obsolete WebDriver handle; neither gesture is replayed.
-The history scenario resets its isolated workspace index and inspects the selected
-source's coverage before and after discovery. Query/discovery progress does not
-stand in for per-source indexing coverage; the [History API](../../../crates/rsi/history-api/README.md)
-owns those separate results.
 Model selection waits for the completed setup action and the exact deployment's
 enabled option; the earlier provider receipt alone does not finish its readback.
 After scenarios close a dialog, the final composer geometry check waits for the
@@ -249,8 +245,12 @@ recorded `rsi.profile-leaves` version 2 result through the native bridge. Portab
 addon execution and the independently linked addon are covered by their own
 fixtures; this scenario establishes the desktop recorded-contract presentation.
 
-`--history` exercises lexical search, original reread and Chinese fragment freezing
-through the actual native bridge, then reopens the captured draft reference.
+`--history` starts with a saved conversation and an unsent draft in a second
+session. It checks keyboard dismissal and draft retention, then submits a
+message search, opens the matching conversation, verifies its text and returns
+to the draft. It uses a Chinese message fragment with the fixture provider.
+Listing title matches alone does not count. Per-source coverage and indexing
+are separate [History API](../../../crates/rsi/history-api/README.md) checks.
 
 `--workspace-review` applies a native patch in a dirty Git workspace, opens the
 Review pane in WebKitGTK and verifies the selected file and its removed and added
@@ -313,9 +313,12 @@ model or browser-only checks.
 The Linux desktop CI mode loop includes `--plan-review`, collecting its native
 WebKitGTK acceptance evidence alongside the other isolated modes.
 
-`--presentation` checks the shared Profile theme/font controls through the native
-Settings bridge, computed text contrast and component geometry, and command-palette
-focus restoration. Navigation actions retain their shared 8px corner geometry.
+`--presentation` changes the Profile theme and conversation font size through
+Settings in WebKitGTK. It checks the rendered transcript size, resolved color
+scheme, composer text contrast and keyboard focus after dismissal. It measures
+placeholder contrast in the captured text area using GdkPixbuf (Python GI)
+after two animation frames. WebKit can report the input's own color for
+`::placeholder`.
 `--system-theme light|dark` starts the isolated GTK application
 with the corresponding Adwaita palette; the presentation check then requires
 WebKit's system color-scheme query to match that native input. It changes no user
@@ -328,10 +331,14 @@ prepared user block only after the surviving input enters a Turn, replacement
 content read back through the queue editor, stable slot identity, retained composer text and a surviving
 queued Turn after Stop. This mode is separate from live-provider scenarios.
 
-`--ui-alignment` exercises the native clipboard, real directory creation, and the
-seven Web viewport widths with all three theme choices through Settings. Its Xvfb
-screen must be at least 1920 pixels wide; CI provides 2560×1440. Captures are
-manual comparison evidence, not screenshot baselines. `--reload` performs an
+`--ui-alignment` copies a code block and pastes its text into the composer on
+a private Xvfb display, opens a child of the isolated workspace in the
+directory picker, and exercises seven viewport widths with all three theme
+choices through Settings. The viewport, composer bounds and send hit target
+are checked in each capture. The Xvfb screen must be at least 1920 pixels
+wide. CI provides 2560×1440. Captures support manual comparison.
+
+`--reload` performs an
 actual WebDriver document refresh after the owning DraftStore confirms the exact
 text for the captured Session. A passive edit observer retains the actual writer,
 including its authenticated Device namespace; Host metadata does not select it.

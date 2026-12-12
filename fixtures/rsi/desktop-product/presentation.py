@@ -1,52 +1,87 @@
-"""Actual WebKit presentation preferences through the native Rust Settings bridge."""
+"""Profile edits and the rendered WebKitGTK workbench."""
 import json
 
 
-def open_appearance(script, until, open_details):
-    previous = script('return document.querySelector("form[data-settings-ticket]")?.dataset.settingsTicket')
-    open_details()
-    until(lambda: script(r'const e=document.querySelector(".settings-modal:modal [role=group][aria-label=Appearance] button"),f=e?.closest("form");return e&&f?.dataset.settingsTicket&&f.dataset.settingsTicket!==arguments[0]&&!e.matches(":disabled")&&e.getClientRects().length>0', [previous]))
+def luminance(rgb):
+    def linear(n):
+        n /= 255
+        return n / 12.92 if n <= .04045 else ((n + .055) / 1.055) ** 2.4
+
+    r, g, b = map(linear, rgb)
+    return .2126 * r + .7152 * g + .0722 * b
 
 
-def save_settings(script, button, until):
-    ticket = script('return document.querySelector("form[data-settings-ticket]").dataset.settingsTicket')
-    button('Save settings')
-    until(lambda: script('const f=document.querySelector("form[data-settings-ticket]");return f&&f.dataset.settingsTicket!==arguments[0]&&!f.querySelector("fieldset").disabled&&!f.querySelector("[role=alert]").textContent', [ticket]))
+def contrast(values):
+    return (max(values) + .05) / (min(values) + .05)
 
 
-def verify(script, button, fill, until, screenshot, report, system_theme=None):
+def placeholder_contrast(path, bounds):
+    import gi
+    gi.require_version('GdkPixbuf', '2.0')
+    from gi.repository import GdkPixbuf
+
+    image = GdkPixbuf.Pixbuf.new_from_file(str(path))
+    stride = image.get_rowstride()
+    channels = image.get_n_channels()
+    pixels = image.get_pixels()
+    x, y, width, height = bounds
+    # Sample the first line, excluding the rounded border, focus ring and resize handle.
+    offsets = (row * stride + col * channels
+               for row in range(y + 4, y + min(28, height - 4))
+               for col in range(x + 8, x + width - 20))
+    colors = {pixels[offset:offset + 3] for offset in offsets}
+    return contrast([luminance(color) for color in colors])
+
+
+def appearance(script, click, enter, chord, until, theme, size=None):
+    chord('\ue009', ',')
+    selector = '#rsi-theme-' + theme
+    until(lambda: script('return !!document.querySelector(arguments[0] + ":enabled")', [selector]))
+    click(f'.rsi-theme-choices label:has({selector})')
+    resolved = theme
+    if theme == 'system':
+        resolved = script("return matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light'")
+    until(lambda: script('return document.documentElement.dataset.theme === arguments[0] && document.querySelector(arguments[1]).checked',
+                         [resolved, selector]))
+    if size is not None:
+        field = '#rsi-setting-fontSize'
+        click(field)
+        chord('\ue009', 'a')
+        enter(field, str(size))
+        chord('\ue004')
+        until(lambda: script("""
+            return getComputedStyle(document.querySelector('.rsi-entry-body')).fontSize === arguments[0];
+        """, [f'{size}px']))
+    chord('\ue00c')
+    until(lambda: script("return !document.querySelector('.rsi-settings-tabs')"))
+    return resolved
+
+
+def verify(script, click, enter, chord, until, screenshot, report, system_theme):
     results = []
-
-    def theme(value, size):
-        open_appearance(script, until, lambda: (button('Settings'), button('General')))
-        fill('input[aria-label="Settings / appearance / content_font_size"]', str(size))
-        button(value.capitalize())
-        save_settings(script, button, until)
-        until(lambda: script('return document.documentElement.dataset.theme===arguments[0]&&document.documentElement.dataset.contentSize===String(arguments[1])', [value, size]))
-        button('Close settings')
-        until(lambda: script('return !document.querySelector(".settings-modal:modal")'))
-        result = script('''
-        const root=getComputedStyle(document.documentElement),composer=document.querySelector('.pane.selected .composer');
-        const style=getComputedStyle(composer),text=getComputedStyle(composer.querySelector('textarea')),muted=getComputedStyle(composer.querySelector('.composer-hint'));
-        const lum=c=>c.match(/[\\d.]+/g).slice(0,3).map(Number).map(n=>{n/=255;return n<=.04045?n/12.92:((n+.055)/1.055)**2.4}).reduce((sum,n,i)=>sum+n*[.2126,.7152,.0722][i],0);
-        const contrast=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
-        return {theme:document.documentElement.dataset.theme,systemDark:matchMedia('(prefers-color-scheme:dark)').matches,scheme:root.colorScheme,font:text.fontSize,contrast:contrast(text.color,style.backgroundColor),secondaryContrast:contrast(muted.color,style.backgroundColor),controlRadius:getComputedStyle(document.querySelector('[data-testid="new-conversation"]')).borderRadius,compactRadius:getComputedStyle(document.querySelector('#settings-open')).borderRadius};
-        ''')
-        assert result['font'] == f'{size}px', result
-        assert result['contrast'] >= 4.5 and result['secondaryContrast'] >= 4.5, result
-        assert result['controlRadius'] == '8px' and result['compactRadius'] == '8px', result
-        if value != 'system': assert result['scheme'] == value, result
-        elif system_theme: assert result['systemDark'] == (system_theme == 'dark'), result
-        results.append(result)
-        screenshot(f'presentation-{value}.png')
-
-    theme('dark', 17)
-    theme('light', 12)
-    theme('system', 14)
-    button('Commands')
-    until(lambda: script('return Boolean(document.querySelector(".command-palette:modal"))'))
-    screenshot('presentation-commands.png')
-    button('Close commands')
-    until(lambda: script('return !document.querySelector(".command-palette")'))
-    assert script('return document.activeElement?.getAttribute("aria-label") === "Commands"')
+    for theme, size in [('dark', 17), ('light', 12), ('system', 14)]:
+        resolved = appearance(script, click, enter, chord, until, theme, size)
+        row = script(r"""
+            const composer = document.querySelector('.rsi-composer');
+            const input = composer.querySelector('textarea');
+            const rect = input.getBoundingClientRect();
+            const rgb = color => color.match(/\d+/g).slice(0,3).map(Number);
+            return {
+                scheme: getComputedStyle(document.documentElement).colorScheme,
+                textSize: getComputedStyle(document.querySelector('.rsi-entry-body')).fontSize,
+                colors: [rgb(getComputedStyle(input).color), rgb(getComputedStyle(composer).backgroundColor)],
+                input: ['x','y','width','height'].map(key => Math.round(rect[key] * devicePixelRatio)),
+                focus: document.activeElement?.dataset.action
+            };
+        """)
+        assert row['scheme'] == resolved and row['textSize'] == f'{size}px', row
+        capture = f'presentation-{theme}.png'
+        screenshot(capture)
+        row['text'] = contrast([luminance(color) for color in row.pop('colors')])
+        row['placeholder'] = placeholder_contrast(report / capture, row.pop('input'))
+        assert row['text'] >= 4.5 and row['placeholder'] >= 4.5, row
+        assert row.get('focus') == 'open-settings', row
+        if theme == 'system' and system_theme:
+            assert resolved == system_theme, (system_theme, resolved)
+        results.append({'selection': theme, **row})
     (report / 'presentation.json').write_text(json.dumps(results, indent=2))

@@ -1,43 +1,57 @@
-"""Shared GUI geometry, directory authority and native clipboard in Linux WebKitGTK."""
+"""Native clipboard, directory browsing and compact workbench layout on Xvfb."""
 import json
-from presentation import open_appearance
+from native_window import require_private_xvfb
+from presentation import appearance
 
 
-def verify(script, button, fill, until, screenshot, call, root, report, workspace, painted):
-    evidence=[]
-    button('Copy code')
-    until(lambda: script('return Boolean(document.querySelector(".copy-code[aria-label=\\"Copied\\"]"))'))
-    evidence.append({'nativeClipboard':True})
-    button('Choose workspace')
-    until(lambda: script('return Boolean(document.querySelector(".directory-column"))'))
-    button('Edit directory path')
-    fill('[aria-label="Directory path"]',str(workspace))
-    button('Go')
-    until(lambda: script('return document.querySelector(".directory-column:last-child")?.getAttribute("aria-label")===arguments[0]',[str(workspace)]))
-    button('New folder')
-    fill('.directory-create input','native-folder')
-    button('Create')
-    until(lambda: script('return document.querySelector(".directory-column:last-child")?.getAttribute("aria-label")?.endsWith("/native-folder")'))
-    assert (workspace/'native-folder').is_dir()
+def verify(script, click, enter, chord, until, screenshot, report, workspace, resize):
+    require_private_xvfb()
+    prompt = 'textarea[name="prompt"]'
+    click('.rsi-copy-code')
+    click(prompt)
+    chord('\ue009', 'v')
+    until(lambda: script("return document.querySelector(arguments[0]).value.trim() === 'native clipboard verified'", [prompt]))
+
+    child = workspace / 'native-folder'
+    child.mkdir()
+    chord('\ue009', 'o')
+    path = '.rsi-workspace-picker input[name="directory"]'
+    enter(path, str(workspace.resolve()))
+    click('[data-action="pick-native-directory"] + button')
+    click('.rsi-directory-list button')
+    until(lambda: script('return document.querySelector(arguments[0]).value === arguments[1]', [path, str(child.resolve())]))
     screenshot('directory.png')
-    button('Cancel')
-    until(lambda: script('return !document.querySelector(".directory-picker")'))
-    evidence.append({'directoryCreate':True})
-    for width in (390,767,768,1023,1024,1440,1920):
-        call('POST',root+'/window/rect',{'width':width,'height':900})
-        until(lambda: script('return innerWidth')==width)
-        painted()
-        for theme in ('light','dark','system'):
-            button('Commands')
-            until(lambda: script('return Boolean(document.querySelector(".command-palette:modal"))'))
-            fill('[aria-label="Search commands"]','settings')
-            open_appearance(script, until, lambda: (button('Open Settings'), button('General')))
-            button(theme.capitalize())
-            until(lambda:script('return document.documentElement.dataset.theme===arguments[0]',[theme]));button('Close settings')
-            until(lambda:script('return !document.querySelector(".settings-modal:modal")'))
-            geometry=script('const c=document.querySelector(".pane.selected .composer").getBoundingClientRect(),b=document.querySelector(".pane.selected [data-testid=\\"composer-send\\"]"),r=b.getBoundingClientRect();return {width:innerWidth,theme:document.documentElement.dataset.theme,scheme:getComputedStyle(document.documentElement).colorScheme,composer:c.toJSON(),overflow:document.documentElement.scrollWidth-innerWidth,sendHit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}')
-            assert geometry['overflow']<=1 and geometry['sendHit'] and geometry['composer']['x']>=0,geometry
-            evidence.append(geometry);screenshot(f'layout-{width}-{theme}.png')
-    call('POST',root+'/window/rect',{'width':1440,'height':980})
-    until(lambda:script('return innerWidth')==1440)
-    (report/'alignment.json').write_text(json.dumps(evidence,indent=2))
+    chord('\ue00c')
+    until(lambda: script("return !document.querySelector('.rsi-workspace-picker')"))
+
+    rows = []
+    for width in (390, 767, 768, 1023, 1024, 1440, 1920):
+        resize(width, 900)
+        for theme in ('light', 'dark', 'system'):
+            resolved = appearance(script, click, enter, chord, until, theme)
+            row = script("""
+                const composer = document.querySelector('.rsi-composer').getBoundingClientRect();
+                const send = document.querySelector('[data-action="send-prompt"]');
+                const rect = send.getBoundingClientRect();
+                return {
+                    width: innerWidth,
+                    height: innerHeight,
+                    theme: document.documentElement.dataset.theme,
+                    composer: composer.toJSON(),
+                    overflow: document.documentElement.scrollWidth - innerWidth,
+                    sendHit: !send.disabled && send.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2))
+                };
+            """)
+            rect = row['composer']
+            assert row['width'] == width and row['theme'] == resolved, row
+            assert row['overflow'] <= 1 and row['sendHit'], row
+            assert 0 <= rect['left'] < rect['right'] <= width and 0 <= rect['top'] < rect['bottom'] <= row['height'], row
+            rows.append({'selection': theme, **row})
+            screenshot(f'layout-{width}-{theme}.png')
+    resize(1440, 980)
+    click(prompt)
+    chord('\ue009', 'a')
+    chord('\ue003')
+    (report / 'alignment.json').write_text(json.dumps({
+        'nativeClipboard': True, 'directoryBrowse': True, 'views': rows
+    }, indent=2))

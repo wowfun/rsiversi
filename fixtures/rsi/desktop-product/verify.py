@@ -357,7 +357,14 @@ try:
             45,
         )
 
+    def painted():
+        async_script("""
+            const done = arguments[0];
+            requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+        """)
+
     def screenshot(name):
+        painted()
         (args.report / name).write_bytes(base64.b64decode(call('GET', root + '/screenshot'), validate=True))
 
     def element(selector):
@@ -555,17 +562,28 @@ try:
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
     screenshot('conversation.png')
+    if args.presentation:
+        phase = 'appearance'
+        from presentation import verify as verify_presentation
+        verify_presentation(script, click, enter, chord, until, screenshot, args.report, args.system_theme)
+    if args.history:
+        phase = 'history'
+        from history import verify as verify_history
+        verify_history(script, click, enter, chord, until, screenshot, args.report, session_id,
+                       LIVE_MARKER if secret else '桌面首次对话')
+
+    def resize_window(width, height):
+        call('POST', root + '/window/rect', {'width': width, 'height': height})
+        until(lambda: script("return innerWidth === arguments[0] && innerHeight === arguments[1]", [width, height]))
+        painted()
+
+    if args.ui_alignment:
+        phase = 'ui-alignment'
+        from alignment import verify as verify_alignment
+        verify_alignment(script, click, enter, chord, until, screenshot, args.report, workspace, resize_window)
     if args.terminals:
         phase = 'terminals'
         from dock import verify as verify_terminals
-
-        def resize_window(width, height):
-            call('POST', root + '/window/rect', {'width': width, 'height': height})
-            until(lambda: script("return innerWidth === arguments[0] && innerHeight === arguments[1]", [width, height]))
-            async_script("""
-                const done = arguments[0];
-                requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
-            """)
 
         verify_terminals(script, click, enter, chord, until, screenshot, workspace, args.report, session_id,
                          resize_window if args.dock else None)
