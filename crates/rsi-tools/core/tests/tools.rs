@@ -6,10 +6,11 @@ use rsi_sandbox::{
 };
 use rsi_tools::ToolsFactory;
 use rsi_tools_protocol::{
-    MAXIMUM_ADMITTED_TOOL_INVOCATIONS, MAXIMUM_TOOL_CATALOGS, Result, RetainedToolFailureKind,
-    RetainedToolResult, ToolCall, ToolCatalogProvider, ToolCatalogProviderContract, ToolDefinition,
-    ToolError, ToolExecution, ToolExecutionExtensions, ToolExecutionPolicy, ToolExecutor,
-    ToolRegistration, ToolResult, ToolRuntime, ToolStart,
+    MAXIMUM_ADMITTED_TOOL_INVOCATIONS, MAXIMUM_REGISTERED_TOOLS, MAXIMUM_TOOL_CATALOGS,
+    MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES, MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES, Result,
+    RetainedToolFailureKind, RetainedToolResult, ToolCall, ToolCatalogProvider,
+    ToolCatalogProviderContract, ToolDefinition, ToolError, ToolExecution, ToolExecutionExtensions,
+    ToolExecutionPolicy, ToolExecutor, ToolRegistration, ToolResult, ToolRuntime, ToolStart,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -320,8 +321,13 @@ async fn output_catalog_admission_is_atomic_and_withdrawal_releases_its_budget()
         registration.output = Some(output.clone());
         registration
     };
+    let count = MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES / output.encoded_len();
     let first = registrar
-        .register_batch((0..4).map(|i| registration(&format!("old-{i}"))).collect())
+        .register_batch(
+            (0..count)
+                .map(|i| registration(&format!("old-{i}")))
+                .collect(),
+        )
         .unwrap();
     assert!(matches!(
         registrar.register_batch(vec![
@@ -1035,7 +1041,7 @@ async fn catalog_bounds_tool_count_and_per_call_timeout_before_seal() {
                 .is_err()
         );
     }
-    let registrations = (0..64)
+    let registrations = (0..MAXIMUM_REGISTERED_TOOLS)
         .map(|index| echo_registration(&format!("tool-{index}")))
         .collect();
     let _lease = registrar.register_batch(registrations).unwrap();
@@ -1045,7 +1051,7 @@ async fn catalog_bounds_tool_count_and_per_call_timeout_before_seal() {
             .is_err()
     );
     let tools = stage.seal().unwrap();
-    assert_eq!(tools.definitions().len(), 64);
+    assert_eq!(tools.definitions().len(), MAXIMUM_REGISTERED_TOOLS);
 
     drop(tools);
     drop(registrar);
@@ -1577,15 +1583,23 @@ mod portable;
 
 #[tokio::test]
 async fn output_catalog_admits_the_exact_encoded_limit() {
-    use rsi_tools_protocol::{MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES, ToolOutputDeclaration};
+    use rsi_tools_protocol::ToolOutputDeclaration;
     let (fiber, provider) = activated().await;
     let stage = provider.begin_stage().unwrap();
     let empty = ToolOutputDeclaration::new("fixture", 1, json!({"type":"object","description":""}))
         .unwrap();
     let mut outputs = std::collections::BTreeMap::new();
     let mut registrations = Vec::new();
-    for index in 0..4 {
-        let size = if index == 3 { 65511 } else { 65536 };
+    let count = MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES.div_ceil(MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES);
+    for index in 0..count {
+        let name = format!("t{index}");
+        let size = if index + 1 == count {
+            outputs.insert(name.clone(), empty.clone());
+            let base = serde_json::to_vec(&outputs).unwrap().len();
+            empty.encoded_len() + MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES - base
+        } else {
+            MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES
+        };
         let output = ToolOutputDeclaration::new(
             "fixture",
             1,
@@ -1593,7 +1607,6 @@ async fn output_catalog_admits_the_exact_encoded_limit() {
         )
         .unwrap();
         assert_eq!(output.encoded_len(), size);
-        let name = format!("t{index}");
         outputs.insert(name.clone(), output.clone());
         let mut registration = echo_registration(&name);
         registration.output = Some(output);
@@ -1603,7 +1616,24 @@ async fn output_catalog_admits_the_exact_encoded_limit() {
         serde_json::to_vec(&outputs).unwrap().len(),
         MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES
     );
-    let lease = stage.registrar().register_batch(registrations).unwrap();
+    let registrar = stage.registrar();
+    let last = registrations.pop().unwrap();
+    let lease = registrar.register_batch(registrations).unwrap();
+    let mut overflow = echo_registration(last.definition.name());
+    let length = last.output.as_ref().unwrap().encoded_len() - empty.encoded_len() + 1;
+    overflow.output = Some(
+        ToolOutputDeclaration::new(
+            "fixture",
+            1,
+            json!({"type":"object","description":"a".repeat(length)}),
+        )
+        .unwrap(),
+    );
+    assert!(matches!(
+        registrar.register(overflow),
+        Err(ToolError::Capacity)
+    ));
+    let _last = registrar.register(last).unwrap();
     let tools = stage.seal().unwrap();
     drop(lease);
     assert_eq!(tools.output_declarations(), outputs);

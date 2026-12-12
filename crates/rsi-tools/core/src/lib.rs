@@ -193,6 +193,7 @@ impl Default for ProviderInner {
 #[derive(Debug)]
 struct CatalogLife {
     provider: Weak<ProviderState>,
+    retirement: CancellationToken,
 }
 
 impl Drop for CatalogLife {
@@ -201,7 +202,7 @@ impl Drop for CatalogLife {
             return;
         };
         let mut inner = lock_provider(&provider);
-        inner.active_catalogs = inner.active_catalogs.saturating_sub(1);
+        inner.active_catalogs -= 1;
     }
 }
 
@@ -224,57 +225,41 @@ struct StageState {
 
 #[derive(Debug)]
 struct StageInner {
-    status: StageStatus,
-    life: Option<Arc<CatalogLife>>,
+    life: Option<CatalogLife>,
     next_registration: u64,
+    output_bytes: usize,
     definitions: BTreeMap<String, Arc<Entry>>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum StageStatus {
-    Open,
-    Sealed,
-    Abandoned,
 }
 
 #[derive(Debug)]
 struct Entry {
-    registration: u64,
     owner_id: String,
     retirement: CancellationToken,
     definition: ToolRegistration,
 }
 
-#[derive(Clone, Debug)]
-struct BatchMember {
-    name: String,
-    registration: u64,
-}
-
 #[derive(Debug)]
 struct Registry {
     provider: Arc<ProviderState>,
-    _life: Arc<CatalogLife>,
+    life: CatalogLife,
     definitions: BTreeMap<String, Arc<Entry>>,
 }
 
 impl Drop for Registry {
     fn drop(&mut self) {
+        self.life.retirement.cancel();
         let owners = self
             .definitions
             .values()
-            .map(|entry| entry.owner_id.clone())
+            .map(|entry| entry.owner_id.as_str())
             .collect::<BTreeSet<_>>();
-        for entry in self.definitions.values() {
-            entry.retirement.cancel();
-        }
         let mut inner = lock_provider(&self.provider);
         inner
             .retained
             .retain(|identity, _| !owners.contains(identity.owner_id()));
         for owner in owners {
-            if inner.active_by_owner.contains_key(&owner) {
-                inner.abandoned_owners.insert(owner);
+            if inner.active_by_owner.contains_key(owner) {
+                inner.abandoned_owners.insert(owner.to_owned());
             }
         }
         drop(inner);
@@ -297,18 +282,19 @@ impl ToolCatalogProvider for Provider {
                 .checked_add(1)
                 .ok_or_else(|| ToolError::Execution("Tool catalog identity exhausted".into()))?;
             inner.active_catalogs += 1;
-            let life = Arc::new(CatalogLife {
+            let life = CatalogLife {
                 provider: Arc::downgrade(&self.state),
-            });
+                retirement: CancellationToken::new(),
+            };
             (inner.next_catalog, life)
         };
         let state = Arc::new(StageState {
             provider: Arc::clone(&self.state),
             catalog_id,
             inner: Mutex::new(StageInner {
-                status: StageStatus::Open,
                 life: Some(life),
                 next_registration: 0,
+                output_bytes: 0,
                 definitions: BTreeMap::new(),
             }),
         });
@@ -331,10 +317,6 @@ impl ToolCatalogStage for Stage {
         }
         let (definitions, life) = {
             let mut inner = lock_stage(&state);
-            if inner.status != StageStatus::Open {
-                return Err(ToolError::Sealed);
-            }
-            inner.status = StageStatus::Sealed;
             let definitions = std::mem::take(&mut inner.definitions);
             let life = inner
                 .life
@@ -344,7 +326,7 @@ impl ToolCatalogStage for Stage {
         };
         Ok(Arc::new(Registry {
             provider: Arc::clone(&state.provider),
-            _life: life,
+            life,
             definitions,
         }))
     }
@@ -359,18 +341,11 @@ impl Drop for Stage {
 }
 
 fn abandon_stage(state: &StageState) {
-    let (entries, life) = {
+    // Unpublished entries have no callers. Drop executors outside the lock.
+    let _abandoned = {
         let mut inner = lock_stage(state);
-        if inner.status != StageStatus::Open {
-            return;
-        }
-        inner.status = StageStatus::Abandoned;
         (std::mem::take(&mut inner.definitions), inner.life.take())
     };
-    for entry in entries.into_values() {
-        entry.retirement.cancel();
-    }
-    drop(life);
 }
 
 impl ToolRegistrar for Registrar {
@@ -385,115 +360,92 @@ impl ToolRegistrar for Registrar {
                 "Tool registration batch must be nonempty".into(),
             ));
         }
+        let mut names = BTreeSet::new();
+        let mut output_bytes = 0;
         for registration in &registrations {
             validate_definition(registration)?;
-        }
-        let mut batch_names = std::collections::BTreeSet::new();
-        for registration in &registrations {
-            let name = registration.definition.name().to_owned();
-            if !batch_names.insert(name.clone()) {
-                return Err(ToolError::Duplicate(name));
+            let name = registration.definition.name();
+            if registrations.len() > 1 && !names.insert(name) {
+                return Err(ToolError::Duplicate(name.to_owned()));
+            }
+            if let Some(output) = &registration.output {
+                // ASCII identifiers need no escaping. Charge quotes, colon and a
+                // comma per entry, with the final comma standing for the closing brace.
+                output_bytes += name.len() + 4 + output.encoded_len();
             }
         }
 
         let mut inner = lock_stage(&self.state);
-        if inner.status != StageStatus::Open {
-            return Err(ToolError::Sealed);
-        }
+        let life = inner.life.as_ref().ok_or(ToolError::Sealed)?;
         if !lock_provider(&self.state.provider).accepting {
             return Err(ToolError::ShuttingDown);
         }
-        if let Some(name) = batch_names
-            .iter()
-            .find(|name| inner.definitions.contains_key(*name))
-        {
-            return Err(ToolError::Duplicate(name.clone()));
+        for registration in &registrations {
+            let name = registration.definition.name();
+            if inner.definitions.contains_key(name) {
+                return Err(ToolError::Duplicate(name.to_owned()));
+            }
         }
-        if inner
-            .definitions
-            .len()
-            .checked_add(registrations.len())
-            .is_none_or(|count| count > MAXIMUM_REGISTERED_TOOLS)
-        {
+        if registrations.len() > MAXIMUM_REGISTERED_TOOLS - inner.definitions.len() {
             return Err(ToolError::InvalidInput(format!(
                 "Tool catalog cannot register more than {MAXIMUM_REGISTERED_TOOLS} definitions"
             )));
         }
-        let final_registration = inner
-            .next_registration
-            .checked_add(registrations.len() as u64)
-            .ok_or_else(|| ToolError::Execution("registration identity exhausted".into()))?;
-        let output_bytes = inner
-            .definitions
-            .values()
-            .map(|entry| &entry.definition)
-            .chain(registrations.iter())
-            .filter_map(|registration| {
-                registration
-                    .output
-                    .as_ref()
-                    .map(|output| registration.definition.name().len() + 3 + output.encoded_len())
-            })
-            .fold((2, false), |(bytes, separator), length| {
-                (bytes + usize::from(separator) + length, true)
-            })
-            .0;
-        if output_bytes > rsi_tools_protocol::MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES {
+        if 1 + inner.output_bytes + output_bytes
+            > rsi_tools_protocol::MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES
+        {
             return Err(ToolError::Capacity);
         }
+        let retirement = life.retirement.clone();
+        let first = inner.next_registration;
+        inner.next_registration = first
+            .checked_add(registrations.len() as u64)
+            .ok_or_else(|| ToolError::Execution("registration identity exhausted".into()))?;
+        inner.output_bytes += output_bytes;
         let mut members = Vec::with_capacity(registrations.len());
-        for definition in registrations {
-            inner.next_registration += 1;
-            let registration = inner.next_registration;
+        for (index, definition) in registrations.into_iter().enumerate() {
             let name = definition.definition.name().to_owned();
-            let retirement = CancellationToken::new();
             let entry = Entry {
-                registration,
-                owner_id: format!("tool-c{}-r{registration}", self.state.catalog_id),
-                retirement,
+                owner_id: format!(
+                    "tool-c{}-r{}",
+                    self.state.catalog_id,
+                    first + index as u64 + 1
+                ),
+                retirement: retirement.clone(),
                 definition,
             };
             inner.definitions.insert(name.clone(), Arc::new(entry));
-            members.push(BatchMember { name, registration });
+            members.push(name);
         }
-        debug_assert_eq!(inner.next_registration, final_registration);
         drop(inner);
 
-        let withdraw_state = Arc::downgrade(&self.state);
-        let withdraw_members = members.clone();
+        let state = Arc::downgrade(&self.state);
         Ok(ToolBatchLease::new(move || {
-            withdraw_batch(&withdraw_state, &withdraw_members);
+            if let Some(state) = state.upgrade() {
+                withdraw_batch(&state, &members, output_bytes);
+            }
         }))
     }
 }
 
-fn withdraw_batch(state: &Weak<StageState>, members: &[BatchMember]) {
-    let Some(state) = state.upgrade() else {
+fn withdraw_batch(state: &StageState, members: &[String], output_bytes: usize) {
+    let mut inner = lock_stage(state);
+    if inner.life.is_none() {
         return;
-    };
-    let removed = {
-        let mut inner = lock_stage(&state);
-        if inner.status != StageStatus::Open {
-            return;
-        }
-        members
-            .iter()
-            .filter_map(|member| {
-                if inner
-                    .definitions
-                    .get(&member.name)
-                    .is_some_and(|entry| entry.registration == member.registration)
-                {
-                    inner.definitions.remove(&member.name)
-                } else {
-                    None
-                }
-            })
-            .collect::<Vec<_>>()
-    };
-    for entry in removed {
-        entry.retirement.cancel();
     }
+    // This single-use lease is the only way to remove or reuse its exact names.
+    inner.output_bytes -= output_bytes;
+    let removed: Vec<_> = members
+        .iter()
+        .map(|name| {
+            inner
+                .definitions
+                .remove(name)
+                .expect("open batch owns its names")
+        })
+        .collect();
+    drop(inner);
+    drop(removed);
 }
 
 #[async_trait]

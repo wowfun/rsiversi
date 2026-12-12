@@ -10,8 +10,11 @@ This ordinary plugin owns one process-wide Tool catalog provider. A caller
 opens a bounded unpublished stage, contributes exact-name definitions through
 its registrar, and consumes the stage to seal one immutable runtime. Duplicate
 names fail atomically, schema listing is deterministic, and runtime execution
-never shares the staging lock or holds provider locks across Tool code. One
-stage admits at most 64 definitions. Registrations declare an interaction category
+never shares the staging lock or holds provider locks across Tool code. The
+[protocol](../protocol/README.md) bounds count and encoded output declarations.
+An open stage accounts for each batch once and releases its contribution on
+withdrawal. The sealed catalog retires all of its entries together and retains
+distinct result ownership for each registration. Registrations declare an interaction category
 independently from their optional execution deadline. A deadline must be positive
 and representable by the runtime clock; absence creates no execution timer.
 Human-interaction Tools require exclusive-final scheduling. Native producers keep
