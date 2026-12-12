@@ -3,7 +3,7 @@ import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
 import { changeSettings, credentialEditor, pluginControls, readSettings, settingsError, type Configuration } from "./plugin-configuration.ts";
 import { mountMcpSettings } from "./plugin-mcp.ts";
 
-export const pluginPages = ["shell", "loop", "subagent", "search", "mcp", "diagnostics"] as const;
+export const pluginPages = ["subagent", "search", "loop", "shell", "mcp", "diagnostics"] as const;
 export type PluginPage = typeof pluginPages[number];
 
 const settings = {

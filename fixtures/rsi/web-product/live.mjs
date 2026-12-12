@@ -334,6 +334,7 @@ try {
   assert(await conversationActions.evaluate(button => button === document.activeElement));
   await page.setViewportSize(originalViewport);
   await page.locator('[data-action="open-plugins"]').click();
+  await page.locator('#rsi-plugins-installed summary').filter({hasText:'Host plugin status'}).click();
   const inventory = page.locator('[data-section="host-plugins"]');
   await inventory.waitFor({timeout:10000});
   const historyPlugin = inventory.locator('.rsi-card-header').filter({hasText:'rsi.history.api'});

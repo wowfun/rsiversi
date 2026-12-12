@@ -2,6 +2,7 @@ import { pluginControls } from "./plugin-configuration.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { CONFIG_API } from "../models/setup-store.ts";
+import { icon } from "../primitives/icon.ts";
 
 interface Source { name: string; url: string; public_key: string }
 interface Package { name: string; digest: string }
@@ -27,6 +28,11 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
   controls.hidden = true;
   const source = element("details");
   const summary = element("summary");
+  const intro = element("div", "", "rsi-market-intro");
+  intro.hidden = true;
+  const introTitle = element("h2");
+  const introText = element("p", "", "rsi-muted-note");
+  intro.append(icon(doc, "apps-add"), introTitle, introText);
   const form = element("form");
   const hint = element("p", "", "rsi-muted-note");
   function field(name: keyof Source) {
@@ -63,7 +69,7 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
   const empty = element("p", "", "rsi-muted-note");
   const listed = new Set<string>();
   const more = button("", () => void request("status", { after: state!.installed.at(-1)!.name }));
-  controls.append(source, search, offers, empty, more);
+  controls.append(intro, source, search, offers, empty, more);
   panel.append(header, notice, controls);
 
   function review(item: Package, listing?: Listing, previous?: string | null) {
@@ -121,14 +127,16 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
       if (!entry.hidden) found = true;
     }
     search.hidden = !offers.childElementCount;
-    empty.hidden = found;
+    empty.hidden = found || !intro.hidden;
     empty.textContent = t(offers.childElementCount ? "market.noMatches" : state?.listing ? "market.incompatible" : "market.empty");
   }
   search.addEventListener("input", filter);
 
   function draw(selection: Selection) {
     const listing = selection.listing;
-    summary.textContent = listing ? t("market.active", { name: listing.source.name }) : t("market.source");
+    intro.hidden = !!(listing || selection.default_source || selection.installed.length);
+    summary.textContent = listing ? t("market.active", { name: listing.source.name })
+      : t(intro.hidden ? "market.source" : "market.add");
     offers.replaceChildren();
     listed.clear();
     if (listing) {
@@ -148,10 +156,9 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
     filter();
   }
 
-  async function request(operation: Operation, body: { name?: string; after?: string; listing?: string; url?: string; public_key?: string }) {
+  async function request(operation: Operation, body: { name?: string; after?: string; listing?: string; url?: string; public_key?: string }, initial = false) {
     const read = operation === "status";
     const append = read && "after" in body;
-    const start = !state;
     refresh.disabled = controls.disabled = true;
     notice.textContent = t({ status: "plugin.state.loading", discover: "market.verifying",
       install: "market.installing", remove: "market.removing" }[operation]);
@@ -168,8 +175,8 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
         const next = offers.childElementCount;
         appendPackages(selection.installed);
         more.hidden = !selection.more;
-        const added = Array.from(offers.children).slice(next).find(item => !item.hasAttribute("hidden"));
-        (added?.querySelector("button") ?? (selection.more ? more : refresh)).focus();
+        const added = offers.querySelector<HTMLButtonElement>(`:scope > :nth-child(n+${next+1}):not([hidden]) button`);
+        (added ?? (selection.more ? more : refresh)).focus();
         return;
       }
       state = selection;
@@ -178,7 +185,7 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
         name.input.value = value?.name ?? "";
         url.input.value = value?.url ?? "";
         key.input.value = value?.public_key ?? "";
-        source.open = !selection.listing;
+        source.open = !selection.listing && !!selection.default_source;
       }
       if (operation === "discover") search.value = "";
       draw(selection);
@@ -187,7 +194,7 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
         notice.focus();
       } else if (operation === "discover") {
         (search.hidden ? summary : search).focus();
-      } else if (!start) refresh.focus();
+      } else if (!initial) (intro.hidden ? refresh : summary).focus();
     } catch (error) {
       if (lifetime.signal.aborted) return;
       refresh.disabled = false;
@@ -203,12 +210,14 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
       } else {
         notice.textContent = t(read ? "market.failed" : "market.unknown");
       }
-      if (!start || !read) notice.focus();
+      if (!initial) notice.focus();
     }
   }
 
   function labels() {
     title.textContent = t("market.title");
+    introTitle.textContent = t("market.intro");
+    introText.textContent = t("market.about");
     controls.setAttribute("aria-label", title.textContent);
     refresh.textContent = t("tasks.refresh");
     name.caption.textContent = t("market.name");
@@ -223,7 +232,7 @@ export function mountPackageMarket(panel: HTMLElement, mux: MuxClient) {
   }
   labels();
   const stop = localeStore.subscribe(labels);
-  void request("status", {});
+  void request("status", {}, true);
   return () => {
     lifetime.abort();
     stop();

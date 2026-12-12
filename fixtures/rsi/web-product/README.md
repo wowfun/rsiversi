@@ -11,6 +11,11 @@ isolated temporary Service Host homes in Chromium.
   including stale drafts, live scope reads, explicit HTTP MCP refresh and
   in-memory diagnostics. Its isolated loopback server advertises a tool
   without receiving model or application credentials.
+  The browser interaction test checks that Host plugin inventory is requested
+  only when the status disclosure opens, retains its page and remains usable
+  with a keyboard. It also retries a failed first Discover read and checks
+  that focus reaches the source disclosure. The live fixture expands the
+  same Host disclosure before paging.
 
 - Browser pairing uses fresh, isolated browser contexts and the running
   Host. A scanned fragment is scrubbed before a deliberate claim. Two
@@ -93,7 +98,7 @@ isolated temporary Service Host homes in Chromium.
   - `job-roster-verify.mjs` submits a background shell job through the composer and opens its output from the session header. A paired device observes completion and reads retained output after the fixture releases the process. With `--stop`, a locally launched owner stops the running job through Tasks. Both paths check the finished outcome and the disappearance of the active count.
   - `navigation-verify.mjs` browses a real local directory from the workspace picker, recovers from a missing path and returns from a child directory. It opens 65 shared blank conversations in isolated workspaces. The sidebar must show the Host's next page, focus the older conversation and attach it without a model request. Count only the selected workspace's JSON observation stream by mux ID, with one initial snapshot and no fallback read.
   - `archive-verify.mjs` exercises pin, unpin, cancellation, stop-and-archive, inline sidebar search, restore and Undo through a local Host on desktop and touch viewports. A separately paired device checks that it can edit a visible pin and that the Host's archive capability governs the sidebar action and shortcut. Linux Web starts without an archive binding. The fixture assigns a supported chord through the shortcut editor in each isolated browser context.
-  - `market-verify.mjs` serves locally signed repositories to Discover. It checks explicit discovery, owner access, local search, stale reviews, tampered content, dependency admission and exact removal.
+  - `market-verify.mjs` serves locally signed repositories to Discover. It checks the empty catalog and keyboard access to source setup before any repository request, explicit discovery, owner access, local search, stale reviews, tampered content, dependency admission and exact removal.
   - `connector-verify.mjs` hosts an isolated OAuth authorization server. Two browsers exercise initiation, PKCE, callback binding, cancellation, device and grant revocation, credential removal and reopening. Callback parameters and authorization links stay out of evidence.
   - `workspace-plugins-verify.mjs` opens a declarative plugin in two independently registered browsers. Approving and disabling it in one browser must update the other's open inventory.
   - `settings-module-verify.mjs` installs a portable Web module into an isolated Host. In both locales it opens the module's Settings page, checks its contributed heading and close label and restores the defaults. It activates footer and More menu actions by keyboard and edits a root dialog across a viewport change. The module also opens the editor from the bottom row, verifies that the compact drawer isolates that row from keyboard input and replaces the Settings launcher in the rail and expanded sidebar.

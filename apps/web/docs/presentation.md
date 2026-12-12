@@ -840,8 +840,19 @@ On phones the settings navigation scrolls horizontally. Tabs and actions
 keep separate hit targets with at least four CSS pixels between them.
 The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the Installed page. Arrow keys stay within the settings
-tabs. Plugins also opens a main-panel workspace from the sidebar or rail. Its Installed
-view pages through Host inventory. Discover shows the selected packages and
+tabs. Plugins also opens a main-panel workspace from the sidebar or rail.
+Installed leads with built-in settings. Each row names its control and
+describes what the user can change. Host plugin status is a disclosure.
+Opening Plugins or a settings page does not query the Host inventory.
+Expanding the disclosure reads its first page on demand. Collapsing it and
+returning in the same workspace preserves the current page.
+The plugin tab list wraps when its labels cannot fit a narrow window.
+With no repository or installed packages, Discover explains how to get
+started. Adding a source reveals the repository fields without contacting
+the publisher. Only submitting the form requests a signed listing.
+A failed first read leaves Refresh available. If retrying opens an empty
+catalog, focus moves to Add source.
+Discover shows the selected packages and
 lets the owner choose a signed repository, search an authenticated listing
 locally and review the package and source before installation. One row per
 package combines its installation status and available actions. Installed

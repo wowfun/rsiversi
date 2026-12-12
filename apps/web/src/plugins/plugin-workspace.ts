@@ -5,7 +5,7 @@ import { mountConnectors } from "./plugin-connectors.ts";
 import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
-import { icon } from "../primitives/icon.ts";
+import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { HOST_PLUGIN_PAGE_SIZE, type HostPluginPage } from "../models/setup-store.ts";
 
@@ -157,6 +157,9 @@ function renderWorkspace(panel: HTMLElement, controller: WorkbenchController) {
 
 const tabs = ["installed", "discover", "workspace", "connectors", "profile"] as const;
 type PluginTab = typeof tabs[number];
+const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
+  subagent: "fork", search: "search", loop: "restore", shell: "terminal", mcp: "plugins", diagnostics: "sliders",
+};
 
 export function mountPluginWorkspace(container: HTMLElement, controller: WorkbenchController, close: () => void) {
   const doc = container.ownerDocument;
@@ -187,14 +190,22 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   let stopConnectors: (() => void) | undefined;
   let stopSettings: (() => void) | undefined;
   const overview = doc.createElement("div");
+  const heading = doc.createElement("h2");
   const shortcuts = doc.createElement("div");
   shortcuts.className = "rsi-plugin-shortcuts";
+  const status = doc.createElement("details");
+  status.className = "rsi-plugin-status";
+  const summary = doc.createElement("summary");
   const inventory = doc.createElement("div");
   inventory.tabIndex = -1;
+  status.append(summary, inventory);
+  status.addEventListener("toggle", () => {
+    if (status.open && !inventory.hasChildNodes()) void loadInventory(0);
+  });
   const detail = doc.createElement("div");
   detail.className = "rsi-plugin-detail";
   detail.hidden = true;
-  overview.append(shortcuts, inventory);
+  overview.append(heading, shortcuts, status);
 
   function showOverview() {
     stopSettings?.();
@@ -220,28 +231,34 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     });
   }
 
-  for (const page of pluginPages) {
+  const entries = pluginPages.map(page => {
     const button = doc.createElement("button");
     button.type = "button";
-    button.className = "rsi-btn";
     button.dataset.settingsPage = page;
+    const label = doc.createElement("span");
+    const hint = doc.createElement("small");
+    label.id = "rsi-plugin-" + page + "-label";
+    hint.id = "rsi-plugin-" + page + "-hint";
+    button.setAttribute("aria-labelledby", label.id);
+    button.setAttribute("aria-describedby", hint.id);
+    button.append(icon(doc, settingsIcons[page]), label, hint);
     button.addEventListener("click", () => openSettings(page));
     shortcuts.append(button);
-  }
+    return {page, label, hint};
+  });
   let workspaceNeedsRender = false;
   let installedPage: HostPluginPage | null = null;
   const panels = new Map<PluginTab, HTMLElement>();
 
-  function showInventory(panel: HTMLElement, page: HostPluginPage) {
-    const heading = doc.createElement("h2");
-    heading.textContent = t("settings.plugins.hostInventory") + " (" + page.total + ")";
-    panel.replaceChildren(heading);
-    panel.dataset.section = "host-plugins";
-    panel.dataset.offset = String(page.offset);
+  function showInventory(page: HostPluginPage) {
+    summary.textContent = t("settings.plugins.hostInventory") + " (" + page.total + ")";
+    inventory.replaceChildren();
+    inventory.dataset.section = "host-plugins";
+    inventory.dataset.offset = String(page.offset);
     if (!page.total) {
       const empty = doc.createElement("p");
       empty.textContent = t("plugins.empty");
-      panel.append(empty);
+      inventory.append(empty);
     }
     for (const row of page.plugins) {
       const line = doc.createElement("div");
@@ -254,7 +271,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       status.className = state === "active" ? "rsi-pill is-ok" : "rsi-pill";
       status.textContent = t("plugin.state." + state);
       line.append(label, status);
-      panel.append(line);
+      inventory.append(line);
     }
     const pages = doc.createElement("div");
     pages.className = "rsi-plugin-pages";
@@ -263,28 +280,28 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       button.type = "button";
       button.className = "rsi-btn";
       button.textContent = t(label);
-      button.addEventListener("click", () => void loadInventory(panel, offset, true));
+      button.addEventListener("click", () => void loadInventory(offset, true));
       pages.append(button);
     }
     if (page.offset) pageButton("page.previous", Math.max(0, page.offset - HOST_PLUGIN_PAGE_SIZE));
     if (page.next_offset !== null) pageButton("page.next", page.next_offset);
-    if (pages.childElementCount) panel.append(pages);
+    if (pages.childElementCount) inventory.append(pages);
   }
 
-  async function loadInventory(panel: HTMLElement, offset: number, moveFocus = false) {
+  async function loadInventory(offset: number, moveFocus = false) {
     installedPage = null;
-    delete panel.dataset.offset;
+    delete inventory.dataset.offset;
     const loading = doc.createElement("p");
     loading.setAttribute("role", "status");
     loading.textContent = t("plugin.state.loading");
-    panel.replaceChildren(loading);
-    if (moveFocus) panel.focus();
+    inventory.replaceChildren(loading);
+    if (moveFocus) inventory.focus();
     try {
       const page = await controller.setup.readHostPlugins(offset);
       if (!loading.isConnected) return;
       installedPage = page;
-      showInventory(panel, page);
-      if (moveFocus) panel.scrollIntoView({block: "start"});
+      showInventory(page);
+      if (moveFocus) inventory.scrollIntoView({block: "start"});
     } catch (error) {
       if (!loading.isConnected) return;
       loading.setAttribute("role", "alert");
@@ -293,8 +310,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       retry.type = "button";
       retry.className = "rsi-btn";
       retry.textContent = t("feedback.retry");
-      retry.addEventListener("click", () => void loadInventory(panel, offset, true));
-      panel.append(retry);
+      retry.addEventListener("click", () => void loadInventory(offset, true));
+      inventory.append(retry);
     }
   }
 
@@ -315,10 +332,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
       if (tab === "workspace" && workspaceNeedsRender) updateWorkspace();
       return;
     }
-    if (tab === "installed") {
-      panel.append(overview, detail);
-      void loadInventory(inventory, 0);
-    }
+    if (tab === "installed") panel.append(overview, detail);
     if (tab === "discover") stopMarket = mountPackageMarket(panel, controller.mux);
     if (tab === "connectors") stopConnectors = mountConnectors(panel, controller.mux, () => openSettings("mcp"));
     if (tab === "workspace") {
@@ -368,7 +382,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     title.textContent = t("nav.plugins");
     back.setAttribute("aria-label", t("plugins.back"));
     back.title = t("plugins.back");
-    for (const button of shortcuts.querySelectorAll("button")) button.textContent = t("pluginSettings." + button.dataset.settingsPage);
+    heading.textContent = t("pluginSettings.title");
+    summary.textContent = t("settings.plugins.hostInventory");
+    for (const {page, label, hint} of entries) {
+      label.textContent = t("pluginSettings." + page);
+      hint.textContent = t("pluginSettings." + page + ".summary");
+    }
     for (const button of bar.querySelectorAll("button")) button.textContent = t("plugins." + button.dataset.pluginTab);
   }
   labels();
@@ -392,7 +411,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   });
   const stopLocale = localeStore.subscribe(() => {
     labels();
-    if (installedPage) showInventory(inventory, installedPage);
+    if (installedPage) showInventory(installedPage);
     updateWorkspace();
   });
   return {

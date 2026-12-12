@@ -98,7 +98,7 @@ async function exercise(locale, width, height, colorScheme) {
     }
     await page.locator('[data-action="open-plugins"]:visible').click();
     await page.locator('[data-plugin-tab="discover"]').click();
-    await panel.locator('input[name=name]').waitFor();
+    await panel.locator('summary').waitFor();
   }
   async function discover(name, key = pin) {
     const source = repository(name);
@@ -111,6 +111,14 @@ async function exercise(locale, width, height, colorScheme) {
   try {
     const initial = requests.length;
     await open();
+    const setup = panel.locator('summary');
+    const name = panel.locator('input[name=name]');
+    assert(!await name.isVisible());
+    await screen('empty');
+    await setup.press('Enter');
+    await name.waitFor();
+    await page.keyboard.press('Tab');
+    assert(await name.evaluate(field => field === document.activeElement));
     assert.equal(requests.length,initial);
     await screen('source');
     const guest = await browser.newPage({locale});
