@@ -129,7 +129,7 @@ export function decodeJsonPayload<T = unknown>(bytes: Uint8Array): T {
   return JSON.parse(text) as T;
 }
 
-function parseFrameJson<T = unknown>(frame: DecodedMuxFrame): T {
+export function parseFrameJson<T = unknown>(frame: Pick<DecodedMuxFrame, "jsonText" | "jsonBytes">): T {
   if (frame.jsonText !== undefined) {
     return (frame.jsonText.length ? JSON.parse(frame.jsonText) : null) as T;
   }
@@ -783,12 +783,7 @@ export class MuxClient {
     payload: unknown = {},
     signal?: AbortSignal,
   ): Promise<T> {
-    const { jsonText, jsonBytes } = await this.callRaw(path, payload, signal);
-    if (jsonText !== undefined) {
-      return (jsonText.length ? JSON.parse(jsonText) : null) as T;
-    }
-    if (jsonBytes.byteLength === 0) return null as T;
-    return decodeJsonPayload<T>(jsonBytes);
+    return parseFrameJson<T>(await this.callRaw(path, payload, signal));
   }
 
   subscribe<T = unknown>(

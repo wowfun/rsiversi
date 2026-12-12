@@ -151,9 +151,12 @@ and enforce the complete client composition contract:
     per-page `/FlateDecode` stream decoding; `.docx`; `.pptx`; `.xlsx` with fast
     non-`xmlns` streaming worksheet XML parsing and inline cell-reference
     decoding) directly inside the sandboxed
-    `/preview-local.html` document while fetching the disposable
-    `assets/preview-sheet.js` blob worker only for legacy `.xls` and delimited
-    `.csv`/`.tsv` parsing; `local-preview.js` renders a scroll-virtualized PDF
+    `/preview-local.html` document. Delimited files share a small
+    `assets/preview-delimited.js` worker script, and legacy XLS uses
+    `assets/preview-xls.js`. Each Files pane fetches a script on first use
+    and reuses its Blob for subsequent disposable workers of that kind.
+    The local viewer reads XLSX, DOCX, PPTX and PDF without a worker.
+    `local-preview.js` renders a scroll-virtualized PDF
     page track onto a pooled opaque (`alpha: false`) primary `<canvas>` with
     detached-DOM batched-rect rasterization +
     coalesced selectable text layers, virtualized

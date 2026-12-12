@@ -81,7 +81,9 @@ carries JSON envelopes as WebSocket Text frames (zero browser
 `TextEncoder`/`TextDecoder` overhead) and raw binary attachments as bounded
 `<= 64 KiB` Binary chunks. Subscriptions execute synchronous handlers inline
 and replenish 32 item credits after the corresponding sinks finish. Receiving a terminal frame stops credit grants while
-previously received items finish in order.
+previously received items finish in order. Calls, subscriptions and raw
+file replies use the same JSON decoder. It accepts the text envelope directly
+or decodes the HTTP bytes, leaving binary attachments untouched.
 
 The HTTP transport supplies serialized JSON directly to Fetch. For a caller
 that supplies encoded bytes, it snapshots the selected byte range once so a

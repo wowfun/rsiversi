@@ -4,11 +4,19 @@ import test from "node:test";
 import { strToU8, zipSync } from "fflate";
 import { utils, write } from "xlsx/xlsx.mjs";
 
+import { readOpenXml } from "../viewers/openxml-sheet.js";
+import { MAX_SHEET_CELLS } from "../viewers/workbook-layout.js";
+
 let result;
 globalThis.self = {postMessage(message) { result = message; }};
-await import("../viewers/preview-sheet.js");
+await import("../viewers/preview-delimited.js");
+const delimited = self.onmessage;
+await import("../viewers/preview-xls.js");
+const xls = self.onmessage;
 function decode(format, bytes) {
-  self.onmessage({data:{format, bytes}});
+  if (format === "xlsx") return { sheets: readOpenXml(bytes, MAX_SHEET_CELLS) };
+  const handler = format === "xls" ? xls : delimited;
+  handler({data:{format, bytes}});
   return result;
 }
 
@@ -55,7 +63,7 @@ test("Open XML resolves namespaced relationships, relocated parts and CDATA", ()
   assert.deepEqual(Object.keys(hidden.rows[0]), ["0","4"]);
   assert.equal(hidden.rows[1], undefined);
   parts["data/grid.xml"] = strToU8(source.replace('r="D1"', 'r="D90000"'));
-  assert.deepEqual(decode("xlsx", zipSync(parts)), {error:"large"});
+  assert.throws(() => decode("xlsx", zipSync(parts)), /large/);
 });
 
 test("binary Excel preserves display formats and visible worksheet order", () => {

@@ -1,22 +1,10 @@
 import { unzipSync } from "fflate";
 import { SaxesParser } from "saxes";
 import { SSF, utils } from "xlsx/xlsx.mjs";
-import { addVisibility, hiddenRuns, isHidden } from "./workbook-layout.js";
+import { addVisibility, hiddenRuns, isHidden, workbookCells } from "./workbook-layout.js";
 
 const maxMarkup = 64 * 1024 * 1024;
-const maxDisplayChars = 32 * 1024 * 1024;
 const spreadsheetNamespace = /^https?:\/\/(?:schemas\.openxmlformats\.org\/spreadsheetml\/2006\/main|purl\.oclc\.org\/ooxml\/spreadsheetml\/main)$/;
-
-export function workbookCells() {
-  let chars = 0;
-  return (text, expression) => {
-    const formula = expression ? "=" + expression : "";
-    chars += (text?.length ?? 0) + formula.length;
-    if (chars > maxDisplayChars) throw new Error("large");
-    if (text === undefined) return formula;
-    return formula ? {text, formula} : text;
-  };
-}
 
 function archive(bytes) {
   const names = new Set();

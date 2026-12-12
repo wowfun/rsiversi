@@ -37,7 +37,8 @@ Simple Icons (CC0-1.0).
 The static HTML viewer includes DOMPurify by Cure53 and contributors under
 Apache License 2.0. Its license is included in the viewer license bundle.
 
-The on-demand spreadsheet parser includes Papa Parse, fflate and xmlchars
-under MIT, SheetJS Community Edition under Apache License 2.0, and saxes
-under ISC with its inherited notices. The package includes their license
+The delimited worker includes Papa Parse (MIT). The XLS worker uses SheetJS
+Community Edition (Apache License 2.0). The local document viewer uses
+SheetJS for formatting, fflate (MIT), xmlchars (MIT), and saxes (ISC with inherited
+notices). The package includes their license
 texts in `preview-sheet-LICENSE.txt`. [saxes 6.0.0 license](https://github.com/lddubeau/saxes/blob/211fa0ebec9b628affc09219199639887174bfc3/LICENSE)

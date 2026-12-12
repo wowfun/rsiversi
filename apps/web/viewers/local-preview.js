@@ -2,8 +2,8 @@ import DOMPurify from "dompurify";
 import { readOpenXml } from "./openxml-sheet.js";
 import { readDocx, readPptx } from "./openxml-doc.js";
 import { readPdf } from "./pdf-parser.js";
+import { MAX_SHEET_CELLS } from "./workbook-layout.js";
 
-const MAX_SHEET_CELLS = 250_000;
 let currentPreviewName = "";
 let docAbort = new AbortController();
 let activeCleanups = [];
@@ -1519,8 +1519,7 @@ function mountSheet(sheets, strings) {
   notifyPainted();
 }
 
-function openWorkerDocument({ bytes, parser, sheet, format }, strings) {
-  const fmt = format || sheet;
+function openWorkerSheet(bytes, parser, format, strings) {
   const notice = node("p", "notice", strings.loading);
   notice.setAttribute("role", "status");
   document.body.append(notice);
@@ -1548,15 +1547,12 @@ function openWorkerDocument({ bytes, parser, sheet, format }, strings) {
       if (closed) return;
       if (data.error) { fail(data.error); return; }
       close();
-      if (data.sheets) mountSheet(data.sheets, strings);
-      else if (data.document?.kind === "pdf") mountPdf(data.document, strings);
-      else if (data.document?.kind === "docx" || data.document?.kind === "pptx") mountOoxmlDoc(data.document, strings);
-      else fail("invalid");
+      mountSheet(data.sheets, strings);
     };
     worker.onerror = worker.onmessageerror = () => fail("invalid");
     timer = setTimeout(() => fail("timeout"), 15_000);
     window.addEventListener("pagehide", close, { once: true });
-    worker.postMessage({ bytes, format: fmt }, [bytes.buffer]);
+    worker.postMessage({ bytes, format }, [bytes.buffer]);
   } catch { fail("invalid"); }
 }
 
@@ -1583,24 +1579,23 @@ if (window !== window.top) {
       cachedInFrame = true;
     }
     resetPreviewState();
-    const { mime, theme, name, locale, parser, sheet, format } = event.data;
+    const { mime, theme, name, locale, parser, format } = event.data;
     currentPreviewName = name || "";
     document.documentElement.style.colorScheme = theme === "dark" ? "dark" : "light";
     document.documentElement.lang = locale === "zh-CN" ? locale : "en";
     const strings = labels[document.documentElement.lang];
-    const fmt = format || sheet;
     const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";
 
-    if (fmt === "pdf") {
+    if (format === "pdf") {
       try { mountPdf(readPdf(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
-    } else if (fmt === "docx") {
+    } else if (format === "docx") {
       try { mountOoxmlDoc(readDocx(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
-    } else if (fmt === "pptx") {
+    } else if (format === "pptx") {
       try { mountOoxmlDoc(readPptx(bytes), strings); } catch (error) { mountErrorNotice(error, strings); }
-    } else if (fmt === "xlsx") {
+    } else if (format === "xlsx") {
       try { mountSheet(readOpenXml(bytes, MAX_SHEET_CELLS), strings); } catch (error) { mountErrorNotice(error, strings); }
-    } else if (fmt && parser instanceof Blob) {
-      openWorkerDocument({ ...event.data, bytes: cachedInFrame ? bytes.slice() : bytes }, strings);
+    } else if (parser instanceof Blob) {
+      openWorkerSheet(cachedInFrame ? bytes.slice() : bytes, parser, format, strings);
     } else if (typeof mime === "string" && mime.startsWith("image/")) {
       mountImage(bytes, mime, name, strings);
     } else if (ext === "md" || ext === "markdown" || ext === "mdx") {

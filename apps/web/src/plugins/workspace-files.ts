@@ -5,7 +5,7 @@ import {
   type BoundedPreviewTask,
 } from "../kernel/dockkit.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import { MuxCallError } from "../kernel/mux-client.ts";
+import { MuxCallError, parseFrameJson } from "../kernel/mux-client.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { createVirtualList } from "../primitives/virtual-list.ts";
@@ -27,12 +27,11 @@ export interface WorkspaceFileSelection {
   name: string;
 }
 
-interface CachedPreview {
-  name: string;
-  path: string;
+interface CachedPreview extends WorkspaceFileSelection {
   mime: string;
   bytes: Uint8Array;
   format?: string;
+  parser?: Blob;
   transferredToFrame?: boolean;
 }
 
@@ -49,7 +48,6 @@ interface TreePage {
 }
 
 const BINARY_PREVIEW_FORMATS = new Set(["csv", "tsv", "xls", "xlsx", "docx", "pptx", "pdf"]);
-const SHEET_WORKER_FORMATS = new Set(["csv", "tsv", "xls"]);
 
 function detectBinaryPreviewFormat(name: string): string | undefined {
   const ext = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
@@ -139,16 +137,13 @@ export function mountWorkspaceFiles(
   let warmFrame: HTMLIFrameElement | undefined;
   let warmFrameReady: Promise<void> | undefined;
   let warmFrameTainted = false;
-  let workerBlob: Blob | undefined;
+  const workerBlobs: Partial<Record<"xls" | "delimited", Blob>> = {};
   let pendingPrefetch:
     | {
         pathKey: string;
         abort: AbortController;
         timer: ReturnType<typeof setTimeout>;
-        promise: Promise<{
-          reply: { jsonText?: string; jsonBytes: Uint8Array; binaryBytes: Uint8Array };
-          worker?: Blob;
-        }>;
+        promise: Promise<CachedPreview>;
       }
     | undefined;
 
@@ -452,11 +447,7 @@ export function mountWorkspaceFiles(
       { target, input: relPath },
       lifetime.signal,
     );
-    const mime: string =
-      reply.jsonText !== undefined
-        ? JSON.parse(reply.jsonText)
-        : JSON.parse(new TextDecoder().decode(reply.jsonBytes));
-    return { mime, bytes: reply.binaryBytes };
+    return { mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes };
   }
 
   function buildActionsForEntry(entry: TreeEntry): FileActionItem[] {
@@ -596,26 +587,26 @@ export function mountWorkspaceFiles(
   });
   back.addEventListener("click", () => closePreviewPane());
 
-  function fetchPreviewPayload(pathKey: string, name: string, signal: AbortSignal) {
+  async function loadParser(kind: "xls" | "delimited", signal: AbortSignal) {
+    const response = await fetch(`assets/preview-${kind}.js`, { signal });
+    if (!response.ok) throw new Error(t("files.parserUnavailable"));
+    const blob = await response.blob();
+    workerBlobs[kind] = blob;
+    return blob;
+  }
+
+  async function fetchPreviewPayload(path: string, name: string, signal: AbortSignal): Promise<CachedPreview> {
     const format = detectBinaryPreviewFormat(name);
-    const needsSheetWorker = Boolean(format && SHEET_WORKER_FORMATS.has(format));
-    const isImage = !format && /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name);
-    let endpoint = "document/2";
-    if (format) endpoint = "workspace-body/1";
-    else if (isImage) endpoint = "workspace-image/1";
-    const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: pathKey }, signal);
-    if (needsSheetWorker && !workerBlob) {
-      const workerUrl =
-        typeof location !== "undefined" && location.pathname.startsWith("/document/")
-          ? "/document/assets/preview-sheet.js"
-          : "/assets/preview-sheet.js";
-      const parser = fetch(workerUrl, { signal }).then(response => {
-        if (!response.ok) throw new Error(t("files.parserUnavailable"));
-        return response.blob();
-      });
-      return Promise.all([file, parser]).then(([reply, worker]) => ({ reply, worker }));
-    }
-    return file.then(reply => ({ reply, worker: undefined as Blob | undefined }));
+    const endpoint = format ? "workspace-body/1"
+      : /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name) ? "workspace-image/1"
+      : "document/2";
+    const file = mux.callRaw(`/api/v2/${FILES_API}/files/${endpoint}/read`, { target, input: path }, signal);
+    const kind = format === "xls" ? "xls" : format === "csv" || format === "tsv" ? "delimited" : undefined;
+    let parser = kind && workerBlobs[kind];
+    let reply;
+    if (kind && !parser) [reply, parser] = await Promise.all([file, loadParser(kind, signal)]);
+    else reply = await file;
+    return { name, path, mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes, format, parser };
   }
 
   tree.addEventListener("pointerdown", event => {
@@ -702,9 +693,8 @@ export function mountWorkspaceFiles(
       bytes: previewEntry.bytes,
       theme: doc.documentElement.dataset.theme,
       locale: localeStore.getSnapshot(),
-      sheet: previewEntry.format,
       format: previewEntry.format,
-      parser: previewEntry.format && SHEET_WORKER_FORMATS.has(previewEntry.format) ? workerBlob : undefined,
+      parser: previewEntry.parser,
     };
     const reuseFrameCache = Boolean(previewEntry.transferredToFrame && previewEntry.bytes.byteLength === 0);
     const shouldTransfer =
@@ -781,8 +771,7 @@ export function mountWorkspaceFiles(
       clearPendingPrefetch();
     }
     const cached = viewerPool.get(pathKey);
-    const cachedNeedsWorker = Boolean(cached?.format && SHEET_WORKER_FORMATS.has(cached.format));
-    if (cached && (!cachedNeedsWorker || workerBlob)) {
+    if (cached) {
       const task = createBoundedPreviewTask(async signal => {
         await frameReady;
         if (signal.aborted) return;
@@ -801,12 +790,7 @@ export function mountWorkspaceFiles(
 
     let loadingTimer: ReturnType<typeof setTimeout> | undefined;
     const task = createBoundedPreviewTask(async signal => {
-      const format = detectBinaryPreviewFormat(name);
-      const isImage = !format && /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name);
-      let payloadPromise: Promise<{
-        reply: { jsonText?: string; jsonBytes: Uint8Array; binaryBytes: Uint8Array };
-        worker?: Blob;
-      }>;
+      let payloadPromise: Promise<CachedPreview>;
       if (joinedPrefetch) {
         const forwardAbort = () => joinedPrefetch.abort.abort();
         signal.addEventListener("abort", forwardAbort, { once: true });
@@ -818,22 +802,14 @@ export function mountWorkspaceFiles(
         if (signal.aborted) return;
         payloadPromise = fetchPreviewPayload(pathKey, name, signal);
       }
-      const [payload] = await Promise.all([payloadPromise, frameReady]);
-      if (payload.worker && !workerBlob) {
-        workerBlob = payload.worker;
-      }
-      const reply = payload.reply;
+      const [entry] = await Promise.all([payloadPromise, frameReady]);
       if (signal.aborted) return;
-      const { jsonText, jsonBytes, binaryBytes } = reply;
-      const mime: string =
-        jsonText !== undefined ? JSON.parse(jsonText) : JSON.parse(new TextDecoder().decode(jsonBytes));
-      const maxBytes = format
+      const maxBytes = entry.format
         ? PREVIEW_DECODE_BOUNDS.maxDocumentBytes
-        : isImage || mime.startsWith("image/")
+        : entry.mime.startsWith("image/")
           ? PREVIEW_DECODE_BOUNDS.maxImageBytes
           : PREVIEW_DECODE_BOUNDS.maxTextBytes;
-      const entry: CachedPreview = { name, path: pathKey, mime, bytes: binaryBytes, format };
-      const cacheable = binaryBytes.byteLength <= maxBytes;
+      const cacheable = entry.bytes.byteLength <= maxBytes;
       if (cacheable) {
         viewerPool.set(pathKey, entry);
       }
@@ -1157,7 +1133,6 @@ export function mountWorkspaceFiles(
       activePreview = undefined;
       teardownActiveFrame();
       viewerPool.clear();
-      workerBlob = undefined;
       for (const watch of previewWatches.values()) watch.stop();
       previewWatches.clear();
       for (const dir of directories.values()) dir.dispose();

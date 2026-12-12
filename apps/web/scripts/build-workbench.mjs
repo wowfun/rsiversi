@@ -89,7 +89,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
   let entryRelPath;
   const { build } = await import("esbuild");
   const sheet = await build({
-    absWorkingDir: webDir, entryPoints: ["viewers/preview-sheet.js"], outfile: "assets/preview-sheet.js",
+    absWorkingDir: webDir, entryPoints: ["viewers/preview-delimited.js", "viewers/preview-xls.js"], outdir: "assets",
     bundle: true, minify: true, sourcemap: "linked", format: "iife", write: false,
   });
   for (const file of sheet.outputFiles) {

@@ -1,3 +1,17 @@
+export const MAX_SHEET_CELLS = 250_000;
+const maxDisplayChars = 32 * 1024 * 1024;
+
+export function workbookCells() {
+  let chars = 0;
+  return (text, expression) => {
+    const formula = expression ? "=" + expression : "";
+    chars += (text?.length ?? 0) + formula.length;
+    if (chars > maxDisplayChars) throw new Error("large");
+    if (text === undefined) return formula;
+    return formula ? {text, formula} : text;
+  };
+}
+
 // Runs are inclusive worksheet coordinates. Only hidden axes need a mapping.
 export function hiddenRuns(ranges) {
   ranges.sort((a, b) => a[0] - b[0]);

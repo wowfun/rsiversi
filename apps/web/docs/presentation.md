@@ -725,9 +725,8 @@ The first row stays visible during scrolling. Selecting a cell shows its full
 text or its stored formula. The grid displays and copies the saved value,
 including an empty string. A formula without a saved result displays and copies
 as written. Previews never evaluate formulas. Delimited fields retain their
-literal text. Workbook previews can switch worksheets. The Files
-inspector fetches the parser on its first spreadsheet and reuses those bytes
-until the inspector closes. Each preview releases its worker after decoding.
+literal text. Workbook previews can switch worksheets. The
+[viewer](renderers.md) loads additional parsers only when their formats open.
 Keyboard and pointer selection within the viewport preserve the visible cells.
 The grid exposes the active cell address and selected range to assistive technology.
 Workbook-hidden rows and columns stay out of the grid, navigation and clipboard.

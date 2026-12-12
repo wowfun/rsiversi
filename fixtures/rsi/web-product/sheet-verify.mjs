@@ -62,7 +62,7 @@ async function exercise(engine, name, locale) {
   const browser = await engine.launch(launchBrowserOptions());
   let service, page;
   const errors = [], policies = [];
-  let parserRequests = 0;
+  const parserRequests = [];
   try {
     service = await startService({binary:paired.binary, assets:paired.assets, report:directory});
     await writeSamples(service.workspace);
@@ -72,7 +72,10 @@ async function exercise(engine, name, locale) {
     page = await context.newPage();
     page.setDefaultTimeout(12_000);
     page.on('pageerror', error => errors.push(error.message));
-    page.on('request', request => { if (request.url().endsWith('/assets/preview-sheet.js')) parserRequests++; });
+    page.on('request', request => {
+      const match = /\/assets\/preview-([a-z]+)\.js$/.exec(request.url());
+      if (match) parserRequests.push(match[1]);
+    });
     page.on('response', response => {
       if (response.url().endsWith('/preview-local.html')) policies.push(response.headers()['content-security-policy']);
     });
@@ -92,7 +95,7 @@ async function exercise(engine, name, locale) {
     await waitUntil(() => isSessionSettled(page, sessionId), 'published Files session');
     await chooseConversationAction(page, '[data-dock-tab="files"]');
     await page.getByRole('separator').last().press('End');
-    assert.equal(parserRequests, 0);
+    assert.deepEqual(parserRequests, []);
     const panel = page.locator('.rsi-file-preview'), frame = panel.frameLocator('iframe');
     const close = panel.getByRole('button', {name:locale === 'en' ? 'Close file preview' : '关闭文件预览'});
     const grid = frame.getByRole('grid');
@@ -104,6 +107,7 @@ async function exercise(engine, name, locale) {
     for (const format of ['xlsx', 'xls']) {
       await open('stock.' + format);
       assert.equal(await grid.getAttribute('aria-label'), 'Inventory');
+      assert.deepEqual(parserRequests, format === 'xlsx' ? [] : ['xls']);
       const selector = frame.getByRole('combobox');
       assert.deepEqual(await selector.locator('option').allTextContents(), ['Inventory', 'Summary', 'Empty']);
       assert.deepEqual(await frame.locator('[data-row="1"]').allTextContents(), ['0007', '3.50', '57']);
@@ -170,7 +174,7 @@ async function exercise(engine, name, locale) {
       Math.round(el.querySelector('.frozen').getBoundingClientRect().top - el.getBoundingClientRect().top)), 28);
     await grid.press('Control+Home');
     await grid.press('ArrowDown');
-    assert.equal(parserRequests, 1);
+    assert.deepEqual(parserRequests, ['xls', 'delimited']);
     await page.screenshot({path:join(directory,'desktop.png')});
     await page.setViewportSize({width:390,height:844});
     await page.locator('#rsi-inspector').waitFor({state:'hidden'});
@@ -190,7 +194,7 @@ async function exercise(engine, name, locale) {
     assert.equal(await grid.count(), 0);
     assert.equal(service.provider.requests.length, 1);
     assert.deepEqual(errors, []);
-    assert.equal(parserRequests, 2);
+    assert.deepEqual(parserRequests, ['xls', 'delimited', 'delimited']);
     assert.equal(policies.length, 2);
     for (const policy of policies) {
       assert.match(policy, /worker-src blob:/);

@@ -46,10 +46,15 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.match(files.get("index.html").toString(), /data-rsi-version="1\.2\.3\+&quot;test&amp;&lt;build"/);
   assert.ok(files.has("assets/workbench.css"));
   assert.deepEqual([...files.keys()].filter(path => path.endsWith(".js")).sort(), [
-    "assets/preview-sheet.js", "assets/workbench.js",
+    "assets/preview-delimited.js", "assets/preview-xls.js", "assets/workbench.js",
   ]);
-  assert.doesNotMatch(files.get("index.html").toString(), /preview-sheet/);
-  assert.equal(JSON.parse(files.get("assets/preview-sheet.js.map")).version, 3);
+  assert.doesNotMatch(files.get("index.html").toString(), /preview-(?:delimited|xls)/);
+  for (const [worker, parser, excluded] of [["delimited", "papaparse", "xlsx"], ["xls", "xlsx", "papaparse"]]) {
+    const map = JSON.parse(files.get('assets/preview-' + worker + '.js.map'));
+    assert.equal(map.version, 3);
+    assert.ok(map.sources.some(path => path.includes(parser + "/")));
+    assert.ok(!map.sources.some(path => path.includes(excluded + "/") || /openxml-|pdf-parser|fflate|saxes/.test(path)));
+  }
   const licenses = files.get("assets/preview-sheet-LICENSE.txt").toString();
   for (const name of ["dompurify", "papaparse", "fflate", "xlsx", "saxes", "xmlchars"]) assert.ok(licenses.includes(name));
   for (const path of ["assets/workbench.js", "assets/workbench.css"]) {
