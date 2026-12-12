@@ -1,5 +1,5 @@
-import type { TokenCounts } from "../../models/usage.ts";
-import { localeStore, t } from "../../kernel/i18n.ts";
+import { isCount, type TurnUsagePart, type TokenCounts } from "../../models/usage.ts";
+import { t } from "../../kernel/i18n.ts";
 import type {
   CollapseTiming,
   FoldedReplies,
@@ -58,6 +58,7 @@ export type FoldedChatItem =
       displayText?: string;
       tail?: TurnTail;
       showReasoning: boolean;
+      outcome?: "before" | "after";
       nested?: boolean;
     }
   | {
@@ -69,7 +70,7 @@ export type FoldedChatItem =
       expanded: boolean;
       isStreaming: boolean;
       hasError: boolean;
-      summaryText: string;
+      turnId?: string;
       reasoningPreview: string;
     };
 
@@ -203,19 +204,27 @@ export function assembleConversationTurns(
   return turns;
 }
 
-const summaryTextCache = new Map<string, string>();
 const projectedCache = new WeakMap<readonly AssembledTurn[], Map<string, readonly FoldedChatItem[]>>();
 
-function cachedStepSummary(locale: string, key: string, count: number): string {
-  const cacheKey = `${locale}\0${key}\0${count}`;
-  let text = summaryTextCache.get(cacheKey);
-  if (text === undefined) {
-    const steps = t(count === 1 ? "fold.oneStep" : "fold.steps", {count});
-    text = t(key, {steps});
-    if (summaryTextCache.size > 512) summaryTextCache.clear();
-    summaryTextCache.set(cacheKey, text);
-  }
-  return text;
+export function turnOutcome(part?: Readonly<TurnUsagePart>): string | undefined {
+  const end = part?.end;
+  if (!end) return;
+  if (end.status !== "completed") return t("fold." + end.status);
+  const start = part.admitted_ms;
+  if (!isCount(start) || !isCount(end.at_ms) || end.at_ms < start) return t("fold.completed");
+  const seconds = Math.max(1, Math.floor((end.at_ms - start) / 1000));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const duration = (hours ? hours + t("duration.h") : "") +
+    (seconds >= 60 ? minutes + t("duration.m") : "") + seconds % 60 + t("duration.s");
+  return t("fold.took", {duration});
+}
+
+export function stepSummary(item: Extract<FoldedChatItem, {kind:"turn-fold"}>, outcome?: string) {
+  const count = item.stepCount;
+  const steps = t(count === 1 ? "fold.oneStep" : "fold.steps", {count});
+  const status = outcome ?? t(item.hasError ? "fold.failed" : item.isStreaming ? "fold.working" : "fold.completed");
+  return t("fold.withSteps", {status,steps});
 }
 
 /**
@@ -230,11 +239,10 @@ export function projectFoldedChatItems(
   turnUsage?: (turnId: string) => TokenCounts | undefined,
   canOfferAction?: (turnId: string) => boolean,
 ): readonly FoldedChatItem[] {
-  const locale = localeStore.getSnapshot();
   // Mutable observation state lives outside the memoized transcript.
   let canCache = manualDisclosures.size === 0 && !turnUsage;
   const policyKey = canCache
-    ? `${locale}\0${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}`
+    ? `${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}`
     : "";
   if (canCache) {
     const hit = projectedCache.get(turns)?.get(policyKey);
@@ -268,12 +276,6 @@ export function projectFoldedChatItems(
       (historical || policy.viewMode !== "detailed");
     const expanded = !grouped || (manualDisclosures.get(turn.turnKey) ?? turn.hasError);
     if (grouped) {
-      const summaryKey = turn.hasError
-        ? "fold.failedSteps"
-        : running
-          ? "fold.runningSteps"
-          : "fold.completedSteps";
-      const summaryText = cachedStepSummary(locale, summaryKey, stepCount);
       items.push({
         kind: "turn-fold",
         key: `fold:${turn.turnKey}`,
@@ -283,7 +285,7 @@ export function projectFoldedChatItems(
         expanded,
         isStreaming: running,
         hasError: turn.hasError,
-        summaryText,
+        turnId:turn.turnId,
         reasoningPreview: policy.viewMode === "compact" ? "" : turn.reasoningPreview ||
           (running ? turn.body.at(-1)?.toolName ?? "" : ""),
       });
@@ -316,6 +318,11 @@ export function projectFoldedChatItems(
       }
       const entry = turn.finalAssistantEntry;
       if (entry) items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry, showReasoning:false});
+    }
+    if (!running && !grouped && turn.turnId) {
+      const first = items[bodyStart];
+      const anchor = first ?? items[bodyStart - 1];
+      if (anchor?.kind === "entry") anchor.outcome = first ? "before" : "after";
     }
     if (turn.card) {
       canCache = false;

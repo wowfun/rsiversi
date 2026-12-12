@@ -104,6 +104,13 @@ without a source time omit the clock. In the device's time zone, today's message
 show hours and minutes, older dates include the month and day, and dates from
 another year include the year. Open transcripts refresh at local midnight.
 
+In Chat, adjacent Markdown source lines use one line break. Blank lines
+separate paragraphs. A raw HTML tag at the start of a line introduces
+literal source on that line, without activating embedded Markdown links.
+The default reply has a 24px line height and 16px between paragraphs.
+Touch layouts give message actions a 44px target and reduce adjacent
+spacing. The virtual list uses the same gap as the displayed rows.
+
 While an assistant reply streams in Chat, completed Markdown blocks retain their
 DOM nodes and keyboard focus. A replacement snapshot may revise earlier text.
 Reasoning updates with the same visible text leave the message body untouched.
@@ -1141,13 +1148,25 @@ of reasoning. Compact keeps it available inside the disclosure. Detailed
 shows running steps inline, then groups them when they become history.
 **Verbose** shows steps and ordered Program subcalls inline without group
 controls. Switching modes reuses the assembled turns and preserves manual
-disclosures. A failed group starts open.
+disclosures. A failed group starts open. Only mounted rows format their
+localized labels. Changing language keeps the same folded list.
 
 On completion folds eligible historical work immediately. With On next
 message the latest human exchange keeps its running layout until the next
 human message, including any intervening automated turns. All replies keeps
 each assistant reply visible. Final answer only folds intermediate replies
 with the completed work. A group appears only when it can disclose content.
+
+A settled Turn shows its outcome above the reply. The existing disclosure
+shows the result when steps can be expanded. A reply without hidden work
+uses a plain status line. Chat uses the recorded interval from acceptance
+through normal completion, in whole elapsed seconds with a minimum of one
+second. Missing or reversed timestamps leave a completion label without an
+elapsed time. A stop, interruption, failure, blocked request or output limit
+takes precedence over duration. Background model retries that eventually
+succeed do not change the Turn outcome. The reading uses the existing Turn
+evidence and requires no additional metrics request.
+
 When the loaded window begins inside an exchange with no visible human
 message, its work stays in the running layout under On next message.
 A user message inside an already running Turn retains its position and the

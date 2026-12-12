@@ -44,7 +44,7 @@ pub use reads::{SessionReadContract, SessionReadFence, SessionReadLease, Session
 mod conversation_history;
 pub use conversation_history::{
     ConversationEntryRole, ConversationEntryView, ConversationHistoryPage, ConversationQueuedInput,
-    ConversationSubcall, ConversationToolIntentView, ConversationTurnUsage,
+    ConversationSubcall, ConversationToolIntentView, ConversationTurnEnd, ConversationTurnUsage,
     project_conversation_window, project_history_page,
 };
 mod source;

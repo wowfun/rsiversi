@@ -7,7 +7,7 @@ import { decodeSettledAttempt } from "../src/models/model-live.ts";
 
 const first = {input_tokens:100, output_tokens:18, cache_read_tokens:90, cache_write_tokens:6, reasoning_tokens:12};
 const second = {input_tokens:20, output_tokens:2, cache_read_tokens:0};
-const part = {admitted:true, completed:true, started:1, settled:1, tokens:first};
+const part = {admitted_ms:0, end:{status:"completed",at_ms:1234}, started:1, settled:1, tokens:first};
 const attempt = {v:2, records:[
   {k:"reasoning", i:0, t0:0, s:["Checking"]},
   {k:"text", i:1, t0:12, s:["Done"]},
@@ -33,8 +33,8 @@ test("settled usage includes hidden attempts and rejects unsafe or contradictory
 test("a partial, unreported or overflowing attempt suppresses the entire Turn reading", () => {
   const history = new TurnUsageWindow();
   history.include({
-    cancelled:{...part,completed:false},
-    active:{...part, completed:undefined}, prefix:{...part, admitted:false},
+    cancelled:{...part,end:{status:"cancelled"}},
+    active:{...part, end:undefined}, prefix:{...part, admitted_ms:undefined},
     abandoned:{...part,started:2}, empty:{...part,tokens:null}, unsafe:{...part,tokens:{...first,input_tokens:NaN}},
     partial:{...part,tokens:undefined}, overflow:{...part,tokens:{input_tokens:Number.MAX_SAFE_INTEGER,output_tokens:0}},
     zero:{...part,tokens:{input_tokens:0,output_tokens:0}},
@@ -62,15 +62,15 @@ test("history, an older page and live settlement share a cursor and release read
     },
     async call(path, req) {
       if (!path.includes("/session/conversation-history/")) return {body:[]};
-      assert.match(path, /conversation-history\/5\/read$/);
+      assert.match(path, /conversation-history\/6\/read$/);
       reads.push(req.input.before);
       const head = req.target === "first" && req.input.before === null;
       return {target:req.target,body:{
         is_root:req.target==="first", durable_control_seq:0, durable_seq:15, entries:[], next_before_seq:head ? 8 : null,
         running:head, turn_usage:req.target !== "first" ? undefined : head ? {
-          older:{...part,admitted:false,started:0},
-          current:{...part,completed:undefined,started:2},
-        } : {older:{admitted:true,completed:undefined,started:1,settled:0}},
+          older:{...part,admitted_ms:undefined,started:0},
+          current:{...part,end:undefined,started:2},
+        } : {older:{admitted_ms:0,end:undefined,started:1,settled:0}},
       }};
     },
   });
@@ -82,7 +82,7 @@ test("history, an older page and live settlement share a cursor and release read
   assert.equal(controller.canOfferAction("older"),true);
   assert.deepEqual(controller.turnUsage("older"), first);
   function publish(seq, body) {
-    observe({body:{kind:"fact",durable_fact_seq:seq,fact:{seq,body:{turn_id:"current",...body}}}});
+    observe({body:{kind:"fact",durable_fact_seq:seq,fact:{seq,timestamp_ms:2890,body:{turn_id:"current",...body}}}});
   }
   const settlement = {type:"model_attempt_settled",effect_id:"hidden",purpose:"context_compaction",attempt};
   publish(16,settlement);
@@ -91,6 +91,8 @@ test("history, an older page and live settlement share a cursor and release read
   assert.equal(controller.canOfferAction("current"),false);
   publish(17,{type:"turn_terminal",outcome:{status:"completed"}});
   assert.equal(controller.canOfferAction("current"),true);
+  assert.equal(controller.turnResult("current").admitted_ms,0);
+  assert.deepEqual(controller.turnResult("current").end,{status:"completed",at_ms:2890});
   const usage = controller.turnUsage("current");
   assert.equal(usage.input_tokens, 120);
   assert.equal(usage.output_tokens, 20);

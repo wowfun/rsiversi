@@ -14,13 +14,13 @@ async function selectCards(compact) {
   const recommendation = {action:'enable_official_plugin',title:'Use Notes', brief:'Save a reminder for the next visit.',
     details:{name:plugin}};
   const answer = card => 'My suggestion\n~~~action-card\n' + JSON.stringify(card) + '\n~~~';
-  const turn = {admitted:true,completed:true,started:1,settled:1};
+  const turn = {admitted_ms:0,end:{status:"completed",at_ms:1234},started:1,settled:1};
   fixture.writes = [];
   fixture.reads = 0;
   fixture.version = 'a'.repeat(64);
   let view = {revision:0,state:{producers:{}}};
   mux.call = async (path, req, signal) => {
-    if (path.endsWith('/conversation-history/5/read') && req.target === 'cards') {
+    if (path.endsWith('/conversation-history/6/read') && req.target === 'cards') {
       return {target:req.target,body:{is_root:true,durable_control_seq:0,durable_seq:16,running:false,
         last_terminal_turn:'two',turn_usage:{one:turn,two:turn},entries:[
           {role:'user',text:'When should I check the garden?',turn_id:'one',id:'q1',fact_seq:1},

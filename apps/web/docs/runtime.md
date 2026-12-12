@@ -98,7 +98,7 @@ retaining a second copy for display. A settled attempt outside the transcript
 needs only its usage record. Oversized structural events arrive as contiguous
 `event_part` records. Only their complete JSON text is parsed and admitted at
 the original event boundary. Initial conversation opens and earlier-page loads request the
-server-derived [`session/conversation-history/5/read`](../../../crates/rsi/session-api/README.md)
+server-derived [`session/conversation-history/6/read`](../../../crates/rsi/session-api/README.md)
 projection so opening a saved session performs zero main-thread transcript
 decoding. The selected attachment merges Turn usage at the same cut as its
 transcript. Earlier pages can complete a partial Turn. Live settlements
@@ -226,7 +226,7 @@ Widening an open drawer keeps its displayed page and keyboard focus.
 
 Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal/4/mutation`, `session/terminal-input/1/mutation`, and
-`session/terminal-output/5/stream` under `rsi-session-api` v64.
+`session/terminal-output/5/stream` under `rsi-session-api` v65.
 The mux requests the [binary page format](../../../crates/rsi/session-api/README.md)
 and feeds the attachment directly to the VT100 screen. The first
 open uses the same catalog read for shell choices and live bindings.

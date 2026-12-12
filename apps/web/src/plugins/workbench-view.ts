@@ -14,6 +14,8 @@ import { createSessionPanel } from "../features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
   projectFoldedChatItems,
+  stepSummary,
+  turnOutcome,
   type AssembledTurn,
   type FoldedChatItem,
   type TurnTail,
@@ -1987,6 +1989,7 @@ export function mountWorkbenchApp(
     el: HTMLElement;
     entry: ConversationEntry;
     displayText?: string;
+    outcome?: HTMLElement;
     stream?: ReturnType<typeof streamMarkdown>;
     hydrated?: boolean;
     showReasoning?: boolean;
@@ -2410,9 +2413,10 @@ export function mountWorkbenchApp(
     ): HTMLElement => {
       const turn = item.kind === "turn-fold" ? item : undefined;
       const disclosureKey = turn?.turnKey ?? item.key;
+      const result = turn?.turnId && rowOptions.ownHistory ? controller.turnResult(turn.turnId) : undefined;
       const summary = item.kind === "tool-fold"
         ? t(item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count: item.count})
-        : item.summaryText;
+        : stepSummary(item, turnOutcome(result));
       const el = existing ?? doc.createElement("div");
       if (!existing) {
         el.className = turn ? "rsi-turn-fold" : "rsi-tool-fold";
@@ -2434,7 +2438,7 @@ export function mountWorkbenchApp(
       if (el.dataset.turnNumber !== turnStr) el.dataset.turnNumber = turnStr;
       const expandedStr = String(item.expanded);
       if (btn.getAttribute("aria-expanded") !== expandedStr) btn.setAttribute("aria-expanded", expandedStr);
-      btn.classList.toggle("is-error", Boolean(turn?.hasError));
+      btn.classList.toggle("is-error", Boolean(turn?.hasError && result?.end?.status !== "completed"));
       btn.classList.toggle("is-streaming", Boolean(turn?.isStreaming));
       if (btn.textContent !== summary) btn.textContent = summary;
 
@@ -2452,6 +2456,7 @@ export function mountWorkbenchApp(
       return el;
     };
 
+    const coarsePointer = window.matchMedia("(pointer: coarse)");
     const virtualList = createVirtualList<FoldedChatItem, "chat" | "trajectory">({
       doc,
       scrollPort: transcript,
@@ -2468,7 +2473,7 @@ export function mountWorkbenchApp(
             ? 84
             : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);
       },
-      getGap: mode => (mode === "chat" ? 16 : 0),
+      getGap: mode => (mode === "trajectory" ? 0 : coarsePointer.matches ? 8 : 16),
       threshold: 160,
       overscanPx: mode => (mode === "trajectory" ? 220 : 600),
       getFocusTarget: el =>
@@ -2555,6 +2560,23 @@ export function mountWorkbenchApp(
         } else {
           buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoning, item.turnNumber, item.displayText);
           reconciledEntries.set(entry.id, row);
+        }
+        const outcome = item.outcome && entry.turnId && rowOptions.ownHistory
+          ? turnOutcome(controller.turnResult(entry.turnId)) : undefined;
+        if (outcome) {
+          const status = row.outcome ??= doc.createElement("div");
+          if (status.textContent !== outcome) {
+            status.className = "rsi-turn-outcome";
+            status.setAttribute("role", "status");
+            status.textContent = outcome;
+          }
+          if (!status.parentNode) {
+            if (item.outcome === "after") el.append(status);
+            else el.prepend(status);
+          }
+        } else if (row.outcome) {
+          row.outcome.remove();
+          row.outcome = undefined;
         }
         if (row.actions) renderTurnTail(row.actions, item.tail);
         if (entry.role === "tool") {

@@ -95,15 +95,39 @@ pub struct ConversationToolIntentView {
     pub historical_surface: Option<serde_json::Value>,
 }
 
+/// Outcome of a settled Turn without diagnostic bodies or media.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ConversationTurnEnd {
+    /// Normal completion with its recorded timestamp.
+    Completed {
+        /// Timestamp of the terminal Fact.
+        at_ms: u64,
+    },
+    /// The request was blocked before execution.
+    Blocked,
+    /// Durable cancellation ended the Turn.
+    Cancelled,
+    /// Failure ended the Turn.
+    Failed,
+    /// Committed outputs remain after a failure.
+    PartialFailed,
+    /// Recovery interrupted the Turn.
+    Interrupted,
+    /// The model reached its output limit.
+    MaxTokens,
+}
+
 /// Evidence from one Turn within the scanned window, including invisible attempts.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationTurnUsage {
-    /// The page includes the Turn's acceptance fact.
-    pub admitted: bool,
-    /// True on a completed Turn, false on another terminal outcome, absent before settlement.
+    /// Timestamp of the acceptance Fact in this window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub completed: Option<bool>,
+    pub admitted_ms: Option<u64>,
+    /// Outcome when the terminal Fact falls in this window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<ConversationTurnEnd>,
     /// Attempt starts in this window, including retries and compaction.
     pub started: u64,
     /// Attempt settlements in this window, even when usage is unavailable.
@@ -485,10 +509,10 @@ impl ConversationHistoryPage {
                         self.entries
                             .push(ConversationEntryView::user(&turn_id, seq, ms, text));
                     }
-                    self.turn_usage.entry(turn_id).or_default().admitted = true;
+                    self.turn_usage.entry(turn_id).or_default().admitted_ms = Some(ms);
                 }
                 SessionFactBody::MessageTurnAccepted { turn_id, .. } => {
-                    self.turn_usage.entry(turn_id).or_default().admitted = true;
+                    self.turn_usage.entry(turn_id).or_default().admitted_ms = Some(ms);
                     self.running = true;
                 }
                 SessionFactBody::InputMessageClaimed {
@@ -548,10 +572,17 @@ impl ConversationHistoryPage {
                 } => {
                     self.running = false;
                     self.last_terminal_turn = Some(turn_id.as_str().to_owned());
-                    self.turn_usage.entry(turn_id).or_default().completed = Some(matches!(
-                        outcome,
-                        rsi_agent_session_protocol::TurnOutcome::Completed
-                    ));
+                    use ConversationTurnEnd as End;
+                    use rsi_agent_session_protocol::TurnOutcome;
+                    self.turn_usage.entry(turn_id).or_default().end = Some(match outcome {
+                        TurnOutcome::Completed => End::Completed { at_ms: ms },
+                        TurnOutcome::Blocked => End::Blocked,
+                        TurnOutcome::Cancelled => End::Cancelled,
+                        TurnOutcome::Failed { .. } => End::Failed,
+                        TurnOutcome::PartialFailed { .. } => End::PartialFailed,
+                        TurnOutcome::Interrupted { .. } => End::Interrupted,
+                        TurnOutcome::MaxTokens => End::MaxTokens,
+                    });
                 }
                 _ => {}
             }
@@ -646,10 +677,11 @@ mod tests {
         let first = project_facts(true, 0, 5, 6, None, facts.clone());
         let last = project_facts(true, 0, 7, 6, Some(5), tail.clone());
         let before = &first.turn_usage[&turn_id];
-        assert!(first.is_root && before.admitted && before.completed.is_none());
+        assert!(first.is_root && before.admitted_ms == Some(1) && before.end.is_none());
         assert_eq!((before.started, before.settled), (2, 1));
         let after = &last.turn_usage[&turn_id];
-        assert!(!after.admitted && after.completed == Some(true));
+        assert_eq!(after.admitted_ms, None);
+        assert_eq!(after.end, Some(ConversationTurnEnd::Completed { at_ms: 6 }));
         assert_eq!((after.started, after.settled), (0, 1));
         facts.extend(tail);
         let page = project_facts(true, 0, 7, 6, None, facts);
@@ -708,7 +740,10 @@ mod tests {
         )
         .unwrap();
         let page = project_facts(true, 0, 2, 1, None, vec![fact]);
-        assert_eq!(page.turn_usage[&turn_id].completed, Some(false));
+        assert_eq!(
+            page.turn_usage[&turn_id].end,
+            Some(ConversationTurnEnd::Cancelled)
+        );
     }
 
     #[test]

@@ -661,7 +661,7 @@ const mockMux = {
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
       ]}}};
     }
-    if (path.includes("session/conversation-history/5") && req.target === "sess_child_1") {
+    if (path.includes("session/conversation-history/6") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -674,7 +674,7 @@ const mockMux = {
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
         next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/5")) {
+    if (path.includes("session/conversation-history/6")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
@@ -689,8 +689,8 @@ const mockMux = {
           {id:"user-2",role:"user",turn_id:"two",text:"How long is it?"},
           {id:"assistant-2",role:"assistant",turn_id:"two",text:"The file is 24 bytes long."},
         ],turn_usage:{
-          one:{admitted:false,completed:true,started:0,settled:1},
-          two:{admitted:true,completed:true,started:1,settled:1,tokens:{input_tokens:100,output_tokens:20,cache_read_tokens:80,reasoning_tokens:4}},
+          one:{admitted_ms:undefined,end:{status:"completed",at_ms:1234},started:0,settled:1},
+          two:{admitted_ms:0,end:{status:"completed",at_ms:1234},started:1,settled:1,tokens:{input_tokens:100,output_tokens:20,cache_read_tokens:80,reasoning_tokens:4}},
         }}};
       }
       if (target === "paged-fixture") {
@@ -4192,6 +4192,10 @@ async function checkUsageControls(context, origin, locale) {
       c.path.includes('/session/metrics/') || c.path.includes('/conversation-history/')).length);
     await activity.getByRole('button').waitFor();
     await turn.waitFor();
+    const outcomes = page.locator('.rsi-turn-outcome');
+    assert.deepEqual(await outcomes.allTextContents(), locale === 'en'
+      ? ['Completed', 'Completed in 1s'] : ['已完成', '已完成，用时 1 秒']);
+    assert.equal(await page.locator('.rsi-turn-fold-toggle').count(),0);
     assert.equal(await turn.count(),1);
     assert.match(await turn.getAttribute('aria-label'), /120/);
     assert.equal(await turn.getAttribute('title'), await turn.getAttribute('aria-label'));

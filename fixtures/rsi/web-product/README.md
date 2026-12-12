@@ -47,7 +47,9 @@ isolated temporary Service Host homes in Chromium.
   child restarts. Caller-owned build directories run without a lease helper.
 - `queue-verify.mjs` opens a second workbench against a pending input on
   an isolated Host. It checks stale edits, keyboard focus, narrow touch
-  layout, pause and fresh-page recovery, and actual provider delivery order.
+  layout, pause, fresh-page recovery, settled Turn outcomes and actual
+  provider delivery order. Narrow hit tests require the navigation to
+  report its collapsed state after the viewport changes.
 - `composer-modes-verify.mjs` exercises the owner composer against an isolated
   native Host. It enters and leaves Plan mode in a draft, then checks the
   published mode across reload and exits at the observed revision. Its receipt

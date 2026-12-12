@@ -356,6 +356,7 @@ function appendMarkdown(
         }
       }
     }
+    const continued = headerStart !== undefined;
     headerStart = undefined;
     if (line.startsWith("```")) {
       flushList();
@@ -400,9 +401,15 @@ function appendMarkdown(
 
     flushList();
     const p = doc.createElement("p");
-    appendInlineTokens(p, line, doc);
+    if (/^ {0,3}<\/?[A-Za-z][\w-]*(?:\s[^>]*)?\/?>/.test(line)) {
+      p.className = "rsi-md-literal";
+      p.textContent = line;
+    } else {
+      if (continued) p.className = "rsi-md-continuation";
+      appendInlineTokens(p, line, doc);
+      headerStart = lineStart;
+    }
     container.appendChild(p);
-    headerStart = lineStart;
   }
 
   flushList();

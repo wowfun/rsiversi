@@ -98,6 +98,7 @@ try {
   const views=[];
   for (const width of [1440,390,320]) {
     await page.setViewportSize({width,height:844});
+    if (width < 768) await page.locator('[data-action=toggle-navigation][aria-expanded=false]:visible').first().waitFor();
     const geometry = await page.evaluate(() => {
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const composer = rect('.rsi-composer'), queue = rect('.rsi-input-queue');
@@ -107,7 +108,10 @@ try {
         targets:controls.map(selector => {
           const el = document.querySelector(selector);
           const {x,y,width,height} = el.getBoundingClientRect();
-          return {selector,x,y,width,height,clipped:el.scrollWidth > el.clientWidth,hit:el.contains(document.elementFromPoint(x+width/2,y+height/2))};
+          const center = document.elementFromPoint(x+width/2,y+height/2);
+          const hit = el.contains(center);
+          return {selector,x,y,width,height,clipped:el.scrollWidth > el.clientWidth,hit,
+            ...(!hit && {cover:center?.tagName, class:center?.getAttribute('class'), action:center?.getAttribute('data-action')})};
         })};
     });
     views.push(geometry);
@@ -126,6 +130,8 @@ try {
   assert.deepEqual(await page.locator('.rsi-entry-user .rsi-entry-body').allTextContents(),[held]);
   assert.equal(await page.locator(prompt).inputValue(),wake);
   assert.equal(service.provider.requests.length,1);
+  const outcomes = page.locator('.rsi-turn-outcome');
+  await outcomes.filter({hasText:'Stopped'}).waitFor({timeout:5000});
   await page.setViewportSize({width:1440,height:900});
   await page.reload();
   await waitForWorkbench(page);
@@ -141,12 +147,16 @@ try {
   await page.getByText('Reviewed: '+wake,{exact:false}).first().waitFor();
   await page.locator(stop).waitFor({state:'hidden'});
   await page.locator('.rsi-input-queue').waitFor({state:'detached'});
+  const status = await outcomes.allTextContents();
+  assert.equal(status[0], 'Stopped');
+  assert.equal(status.length, 3);
+  for (const text of status.slice(1)) assert.match(text, /^Completed in \d+s$/);
   const delivery = service.provider.requests.map(r => r.prompt);
   assert.deepEqual(delivery,[held,changed,wake]);
   assert.deepEqual(await page.locator('.rsi-entry-user .rsi-entry-body').allTextContents(),delivery);
   assert.deepEqual(errors,[]);
   await writeFile(join(report,'result.json'),JSON.stringify({
-    platform:process.platform,engine,browser:browser.version(),views,peerConflict:true,restoredFocus:true,sameControlAfterEdit:true,modalEscapeAfterBlur:true,paused:true,reloaded:true,delivery,
+    platform:process.platform,engine,browser:browser.version(),views,peerConflict:true,restoredFocus:true,sameControlAfterEdit:true,modalEscapeAfterBlur:true,paused:true,reloaded:true,status,delivery,
   },null,2));
 } catch (error) {
   if (page) await page.screenshot({path:join(report,'failed.png')}).catch(() => {});

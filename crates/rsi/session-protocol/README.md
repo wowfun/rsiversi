@@ -68,6 +68,12 @@ does not expose a copy of any queued message body. The projected page's
 optional `next_before_seq` is the earliest scanned Fact sequence when earlier
 local Facts remain. Filtering every row still advances that cursor.
 
+For local Turn evidence the page carries the acceptance timestamp and the
+terminal outcome when their Facts fall in the window. A normal completion
+includes its recorded end time. Other outcomes carry just the classification.
+This lets readers join adjacent pages without retaining diagnostics, replaying
+attempts or consulting wall time.
+
 A surface can follow durable records, model prefixes, interactions, projections
 and live Goal state through one caller-scoped Session attachment. Each item
 identifies its source. Durable replay resumes at the last delivered Fact and

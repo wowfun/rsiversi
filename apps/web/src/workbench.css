@@ -1672,6 +1672,14 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 .rsi-entry-body { font-size: var(--rsi-font-size); }
+.rsi-entry-assistant .rsi-entry-body {
+  line-height: calc(1em + 10px);
+}
+.rsi-entry-assistant .rsi-entry-body > p { margin: 0; }
+.rsi-entry-assistant .rsi-entry-body > p + p:not(.rsi-md-continuation, .rsi-md-literal) {
+  margin-block-start: 16px;
+}
+.rsi-md-literal { white-space: pre-wrap; }
 .rsi-entry-user .rsi-entry-body {
   white-space: pre-wrap;
   text-align: start;
@@ -1744,7 +1752,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 @media (pointer: coarse) {
   .rsi-message-action { min-width: 44px; min-height: 44px; }
-  .rsi-entry-actions { column-gap: 3px; }
+  .rsi-transcript { gap: 8px; }
+  .rsi-entry-actions { column-gap: 3px; margin-top: 0; }
 }
 
 .rsi-interactions {
@@ -4613,6 +4622,18 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-weight: 600;
 }
 
+.rsi-turn-outcome {
+  color: var(--rsi-text-muted);
+  line-height: 22px;
+  padding-block-end: 9px;
+  border-bottom: 1px solid var(--rsi-border);
+  margin-block-end: 12px;
+}
+.rsi-entry-user .rsi-turn-outcome {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
 .rsi-turn-fold {
   display: flex;
   flex-direction: column;

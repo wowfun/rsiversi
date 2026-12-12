@@ -12,6 +12,8 @@ import { createSessionPanel } from "../src/features/conversation/session-panel.t
 import {
   assembleConversationTurns,
   projectFoldedChatItems,
+  stepSummary,
+  turnOutcome,
 } from "../src/features/conversation/process-folding.ts";
 import { WorkbenchController } from "../src/models/session-store.ts";
 
@@ -865,7 +867,7 @@ test("SessionPanel.setFoldMode updates buttons in-place preserving element ident
   panelCtrl.dispose();
 });
 
-test("projectFoldedChatItems memoizes frozen projection by locale and invalidates on locale or manual override", () => {
+test("Chat localizes visible rows without projecting the whole transcript again", () => {
   const turns = assembleConversationTurns([
     { id: "u1", role: "user", turnId: "t1", factSeq: 1, text: "Prompt 1" },
     { id: "a1", role: "assistant", turnId: "t1", factSeq: 2, reasoning: "Think 1", text: "Answer 1" },
@@ -879,14 +881,13 @@ test("projectFoldedChatItems memoizes frozen projection by locale and invalidate
     assert.strictEqual(first, second, "identical turns + policy + empty manual must reuse frozen projection");
     assert.equal(Object.isFrozen(first), true);
 
+    const fold = first.find(item => item.kind === "turn-fold");
+    assert.equal(stepSummary(fold), "Completed · 1 step");
     setLocale("zh-CN");
     const zhProjection = projectFoldedChatItems(turns, policy, emptyManual);
-    assert.notStrictEqual(zhProjection, first, "locale change must produce localized projection");
-    const zhFold = zhProjection.find(item => item.kind === "turn-fold");
-    const enFold = first.find(item => item.kind === "turn-fold");
-    assert.ok(zhFold && enFold && zhFold.summaryText !== enFold.summaryText);
-    assert.equal(enFold.summaryText, "Completed · 1 step");
-    assert.equal(zhFold.summaryText, "已完成 · 1 步");
+    assert.equal(zhProjection, first);
+    assert.equal(stepSummary(fold), "已完成 · 1 步");
+    assert.equal(turnOutcome({admitted_ms:0,end:{status:"completed",at_ms:10}}), "已完成，用时 1 秒");
 
     const manual = new Map([[turns[0].turnKey, true]]);
     const manualProj = projectFoldedChatItems(turns, policy, manual);
@@ -1034,5 +1035,22 @@ test("createVirtualList measures host.firstElementChild when host uses display:c
   } finally {
     doc.createElement = origCreateElement;
     vl.dispose();
+  }
+});
+
+test("settled status uses the recorded interval and omits unobserved time", () => {
+  setLocale("en");
+  const result = (at_ms, admitted_ms) => turnOutcome({admitted_ms, end:{status:"completed",at_ms}});
+  assert.equal(result(3201, 3200), "Completed in 1s");
+  assert.equal(result(120999, 0), "Completed in 2m0s");
+  assert.equal(result(3662256, 1000), "Completed in 1h1m1s");
+  assert.equal(result(5), "Completed");
+  assert.equal(result(1, 2), "Completed");
+  assert.equal(turnOutcome({admitted_ms:0}), undefined);
+  for (const [status,label] of Object.entries({
+    cancelled:"Stopped", interrupted:"Interrupted", failed:"Failed", partial_failed:"Partially failed",
+    blocked:"Blocked", max_tokens:"Output limit reached",
+  })) {
+    assert.equal(turnOutcome({admitted_ms:0, end:{status}}),label);
   }
 });

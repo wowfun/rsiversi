@@ -1,5 +1,5 @@
 import { emptyQueue, queueControl, removeQueued, restoredQueue, submitting, type InputQueue, type QueueSlot } from "./input-queue.ts";
-import { TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnUsagePage } from "./usage.ts";
+import { TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnEnd, type TurnUsagePage } from "./usage.ts";
 import { completeWorkspacePaths } from "./workspace-files.ts";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
@@ -447,7 +447,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/64";
+export const SESSION_API = "rsi-session-api/65";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -511,7 +511,7 @@ function projectConversationFact(
   let sawTurnTerminal = false;
 
   if (sawTurnAccepted) {
-    if (turnId) turnUsage.admit(turnId);
+    if (turnId) turnUsage.admit(turnId, factWrapper.timestamp_ms as number);
     if (typeof factBody.text === "string" && factBody.text.length > 0) {
       entry = {
         id: `user-${seq}`,
@@ -607,7 +607,10 @@ function projectConversationFact(
   } else if (kind === "turn_terminal") {
     toolIntentsByEffect.clear();
     sawTurnTerminal = true;
-    if (turnId) turnUsage.finish(turnId, (factBody.outcome as {status?: string} | undefined)?.status === "completed");
+    if (turnId && factBody.outcome) {
+      const {status} = factBody.outcome as TurnEnd;
+      turnUsage.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number} : {status});
+    }
   }
 
   if (entry && entry.role !== "tool" && typeof factWrapper.timestamp_ms === "number") {
@@ -883,6 +886,7 @@ export class WorkbenchController {
     this.#rootSession = page.isRoot;
   }
   turnUsage(turn: string) { return this.#turnUsage.complete(turn); }
+  turnResult(turn: string) { return this.#turnUsage.result(turn); }
 
   #toolIntentsByEffect = new Map<string, ToolIntentSummary>();
   #stopInteractions?: () => void;
@@ -2218,7 +2222,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/5/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/6/read`,
       {
         target: sessionId,
         input: {

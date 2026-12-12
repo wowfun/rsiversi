@@ -42,7 +42,7 @@ import {
   filterModelCandidates,
 } from "../src/features/composer/model-selection.ts";
 import { createPermissionPresets } from "../src/features/composer/permission-presets.ts";
-import { renderSafeMarkdown, sanitizeImageSrc } from "../src/plugins/markdown.ts";
+import { renderSafeMarkdown, sanitizeImageSrc, streamMarkdown } from "../src/plugins/markdown.ts";
 import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
 import {
   WorkbenchController,
@@ -1596,6 +1596,26 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
 // =========================================================================
 // 6. Native `<dialog closedby="any">` ImageLightbox & Safe Markdown Images/Tables
 // =========================================================================
+
+test("chat paragraphs preserve soft lines, blank separation and inert markup while streaming", () => {
+  const { doc } = createFakeDoc();
+  const host = doc.createElement("div");
+  const source = "line one\r\nline two\n\nNew paragraph\n\n<div>[inert](https://example.com)</div>";
+  const update = streamMarkdown(host, () => {});
+  update("line one\r\nli");
+  const first = host.firstChild;
+  update(source);
+  assert.equal(host.firstChild,first);
+  for (let i = 0; i < 2; i++) {
+    const paragraphs = host.querySelectorAll("p");
+    assert.equal(paragraphs.length,4);
+    assert.equal(paragraphs[1].className,"rsi-md-continuation");
+    assert.notEqual(paragraphs[2].className,"rsi-md-continuation");
+    assert.equal(paragraphs[3].textContent,"<div>[inert](https://example.com)</div>");
+    assert.equal(host.querySelector("a"),null);
+    renderSafeMarkdown(host,source);
+  }
+});
 
 test("markdown images/wide-tables & native <dialog closedby=any> ImageLightbox (en & zh-CN)", () => {
   setLocale("en");
