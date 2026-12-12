@@ -324,18 +324,17 @@ impl AgentSessionDraft {
     /// changed request, invalid proposals or capacity, and must finish outside admission.
     pub fn apply_command(&mut self, mut mutation: DraftCommandMutation) -> AppliedDraftCommand {
         let result = self.apply_command_state(&mut mutation);
-        let evidence = match &result {
-            Ok(receipt) => Some(mutation.outcome.draft_committed(&DraftPublicationReceipt {
+        let evidence = if let Ok(receipt) = &result {
+            Some(mutation.outcome.draft_committed(&DraftPublicationReceipt {
                 selection: self.composition.selection(),
                 session_id: self.header.session_id(),
                 receipt,
                 baseline: &self.baseline,
                 inputs: &self.command_inputs,
-            })),
-            Err(_) => {
-                mutation.outcome.rejected();
-                None
-            }
+            }))
+        } else {
+            mutation.outcome.rejected();
+            None
         };
         AppliedDraftCommand {
             result,

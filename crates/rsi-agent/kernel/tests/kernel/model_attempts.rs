@@ -1,5 +1,7 @@
 use super::*;
-use rsi_agent_session_protocol::{ModelAttemptBuilder, ModelAttemptLog, ModelEventPurpose};
+use rsi_agent_session_protocol::{
+    ModelAttemptBuilder, ModelAttemptLog, ModelAttemptPrefix, ModelEventPurpose,
+};
 use rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES as FACT_PAGE_BYTES;
 use rsi_agent_turn_protocol::ModelLiveStatus;
 
@@ -324,7 +326,7 @@ async fn settlement_and_live_commit_require_exact_started_identity_and_durable_s
         )
         .unwrap();
     live.publish(builder.prefix()).unwrap();
-    assert!(live.publish(Default::default()).is_err());
+    assert!(live.publish(ModelAttemptPrefix::default()).is_err());
     let large_delta = LanguageEvent::ContentDelta {
         index: 0,
         delta: ContentDelta::Text("x".repeat(128 * 1024)),

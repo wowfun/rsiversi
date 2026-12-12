@@ -707,6 +707,7 @@ impl DomainBaseline {
     }
 
     /// Atomically inherits a captured cut and applies every required transform.
+    /// The standard plugin records domain may also carry a fork publication.
     ///
     /// # Errors
     /// Rejects missing or unsolicited transforms, invalid parents, wrong-generation
@@ -759,8 +760,8 @@ impl DomainBaseline {
         if !required.is_subset(&proposed)
             || transformed.iter().any(|proposal| {
                 let identity = proposal.snapshot().identity();
-                !required.contains(identity.id())
-                    && !(identity.id() == PLUGIN_RECORDS_DOMAIN
+                !(required.contains(identity.id())
+                    || identity.id() == PLUGIN_RECORDS_DOMAIN
                         && identity == &PluginRecords::domain_identity())
             })
         {
@@ -817,6 +818,9 @@ impl DomainBaseline {
     }
 
     /// Reads the plugin index at the revision its first publication will establish.
+    ///
+    /// # Errors
+    /// Returns an error for a malformed or unsupported plugin records snapshot.
     pub fn plugin_records(
         &self,
     ) -> rsi_agent_session_protocol::Result<rsi_agent_session_protocol::PluginRecordsView> {

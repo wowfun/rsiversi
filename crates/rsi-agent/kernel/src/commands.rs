@@ -387,10 +387,6 @@ impl AgentKernel {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep receipt recovery, cold adoption, review fencing and callback preparation in causal order"
-    )]
     async fn prepare_session_command(
         &self,
         session: PreparedResumeSession,

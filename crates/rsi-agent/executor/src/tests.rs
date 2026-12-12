@@ -1990,147 +1990,133 @@ async fn checkpoint_writer_skips_short_histories_until_fact_or_byte_threshold_is
     assert_eq!(fixture.writes.lock().unwrap().len(), 1);
 }
 
+fn recovery_attempt(turn: usize) -> rsi_agent_session_protocol::ModelAttemptLog {
+    let answer = format!(
+        "Reviewed: Storage corpus turn {:03}. Summary of workspace checks and verified file state for step {turn}.",
+        turn + 1
+    );
+    rsi_agent_session_protocol::ModelAttemptLog::from_events(
+        [
+            LanguageEvent::ContentStarted {
+                index: 0,
+                content: rsi_ai_protocol::ContentStart::Text,
+            },
+            LanguageEvent::ContentDelta {
+                index: 0,
+                delta: rsi_ai_protocol::ContentDelta::Text(answer),
+            },
+            LanguageEvent::ContentFinished { index: 0 },
+            LanguageEvent::Finished {
+                reason: FinishReason::Stop,
+                replay: None,
+            },
+        ]
+        .into_iter()
+        .map(|event| (0, event)),
+        true,
+    )
+    .unwrap()
+}
+
+fn recovery_corpus(turns: usize) -> (SessionHeader, Vec<Arc<SessionFact>>, usize) {
+    let (claim, _) = claim_turn("bench-turn-0");
+    let header = claim.header().clone();
+    let mut facts = Vec::with_capacity(turns * 6);
+    let fact = |seq, body| Arc::new(SessionFact::new(seq, seq, body).unwrap());
+    for turn in 0..turns {
+        let turn_id = TurnId::new(format!("bench-turn-{turn}")).unwrap();
+        let effect_id = EffectId::new(format!("bench-effect-{turn}")).unwrap();
+        let first = u64::try_from(facts.len()).unwrap() + 1;
+        facts.push(fact(
+            first,
+            SessionFactBody::TurnAccepted {
+                reasoning_effort: None,
+                turn_id: turn_id.clone(),
+                text: format!("Storage corpus turn {:03}", turn + 1),
+                model: None,
+                sandbox: SandboxMode::WorkspaceWrite,
+                require_approval: false,
+            },
+        ));
+        facts.push(Arc::new(entered_input_fact(
+            turn_id.clone(),
+            first + 1,
+            first,
+        )));
+        facts.push(fact(
+            first + 2,
+            SessionFactBody::ModelIntent {
+                evidence: rsi_agent_session_protocol::RequestEvidence::Unavailable {
+                    reason: rsi_agent_session_protocol::EvidenceUnavailable::NotCaptured,
+                },
+                price_quote: None,
+                purpose: rsi_agent_session_protocol::ModelPurpose::Conversation,
+                turn_id: turn_id.clone(),
+                effect_id: effect_id.clone(),
+                snapshot: PreparedCallSnapshot {
+                    language_settings: None,
+                    call_id: format!("call-{turn}"),
+                    deployment_id: "test".into(),
+                    provider_family: "test".into(),
+                    capability: rsi_ai_protocol::AiCapability::Language,
+                    model: "model".into(),
+                    protocol: "test".into(),
+                    transport: "memory".into(),
+                    endpoint_fingerprint: "endpoint".into(),
+                    config_generation: 1,
+                    credential_source: None,
+                    retry_policy: rsi_ai_protocol::RetryPolicy::default(),
+                },
+            },
+        ));
+        facts.push(fact(
+            first + 3,
+            SessionFactBody::ModelStarted {
+                turn_id: turn_id.clone(),
+                effect_id: effect_id.clone(),
+            },
+        ));
+        facts.push(fact(
+            first + 4,
+            SessionFactBody::ModelAttemptSettled {
+                turn_id: turn_id.clone(),
+                effect_id,
+                purpose: rsi_agent_session_protocol::ModelEventPurpose::Conversation,
+                attempt: recovery_attempt(turn),
+            },
+        ));
+        facts.push(fact(
+            first + 5,
+            SessionFactBody::TurnTerminal {
+                turn_id,
+                outcome: TurnOutcome::Completed,
+                result: None,
+            },
+        ));
+    }
+    let encoded_bytes: usize = facts.iter().map(|fact| fact.encoded_len()).sum();
+    (header, facts, encoded_bytes)
+}
+
 #[test]
 #[ignore = "empirical cold ModelContextState recovery benchmark for checkpoint threshold calibration"]
 fn empirical_cold_context_recovery_benchmark() {
-    fn build_corpus(turns: usize) -> (SessionHeader, Vec<Arc<SessionFact>>, usize) {
-        let (claim, _) = claim_turn("bench-turn-0");
-        let header = claim.header().clone();
-        let mut facts = Vec::with_capacity(turns * 6);
-        let mut seq = 1_u64;
-        for turn in 0..turns {
-            let turn_id = TurnId::new(format!("bench-turn-{turn}")).unwrap();
-            let effect_id = EffectId::new(format!("bench-effect-{turn}")).unwrap();
-            let accepted_seq = seq;
-            facts.push(Arc::new(
-                SessionFact::new(
-                    seq,
-                    seq,
-                    SessionFactBody::TurnAccepted {
-                        reasoning_effort: None,
-                        turn_id: turn_id.clone(),
-                        text: format!("Storage corpus turn {:03}", turn + 1),
-                        model: None,
-                        sandbox: SandboxMode::WorkspaceWrite,
-                        require_approval: false,
-                    },
-                )
-                .unwrap(),
-            ));
-            seq += 1;
-            facts.push(Arc::new(entered_input_fact(turn_id.clone(), seq, accepted_seq)));
-            seq += 1;
-            facts.push(Arc::new(
-                SessionFact::new(
-                    seq,
-                    seq,
-                    SessionFactBody::ModelIntent {
-                        evidence: rsi_agent_session_protocol::RequestEvidence::Unavailable {
-                            reason: rsi_agent_session_protocol::EvidenceUnavailable::NotCaptured,
-                        },
-                        price_quote: None,
-                        purpose: rsi_agent_session_protocol::ModelPurpose::Conversation,
-                        turn_id: turn_id.clone(),
-                        effect_id: effect_id.clone(),
-                        snapshot: PreparedCallSnapshot {
-                            language_settings: None,
-                            call_id: format!("call-{turn}"),
-                            deployment_id: "test".into(),
-                            provider_family: "test".into(),
-                            capability: rsi_ai_protocol::AiCapability::Language,
-                            model: "model".into(),
-                            protocol: "test".into(),
-                            transport: "memory".into(),
-                            endpoint_fingerprint: "endpoint".into(),
-                            config_generation: 1,
-                            credential_source: None,
-                            retry_policy: rsi_ai_protocol::RetryPolicy::default(),
-                        },
-                    },
-                )
-                .unwrap(),
-            ));
-            seq += 1;
-            facts.push(Arc::new(
-                SessionFact::new(
-                    seq,
-                    seq,
-                    SessionFactBody::ModelStarted {
-                        turn_id: turn_id.clone(),
-                        effect_id: effect_id.clone(),
-                    },
-                )
-                .unwrap(),
-            ));
-            seq += 1;
-            let answer = format!(
-                "Reviewed: Storage corpus turn {:03}. Summary of workspace checks and verified file state for step {turn}.",
-                turn + 1
-            );
-            facts.push(Arc::new(
-                SessionFact::new(
-                    seq,
-                    seq,
-                    SessionFactBody::ModelAttemptSettled {
-                        turn_id: turn_id.clone(),
-                        effect_id,
-                        purpose: rsi_agent_session_protocol::ModelEventPurpose::Conversation,
-                        attempt: rsi_agent_session_protocol::ModelAttemptLog::from_events(
-                            [
-                                LanguageEvent::ContentStarted {
-                                    index: 0,
-                                    content: rsi_ai_protocol::ContentStart::Text,
-                                },
-                                LanguageEvent::ContentDelta {
-                                    index: 0,
-                                    delta: rsi_ai_protocol::ContentDelta::Text(answer),
-                                },
-                                LanguageEvent::ContentFinished { index: 0 },
-                                LanguageEvent::Finished {
-                                    reason: FinishReason::Stop,
-                                    replay: None,
-                                },
-                            ]
-                            .into_iter()
-                            .map(|event| (0, event)),
-                            true,
-                        )
-                        .unwrap(),
-                    },
-                )
-                .unwrap(),
-            ));
-            seq += 1;
-            facts.push(Arc::new(
-                SessionFact::new(
-                    seq,
-                    seq,
-                    SessionFactBody::TurnTerminal {
-                        turn_id,
-                        outcome: TurnOutcome::Completed,
-                        result: None,
-                    },
-                )
-                .unwrap(),
-            ));
-            seq += 1;
-        }
-        let encoded_bytes: usize = facts.iter().map(|fact| fact.encoded_len()).sum();
-        (header, facts, encoded_bytes)
-    }
-
     let builder = context_pin().context_builder();
     for turns in [45_usize, 240_usize] {
-        let (header, facts, encoded_bytes) = build_corpus(turns);
+        let (header, facts, encoded_bytes) = recovery_corpus(turns);
         let mut replay_us = Vec::new();
         let mut replay_peak_bytes = 0_usize;
         let mut ckpt_bytes = None;
         for _ in 0..7 {
             let budget = rsi_agent_context::ContextBudget::default();
             let start = std::time::Instant::now();
-            let mut state =
-                ModelContextState::open(builder.clone(), header.clone(), ContextLimits::default(), budget.clone())
-                    .unwrap();
+            let mut state = ModelContextState::open(
+                builder.clone(),
+                header.clone(),
+                ContextLimits::default(),
+                budget.clone(),
+            )
+            .unwrap();
             state.ingest(ContextPage::Canonical(&facts)).unwrap();
             let elapsed = start.elapsed().as_micros();
             replay_peak_bytes = replay_peak_bytes.max(budget.used());
@@ -2146,9 +2132,13 @@ fn empirical_cold_context_recovery_benchmark() {
         for _ in 0..7 {
             let budget = rsi_agent_context::ContextBudget::default();
             let start = std::time::Instant::now();
-            let mut state =
-                ModelContextState::open(builder.clone(), header.clone(), ContextLimits::default(), budget.clone())
-                    .unwrap();
+            let mut state = ModelContextState::open(
+                builder.clone(),
+                header.clone(),
+                ContextLimits::default(),
+                budget.clone(),
+            )
+            .unwrap();
             state.restore(&ckpt).unwrap();
             let elapsed = start.elapsed().as_micros();
             restore_peak_bytes = restore_peak_bytes.max(budget.used());

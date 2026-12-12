@@ -1121,14 +1121,10 @@ async fn store_capacity_flush_preserves_pending_bytes_and_io_failure_count() {
     assert!(kernel.shutdown(kernel.start_workers()).await.is_ok());
 }
 
-#[tokio::test]
-async fn live_model_publish_is_lock_free_survives_speculative_drop_and_stops_on_settlement_or_retire()
-{
+async fn claimed_model_effect() -> (AgentKernel, TurnClaim, EffectId) {
     use rsi_agent_session_protocol::{
-        AgentPresetId, FrozenAgentSettings, ModelAttemptLog, ModelAttemptPrefix, ModelEventPurpose,
-        StepId,
+        AgentPresetId, FrozenAgentSettings, ModelEventPurpose, StepId,
     };
-    use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
     let kernel = AgentKernel::recover(
         Arc::new(rsi_agent_testkit::MemoryStore::new()),
         Arc::new(ClaimFixture),
@@ -1184,7 +1180,7 @@ async fn live_model_publish_is_lock_free_survives_speculative_drop_and_stops_on_
         claim: claim_id,
         live_seq: 1,
         mutations: Arc::new(mutation::ClaimMutationGate::with_fence(claim_fence.clone())),
-        live_fence: claim_fence.clone(),
+        live_fence: claim_fence,
         tree_lane: Arc::new(TreeClaimLane {
             pool: Arc::new(Semaphore::new(1)),
             permit: Mutex::new(None),
@@ -1202,24 +1198,50 @@ async fn live_model_publish_is_lock_free_survives_speculative_drop_and_stops_on_
         let mut state = lock_state(&kernel.inner);
         state.executors.insert(executor_id.into(), registration_id);
         let mut session = SessionRuntime::new(
-            header.clone(),
+            Arc::clone(&header),
             header.fingerprint().unwrap(),
             pin,
             1,
             false,
         );
-        session.turns.insert(turn_id.clone(), turn);
-        state.sessions.insert(session_id.clone(), session);
+        session.turns.insert(turn_id, turn);
+        state.sessions.insert(session_id, session);
     }
 
-    let mut lease = model_live::open(
-        &kernel,
-        &claim,
-        effect_id.clone(),
-        ModelEventPurpose::Conversation,
-    )
-    .unwrap();
-    lease.started().unwrap();
+    (kernel, claim, effect_id)
+}
+
+fn claimed_turn_mut<'a>(state: &'a mut KernelState, claim: &TurnClaim) -> &'a mut TurnControl {
+    state
+        .sessions
+        .get_mut(claim.session_id())
+        .unwrap()
+        .turns
+        .get_mut(claim.turn_id())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn live_model_publish_is_lock_free_survives_speculative_drop_and_stops_on_settlement_or_retire()
+ {
+    use rsi_agent_session_protocol::{ModelAttemptLog, ModelAttemptPrefix, ModelEventPurpose};
+    use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
+
+    let (kernel, claim, effect_id) = claimed_model_effect().await;
+    let session_id = claim.session_id();
+    let turn_id = claim.turn_id();
+    let open_lease = || {
+        let mut lease = model_live::open(
+            &kernel,
+            &claim,
+            effect_id.clone(),
+            ModelEventPurpose::Conversation,
+        )
+        .unwrap();
+        lease.started().unwrap();
+        lease
+    };
+    let mut lease = open_lease();
 
     // Holding the global KernelState lock while calling publish() proves publish() is lock-free.
     let prefix = ModelAttemptPrefix::default();
@@ -1257,7 +1279,7 @@ async fn live_model_publish_is_lock_free_survives_speculative_drop_and_stops_on_
     };
     let mut speculative = {
         let state = lock_state(&kernel.inner);
-        clone_turn_control(&state.sessions[&session_id].turns[&turn_id])
+        clone_turn_control(&state.sessions[session_id].turns[turn_id])
     };
     turn_state::apply_executor_body(&mut speculative, &settled, 2).unwrap();
     drop(speculative);
@@ -1266,29 +1288,20 @@ async fn live_model_publish_is_lock_free_survives_speculative_drop_and_stops_on_
     // Authoritative installation of the settled turn immediately invalidates the started effect fence.
     {
         let mut state = lock_state(&kernel.inner);
-        let turn = state
-            .sessions
-            .get_mut(&session_id)
-            .unwrap()
-            .turns
-            .get_mut(&turn_id)
-            .unwrap();
+        let turn = claimed_turn_mut(&mut state, &claim);
         let mut staged = clone_turn_control(turn);
         turn_state::apply_executor_body(&mut staged, &settled, 2).unwrap();
         install_staged_turn(turn, staged);
     }
-    assert!(matches!(lease.publish(prefix.clone()), Err(TurnError::Invalid(_))));
+    assert!(matches!(
+        lease.publish(prefix.clone()),
+        Err(TurnError::Invalid(_))
+    ));
 
     // Retiring the claim also flips the claim fence immediately.
-    let mut lease2 = {
+    {
         let mut state = lock_state(&kernel.inner);
-        let turn = state
-            .sessions
-            .get_mut(&session_id)
-            .unwrap()
-            .turns
-            .get_mut(&turn_id)
-            .unwrap();
+        let turn = claimed_turn_mut(&mut state, &claim);
         turn.effects.insert(
             effect_id.clone(),
             ActiveEffect::Model {
@@ -1297,27 +1310,12 @@ async fn live_model_publish_is_lock_free_survives_speculative_drop_and_stops_on_
                 started_fence: Some(Arc::new(AtomicBool::new(true))),
             },
         );
-        drop(state);
-        drop(lease);
-        let mut l = model_live::open(
-            &kernel,
-            &claim,
-            effect_id.clone(),
-            ModelEventPurpose::Conversation,
-        )
-        .unwrap();
-        l.started().unwrap();
-        l
-    };
+    }
+    drop(lease);
+    let mut lease2 = open_lease();
     {
         let mut state = lock_state(&kernel.inner);
-        let turn = state
-            .sessions
-            .get_mut(&session_id)
-            .unwrap()
-            .turns
-            .get_mut(&turn_id)
-            .unwrap();
+        let turn = claimed_turn_mut(&mut state, &claim);
         turn_state::retire_claim(turn);
     }
     assert!(matches!(lease2.publish(prefix), Err(TurnError::StaleClaim)));
