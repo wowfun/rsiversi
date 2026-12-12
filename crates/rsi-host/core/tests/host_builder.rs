@@ -453,11 +453,18 @@ fn edit_preview_keeps_each_requested_include_even_when_destinations_match() {
     std::fs::create_dir(dir.path().join("nested")).unwrap();
     std::fs::write(&root, "broken").unwrap();
     std::fs::write(dir.path().join("dep.toml"), "format = 1\n").unwrap();
-    let proposed = b"format=1\n[[steps]]\nkind='include'\npath='dep.toml'\n[[steps]]\nkind='include'\npath='nested/../dep.toml'\n";
+    // Joining a relative ".." to a verbatim Windows parent normalizes it
+    // before the reader sees the request. Supply the alias as an absolute path.
+    let alias = dir.path().join("nested").join("..").join("dep.toml");
+    let proposed = format!(
+        "format=1\n[[steps]]\nkind='include'\npath='dep.toml'\n[[steps]]\nkind='include'\npath='{}'\n",
+        alias.display()
+    );
     let host = HostBuilder::without_paths("inputs").build().unwrap();
-    let preview = host.preview_file_edit(&root, proposed).unwrap();
+    let preview = host.preview_file_edit(&root, proposed.as_bytes()).unwrap();
     assert!(preview.previous.is_none());
     assert_eq!(preview.sources.len(), 3);
+    assert!(preview.sources.iter().any(|source| source.requested == alias));
     assert!(host.edit_includes_unchanged(&root, &preview));
     std::fs::write(&root, "format=1").unwrap();
     assert!(host.edit_includes_unchanged(&root, &preview));
