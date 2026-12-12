@@ -1182,19 +1182,49 @@ impl ToolCall {
     }
 }
 
-/// Computes the canonical lowercase SHA-256 hex digest of `{ "arguments", "name" }` with sorted object keys.
+/// Validates a call and hashes its canonical request without changing the argument order.
 pub fn canonical_tool_request_sha256(call: &ToolCall) -> Result<String> {
     use sha2::{Digest as _, Sha256};
-    call.validate()?;
-    let mut request = serde_json::json!({
-        "arguments": &call.arguments,
-        "name": &call.name,
-    });
-    request.sort_all_objects();
+    validate_identifier("tool call id", &call.id)?;
+    validate_model_tool_name(&call.name)?;
+    validate_json_structure("tool arguments", &call.arguments)?;
+
     let mut hash = Sha256::new();
-    serde_json::to_writer(&mut hash, &request)
-        .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
+    hash.update(br#"{"arguments":"#);
+    output::write_bounded_json(
+        &mut hash,
+        &Canonical(&call.arguments),
+        MAXIMUM_TOOL_JSON_BYTES,
+        "tool arguments",
+    )?;
+    // Validated tool names contain only unescaped ASCII.
+    hash.update(br#","name":""#);
+    hash.update(call.name.as_bytes());
+    hash.update(br#""}"#);
     Ok(format!("{:x}", hash.finalize()))
+}
+
+struct Canonical<'a>(&'a Value);
+
+impl Serialize for Canonical<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Array(values) => serializer.collect_seq(values.iter().map(Canonical)),
+            Value::Object(map) => {
+                let entries = map.iter().map(|(key, value)| (key, Canonical(value)));
+                if map.keys().is_sorted() {
+                    return serializer.collect_map(entries);
+                }
+                let mut entries: smallvec::SmallVec<[_; 4]> = entries.collect();
+                entries.sort_unstable_by_key(|&(key, _)| key);
+                serializer.collect_map(entries)
+            }
+            scalar => scalar.serialize(serializer),
+        }
+    }
 }
 
 /// Exact retained-result identity frozen before Tool execution starts.
@@ -1621,13 +1651,17 @@ fn validate_safe_text(
 
 /// Validates one bounded JSON value.
 pub fn validate_json(kind: &str, value: &Value) -> Result<()> {
-    let mut remaining = MAXIMUM_TOOL_JSON_NODES;
-    validate_json_structure(kind, value, MAXIMUM_TOOL_JSON_DEPTH + 1, &mut remaining)?;
+    validate_json_structure(kind, value)?;
     output::bounded_json_len(value, MAXIMUM_TOOL_JSON_BYTES, kind)?;
     Ok(())
 }
 
-fn validate_json_structure(
+fn validate_json_structure(kind: &str, value: &Value) -> Result<()> {
+    let mut remaining = MAXIMUM_TOOL_JSON_NODES;
+    validate_json_node(kind, value, MAXIMUM_TOOL_JSON_DEPTH + 1, &mut remaining)
+}
+
+fn validate_json_node(
     kind: &str,
     value: &Value,
     levels: usize,
@@ -1647,12 +1681,12 @@ fn validate_json_structure(
     match value {
         Value::Array(items) => {
             for item in items {
-                validate_json_structure(kind, item, levels - 1, remaining)?;
+                validate_json_node(kind, item, levels - 1, remaining)?;
             }
         }
         Value::Object(map) => {
             for item in map.values() {
-                validate_json_structure(kind, item, levels - 1, remaining)?;
+                validate_json_node(kind, item, levels - 1, remaining)?;
             }
         }
         Value::Number(number) => validate_json_number(kind, number)?,

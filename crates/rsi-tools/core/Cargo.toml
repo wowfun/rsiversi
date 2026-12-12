@@ -14,12 +14,12 @@ rsi-meta = { path = "../../rsi-meta/core" }
 rsi-tools-protocol = { path = "../protocol" }
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-hex.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
+hex.workspace = true
+sha2.workspace = true
 rsi-sandbox = { path = "../../rsi-sandbox/core" }
 tokio = { workspace = true, features = ["rt-multi-thread", "time", "test-util"] }
 

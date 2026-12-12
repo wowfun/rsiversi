@@ -253,9 +253,15 @@ Fragment cursor selection measures a borrowed serializable envelope with a
 bounded counting writer. The caller can build its typed page once at the selected
 UTF-8 boundary; Tool-result callers also use this selector before final encoding.
 
-`canonical_tool_request_sha256` computes the deterministic SHA-256 hex digest over
-`(name, sorted arguments)` frozen in `ToolResultIdentity` before Stage 1 policy
-evaluation. `ToolDecision` distinguishes pre-start `Denied`, policy-only
+`canonical_tool_request_sha256` validates a call and streams the compact UTF-8
+object with `arguments` then `name` into SHA-256. Object keys sort lexically
+at each level. Arrays and scalar spellings retain their serde_json encoding.
+The argument byte bound applies to that same stream, excluding the envelope.
+Neither the call ID nor execution metadata participate. Preparation freezes
+the lowercase hex digest in `ToolResultIdentity` before Stage 1 policy
+evaluation. The Tool and reviewers receive the original object order.
+
+`ToolDecision` distinguishes pre-start `Denied`, policy-only
 `Proceed` (with optional `verified_request_sha256` re-check when no `AroundTool`
 body wrapper is installed), `Ready` (and `ReadyWithVerifiedDigest` re-checking
 `request_sha256` after human approval before installing an `AroundTool`), and

@@ -5333,13 +5333,11 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
- "hex",
  "rsi-execution",
  "rsi-meta",
  "rsi-tools-protocol",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
  "tokio-util",
 ]
@@ -5363,6 +5361,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "smallvec",
  "thiserror 2.0.20",
  "tokio-util",
 ]

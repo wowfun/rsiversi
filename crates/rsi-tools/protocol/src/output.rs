@@ -47,7 +47,7 @@ impl ToolOutputDeclaration {
         if version == 0 {
             return Err(invalid("tool output contract version must be positive"));
         }
-        crate::validate_json_structure("tool output schema", &schema, 32 + 1, &mut 1024)?;
+        crate::validate_json_node("tool output schema", &schema, 32 + 1, &mut 1024)?;
         let mut wire = WireDeclaration {
             contract_id,
             version,
@@ -303,22 +303,40 @@ pub(super) fn bounded_json_len(
     maximum: usize,
     kind: &str,
 ) -> Result<usize> {
-    struct Counter(usize, usize);
-    impl Write for Counter {
+    write_bounded_json(std::io::sink(), value, maximum, kind)
+}
+
+pub(super) fn write_bounded_json(
+    writer: impl Write,
+    value: &impl Serialize,
+    maximum: usize,
+    kind: &str,
+) -> Result<usize> {
+    struct Bounded<W> {
+        writer: W,
+        remaining: usize,
+    }
+
+    impl<W: Write> Write for Bounded<W> {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_add(bytes.len())
-                .filter(|length| *length <= self.1)
+            self.remaining = self
+                .remaining
+                .checked_sub(bytes.len())
                 .ok_or_else(|| std::io::Error::other("encoded value exceeds byte limit"))?;
+            self.writer.write_all(bytes)?;
             Ok(bytes.len())
         }
+
         fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+            self.writer.flush()
         }
     }
-    let mut counter = Counter(0, maximum);
-    serde_json::to_writer(&mut counter, value)
+
+    let mut bounded = Bounded {
+        writer,
+        remaining: maximum,
+    };
+    serde_json::to_writer(&mut bounded, value)
         .map_err(|_| invalid(&format!("{kind} exceeds its byte bound")))?;
-    Ok(counter.0)
+    Ok(maximum - bounded.remaining)
 }

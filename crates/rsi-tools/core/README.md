@@ -76,12 +76,8 @@ not settle within that interval remains recorded and retains its admission
 until its eventual settlement while unresolved cleanup is reported; safe Rust
 cannot forcibly stop arbitrary trusted Tool code.
 
-Prepared request identity is lowercase hex SHA-256 of UTF-8
-`serde_json::to_vec({"arguments": arguments, "name": tool_name})`. Object keys
-are recursively sorted lexically, arrays retain order, and scalar JSON values
-retain their serde_json representation. The call ID, cwd, sandbox policy, and
-approval outcome are separate execution metadata, outside this digest.
-
+Preparation uses the [Tool protocol](../protocol/README.md) to admit the
+call and compute its canonical request identity together.
 
 `PortableToolsFactory` is an ordinary contributor configured with one explicit
 Portable service key. It imports the [Portable Tool protocol](../protocol/README.md#portable-contributions)

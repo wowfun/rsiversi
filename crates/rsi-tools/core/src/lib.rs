@@ -500,14 +500,13 @@ impl ToolRuntime for Registry {
     }
 
     fn prepare(&self, invocation_id: &str, call: ToolCall) -> Result<Box<dyn PreparedToolCall>> {
-        call.validate()?;
         rsi_tools_protocol::validate_identifier("tool invocation", invocation_id)?;
+        let request_sha256 = rsi_tools_protocol::canonical_tool_request_sha256(&call)?;
         let entry = self
             .definitions
             .get(&call.name)
             .cloned()
             .ok_or_else(|| ToolError::Unknown(call.name.clone()))?;
-        let request_sha256 = canonical_request_sha256(&call)?;
         let identity = ToolResultIdentity::new(
             entry.owner_id.clone(),
             invocation_id,
@@ -1005,10 +1004,6 @@ fn retained_failure(error: &ToolError) -> RetainedToolFailure {
             summary: "Tool invocation failed".into(),
         },
     }
-}
-
-fn canonical_request_sha256(call: &ToolCall) -> Result<String> {
-    rsi_tools_protocol::canonical_tool_request_sha256(call)
 }
 
 /// Ordinary factory for one process-wide Tool catalog provider.

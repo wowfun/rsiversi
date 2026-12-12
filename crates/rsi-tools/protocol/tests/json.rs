@@ -2,7 +2,8 @@ use rsi_tools_protocol::{
     FreeformFormat, FreeformToolDefinition, MAXIMUM_FREEFORM_GRAMMAR_BYTES,
     MAXIMUM_TOOL_DESCRIPTION_BYTES, MAXIMUM_TOOL_IDENTIFIER_BYTES, MAXIMUM_TOOL_JSON_BYTES,
     MAXIMUM_TOOL_JSON_DEPTH, MAXIMUM_TOOL_JSON_NODES, ToolCall, ToolDefinition,
-    ToolExecutionPolicy, ToolResult, ToolScheduling, parse_tool_arguments,
+    ToolExecutionPolicy, ToolResult, ToolScheduling, canonical_tool_request_sha256,
+    parse_tool_arguments,
 };
 use serde_json::json;
 
@@ -171,6 +172,52 @@ fn strict_tool_arguments_reject_numbers_that_cannot_round_trip_exactly() {
         parse_tool_arguments("9007199254740993").unwrap(),
         json!(9_007_199_254_740_993_u64)
     );
+}
+
+#[test]
+fn request_digest_matches_sorted_json_and_preserves_call_order() {
+    use sha2::{Digest as _, Sha256};
+
+    for wire in [
+        r#"{"z":0,"x":1,"ab":1.25,"a":-0.0,"y":[{"δ":null,"b":[2,1],"a":18446744073709551615}],"m":false}"#,
+        r#"[true,null,{"a":"a\nb","b":"😃","c":"\"","d":1.00e+2}]"#,
+        r#""plain text""#,
+    ] {
+        let call = ToolCall {
+            id: "call".into(),
+            name: "example.test_1-2".into(),
+            arguments: parse_tool_arguments(wire).unwrap(),
+        };
+        let original = call.arguments.to_string();
+        let mut oracle = json!({"arguments": &call.arguments, "name": &call.name});
+        oracle.sort_all_objects();
+        let digest = Sha256::digest(serde_json::to_vec(&oracle).unwrap());
+        assert_eq!(
+            canonical_tool_request_sha256(&call).unwrap(),
+            format!("{digest:x}")
+        );
+        assert_eq!(call.arguments.to_string(), original);
+    }
+}
+
+#[test]
+fn request_identity_enforces_call_and_argument_bounds_excluding_the_envelope() {
+    let mut call = ToolCall {
+        id: "call".into(),
+        name: "tool".into(),
+        arguments: json!("x".repeat(MAXIMUM_TOOL_JSON_BYTES - 2)),
+    };
+    assert!(canonical_tool_request_sha256(&call).is_ok());
+    call.arguments = json!("x".repeat(MAXIMUM_TOOL_JSON_BYTES - 1));
+    assert!(canonical_tool_request_sha256(&call).is_err());
+    call.arguments = serde_json::from_str("1.0000000000000001").unwrap();
+    assert!(canonical_tool_request_sha256(&call).is_err());
+    call.arguments = json!(null);
+    call.name = "invalid\"".into();
+    assert!(canonical_tool_request_sha256(&call).is_err());
+    call.name = "tool".into();
+    call.id.clear();
+    assert!(canonical_tool_request_sha256(&call).is_err());
 }
 
 #[test]
