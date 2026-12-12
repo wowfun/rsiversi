@@ -7,6 +7,55 @@ fn declaration(schema: Value) -> ToolOutputDeclaration {
 }
 
 #[test]
+fn declaration_limit_includes_the_digest_and_escaped_schema() {
+    use rsi_tools_protocol::MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES as LIMIT;
+
+    let mut description = String::from("界\n\"");
+    let measured = declaration(json!({"description": description})).encoded_len();
+    description.push_str(&"x".repeat(LIMIT - measured));
+    let exact = declaration(json!({"description": description}));
+    assert_eq!(serde_json::to_vec(&exact).unwrap().len(), LIMIT);
+    assert_eq!(exact.encoded_len(), LIMIT);
+    description.push('x');
+    assert!(
+        ToolOutputDeclaration::new("example.result", 1, json!({"description": description}))
+            .is_err()
+    );
+}
+
+#[test]
+fn object_comparisons_in_nested_unions_preserve_exclusivity_and_original_order() {
+    let item = json!([{"z":1,"a":2}]);
+    let canonical = json!([{"a":2,"z":1}]);
+    for clause in [json!({"const":canonical}), json!({"enum":[null,canonical]})] {
+        let contract = declaration(json!({
+            "type":"object",
+            "additionalProperties":{"items":{"oneOf":[{"type":"array"},clause]}}
+        }));
+        let value = json!({"list":[item]});
+        let before = value.to_string();
+        assert!(contract.validate_value(&value).is_err());
+        assert_eq!(value.to_string(), before);
+        contract
+            .validate_value(&json!({"list":[[{"z":3,"a":2}]]}))
+            .unwrap();
+    }
+}
+
+#[test]
+fn typed_output_checks_value_bounds_before_render_and_text_after_render() {
+    let never = TypedToolOutput::new(declaration(json!(true)), |_: &Value| panic!("oversized"));
+    let value = Value::String("x".repeat(rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES));
+    assert!(never.result(&value).is_err());
+    let invalid = TypedToolOutput::new(declaration(json!(true)), |_: &Value| {
+        vec![ToolContent::Text {
+            text: "unsafe\0".into(),
+        }]
+    });
+    assert!(invalid.result(&Value::Null).is_err());
+}
+
+#[test]
 fn declaration_digest_is_order_independent_and_verified_at_decode() {
     let first = declaration(
         json!({"type":"object", "properties":{"z":{"type":"integer"},"a":{"type":"string"}}}),

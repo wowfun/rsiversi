@@ -25,6 +25,7 @@ pub struct ToolOutputDeclaration(Arc<Declaration>);
 struct Declaration {
     wire: WireDeclaration,
     validator: OnceLock<jsonschema::Validator>,
+    compares_objects: bool,
     encoded_len: usize,
 }
 
@@ -40,29 +41,36 @@ struct WireDeclaration {
 impl ToolOutputDeclaration {
     /// Builds a declaration using the bounded schema dialect in the package contract.
     pub fn new(contract_id: impl Into<String>, version: u32, schema: Value) -> Result<Self> {
+        const DIGEST_HEX_BYTES: usize = 64;
         let contract_id = contract_id.into();
         validate_identifier("tool output contract", &contract_id)?;
         if version == 0 {
             return Err(invalid("tool output contract version must be positive"));
         }
-        validate_structure(&schema, 0, &mut 1024)?;
-        encoded_len(&schema)?;
-        validate_json("tool output schema", &schema)?;
-        validate_schema(&schema)?;
-        let schema = canonicalize(schema);
-        let mut hash = Sha256::new();
-        serde_json::to_writer(&mut hash, &schema)
-            .map_err(|_| invalid("tool output schema encoding failed"))?;
-        let wire = WireDeclaration {
+        crate::validate_json_structure("tool output schema", &schema, 32 + 1, &mut 1024)?;
+        let mut wire = WireDeclaration {
             contract_id,
             version,
-            schema_digest: format!("{:x}", hash.finalize()),
+            schema_digest: String::new(),
             schema,
         };
-        let encoded_len = encoded_len(&wire)?;
+        // Sorting keys preserves byte length. Account for the hex digest before hashing.
+        let encoded_len = bounded_json_len(
+            &wire,
+            MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES - DIGEST_HEX_BYTES,
+            "tool output declaration",
+        )? + DIGEST_HEX_BYTES;
+        let mut compares_objects = false;
+        validate_schema(&wire.schema, &mut compares_objects)?;
+        wire.schema.sort_all_objects();
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &wire.schema)
+            .map_err(|_| invalid("tool output schema encoding failed"))?;
+        wire.schema_digest = format!("{:x}", hash.finalize());
         Ok(Self(Arc::new(Declaration {
             wire,
             validator: OnceLock::new(),
+            compares_objects,
             encoded_len,
         })))
     }
@@ -90,6 +98,9 @@ impl ToolOutputDeclaration {
 
     /// Checks a canonical value imported across an author or foreign boundary.
     /// Errors never include result values or schema annotations.
+    ///
+    /// # Panics
+    /// Panics if the Draft 7 compiler rejects our admitted schema subset.
     pub fn validate_value(&self, value: &Value) -> Result<()> {
         validate_json("tool output value", value)?;
         let validator = self.0.validator.get_or_init(|| {
@@ -98,9 +109,16 @@ impl ToolOutputDeclaration {
                 .build(&self.0.wire.schema)
                 .expect("admitted tool output schema builds Draft 7 validator")
         });
-        // The pinned validator compares object constants in iteration order.
-        // Normalize only the validation view; preserve the actual Tool result.
-        if !validator.is_valid(&canonicalize(value.clone())) {
+        // The pinned validator compares objects in const and enum by iteration order.
+        let mut sorted;
+        let instance = if self.0.compares_objects {
+            sorted = value.clone();
+            sorted.sort_all_objects();
+            &sorted
+        } else {
+            value
+        };
+        if !validator.is_valid(instance) {
             return Err(invalid(
                 "tool output value does not match its declared schema",
             ));
@@ -168,7 +186,7 @@ impl<T: Serialize> TypedToolOutput<T> {
         let canonical =
             serde_json::to_value(value).map_err(|_| invalid("tool output serialization failed"))?;
         self.declaration.validate_value(&canonical)?;
-        ToolResult::new(canonical, (self.render)(value), false)
+        ToolResult::from_validated_value(canonical, (self.render)(value), false)
     }
 }
 impl<T> fmt::Debug for TypedToolOutput<T> {
@@ -184,27 +202,11 @@ fn invalid(message: &str) -> ToolError {
     ToolError::InvalidInput(message.into())
 }
 
-fn validate_structure(value: &Value, depth: usize, remaining: &mut usize) -> Result<()> {
-    if depth > 32 {
-        return Err(invalid("tool output schema exceeds depth 32"));
-    }
-    *remaining = remaining
-        .checked_sub(1)
-        .ok_or_else(|| invalid("tool output schema exceeds 1024 JSON nodes"))?;
-    match value {
-        Value::Object(map) => {
-            for value in map.values() {
-                validate_structure(value, depth + 1, remaining)?;
-            }
-        }
-        Value::Array(items) => {
-            for value in items {
-                validate_structure(value, depth + 1, remaining)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+fn contains_object(value: &Value) -> bool {
+    value.is_object()
+        || value
+            .as_array()
+            .is_some_and(|items| items.iter().any(contains_object))
 }
 
 fn is_draft7_type_name(name: &str) -> bool {
@@ -214,7 +216,7 @@ fn is_draft7_type_name(name: &str) -> bool {
     )
 }
 
-fn validate_schema(schema: &Value) -> Result<()> {
+fn validate_schema(schema: &Value, compares_objects: &mut bool) -> Result<()> {
     if schema.is_boolean() {
         return Ok(());
     }
@@ -258,7 +260,7 @@ fn validate_schema(schema: &Value) -> Result<()> {
                     .as_array()
                     .filter(|arr| !arr.is_empty())
                     .ok_or_else(|| invalid("invalid tool output schema enum"))?;
-                let _ = items;
+                *compares_objects |= items.iter().any(contains_object);
             }
             "title" | "description" => {
                 if !value.is_string() {
@@ -270,42 +272,30 @@ fn validate_schema(schema: &Value) -> Result<()> {
                     return Err(invalid("invalid tool output schema examples"));
                 }
             }
-            "const" | "default" => {}
+            "const" => *compares_objects |= contains_object(value),
+            "default" => {}
             "properties" => {
                 let properties = value
                     .as_object()
                     .ok_or_else(|| invalid("invalid tool output properties"))?;
                 for schema in properties.values() {
-                    validate_schema(schema)?;
+                    validate_schema(schema, compares_objects)?;
                 }
             }
-            "items" | "additionalProperties" => validate_schema(value)?,
+            "items" | "additionalProperties" => validate_schema(value, compares_objects)?,
             "oneOf" | "anyOf" => {
                 let variants = value
                     .as_array()
                     .filter(|arr| !arr.is_empty())
                     .ok_or_else(|| invalid("invalid tool output schema union"))?;
                 for variant in variants {
-                    validate_schema(variant)?;
+                    validate_schema(variant, compares_objects)?;
                 }
             }
             _ => return Err(invalid("unsupported tool output schema keyword")),
         }
     }
     Ok(())
-}
-
-fn canonicalize(mut value: Value) -> Value {
-    value.sort_all_objects();
-    value
-}
-
-fn encoded_len(value: &impl Serialize) -> Result<usize> {
-    bounded_json_len(
-        value,
-        MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES,
-        "tool output declaration",
-    )
 }
 
 pub(super) fn bounded_json_len(

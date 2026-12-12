@@ -45,6 +45,8 @@ own limits. Model-produced numbers are accepted only when their exact decimal
 value survives the canonical `serde_json::Value` representation. Serializable
 calls and execution policies revalidate those invariants during
 deserialization rather than relying on a later runtime consumer.
+Checking an existing JSON value borrows its tree. Traversal space depends on
+the bounded nesting depth, independently of the number of siblings.
 
 `ToolDefinition` and `FreeformToolDefinition` establish their bounds during
 construction and deserialization. Their fields are immutable outside this
@@ -186,6 +188,9 @@ decoding verifies it. The declaration belongs to the immutable exact-name Tool
 catalog, outside model-facing `ToolDefinition` and durable `ToolResult`.
 Object constants and enum values compare without regard to property order;
 validation must not rewrite the producer's result or exact number spelling.
+Only declarations comparing object literals, including objects inside
+array constants, need a sorted validation view. Ordinary schemas validate
+the borrowed value directly.
 An absent declaration means opaque JSON, not an inferred schema. Error results
 retain their existing shape and do not assert the successful output contract.
 
@@ -200,8 +205,10 @@ validation (`OnceLock`). Each declaration is at most 64 KiB, with schema depth
 32 and at most 1,024 schema nodes; a catalog admits at most 2 MiB of declarations
 including exact tool names. Batch admission checks the aggregate before mutation.
 
-`TypedToolOutput` serializes one Rust result, checks that canonical value against
-its declaration, and renders model content from the same result. It has no UI
+`TypedToolOutput` serializes one Rust result, checks its JSON bounds and
+declaration before rendering model content from the same result. Assembling
+the result checks the rendered content without rechecking the unchanged
+canonical value. It has no UI
 dependency. Portable imports validate successful foreign values before returning
 them to the Tool runtime. Consumers replaying persisted output must obtain the
 declaration from their saved composition baseline, never a replacement catalog.

@@ -829,6 +829,15 @@ impl ToolResult {
 
     /// Creates and validates a complete Tool result.
     pub fn new(value: Value, content: Vec<ToolContent>, is_error: bool) -> Result<Self> {
+        validate_json("tool canonical result", &value)?;
+        Self::from_validated_value(value, content, is_error)
+    }
+
+    fn from_validated_value(
+        value: Value,
+        content: Vec<ToolContent>,
+        is_error: bool,
+    ) -> Result<Self> {
         let result = Self {
             spills: Vec::new(),
             value,
@@ -839,19 +848,23 @@ impl ToolResult {
             enforcement: Vec::new(),
             additional_contexts: Vec::new(),
         };
-        result.validate()?;
+        result.validate_envelope()?;
         Ok(result)
     }
 
     /// Revalidates a result decoded from a durable boundary.
     pub fn validate(&self) -> Result<()> {
+        validate_json("tool canonical result", &self.value)?;
+        self.validate_envelope()
+    }
+
+    fn validate_envelope(&self) -> Result<()> {
         if self.is_error && self.concludes_turn {
             return Err(ToolError::InvalidInput(
                 "an error result cannot conclude a Turn".into(),
             ));
         }
         ToolContextMessage::validate_batch(&self.additional_contexts)?;
-        validate_json("tool canonical result", &self.value)?;
         if let Some(metadata) = &self.metadata {
             if !metadata.is_object() {
                 return Err(ToolError::InvalidInput(
@@ -1609,52 +1622,43 @@ fn validate_safe_text(
 
 /// Validates one bounded JSON value.
 pub fn validate_json(kind: &str, value: &Value) -> Result<()> {
-    let mut nodes = 0usize;
-    let mut pending = vec![(value, 0usize)];
-    while let Some((value, depth)) = pending.pop() {
-        if depth > MAXIMUM_TOOL_JSON_DEPTH {
-            return Err(ToolError::InvalidInput(format!(
-                "{kind} exceeds the JSON depth bound of {MAXIMUM_TOOL_JSON_DEPTH}"
-            )));
-        }
-        nodes = nodes
-            .checked_add(1)
-            .ok_or_else(|| ToolError::InvalidInput(format!("{kind} node count overflowed")))?;
-        if nodes > MAXIMUM_TOOL_JSON_NODES {
-            return Err(ToolError::InvalidInput(format!(
-                "{kind} exceeds the JSON node bound of {MAXIMUM_TOOL_JSON_NODES}"
-            )));
-        }
-        match value {
-            Value::Array(values) => {
-                pending.extend(values.iter().map(|value| (value, depth + 1)));
-            }
-            Value::Object(values) => {
-                pending.extend(values.values().map(|value| (value, depth + 1)));
-            }
-            Value::Number(number) => validate_json_number(kind, number)?,
-            Value::Null | Value::Bool(_) | Value::String(_) => {}
-        }
-    }
+    let mut remaining = MAXIMUM_TOOL_JSON_NODES;
+    validate_json_structure(kind, value, MAXIMUM_TOOL_JSON_DEPTH + 1, &mut remaining)?;
+    output::bounded_json_len(value, MAXIMUM_TOOL_JSON_BYTES, kind)?;
+    Ok(())
+}
 
-    struct ByteCounter(usize);
-    impl std::io::Write for ByteCounter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_add(buf.len())
-                .filter(|total| *total <= MAXIMUM_TOOL_JSON_BYTES)
-                .ok_or_else(|| std::io::Error::other("exceeds JSON byte limit"))?;
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+fn validate_json_structure(
+    kind: &str,
+    value: &Value,
+    levels: usize,
+    remaining: &mut usize,
+) -> Result<()> {
+    if levels == 0 {
+        return Err(ToolError::InvalidInput(format!(
+            "{kind} exceeds the JSON depth bound"
+        )));
     }
-    let mut counter = ByteCounter(0);
-    serde_json::to_writer(&mut counter, value).map_err(|_| {
-        ToolError::InvalidInput(format!("{kind} exceeds {MAXIMUM_TOOL_JSON_BYTES} bytes"))
-    })?;
+    if *remaining == 0 {
+        return Err(ToolError::InvalidInput(format!(
+            "{kind} exceeds the JSON node bound"
+        )));
+    }
+    *remaining -= 1;
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                validate_json_structure(kind, item, levels - 1, remaining)?;
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                validate_json_structure(kind, item, levels - 1, remaining)?;
+            }
+        }
+        Value::Number(number) => validate_json_number(kind, number)?,
+        Value::Null | Value::Bool(_) | Value::String(_) => {}
+    }
     Ok(())
 }
 
@@ -1691,13 +1695,13 @@ fn validate_json_number(kind: &str, number: &Number) -> Result<()> {
     if number.is_i64() || number.is_u64() {
         return Ok(());
     }
-    let raw = number.to_string();
-    let represented = machine_number(&raw).ok_or_else(|| {
+    let raw = number.as_str();
+    let represented = machine_number(raw).ok_or_else(|| {
         ToolError::InvalidInput(format!(
             "{kind} contains a number that cannot be represented"
         ))
     })?;
-    if !decimal_values_equal(&raw, &represented.to_string()) {
+    if !decimal_values_equal(raw, represented.as_str()) {
         return Err(ToolError::InvalidInput(format!(
             "{kind} contains a number that cannot round-trip exactly"
         )));
