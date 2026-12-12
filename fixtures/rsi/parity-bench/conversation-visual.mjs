@@ -152,6 +152,13 @@ export async function startConversation(options) {
           await page.locator(sessionRow).click();
         }
         await page.getByText(reply, {exact:true}).last().waitFor();
+        const permission = native ? page.locator('[data-action="permission-options"]')
+          : page.getByRole('button', {name:/^(Access mode, current:|访问模式，当前：)/});
+        const context = native ? page.locator('[data-context-meter]')
+          : page.getByRole('button', {name:/of context used$|^上下文已用/});
+        await permission.waitFor();
+        await page.locator('[data-composer-stat="usage"]').waitFor();
+        await context.waitFor();
         assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed && !request.completedTool).length, 1);
         if (tool) assert.equal(provider.requests.filter(request => request.completedTool || request === 'tool-result').length, 1);
         if (surface === 'conversation') return;
