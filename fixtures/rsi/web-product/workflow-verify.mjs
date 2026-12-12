@@ -11,6 +11,7 @@ import {
   createWorkspaceSession,
   launchBrowserOptions,
   protocols,
+  readSessionHistory,
   rsiApi,
   submitSessionPrompt,
 } from './workbench-browser.mjs';
@@ -67,6 +68,17 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       'canonical workflow completion',
       90_000,
     );
+    await waitUntil(async () => {
+      const {facts} = await readSessionHistory(page, sessionId);
+      const events = facts.map(fact => fact.body ?? fact);
+      const notice = events.find(event => event.type === 'input_message_claimed'
+        && event.source.type === 'program' && event.source.source.run_id === completed.run_id);
+      if (!notice) return false;
+      const settlement = events.find(event => event.type === 'turn_terminal' && event.turn_id === notice.turn_id);
+      if (!settlement) return false;
+      assert.equal(settlement.outcome.status, 'completed');
+      return true;
+    }, 'parent settled the first workflow completion notice');
     await service.restart();
     await connectWithLocalLaunch(page, service.launchUrl);
     const restored = await latestRun();
