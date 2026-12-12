@@ -367,6 +367,8 @@ fn summary_text(output: &LanguageOutput, limit: usize) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
+const SUMMARY_WRAPPER_BOUND: usize = 256;
+
 fn summary_message(text: &str) -> Result<Message> {
     Message::developer_text(format!(
         "[Internal context summary; source Facts remain authoritative]\n{text}"
@@ -594,15 +596,20 @@ impl ContextFold {
         })
     }
 
-    fn exceeds_retention_limit_expanded(&self) -> Result<bool> {
-        // Array brackets and at most one comma per retained message including the system prompt.
-        let retained_bytes = self
-            .retained_message_bytes
-            .saturating_add(self.system_message_bytes)
-            .saturating_add(self.retained_messages)
-            .saturating_add(2);
-        if retained_bytes <= self.retention_limits.max_bytes
-            && self.semantic().summary.is_none()
+    fn retained_view_fits(&self) -> bool {
+        // The measured metadata includes the JSON-escaped native summary or
+        // complete plugin message. Allow space for one developer wrapper and
+        // separator when the native text becomes a message.
+        let summary = match self.semantic().summary.as_ref() {
+            Some(_) => self.global_weights[2] + SUMMARY_WRAPPER_BOUND,
+            None => 0,
+        };
+        let bytes = self.retained_message_bytes
+            + self.system_message_bytes
+            + summary
+            + self.retained_messages
+            + 2;
+        bytes <= self.retention_limits.max_bytes
             && !self.turns.iter().any(|turn| {
                 turn.batches.values().any(|batch| {
                     batch.calls.values().any(|call| {
@@ -611,7 +618,10 @@ impl ContextFold {
                     })
                 })
             })
-        {
+    }
+
+    fn exceeds_retention_limit_expanded(&self) -> Result<bool> {
+        if self.retained_view_fits() {
             return Ok(false);
         }
         let projected = self.projected_turns_with(PruneMode::Expanded)?;
@@ -2026,17 +2036,32 @@ mod view_tests {
             untouched_bytes + fold.turns[0].message_bytes
         );
         assert_eq!(fold.retained_messages, 5);
+        fold.reaccount().unwrap();
+        assert!(
+            fold.retained_view_fits(),
+            "an installed summary alone must not force a history scan"
+        );
         let expanded = fold.projected_turns_with(PruneMode::Expanded).unwrap();
         let bytes =
             crate::encoded_bytes(&fold.semantic_messages_from(&expanded, false).unwrap()).unwrap();
         drop(expanded);
         fold.retention_limits.max_bytes = bytes;
+        assert!(!fold.retained_view_fits());
         assert!(!fold.exceeds_retention_limit_expanded().unwrap());
         fold.retention_limits.max_bytes -= 1;
         assert!(
             fold.exceeds_retention_limit_expanded().unwrap(),
             "include the installed summary"
         );
+    }
+
+    #[test]
+    fn summary_wrapper_bound_covers_json_and_the_array_separator() {
+        for text in ["short", "界\n\t\\\""] {
+            let quoted = crate::encoded_bytes(text).unwrap();
+            let message = crate::encoded_bytes(&summary_message(text).unwrap()).unwrap();
+            assert!(message < quoted + SUMMARY_WRAPPER_BOUND);
+        }
     }
 
     #[test]

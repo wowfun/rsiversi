@@ -262,8 +262,11 @@ mutating durable semantic state from transient request options. Both missing-usa
 and retention-ceiling `pruning_latch` transitions are also reconstructed at
 durable `ModelIntent` and `ModelAttemptSettled` (`Conversation`) boundaries.
 The expanded view includes installed summaries, derived Tool outcomes and spill notices
-when evaluating that byte ceiling. An unchanged system prompt retains its
-original measurement. A latch already set for the active model is reused.
+when evaluating that byte ceiling. Retained messages, the unchanged system
+prompt and the encoded summary metadata provide a conservative size bound.
+When this proves the expanded view fits, a durable boundary does not re-encode
+the transcript. Derived Tool outcomes, spills and cases near the ceiling still
+use the exact expanded size. A latch already set for the active model is reused.
 `pruning_latch` plus `peak_input_tokens` persist in `SemanticState`,
 resetting only on summary/checkpoint
 installation or `ModelRef` change so live execution, checkpoint restoration, and
