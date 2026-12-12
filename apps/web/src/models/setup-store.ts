@@ -1,8 +1,8 @@
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import { t } from "../kernel/i18n.ts";
+import { systemPresetText, t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
 
-export const CONFIG_API = "rsi-configuration-api/8";
+export const CONFIG_API = "rsi-configuration-api/9";
 export const MODELS_API = "rsi-ai-models-api/3";
 export const SETTINGS_API = "rsi-settings-api/6";
 
@@ -10,7 +10,7 @@ export interface AgentPresetRow {
   id: string;
   name: string | null;
   description: string | null;
-  is_default: boolean;
+  source: "system" | "configured" | "user";
   broken: string | null;
 }
 
@@ -460,10 +460,16 @@ export class SetupController {
     );
   }
 
-  readAgentPresets(signal: AbortSignal) {
-    return this.mux.call<{presets: AgentPresetRow[]}>(
-      `/api/v2/${CONFIG_API}/agent-presets/list/1/read`, {}, signal,
+  async readAgentPresets(signal: AbortSignal) {
+    const roster = await this.mux.call<{presets: AgentPresetRow[]; default: string; version: SettingsVersionWire}>(
+      `/api/v2/${CONFIG_API}/agent-presets/list/2/read`, {}, signal,
     );
+    for (const row of roster.presets) {
+      if (row.source !== "system") continue;
+      row.name = systemPresetText(row.id, "name", row.name);
+      row.description = systemPresetText(row.id, "description", row.description);
+    }
+    return roster;
   }
 
   async readPresetDocument(id: string, signal: AbortSignal) {
@@ -485,11 +491,6 @@ export class SetupController {
       remove ? {id: request.id, expected: request.expected} : request, signal,
     );
     if (receipt?.id !== request.id) throw new MuxCallError("outcome_unknown", t("preset.uncertain"));
-  }
-
-  readPresetSettings(signal: AbortSignal) {
-    return this.mux.call<PresetSettings>(`/api/v2/${SETTINGS_API}/settings/read/1/read`,
-      {namespace: "rsi.agent-presets"}, signal);
   }
 
   setDefaultPreset(id: string, {scope_id, revision}: SettingsVersionWire, signal: AbortSignal) {

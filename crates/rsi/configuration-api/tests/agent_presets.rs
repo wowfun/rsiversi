@@ -59,44 +59,38 @@ fn client(value: Value, domain_error: bool) -> AgentPresetsClient {
 }
 
 #[tokio::test]
-async fn list_rejects_ambiguous_identity_and_default_responses() {
-    let row =
-        json!({"id":"standard","is_default":true,"name":null,"description":null,"broken":null});
-    assert_eq!(
-        client(json!({"presets":[row.clone()]}), false)
-            .list()
-            .await
-            .unwrap()
-            .presets
-            .len(),
-        1
-    );
-    let mut other = row.clone();
-    other["id"] = json!("alternate");
-    let mut capacity: Vec<_> = (0..256)
+async fn list_keeps_uninstalled_defaults_and_rejects_duplicate_or_excess_rows() {
+    let response = |rows: &[Value]| {
+        json!({
+            "default":"missing", "version":{"scope_id":"a".repeat(32),"revision":7},
+            "presets":rows,
+        })
+    };
+    let mut rows: Vec<_> = (0..256)
         .map(|index| {
             json!({
-                "id":format!("preset-{index}"), "is_default":false,
+                "id":format!("preset-{index}"), "source":"user",
                 "name":null, "description":null, "broken":null,
             })
         })
         .collect();
-    assert_eq!(
-        client(json!({"presets":capacity}), false)
-            .list()
-            .await
-            .unwrap()
-            .presets
-            .len(),
-        256
-    );
-    capacity.push(row.clone());
-    for rows in [vec![row.clone(), row.clone()], vec![row, other], capacity] {
-        assert!(matches!(
-            client(json!({"presets":rows}), false).list().await,
-            Err(ApiError::Invalid(_))
-        ));
-    }
+    let list = client(response(&rows), false).list().await.unwrap();
+    assert_eq!(list.presets.len(), 256);
+    assert_eq!(list.default.as_str(), "missing");
+    assert_eq!(list.version.revision, 7);
+    let mut extra = rows[0].clone();
+    extra["id"] = json!("extra");
+    rows.push(extra);
+    assert!(matches!(
+        client(response(&rows), false).list().await,
+        Err(ApiError::Invalid(_))
+    ));
+    rows.truncate(2);
+    rows[1] = rows[0].clone();
+    assert!(matches!(
+        client(response(&rows), false).list().await,
+        Err(ApiError::Invalid(_))
+    ));
 }
 
 #[tokio::test]

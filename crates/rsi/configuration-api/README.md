@@ -1,13 +1,16 @@
 # rsi-configuration-api
 
-Interface version 8 uses stateless Host Profile previews and direct commit results.
+Interface version 9 uses stateless Host Profile previews and direct commit results.
 
 All `agent-presets` operations retain the caller's configuration grant.
 They use the current Agent composition source and its existing
 [catalog](../../rsi-agent/presets/README.md). Discovery, source I/O, parsing
 and pure compilation run outside the async executor. No operation activates
-a generation. `list/1` preserves catalog order, current default and broken-preset
-diagnostics. Health reports pure Profile compilation. `resolve/1` probes the
+a generation. `list/2` returns the ordered catalog with the winning source class
+and any diagnostic for each row. The response carries the effective default ID
+once, even when missing from the roster, and the Settings version observed with
+that choice. The version is a precondition for a separately authorized Settings
+write. Health reports pure Profile compilation. `resolve/1` probes the
 winning directory for the supplied ID or the current default when omitted.
 It returns the ID and its compilation diagnostic, or JSON null when absent.
 Unrelated directory entries do not limit an exact lookup.

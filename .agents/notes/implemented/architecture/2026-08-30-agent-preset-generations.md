@@ -45,7 +45,10 @@ one client draft. Only direct, literal plugin switches have a visual projection.
 The Host applies their changes to the submitted TOML so comments, includes
 and expressions survive. Compilation checks the tentative root at its existing
 location before publication. The edit revision names the opened root file.
-Selecting a default belongs to Settings and uses its own revision.
+Selecting a default belongs to Settings and uses its own revision. The roster
+and the revision shown in Settings use one read of the selection. Independent
+reads could display one choice with a different revision, allowing an editor
+to replace a change it never showed.
 
 Fresh session drafts are move-only and carry an exact generation pin. The
 durable Header records a separate required preset id. A resident Kernel session

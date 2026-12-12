@@ -11,6 +11,7 @@ use rsi_api_protocol::{
     Result as ApiResult, json_handler,
 };
 use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
+use rsi_configuration_api::PluginPresetSource;
 use rsi_configuration_api::agent_presets::{
     AgentPresetDelete, AgentPresetDocument, AgentPresetDocumentError, AgentPresetDocumentRequest,
     AgentPresetEditError, AgentPresetFormat, AgentPresetList, AgentPresetPut, AgentPresetReceipt,
@@ -50,7 +51,7 @@ impl Routes {
     fn register<I, O, E>(
         &self,
         operation: AgentPresetsOperation,
-        execute: fn(&dyn AgentCompositionSource, I) -> Reply<O, E>,
+        execute: impl Fn(&dyn AgentCompositionSource, I) -> Reply<O, E> + Clone + Send + Sync + 'static,
     ) -> rsi_meta::Result<ApiRegistration>
     where
         I: DeserializeOwned + Send + 'static,
@@ -67,6 +68,7 @@ impl Routes {
                 json_handler(move |context, input| {
                     let lease = grant.admit(&context.origin);
                     let source = source.clone();
+                    let execute = execute.clone();
                     async move {
                         let lease = lease?;
                         // This worker owns admission even if the response waiter is dropped.
@@ -95,6 +97,7 @@ impl PluginFactory for AgentPresetsApiFactory {
         Ok(PreparedActivation::new(ConfigValue::Null)
             .requiring_local::<ApiRegistrarContract>()
             .requiring_local::<ConfigurationAccessContract>()
+            .requiring_local::<super::AgentPresetDefaultsContract>()
             .requiring_local::<AgentCompositionSourceContract>())
     }
 
@@ -106,8 +109,9 @@ impl PluginFactory for AgentPresetsApiFactory {
             grant: plan.local::<ConfigurationAccessContract>()?,
             source: plan.local::<AgentCompositionSourceContract>()?,
         };
+        let defaults = plan.local::<super::AgentPresetDefaultsContract>()?;
         let registrations = [
-            routes.register(Op::List, list)?,
+            routes.register(Op::List, move |source, _: Empty| list(source, &defaults))?,
             routes.register(Op::Resolve, resolve)?,
             routes.register(Op::Document, document)?,
             routes.register(Op::Form, |_, draft| Ok(form::project(draft)))?,
@@ -132,21 +136,39 @@ fn snapshot(source: &dyn AgentCompositionSource) -> ApiResult<Arc<AgentCompositi
     source.snapshot().map_err(|_| ApiError::Unavailable)
 }
 
-fn list(source: &dyn AgentCompositionSource, _: Empty) -> Reply<AgentPresetList, Never> {
+pub(crate) fn preset_source(root: rsi_agent_presets::AgentPresetSource) -> PluginPresetSource {
+    match root {
+        rsi_agent_presets::AgentPresetSource::System => PluginPresetSource::System,
+        rsi_agent_presets::AgentPresetSource::Configured => PluginPresetSource::Configured,
+        rsi_agent_presets::AgentPresetSource::User => PluginPresetSource::User,
+    }
+}
+
+fn list(
+    source: &dyn AgentCompositionSource,
+    defaults: &super::AgentPresetDefaults,
+) -> Reply<AgentPresetList, Never> {
     let snapshot = snapshot(source)?;
-    let roster = Handle::current()
-        .block_on(snapshot.presets().roster())
-        .map_err(|error| match error {
-            PresetError::RosterCapacity { .. } => ApiError::Capacity,
-            _ => ApiError::Unavailable,
-        })?;
+    let (version, selected) = Handle::current()
+        .block_on(defaults.selection())
+        .map_err(|_| ApiError::Unavailable)?;
+    let roster =
+        snapshot
+            .presets()
+            .roster_with_selection(selected)
+            .map_err(|error| match error {
+                PresetError::RosterCapacity { .. } => ApiError::Capacity,
+                _ => ApiError::Unavailable,
+            })?;
     Ok(Ok(AgentPresetList {
+        default: roster.default,
+        version,
         presets: roster
             .presets
             .into_iter()
             .map(|row| AgentPresetRow {
                 id: row.id,
-                is_default: row.is_default,
+                source: preset_source(row.source),
                 name: row.name,
                 description: row.description,
                 broken: diagnostic(row.health),

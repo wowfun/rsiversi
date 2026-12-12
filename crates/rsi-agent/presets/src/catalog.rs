@@ -236,6 +236,8 @@ pub struct AgentPresetRow {
 /// Fresh roster plus its local authoring capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentPresetRoster {
+    /// Effective ID, including defaults without a winning directory.
+    pub default: AgentPresetId,
     /// First-root-wins rows in deterministic root and metadata order.
     pub presets: Vec<AgentPresetRow>,
     /// Whether an explicit writable user root is configured.
@@ -600,7 +602,18 @@ impl AgentPresetCatalog {
     /// Returns an error when the default adapter or root scan fails, or the
     /// scan exceeds [`MAX_ROSTER_ROWS`].
     pub async fn roster(&self) -> Result<AgentPresetRoster> {
-        let default = self.default_id().await?;
+        self.roster_with_selection(self.defaults.load().await?)
+    }
+
+    /// Discovers the current sources with an already observed user choice.
+    ///
+    /// # Errors
+    /// Returns a scan error or a roster capacity error.
+    pub fn roster_with_selection(
+        &self,
+        selected: Option<AgentPresetId>,
+    ) -> Result<AgentPresetRoster> {
+        let default = selected.unwrap_or_else(|| self.base_default.clone());
         let mut ids = BTreeSet::new();
         let mut presets = Vec::new();
         let mut examined = 0;
@@ -622,6 +635,7 @@ impl AgentPresetCatalog {
             });
         }
         Ok(AgentPresetRoster {
+            default,
             presets: presets.into_iter().map(|(_, row)| row).collect(),
             authorable: self.user_root.is_some(),
         })

@@ -485,9 +485,9 @@ impl AgentPresetDefaultOperation {
 #[async_trait]
 impl AgentPresetDefaultStore for AgentPresetDefaults {
     async fn load(&self) -> rsi_agent_presets::Result<Option<AgentPresetId>> {
-        self.choice()
+        self.selection()
             .await
-            .map(|(_, id)| id.filter(|id| id.as_str() != DEFAULT_AGENT_PRESET_ID))
+            .map(|(_, id)| id)
             .map_err(|error| self.error("read", error))
     }
 
@@ -512,6 +512,16 @@ impl rsi_meta::LocalContract for AgentPresetDefaultsContract {
 }
 
 impl AgentPresetDefaults {
+    async fn selection(
+        &self,
+    ) -> rsi_settings_protocol::Result<(SettingsVersion, Option<AgentPresetId>)> {
+        let (version, id) = self.choice().await?;
+        Ok((
+            version,
+            id.filter(|id| id.as_str() != DEFAULT_AGENT_PRESET_ID),
+        ))
+    }
+
     async fn replace_default(
         &self,
         selected: Option<&AgentPresetId>,

@@ -156,11 +156,14 @@ workspace switches. The default choice lets the Host resolve its current
 default at creation. Broken entries show the Host diagnostic. A staged choice
 can be cleared if catalog access changes. A fork inherits its source preset.
 Devices with configuration access can also browse Agent presets in Settings.
-Opening that section reads the current Host roster and default selection. A
-granted device can choose a working preset for future conversations. The write
+Opening that section reads the current Host roster, selection and revision
+in one request. Source groups keep system, configured and user entries distinct.
+Each card has a radio for the default used by future conversations and an
+independent source action. A broken preset remains inspectable. A missing
+default is identified without selecting a substitute. The write
 updates only the default field against the Settings version shown. A conflicting
 or unconfirmed write refreshes the selection for review. Explicit draft choices
-and existing conversations keep their presets. Opening a card reads just the
+and existing conversations keep their presets. Viewing a card reads just the
 selected source. Read-only sources offer selectable TOML and a user copy.
 A writable source opens with its literal plugin switches when present.
 The TOML view also supports broken sources. Switching views keeps one unsaved

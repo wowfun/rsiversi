@@ -3,8 +3,8 @@ use super::{ApiError, InspectorSource, Result, Source};
 use rsi_agent_turn_protocol::ResidentComposition;
 use rsi_configuration_api::{
     PluginAvailability, PluginDiagnostic, PluginHealth, PluginLifecycle, PluginObservation,
-    PluginOrigin, PluginPresetSource, PluginStatusContext, PluginStatusPage, PluginStatusRequest,
-    PluginStatusRow, PluginStatusSource, PluginStatusTarget, PluginWatcher,
+    PluginOrigin, PluginStatusContext, PluginStatusPage, PluginStatusRequest, PluginStatusRow,
+    PluginStatusSource, PluginStatusTarget, PluginWatcher,
 };
 use rsi_meta::FactoryIdentity;
 use rsi_meta_profile::{
@@ -181,11 +181,7 @@ impl Source {
         .map_err(|_| ApiError::Unavailable)?
         .ok_or(ApiError::Unavailable)?;
         let mut page = empty_page(request);
-        page.context.preset_source = Some(match root {
-            rsi_agent_presets::AgentPresetSource::System => PluginPresetSource::System,
-            rsi_agent_presets::AgentPresetSource::Configured => PluginPresetSource::Configured,
-            rsi_agent_presets::AgentPresetSource::User => PluginPresetSource::User,
-        });
+        page.context.preset_source = Some(crate::agent_preset::api::preset_source(root));
         if let Some((digest, manifest)) = compiled {
             page.context.source_digest = Some(digest);
             populate(&mut page, request, &manifest, false);

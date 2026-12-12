@@ -64,6 +64,18 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "preset.choose": "Agent preset",
     "preset.default": "Default preset",
     "preset.future": "Default preset for new conversations",
+    "preset.intro": "Choose the tools for new conversations. Existing conversations keep their preset.",
+    "preset.system": "Built in",
+    "preset.configured": "Configured",
+    "preset.user": "Your presets",
+    "preset.active": "Default",
+    "preset.notInstalled": "The current default “{id}” is unavailable.",
+    "preset.standard.name": "Standard",
+    "preset.standard.description": "Standard coding tools for this platform.",
+    "preset.workflow.name": "Workflow",
+    "preset.workflow.description": "Opt-in native Program tools; requires an explicitly configured Host Node runtime.",
+    "preset.automation.name": "Preview investigation",
+    "preset.automation.description": "Standing-rule protected preview navigation and text observation",
     "preset.conflict": "The default changed in another window. Review the current selection.",
     "preset.unconfirmed": "The change could not be confirmed. Review the current selection.",
     "preset.loading": "Loading presets…",
@@ -837,6 +849,18 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "preset.choose": "Agent 预设",
     "preset.default": "默认预设",
     "preset.future": "新会话的默认预设",
+    "preset.intro": "选择新会话使用的工具和工作方式。已有会话会保留原来的预设。",
+    "preset.system": "内置",
+    "preset.configured": "已配置",
+    "preset.user": "我的预设",
+    "preset.active": "新会话默认",
+    "preset.notInstalled": "当前默认预设「{id}」不可用。",
+    "preset.standard.name": "标准模式",
+    "preset.standard.description": "使用当前平台提供的标准编程工具。",
+    "preset.workflow.name": "工作流",
+    "preset.workflow.description": "使用原生工作流工具，需要在 Host 上配置 Node 运行环境。",
+    "preset.automation.name": "预览检查",
+    "preset.automation.description": "按预设规则浏览预览页面并读取文本。",
     "preset.conflict": "其他窗口已更改默认预设。请查看当前选项。",
     "preset.unconfirmed": "无法确认更改是否生效。请查看当前选项。",
     "preset.loading": "正在加载预设…",
@@ -1592,4 +1616,9 @@ export function t(key: string, params?: Record<string, string | number>): string
 export function reviewChoiceLabel(choice: {id: string; label: string}): string {
   const key = `question.choice.${choice.id}`;
   return DICTIONARIES.en[key] === choice.label ? t(key) : choice.label;
+}
+
+export function systemPresetText(id: string, field: "name" | "description", text: string | null) {
+  const key = `preset.${id}.${field}`;
+  return DICTIONARIES.en[key] === text ? t(key) : text;
 }

@@ -30,7 +30,7 @@ async function editor(locale, width, colorScheme) {
   if (!await settings.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').first().click();
   await settings.click();
   await page.locator('[data-settings-tab="agent-presets"]').click();
-  const choice = page.getByRole('combobox', {name:/Default preset for new conversations|新会话的默认预设/});
+  const choice = page.locator('.rsi-preset-roster input:checked:enabled');
   await choice.waitFor();
   const dialog = page.locator('dialog.rsi-preset-document[open]');
   const open = async name => {
@@ -118,8 +118,7 @@ try {
   assert.equal(await stale.dialog.locator('textarea').inputValue(), saved);
   await stale.capture('toml');
   await stale.page.keyboard.press('Escape');
-  await first.choice.selectOption(target);
-  await waitUntil(() => first.choice.isEnabled(), 'select authored default');
+  await first.page.locator(`.rsi-preset-roster input[value="${target}"]`).check();
   assert.equal(await first.choice.inputValue(), target);
   assert.equal(service.provider.requests.length, 0);
   await Promise.all([first.page.close(), stale.page.close()]);
@@ -147,7 +146,7 @@ try {
   await reopened.remove.click();
   await reopened.remove.click();
   await reopened.dialog.waitFor({state:'hidden'});
-  await waitUntil(async () => await reopened.choice.isEnabled() && await reopened.choice.inputValue() === 'standard', 'fallback selection');
+  await reopened.page.locator('.rsi-preset-roster input[value="standard"]:checked:enabled').waitFor();
   await assert.rejects(readFile(path), {code:'ENOENT'});
   await writeFile(join(report, 'result.json'), JSON.stringify({
     platform:process.platform, browser:browser.version(), live, source:'standard', target,

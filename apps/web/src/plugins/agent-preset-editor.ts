@@ -1,3 +1,4 @@
+import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { AgentPresetDraft, PresetWrite, SetupController } from "../models/setup-store.ts";
@@ -91,7 +92,10 @@ export function openPresetEditor(
     else dialog.close();
   }
 
-  const close = button(t("settings.close"), leave);
+  const close = button("", leave, "rsi-btn-ghost");
+  close.append(icon(doc, "close"));
+  close.setAttribute("aria-label", t("settings.close"));
+  close.title = t("settings.close");
   close.autofocus = true;
   header.append(title, close);
   dialog.append(header, modes, body, status, prompt, actions);

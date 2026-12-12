@@ -47,16 +47,6 @@ async fn replace(
     .await
 }
 
-fn default_preset_id(
-    list: rsi_configuration_api::agent_presets::AgentPresetList,
-) -> rsi_agent_session_protocol::AgentPresetId {
-    list.presets
-        .into_iter()
-        .find(|row| row.is_default)
-        .unwrap()
-        .id
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn service_preset_settings_select_future_headers_through_the_actual_api_scope() {
     use rsi_configuration_api::agent_presets::AgentPresetsClient;
@@ -86,7 +76,7 @@ async fn service_preset_settings_select_future_headers_through_the_actual_api_sc
             .iter()
             .any(|row| row.id.as_str() == "alternate" && row.broken.is_none())
     );
-    assert_eq!(default_preset_id(initial).as_str(), "standard");
+    assert_eq!(initial.default.as_str(), "standard");
     let workspace = connection
         .workspace_registry()
         .get_or_create(&fixture.workspace)
@@ -106,10 +96,11 @@ async fn service_preset_settings_select_future_headers_through_the_actual_api_sc
     let header = original.header().await.unwrap();
     assert_eq!(header.agent_preset_id().as_str(), "standard");
     let snapshot = settings.read("rsi.agent-presets").await.unwrap();
-    let mut replacement = snapshot.value.clone();
+    assert_eq!(initial.version, snapshot.version());
+    let mut replacement = snapshot.value;
     replacement["default"] = json!("alternate");
     settings
-        .replace("rsi.agent-presets", &snapshot.version(), replacement)
+        .replace("rsi.agent-presets", &initial.version, replacement)
         .await
         .unwrap();
     let selected = connection
@@ -122,20 +113,14 @@ async fn service_preset_settings_select_future_headers_through_the_actual_api_sc
         "alternate"
     );
     assert_eq!(original.header().await.unwrap(), header);
-    assert_eq!(
-        default_preset_id(presets.list().await.unwrap()).as_str(),
-        "alternate"
-    );
+    assert_eq!(presets.list().await.unwrap().default.as_str(), "alternate");
     drop(original);
     drop(selected);
     connection.shutdown().await.unwrap();
     assert!(runtime.shutdown().await.is_clean());
     let daemon = DaemonFixture::new(&fixture).await;
     let presets = AgentPresetsClient::new(daemon.connection.api_client());
-    assert_eq!(
-        default_preset_id(presets.list().await.unwrap()).as_str(),
-        "alternate"
-    );
+    assert_eq!(presets.list().await.unwrap().default.as_str(), "alternate");
     let selected = daemon
         .connection
         .session_service()

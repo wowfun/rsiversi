@@ -58,11 +58,11 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     status.textContent = t("preset.loading");
     menu.append(status);
     try {
-      const { presets } = await controller.setup.readAgentPresets(request.signal);
+      const { presets, default: current } = await controller.setup.readAgentPresets(request.signal);
       if (request.signal.aborted) return;
       let selected: HTMLButtonElement | undefined;
       for (const row of presets) {
-        if (row.is_default) followDefault.append(" · " + (row.name ?? row.id));
+        if (row.id === current) followDefault.append(" · " + (row.name ?? row.id));
         const item = choice(row);
         menu.append(item);
         if (row.id === draft.preset?.id && !item.disabled) selected = item;

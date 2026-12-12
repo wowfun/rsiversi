@@ -6430,6 +6430,7 @@ dependencies = [
  "rsi-execution-protocol",
  "rsi-mcp-protocol",
  "rsi-session-protocol",
+ "rsi-settings-protocol",
  "rsi-ssh-protocol",
  "schemars 1.2.2",
  "serde",

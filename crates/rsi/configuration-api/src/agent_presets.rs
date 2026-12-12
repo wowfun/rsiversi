@@ -32,7 +32,7 @@ impl AgentPresetsOperation {
     pub fn spec(self) -> OperationSpec {
         const DOCUMENT: usize = 4 * 1024 * 1024;
         let (name, version, effect, maximum_request_bytes, maximum_response_bytes) = match self {
-            Self::List => ("list", 1, OperationEffect::Read, 1024, 16 * 1024 * 1024),
+            Self::List => ("list", 2, OperationEffect::Read, 1024, 16 * 1024 * 1024),
             Self::Resolve => ("resolve", 1, OperationEffect::Read, 1024, 4096),
             Self::Document => ("document", 2, OperationEffect::Read, 1024, DOCUMENT),
             Self::Form => ("form", 1, OperationEffect::Read, DOCUMENT, DOCUMENT),
@@ -58,8 +58,8 @@ impl AgentPresetsOperation {
 pub struct AgentPresetRow {
     /// Exact catalog identity.
     pub id: AgentPresetId,
-    /// Effective default at discovery time.
-    pub is_default: bool,
+    /// Winning root class, without the filesystem path.
+    pub source: crate::PluginPresetSource,
     /// Optional display name from the owning metadata file.
     pub name: Option<String>,
     /// Optional description from the owning metadata file.
@@ -91,6 +91,10 @@ pub struct AgentPresetResolution {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentPresetList {
+    /// Effective ID, including a selection that currently has no matching row.
+    pub default: AgentPresetId,
+    /// Registration and revision of the Settings choice used for this roster.
+    pub version: rsi_settings_protocol::SettingsVersion,
     /// At most 256 rows, with unique identities.
     pub presets: Vec<AgentPresetRow>,
 }
@@ -273,10 +277,7 @@ impl AgentPresetsClient {
             Err(never) => match never {},
         };
         let mut ids = std::collections::BTreeSet::new();
-        if list.presets.len() > 256
-            || list.presets.iter().any(|row| !ids.insert(&row.id))
-            || list.presets.iter().filter(|row| row.is_default).count() > 1
-        {
+        if list.presets.len() > 256 || list.presets.iter().any(|row| !ids.insert(&row.id)) {
             return Err(ApiError::Invalid("invalid Agent preset catalog".into()));
         }
         Ok(list)

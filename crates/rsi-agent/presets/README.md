@@ -17,6 +17,10 @@ retained pins; see the [generation contract](../docs/subsystems/composition-gene
 A product may bind a cloned catalog to its own `AgentPresetDefaultStore` with
 `with_selection_store`. This changes only future default selection; frozen roots,
 compiler identity and already pinned Session compositions remain catalog-owned.
+An owner that has already read its selection and revision can supply that
+selection directly to roster discovery. The catalog resolves an absent choice
+against the same deployment default as ordinary Session creation and retains
+the selected identity even when its directory is missing.
 
 This package owns the bounded process-local catalog and authoring interface for
 Agent presets. A filesystem preset is one directory named by a validated `AgentPresetId`,

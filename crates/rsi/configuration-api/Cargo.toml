@@ -12,6 +12,7 @@ rsi-ssh-protocol = { path = "../../rsi-ssh/protocol" }
 rsi-execution-protocol = { path = "../../rsi-execution/protocol" }
 async-trait.workspace = true
 rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
+rsi-settings-protocol = { path = "../../rsi-settings/protocol" }
 rsi-session-protocol = { path = "../session-protocol" }
 rsi-mcp-protocol = { path = "../../rsi-mcp/protocol" }
 rsi-ai-protocol = { path = "../../rsi-ai/protocol" }

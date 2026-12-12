@@ -52,7 +52,7 @@ try {
     results.push({locale,width,preset:header.agent_preset_id,session:id});
     await opener.click();
     await page.locator('[data-settings-tab="agent-presets"]').click();
-    const choice = page.getByRole('combobox', {name:/Default preset for new conversations|新会话的默认预设/});
+    const choice = page.locator('.rsi-preset-roster input:checked:enabled');
     assert.equal(await choice.inputValue(), 'standard');
     editors.push({page,choice});
   }
@@ -64,11 +64,10 @@ try {
   await waitUntil(() => isSessionSettled(first.page, original.sessionId), 'published conversation');
   const publishedRequests = service.provider.requests.length;
   assert(publishedRequests > 0);
-  await first.choice.selectOption('notes');
-  await first.page.waitForFunction(() => Boolean(document.querySelector('.rsi-settings-panel select:enabled option:checked[value="notes"]')));
-  await second.choice.selectOption('workflow');
+  await first.page.locator('.rsi-preset-roster input[value="notes"]').check();
+  assert.equal(await first.choice.inputValue(), 'notes');
+  await second.page.locator('.rsi-preset-roster input[value="workflow"]').check();
   await second.page.getByRole('status').filter({hasText:/changed in another window|其他窗口已更改/}).waitFor();
-  await second.page.waitForFunction(() => Boolean(document.querySelector('.rsi-settings-panel select:enabled option:checked[value="notes"]')));
   assert.equal(await second.choice.inputValue(), 'notes');
   for (const [i, {page}] of editors.entries()) {
     await page.screenshot({path:join(report,results[i].locale+'-default.png')});

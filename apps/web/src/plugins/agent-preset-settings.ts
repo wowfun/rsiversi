@@ -1,3 +1,4 @@
+import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
@@ -24,151 +25,139 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
       const heading = doc.createElement("h3");
       heading.className = "rsi-settings-title";
       heading.textContent = t("preset.settings");
-      const roster = doc.createElement("ul");
-      roster.className = "rsi-preset-roster";
+      const intro = doc.createElement("p");
+      intro.className = "rsi-preset-intro";
+      intro.textContent = t("preset.intro");
       const notice = doc.createElement("p");
       notice.setAttribute("role", "status");
-      notice.textContent = t("preset.loading");
-      const field = doc.createElement("label");
-      field.className = "rsi-field";
-      field.hidden = true;
-      const select = doc.createElement("select");
-      select.className = "rsi-select";
-      field.append(t("preset.future"), select);
-      host.append(heading, field, notice, roster);
-      let settings: SettingsVersionWire | undefined;
+      const roster = doc.createElement("fieldset");
+      roster.className = "rsi-preset-roster";
+      roster.setAttribute("aria-label", t("preset.future"));
+      host.append(heading, intro, notice, roster);
+      let version: SettingsVersionWire;
 
-      function showChoice(id: string) {
-        if (![...select.options].some(option => option.value === id)) {
-          const missing = doc.createElement("option");
-          missing.value = missing.textContent = id;
-          missing.disabled = true;
-          select.append(missing);
-        }
-        select.value = id;
+      function message(text = "") {
+        notice.hidden = !text;
+        notice.textContent = text;
       }
 
-      select.onchange = async () => {
-        if (!settings) return;
-        const focused = doc.activeElement === select;
-        select.disabled = true;
-        notice.hidden = true;
+      async function choose(radio: HTMLInputElement) {
+        const focused = doc.activeElement === radio;
+        roster.disabled = true;
+        message();
         try {
-          settings = await setup.setDefaultPreset(select.value, settings, pending.signal);
+          version = await setup.setDefaultPreset(radio.value, version, pending.signal);
+          roster.disabled = false;
+          if (focused && doc.activeElement === doc.body) radio.focus();
+        } catch (error) {
+          if (!pending.signal.aborted) await load(undefined, saveError(error));
+        }
+      }
+
+      async function load(openCopy?: string, feedback?: string) {
+        roster.disabled = true;
+        message(t("preset.loading"));
+        try {
+          const catalog = await setup.readAgentPresets(pending.signal);
+          if (pending.signal.aborted) return;
+          version = catalog.version;
+          roster.replaceChildren();
+          let list: HTMLUListElement | undefined;
+          let source: AgentPresetRow["source"] | undefined;
+          let trigger: HTMLButtonElement | undefined;
+          for (const row of catalog.presets) {
+            if (!list || row.source !== source) {
+              source = row.source;
+              const group = doc.createElement("h4");
+              group.textContent = t("preset." + source);
+              list = doc.createElement("ul");
+              roster.append(group, list);
+            }
+            const view = appendCard(list, row, row.id === catalog.default);
+            if (row.id === openCopy) trigger = view;
+          }
+          const selected = roster.querySelector<HTMLInputElement>("input:checked");
+          roster.disabled = false;
+          message(feedback ?? (selected ? "" : catalog.presets.length
+            ? t("preset.notInstalled", {id: catalog.default}) : t("preset.empty")));
+          if (trigger) {
+            trigger.focus();
+            trigger.click();
+          } else if (doc.activeElement === doc.body) {
+            (selected?.disabled ? selected.closest("li")?.querySelector("button") : selected)?.focus();
+          }
         } catch (error) {
           if (pending.signal.aborted) return;
-          notice.textContent = saveError(error);
-          notice.hidden = false;
-          try {
-            const current = await setup.readPresetSettings(pending.signal);
-            settings = current;
-            showChoice(current.value.default);
-          } catch {
-            settings = undefined;
-            select.selectedIndex = -1;
-          }
-        } finally {
-          select.disabled = !settings;
-          if (focused && doc.activeElement === doc.body) select.focus();
+          roster.replaceChildren();
+          message([feedback, String(error)].filter(Boolean).join(" "));
         }
-      };
-
-      async function load(openCopy?: string) {
-        const selected = select.value;
-        roster.inert = true;
-        select.disabled = true;
-        notice.hidden = false;
-        notice.textContent = t("preset.loading");
-        const [catalog, choice] = await Promise.allSettled([
-          setup.readAgentPresets(pending.signal),
-          openCopy ? undefined : setup.readPresetSettings(pending.signal),
-        ]);
-        if (pending.signal.aborted) return;
-        roster.inert = false;
-        if (catalog.status === "rejected") {
-          notice.textContent = String(catalog.reason);
-          select.disabled = !settings;
-          return;
-        }
-        const {presets} = catalog.value;
-        select.replaceChildren();
-        roster.replaceChildren();
-        field.hidden = !presets.length;
-        if (!presets.length) {
-          notice.textContent = t("preset.empty");
-          return;
-        }
-        for (const row of presets) appendCard(row, row.id === openCopy);
-        if (choice.status === "fulfilled") {
-          if (choice.value) settings = choice.value;
-          showChoice(choice.value?.value.default ?? selected);
-          notice.hidden = true;
-        } else {
-          settings = undefined;
-          select.value = presets.find(row => row.is_default)?.id ?? "";
-          notice.textContent = String(choice.reason);
-        }
-        select.disabled = !settings;
-        if (!openCopy && doc.activeElement === doc.body) select.focus();
       }
 
-      function appendCard(row: AgentPresetRow, openCopy: boolean) {
+      function appendCard(list: HTMLUListElement, row: AgentPresetRow, selected: boolean) {
         const card = doc.createElement("li");
         const name = row.name || row.id;
-        const label = doc.createElement("strong");
-        label.textContent = name;
-        card.append(label);
-        if (name.toLowerCase() !== row.id) {
+        const label = doc.createElement("label");
+        const radio = doc.createElement("input");
+        radio.type = "radio";
+        radio.name = "agent-preset";
+        radio.value = row.id;
+        radio.disabled = Boolean(row.broken);
+        radio.checked = selected;
+        radio.onchange = () => void choose(radio);
+        const title = doc.createElement("strong");
+        title.textContent = name;
+        const active = doc.createElement("span");
+        active.className = "rsi-preset-active";
+        active.textContent = t("preset.active");
+        active.setAttribute("aria-hidden", "true");
+        label.append(radio, title, active);
+        if (name !== row.id) {
           const id = doc.createElement("code");
           id.textContent = row.id;
-          card.append(id);
+          label.append(id);
         }
-        const option = doc.createElement("option");
-        option.value = row.id;
-        option.textContent = name;
-        option.disabled = Boolean(row.broken);
-        select.append(option);
         if (row.description) {
-          const info = doc.createElement("p");
+          const info = doc.createElement("span");
+          info.className = "rsi-preset-description";
           info.textContent = row.description;
-          card.append(info);
+          label.append(info);
         }
-        let diagnostic: HTMLParagraphElement | undefined;
+        let diagnostic: HTMLSpanElement | undefined;
         if (row.broken) {
-          diagnostic = doc.createElement("p");
+          diagnostic = doc.createElement("span");
+          diagnostic.className = "rsi-preset-broken";
           diagnostic.textContent = row.broken;
-          card.append(diagnostic);
+          label.append(diagnostic);
         }
         const view = doc.createElement("button");
         view.type = "button";
-        view.className = "rsi-btn";
-        view.textContent = t("preset.view");
-        view.setAttribute("aria-label", view.textContent + " · " + name);
-        function open() {
+        view.className = "rsi-btn-ghost";
+        view.append(icon(doc, "eye"), t("preset.view"));
+        view.setAttribute("aria-label", t("preset.view") + " · " + name);
+        view.onclick = () => {
           openPresetEditor(host, setup, row.id, name, (action, target) => {
             if (action === "refresh") { void load(); return; }
             if (action === "copy") { void load(target); return; }
             if (action === "delete") {
-              const selected = select.value === row.id;
+              const feedback = t("preset.deleted", {name});
+              if (radio.checked) { void load(undefined, feedback); return; }
               card.remove();
-              option.remove();
-              if (selected) { void load(); return; }
-              select.focus();
+              if (!list.childElementCount) {
+                list.previousElementSibling?.remove();
+                list.remove();
+              }
+              roster.querySelector<HTMLInputElement>("input:checked")?.focus();
+              message(feedback);
             } else {
               diagnostic?.remove();
-              option.disabled = false;
+              radio.disabled = false;
+              message(t("preset.saved", {name}));
             }
-            notice.hidden = false;
-            notice.textContent = t(action === "edit" ? "preset.saved" : "preset.deleted", {name});
           });
-        }
-        view.onclick = open;
-        card.append(view);
-        roster.append(card);
-        if (openCopy) {
-          view.focus();
-          open();
-        }
+        };
+        card.append(label, view);
+        list.append(card);
+        return view;
       }
 
       void load();

@@ -364,11 +364,12 @@ const mockMux = {
     if (path.includes("configuration/status/1")) {
       return { allowed: true };
     }
-    if (path.includes("agent-presets/list/1")) {
-      return {presets:[
-        {id:"standard",name:"Standard",description:null,is_default:true,broken:null},
-        {id:"notes",name:"Notebook",description:"For taking notes",is_default:false,broken:null},
-        {id:"broken",name:null,description:null,is_default:false,broken:"Invalid preset source"},
+    if (path.includes("agent-presets/list/2")) {
+      const {scope_id, revision, value} = presetSettings;
+      return {default:value.default, version:{scope_id, revision},presets:[
+        {id:"standard",name:"Standard",description:null,source:"system",broken:null},
+        {id:"notes",name:"Notebook",description:"For taking notes",source:"user",broken:null},
+        {id:"broken",name:null,description:null,source:"user",broken:"Invalid preset source"},
       ]};
     }
     if (path.includes("agent-presets/document/2")) {
@@ -2857,10 +2858,18 @@ async function checkSettingsSections(page, name) {
   await presetTab.click();
   const cards = dialog.locator('.rsi-preset-roster li');
   assert.equal(await cards.count(), 3);
-  const choice = dialog.getByRole('combobox', {name:/Default preset for new conversations|新会话的默认预设/});
-  assert.equal(await choice.inputValue(), 'standard');
-  assert(await choice.locator('option[value="broken"]').evaluate(option => option.matches(':disabled')));
-  await choice.selectOption('notes');
+  const group = dialog.getByRole('group', {name:/Default preset for new conversations|新会话的默认预设/});
+  const standard = group.getByRole('radio', {name:/Standard|标准模式/});
+  assert(await standard.isChecked());
+  assert(await cards.last().getByRole('radio').isDisabled());
+  assert.equal(await group.locator('h4').count(), 2);
+  assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+    c.path.includes('settings/read/') && c.req.namespace === 'rsi.agent-presets').length), 0);
+  await standard.press('ArrowDown');
+  const notes = group.getByRole('radio', {name:/Notebook/});
+  assert(await notes.isChecked());
+  assert(await notes.evaluate(radio => radio === document.activeElement));
+  assert(!await standard.isChecked());
   assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
     c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent-presets').req),
     {namespace:'rsi.agent-presets', expected:{scope_id:'a'.repeat(32), revision:1}, fields:{default:'notes'}});
