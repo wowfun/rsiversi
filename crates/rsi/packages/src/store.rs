@@ -286,12 +286,12 @@ impl PackageStore {
         key: &[u8; 32],
         authority: &str,
         now: u64,
-    ) -> Result<VerifiedRepository> {
+    ) -> Result<(VerifiedRepository, Resolution)> {
         let _writer = self.root.lock("writer.lock", false)?;
         let mut resolution = self.resolution_unlocked()?;
         let verified = signed.verify(key, authority, now, resolution.trust.get(authority))?;
         self.admit_repository_receipts(&mut resolution, std::slice::from_ref(&verified))?;
-        Ok(verified)
+        Ok((verified, resolution))
     }
     /// Publishes all sources and their exact closure in one resolution transaction.
     pub fn install(

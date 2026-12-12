@@ -59,6 +59,17 @@ pub fn service_addons(paths: HostPaths) -> rsi::Result<rsi::StandardAddonSet> {
         .map_err(boot)?;
     builder
         .register_linked(
+            "rsi.package.market",
+            env!("CARGO_PKG_VERSION"),
+            UpdateMode::RestartRequired,
+            Arc::new(rsi::package_repository::PackageMarketFactory {
+                paths: paths.clone(),
+                interfaces: supported_protocols(),
+            }),
+        )
+        .map_err(boot)?;
+    builder
+        .register_linked(
             "rsi.service.web",
             env!("CARGO_PKG_VERSION"),
             UpdateMode::RestartRequired,
@@ -68,11 +79,14 @@ pub fn service_addons(paths: HostPaths) -> rsi::Result<rsi::StandardAddonSet> {
     builder
         .register_fragment(ProfileFragment::new(
             "rsi.resident.web",
-            [ProfileEntry::new(
-                "rsi.service.web",
-                "rsi.service.web",
-                ConfigValue::Null,
-            )],
+            [
+                ProfileEntry::new("rsi.service.web", "rsi.service.web", ConfigValue::Null),
+                ProfileEntry::new(
+                    "rsi.package.market",
+                    "rsi.package.market",
+                    ConfigValue::Null,
+                ),
+            ],
         ))
         .map_err(boot)?;
     rsi::StandardAddonSet::new([builder.build().map_err(boot)?]).map_err(boot)

@@ -810,9 +810,11 @@ fn signed_admission_requires_verified_manifest_and_retains_failed_download_high_
             signature: hex::encode(key.sign(&bytes).as_ref()),
         }
     };
-    let verified = store
+    let (verified, accepted) = store
         .accept_repository(&sign(2), &public, "fixture", 150)
         .unwrap();
+    assert!(accepted.packages.is_empty());
+    assert_eq!(accepted.trust["fixture"].sequence, 2);
     let resolution = root.path().join("packages/resolution.json");
     let checkpoint = mark_resolution(&resolution);
     input.provenance = Provenance::Signed {
@@ -829,7 +831,7 @@ fn signed_admission_requires_verified_manifest_and_retains_failed_download_high_
             .accept_repository(&sign(1), &public, "fixture", 150)
             .is_err()
     );
-    let verified = store
+    let (verified, _) = store
         .accept_repository(&sign(2), &public, "fixture", 150)
         .unwrap();
     let mut other = source(root.path(), "web", b"unauthorized");
@@ -847,7 +849,7 @@ fn signed_admission_requires_verified_manifest_and_retains_failed_download_high_
             .install(&[other], &[verified], &[], "windows-x86_64")
             .is_err()
     );
-    let verified = store
+    let (verified, _) = store
         .accept_repository(&sign(2), &public, "fixture", 150)
         .unwrap();
     let mut input = source(root.path(), "web", b"first");

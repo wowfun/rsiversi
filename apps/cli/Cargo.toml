@@ -33,7 +33,6 @@ rsi-sandbox-local = { path = "../../crates/rsi-sandbox/local" }
 rsi-sandbox = { path = "../../crates/rsi-sandbox/core" }
 rsi-workspace-path = { path = "../../crates/rsi-workspace/path" }
 rsi-installation = { path = "../../crates/rsi/installation" }
-reqwest.workspace = true
 tempfile.workspace = true
 rsi-packages = { path = "../../crates/rsi/packages" }
 async-trait.workspace = true
@@ -68,7 +67,7 @@ tokio-util.workspace = true
 [dev-dependencies]
 rsi-desktop-bridge = { path = "../../crates/rsi/desktop-bridge" }
 rsi-automation-api = { path = "../../crates/rsi/automation-api" }
-ring = "0.17.14"
+reqwest.workspace = true
 rsi-tools-protocol = { path = "../../crates/rsi-tools/protocol" }
 rsi-agent-plan-policy = { path = "../../crates/rsi-agent/plan-policy" }
 vt100.workspace = true

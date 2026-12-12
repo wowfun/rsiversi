@@ -1,17 +1,62 @@
 //! Bounded repository transport. Authentication and publication stay in rsi-packages.
-use super::error;
+use crate::LaunchRepository;
 use rsi_packages::{
     InstallSource, Manifest, PackageStore, Provenance, Resolution, SignedRepository,
+    VerifiedRepository,
 };
 use sha2::{Digest as _, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::BTreeSet,
     io::Write as _,
+    path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-fn root(value: &str) -> rsi::Result<reqwest::Url> {
-    let mut url = reqwest::Url::parse(value).map_err(error)?;
+mod market;
+
+pub use market::PackageMarketFactory;
+
+fn error(value: impl std::fmt::Display) -> crate::RsiError {
+    crate::RsiError::Boot(format!("plugin: {value}"))
+}
+
+#[derive(Debug, thiserror::Error)]
+enum DownloadError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("repository returned HTTP {0}")]
+    Http(reqwest::StatusCode),
+    #[error(transparent)]
+    Network(#[from] reqwest::Error),
+    #[error(transparent)]
+    Storage(#[from] std::io::Error),
+    #[error(transparent)]
+    Admission(#[from] rsi_packages::Error),
+}
+
+type Result<T> = std::result::Result<T, DownloadError>;
+
+fn invalid(value: impl std::fmt::Display) -> DownloadError {
+    DownloadError::Invalid(value.to_string())
+}
+
+pub(crate) fn validate(source: &LaunchRepository) -> crate::Result<()> {
+    crate::ApplicationProfileId::new(&source.name).map_err(error)?;
+    if source.url.is_empty()
+        || source.url.len() > 2048
+        || source.public_key.len() != 64
+        || !source
+            .public_key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(error("invalid repository URL or public key"));
+    }
+    Ok(())
+}
+
+fn root(value: &str) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(value).map_err(invalid)?;
     let loopback = url
         .host_str()
         .is_some_and(|host| matches!(host, "127.0.0.1" | "[::1]" | "::1" | "localhost"));
@@ -21,7 +66,7 @@ fn root(value: &str) -> rsi::Result<reqwest::Url> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(error(
+        return Err(invalid(
             "repository requires HTTPS (or loopback HTTP), without credentials, query or fragment",
         ));
     }
@@ -31,10 +76,10 @@ fn root(value: &str) -> rsi::Result<reqwest::Url> {
     }
     Ok(url)
 }
-fn child(base: &reqwest::Url, path: &str) -> rsi::Result<reqwest::Url> {
+fn child(base: &reqwest::Url, path: &str) -> Result<reqwest::Url> {
     let mut url = base.clone();
     url.path_segments_mut()
-        .map_err(|()| error("repository URL cannot contain path segments"))?
+        .map_err(|()| invalid("repository URL cannot contain path segments"))?
         .pop_if_empty()
         .extend(path.split('/'));
     Ok(url)
@@ -43,55 +88,57 @@ async fn receive(
     client: &reqwest::Client,
     url: reqwest::Url,
     limit: u64,
-    mut sink: impl std::io::Write,
-) -> rsi::Result<String> {
-    let mut response = client.get(url).send().await.map_err(error)?;
+    mut consume: impl FnMut(&[u8]) -> std::io::Result<()>,
+) -> Result<u64> {
+    let mut response = client.get(url).send().await?;
     if response.status() != reqwest::StatusCode::OK {
-        return Err(error(format!(
-            "repository returned HTTP {}",
-            response.status()
-        )));
+        return Err(DownloadError::Http(response.status()));
     }
     if response
         .content_length()
         .is_some_and(|length| length > limit)
     {
-        return Err(error("download exceeds declared length"));
+        return Err(invalid("download exceeds declared length"));
     }
     let mut total = 0_u64;
-    let mut digest = Sha256::new();
-    while let Some(chunk) = response.chunk().await.map_err(error)? {
-        total = total
-            .checked_add(chunk.len() as u64)
-            .ok_or_else(|| error("download overflow"))?;
+    while let Some(chunk) = response.chunk().await? {
+        total += chunk.len() as u64;
         if total > limit {
-            return Err(error("download exceeds declared length"));
+            return Err(invalid("download exceeds declared length"));
         }
-        digest.update(&chunk);
-        sink.write_all(&chunk).map_err(error)?;
+        consume(&chunk)?;
     }
-    Ok(hex::encode(digest.finalize()))
+    Ok(total)
 }
-pub(super) fn configured(
-    value: Option<rsi::LaunchRepository>,
-) -> rsi::Result<rsi::LaunchRepository> {
-    value.or_else(|| Some(rsi::LaunchRepository {
+
+async fn document(client: &reqwest::Client, url: reqwest::Url, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    receive(client, url, limit as u64, |chunk| bytes.write_all(chunk)).await?;
+    Ok(bytes)
+}
+
+/// Uses the configured repository or the release's compiled authority.
+pub fn configured(
+    value: Option<crate::LaunchRepository>,
+) -> crate::Result<crate::LaunchRepository> {
+    value.or_else(|| Some(crate::LaunchRepository {
         name: option_env!("RSI_PACKAGE_REPOSITORY_NAME")?.into(),
         url: option_env!("RSI_PACKAGE_REPOSITORY_URL")?.into(),
         public_key: option_env!("RSI_PACKAGE_REPOSITORY_KEY")?.into(),
     })).ok_or_else(|| error("this build has no release repository identity; configure [repository] in rsi.toml or use plugin install --local DIR"))
 }
+/// Selects a mirror of the compiled authority for core upgrades.
 #[cfg(any(target_os = "linux", windows))]
-pub(super) fn configured_core(
-    value: Option<rsi::LaunchRepository>,
-) -> rsi::Result<rsi::LaunchRepository> {
+pub fn configured_core(
+    value: Option<crate::LaunchRepository>,
+) -> crate::Result<crate::LaunchRepository> {
     core_repository(configured(None).ok(), value)
 }
 #[cfg(any(target_os = "linux", windows, test))]
 fn core_repository(
-    pinned: Option<rsi::LaunchRepository>,
-    configured: Option<rsi::LaunchRepository>,
-) -> rsi::Result<rsi::LaunchRepository> {
+    pinned: Option<crate::LaunchRepository>,
+    configured: Option<crate::LaunchRepository>,
+) -> crate::Result<crate::LaunchRepository> {
     let pinned = pinned.ok_or_else(|| {
         error("this build has no pinned core repository; use rsi core upgrade --local DIRECTORY")
     })?;
@@ -106,169 +153,217 @@ fn core_repository(
         Ok(pinned)
     }
 }
-#[allow(clippy::too_many_lines)] // Resolve and verify the bounded signed closure before its single publication.
-pub(super) async fn install(
+/// Downloads and atomically selects the signed package closure for a native command.
+pub async fn install(
     store: &PackageStore,
-    temporary_root: &std::path::Path,
-    repository: rsi::LaunchRepository,
+    temporary_root: &Path,
+    repository: LaunchRepository,
     mut names: Vec<String>,
     interfaces: &[rsi_packages::Interface],
     target: &str,
-) -> rsi::Result<Resolution> {
+) -> crate::Result<Resolution> {
+    let (catalog, resolution) = Catalog::open(store, repository).await.map_err(error)?;
     if names.iter().any(|name| name == "desktop")
         && !names.iter().any(|name| name == "web")
-        && !store
-            .resolution()
-            .map_err(error)?
-            .packages
-            .contains_key("web")
+        && !resolution.packages.contains_key("web")
     {
         names.push("web".into());
     }
-    let base = root(&repository.url)?;
-    let key: [u8; 32] = hex::decode(&repository.public_key)
-        .map_err(error)?
-        .try_into()
-        .map_err(|_| error("repository key must have 32 bytes"))?;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(90))
-        .timeout(Duration::from_mins(30))
-        .build()
+    let files = catalog
+        .download(temporary_root, names, interfaces, target)
+        .await
         .map_err(error)?;
-    let mut encoded = Vec::new();
-    receive(
-        &client,
-        child(&base, "repository.json")?,
-        (rsi_packages::MAX_DOCUMENT * 2 + 256) as u64,
-        &mut encoded,
-    )
-    .await?;
-    let signed: SignedRepository = serde_json::from_slice(&encoded).map_err(error)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(error)?
-        .as_secs();
-    let verified = store
-        .accept_repository(&signed, &key, &repository.name, now)
-        .map_err(error)?;
-    let index = verified.repository();
-    let receipt = verified.receipt();
-    let mut pending: Vec<_> = names.into_iter().map(|name| (name, None)).collect();
-    let mut seen = BTreeMap::new();
-    let mut sources = Vec::new();
-    std::fs::create_dir_all(temporary_root).map_err(error)?;
-    let staging = tempfile::tempdir_in(rsi_workspace_path::canonical_native_path(
-        temporary_root.canonicalize().map_err(error)?,
-    ))
-    .map_err(error)?;
+    store
+        .install(&files.sources, &[catalog.verified], interfaces, target)
+        .map_err(error)
+}
+
+struct Catalog {
+    source: LaunchRepository,
+    base: reqwest::Url,
+    client: reqwest::Client,
+    verified: VerifiedRepository,
+}
+
+struct Download {
+    sources: Vec<InstallSource>,
     #[cfg(windows)]
-    let _private = rsi_files_native_fs::set_private_directory_permissions_no_follow(staging.path())
-        .map_err(error)?;
-    let mut total = 0_u64;
-    while let Some((name, required)) = pending.pop() {
-        let selection = index
-            .packages
-            .get(&name)
-            .and_then(|targets| targets.get(target).or_else(|| targets.get("portable")))
-            .ok_or_else(|| error(format!("repository has no {name} package for {target}")))?;
-        if required
-            .as_ref()
-            .is_some_and(|digest| digest != &selection.digest)
-        {
-            return Err(error(format!(
-                "repository dependency {name} does not match its exact digest"
-            )));
-        }
-        if seen
-            .insert(name.clone(), selection.digest.clone())
-            .is_some()
-        {
-            continue;
-        }
-        if seen.len() > 128 {
-            return Err(error("dependency closure exceeds 128 packages"));
-        }
-        let mut bytes = Vec::new();
-        let digest = receive(
+    _private: rsi_files_native_fs::Directory,
+    _staging: tempfile::TempDir,
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(invalid)?
+        .as_secs())
+}
+
+impl Catalog {
+    async fn open(store: &PackageStore, source: LaunchRepository) -> Result<(Self, Resolution)> {
+        let base = root(&source.url)?;
+        let mut key = [0; 32];
+        hex::decode_to_slice(&source.public_key, &mut key).map_err(invalid)?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(90))
+            .timeout(Duration::from_mins(30))
+            .build()?;
+        let encoded = document(
             &client,
-            child(&base, &selection.manifest)?,
-            rsi_packages::MAX_DOCUMENT as u64,
-            &mut bytes,
+            child(&base, "repository.json")?,
+            rsi_packages::MAX_DOCUMENT * 2 + 256,
         )
         .await?;
-        if digest != selection.digest {
-            return Err(error("manifest digest differs from signed metadata"));
+        let signed: SignedRepository = serde_json::from_slice(&encoded).map_err(invalid)?;
+        let (verified, resolution) =
+            store.accept_repository(&signed, &key, &source.name, now()?)?;
+        Ok((
+            Self {
+                source,
+                base,
+                client,
+                verified,
+            },
+            resolution,
+        ))
+    }
+
+    fn selection(&self, name: &str, target: &str) -> Option<&rsi_packages::RepositoryTarget> {
+        self.verified
+            .repository()
+            .packages
+            .get(name)
+            .and_then(|targets| targets.get(target).or_else(|| targets.get("portable")))
+    }
+
+    async fn download(
+        &self,
+        temporary_root: &Path,
+        names: Vec<String>,
+        interfaces: &[rsi_packages::Interface],
+        target: &str,
+    ) -> Result<Download> {
+        let receipt = self.verified.receipt();
+        let mut pending: Vec<_> = names
+            .into_iter()
+            .map(|name| (name, None::<String>))
+            .collect();
+        let mut seen = BTreeSet::new();
+        let mut sources = Vec::new();
+        std::fs::create_dir_all(temporary_root)?;
+        let staging = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
+            temporary_root.canonicalize()?,
+        ))?;
+        #[cfg(windows)]
+        let _private =
+            rsi_files_native_fs::set_private_directory_permissions_no_follow(staging.path())?;
+        let mut total = 0_u64;
+        while let Some((name, required)) = pending.pop() {
+            let selection = self
+                .selection(&name, target)
+                .ok_or_else(|| invalid(format!("repository has no {name} package for {target}")))?;
+            if required.is_some_and(|digest| digest != selection.digest) {
+                return Err(invalid(format!(
+                    "repository dependency {name} does not match its exact digest"
+                )));
+            }
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let bytes = document(
+                &self.client,
+                child(&self.base, &selection.manifest)?,
+                rsi_packages::MAX_DOCUMENT,
+            )
+            .await?;
+            if hex::encode(Sha256::digest(&bytes)) != selection.digest {
+                return Err(rsi_packages::Error::Digest.into());
+            }
+            let manifest = Manifest::parse(&bytes)?;
+            if manifest.name != name || (manifest.target != "portable" && manifest.target != target)
+            {
+                return Err(invalid(
+                    "manifest name or target differs from repository selection",
+                ));
+            }
+            manifest.admit_interfaces(interfaces)?;
+            total += manifest.files.iter().map(|file| file.bytes).sum::<u64>();
+            if total > rsi_packages::MAX_STORE_BYTES {
+                return Err(invalid(format!(
+                    "download transaction exceeds {} bytes",
+                    rsi_packages::MAX_STORE_BYTES
+                )));
+            }
+            let directory = staging.path().join(&name);
+            self.download_files(&directory, &selection.manifest, &manifest)
+                .await?;
+            pending.extend(
+                manifest
+                    .dependencies
+                    .into_iter()
+                    .map(|dep| (dep.name, Some(dep.digest))),
+            );
+            sources.push(InstallSource {
+                directory,
+                manifest: bytes,
+                provenance: Provenance::Signed {
+                    repository: receipt.repository.clone(),
+                    sequence: receipt.sequence,
+                    payload: receipt.digest.clone(),
+                },
+            });
         }
-        let manifest = Manifest::parse(&bytes).map_err(error)?;
-        if manifest.name != name || (manifest.target != "portable" && manifest.target != target) {
-            return Err(error(
-                "manifest name or target differs from repository selection",
-            ));
-        }
-        manifest.admit_interfaces(interfaces).map_err(error)?;
-        total = total
-            .checked_add(manifest.files.iter().map(|file| file.bytes).sum::<u64>())
-            .ok_or_else(|| error("download total overflow"))?;
-        if total > rsi_packages::MAX_STORE_BYTES {
-            return Err(error(format!(
-                "download transaction exceeds {} bytes",
-                rsi_packages::MAX_STORE_BYTES
-            )));
-        }
-        let directory = staging.path().join(&name);
-        std::fs::create_dir(&directory).map_err(error)?;
-        let prefix = selection
-            .manifest
-            .rsplit_once('/')
-            .map_or("", |(parent, _)| parent);
+        Ok(Download {
+            sources,
+            #[cfg(windows)]
+            _private,
+            _staging: staging,
+        })
+    }
+
+    async fn download_files(
+        &self,
+        directory: &Path,
+        path: &str,
+        manifest: &Manifest,
+    ) -> Result<()> {
+        std::fs::create_dir(directory)?;
+        let prefix = path.rsplit_once('/').map_or("", |(parent, _)| parent);
         for file in &manifest.files {
             let destination = directory.join(&file.path);
-            std::fs::create_dir_all(destination.parent().expect("admitted relative path"))
-                .map_err(error)?;
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
             let mut output = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(destination)
-                .map_err(error)?;
-            let relative = if prefix.is_empty() {
-                file.path.clone()
+                .open(destination)?;
+            let url = if prefix.is_empty() {
+                child(&self.base, &file.path)?
             } else {
-                format!("{prefix}/{}", file.path)
+                child(&self.base, &format!("{prefix}/{}", file.path))?
             };
-            let digest =
-                receive(&client, child(&base, &relative)?, file.bytes, &mut output).await?;
-            if output.metadata().map_err(error)?.len() != file.bytes || digest != file.digest {
-                return Err(error("downloaded package file digest or size differs"));
+            let mut hash = Sha256::new();
+            let bytes = receive(&self.client, url, file.bytes, |chunk| {
+                hash.update(chunk);
+                output.write_all(chunk)
+            })
+            .await?;
+            if bytes != file.bytes || hex::encode(hash.finalize()) != file.digest {
+                return Err(rsi_packages::Error::Digest.into());
             }
-            output.flush().map_err(error)?;
         }
-        pending.extend(
-            manifest
-                .dependencies
-                .iter()
-                .map(|dependency| (dependency.name.clone(), Some(dependency.digest.clone()))),
-        );
-        sources.push(InstallSource {
-            directory,
-            manifest: bytes,
-            provenance: Provenance::Signed {
-                repository: receipt.repository.clone(),
-                sequence: receipt.sequence,
-                payload: receipt.digest.clone(),
-            },
-        });
+        Ok(())
     }
-    store
-        .install(&sources, &[verified], interfaces, target)
-        .map_err(error)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ring::signature::KeyPair as _;
+    use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
     #[tokio::test]
     async fn desktop_download_adds_missing_web_and_preserves_an_installed_web() {
@@ -319,12 +414,12 @@ mod tests {
             });
             axum::serve(listener, app).await.unwrap();
         });
-        let repository = rsi::LaunchRepository {
+        let repository = crate::LaunchRepository {
             name: "fixture".into(),
             url: format!("http://{address}/"),
             public_key: hex::encode(key.public_key()),
         };
-        let home = tempfile::tempdir_in(rsi_workspace_path::canonical_native_path(
+        let home = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
             std::env::temp_dir().canonicalize().unwrap(),
         ))
         .unwrap();
@@ -371,7 +466,7 @@ mod tests {
     }
     #[test]
     fn core_repository_accepts_only_compiled_identity_or_its_mirror() {
-        let repository = |name: &str, key: &str, url: &str| rsi::LaunchRepository {
+        let repository = |name: &str, key: &str, url: &str| crate::LaunchRepository {
             name: name.into(),
             public_key: key.into(),
             url: url.into(),
@@ -466,12 +561,12 @@ mod tests {
             });
             axum::serve(listener, app).await.unwrap();
         });
-        let configuration = rsi::LaunchRepository {
+        let configuration = crate::LaunchRepository {
             name: "fixture".into(),
             url: format!("http://{address}/"),
             public_key: hex::encode(key.public_key()),
         };
-        let home = tempfile::tempdir_in(rsi_workspace_path::canonical_native_path(
+        let home = tempfile::tempdir_in(rsi_workspace_protocol::canonical_native_path(
             std::env::temp_dir().canonicalize().unwrap(),
         ))
         .unwrap();

@@ -70,6 +70,7 @@ mod local_acp;
 mod local_control;
 mod maintenance;
 mod package_import;
+pub mod package_repository;
 mod process_extension;
 pub use import::{
     ImportReceipt, import_product_homes, recover_product_import, reject_pending_import,

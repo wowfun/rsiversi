@@ -99,6 +99,8 @@ expired metadata, an older sequence, or different bytes at the same sequence
 are rejected. Accepting verified metadata immediately persists its high-water
 receipt, including when subsequent download or publication fails. Retrying the
 same signed payload verifies it again and leaves the stored receipt in place.
+Acceptance returns the verified repository and its selection under the same
+writer lease so clients can render the result directly.
 Only an opaque verified repository can authorize
 signed installation; each manifest must match its name, target and digest in that
 repository. Durable receipts describe history and cannot authorize new content.

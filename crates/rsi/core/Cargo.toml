@@ -91,6 +91,7 @@ async-trait.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+reqwest.workspace = true
 rsi-agent-executor = { path = "../../rsi-agent/executor" }
 rsi-agent-composition = { path = "../../rsi-agent/composition" }
 rsi-agent-context = { path = "../../rsi-agent/context" }

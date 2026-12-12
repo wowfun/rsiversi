@@ -6,6 +6,10 @@ it never redirects those operations to a colliding parent service registration.
 
 ## Resident product listeners
 
+The resident Web catalog contributes the
+[package selection API](../../crates/rsi/configuration-api/README.md#package-selection)
+with the same supported interfaces as native package installation.
+
 Serve natively hosts the RSIversi browser workbench (`document/` or `workbench`),
 [`WebModuleGraph`](../../crates/rsi/web-assets/README.md) (`/document/` and
 `/document/modules/<module_digest>/...`), `/api/v2/*` HTTP operations, `/api/v2/mux`

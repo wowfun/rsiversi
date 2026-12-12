@@ -1,8 +1,8 @@
 use super::{OsString, RsiError};
 use rsi::local_package_source as local_source;
+use rsi::package_repository as download;
 use rsi_packages::PackageStore;
 use std::path::Path;
-mod download;
 mod importer;
 
 use super::cli::PLUGIN_HELP as HELP;

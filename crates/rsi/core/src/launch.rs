@@ -136,17 +136,7 @@ pub struct LaunchConfiguration {
     pub repository: Option<LaunchRepository>,
 }
 
-/// Operator-selected download authority, distinct from local package provenance.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct LaunchRepository {
-    /// Stable authority used by rollback protection.
-    pub name: String,
-    /// Repository root URL; transport policy is checked by the downloader.
-    pub url: String,
-    /// Pinned 32-byte Ed25519 public key in lowercase hex.
-    pub public_key: String,
-}
+pub use rsi_configuration_api::market::LaunchRepository;
 
 impl Default for LaunchConfiguration {
     fn default() -> Self {
@@ -288,17 +278,7 @@ impl LaunchConfiguration {
         }
         ApplicationProfileId::new(&self.default_application).map_err(invalid)?;
         if let Some(repository) = &self.repository {
-            ApplicationProfileId::new(&repository.name).map_err(invalid)?;
-            if repository.url.is_empty()
-                || repository.url.len() > 2048
-                || repository.public_key.len() != 64
-                || !repository
-                    .public_key
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
-                return Err(invalid("invalid repository URL or public key"));
-            }
+            crate::package_repository::validate(repository)?;
         }
         if self.applications.len() > 256 || self.sources.len() > 64 {
             return Err(invalid("too many launch applications or sources"));

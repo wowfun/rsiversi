@@ -1,5 +1,16 @@
 # rsi
 
+The CLI and [Discover](../configuration-api/README.md#package-selection)
+share repository transport. A source uses HTTPS or loopback HTTP, without
+redirects, credentials, query or fragment. The default comes from the
+launch document or release build. Only explicit discovery or installation
+opens the network. The Service retains one authenticated listing for the
+owner. Selecting a different listing invalidates outstanding install reviews.
+The [package store](../packages/README.md) owns trust, staging, publication
+and leases. No discovery cache or operation log is written. Selection
+changes future resolution. Execution still requires a Profile and retains
+its exact generation until retirement.
+
 The standard Service supplies its local Web owner slot to the
 [Device API](../../rsi-api/device-api/README.md#owner-approved-browsers).
 Resident and embedded Web listeners share their Service's pairing owner
