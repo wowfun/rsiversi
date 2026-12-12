@@ -85,14 +85,11 @@ immutable non-blank native Header fingerprints and coordinates, and loads known 
 and coverages together. The exclusive cache writer loads its generation and revision
 when it opens the database. Each metadata-changing transaction publishes the new
 in-memory values after SQLite commits. Catalog readers reuse the snapshot for that
-revision. Transcript validation is reserved for actual indexing and original reads. `Request::Discover` retains 512-item discovery steps and 256-source
-indexing steps (bounded by 16 MiB derived documents and a two-second scheduling slice)
-for resumable progress, whereas `Request::DiscoverQuery` scans and indexes up to 4,096
-sources within one cohesive slice (`16 MiB` and `2 s` bounds), batches validated native
-Fact windows under one shared encoded-byte limit, and commits pending batches in
-one SQLite transaction. The indexing worker builds documents in source order as it
-consumes each window. A slow initial read can still advance the first source before
-the slice yields.
+revision. Transcript validation is reserved for actual indexing and original reads.
+Each [discovery step](../history-api/README.md) batches native Fact windows
+under a shared encoded-byte limit and commits pending batches in one SQLite
+transaction. The indexing worker builds documents in source order as it consumes
+each window. Cancellation and the request deadline apply throughout the step.
 When `SessionStore::history_write_epoch` is unchanged since a completed pass for the same
 caller and scope, `Request::DiscoverQuery` reuses cached native horizons without rescanning
 the native Store while still re-checking workspace registration, execution location

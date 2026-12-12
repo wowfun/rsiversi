@@ -216,8 +216,7 @@ impl rsi_execution::ExecutionResolver for Fixture {
     }
 }
 #[tokio::test]
-async fn large_catalog_reads_horizons_once_and_only_indexes_one_source_with_final_reauthorization()
-{
+async fn large_catalog_reads_horizons_once_and_indexes_one_batch_with_final_reauthorization() {
     catalog_case(CatalogCase::Pending).await;
 }
 
@@ -290,9 +289,6 @@ async fn catalog_case(case: CatalogCase) {
     .await
     .unwrap();
     let stop = CancellationToken::new();
-    if matches!(case, CatalogCase::Pending | CatalogCase::AccessibleHost) {
-        owner.set_discover_index_limit(1);
-    }
     for n in 0..300 {
         let header = SessionHeader::new(
             SessionId::new(format!("source-{n}")).unwrap(),
@@ -438,12 +434,13 @@ async fn catalog_case(case: CatalogCase) {
         .await
         .unwrap();
     assert!(
-        matches!(reply, Reply::Progress { progress, .. } if progress.visible_sources == 300 && progress.pending_sources == if complete_prefix { 0 } else { 299 })
+        matches!(reply, Reply::Progress { progress, .. } if progress.visible_sources == 300 && progress.pending_sources == if complete_prefix { 0 } else { 44 })
     );
     let after = store.history_read_counts();
+    let indexed = if complete_prefix { 1 } else { 256 };
     assert_eq!(
         (after.0 - before.0, after.1 - before.1, after.2 - before.2),
-        (300, 1, 1)
+        (300, indexed, indexed)
     );
     if complete_prefix || accessible_host {
         owner.close().await;
@@ -838,7 +835,77 @@ async fn discover_query_indexes_and_searches_thousand_sessions_in_one_call() {
     assert_eq!(matches.len(), 1);
     assert!(next.is_none());
 
+    assert_one_window_per_source(&owner, &store, &stop).await;
     owner.close().await;
     references.close().await;
     assert!(runtime.shutdown().await.is_clean());
+}
+
+async fn assert_one_window_per_source(
+    owner: &ProductHistorySearch,
+    store: &MemoryStore,
+    stop: &CancellationToken,
+) {
+    let session_id = SessionId::new("dq-0001").unwrap();
+    let mut last = TurnId::new("turn").unwrap();
+    let mut facts = Vec::new();
+    for n in 1..=129 {
+        let seq = 2 * n;
+        let end = SessionFactBody::TurnTerminal {
+            turn_id: last,
+            outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
+            result: None,
+        };
+        facts.push(Arc::new(SessionFact::new(seq, seq, end).unwrap()));
+        last = TurnId::new(format!("turn-{n}")).unwrap();
+        let start = SessionFactBody::TurnAccepted {
+            turn_id: last.clone(),
+            text: format!("next-window-{n}"),
+            model: None,
+            reasoning_effort: None,
+            sandbox: rsi_sandbox::SandboxMode::ReadOnly,
+            require_approval: false,
+        };
+        facts.push(Arc::new(SessionFact::new(seq + 1, seq + 1, start).unwrap()));
+    }
+    append_history_fixture(
+        store,
+        AppendBatch {
+            session_id,
+            expected_seq: 1,
+            header: None,
+            facts,
+        },
+    )
+    .await
+    .unwrap();
+    let discover = |after| {
+        owner.execute_query(
+            HistoryAuthority::Caller(CallOrigin::Local),
+            Request::DiscoverQuery {
+                scope: QueryScope::AccessibleHost,
+                query: "next-window-129".into(),
+                after,
+            },
+            stop,
+        )
+    };
+    let Reply::Matches {
+        progress, matches, ..
+    } = discover(None).await.unwrap()
+    else {
+        panic!("matches")
+    };
+    assert_eq!(progress.pending_sources, 1);
+    assert!(matches.is_empty());
+    let Reply::Matches {
+        progress, matches, ..
+    } = discover(Some(progress.continuation.unwrap()))
+        .await
+        .unwrap()
+    else {
+        panic!("matches")
+    };
+    assert_eq!(progress.pending_sources, 0);
+    assert_eq!(matches.len(), 1);
 }

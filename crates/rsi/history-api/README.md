@@ -22,16 +22,17 @@ Header, observed epoch, text digest, content coordinate or byte length.
 
 Query reads the existing index. Discover scans saved metadata and advances a
 bounded batch of pending sources; DiscoverQuery (`discover_query`, mutation)
-advances bounded discovery and indexing within one Host two-second / 16 MiB
-scheduling slice (up to 16 internal batches or until discovery completes with
-zero pending sources or hits capacity) and immediately executes the lexical
+advances one discovery and indexing step and immediately executes the lexical
 Query on the resulting authorized snapshot, returning Matches in a single IPC
 round-trip. Progress reads authorized coverage. A discovery pass consumes at
 most 4096 native/ACP metadata items. Workspace registration is checked for each
-source; discovery does not enumerate unrelated registered directories. Each step
-consumes up to 512 metadata items (in 256-item native Store pages and 64-item external pages)
-and 8 MiB estimated metadata, then indexes up to 256 pending sources within a 16 MiB
-derived-document budget and two-second between-batch scheduling slice.
+source; discovery does not enumerate unrelated registered directories.
+Discover handles up to 512 metadata items and 256 pending sources per step.
+DiscoverQuery handles up to 4096 of each. Both read 256-item native Store
+pages and 64-item external pages, stop at 8 MiB of estimated metadata and
+yield after 16 MiB of derived documents between source windows. A step takes
+at most one window per pending source. Use the returned continuation for
+remaining windows. Machine speed does not select the indexed prefix.
 Retained identities and continuations fit 2 MiB. Admitted work retains its permit through actual settlement
 under the 30-second request deadline. End-of-scan is not an atomic Host snapshot.
 Coverage separates discovery progress and limits from source indexed/observed

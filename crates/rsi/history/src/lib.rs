@@ -20,7 +20,7 @@ use rsi_meta::Execution;
 use rsi_workspace_protocol::WorkspaceRegistry;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, atomic::AtomicUsize},
+    sync::{Arc, Mutex},
 };
 use tokio::sync::Semaphore;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -63,8 +63,9 @@ pub struct ProductHistorySearch {
     admission: Mutex<()>,
     protection: Option<Arc<dyn rsi_session_protocol::SessionProtection>>,
     discovery: Mutex<std::collections::VecDeque<discovery::Pass>>,
-    native_meta: Mutex<std::collections::BTreeMap<rsi_agent_session_protocol::SessionId, source::CachedNativeMeta>>,
-    discover_index_limit: AtomicUsize,
+    native_meta: Mutex<
+        std::collections::BTreeMap<rsi_agent_session_protocol::SessionId, source::CachedNativeMeta>,
+    >,
 }
 /// Exact source and authorization providers retained by one history owner.
 #[derive(Debug)]
@@ -112,13 +113,7 @@ impl ProductHistorySearch {
             protection: sources.protection,
             discovery: Mutex::new(std::collections::VecDeque::new()),
             native_meta: Mutex::new(std::collections::BTreeMap::new()),
-            discover_index_limit: AtomicUsize::new(256),
         }))
-    }
-    #[cfg(test)]
-    pub(crate) fn set_discover_index_limit(&self, limit: usize) {
-        self.discover_index_limit
-            .store(limit.max(1), std::sync::atomic::Ordering::Relaxed);
     }
     /// Executes one finite request. A dropped waiter never releases a dispatched worker.
     ///

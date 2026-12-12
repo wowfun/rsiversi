@@ -10,11 +10,11 @@ use rsi_conversation::ConversationIdentity;
 use rsi_history_api::{DiscoveryCursor, QueryProgress, QueryScope, SourceCoverage};
 use rsi_workspace_protocol::WorkspaceKey;
 use sha2::{Digest as _, Sha256};
-use std::{
-    collections::BTreeMap,
-    sync::atomic::Ordering,
-    time::{Duration, Instant},
-};
+use std::collections::BTreeMap;
+
+const PASS_SOURCES: usize = 4096;
+const METADATA_BYTES: usize = 8 * 1024 * 1024;
+const NATIVE_METADATA_BYTES: usize = 2048;
 
 #[derive(Clone, Debug)]
 pub(super) struct Pass {
@@ -315,55 +315,25 @@ impl ProductHistorySearch {
             .iter()
             .rev()
             .find(|p| p.cursor.caller == caller && p.cursor.scope_key == key);
+        let pending_sources = sources
+            .iter()
+            .filter(|(_, s)| s.coverage.has_more && !s.unavailable)
+            .count();
         QueryProgress {
             discovery_complete: pass.is_some_and(|p| p.cursor.complete()),
             capacity_limited: pass.is_some_and(|p| p.cursor.capacity_limited),
             metadata_unavailable: pass.is_some_and(|p| p.cursor.metadata_unavailable),
             visible_sources: sources.len(),
-            pending_sources: sources
-                .iter()
-                .filter(|(_, s)| s.coverage.has_more && !s.unavailable)
-                .count(),
+            pending_sources,
             continuation: pass
                 .filter(|p| {
                     !p.cursor.capacity_limited
-                        && ((!p.cursor.native_done || !p.cursor.external_done)
-                            || sources
-                                .iter()
-                                .any(|(_, s)| s.coverage.has_more && !s.unavailable))
+                        && (!p.cursor.native_done
+                            || !p.cursor.external_done
+                            || pending_sources != 0)
                 })
                 .map(|p| p.token.clone()),
         }
-    }
-    async fn discover_slice(
-        &self,
-        authority: &HistoryAuthority,
-        range: &QueryScope,
-        after: Option<&str>,
-        stop: &CancellationToken,
-    ) -> Result<(Vec<source::Source>, Vec<(String, SourceCoverage)>)> {
-        let started = Instant::now();
-        let mut next_after = after.map(str::to_owned);
-        let mut last = None;
-        for step in 0..16 {
-            if step > 0 && started.elapsed() >= Duration::from_secs(2) {
-                break;
-            }
-            let (step_owners, step_sources) = self
-                .discover(authority, range, next_after.as_deref(), true, stop)
-                .await?;
-            let prog = self.progress(authority, range, &step_sources);
-            let cont = prog.continuation.clone();
-            let done = cont.is_none()
-                || (prog.discovery_complete && prog.pending_sources == 0)
-                || prog.capacity_limited;
-            last = Some((step_owners, step_sources));
-            if done {
-                break;
-            }
-            next_after = cont;
-        }
-        Ok(last.expect("at least one discover step executes"))
     }
     fn pass_visibility_hints(
         &self,
@@ -413,7 +383,7 @@ impl ProductHistorySearch {
             self.discover(&authority, &range, after.as_deref(), false, stop)
                 .await?
         } else if let Request::DiscoverQuery { after, .. } = &request {
-            self.discover_slice(&authority, &range, after.as_deref(), stop)
+            self.discover(&authority, &range, after.as_deref(), true, stop)
                 .await?
         } else {
             let caller = authority.principal();
@@ -510,7 +480,6 @@ impl ProductHistorySearch {
         let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
         let caller = authority.principal();
         let scope_key = range_key(range);
-        let step_item_limit = if full_slice { 4096usize } else { 512usize };
         let write_epoch_before = self.store.history_write_epoch();
         let mut warm_native_epoch: Option<u64> = None;
         let (mut cursor, pass_start_epoch) = if let Some(token) = after {
@@ -569,26 +538,21 @@ impl ProductHistorySearch {
                 .visible(authority, range, &cursor.unavailable, stop)
                 .await;
         }
-        let started = Instant::now();
-        let mut items = 0usize;
-        let mut bytes = 0usize;
+        let end = if full_slice {
+            PASS_SOURCES
+        } else {
+            (cursor.sources + 512).min(PASS_SOURCES)
+        };
+        let mut remaining_bytes = METADATA_BYTES;
         let mut discovered_scopes = Vec::new();
         let mut prefetched_native: BTreeMap<SessionId, source::CachedNativeMeta> = BTreeMap::new();
         let mut workspace_cache = BTreeMap::new();
         let mut discover_admissions = source::Admissions::new();
-        while items < step_item_limit
-            && bytes < 8 * 1024 * 1024
-            && started.elapsed() < Duration::from_secs(2)
+        while cursor.sources < end
             && !cursor.capacity_limited
+            && !(cursor.native_done && cursor.external_done)
         {
             check(stop)?;
-            if cursor.native_done && cursor.external_done {
-                break;
-            }
-            if cursor.sources >= 4096 {
-                cursor.capacity_limited = true;
-                break;
-            }
             if !cursor.external_done && (cursor.external_next || cursor.native_done) {
                 let Ok(page) = self.external.list(cursor.external_after.clone()).await else {
                     cursor.metadata_unavailable = true;
@@ -596,20 +560,15 @@ impl ProductHistorySearch {
                     continue;
                 };
                 let length = page.len();
-                let mut consumed = 0;
+                let before = cursor.sources;
                 for snapshot in page {
+                    check(stop)?;
                     let charge = snapshot.id.as_str().len() + snapshot.cwd.len() + 256;
-                    if items >= step_item_limit
-                        || bytes + charge > 8 * 1024 * 1024
-                        || cursor.sources >= 4096
-                        || started.elapsed() >= Duration::from_secs(2)
-                    {
+                    if cursor.sources == end || charge > remaining_bytes {
                         break;
                     }
-                    bytes += charge;
-                    items += 1;
+                    remaining_bytes -= charge;
                     cursor.sources += 1;
-                    consumed += 1;
                     cursor.external_after = Some(snapshot.id.clone());
                     let coordinates = rsi_execution::ExecutionCoordinates::new(
                         rsi_execution::ExecutionLocation::Local,
@@ -631,14 +590,15 @@ impl ProductHistorySearch {
                         discovered_scopes.push(scope);
                     }
                 }
-                if consumed == length && length < 64 {
-                    cursor.external_done = true;
-                }
                 cursor.external_next = false;
-            } else if !cursor.native_done {
-                let remaining_step = step_item_limit.saturating_sub(items);
-                let remaining_pass = 4096usize.saturating_sub(cursor.sources);
-                let page_limit = remaining_step.min(remaining_pass).min(MAXIMUM_ACCESS_SESSIONS);
+                if cursor.sources - before < length {
+                    break;
+                }
+                cursor.external_done = length < 64;
+            } else {
+                let page_limit = (end - cursor.sources)
+                    .min(remaining_bytes / NATIVE_METADATA_BYTES)
+                    .min(MAXIMUM_ACCESS_SESSIONS);
                 if page_limit == 0 {
                     break;
                 }
@@ -655,22 +615,12 @@ impl ProductHistorySearch {
                     cursor.native_done = true;
                     continue;
                 }
-                let mut stopped_early = false;
                 let mut last_processed = None;
+                cursor.sources += page.entries.len();
+                remaining_bytes -= page.entries.len() * NATIVE_METADATA_BYTES;
                 let mut page_valid = Vec::with_capacity(page.entries.len());
                 for (session_id, entry_result) in page.entries {
                     check(stop)?;
-                    let charge = 2048usize;
-                    if items >= step_item_limit
-                        || bytes + charge > 8 * 1024 * 1024
-                        || cursor.sources >= 4096
-                    {
-                        stopped_early = true;
-                        break;
-                    }
-                    bytes += charge;
-                    items += 1;
-                    cursor.sources += 1;
                     last_processed = Some(session_id.clone());
                     match entry_result {
                         Ok(store_source) => page_valid.push((session_id, store_source)),
@@ -710,17 +660,13 @@ impl ProductHistorySearch {
                         }
                     }
                 }
-                if stopped_early {
-                    if let Some(last) = last_processed {
-                        cursor.native_after = Some(last);
-                    }
-                    cursor.external_next = true;
-                    break;
-                }
                 cursor.native_after = page.last_scanned.or(last_processed).or(cursor.native_after);
                 cursor.native_done = !page.has_more;
                 cursor.external_next = true;
             }
+        }
+        if cursor.sources == PASS_SOURCES && !(cursor.native_done && cursor.external_done) {
+            cursor.capacity_limited = true;
         }
         if !discovered_scopes.is_empty() {
             match self
@@ -745,40 +691,26 @@ impl ProductHistorySearch {
             .await?;
         // Rotate by the previous source key and advance a bounded multi-source batch in one SQLite commit.
         if !sources.is_empty() {
-            let max_index_sources = if full_slice {
-                4096usize
-            } else {
-                self.discover_index_limit.load(Ordering::Relaxed).max(1)
-            };
-            let index_started = Instant::now();
+            let max_index_sources = if full_slice { PASS_SOURCES } else { 256 };
             let mut indexed_bytes = 0usize;
             let mut indexed_sources = Vec::new();
             let mut pending_commits = Vec::new();
             let start = cursor
                 .index_after
                 .as_ref()
-                .and_then(|last| sources.iter().position(|(k, _)| k.as_str() > last.as_str()))
-                .unwrap_or(0);
-            let mut pending_indices = Vec::new();
-            for i in 0..sources.len() {
-                let index = (start + i) % sources.len();
-                let source_key = &sources[index].0;
-                if sources[index].1.unavailable
-                    || !sources[index].1.coverage.has_more
-                    || cursor.unavailable.contains(source_key)
-                {
-                    continue;
-                }
-                pending_indices.push(index);
-                if pending_indices.len() >= max_index_sources {
-                    break;
-                }
-            }
+                .map_or(0, |last| sources.partition_point(|(key, _)| key <= last));
+            let pending_indices: Vec<_> = (start..sources.len())
+                .chain(0..start)
+                .filter(|&index| {
+                    let status = &sources[index].1;
+                    !status.unavailable && status.coverage.has_more
+                })
+                .take(max_index_sources)
+                .collect();
+            let mut last_index = None;
             let mut windows = Vec::new().into_iter();
             for (position, &idx) in pending_indices.iter().enumerate() {
-                if indexed_bytes >= MAXIMUM_REFERENCE_SCAN_BYTES
-                    || (position > 0 && index_started.elapsed() >= Duration::from_secs(2))
-                {
+                if indexed_bytes >= MAXIMUM_REFERENCE_SCAN_BYTES {
                     break;
                 }
                 check(stop)?;
@@ -806,19 +738,24 @@ impl ProductHistorySearch {
                         }
                         windows.next().expect("Store returned a prefix for a nonempty request")
                             .map_err(invalid)
-                            .and_then(|window| source::build_native_batch(&source_owner.identity, &window))
+                            .and_then(|window| {
+                                source::build_native_batch(&source_owner.identity, &window)
+                            })
                     }
-                    ReferenceSource::Observed { .. } => self.batch(
-                        source_owner,
-                        rsi_history_api::decimal(&previous.indexed_through)?,
-                        stop,
-                    ).await,
+                    ReferenceSource::Observed { .. } => {
+                        self.batch(
+                            source_owner,
+                            rsi_history_api::decimal(&previous.indexed_through)?,
+                            stop,
+                        )
+                        .await
+                    }
                 };
                 let source_key = &sources[idx].0;
-                cursor.index_after = Some(source_key.clone());
+                last_index = Some(idx);
                 match batch {
                     Ok(batch) => {
-                        indexed_bytes += batch.retained.max(256);
+                        indexed_bytes += batch.retained;
                         indexed_sources.push(idx);
                         pending_commits.push((source_key.clone(), previous.clone(), batch));
                         sources[idx].1.reference_allowed = !source_owner.protected;
@@ -844,8 +781,15 @@ impl ProductHistorySearch {
                     Err(error) => return Err(error),
                 }
             }
+            if let Some(index) = last_index {
+                cursor.index_after = Some(sources[index].0.clone());
+            }
             if !pending_commits.is_empty() {
-                match self.cache.advance_batch(pending_commits, stop.clone()).await {
+                match self
+                    .cache
+                    .advance_batch(pending_commits, stop.clone())
+                    .await
+                {
                     Ok(coverages) => {
                         for (idx, cov) in indexed_sources.into_iter().zip(coverages) {
                             sources[idx].1.coverage = cov;
