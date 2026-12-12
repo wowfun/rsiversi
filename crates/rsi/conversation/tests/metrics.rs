@@ -348,18 +348,69 @@ fn sequence_and_counter_failures_do_not_advance_the_cursor() {
     assert_eq!(reducer.summary().tokens.input_tokens(), u64::MAX);
 }
 
+fn priced_intent(seq: u64, id: &str, currency: &str) -> SessionFact {
+    let mut body = intent(seq, id).into_body();
+    let SessionFactBody::ModelIntent { price_quote, .. } = &mut body else {
+        unreachable!()
+    };
+    *price_quote = Some(serde_json::from_value(serde_json::json!({"model":{"deployment":"fixture","model":"model"}, "endpoint_fingerprint":"local", "currency":currency, "input_nanos":100, "output_nanos":200,"cache_read_nanos":10})).unwrap());
+    fact(seq, body)
+}
+
+#[test]
+fn rejected_start_and_ninth_currency_preserve_pending_attempt() {
+    let mut reducer = MetricsReducer::default();
+    for (index, currency) in [
+        "EUR", "CNY", "USD", "CAD", "GBP", "JPY", "KRW", "CHF", "AUD",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let seq = index as u64 * 3 + 1;
+        reducer
+            .observe(&priced_intent(seq, currency, currency))
+            .unwrap();
+        let start = SessionFactBody::ModelStarted {
+            turn_id: turn(),
+            effect_id: effect(currency),
+        };
+        reducer.observe(&fact(seq + 1, start.clone())).unwrap();
+        let result = settled(
+            seq + 2,
+            currency,
+            Some(TokenUsage::new(10, 2, Some(5), None, None).unwrap()),
+            false,
+            20,
+        );
+        if currency == "AUD" {
+            let before = serde_json::to_value(&reducer).unwrap();
+            assert_eq!(
+                reducer.observe(&fact(seq + 2, start)),
+                Err("duplicate model start")
+            );
+            assert_eq!(serde_json::to_value(&reducer).unwrap(), before);
+            assert_eq!(
+                reducer.observe(&result),
+                Err("cost exceeds eight currencies")
+            );
+            assert_eq!(serde_json::to_value(&reducer).unwrap(), before);
+            reducer
+                .observe(&settled(seq + 2, currency, None, true, 20))
+                .unwrap();
+            reducer.summary().validate().unwrap();
+        } else {
+            reducer.observe(&result).unwrap();
+        }
+    }
+}
+
 #[test]
 fn configured_prices_include_failed_usage_and_preserve_partial_currency_totals() {
     let mut reducer = MetricsReducer::default();
     for (index, currency, cache) in [(0, "USD", Some(5)), (1, "CNY", Some(0)), (2, "USD", None)] {
         let seq = index * 2 + 1;
         let id = format!("priced-{index}");
-        let mut body = intent(seq, &id).into_body();
-        let SessionFactBody::ModelIntent { price_quote, .. } = &mut body else {
-            unreachable!()
-        };
-        *price_quote = Some(serde_json::from_value(serde_json::json!({"model":{"deployment":"fixture","model":"model"}, "endpoint_fingerprint":"local", "currency":currency, "input_nanos":100, "output_nanos":200,"cache_read_nanos":10})).unwrap());
-        reducer.observe(&fact(seq, body)).unwrap();
+        reducer.observe(&priced_intent(seq, &id, currency)).unwrap();
         let failure = settled(
             seq + 1,
             &id,

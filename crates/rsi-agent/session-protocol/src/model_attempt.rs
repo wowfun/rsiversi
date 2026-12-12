@@ -1,7 +1,7 @@
 //! Canonical bounded evidence for one model attempt, independent of transport framing.
 
 use crate::{Result, SessionError};
-use rsi_ai_protocol::{ContentDelta, LanguageEvent, LanguageStreamValidator};
+use rsi_ai_protocol::{ContentDelta, LanguageEvent, LanguageStreamValidator, TokenUsage};
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell, collections::BTreeMap, io, sync::Arc};
 
@@ -423,10 +423,12 @@ pub struct ScheduledModelRetry {
 /// Validated complete attempt. Clones share immutable packed records.
 #[derive(schemars::JsonSchema, Clone, Debug, PartialEq)]
 #[schemars(with = "StreamData")]
-pub struct ModelAttemptLog {
-    data: Arc<StreamData>,
-    starts: Arc<[u64]>,
-    terminal: Arc<LanguageEvent>,
+pub struct ModelAttemptLog(Arc<IndexedStream>);
+
+#[derive(Debug, PartialEq)]
+struct IndexedStream {
+    data: StreamData,
+    starts: Vec<u64>,
 }
 
 impl Serialize for ModelAttemptLog {
@@ -434,7 +436,7 @@ impl Serialize for ModelAttemptLog {
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        self.data.serialize(serializer)
+        self.0.data.serialize(serializer)
     }
 }
 
@@ -453,8 +455,7 @@ impl ModelAttemptLog {
         if data.records.is_empty() {
             return Err(invalid("empty evidence"));
         }
-        let mut encoded = STREAM_ENVELOPE_BASE_BYTES
-            - usize::from(data.retain_context)
+        let mut encoded = STREAM_ENVELOPE_BASE_BYTES - usize::from(data.retain_context)
             + match &data.scheduled_retry {
                 // `,"scheduled_retry":` (19)
                 Some(retry) => 19 + compact_json_len(retry)?,
@@ -462,7 +463,7 @@ impl ModelAttemptLog {
             };
         let mut starts = Vec::with_capacity(data.records.len());
         let mut validator = check_grammar.then(LanguageStreamValidator::new);
-        let mut terminal: Option<LanguageEvent> = None;
+        let mut terminal = false;
         let mut elapsed = 0_u64;
         let mut event_total = 0_u64;
         let mut previous_delta_key: Option<(DeltaKind, u32)> = None;
@@ -489,7 +490,7 @@ impl ModelAttemptLog {
                 if s.is_empty() || dt.len() != s.len() - 1 {
                     return Err(invalid("malformed delta run"));
                 }
-                if terminal.is_some() || t0 < elapsed {
+                if terminal || t0 < elapsed {
                     return Err(invalid("event follows terminal or clock moved backwards"));
                 }
                 elapsed = t0;
@@ -517,19 +518,16 @@ impl ModelAttemptLog {
                 if matches!(e, LanguageEvent::ContentDelta { .. }) {
                     return Err(invalid("content delta must use a packed delta run"));
                 }
-                if terminal.is_some() || *t < elapsed {
+                if terminal || *t < elapsed {
                     return Err(invalid("event follows terminal or clock moved backwards"));
                 }
                 elapsed = *t;
                 if let Some(validator) = validator.as_mut() {
-                    e.validate().map_err(|error| invalid(error.to_string()))?;
                     validator
                         .push(e)
                         .map_err(|error| invalid(error.to_string()))?;
                 }
-                if is_terminal(e) {
-                    terminal = Some(e.clone());
-                }
+                terminal = is_terminal(e);
                 event_total = event_total
                     .checked_add(1)
                     .ok_or_else(|| invalid("event count overflow"))?;
@@ -541,70 +539,48 @@ impl ModelAttemptLog {
                 .finish()
                 .map_err(|error| invalid(error.to_string()))?;
         }
-        Self::from_validated_stream(data, starts, terminal)
+        Self::from_validated_stream(data, starts)
     }
 
     /// Extracts visible assistant text and reasoning in ascending content-block
     /// index order in one pass directly from packed UTF-8 records.
-    pub fn extract_visible_text_and_reasoning(&self) -> Result<(String, String)> {
-        enum BlockKind {
-            Text,
-            Reasoning,
-        }
-        let mut blocks: BTreeMap<u32, (BlockKind, String)> = BTreeMap::new();
-        for record in &self.data.records {
-            match record {
-                ModelStreamRecord::Text { i, s, .. } => {
-                    let target = &mut blocks
-                        .entry(*i)
-                        .or_insert_with(|| (BlockKind::Text, String::new()))
-                        .1;
-                    for frag in s {
-                        target.push_str(frag);
-                    }
-                }
-                ModelStreamRecord::Reasoning { i, s, .. } => {
-                    let target = &mut blocks
-                        .entry(*i)
-                        .or_insert_with(|| (BlockKind::Reasoning, String::new()))
-                        .1;
-                    for frag in s {
-                        target.push_str(frag);
-                    }
-                }
-                ModelStreamRecord::ToolArgs { .. } => {}
-                ModelStreamRecord::Event {
-                    e: LanguageEvent::ContentStarted { index, content },
-                    ..
-                } => match content {
-                    rsi_ai_protocol::ContentStart::Text => {
-                        blocks.insert(*index, (BlockKind::Text, String::new()));
-                    }
-                    rsi_ai_protocol::ContentStart::Reasoning => {
-                        blocks.insert(*index, (BlockKind::Reasoning, String::new()));
-                    }
-                    rsi_ai_protocol::ContentStart::ToolCall { .. } => {}
-                },
-                ModelStreamRecord::Event { .. } => {}
+    #[must_use]
+    pub fn extract_visible_text_and_reasoning(&self) -> (String, String) {
+        let mut blocks = BTreeMap::new();
+        for record in &self.0.data.records {
+            let (index, reasoning, fragments) = match record {
+                ModelStreamRecord::Text { i, s, .. } => (*i, false, s),
+                ModelStreamRecord::Reasoning { i, s, .. } => (*i, true, s),
+                _ => continue,
+            };
+            let (_, content) = blocks
+                .entry(index)
+                .or_insert_with(|| (reasoning, String::new()));
+            for fragment in fragments {
+                content.push_str(fragment);
             }
         }
         let mut text = String::new();
         let mut reasoning = String::new();
-        for (_, (kind, content)) in blocks {
-            match kind {
-                BlockKind::Text => text.push_str(&content),
-                BlockKind::Reasoning => reasoning.push_str(&content),
+        for (thought, content) in blocks.into_values() {
+            let target = if thought { &mut reasoning } else { &mut text };
+            if target.is_empty() {
+                *target = content;
+            } else {
+                target.push_str(&content);
             }
         }
-        Ok((text, reasoning))
+        (text, reasoning)
     }
 
-    fn from_validated_stream(
-        data: StreamData,
-        starts: Vec<u64>,
-        terminal: Option<LanguageEvent>,
-    ) -> Result<Self> {
-        let terminal = terminal.ok_or_else(|| invalid("missing terminal event"))?;
+    fn from_validated_stream(data: StreamData, starts: Vec<u64>) -> Result<Self> {
+        let Some(ModelStreamRecord::Event {
+            e: terminal @ (LanguageEvent::Failed { .. } | LanguageEvent::Finished { .. }),
+            ..
+        }) = data.records.last()
+        else {
+            return Err(invalid("missing terminal event"));
+        };
         if let Some(retry) = &data.scheduled_retry
             && (data.retain_context
                 || !matches!(terminal, LanguageEvent::Failed { .. })
@@ -613,16 +589,12 @@ impl ModelAttemptLog {
         {
             return Err(invalid("invalid scheduled retry for this settlement"));
         }
-        Ok(Self {
-            data: Arc::new(data),
-            starts: Arc::from(starts),
-            terminal: Arc::new(terminal),
-        })
+        Ok(Self(Arc::new(IndexedStream { data, starts })))
     }
 
     /// Iterates the lossless normalized events without expanding the whole log.
     pub fn events(&self) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + '_ {
-        RecordEvents::new(RecordSlice::Direct(&self.data.records))
+        RecordEvents::new(RecordSlice::Direct(&self.0.data.records))
     }
 
     /// Resumes without rescanning previously delivered original events.
@@ -631,25 +603,63 @@ impl ModelAttemptLog {
         cursor: &'a mut ModelEventCursor,
     ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
         events_after(
-            RecordSlice::Direct(&self.data.records),
-            &self.starts,
+            RecordSlice::Direct(&self.0.data.records),
+            &self.0.starts,
             cursor,
         )
     }
 
-    /// The exact final event, cached at validation without a second persisted copy.
+    fn end(&self) -> (u64, &LanguageEvent) {
+        let Some(ModelStreamRecord::Event { t, e }) = self.0.data.records.last() else {
+            unreachable!("the validated stream ends in a terminal event")
+        };
+        (*t, e)
+    }
+
+    /// The exact final event of the accepted attempt.
     pub fn terminal(&self) -> &LanguageEvent {
-        &self.terminal
+        self.end().1
+    }
+
+    /// Recorded terminal offset, excluding any subsequent retry delay.
+    pub fn elapsed_ms(&self) -> u64 {
+        self.end().0
+    }
+
+    /// Optional inclusive counts from the stream's single usage record.
+    pub fn usage(&self) -> Option<TokenUsage> {
+        self.0
+            .data
+            .records
+            .iter()
+            .rev()
+            .find_map(|record| match record {
+                ModelStreamRecord::Event {
+                    e: LanguageEvent::Usage { usage },
+                    ..
+                } => Some(*usage),
+                _ => None,
+            })
+    }
+
+    /// Offset of the first nonempty text, reasoning or tool-argument fragment.
+    pub fn first_output_ms(&self) -> Option<u64> {
+        // The stream grammar admits only nonempty deltas.
+        self.0
+            .data
+            .records
+            .iter()
+            .find_map(|record| record.delta_parts().map(|(_, _, start, ..)| start))
     }
 
     /// Whether safe partial content enters subsequent model requests.
     pub fn retain_context(&self) -> bool {
-        self.data.retain_context
+        self.0.data.retain_context
     }
 
     /// Retry scheduled at settlement, regardless of whether a later attempt ran.
     pub fn scheduled_retry(&self) -> Option<&ScheduledModelRetry> {
-        self.data.scheduled_retry.as_ref()
+        self.0.data.scheduled_retry.as_ref()
     }
 
     /// Builds deterministic evidence from elapsed millisecond offsets.
@@ -892,7 +902,8 @@ impl ModelAttemptPrefix {
                                 record: ModelLiveRecord,
                                 record_bytes: usize| {
             let sep = usize::from(!current.is_empty());
-            if !current.is_empty() && *current_bytes + sep + record_bytes > MAX_LIVE_PAGE_RECORD_BYTES
+            if !current.is_empty()
+                && *current_bytes + sep + record_bytes > MAX_LIVE_PAGE_RECORD_BYTES
             {
                 flush_page(pages, current, current_bytes);
             }
@@ -1128,7 +1139,11 @@ impl ModelPrefixDecoder {
         result
     }
 
-    fn append_inner(&mut self, records: &[ModelLiveRecord], max_encoded_bytes: usize) -> Result<()> {
+    fn append_inner(
+        &mut self,
+        records: &[ModelLiveRecord],
+        max_encoded_bytes: usize,
+    ) -> Result<()> {
         for record in records {
             match record {
                 ModelLiveRecord::TextPart { i, t, s, more } => {
@@ -1302,7 +1317,6 @@ pub struct ModelAttemptBuilder {
     sealed_json_bytes: usize,
     open: Option<OpenDeltaRun>,
     elapsed_ms: u64,
-    terminal: Option<LanguageEvent>,
     validator: LanguageStreamValidator,
     events: u64,
 }
@@ -1328,8 +1342,8 @@ impl ModelAttemptBuilder {
 
     /// Appends exactly one original event and its clock offset.
     pub fn push(&mut self, elapsed_ms: u64, event: &LanguageEvent) -> Result<()> {
-        if self.terminal.is_some() || elapsed_ms < self.elapsed_ms {
-            return Err(invalid("event follows terminal or clock moved backwards"));
+        if elapsed_ms < self.elapsed_ms {
+            return Err(invalid("clock moved backwards"));
         }
         let maximum = STREAM_BYTES
             - if is_terminal(event) {
@@ -1405,7 +1419,8 @@ impl ModelAttemptBuilder {
                     open.s.push(text.clone());
                     open.last_t = elapsed_ms;
                     open.json_bytes += dt_add + 1 + frag_json;
-                    if open.json_bytes >= MAX_OPEN_RUN_BYTES || open.s.len() >= MAX_OPEN_RUN_FRAGMENTS
+                    if open.json_bytes >= MAX_OPEN_RUN_BYTES
+                        || open.s.len() >= MAX_OPEN_RUN_FRAGMENTS
                     {
                         self.seal_open();
                     }
@@ -1466,9 +1481,6 @@ impl ModelAttemptBuilder {
                 }));
                 self.sealed_starts.push(self.events);
                 self.sealed_json_bytes += sep + record_bytes;
-                if is_terminal(event) {
-                    self.terminal = Some(event.clone());
-                }
             }
         }
         self.elapsed_ms = elapsed_ms;
@@ -1540,7 +1552,9 @@ impl ModelAttemptBuilder {
                 let prev = coalesced.last_mut().expect("checked");
                 match (prev, rec) {
                     (
-                        ModelStreamRecord::Text { dt: p_dt, s: p_s, .. },
+                        ModelStreamRecord::Text {
+                            dt: p_dt, s: p_s, ..
+                        },
                         ModelStreamRecord::Text {
                             t0: n_t0,
                             dt: mut n_dt,
@@ -1549,7 +1563,9 @@ impl ModelAttemptBuilder {
                         },
                     )
                     | (
-                        ModelStreamRecord::Reasoning { dt: p_dt, s: p_s, .. },
+                        ModelStreamRecord::Reasoning {
+                            dt: p_dt, s: p_s, ..
+                        },
                         ModelStreamRecord::Reasoning {
                             t0: n_t0,
                             dt: mut n_dt,
@@ -1558,7 +1574,9 @@ impl ModelAttemptBuilder {
                         },
                     )
                     | (
-                        ModelStreamRecord::ToolArgs { dt: p_dt, s: p_s, .. },
+                        ModelStreamRecord::ToolArgs {
+                            dt: p_dt, s: p_s, ..
+                        },
                         ModelStreamRecord::ToolArgs {
                             t0: n_t0,
                             dt: mut n_dt,
@@ -1595,7 +1613,6 @@ impl ModelAttemptBuilder {
                 records: coalesced,
             },
             starts,
-            self.terminal,
         )
     }
 }
@@ -1610,7 +1627,9 @@ fn is_terminal(event: &LanguageEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_ai_protocol::{AiError, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason};
+    use rsi_ai_protocol::{
+        AiError, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
+    };
 
     #[test]
     fn json_escaped_str_len_and_record_len_match_serde_json_exactly() {
@@ -1829,7 +1848,10 @@ mod tests {
         partial
             .append(&pages[0], MAXIMUM_MODEL_ATTEMPT_BYTES + 4096)
             .unwrap();
-        if pages[0].iter().any(|r| matches!(r, ModelLiveRecord::TextPart { more: true, .. })) {
+        if pages[0]
+            .iter()
+            .any(|r| matches!(r, ModelLiveRecord::TextPart { more: true, .. }))
+        {
             assert!(partial.prefix(2).is_err());
         }
     }
@@ -1988,7 +2010,7 @@ mod tests {
             .unwrap();
         let log = builder.finish(true).unwrap();
         // Adjacent runs coalesced into a single Text record plus 3 structural events.
-        assert_eq!(log.data.records.len(), 4);
+        assert_eq!(log.0.data.records.len(), 4);
         assert_eq!(
             log.events_after(&mut cursor)
                 .collect::<Result<Vec<_>>>()
@@ -2112,7 +2134,7 @@ mod tests {
         ];
         let log = ModelAttemptLog::from_events(tool_events.clone(), true).unwrap();
         assert_eq!(
-            log.extract_visible_text_and_reasoning().unwrap(),
+            log.extract_visible_text_and_reasoning(),
             ("Running tool.".into(), "plan step".into())
         );
         let wire = serde_json::to_vec(&log).unwrap();
@@ -2121,6 +2143,9 @@ mod tests {
             with_trusted_durable_decode(|| serde_json::from_slice(&wire).unwrap());
         assert_eq!(decoded, log);
         assert_eq!(trusted, log);
+        assert_eq!(trusted.first_output_ms(), Some(5));
+        assert_eq!(trusted.elapsed_ms(), 35);
+        assert_eq!(trusted.usage(), None);
         assert_eq!(
             decoded.events().collect::<Result<Vec<_>>>().unwrap(),
             tool_events
@@ -2128,6 +2153,10 @@ mod tests {
 
         // 2. Failed attempt with scheduled retry.
         let mut retry_builder = ModelAttemptBuilder::new();
+        let usage = TokenUsage::new(400, 0, Some(240), None, None).unwrap();
+        retry_builder
+            .push(10, &LanguageEvent::Usage { usage })
+            .unwrap();
         let err = AiError::new(
             ErrorKind::RateLimited,
             ErrorPhase::Stream,
@@ -2154,6 +2183,9 @@ mod tests {
             .unwrap();
         let retry_decoded: ModelAttemptLog =
             serde_json::from_slice(&serde_json::to_vec(&retry_log).unwrap()).unwrap();
+        assert_eq!(retry_decoded.first_output_ms(), None);
+        assert_eq!(retry_decoded.elapsed_ms(), 12);
+        assert_eq!(retry_decoded.usage(), Some(usage));
         assert_eq!(retry_decoded.scheduled_retry(), Some(&retry));
         assert!(!retry_decoded.retain_context());
     }

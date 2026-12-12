@@ -257,7 +257,13 @@ canonical-JSON byte re-serialization is used. In-process attempts share immutabl
 `Arc<ModelStreamRecord>` entries across prefix snapshots, and sealing a durable attempt
 coalesces adjacent same-`(kind, index)` runs into minimal packed records for Zstd-friendly
 UTF-8 storage. Readers preserve the original event index and elapsed time within its
-single settlement Fact. Cross-language consumers decode the typed JSON records directly.
+single settlement Fact. The attempt owns one immutable stream and its event
+index. Its final structural record owns the terminal event and elapsed time.
+Usage and the first nonempty output offset are available directly from packed
+records without replaying individual deltas. Text, reasoning and tool arguments
+all count as output. Visible answer and reasoning text are infallible projections
+of validated blocks in index order. Tool arguments remain outside both fields.
+Cross-language consumers decode the typed JSON records directly.
 
 The attempt builder checks stream grammar as events enter the accepted prefix.
 Sealing a local attempt reuses that validation. Deserializing an attempt checks

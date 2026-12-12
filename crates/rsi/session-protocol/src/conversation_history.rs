@@ -297,9 +297,7 @@ fn project_facts(
             } if purpose == ModelEventPurpose::Conversation => {
                 let effect_str = effect_id.as_str().to_owned();
                 settled_effects.push(effect_str.clone());
-                let (text, reasoning) = attempt
-                    .extract_visible_text_and_reasoning()
-                    .unwrap_or_default();
+                let (text, reasoning) = attempt.extract_visible_text_and_reasoning();
                 if !text.is_empty() || !reasoning.is_empty() {
                     entries.push(ConversationEntryView {
                         id: format!("assistant-{effect_str}"),

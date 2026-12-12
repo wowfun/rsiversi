@@ -1,11 +1,10 @@
 //! Ordered usage reduction without history retention or model execution.
 
 use rsi_agent_session_protocol::{
-    EffectId, ModelEventPurpose, OutputBudgetTable, SessionFact, SessionFactBody, TurnId,
+    EffectId, LanguageAttemptFact, LanguageAttemptStage, ModelAttemptLog, ModelEventPurpose,
+    OutputBudgetTable, SessionFact, SessionFactBody, TurnId,
 };
-use rsi_ai_protocol::{
-    LanguageEvent, ModelRef, PreparedLanguageSettings, ReasoningEffortId, TokenUsage,
-};
+use rsi_ai_protocol::{LanguageEvent, ModelRef, ReasoningEffortId, TokenUsage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -61,33 +60,26 @@ impl<'de> Deserialize<'de> for ContextUsage {
             finished_seq: u64,
         }
         let wire = Wire::deserialize(deserializer)?;
-        Self::new(
-            wire.description,
-            wire.max_output_tokens,
-            wire.input_tokens,
-            wire.finished_seq,
-        )
-        .map_err(serde::de::Error::custom)
+        let input_capacity_tokens = Self::capacity(&wire.description, wire.max_output_tokens)
+            .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            description: wire.description,
+            max_output_tokens: wire.max_output_tokens,
+            input_tokens: wire.input_tokens,
+            finished_seq: wire.finished_seq,
+            input_capacity_tokens,
+        })
     }
 }
 impl ContextUsage {
-    fn new(
-        description: rsi_ai_protocol::LanguageModelDescription,
+    fn capacity(
+        description: &rsi_ai_protocol::LanguageModelDescription,
         max_output_tokens: Option<u32>,
-        input_tokens: u64,
-        finished_seq: u64,
-    ) -> Result<Self, &'static str> {
-        let input_capacity_tokens = description
+    ) -> Result<u32, &'static str> {
+        description
             .profile()
             .input_capacity_tokens(max_output_tokens)
-            .map_err(|_| "invalid captured request output capacity")?;
-        Ok(Self {
-            description,
-            max_output_tokens,
-            input_tokens,
-            finished_seq,
-            input_capacity_tokens,
-        })
+            .map_err(|_| "invalid captured request output capacity")
     }
     pub fn description(&self) -> &rsi_ai_protocol::LanguageModelDescription {
         &self.description
@@ -161,10 +153,8 @@ struct OpenAttempt {
     effect: EffectId,
     model: ModelRef,
     config_generation: u64,
-    settings: Option<PreparedLanguageSettings>,
+    reasoning_effort: Option<ReasoningEffortId>,
     started_ms: Option<u64>,
-    first_token_ms: Option<u64>,
-    usage: Option<TokenUsage>,
     purpose: ModelEventPurpose,
     price_quote: Option<rsi_agent_session_protocol::PriceQuote>,
 }
@@ -207,175 +197,17 @@ impl MetricsReducer {
         if self.summary.through_seq.checked_add(1) != Some(fact.seq()) {
             return Err("metrics Fact sequence gap");
         }
-        if !matches!(
-            fact.body(),
-            SessionFactBody::ManualCompaction { .. }
-                | SessionFactBody::ModelIntent { .. }
-                | SessionFactBody::ModelStarted { .. }
-                | SessionFactBody::ModelAttemptSettled { .. }
-                | SessionFactBody::TurnTerminal { .. }
-                | SessionFactBody::TurnAccepted { .. }
-                | SessionFactBody::MessageTurnAccepted { .. }
-                | SessionFactBody::ImageRequested { .. }
-        ) {
-            self.summary.through_seq = fact.seq();
-            return Ok(());
+        if let Some(attempt) = fact.body().language_attempt() {
+            self.observe_attempt(attempt, fact)?;
+        } else {
+            self.observe_turn(fact)?;
         }
-        let mut next = self.clone();
-        next.apply(fact)?;
-        next.summary.through_seq = fact.seq();
-        *self = next;
+        self.summary.through_seq = fact.seq();
         Ok(())
     }
 
-    fn model_event(
-        &mut self,
-        turn_id: Option<&TurnId>,
-        effect_id: &EffectId,
-        purpose: ModelEventPurpose,
-        event: &LanguageEvent,
-        seq: u64,
-        timestamp_ms: u64,
-    ) -> Result<(), &'static str> {
-        let open = self.exact(turn_id, effect_id)?;
-        if open.purpose != purpose {
-            return Err("metrics model purpose mismatch");
-        }
-        if let LanguageEvent::ContentDelta { delta, .. } = event {
-            let text = match delta {
-                rsi_ai_protocol::ContentDelta::Text(text)
-                | rsi_ai_protocol::ContentDelta::Reasoning(text)
-                | rsi_ai_protocol::ContentDelta::ToolArguments(text) => text,
-            };
-            if !text.is_empty() {
-                open.first_token_ms.get_or_insert(timestamp_ms);
-            }
-        } else if let LanguageEvent::Usage { usage } = event {
-            if open.usage.replace(*usage).is_some() {
-                return Err("duplicate attempt usage");
-            }
-            let quote = open.price_quote.clone();
-            self.summary.configured_cost.usage(quote.as_ref(), *usage)?;
-            let first = self.summary.reported_attempts == 0;
-            self.summary.tokens = if first {
-                *usage
-            } else {
-                sum_token_usage(self.summary.tokens, *usage)?
-            };
-            self.summary.reported_attempts = add(self.summary.reported_attempts, 1)?;
-        } else if matches!(
-            event,
-            LanguageEvent::Finished { .. } | LanguageEvent::Failed { .. }
-        ) {
-            let open = self.open.take().expect("exact model attempt");
-            self.summary.timing.observe_attempt(&open, timestamp_ms)?;
-            let failed = matches!(event, LanguageEvent::Failed { .. });
-            if failed {
-                self.summary.failed_attempts = add(self.summary.failed_attempts, 1)?;
-            }
-            if !failed && open.purpose == ModelEventPurpose::Conversation {
-                self.summary.last_context = open
-                    .usage
-                    .zip(open.description)
-                    .map(|(usage, description)| {
-                        ContextUsage::new(
-                            description,
-                            self.output_budgets.cap(&open.model),
-                            usage.input_tokens(),
-                            seq,
-                        )
-                    })
-                    .transpose()?;
-            } else if !failed && open.purpose == ModelEventPurpose::ContextCompaction {
-                self.summary.last_context = None;
-            }
-            self.summary.last_attempt = Some(AttemptMetrics {
-                turn: open.turn,
-                effect: open.effect,
-                model: open.model,
-                config_generation: open.config_generation,
-                reasoning_effort: open
-                    .settings
-                    .and_then(|settings| settings.effective_reasoning_effort),
-                usage: open.usage,
-                elapsed_ms: open
-                    .started_ms
-                    .and_then(|start| timestamp_ms.checked_sub(start)),
-                failed,
-                terminal_seq: seq,
-            });
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_lines)] // One ordered reducer handles each stage of the same request.
-    fn apply(&mut self, fact: &SessionFact) -> Result<(), &'static str> {
-        use rsi_agent_session_protocol::{LanguageAttemptFact, LanguageAttemptStage as Stage};
-        if let Some(LanguageAttemptFact {
-            turn,
-            effect,
-            stage,
-        }) = fact.body().language_attempt()
-        {
-            match stage {
-                Stage::Prepared(snapshot, purpose, price_quote) => {
-                    if self
-                        .open
-                        .as_ref()
-                        .is_some_and(|previous| previous.turn.is_none())
-                    {
-                        self.open = None;
-                    }
-                    if self.open.is_some() {
-                        return Err("interleaved Session model attempts");
-                    }
-                    self.summary.attempts = add(self.summary.attempts, 1)?;
-                    self.summary.configured_cost.intent(price_quote)?;
-                    self.open = Some(OpenAttempt {
-                        description: rsi_ai_protocol::LanguageModelDescription::from_snapshot(
-                            snapshot,
-                        )
-                        .ok(),
-                        price_quote: price_quote.cloned(),
-                        turn: turn.cloned(),
-                        effect: effect.clone(),
-                        model: ModelRef::new(&snapshot.deployment_id, &snapshot.model)
-                            .map_err(|_| "invalid prepared model")?,
-                        config_generation: snapshot.config_generation,
-                        settings: snapshot.language_settings.clone(),
-                        started_ms: None,
-                        first_token_ms: None,
-                        usage: None,
-                        purpose,
-                    });
-                }
-                Stage::Started => {
-                    let open = self.exact(turn, effect)?;
-                    if open.started_ms.replace(fact.timestamp_ms()).is_some() {
-                        return Err("duplicate model start");
-                    }
-                }
-                Stage::Settled(attempt, purpose) => {
-                    let start = self
-                        .exact(turn, effect)?
-                        .started_ms
-                        .unwrap_or(fact.timestamp_ms());
-                    for item in attempt.events() {
-                        let (elapsed, event) =
-                            item.map_err(|_| "invalid model attempt evidence")?;
-                        self.model_event(
-                            turn,
-                            effect,
-                            purpose,
-                            &event,
-                            fact.seq(),
-                            start.saturating_add(elapsed),
-                        )?;
-                    }
-                }
-            }
-            return Ok(());
-        }
+    fn observe_turn(&mut self, fact: &SessionFact) -> Result<(), &'static str> {
+        let timing = &mut self.summary.timing;
         match fact.body() {
             SessionFactBody::TurnAccepted { turn_id, .. }
             | SessionFactBody::MessageTurnAccepted { turn_id, .. }
@@ -384,12 +216,20 @@ impl MetricsReducer {
                     if self.turn_starts.len() == rsi_agent_session_protocol::MAXIMUM_LIVE_TURNS {
                         return Err("too many nonterminal Turns in Session timing");
                     }
-                    self.summary.timing.turns = add(self.summary.timing.turns, 1)?;
+                    timing.turns = add(timing.turns, 1)?;
                     self.turn_starts
                         .insert(turn_id.clone(), fact.timestamp_ms());
                 }
             }
             SessionFactBody::TurnTerminal { turn_id, .. } => {
+                if let Some(&start) = self.turn_starts.get(turn_id) {
+                    if let Some(elapsed) = fact.timestamp_ms().checked_sub(start) {
+                        let total = add(timing.total_ms, elapsed)?;
+                        timing.timed_turns = add(timing.timed_turns, 1)?;
+                        timing.total_ms = total;
+                    }
+                    self.turn_starts.remove(turn_id);
+                }
                 if self
                     .open
                     .as_ref()
@@ -397,14 +237,61 @@ impl MetricsReducer {
                 {
                     self.open = None;
                 }
-                if let Some(start) = self.turn_starts.remove(turn_id)
-                    && let Some(elapsed) = fact.timestamp_ms().checked_sub(start)
-                {
-                    self.summary.timing.timed_turns = add(self.summary.timing.timed_turns, 1)?;
-                    self.summary.timing.total_ms = add(self.summary.timing.total_ms, elapsed)?;
-                }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn observe_attempt(
+        &mut self,
+        LanguageAttemptFact {
+            turn,
+            effect,
+            stage,
+        }: LanguageAttemptFact<'_>,
+        fact: &SessionFact,
+    ) -> Result<(), &'static str> {
+        use LanguageAttemptStage as Stage;
+        match stage {
+            Stage::Prepared(snapshot, purpose, price_quote) => {
+                if self.open.as_ref().is_some_and(|open| open.turn.is_some()) {
+                    return Err("interleaved Session model attempts");
+                }
+                let attempts = add(self.summary.attempts, 1)?;
+                let model = ModelRef::new(&snapshot.deployment_id, &snapshot.model)
+                    .map_err(|_| "invalid prepared model")?;
+                self.summary.configured_cost.intent(price_quote)?;
+                self.summary.attempts = attempts;
+                self.open = Some(OpenAttempt {
+                    description: rsi_ai_protocol::LanguageModelDescription::from_snapshot(snapshot)
+                        .ok(),
+                    price_quote: price_quote.cloned(),
+                    turn: turn.cloned(),
+                    effect: effect.clone(),
+                    model,
+                    config_generation: snapshot.config_generation,
+                    reasoning_effort: snapshot
+                        .language_settings
+                        .as_ref()
+                        .and_then(|settings| settings.effective_reasoning_effort.clone()),
+                    started_ms: None,
+                    purpose,
+                });
+            }
+            Stage::Started => {
+                let open = self.exact(turn, effect)?;
+                if open.started_ms.is_some() {
+                    return Err("duplicate model start");
+                }
+                open.started_ms = Some(fact.timestamp_ms());
+            }
+            Stage::Settled(attempt, purpose) => {
+                if self.exact(turn, effect)?.purpose != purpose {
+                    return Err("metrics model purpose mismatch");
+                }
+                self.settle(attempt, fact.seq())?;
+            }
         }
         Ok(())
     }
@@ -419,26 +306,93 @@ impl MetricsReducer {
             .filter(|open| open.turn.as_ref() == turn && &open.effect == effect)
             .ok_or("model event has no matching metrics intent")
     }
+
+    fn settle(&mut self, attempt: &ModelAttemptLog, seq: u64) -> Result<(), &'static str> {
+        let open = self.open.as_ref().expect("matched attempt");
+        let summary = &mut self.summary;
+        let failed = matches!(attempt.terminal(), LanguageEvent::Failed { .. });
+        let usage = attempt.usage();
+        // Preserve the representable interval when the recorded wall clock saturates.
+        let elapsed_ms = open
+            .started_ms
+            .map(|start| attempt.elapsed_ms().min(u64::MAX - start));
+        let mut timing = summary.timing.clone();
+        if let Some(elapsed) = elapsed_ms {
+            timing.observe_attempt(elapsed, attempt.first_output_ms(), usage)?;
+        }
+        let failed_attempts = add(summary.failed_attempts, u64::from(failed))?;
+        let mut context = None;
+        if let Some(usage) = usage {
+            let reported = add(summary.reported_attempts, 1)?;
+            let tokens = if summary.reported_attempts == 0 {
+                usage
+            } else {
+                sum_token_usage(summary.tokens, usage)?
+            };
+            if !failed
+                && open.purpose == ModelEventPurpose::Conversation
+                && let Some(description) = &open.description
+            {
+                let cap = self.output_budgets.cap(&open.model);
+                context = Some((
+                    usage.input_tokens(),
+                    cap,
+                    ContextUsage::capacity(description, cap)?,
+                ));
+            }
+            summary
+                .configured_cost
+                .usage(open.price_quote.as_ref(), usage)?;
+            summary.tokens = tokens;
+            summary.reported_attempts = reported;
+        }
+
+        let open = self.open.take().expect("matched attempt");
+        summary.timing = timing;
+        summary.failed_attempts = failed_attempts;
+        if !failed {
+            summary.last_context = context.zip(open.description).map(
+                |((input_tokens, max_output_tokens, input_capacity_tokens), description)| {
+                    ContextUsage {
+                        description,
+                        max_output_tokens,
+                        input_tokens,
+                        input_capacity_tokens,
+                        finished_seq: seq,
+                    }
+                },
+            );
+        }
+        summary.last_attempt = Some(AttemptMetrics {
+            turn: open.turn,
+            effect: open.effect,
+            model: open.model,
+            config_generation: open.config_generation,
+            reasoning_effort: open.reasoning_effort,
+            usage,
+            elapsed_ms,
+            failed,
+            terminal_seq: seq,
+        });
+        Ok(())
+    }
 }
 
 impl SessionTiming {
-    fn observe_attempt(&mut self, open: &OpenAttempt, end: u64) -> Result<(), &'static str> {
-        let Some(start) = open.started_ms else {
-            return Ok(());
-        };
-        let Some(elapsed) = end.checked_sub(start) else {
-            return Ok(());
-        };
+    fn observe_attempt(
+        &mut self,
+        elapsed: u64,
+        first_output_ms: Option<u64>,
+        usage: Option<TokenUsage>,
+    ) -> Result<(), &'static str> {
         self.timed_attempts = add(self.timed_attempts, 1)?;
         self.model_ms = add(self.model_ms, elapsed)?;
-        if let Some(first) = open
-            .first_token_ms
-            .filter(|first| *first >= start && *first <= end)
-        {
+        if let Some(first) = first_output_ms {
+            let first = first.min(elapsed);
             self.first_token_attempts = add(self.first_token_attempts, 1)?;
-            self.first_token_ms = add(self.first_token_ms, first - start)?;
-            if let Some(usage) = open.usage.filter(|_| end > first) {
-                self.decode_ms = add(self.decode_ms, end - first)?;
+            self.first_token_ms = add(self.first_token_ms, first)?;
+            if let Some(usage) = usage.filter(|_| elapsed > first) {
+                self.decode_ms = add(self.decode_ms, elapsed - first)?;
                 self.decode_output_tokens = add(self.decode_output_tokens, usage.output_tokens())?;
             }
         }

@@ -92,19 +92,12 @@ impl RequestPresentation {
                         explanation: error.safe_summary().into(),
                     }));
                 }
-                for (elapsed, event) in attempt.events().flatten() {
-                    match event {
-                        LanguageEvent::Usage { usage } => self.usage = Some(usage),
-                        LanguageEvent::Finished { .. } | LanguageEvent::Failed { .. } => {
-                            self.elapsed_ms = Some(elapsed);
-                            self.terminal = Some((
-                                fact.timestamp_ms(),
-                                matches!(event, LanguageEvent::Failed { .. }),
-                            ));
-                        }
-                        _ => {}
-                    }
-                }
+                self.usage = attempt.usage();
+                self.elapsed_ms = Some(attempt.elapsed_ms());
+                self.terminal = Some((
+                    fact.timestamp_ms(),
+                    matches!(attempt.terminal(), LanguageEvent::Failed { .. }),
+                ));
             }
         }
     }

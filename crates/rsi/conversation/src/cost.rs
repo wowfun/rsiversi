@@ -85,36 +85,43 @@ impl ConfiguredCost {
         let Some(quote) = quote else {
             return Ok(());
         };
-        self.missing_usage = self
+        let outstanding = self
             .missing_usage
             .checked_sub(1)
             .ok_or("cost usage lacks an intent")?;
         match quote.cost_nanos(usage) {
-            Ok(nanos) => {
-                if let Some(total) = self
-                    .totals
-                    .iter_mut()
-                    .find(|total| total.currency == quote.currency())
-                {
-                    let Some(sum) = total.nanos.checked_add(nanos) else {
-                        return increment(&mut self.overflow);
-                    };
-                    total.nanos = sum;
-                } else {
+            Ok(nanos) => match self
+                .totals
+                .binary_search_by(|row| row.currency.as_str().cmp(quote.currency()))
+            {
+                Ok(index) => {
+                    let total = &mut self.totals[index];
+                    if let Some(sum) = total.nanos.checked_add(nanos) {
+                        increment(&mut self.priced_attempts)?;
+                        total.nanos = sum;
+                    } else {
+                        increment(&mut self.overflow)?;
+                    }
+                }
+                Err(index) => {
                     if self.totals.len() == 8 {
                         return Err("cost exceeds eight currencies");
                     }
-                    self.totals.push(CurrencyCost {
-                        currency: quote.currency().into(),
-                        nanos,
-                    });
-                    self.totals.sort_by(|a, b| a.currency.cmp(&b.currency));
+                    increment(&mut self.priced_attempts)?;
+                    self.totals.insert(
+                        index,
+                        CurrencyCost {
+                            currency: quote.currency().into(),
+                            nanos,
+                        },
+                    );
                 }
-                increment(&mut self.priced_attempts)
-            }
-            Err(PriceError::MissingBreakdown) => increment(&mut self.missing_breakdown),
-            Err(PriceError::Overflow) => increment(&mut self.overflow),
+            },
+            Err(PriceError::MissingBreakdown) => increment(&mut self.missing_breakdown)?,
+            Err(PriceError::Overflow) => increment(&mut self.overflow)?,
         }
+        self.missing_usage = outstanding;
+        Ok(())
     }
     pub(crate) fn validate(&self, attempts: u64) -> Result<(), &'static str> {
         if self.totals.len() > 8

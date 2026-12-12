@@ -29,8 +29,11 @@ the same positions. Input indices cover the full preparation Fact.
 Assistant source fields address the ordered text, reasoning or Tool-argument
 deltas of one ModelAttemptSettled Fact. Field windows stream the compact log and
 retain only the requested UTF-8 window. Request and metric reducers read usage
-and terminal timing from that same attempt; one settlement advances the Fact
-cursor once, irrespective of its original fragment count.
+and terminal timing from that same packed attempt. One settlement advances
+the Fact cursor once, irrespective of its original fragment count. Failed
+attempts contribute any usage that was reported. A missing start excludes
+the attempt from Session timing. Invalid transitions and arithmetic overflow
+leave the previous counters, open request and cursor intact.
 
 Metrics reduction receives the Session-frozen exact-model output budget table.
 Each last-context observation binds its reported input to the prepared profile
