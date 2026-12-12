@@ -1,3 +1,4 @@
+import { icon } from "../../primitives/icon.ts";
 import { sandboxLabels, t } from "../../kernel/i18n.ts";
 import type { ProjectedPermission, SessionObservations } from "../../models/session-observations.ts";
 import type { CommandRevisionWire } from "../../models/session-store.ts";
@@ -30,6 +31,8 @@ export function createPermissionPresets(
   button.dataset.action = "permission-options";
   button.setAttribute("aria-haspopup", "menu");
   button.hidden = true;
+  const caption = doc.createElement("span");
+  const chevron = icon(doc, "chevron-down");
   const menu = doc.createElement("div");
   menu.className = "rsi-permission-menu";
   menu.popover = "auto";
@@ -89,8 +92,12 @@ export function createPermissionPresets(
     const {sandbox, preset, approval} = current.value;
     const owner = session?.owner.getSnapshot();
     const selected = t(sandboxLabels[sandbox]);
-    button.dataset.permission = sandbox;
-    button.textContent = selected;
+    if (button.dataset.permission !== sandbox) {
+      button.dataset.permission = sandbox;
+      const glyph = sandbox === "read-only" ? "eye" : sandbox === "danger-full-access" ? "shield-alert" : "shield";
+      button.replaceChildren(icon(doc, glyph), caption, chevron);
+    }
+    caption.textContent = selected;
     button.setAttribute("aria-label", t("composer.permissions") + " · " + selected);
     button.title = owner === false ? t("composer.permission.readOnlyOwner") : selected;
     button.disabled = saving !== undefined || owner === false;

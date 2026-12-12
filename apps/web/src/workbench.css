@@ -105,7 +105,6 @@
   --rsi-text-muted: light-dark(#61666b, #cfd3d6);
   --rsi-text-tertiary: light-dark(rgb(145, 151, 157), rgb(151, 157, 166));
   --rsi-hover-bg: light-dark(rgb(38 49 72 / 6%), rgb(255 255 255 / 8%));
-  --rsi-placeholder: light-dark(rgb(173, 178, 184), rgb(129, 133, 140));
   --rsi-accent: light-dark(#315eaf, #7aaaff);
   --rsi-accent-fg: light-dark(#fff, #151517);
   --rsi-danger: light-dark(#a51e26, #ff8080);
@@ -1654,6 +1653,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   /* Composite the overlapping translucent shadows together on the blank canvas. */
   will-change: transform;
 }
+@media (pointer: fine) {
+  .rsi-new-conversation .rsi-composer { gap: 12px; }
+  .rsi-new-conversation .rsi-composer-input { min-height: 52px; }
+}
 @media (max-height: 450px) {
   .rsi-new-conversation .rsi-composer { position: sticky; bottom: 0; }
 }
@@ -1822,7 +1825,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   box-shadow: var(--rsi-elevation-soft);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 /* Composer statistics and the shared, on-demand token breakdown. */
@@ -1930,11 +1933,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   resize: vertical;
 }
 @supports (field-sizing: content) {
-  .rsi-composer-input { field-sizing: content; resize: none; }
+  .rsi-composer-input { field-sizing: content; min-height: 40px; resize: none; }
 }
 .rsi-attachments:empty, .rsi-upload-status:empty { display: none; }
 .rsi-upload-status { color: var(--rsi-text-muted); }
-.rsi-composer-input::placeholder { color: var(--rsi-placeholder); opacity: 1; }
+.rsi-composer-input::placeholder { color: var(--rsi-text-muted); opacity: 1; }
 .rsi-composer-icon {
   display: inline-grid;
   place-items: center;
@@ -1950,17 +1953,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-send { background: light-dark(rgb(65, 118, 230), rgb(122, 170, 255)); color: #fff; }
 .rsi-send:disabled { opacity: 0.4; cursor: default; }
-.rsi-composer-bar .rsi-permission-trigger {
-  anchor-name: --permission-trigger;
-  padding-inline: 4px;
-  font-size: 13px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--rsi-text-muted);
-}
-.rsi-permission-trigger::after { content: "⌄"; margin-inline-start: 5px; }
+.rsi-permission-trigger { anchor-name: --permission-trigger; }
 .rsi-composer-bar .rsi-composer-group { flex-wrap: nowrap; min-width: 0; }
+.rsi-composer-bar .rsi-composer-group:empty { display: none; }
 .rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; }
 
 .rsi-composer:has(.rsi-composer-input:focus-visible) {
@@ -1969,13 +1964,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-composer-input:focus-visible { outline: none; }
 
-.rsi-model-trigger {
-  anchor-name: --model-trigger;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: min(45vw, 24ch);
-}
+.rsi-model-trigger { anchor-name: --model-trigger; max-width: 24ch; }
 .rsi-model-menu {
   position: fixed;
   inset: auto auto 20vh max(12px, calc(50vw - 160px));
@@ -2092,22 +2081,42 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 6px;
   flex-wrap: nowrap;
 }
-.rsi-composer-bar .rsi-btn-ghost {
-  padding-block: 2px;
+.rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
   min-height: 28px;
-}
-.rsi-composer-bar .rsi-model-trigger {
+  padding: 2px 4px;
   color: var(--rsi-text-muted);
   font-size: 13px;
   font-weight: 500;
 }
+.rsi-composer-bar [data-permission="danger-full-access"] { color: var(--rsi-danger); }
+.rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger) > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger) > svg:first-child,
+.rsi-model-trigger[data-action="configure-models"] > svg { display: none; }
+.rsi-composer-bar [data-icon="chevron-down"] { width: 12px; height: 12px; }
+.rsi-composer-bar button:has(+ :popover-open) [data-icon="chevron-down"] { transform: rotate(180deg); }
 
-@container (max-width: 30rem) {
-  .rsi-composer-bar .rsi-model-trigger {
-    font-size: 13px;
-    max-width: 32cqw;
-    padding-inline: 4px;
+@container (max-width: 460px) {
+  .rsi-composer-bar:has(.rsi-permission-trigger:not([hidden])) :is(.rsi-permission-trigger, [data-action="model-options"]) {
+    flex: none;
+    & > svg:first-child { display: block; }
+    & > span { display: none; }
   }
+}
+@media (pointer: coarse) {
+  .rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger, .rsi-composer-icon, .rsi-context-meter-pill, .rsi-btn) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .rsi-composer-input { min-height: 44px; }
 }
 
 .rsi-attachments {

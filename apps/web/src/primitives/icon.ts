@@ -40,6 +40,7 @@ export type WorkbenchIcon =
   | "system"
   | "models"
   | "shield"
+  | "shield-alert"
   | "presets"
   | "remote"
   | "chevron-down"
@@ -65,6 +66,8 @@ interface IconDef {
 }
 
 const NS = "http://www.w3.org/2000/svg";
+
+const shieldOutline: SvgNodeSpec = ["path", "M12 2 4 5v6c0 5.5 3.6 9 8 11 4.4-2 8-5.5 8-11V5Z"];
 
 const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
   split: {
@@ -113,7 +116,11 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
   },
   shield: {
     viewBox: "0 0 24 24",
-    nodes: [["path", "M12 2 4 5v6c0 5.5 3.6 9 8 11 4.4-2 8-5.5 8-11V5Z"]],
+    nodes: [shieldOutline],
+  },
+  "shield-alert": {
+    viewBox: "0 0 24 24",
+    nodes: [shieldOutline, ["path", "M12 7v5m0 3v.1"]],
   },
   models: {
     viewBox: "0 0 24 24",

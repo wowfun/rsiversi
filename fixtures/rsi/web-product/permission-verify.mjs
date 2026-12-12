@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {access, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
+import {chromium, firefox} from 'playwright';
+import {browserNames} from './task-checks.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
@@ -59,8 +60,9 @@ async function createFile(sessionId, name, allowed) {
 
 try {
   service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,foregroundHost:true});
-  browser = await chromium.launch(launchBrowserOptions());
-  const context = await browser.newContext({locale:'en-US',viewport:{width:1440,height:900},reducedMotion:'reduce'});
+  const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
+  browser = await {chromium,firefox}[engine].launch(launchBrowserOptions());
+  const context = await browser.newContext({locale:'en-US',hasTouch:true,viewport:{width:1440,height:900},reducedMotion:'reduce'});
   context.setDefaultTimeout(15_000);
   context.on('page', tab => tab.on('pageerror', error => errors.push(error.name)));
   page = await context.newPage();
@@ -82,8 +84,50 @@ try {
   await other.waitFor();
   assert.equal(await other.inputValue(),initial);
 
-  await page.setViewportSize({width:390,height:844});
+  async function hintContrast() {
+    const contrast = await page.locator('textarea[name="prompt"]').evaluate(input => {
+      function luminance(color) {
+        const [r,g,b] = color.match(/\d+/g).map(channel => {
+          const c = Number(channel)/255;
+          return c <= 0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4;
+        });
+        return 0.2126*r + 0.7152*g + 0.0722*b;
+      }
+      const fg = luminance(getComputedStyle(input,'::placeholder').color);
+      const bg = luminance(getComputedStyle(input.closest('.rsi-composer')).backgroundColor);
+      return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05);
+    });
+    assert.ok(contrast >= 4.5,String(contrast));
+    return contrast;
+  }
+  const compact = [];
+  const model = page.locator('[data-action=model-options]');
+  const bar = page.locator('.rsi-composer-bar');
+  const controls = ['attach-file', 'permission-options', 'model-options', 'send-prompt'];
+  for (const width of [320,390]) {
+    await page.setViewportSize({width,height:844});
+    const row = await bar.evaluate((el, actions) => actions.map(action => {
+      const b = el.querySelector('[data-action="' + action + '"]');
+      const {x,y,width,height} = b.getBoundingClientRect();
+      return {action,x,y,width,height};
+    }),controls);
+    assert.ok(row.every(b => b.width >= 44 && b.height >= 44 && b.x >= 0 &&
+      b.x + b.width <= width && Math.abs(b.y - row[0].y) <= 1),JSON.stringify(row));
+    assert.equal(await bar.evaluate(el => el.scrollWidth <= el.clientWidth),true);
+    assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Workspace Write');
+    assert.ok((await model.getAttribute('aria-label')).includes(await model.textContent()));
+    await trigger.locator('[data-icon=shield]').waitFor();
+    await model.locator('[data-icon=models]').waitFor();
+    compact.push({width,row});
+    await page.screenshot({path:join(report,'composer-' + width + '.png')});
+  }
+  const light = await hintContrast();
+  await model.press('Enter');
+  await page.locator('.rsi-model-menu:popover-open').waitFor();
+  await page.keyboard.press('Escape');
+  assert.ok(await model.evaluate(el => document.activeElement === el));
   await page.emulateMedia({colorScheme:'dark'});
+  const dark = await hintContrast();
   await trigger.press('Enter');
   const option = page.locator(permission('workspace-write'));
   await waitUntil(() => option.evaluate(el => document.activeElement === el),'current permission focused');
@@ -102,6 +146,8 @@ try {
   await page.screenshot({path:join(report,'permission-menu.png')});
   await page.locator(permission('read-only')).click();
   await selected(page,'read-only');
+  await trigger.locator('[data-icon=eye]').waitFor();
+  assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Read Only');
   assert.equal(await prompt.inputValue(),'');
   await trigger.click();
   await page.locator(permission('workspace-write')).click();
@@ -150,6 +196,12 @@ try {
   if (await group.getAttribute('aria-expanded') === 'false') await group.click();
   await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
   await selected(page,'danger-full-access');
+  await page.setViewportSize({width:390,height:844});
+  await trigger.locator('[data-icon=shield-alert]').waitFor();
+  assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Full access');
+  await page.screenshot({path:join(report,'composer-restored.png')});
+  await page.setViewportSize({width:1440,height:900});
+  assert.equal(await trigger.innerText(),'Full access');
   const meter = page.locator('[data-context-meter]');
   if (await meter.getAttribute('aria-expanded') === 'false') await meter.click();
   await page.locator('[data-session-sandbox=danger-full-access]').waitFor();
@@ -159,7 +211,7 @@ try {
   await selected(page,'read-only');
   assert.deepEqual(errors,[]);
   await writeFile(join(report,'result.json'),JSON.stringify({
-    platform:process.platform,browser:browser.version(),initial,restored:'danger-full-access',
+    platform:process.platform,engine,browser:browser.version(),compact,contrast:{light,dark},initial,restored:'danger-full-access',
     newSession:'read-only',cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
   },null,2));
 } catch (error) {

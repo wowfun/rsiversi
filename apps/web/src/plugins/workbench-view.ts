@@ -360,6 +360,8 @@ export function mountWorkbenchApp(
   const modelButton = doc.createElement("button");
   modelButton.type = "button";
   modelButton.className = "rsi-btn-ghost rsi-model-trigger";
+  const modelCaption = doc.createElement("span");
+  modelButton.append(icon(doc, "models"), modelCaption, icon(doc, "chevron-down"));
   modelButton.dataset.action = "model-options";
   modelButton.popoverTargetElement = modelMenu;
   const modelFields = [effortSelect, scopeSelect].map(select => {
@@ -1805,11 +1807,13 @@ export function mountWorkbenchApp(
       if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
       modelButton.popoverTargetElement = null;
       modelButton.dataset.action = "configure-models";
-      modelButton.textContent = modelButton.title = t("composer.model.configure");
+      modelCaption.textContent = modelButton.title = t("composer.model.configure");
+      modelButton.removeAttribute("aria-label");
     } else {
       modelButton.popoverTargetElement = modelMenu;
       modelButton.dataset.action = "model-options";
-      modelButton.textContent = unavailable === null && effectiveSelection ? effectiveSelection.model.model : t("composer.model.choose");
+      modelCaption.textContent = unavailable === null && effectiveSelection ? effectiveSelection.model.model : t("composer.model.choose");
+      modelButton.setAttribute("aria-label", t("composer.model.label") + " · " + modelCaption.textContent);
       modelButton.title = activeRouteKey || t("composer.model.choose");
       if (!open) return;
       modelStatus.textContent = unavailable ?? (empty ? t("composer.model.empty") : "");

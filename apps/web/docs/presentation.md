@@ -172,11 +172,18 @@ least 16 pixels of side clearance. Chat text sits 16 pixels inside each edge
 of the composer, allowing space for the scrollbar. With a docked Session
 panel the column shifts only as far as needed to clear the panel. The reply,
 composer, statistics and width handles follow the same horizontal position.
-The composer carries the keyboard focus ring. Its
-model button displays the current selection and opens the model, reasoning
-effort and scope controls together.
+The composer carries the keyboard focus ring. Its input hints at commands
+and file mentions with a contrast ratio of at least 4.5 to 1 against the
+composer in each built-in theme. The model button opens the model, reasoning effort and
+scope controls together. A narrow composer with a Session permission choice
+shows distinct permission and model icons with chevrons, keeping the full
+selection in each accessible name. Read-only, workspace write and full access
+remain visually distinguishable. The model setup action retains its visible
+label. Wide composers show both names.
 
 A new conversation centers the workspace and composer in the same column.
+The initial editor keeps room for two lines on desktop. An active conversation
+can use a shorter composer until the input grows.
 The blank composer paints its rounded edge, shadows and contents as one surface.
 Its keyboard focus ring and menus remain visible beyond that edge.
 Devices with configuration access can choose an Agent preset beside the
@@ -236,6 +243,7 @@ receives focus when the menu opens. Escape returns focus to the button. Opening
 an inspector moves focus inside it and closing it returns focus to the button.
 At 390 pixels the idle composer keeps attachment,
 the selected permission mode, model selection and Send on one row.
+Each control offers a 44 pixel touch target.
 The permission control and the installed `/permission` suggestion share one
 chooser for the current [Session policy](../../../crates/rsi-agent/permission/README.md).
 The control appears only with the Session projection. The menu creates
