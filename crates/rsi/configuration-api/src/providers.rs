@@ -76,6 +76,8 @@ impl ProvidersSnapshot {
 /// Exact managed-provider wire operations.
 #[derive(Clone, Copy, Debug)]
 pub enum ProvidersOperation {
+    /// Explicit account status for a saved deployment.
+    Quota,
     /// Explicit provider model-list request; no configuration is persisted.
     Discover,
     /// Read current desired/applied state.
@@ -94,6 +96,7 @@ impl ProvidersOperation {
             id: OperationId::new(
                 "providers",
                 match self {
+                    Self::Quota => "quota",
                     Self::Discover => "discover",
                     Self::Read => "read",
                     Self::Replace => "replace",
@@ -104,15 +107,19 @@ impl ProvidersOperation {
             access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect: match self {
-                Self::Read | Self::Discover => OperationEffect::Read,
+                Self::Read | Self::Discover | Self::Quota => OperationEffect::Read,
                 Self::Replace => OperationEffect::Mutation,
             },
             encoding: RequestEncoding::Json,
-            maximum_request_bytes: 2 * 1024 * 1024,
-            maximum_response_bytes: if matches!(self, Self::Discover) {
-                rsi_ai_protocol::MAX_DISCOVERY_BYTES
+            maximum_request_bytes: if matches!(self, Self::Quota) {
+                1024
             } else {
                 2 * 1024 * 1024
+            },
+            maximum_response_bytes: match self {
+                Self::Discover => rsi_ai_protocol::MAX_DISCOVERY_BYTES,
+                Self::Quota => 32 * 1024,
+                _ => 2 * 1024 * 1024,
             },
         }
     }
@@ -142,9 +149,12 @@ impl ManagedProvidersClient {
             Ok(value) => value,
             Err(never) => match never {},
         };
-        value.validate().map_err(|error| match operation {
-            ProvidersOperation::Read | ProvidersOperation::Discover => error,
-            ProvidersOperation::Replace => ApiError::OutcomeUnknown,
+        value.validate().map_err(|error| {
+            if matches!(operation, ProvidersOperation::Replace) {
+                ApiError::OutcomeUnknown
+            } else {
+                error
+            }
         })?;
         Ok(value)
     }

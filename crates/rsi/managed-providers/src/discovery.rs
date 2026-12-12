@@ -1,4 +1,5 @@
 use super::{ApiError, Arc, CallOrigin, ManagedProviders, ProviderKind, Result, Semaphore};
+use rsi_ai_protocol::ProviderQuota;
 use rsi_ai_transport::HttpTransport;
 use rsi_configuration_api::{DiscoveryRequest, DiscoverySnapshot};
 use rsi_credentials_protocol::{
@@ -37,13 +38,6 @@ impl Discovery {
         request: DiscoveryRequest,
         supplied: Option<rsi_credentials_protocol::SecretValue>,
     ) -> Result<DiscoverySnapshot> {
-        if self.stop.is_cancelled() {
-            return Err(ApiError::ShuttingDown);
-        }
-        let _permit = self.slots.try_acquire().map_err(|error| match error {
-            tokio::sync::TryAcquireError::Closed => ApiError::ShuttingDown,
-            tokio::sync::TryAcquireError::NoPermits => ApiError::Capacity,
-        })?;
         let work = async {
             let reference = CredentialRef::new(request.provider.owner(), &request.slot)
                 .map_err(|_| ApiError::Invalid("invalid discovery credential".into()))?;
@@ -74,10 +68,38 @@ impl Discovery {
             .map_err(|error| provider_error(&error))?;
             Ok(DiscoverySnapshot { request, models })
         };
+        self.admit(work).await?.unwrap_or_else(|| {
+            Err(ApiError::Backend(
+                "Model discovery timed out; retry or enter a model manually".into(),
+            ))
+        })
+    }
+
+    async fn admit<T>(&self, work: impl Future<Output = T>) -> Result<Option<T>> {
+        if self.stop.is_cancelled() {
+            return Err(ApiError::ShuttingDown);
+        }
+        let _permit = self.slots.try_acquire().map_err(|error| match error {
+            tokio::sync::TryAcquireError::Closed => ApiError::ShuttingDown,
+            tokio::sync::TryAcquireError::NoPermits => ApiError::Capacity,
+        })?;
         tokio::select! { biased;
             () = self.stop.cancelled() => Err(ApiError::ShuttingDown),
-            result = tokio::time::timeout(std::time::Duration::from_secs(30), work) => result.unwrap_or_else(|_| Err(ApiError::Backend("Model discovery timed out; retry or enter a model manually".into()))),
+            result = tokio::time::timeout(std::time::Duration::from_secs(30), work) => Ok(result.ok()),
         }
+    }
+
+    async fn quota(&self, endpoint: &str, reference: &CredentialRef) -> Result<ProviderQuota> {
+        let check = async {
+            let Ok(saved) = self.credentials.resolve(reference).await else {
+                return ProviderQuota::Unavailable;
+            };
+            rsi_ai_deepseek::quota(self.transport.as_ref(), endpoint, &saved.secret).await
+        };
+        Ok(self
+            .admit(check)
+            .await?
+            .unwrap_or(ProviderQuota::Unavailable))
     }
 }
 fn credential_error(error: &CredentialsError) -> ApiError {
@@ -105,6 +127,47 @@ fn provider_error(error: &rsi_ai_protocol::AiError) -> ApiError {
     }
 }
 impl ManagedProviders {
+    pub(super) async fn quota(
+        &self,
+        origin: &CallOrigin,
+        deployment: &str,
+        expected: &str,
+    ) -> Result<ProviderQuota> {
+        let _lease = self.access.admit(origin)?;
+        self.domain
+            .ensure_available()
+            .map_err(rsi_storage_domain::storage_error)?;
+        let (endpoint, reference) = {
+            let state = self.state.lock().expect("managed providers state poisoned");
+            if state.document.revision.to_string() != expected {
+                return Err(ApiError::Invalid(
+                    "provider revision conflict; refresh configuration".into(),
+                ));
+            }
+            let entry = state
+                .document
+                .deployments
+                .iter()
+                .find(|entry| entry.config["deployment"].as_str() == Some(deployment))
+                .ok_or_else(|| ApiError::Invalid("unknown deployment".into()))?;
+            if entry.provider != ProviderKind::Deepseek {
+                return Ok(ProviderQuota::Unsupported);
+            }
+            let endpoint = entry.config["endpoint"]
+                .as_str()
+                .ok_or(ApiError::Unavailable)?;
+            let slot = entry.config["credential"]["slot"]
+                .as_str()
+                .ok_or(ApiError::Unavailable)?;
+            let reference = CredentialRef {
+                owner: entry.provider.owner().into(),
+                slot: slot.into(),
+            };
+            (endpoint.to_owned(), reference)
+        };
+        self.discovery.quota(&endpoint, &reference).await
+    }
+
     /// Discovers with a transient key without saving credentials or configuration.
     pub async fn discover_with_secret(
         &self,
@@ -216,6 +279,19 @@ mod tests {
             endpoint: "https://mock.invalid".into(),
             slot: "default".into(),
         }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn quota_timeout_cancels_transport_and_never_synthesizes_zero() {
+        let transport = Arc::new(Pending::default());
+        let service = Discovery::new(Arc::new(Credentials), transport.clone());
+        let reference = CredentialRef::new(ProviderKind::Deepseek.owner(), "default").unwrap();
+        let result = service
+            .quota("https://example.invalid", &reference)
+            .await
+            .unwrap();
+        assert!(matches!(result, ProviderQuota::Unavailable));
+        assert!(transport.0.lock().unwrap()[0].is_cancelled());
+        assert_eq!(service.slots.available_permits(), 2);
     }
     #[test]
     fn credential_failures_separate_bad_setup_from_temporary_backend_failure() {

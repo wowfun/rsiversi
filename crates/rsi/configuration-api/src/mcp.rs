@@ -20,6 +20,12 @@ pub enum McpOperation {
     CredentialSet,
     /// One explicit secret removal.
     CredentialUnset,
+    /// Open a one-time connector authorization.
+    OAuthStart,
+    /// Observe a pending authorization for this device and request nonce.
+    OAuthWait,
+    /// Stop the device's pending authorization.
+    OAuthCancel,
 }
 impl McpOperation {
     /// Exact finite negotiated contract.
@@ -38,13 +44,19 @@ impl McpOperation {
                     Self::CredentialStatus => "credential-status",
                     Self::CredentialSet => "credential-set",
                     Self::CredentialUnset => "credential-unset",
+                    Self::OAuthStart => "oauth-start",
+                    Self::OAuthWait => "oauth-wait",
+                    Self::OAuthCancel => "oauth-cancel",
                 },
                 1,
             )
             .expect("static MCP operation"),
             access: OperationAccess::Credential,
             class: OperationClass::Data,
-            effect: if matches!(self, Self::Status | Self::CredentialStatus) {
+            effect: if matches!(
+                self,
+                Self::Status | Self::CredentialStatus | Self::OAuthWait
+            ) {
                 OperationEffect::Read
             } else {
                 OperationEffect::Mutation

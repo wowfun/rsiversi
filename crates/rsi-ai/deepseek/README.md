@@ -4,6 +4,13 @@ Model discovery reads `/models` under the configured endpoint using the shared
 OpenAI-list parser. Authentication and listing success do not prove inference
 compatibility, and absent capacity fields remain absent.
 
+On an explicit account check the adapter reads the public
+[balance API](https://api-docs.deepseek.com/api/get-user-balance/) at
+`/user/balance` under the configured endpoint. It returns only the reported
+sufficiency and total by currency. A 401 means the credential needs renewal,
+404 or 405 means unsupported, and a failed, empty, oversized (over 16 KiB)
+or malformed response means unavailable. No account host is selected separately.
+
 This package defaults to the stateless OpenAI Responses protocol at `/responses`.
 Explicit `protocol = "chat-completions"` selects Chat at `/chat/completions`;
 there is no automatic protocol fallback. Endpoint, media and setting admission

@@ -1,5 +1,11 @@
 # rsi-managed-providers
 
+A quota check freezes the selected deployment's endpoint and credential
+reference at the requested desired revision. It shares discovery admission,
+configuration authority, cancellation and the 30-second deadline. A provider
+without an account adapter returns unsupported without credential lookup
+or network traffic. The result never enters the deployment document.
+
 Reading complete desired provider configurations requires the same configuration
 grant as editing them. The public owner and API both retain the actual caller;
 the Models catalog remains the separately readable inference-route projection.

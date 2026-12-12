@@ -5588,6 +5588,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "hex",
+ "http",
  "rsi-ai-openai",
  "rsi-ai-openai-compatible",
  "rsi-ai-protocol",

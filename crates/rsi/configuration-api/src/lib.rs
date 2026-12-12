@@ -13,6 +13,7 @@ pub mod agent_presets;
 mod exa;
 /// Reviewed Host Profile leaf management, separate from Settings grants.
 pub mod leaf;
+pub mod market;
 /// Exact target/server MCP stdio configuration, separate from HTTP configuration.
 pub mod mcp_ssh;
 /// Candidate and Local-trusted SSH target management.

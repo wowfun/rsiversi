@@ -18,6 +18,7 @@ async-stream.workspace = true
 futures-util.workspace = true
 async-trait.workspace = true
 hex.workspace = true
+http.workspace = true
 rsi-ai-openai-compatible = { path = "../openai-compatible" }
 rsi-ai-openai = { path = "../openai" }
 rsi-ai-protocol = { path = "../protocol" }

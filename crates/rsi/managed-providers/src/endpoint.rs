@@ -8,6 +8,12 @@ enum Never {}
 struct Empty {}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Quota {
+    deployment: String,
+    expected_revision: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Replace {
     expected_revision: String,
     deployments: Vec<ManagedProvider>,
@@ -16,6 +22,19 @@ pub(super) fn register(
     registrar: &dyn ApiRegistrar,
     owner: Arc<ManagedProviders>,
 ) -> Result<Vec<ApiRegistration>> {
+    let account = owner.clone();
+    let quota = registrar.register(
+        ProvidersOperation::Quota.spec(),
+        json_handler(move |context, input: Quota| {
+            let service = account.clone();
+            async move {
+                service
+                    .quota(&context.origin, &input.deployment, &input.expected_revision)
+                    .await
+                    .map(Ok::<_, Never>)
+            }
+        }),
+    )?;
     let discovery = owner.clone();
     let discover = registrar.register(
         ProvidersOperation::Discover.spec(),
@@ -51,5 +70,5 @@ pub(super) fn register(
             }
         }),
     )?;
-    Ok(vec![read, replace, discover])
+    Ok(vec![read, replace, discover, quota])
 }

@@ -1,5 +1,11 @@
 # rsi-ai-protocol
 
+An explicit account check produces a `ProviderQuota`. A reported balance
+preserves the provider's decimal text and unit, together with its decision
+on whether funds suffice. Unsupported services, unavailable results and
+rejected credentials carry no numeric value. This observation is transient
+and independent of usage counts or model context limits.
+
 Language completion with `max_tokens` or `cancelled` may close still-open content
 as partial evidence. It never makes partial Tool arguments executable. Natural
 Stop and ToolCalls continue to require every content block to be explicitly closed;

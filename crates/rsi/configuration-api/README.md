@@ -1,11 +1,41 @@
 # rsi-configuration-api
 
-Interface version 10 uses stateless Host Profile previews and direct commit results.
+Interface version 11 uses stateless Host Profile previews and direct commit results.
 
 Browser configuration calls use the authenticated cookie device for grant,
 owner and revocation checks, including status and credential reads. A shared
 conversation principal conveys no configuration authority. Local operations
 remain Local-only.
+
+`providers/quota/1` is an explicit configuration-authorized read. It accepts
+only a deployment name and expected desired revision. It returns a
+[provider quota](../../rsi-ai/protocol/README.md) with `available`,
+`unsupported`, `unavailable` or `expired` status. Expired includes credentials
+that the provider no longer accepts. Missing local credentials and unreachable
+services give unavailable. The caller cannot supply a destination or a key.
+
+## Package selection
+
+`package-market/{status,discover,install,remove}/1` is available to Local
+and the current managed Web owner. Checks use the actual credential even
+when browsers share the Session principal. Ordinary grants do not suffice.
+Status reads up to 50 selected names and digests in name order. The first
+page includes the open listing or configured default source. While `more`
+is true, pass the last name as `after` for the next page. Discover accepts
+an authority, URL and pinned public key.
+It authenticates the signed index, advances the existing rollback receipt
+and selects the listing for this Service lifetime. The launch document is
+unchanged. The listing shows packages offered for this target or portable
+and the selected digest for each offer, even outside the current page.
+
+Install names the exact reviewed listing and package. Listing IDs are
+opaque and cannot carry over to a new Service. Only the signed
+generation and its dependency closure may be selected. A changed or expired
+listing requires a new review. Remove compares the reviewed installed
+digest. Failures distinguish unavailable transport, invalid input, trust,
+listing or selection changes, dependency conflicts, a busy store and a
+generation in use. Successful changes return the new selection in the
+mutation response, starting on the first page. A lost response requires a status read.
 
 All `agent-presets` operations retain the caller's configuration grant.
 They use the current Agent composition source and its existing
@@ -125,7 +155,28 @@ checks the echoed request identity and candidate semantics after bounded decodin
 Typed intermediate snapshots are neither revalidated nor serialized merely to
 measure them. Field/count bounds alone do not bound JSON-escaped reply size.
 
+## Connector authorization
+
 MCP configuration uses separate finite `mcp-configuration.* / 1` operations.
+For an explicitly configured [HTTP connector](../../rsi-mcp/protocol/README.md)
+`oauth-start` opens a single-use loopback listener and returns an authorization
+URL. The input contains a server ID and a fresh, browser-generated
+`request_nonce`. `oauth-wait` observes the outcome and `oauth-cancel` cancels
+the same attempt. All three use the actual initiating credential's device
+identity and nonce, even for devices sharing a conversation principal.
+An unrecognized attempt never exposes another device's link or result.
+
+Waiting releases configuration admission. Cancellation, retirement, revocation
+and a three-minute deadline stop pending external work. A successful callback
+can replace only its configured credential, after confirming current authority
+and the same server definition. Cancellation after publication begins cannot
+undo that write. Use credential status to reconcile a lost reply. A failure
+leaves the previous credential available. Only the access token is saved in
+Credentials. A user may explicitly reconnect or remove it. Pending flows,
+callback codes and refresh tokens are never persisted.
+
+### SSH stdio
+
 The `ssh-get`, `ssh-put`, `ssh-remove` and `ssh-refresh` operations use exact
 target/server stdio grants, independently of ordinary configuration permission.
 One grant must include every referenced credential; permissions from separate

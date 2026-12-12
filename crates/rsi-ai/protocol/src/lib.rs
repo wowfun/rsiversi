@@ -6,6 +6,40 @@
 /// Bounded framing for explicit Portable provider business protocols.
 pub mod portable;
 
+/// A provider-reported amount, preserved exactly for display.
+#[derive(serde::Serialize)]
+pub struct AccountBalance {
+    /// Denomination of this amount.
+    pub unit: String,
+    /// Decimal text, without conversion through a floating point value.
+    pub remaining: String,
+}
+
+impl std::fmt::Debug for AccountBalance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountBalance").finish_non_exhaustive()
+    }
+}
+
+/// One explicit observation of a provider account.
+#[derive(Debug, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ProviderQuota {
+    /// The account returned balances.
+    Available {
+        /// Whether the provider considers the balance sufficient.
+        sufficient: bool,
+        /// Remaining amounts in their original units.
+        balances: Vec<AccountBalance>,
+    },
+    /// No account API is supported.
+    Unsupported,
+    /// No usable reply was available.
+    Unavailable,
+    /// The provider rejected authentication.
+    Expired,
+}
+
 mod discovery;
 mod error;
 pub use discovery::{
