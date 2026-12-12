@@ -721,7 +721,11 @@ The preview shows the latest standard output and error, marks omitted
 prefixes and releases its stream when the row or its group closes.
 
 Spreadsheet previews open CSV, TSV, XLSX and XLS files as read-only grids.
-The first row stays visible during scrolling. Selecting a cell shows its full
+The first row and row numbers stay visible during scrolling. Data columns
+fit the space beside the row numbers so the last page shows complete columns
+when space permits. Preview zoom, page and rotation buttons have localized
+names. Touch users can change zoom without selecting a cell.
+Selecting a cell shows its full
 text or its stored formula. The grid displays and copies the saved value,
 including an empty string. A formula without a saved result displays and copies
 as written. Previews never evaluate formulas. Delimited fields retain their

@@ -125,6 +125,13 @@ function makeButton(label, onClick, pressed) {
   return btn;
 }
 
+function iconButton(glyph, name, onClick) {
+  const button = makeButton(glyph, onClick);
+  button.title = name;
+  button.setAttribute("aria-label", name);
+  return button;
+}
+
 /* ---------- Single-Pass Syntax Highlighting via CSS Custom Highlight API ---------- */
 const KW_SET = new Set([
   "as", "async", "await", "break", "case", "catch", "class", "const", "continue", "crate",
@@ -779,9 +786,9 @@ function mountImage(bytes, mime, name, strings) {
 
   bar.append(
     makeButton(strings.fit, () => setZoom("fit")),
-    makeButton("−", () => stepZoom(-25)),
+    iconButton("−", strings.zoomOut, () => stepZoom(-25)),
     pctLabel,
-    makeButton("+", () => stepZoom(25)),
+    iconButton("+", strings.zoomIn, () => stepZoom(25)),
     makeButton("100%", () => setZoom(100)),
   );
 
@@ -1114,15 +1121,15 @@ function mountPdf(docData, strings) {
   }
 
   bar.append(
-    makeButton("‹", () => jumpPage(currentPage - 1)),
+    iconButton("‹", strings.prevPage, () => jumpPage(currentPage - 1)),
     pageLabel,
-    makeButton("›", () => jumpPage(currentPage + 1)),
-    makeButton("↺", () => { rotation = (rotation + 270) % 360; renderPages(); }),
-    makeButton("↻", () => { rotation = (rotation + 90) % 360; renderPages(); }),
+    iconButton("›", strings.nextPage, () => jumpPage(currentPage + 1)),
+    iconButton("↺", strings.rotateLeft, () => { rotation = (rotation + 270) % 360; renderPages(); }),
+    iconButton("↻", strings.rotateRight, () => { rotation = (rotation + 90) % 360; renderPages(); }),
     node("span", "spacer"),
-    makeButton("−", () => { zoom = Math.max(25, zoom - 25); renderPages(); }),
+    iconButton("−", strings.zoomOut, () => { zoom = Math.max(25, zoom - 25); renderPages(); }),
     zoomLabel,
-    makeButton("+", () => { zoom = Math.min(400, zoom + 25); renderPages(); }),
+    iconButton("+", strings.zoomIn, () => { zoom = Math.min(400, zoom + 25); renderPages(); }),
     makeButton(strings.fit, () => {
       const first = docData.pages[0];
       if (first && stage.clientWidth > 64) {
@@ -1253,13 +1260,13 @@ function mountOoxmlDoc(docData, strings) {
   }
 
   bar.append(
-    makeButton("‹", () => jump(current - 1)),
+    iconButton("‹", strings.prevPage, () => jump(current - 1)),
     pageLabel,
-    makeButton("›", () => jump(current + 1)),
+    iconButton("›", strings.nextPage, () => jump(current + 1)),
     node("span", "spacer"),
-    makeButton("−", () => { zoom = Math.max(25, zoom - 25); applyZoom(); }),
+    iconButton("−", strings.zoomOut, () => { zoom = Math.max(25, zoom - 25); applyZoom(); }),
     zoomLabel,
-    makeButton("+", () => { zoom = Math.min(400, zoom + 25); applyZoom(); }),
+    iconButton("+", strings.zoomIn, () => { zoom = Math.min(400, zoom + 25); applyZoom(); }),
     makeButton("100%", () => { zoom = 100; applyZoom(); }),
   );
 
@@ -1268,7 +1275,7 @@ function mountOoxmlDoc(docData, strings) {
   notifyPainted();
 }
 
-/* ---------- Spreadsheet Renderer (Upgraded with Styles, Formula Badge & ZoomControls) ---------- */
+/* ---------- Spreadsheet ---------- */
 function columnName(index) {
   let name = "";
   for (let n = index + 1; n; n = Math.floor((n - 1) / 26)) {
@@ -1305,9 +1312,9 @@ function mountSheet(sheets, strings) {
     grid.style.zoom = `${zoomPct}%`;
   };
   zoomWrap.append(
-    makeButton("−", () => applySheetZoom(zoomPct - 25)),
+    iconButton("−", strings.zoomOut, () => applySheetZoom(zoomPct - 25)),
     zoomReadout,
-    makeButton("+", () => applySheetZoom(zoomPct + 25)),
+    iconButton("+", strings.zoomIn, () => applySheetZoom(zoomPct + 25)),
   );
 
   const grid = node("div", "grid"), canvas = node("div", "canvas");
@@ -1325,7 +1332,8 @@ function mountSheet(sheets, strings) {
   }
   toolbar.append(address, value, formulaBadge, zoomWrap);
   document.body.replaceChildren(toolbar, grid);
-  const rowHeight = 28, columnWidth = 112, gutter = 52;
+  const rowHeight = 28, gutter = 52;
+  let columnWidth, firstColumn, lastColumn, firstRow, lastRow;
   let sheet, height, columns, row = 0, col = 0, anchorRow = 0, anchorCol = 0, scheduled = 0;
   let activeCellEl = null;
 
@@ -1365,11 +1373,24 @@ function mountSheet(sheets, strings) {
 
   function draw() {
     scheduled = 0;
+    const space = grid.clientWidth - gutter;
+    const width = Math.max(96, space / Math.max(1, Math.round(space / 112)));
+    const startCol = Math.max(0, Math.floor(grid.scrollLeft / width));
+    const endCol = Math.min(columns, Math.ceil((grid.scrollLeft + space) / width));
+    const startRow = Math.max(1, 1 + Math.floor(grid.scrollTop / rowHeight));
+    const endRow = Math.min(height, Math.ceil((grid.scrollTop + grid.clientHeight) / rowHeight) - 1);
+    if (columnWidth === width && firstColumn === startCol && lastColumn === endCol &&
+        firstRow === startRow && lastRow === endRow) return;
+    if (columnWidth !== width) {
+      columnWidth = width;
+      canvas.style.setProperty("--column-width", width + "px");
+      canvas.style.width = gutter + columns * width + "px";
+    }
+    firstColumn = startCol;
+    lastColumn = endCol;
+    firstRow = startRow;
+    lastRow = endRow;
     activeCellEl = null;
-    const startCol = Math.max(0, Math.floor(grid.scrollLeft / columnWidth));
-    const endCol = Math.min(columns, Math.ceil((grid.scrollLeft + grid.clientWidth) / columnWidth));
-    const startRow = Math.max(1, Math.floor(grid.scrollTop / rowHeight));
-    const endRow = Math.min(height, Math.ceil((grid.scrollTop + grid.clientHeight) / rowHeight));
     const visible = document.createDocumentFragment();
     function drawRow(r) {
       const header = r === -1;
@@ -1448,7 +1469,7 @@ function mountSheet(sheets, strings) {
     grid.setAttribute("aria-rowcount", String(sheet.height + 1));
     grid.setAttribute("aria-colcount", String(sheet.columns + 1));
     canvas.style.height = (height + 1) * rowHeight + "px";
-    canvas.style.width = gutter + columns * columnWidth + "px";
+    columnWidth = undefined;
     if (grid.scrollTop !== 0 || grid.scrollLeft !== 0) grid.scrollTo(0, 0);
     row = col = anchorRow = anchorCol = 0;
     describeSelection();
@@ -1456,16 +1477,7 @@ function mountSheet(sheets, strings) {
     draw();
   }
   grid.addEventListener("scroll", redraw, { passive: true });
-  let lastGridW = grid.clientWidth;
-  let lastGridH = grid.clientHeight;
-  const sheetResize = new ResizeObserver(() => {
-    const w = grid.clientWidth;
-    const h = grid.clientHeight;
-    if (w === lastGridW && h === lastGridH) return;
-    lastGridW = w;
-    lastGridH = h;
-    redraw();
-  });
+  const sheetResize = new ResizeObserver(redraw);
   sheetResize.observe(grid);
   activeCleanups.push(() => {
     sheetResize.disconnect();

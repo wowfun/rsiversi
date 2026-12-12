@@ -66,7 +66,7 @@ async function exercise(engine, name, locale) {
   try {
     service = await startService({binary:paired.binary, assets:paired.assets, report:directory});
     await writeSamples(service.workspace);
-    const context = await browser.newContext({ ignoreHTTPSErrors:true, locale,
+    const context = await browser.newContext({ ignoreHTTPSErrors:true, locale, hasTouch:true,
       colorScheme:locale === 'en' ? 'light' : 'dark', deviceScaleFactor:locale === 'en' ? 1 : 2,
       viewport:{width:1440, height:900} });
     page = await context.newPage();
@@ -182,8 +182,51 @@ async function exercise(engine, name, locale) {
     await open('orders.csv');
     await grid.press('End');
     await frame.locator('#L1').waitFor();
+    const mobile = await grid.evaluate(async el => {
+      const frozen = el.querySelector('.frozen');
+      const header = frozen.querySelector('.index').getBoundingClientRect();
+      const fri = frozen.querySelector('[data-col="9"]');
+      const sun = frozen.querySelector('[data-col="11"]');
+      const left = fri.getBoundingClientRect().left - header.right;
+      const right = el.getBoundingClientRect().left + el.clientWidth - sun.getBoundingClientRect().right;
+      const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const rowHeight = frozen.offsetHeight;
+      el.scrollTop = el.clientHeight % rowHeight === rowHeight - 2 ? 4 : 1;
+      await paint();
+      const cells = [...el.querySelectorAll('[role=gridcell]')];
+      el.scrollTop++;
+      await paint();
+      const detached = cells.filter(cell => !cell.isConnected).length;
+      el.scrollTop = 0;
+      return {left,right,friday:fri.textContent,sunday:sun.textContent,cells:cells.length,detached};
+    });
+    assert.equal(mobile.friday, 'Fri');
+    assert.equal(mobile.sunday, 'Sun');
+    assert.ok(mobile.left >= -1 && mobile.right >= -1, JSON.stringify(mobile));
+    assert.equal(mobile.detached,0,JSON.stringify(mobile));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    const zoomIn = frame.getByRole('button', {name:locale === 'en' ? 'Zoom in' : '放大'});
+    const zoomOut = frame.getByRole('button', {name:locale === 'en' ? 'Zoom out' : '缩小'});
+    mobile.zoomButtons = [];
+    for (const control of [zoomIn, zoomOut]) {
+      const size = await control.evaluate(el => {
+        const {width, height} = el.getBoundingClientRect();
+        return {width, height};
+      });
+      assert.ok(size.width >= 44 && size.height >= 44, JSON.stringify(size));
+      mobile.zoomButtons.push(size);
+    }
     await page.screenshot({path:join(directory,'mobile.png')});
+    await zoomIn.click();
+    await frame.getByText('125%', {exact:true}).waitFor();
+    await zoomOut.click();
+    await frame.getByText('100%', {exact:true}).waitFor();
+    await close.click();
+    await open('stock.xlsx');
+    await grid.getByRole('gridcell', {name:'57', exact:true}).click();
+    assert.equal(await frame.locator('output').innerText(), '=1+2');
+    assert.ok(await frame.locator('.sheet-toolbar').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.screenshot({path:join(directory,'formula-mobile.png')});
     await close.click();
     await open('sample.tsv');
     await grid.getByRole('gridcell', {name:'=3+4'}).click();
@@ -203,7 +246,7 @@ async function exercise(engine, name, locale) {
     }
     await writeFile(join(directory,'result.json'), JSON.stringify({browser:browser.version(), locale,
       sha256:await paired.sha256(), parserRequests, startupParserRequests:0, visibleCells, totalCells:2002 * 12,
-      selection:{visibleCells:cells,detached},
+      selection:{visibleCells:cells,detached}, mobile,
       hiddenDimensions:{xlsx:'A2:C4',xls:'A2:D4'},
       formats:['csv','tsv','xls','xlsx'], policy:policies[0], modelRequestsDuringPreview:0}, null, 2));
   } catch (error) {

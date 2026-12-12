@@ -160,7 +160,8 @@ and enforce the complete client composition contract:
     page track onto a pooled opaque (`alpha: false`) primary `<canvas>` with
     detached-DOM batched-rect rasterization +
     coalesced selectable text layers, virtualized
-    spreadsheets, paginated OOXML, progressive viewport-first
+    spreadsheets that keep the mounted cells while scrolling within the same
+    row and column window, paginated OOXML, progressive viewport-first
     `content-visibility: auto` chunked Markdown (`32` eager blocks) +
     Frontmatter, sandboxed HTML, zoomed/panned `<img>` Blob URLs, and
     lookup-table single-pass syntax-highlighted code (`160` eager lines with
