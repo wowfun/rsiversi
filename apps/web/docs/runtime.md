@@ -175,8 +175,9 @@ Widening an open drawer keeps its displayed page and keyboard focus.
 Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal/4/mutation`, `session/terminal-input/1/mutation`, and
 `session/terminal-output/4/stream` under `rsi-session-api` v60; local-only
-`Open in` queries `directory-picker/apps/1/read` and launches via
-`directory-picker/open-app/1/mutation` under `rsi-directory-picker-api` v6.
+`Open in` queries `directory-picker/apps/1/read` once per workbench. Both
+`directory-picker/open-app/1/mutation` and workspace
+`directory-picker/reveal/1/mutation` use `rsi-directory-picker-api` v7.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),
 and live change streams (`files/watch/2/stream`) address `rsi-session-files` v13.
 Each Files pane binds its requests and subscriptions to the Session it

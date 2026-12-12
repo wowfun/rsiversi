@@ -452,7 +452,7 @@ export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
 const WORKSPACE_DEFAULT_API = "rsi-workspace-default-api/3";
-export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/6/directory-picker";
+export const DIRECTORY_PICKER_API = "/api/v2/rsi-directory-picker-api/7/directory-picker";
 const REVIEW_API = "rsi-workspace-review-api/8";
 
 const utf8Encoder = new TextEncoder();

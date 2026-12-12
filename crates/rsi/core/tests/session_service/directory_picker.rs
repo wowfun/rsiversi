@@ -143,6 +143,67 @@ async fn target_picker_checks_use_before_connection_lookup_and_local_grants_do_n
     assert!(running.shutdown().await.is_clean());
 }
 #[tokio::test]
+async fn ssh_environment_disables_local_application_handoffs() {
+    // Exercise the real dispatch policy without changing the test runner's environment.
+    if std::env::var_os("RSI_TEST_SSH_PICKER").is_none() {
+        for key in ["SSH_CONNECTION", "SSH_TTY"] {
+            assert!(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "directory_picker::ssh_environment_disables_local_application_handoffs"
+                    ])
+                    .env("RSI_TEST_SSH_PICKER", "1")
+                    .env("DISPLAY", ":0")
+                    .env_remove("SSH_CONNECTION")
+                    .env_remove("SSH_TTY")
+                    .env(key, "fixture")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        return;
+    }
+    let fixture = fixture("http://127.0.0.1:1");
+    let running =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await
+            .unwrap();
+    assert_eq!(
+        wire_at(
+            &running,
+            CallOrigin::Local,
+            Operation::Apps.spec(),
+            Value::Null
+        )
+        .await
+        .unwrap(),
+        json!([])
+    );
+    // An invalid target can never launch a real application, even on regression.
+    for (op, request) in [
+        (Operation::Reveal, json!("")),
+        (
+            Operation::OpenApp,
+            json!({"app_id":"file-manager","path":""}),
+        ),
+    ] {
+        let error = wire_at(&running, CallOrigin::Local, op.spec(), request)
+            .await
+            .unwrap_err();
+        let ApiError::Domain(body) = error else {
+            panic!("{error:?}")
+        };
+        assert_eq!(
+            serde_json::from_slice::<Value>(body.as_bytes()).unwrap(),
+            json!({"kind":"desktop_unavailable"})
+        );
+    }
+    assert!(running.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn directory_discovery_and_single_creation_require_actual_configuration_grants() {
     let fixture = fixture("http://127.0.0.1:1");
     let composition = composition(fixture.paths.clone())
@@ -198,17 +259,6 @@ async fn directory_discovery_and_single_creation_require_actual_configuration_gr
     ));
     assert!(!fixture.workspace.join("ungranted").exists());
     set_configuration_grant(&running, &device.record.id, "0", true).await;
-    assert_eq!(
-        wire_at(
-            &running,
-            origin.clone(),
-            Operation::Desktop.spec(),
-            Value::Null
-        )
-        .await
-        .unwrap(),
-        false
-    );
     assert!(matches!(
         wire_at(
             &running,

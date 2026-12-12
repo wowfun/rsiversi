@@ -57,7 +57,7 @@ import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import type { TranscriptViewMode } from "../models/client-preferences.ts";
 import { createUserMessagePrefixReader, createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
-import { mountOpenInAppButton } from "../features/open-in-app/open-in-app.ts";
+import { createLocalLauncher, mountOpenInAppButton } from "../features/open-in-app/open-in-app.ts";
 import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
@@ -1415,11 +1415,11 @@ export function mountWorkbenchApp(
     }
   };
 
+  const localLauncher = createLocalLauncher(controller.mux);
   const sessionOpenInApp = mountOpenInAppButton({
     doc,
-    mux: controller.mux,
-    getTargetPath: () => controller.localSessionWorkspace ?? null,
-    isLocalTarget: () => Boolean(controller.store.getSnapshot().activeSessionId && controller.localSessionWorkspace),
+    launcher: localLauncher,
+    getTargetPath: () => controller.store.getSnapshot().activeSessionId ? controller.localSessionWorkspace ?? null : null,
     onStatus: message => {
       if (message) controller.store.setState(s => ({ ...s, lastError: message }));
     },
@@ -2765,14 +2765,12 @@ export function mountWorkbenchApp(
   let readPane: {
     tab: "files" | "tasks" | "terminal"; sessionId: string | null; locale: LocaleCode;
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
-    dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number }; focusFiles?: () => void; offerFileManager?: (workspace: string) => void;
+    dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number }; focusFiles?: () => void;
   } | undefined;
-  function syncFileManager() {
-    const path = controller.localSessionWorkspace;
-    if (path && readPane?.offerFileManager) {
-      readPane.offerFileManager(path);
-      delete readPane.offerFileManager;
-    }
+  let syncSecondaryFiles: (() => void) | undefined;
+  function syncFiles() {
+    if (readPane?.tab === "files") readPane.sync?.();
+    syncSecondaryFiles?.();
   }
   function closeAndForgetBrowserTab(id: string) {
     const entry = mountedBrowsers.get(id);
@@ -3030,8 +3028,13 @@ export function mountWorkbenchApp(
         controller,
         state.activeSessionId,
         fileTransfers,
+        localLauncher,
       );
-      secondaryDispose = filesPane.dispose;
+      syncSecondaryFiles = filesPane.sync;
+      secondaryDispose = () => {
+        syncSecondaryFiles = undefined;
+        filesPane.dispose();
+      };
       return;
     }
     const label = doc.createElement("p");
@@ -3227,10 +3230,10 @@ export function mountWorkbenchApp(
             controller,
             sessionId,
             fileTransfers,
+            localLauncher,
             fileOnMount,
           ),
         };
-        syncFileManager();
       } else {
         content.textContent = t("files.session");
       }
@@ -3378,10 +3381,7 @@ export function mountWorkbenchApp(
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     }
-    if (next.connected !== prevModel.connected) {
-      showConnection(next.connected);
-      if (next.connected && !sessionChanged && readPane?.tab === "files") readPane.sync?.();
-    }
+    if (next.connected !== prevModel.connected) showConnection(next.connected);
     if (
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
@@ -3408,7 +3408,6 @@ export function mountWorkbenchApp(
     if (next.sandboxMode !== prevModel.sandboxMode) {
       sandboxSelect.value = next.sandboxMode;
       permissionPresets.sync(next.sandboxMode);
-      if (readPane?.tab === "files") readPane.sync?.();
     }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
@@ -3456,7 +3455,10 @@ export function mountWorkbenchApp(
     const tab = rightOpen && rightTab.kind === "builtin" ? rightTab.tab : null;
     if (next.historyLoaded && (sessionChanged || !prevModel.historyLoaded)) {
       if (tab === "review" || splitReview) void controller.loadDiffReview();
-      if (tab === "files" && !sessionChanged) syncFileManager();
+    }
+    if (!sessionChanged && (next.sandboxMode !== prevModel.sandboxMode ||
+      (next.connected && !prevModel.connected) || (next.historyLoaded && !prevModel.historyLoaded))) {
+      syncFiles();
     }
     const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile || next.reviewHunks !== prevModel.reviewHunks;

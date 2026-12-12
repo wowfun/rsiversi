@@ -456,10 +456,12 @@ Switching sessions or closing the terminal releases its observation.
 
 For Local sessions where the caller holds Host desktop authority and the Host
 exposes verified installed applications (`directory-picker/apps/1/read`), both
-the Session Header and the Files/Preview Header mount an **Open in** split
+the Session Header and the active file preview mount an **Open in** split
 button (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
-terminals) remembering the last successful directory choice under
-`rsi.open-in-app.choice`. The **Open locally** shortcut opens the active
+terminals). The two controls share one catalog and one pending launch.
+An explicit app choice updates both controls and `rsi.open-in-app.choice`
+after the Host acknowledges the handoff. Repeated choices need no write.
+The **Open locally** shortcut opens the active
 conversation's workspace with the application selected in its Session Header.
 It works from the page and its editable fields. An open dialog or plugin page
 owns its own input. A launch in progress accepts no further launch requests.
@@ -472,9 +474,9 @@ a time. The primary modifier with P on Desktop, or Alt+P with the primary
 modifier on Web, reveals its navigator and focuses the path search. Repeating
 the command retains the open preview and expanded directories. Typing a name
 shows matching workspace paths from the same completion provider as composer
-file references. Clearing the query restores the directory tree. For a Local
-workspace the pane asks the Host whether the caller can use its
-file manager. An eligible caller can reveal the tree's root directory there.
+file references. Clearing the query restores the directory tree. When the
+Local workspace has a file manager in the Host catalog, the navigator offers
+a labelled icon to reveal the tree's root directory.
 One gesture requests one handoff. An uncertain result asks the operator to
 check the file manager. Directories expand in place. **Show more files** keeps
 keyboard focus while the page loads. If the control still has focus when the

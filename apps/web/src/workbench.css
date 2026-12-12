@@ -836,7 +836,7 @@ pre,
 }
 .rsi-file-nav-header { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
 .rsi-file-nav-header input[type="search"] { flex: 1 1 auto; min-width: 0; margin: 0; }
-.rsi-file-nav-header button {
+.rsi-file-nav-header button:not([hidden]) {
   display: grid;
   place-items: center;
   flex: 0 0 32px;
@@ -884,7 +884,6 @@ pre,
   flex: 1 1 auto;
   overflow-y: auto;
 }
-.rsi-reveal-workspace { margin-inline-start: auto; }
 
 .rsi-file-list summary,
 .rsi-file-list button {
@@ -2213,7 +2212,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   align-items: center;
 }
 .rsi-open-in-split[hidden] { display: none; }
-.rsi-open-in-primary {
+.rsi-open-in-primary:has(+ .rsi-open-in-caret:not([hidden])) {
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }

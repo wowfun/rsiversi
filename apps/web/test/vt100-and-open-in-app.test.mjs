@@ -7,6 +7,7 @@ import {
 } from "../src/features/terminal/vt100.ts";
 import {
   OPEN_IN_APP_CHOICE_KEY,
+  createLocalLauncher,
   mountOpenInAppButton,
 } from "../src/features/open-in-app/open-in-app.ts";
 import {
@@ -414,9 +415,11 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
 test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, and dispatches structured open-app", async () => {
   const doc = createMockDocument();
   const storageMap = new Map();
+  let writes = 0;
+  let refused = true;
   const storage = {
     getItem: key => storageMap.get(key) ?? null,
-    setItem: (key, val) => storageMap.set(key, String(val)),
+    setItem: (key, val) => { writes++; storageMap.set(key, String(val)); },
   };
   const calls = [];
   const localMux = {
@@ -428,32 +431,47 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
           { id: "vscode", label: "VS Code", category: "editor" },
         ];
       }
+      if (refused) throw Error("not installed");
       return null;
     },
   };
   let isLocal = true;
+  const launcher = createLocalLauncher(localMux, storage);
   const ctrl = mountOpenInAppButton({
-    doc,
-    mux: localMux,
-    getTargetPath: () => "/work/my repo/file.ts",
-    isLocalTarget: () => isLocal,
-    storage,
+    doc, launcher,
+    getTargetPath: () => isLocal ? "/work/my repo/file.ts" : null,
   });
-  doc.body.appendChild(ctrl.element);
-  await new Promise(resolve => setTimeout(resolve, 10));
-
+  const peer = mountOpenInAppButton({doc, launcher, getTargetPath: () => "/work/my repo"});
+  doc.body.append(ctrl.element, peer.element);
+  await launcher.load();
+  assert.equal(calls.length, 1);
   assert.equal(ctrl.element.hidden, false);
   const primary = ctrl.element.find(el => el.dataset.action === "open-in-app");
+  const peerPrimary = peer.element.find(el => el.dataset.action === "open-in-app");
   assert.ok(primary.textContent.includes("Explorer"));
-
-  const menuBtn = ctrl.element.find(el => el.dataset.action === "open-in-app-menu");
-  menuBtn.click();
-  const vscodeItem = ctrl.element.find(el => el.dataset.openAppId === "vscode");
-  vscodeItem.click();
-  await new Promise(resolve => setTimeout(resolve, 10));
+  const chooseCode = () => {
+    ctrl.element.find(el => el.dataset.action === "open-in-app-menu").click();
+    ctrl.element.find(el => el.dataset.openAppId === "vscode").click();
+  };
+  chooseCode();
+  peer.openSelected();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 2);
+  assert.equal(writes, 0);
+  assert.ok(primary.textContent.includes("Explorer"));
+  refused = false;
+  chooseCode();
+  assert.equal(writes, 0);
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(storageMap.get(OPEN_IN_APP_CHOICE_KEY), "vscode");
-  const openCall = calls.find(c => c.path === `${DIRECTORY_PICKER_API}/open-app/1/mutation`);
-  assert.deepEqual(openCall.payload, { app_id: "vscode", path: "/work/my repo/file.ts" });
+  assert.equal(writes, 1);
+  assert.ok(peerPrimary.textContent.includes("VS Code"));
+  const openCall = calls.at(-1);
+  assert.equal(openCall.path, `${DIRECTORY_PICKER_API}/open-app/1/mutation`);
+  assert.deepEqual(openCall.payload, {app_id:"vscode", path:"/work/my repo/file.ts"});
+  chooseCode();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes, 1);
 
   const count = calls.length;
   ctrl.openSelected();
@@ -465,19 +483,16 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   assert.equal(ctrl.element.hidden, true);
   ctrl.openSelected();
   ctrl.dispose();
+  peer.dispose();
   isLocal = true;
   ctrl.openSelected();
   assert.equal(calls.length, count + 1);
 
-  const emptyMux = { call: async () => [] };
+  const empty = createLocalLauncher({call:async () => []}, storage);
   const hiddenCtrl = mountOpenInAppButton({
-    doc,
-    mux: emptyMux,
-    getTargetPath: () => "/work/repo",
-    isLocalTarget: () => true,
-    storage,
+    doc, launcher:empty, getTargetPath: () => "/work/repo",
   });
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await empty.load();
   assert.equal(hiddenCtrl.element.hidden, true);
   hiddenCtrl.dispose();
 });

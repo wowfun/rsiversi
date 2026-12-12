@@ -189,7 +189,11 @@ const mockMux = {
     if (path.endsWith("/mcp-configuration/status/1/read")) return {
       settings_pending: false, fresh_ready: true, fresh_error: null, servers: [],
     };
-    if (path.endsWith("/directory-picker/desktop/1/read")) return window.__E2E__.fileManager !== false;
+    if (path.endsWith("/directory-picker/apps/1/read")) return [
+      {id:"file-manager",label:"Explorer",category:"file_manager"},
+      {id:"vscode",label:"VS Code",category:"editor"},
+    ];
+    if (path.endsWith("/directory-picker/open-app/1/mutation")) return null;
     if (path.endsWith("/directory-picker/reveal/1/mutation")) {
       return new Promise((resolve, reject) => {
         window.__E2E__.finishReveal = accepted => accepted ? resolve(null)
@@ -1787,17 +1791,17 @@ window.__E2E__ = {
     await page.evaluate(() => window.__E2E__.releaseReviewHistory());
     await diffRow.filter({hasText:'+++ one.txt'}).waitFor();
     assert.deepEqual(await remoteScopes(), [expectedRemoteKey]);
-    const desktopReads = () => page.evaluate(() => window.__E2E__.rpcLog
-      .filter(call => call.path.endsWith('/directory-picker/desktop/1/read')).length);
+    const catalogReads = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.path.endsWith('/directory-picker/apps/1/read')).length);
     const revealName = locale === 'en' ? 'Show workspace in file manager' : '在文件管理器中显示工作区';
     const reveal = page.getByRole('button', {name:revealName});
-    const beforeRemoteFiles = await desktopReads();
+    const beforeRemoteFiles = await catalogReads();
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     await page.locator('.rsi-file-list summary').first().waitFor();
     const creation = page.locator('#rsi-file-navigator [data-file-toolbar-action]');
     const buttonsDisabled = () => creation.evaluateAll(actions => actions.map(el => el.disabled));
     assert.deepEqual(await buttonsDisabled(), [true, true]);
-    assert.equal(await desktopReads(), beforeRemoteFiles);
+    assert.equal(await catalogReads(), beforeRemoteFiles);
     assert.equal(await reveal.count(), 0);
     await page.evaluate(() => {
       window.__E2E__.releaseReviewHistory = undefined;
@@ -1806,17 +1810,17 @@ window.__E2E__ = {
     await page.waitForFunction(() => typeof window.__E2E__.releaseReviewHistory === 'function');
     const earlyFind = page.locator('#rsi-file-navigator input[type=search]');
     await earlyFind.fill('notes');
-    assert.equal(await desktopReads(), beforeRemoteFiles);
+    assert.equal(await catalogReads(), beforeRemoteFiles);
     await page.evaluate(() => window.__E2E__.releaseReviewHistory());
     await reveal.waitFor();
-    assert.equal(await desktopReads(), beforeRemoteFiles + 1);
+    assert.equal(await catalogReads(), 1);
     assert.deepEqual(await buttonsDisabled(), [false, false]);
     assert.equal(await earlyFind.inputValue(), 'notes');
     assert(await earlyFind.evaluate(input => input === document.activeElement));
     await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     await page.evaluate(() => window.__E2E__.controller.selectSession('sess_a'));
     await diffRow.filter({hasText:'+++ one.txt'}).waitFor();
-    const beforeLocalFiles = await desktopReads();
+    const beforeLocalFiles = await catalogReads();
 
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
@@ -1864,7 +1868,7 @@ window.__E2E__ = {
     }));
     const afterSwitchStats = await page.evaluate(() => window.__E2E__.getDockStats());
     assert.equal(afterSwitchStats.dockDisposeCount, 1);
-    assert.equal(await reveal.textContent(), locale === 'en' ? 'File manager' : '文件管理器');
+    assert.equal(await reveal.locator('svg').count(), 1);
     assert.equal(await reveal.getAttribute('title'), revealName + '\n/repo/a');
     await reveal.focus();
     await reveal.press('Enter');
@@ -1872,13 +1876,19 @@ window.__E2E__ = {
     const revealCalls = () => page.evaluate(() => window.__E2E__.rpcLog
       .filter(call => call.path.endsWith('/directory-picker/reveal/1/mutation')).map(call => call.req));
     assert.deepEqual(await revealCalls(), ['/repo/a']);
+    const workspaceOpen = page.locator('.rsi-topbar [data-action="open-in-app"]');
+    assert.equal(await workspaceOpen.getAttribute('aria-disabled'), 'true');
+    await workspaceOpen.evaluate(button => button.click());
+    const appLaunches = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.path.endsWith('/directory-picker/open-app/1/mutation')).map(call => call.req));
+    assert.deepEqual(await appLaunches(), []);
     await page.evaluate(() => window.__E2E__.finishReveal(false));
     await page.getByRole('status').getByText(locale === 'en' ? /Check the Host file manager/ : /请先查看主机/).waitFor();
     assert(await reveal.evaluate(el => el === document.activeElement));
     await reveal.press('Enter');
     await page.evaluate(() => window.__E2E__.finishReveal(true));
     assert.deepEqual(await revealCalls(), ['/repo/a','/repo/a']);
-    assert.equal(await desktopReads(), beforeLocalFiles + 1);
+    assert.equal(await catalogReads(), beforeLocalFiles);
     const docs = page.locator('.rsi-file-list summary').filter({hasText:'docs'});
     const watchPaths = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, r => r.input.path).sort());
     const notes = page.getByRole('button', { name: 'notes.txt', exact: true });
@@ -1904,6 +1914,20 @@ window.__E2E__ = {
       /\/files\/(workspace-image|document|tree)\//.test(c.path)).length);
     const firstReads = await fileReads();
     assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/notes.txt']);
+    const chooseApp = preview.locator('[data-action="open-in-app-menu"]');
+    await chooseApp.press('ArrowDown');
+    const menuFocus = () => page.evaluate(() => document.activeElement?.dataset.openAppId);
+    assert.equal(await menuFocus(), 'file-manager');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await menuFocus(), 'vscode');
+    await page.keyboard.press('Escape');
+    assert(await chooseApp.evaluate(el => el === document.activeElement));
+    await chooseApp.press('ArrowUp');
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await appLaunches(), [{app_id:'vscode', path:'/repo/a/docs/notes.txt'}]);
+    assert.match(await workspaceOpen.textContent(), /VS Code/);
+    await workspaceOpen.press('Enter');
+    assert.deepEqual((await appLaunches()).at(-1), {app_id:'vscode',path:'/repo/a'});
     await page.locator('textarea[name="prompt"]').press('Control+Alt+p');
     await findFile.press('Control+Alt+p');
     assert(await findFile.evaluate(el => document.activeElement === el));
@@ -2019,10 +2043,10 @@ window.__E2E__ = {
     assert.deepEqual(await watchPaths(), ['', 'docs']);
     await iconFile.waitFor();
     await fileInspector.locator('[data-action="close-inspector"]').click();
-    await page.evaluate(() => { window.__E2E__.fileManager = false; });
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     await page.locator('.rsi-file-list summary').first().waitFor();
-    assert.equal(await reveal.count(), 0);
+    await reveal.waitFor();
+    assert.equal(await catalogReads(), 1);
     assert.equal((await fileInspector.boundingBox()).width, 500);
 
     // 4. R14 + R10 + R20: Settings dialog preserves secret & focus across live refreshes, traps Tab, saves existing provider losslessly, supports Forget, and closes on Escape!

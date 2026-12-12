@@ -17,17 +17,8 @@ fn present(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
-fn ssh_launched_env(ssh_connection: Option<&std::ffi::OsStr>, ssh_tty: Option<&std::ffi::OsStr>) -> bool {
-    ssh_connection.is_some_and(|value| !value.is_empty())
-        || ssh_tty.is_some_and(|value| !value.is_empty())
-}
-
-pub(super) fn apps_available() -> bool {
-    available()
-        && !ssh_launched_env(
-            std::env::var_os("SSH_CONNECTION").as_deref(),
-            std::env::var_os("SSH_TTY").as_deref(),
-        )
+pub(super) fn available() -> bool {
+    graphical_session() && !present("SSH_CONNECTION") && !present("SSH_TTY")
 }
 
 #[cfg(target_os = "linux")]
@@ -51,7 +42,7 @@ fn wsl() -> bool {
     false
 }
 
-pub(super) fn available() -> bool {
+fn graphical_session() -> bool {
     cfg!(any(windows, target_os = "macos"))
         || (cfg!(target_os = "linux")
             && (wsl() || present("DISPLAY") || present("WAYLAND_DISPLAY")))
@@ -137,51 +128,7 @@ pub(super) async fn reveal(path: String, stop: CancellationToken) -> Result<()> 
     if stop.is_cancelled() {
         return Err(Failure::Cancelled);
     }
-    let explorer = cfg!(windows) || wsl();
-    let mut launch = if explorer {
-        let (program, path) = if cfg!(windows) {
-            let root = std::env::var_os("SystemRoot").ok_or(Failure::DesktopUnavailable)?;
-            (
-                Path::new(&root).join("explorer.exe"),
-                directory.to_str().ok_or(Failure::Invalid)?.to_owned(),
-            )
-        } else {
-            let mut translate = command("wslpath");
-            translate.arg("-w").arg(&directory).stdout(Stdio::piped());
-            let translated = tokio::select! {biased;
-                () = stop.cancelled() => return Err(Failure::Cancelled),
-                output = translate.output() => output.map_err(|_| launch_failure())?,
-            };
-            if !translated.status.success() {
-                return Err(launch_failure());
-            }
-            let path = std::str::from_utf8(&translated.stdout).map_err(|_| Failure::Invalid)?;
-            (
-                "explorer.exe".into(),
-                path.trim_end_matches(['\r', '\n']).to_owned(),
-            )
-        };
-        let mut cmd = command(program);
-        cmd.arg("/select,").arg(explorer_uri(&path)?);
-        cmd
-    } else if cfg!(target_os = "macos") {
-        let mut cmd = command("/usr/bin/open");
-        cmd.arg("-R").arg(&directory);
-        cmd
-    } else {
-        let mut cmd = command("xdg-open");
-        cmd.arg(directory.parent().unwrap_or(&directory));
-        cmd
-    };
-    let status = tokio::select! {biased;
-        () = stop.cancelled() => return Err(Failure::Cancelled),
-        status = launch.status() => status.map_err(|_| launch_failure())?,
-    };
-    if status.success() || (explorer && status.code() == Some(1)) {
-        Ok(())
-    } else {
-        Err(launch_failure())
-    }
+    launch_file_manager(&directory, false, &stop).await
 }
 
 #[cfg(any(unix, windows))]
@@ -296,7 +243,10 @@ fn discover_apps() -> Vec<DiscoveredApp> {
         (
             "intellij",
             "IntelliJ IDEA",
-            &["Programs/IntelliJ IDEA Ultimate/bin/idea64.exe", "Programs/IntelliJ IDEA Community Edition/bin/idea64.exe"][..],
+            &[
+                "Programs/IntelliJ IDEA Ultimate/bin/idea64.exe",
+                "Programs/IntelliJ IDEA Community Edition/bin/idea64.exe",
+            ][..],
             &["idea64.exe"][..],
         ),
         (
@@ -324,8 +274,8 @@ fn discover_apps() -> Vec<DiscoveredApp> {
             &["goland64.exe"][..],
         ),
     ] {
-        let found = first_existing_file(&win_candidates(relatives))
-            .or_else(|| find_in_path(path_bins));
+        let found =
+            first_existing_file(&win_candidates(relatives)).or_else(|| find_in_path(path_bins));
         if let Some(program) = found {
             apps.push(DiscoveredApp {
                 public: LocalApp {
@@ -399,22 +349,134 @@ fn discover_apps() -> Vec<DiscoveredApp> {
                 .is_some_and(|dir| dir.join(bundle).is_dir())
     };
     for (id, label, bundle, app_name, category, directory_only) in [
-        ("vscode", "VS Code", "Visual Studio Code.app", "Visual Studio Code", LocalAppCategory::Editor, false),
-        ("vscode-insiders", "VS Code Insiders", "Visual Studio Code - Insiders.app", "Visual Studio Code - Insiders", LocalAppCategory::Editor, false),
-        ("cursor", "Cursor", "Cursor.app", "Cursor", LocalAppCategory::Editor, false),
-        ("zed", "Zed", "Zed.app", "Zed", LocalAppCategory::Editor, false),
-        ("windsurf", "Windsurf", "Windsurf.app", "Windsurf", LocalAppCategory::Editor, false),
-        ("intellij", "IntelliJ IDEA", "IntelliJ IDEA.app", "IntelliJ IDEA", LocalAppCategory::Editor, false),
-        ("rustrover", "RustRover", "RustRover.app", "RustRover", LocalAppCategory::Editor, false),
-        ("webstorm", "WebStorm", "WebStorm.app", "WebStorm", LocalAppCategory::Editor, false),
-        ("pycharm", "PyCharm", "PyCharm.app", "PyCharm", LocalAppCategory::Editor, false),
-        ("goland", "GoLand", "GoLand.app", "GoLand", LocalAppCategory::Editor, false),
-        ("terminal", "Terminal", "Utilities/Terminal.app", "Terminal", LocalAppCategory::Terminal, true),
-        ("iterm", "iTerm2", "iTerm.app", "iTerm", LocalAppCategory::Terminal, true),
-        ("ghostty", "Ghostty", "Ghostty.app", "Ghostty", LocalAppCategory::Terminal, true),
-        ("wezterm", "WezTerm", "WezTerm.app", "WezTerm", LocalAppCategory::Terminal, true),
-        ("kitty", "Kitty", "kitty.app", "kitty", LocalAppCategory::Terminal, true),
-        ("alacritty", "Alacritty", "Alacritty.app", "Alacritty", LocalAppCategory::Terminal, true),
+        (
+            "vscode",
+            "VS Code",
+            "Visual Studio Code.app",
+            "Visual Studio Code",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "vscode-insiders",
+            "VS Code Insiders",
+            "Visual Studio Code - Insiders.app",
+            "Visual Studio Code - Insiders",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "cursor",
+            "Cursor",
+            "Cursor.app",
+            "Cursor",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "zed",
+            "Zed",
+            "Zed.app",
+            "Zed",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "windsurf",
+            "Windsurf",
+            "Windsurf.app",
+            "Windsurf",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "intellij",
+            "IntelliJ IDEA",
+            "IntelliJ IDEA.app",
+            "IntelliJ IDEA",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "rustrover",
+            "RustRover",
+            "RustRover.app",
+            "RustRover",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "webstorm",
+            "WebStorm",
+            "WebStorm.app",
+            "WebStorm",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "pycharm",
+            "PyCharm",
+            "PyCharm.app",
+            "PyCharm",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "goland",
+            "GoLand",
+            "GoLand.app",
+            "GoLand",
+            LocalAppCategory::Editor,
+            false,
+        ),
+        (
+            "terminal",
+            "Terminal",
+            "Utilities/Terminal.app",
+            "Terminal",
+            LocalAppCategory::Terminal,
+            true,
+        ),
+        (
+            "iterm",
+            "iTerm2",
+            "iTerm.app",
+            "iTerm",
+            LocalAppCategory::Terminal,
+            true,
+        ),
+        (
+            "ghostty",
+            "Ghostty",
+            "Ghostty.app",
+            "Ghostty",
+            LocalAppCategory::Terminal,
+            true,
+        ),
+        (
+            "wezterm",
+            "WezTerm",
+            "WezTerm.app",
+            "WezTerm",
+            LocalAppCategory::Terminal,
+            true,
+        ),
+        (
+            "kitty",
+            "Kitty",
+            "kitty.app",
+            "kitty",
+            LocalAppCategory::Terminal,
+            true,
+        ),
+        (
+            "alacritty",
+            "Alacritty",
+            "Alacritty.app",
+            "Alacritty",
+            LocalAppCategory::Terminal,
+            true,
+        ),
     ] {
         if has_bundle(bundle) {
             apps.push(DiscoveredApp {
@@ -447,11 +509,36 @@ fn discover_apps() -> Vec<DiscoveredApp> {
         });
     }
     for (id, label, bins, fixed) in [
-        ("vscode", "VS Code", &["code"][..], &["/usr/bin/code", "/usr/share/code/code", "/snap/bin/code"][..]),
-        ("vscode-insiders", "VS Code Insiders", &["code-insiders"][..], &["/usr/bin/code-insiders"][..]),
-        ("cursor", "Cursor", &["cursor"][..], &["/usr/bin/cursor"][..]),
-        ("zed", "Zed", &["zed", "zeditor"][..], &["/usr/bin/zed", "/usr/bin/zeditor"][..]),
-        ("windsurf", "Windsurf", &["windsurf"][..], &["/usr/bin/windsurf"][..]),
+        (
+            "vscode",
+            "VS Code",
+            &["code"][..],
+            &["/usr/bin/code", "/usr/share/code/code", "/snap/bin/code"][..],
+        ),
+        (
+            "vscode-insiders",
+            "VS Code Insiders",
+            &["code-insiders"][..],
+            &["/usr/bin/code-insiders"][..],
+        ),
+        (
+            "cursor",
+            "Cursor",
+            &["cursor"][..],
+            &["/usr/bin/cursor"][..],
+        ),
+        (
+            "zed",
+            "Zed",
+            &["zed", "zeditor"][..],
+            &["/usr/bin/zed", "/usr/bin/zeditor"][..],
+        ),
+        (
+            "windsurf",
+            "Windsurf",
+            &["windsurf"][..],
+            &["/usr/bin/windsurf"][..],
+        ),
         ("intellij", "IntelliJ IDEA", &["idea"][..], &[]),
         ("rustrover", "RustRover", &["rustrover"][..], &[]),
         ("webstorm", "WebStorm", &["webstorm"][..], &[]),
@@ -475,13 +562,33 @@ fn discover_apps() -> Vec<DiscoveredApp> {
         }
     }
     for (id, label, bin, pre_args) in [
-        ("ghostty", "Ghostty", "ghostty", &["--working-directory"][..]),
+        (
+            "ghostty",
+            "Ghostty",
+            "ghostty",
+            &["--working-directory"][..],
+        ),
         ("wezterm", "WezTerm", "wezterm", &["start", "--cwd"][..]),
         ("kitty", "Kitty", "kitty", &["--directory"][..]),
-        ("alacritty", "Alacritty", "alacritty", &["--working-directory"][..]),
-        ("gnome-terminal", "GNOME Terminal", "gnome-terminal", &["--working-directory"][..]),
+        (
+            "alacritty",
+            "Alacritty",
+            "alacritty",
+            &["--working-directory"][..],
+        ),
+        (
+            "gnome-terminal",
+            "GNOME Terminal",
+            "gnome-terminal",
+            &["--working-directory"][..],
+        ),
         ("konsole", "Konsole", "konsole", &["--workdir"][..]),
-        ("xfce4-terminal", "XFCE Terminal", "xfce4-terminal", &["--working-directory"][..]),
+        (
+            "xfce4-terminal",
+            "XFCE Terminal",
+            "xfce4-terminal",
+            &["--working-directory"][..],
+        ),
     ] {
         if let Some(program) = find_in_path(&[bin]) {
             apps.push(DiscoveredApp {
@@ -508,15 +615,12 @@ fn cached_apps() -> &'static [DiscoveredApp] {
 }
 
 #[cfg(any(unix, windows))]
-pub(super) fn apps() -> Vec<LocalApp> {
-    if !apps_available() {
-        return Vec::new();
-    }
-    cached_apps().iter().map(|entry| entry.public.clone()).collect()
+pub(super) fn apps() -> Vec<&'static LocalApp> {
+    cached_apps().iter().map(|entry| &entry.public).collect()
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn apps() -> Vec<rsi_directory_picker_api::LocalApp> {
+pub(super) fn apps() -> Vec<&'static rsi_directory_picker_api::LocalApp> {
     Vec::new()
 }
 
@@ -539,7 +643,11 @@ fn build_direct_argv(
             directory_only,
         } => {
             let mut args: Vec<OsString> = pre_args.iter().map(OsString::from).collect();
-            args.push(if *directory_only { effective } else { target }.as_os_str().to_owned());
+            args.push(
+                if *directory_only { effective } else { target }
+                    .as_os_str()
+                    .to_owned(),
+            );
             Some((program.clone(), args))
         }
         AppLaunchKind::MacOpenApp {
@@ -559,7 +667,11 @@ fn build_direct_argv(
 }
 
 #[cfg(any(unix, windows))]
-async fn launch_file_manager(target: &Path, is_dir: bool, stop: &CancellationToken) -> Result<()> {
+async fn launch_file_manager(
+    target: &Path,
+    open_directory: bool,
+    stop: &CancellationToken,
+) -> Result<()> {
     let explorer = cfg!(windows) || wsl();
     let mut launch = if explorer {
         let (program, path) = if cfg!(windows) {
@@ -589,7 +701,7 @@ async fn launch_file_manager(target: &Path, is_dir: bool, stop: &CancellationTok
         cmd
     } else if cfg!(target_os = "macos") {
         let mut cmd = command("/usr/bin/open");
-        if is_dir {
+        if open_directory {
             cmd.arg(target);
         } else {
             cmd.arg("-R").arg(target);
@@ -597,7 +709,7 @@ async fn launch_file_manager(target: &Path, is_dir: bool, stop: &CancellationTok
         cmd
     } else {
         let mut cmd = command("xdg-open");
-        cmd.arg(if is_dir {
+        cmd.arg(if open_directory {
             target
         } else {
             target.parent().unwrap_or(target)
@@ -617,26 +729,21 @@ async fn launch_file_manager(target: &Path, is_dir: bool, stop: &CancellationTok
 
 #[cfg(any(unix, windows))]
 pub(super) async fn open_app(request: OpenAppRequest, stop: CancellationToken) -> Result<()> {
-    if !apps_available() {
-        return Err(Failure::DesktopUnavailable);
-    }
+    let OpenAppRequest { app_id, path } = request;
     let checking = stop.clone();
-    let requested_path = request.path.clone();
-    let (target, is_dir) = tokio::task::spawn_blocking(move || {
-        super::native::desktop_target(&requested_path, &checking)
+    let (entry, target, is_dir) = tokio::task::spawn_blocking(move || {
+        let entry = cached_apps()
+            .iter()
+            .find(|entry| entry.public.id == app_id)
+            .ok_or(Failure::DesktopUnavailable)?;
+        let (target, is_dir) = super::native::desktop_target(&path, &checking)?;
+        Ok::<_, Failure>((entry, target, is_dir))
     })
     .await
     .map_err(|_| launch_failure())??;
     if stop.is_cancelled() {
         return Err(Failure::Cancelled);
     }
-    let Some(entry) = cached_apps()
-        .iter()
-        .find(|entry| entry.public.id == request.app_id)
-        .cloned()
-    else {
-        return Err(Failure::DesktopUnavailable);
-    };
     if matches!(entry.kind, AppLaunchKind::FileManager) {
         return launch_file_manager(&target, is_dir, &stop).await;
     }
@@ -651,7 +758,7 @@ pub(super) async fn open_app(request: OpenAppRequest, stop: CancellationToken) -
             // Self-heal once if the cached binary path was moved or upgraded.
             let refreshed = discover_apps()
                 .into_iter()
-                .find(|candidate| candidate.public.id == request.app_id)
+                .find(|candidate| candidate.public.id == entry.public.id)
                 .and_then(|candidate| build_direct_argv(&candidate.kind, &target, is_dir));
             let Some((new_program, new_args)) = refreshed else {
                 return Err(Failure::DesktopUnavailable);
@@ -702,16 +809,6 @@ mod tests {
             "file://wsl.localhost/Ubuntu/home/my%20files"
         );
         assert!(explorer_uri("relative").is_err());
-    }
-    #[test]
-    fn ssh_launch_environment_suppresses_local_app_catalog() {
-        assert!(!ssh_launched_env(None, None));
-        assert!(!ssh_launched_env(Some(OsStr::new("")), Some(OsStr::new(""))));
-        assert!(ssh_launched_env(
-            Some(OsStr::new("10.0.0.1 1234 10.0.0.2 22")),
-            None
-        ));
-        assert!(ssh_launched_env(None, Some(OsStr::new("/dev/pts/1"))));
     }
     #[test]
     fn structured_argv_preserves_spaces_quotes_metacharacters_and_unicode() {

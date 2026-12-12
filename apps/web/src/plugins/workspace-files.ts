@@ -17,9 +17,9 @@ import {
 } from "../features/files/file-actions.ts";
 import { workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import type { FileTransferManager } from "../features/files/file-drag.ts";
-import { DIRECTORY_PICKER_API, type WorkbenchController } from "../models/session-store.ts";
+import type { WorkbenchController } from "../models/session-store.ts";
 import { completeWorkspacePaths, FILES_API, workspaceFiles } from "../models/workspace-files.ts";
-import { mountOpenInAppButton, type OpenInAppControl } from "../features/open-in-app/open-in-app.ts";
+import { mountOpenInAppButton, type LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 
 export interface WorkspaceFileSelection {
   path: string;
@@ -66,6 +66,7 @@ export function mountWorkspaceFiles(
   controller: WorkbenchController,
   target: string,
   transfers: FileTransferManager,
+  launcher: LocalLauncher,
   initialFile?: WorkspaceFileSelection,
 ) {
   const doc = content.ownerDocument;
@@ -110,7 +111,6 @@ export function mountWorkspaceFiles(
       action.title = blocked ? t(blocked) : action.getAttribute("aria-label")!;
     }
   }
-  syncCreationActions();
 
   const actionStatus = doc.createElement("p");
   actionStatus.className = "rsi-file-action-status";
@@ -151,7 +151,6 @@ export function mountWorkspaceFiles(
         }>;
       }
     | undefined;
-  let openInApp: OpenInAppControl | undefined;
 
   function clearPendingPrefetch() {
     if (!pendingPrefetch) return;
@@ -162,7 +161,6 @@ export function mountWorkspaceFiles(
     if (selected?.path !== pathKey) stopPreviewWatch(pathKey);
   }
 
-  let localWorkspaceRoot: string | null = null;
   const previewWatches = new Map<string, ReturnType<typeof files.observeEntry>>();
   const transferredPoolKeys = new Set<string>();
   const viewerPool = createViewerLruPool<string, CachedPreview>(2, key => {
@@ -291,7 +289,24 @@ export function mountWorkspaceFiles(
   const toggle = button(t("files.navigator"));
   toggle.setAttribute("aria-controls", tree.id);
   toggle.setAttribute("aria-expanded", "false");
-  toolbar.append(heading, previewActionsBtn, toggle, back);
+  const notice = doc.createElement("p");
+  notice.setAttribute("role", "status");
+  notice.hidden = true;
+  const openInApp = mountOpenInAppButton({
+    doc,
+    launcher,
+    getTargetPath() {
+      const root = controller.localSessionWorkspace;
+      if (!root || !selected || (!selected.button && activePreview?.path !== selected.path)) return null;
+      const path = workspacePathText(selected.path);
+      return path === null ? null : root.replace(/[/\\]+$/, "") + "/" + path;
+    },
+    onStatus(message) {
+      notice.textContent = message ?? "";
+      notice.hidden = !message;
+    },
+  });
+  toolbar.append(heading, previewActionsBtn, openInApp.element, toggle, back);
   toolbar.hidden = true;
   const layout = doc.createElement("div");
   layout.className = "rsi-file-layout";
@@ -299,7 +314,7 @@ export function mountWorkspaceFiles(
   viewer.className = "rsi-file-viewer";
   viewer.hidden = true;
   layout.append(viewer, tree);
-  preview.append(toolbar, layout);
+  preview.append(toolbar, notice, layout);
   ensureWarmFrame();
 
   function showNavigator(show: boolean) {
@@ -421,6 +436,8 @@ export function mountWorkspaceFiles(
     selected?.button?.removeAttribute("aria-current");
     focusSelection();
     selected = undefined;
+    openInApp.refresh();
+    notice.hidden = true;
   }
 
   async function fetchRawBytes(relPath: string): Promise<{ mime: string; bytes: Uint8Array }> {
@@ -669,7 +686,7 @@ export function mountWorkspaceFiles(
     transferDirectly = false,
   ) {
     activePreview = previewEntry;
-    if (!selected?.button) openInApp?.refresh();
+    if (!selected?.button) openInApp.refresh();
     activeFrame = frame;
     if (/\.html?$/i.test(previewEntry.name)) {
       warmFrameTainted = true;
@@ -721,7 +738,7 @@ export function mountWorkspaceFiles(
     selected = file;
     if (!file.button) activePreview = undefined;
     file.button?.setAttribute("aria-current", "true");
-    openInApp?.refresh();
+    openInApp.refresh();
 
     let revealed = false;
     const revealLayout = () => {
@@ -1030,6 +1047,29 @@ export function mountWorkspaceFiles(
     await Promise.all(tasks);
   }
 
+  const reveal = button("");
+  reveal.append(icon(doc, "folder-open"));
+  reveal.setAttribute("aria-label", t("files.revealWorkspace"));
+  navTop.append(reveal);
+  function syncReveal() {
+    const path = controller.localSessionWorkspace;
+    const {apps, busy} = launcher.state.getSnapshot();
+    reveal.hidden = !path || !apps.some(app => app.category === "file_manager");
+    if (reveal.hidden) return;
+    reveal.title = t("files.revealWorkspace") + "\n" + path;
+    if (busy) reveal.setAttribute("aria-disabled", "true");
+    else reveal.removeAttribute("aria-disabled");
+  }
+  const stopReveal = launcher.state.subscribe(syncReveal);
+  reveal.addEventListener("click", async () => {
+    const path = controller.localSessionWorkspace;
+    if (!path || launcher.state.getSnapshot().busy) return;
+    showActionStatus("");
+    const message = await launcher.launch(path);
+    if (message && !lifetime.signal.aborted) showActionStatus(message);
+  });
+
+  syncFiles();
   if (initialFile) {
     showNavigator(false);
     void open(initialFile);
@@ -1077,7 +1117,10 @@ export function mountWorkspaceFiles(
 
   function syncFiles() {
     syncCreationActions();
+    syncReveal();
+    openInApp.refresh();
     if (!controller.localSessionWorkspace || !mux.connected) return;
+    void launcher.load();
     for (const dir of directories.values()) dir.observe();
     for (const key of viewerPool.keys()) {
       if (!previewWatches.get(key)?.active) viewerPool.delete(key);
@@ -1085,69 +1128,7 @@ export function mountWorkspaceFiles(
     if (selected && !previewWatches.get(selected.path)?.active) void open(selected, true);
   }
 
-  function offerFileManager(localWorkspace: string) {
-    syncFiles();
-    localWorkspaceRoot = localWorkspace;
-    const notice = doc.createElement("p");
-    notice.setAttribute("role", "status");
-    notice.hidden = true;
-    preview.prepend(notice);
-    const joinLocalTarget = () => {
-      if (!localWorkspaceRoot) return null;
-      if (!selected) return localWorkspaceRoot;
-      if (!selected.button && activePreview?.path !== selected.path) return null;
-      const rel = workspacePathText(selected.path);
-      if (rel === null) return null;
-      const base = localWorkspaceRoot.replace(/[/\\]+$/, "");
-      return base + "/" + rel;
-    };
-    openInApp?.dispose();
-    openInApp = mountOpenInAppButton({
-      doc,
-      mux,
-      getTargetPath: joinLocalTarget,
-      isLocalTarget: () => Boolean(localWorkspaceRoot),
-      onStatus: message => {
-        if (!message) {
-          notice.hidden = true;
-          notice.textContent = "";
-        } else {
-          notice.textContent = message;
-          notice.hidden = false;
-        }
-      },
-      signal: lifetime.signal,
-    });
-    closeInspector.before(openInApp.element);
-
-    void mux.call<boolean>(`${DIRECTORY_PICKER_API}/desktop/1/read`, null, lifetime.signal).then(available => {
-      if (!available || lifetime.signal.aborted) return;
-      const reveal = button(t("files.fileManager"));
-      reveal.className = "rsi-btn rsi-reveal-workspace";
-      reveal.setAttribute("aria-label", t("files.revealWorkspace"));
-      reveal.title = t("files.revealWorkspace") + "\n" + localWorkspace;
-      reveal.onclick = async () => {
-        if (reveal.hasAttribute("aria-disabled")) return;
-        reveal.setAttribute("aria-disabled", "true");
-        notice.hidden = true;
-        try {
-          await mux.call(`${DIRECTORY_PICKER_API}/reveal/1/mutation`, localWorkspace, lifetime.signal);
-        } catch (error) {
-          if (lifetime.signal.aborted) return;
-          const uncertain = error instanceof MuxCallError && (error.kind === "outcome_unknown" ||
-            (error.detail as { kind?: string } | null)?.kind === "reveal_unknown");
-          notice.textContent = t(uncertain ? "files.revealUnknown" : "files.revealFailed");
-          notice.hidden = false;
-        } finally {
-          reveal.removeAttribute("aria-disabled");
-        }
-      };
-      openInApp?.element.before(reveal);
-    }, () => {});
-  }
-
   return {
-    offerFileManager,
     sync: syncFiles,
     openFile: (file: WorkspaceFileSelection) => open(file, true),
     focusFiles() {
@@ -1160,8 +1141,8 @@ export function mountWorkspaceFiles(
       lookup?.abort();
       contextMenu.dispose();
       transfers.cancel();
-      openInApp?.dispose();
-      openInApp = undefined;
+      stopReveal();
+      openInApp.dispose();
       lifetime.abort();
       clearPendingPrefetch();
       readTask?.abort();

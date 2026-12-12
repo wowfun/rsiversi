@@ -26,6 +26,11 @@ are valid strings would register a different path.
 
 ## Consequences
 
+The launcher catalog answers both application and file-manager availability.
+A separate desktop probe could supply a contradictory answer for an SSH-launched
+Host. The mutation owner checks the caller and launch environment again because
+the catalog controls presentation and conveys no authority.
+
 Real temporary-directory tests cover aliases, single mkdir, replacement, hidden
 and unrepresentable names, bounds and cancellation. Native and Worker clients use
 the same API; ungranted calls fail before filesystem work. Unknown creation is

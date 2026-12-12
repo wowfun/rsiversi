@@ -291,8 +291,6 @@ impl Listing {
 /// Versioned picker operations.
 #[derive(Clone, Copy, Debug)]
 pub enum Operation {
-    /// Availability of the serving desktop for this credential.
-    Desktop,
     /// Reveal one local directory on the serving desktop.
     Reveal,
     /// Discover verified local desktop applications for this credential.
@@ -317,7 +315,6 @@ impl Operation {
             id: OperationId::new(
                 "directory-picker",
                 match self {
-                    Self::Desktop => "desktop",
                     Self::Reveal => "reveal",
                     Self::Apps => "apps",
                     Self::OpenApp => "open-app",
@@ -326,13 +323,13 @@ impl Operation {
                     Self::Create => "create",
                 },
                 match self {
-                    Self::Desktop | Self::Reveal | Self::Apps | Self::OpenApp => 1,
+                    Self::Reveal | Self::Apps | Self::OpenApp => 1,
                     _ => 2,
                 },
             )
             .expect("static operation"),
             access: match self {
-                Self::Desktop | Self::Reveal | Self::Apps | Self::OpenApp => {
+                Self::Reveal | Self::Apps | Self::OpenApp => {
                     OperationAccess::Credential
                 }
                 _ => OperationAccess::Authenticated,
@@ -344,12 +341,12 @@ impl Operation {
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
-                Self::Desktop | Self::Apps => 16,
+                Self::Apps => 16,
                 Self::OpenApp => 32 * 1024,
                 _ => 128 * 1024,
             },
             maximum_response_bytes: match self {
-                Self::Desktop | Self::Reveal | Self::OpenApp => 4096,
+                Self::Reveal | Self::OpenApp => 4096,
                 Self::Apps => 64 * 1024,
                 _ => MAXIMUM_REPLY,
             },
@@ -377,10 +374,6 @@ impl Client {
             return Err(ApiError::Invalid("Oversized directory diagnostic".into()));
         }
         Ok(result)
-    }
-    /// Reads platform/grant status without filesystem access.
-    pub async fn desktop(&self) -> rsi_api_protocol::Result<Result<bool>> {
-        self.call(Operation::Desktop, &()).await
     }
     /// Reveals an absolute local directory through the serving Host's desktop.
     pub async fn reveal(&self, path: &str) -> rsi_api_protocol::Result<Result<()>> {

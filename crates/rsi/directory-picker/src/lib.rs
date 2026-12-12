@@ -11,7 +11,7 @@ use rsi_api_protocol::{
 use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
 use rsi_directory_picker_api::{
     AtLocation, CreateRequest, Created, ExecutionLocation, Failure, ListRequest, Listing,
-    LocalApp, OpenAppRequest, Operation, Status,
+    OpenAppRequest, Operation, Status,
 };
 use rsi_execution::{ExecutionResolver, ExecutionResolverContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
@@ -206,6 +206,13 @@ struct Owner {
     work: Work,
 }
 impl Owner {
+    fn desktop_available(&self, origin: &CallOrigin) -> rsi_api_protocol::Result<bool> {
+        if !self.devices.owns_managed_slot(self.browser_slot, origin)? {
+            return Err(ApiError::Unauthorized);
+        }
+        Ok(desktop::available())
+    }
+
     #[cfg(not(any(unix, windows)))]
     fn unsupported<T>(
         &self,
@@ -337,36 +344,13 @@ impl PluginFactory for DirectoryPickerFactory {
         });
         let registrar = plan.local::<ApiRegistrarContract>()?;
         let desktop_owner = owner.clone();
-        let desktop = registrar
-            .register(
-                Operation::Desktop.spec(),
-                json_handler(move |context, (): ()| {
-                    let owner = desktop_owner.clone();
-                    async move {
-                        Ok(Ok::<_, Failure>(
-                            owner
-                                .devices
-                                .owns_managed_slot(owner.browser_slot, &context.origin)?
-                                && desktop::available(),
-                        ))
-                    }
-                }),
-            )
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let desktop_owner = owner.clone();
         let reveal = registrar
             .register(
                 Operation::Reveal.spec(),
                 json_handler(move |context, path: String| {
                     let owner = desktop_owner.clone();
                     async move {
-                        if !owner
-                            .devices
-                            .owns_managed_slot(owner.browser_slot, &context.origin)?
-                        {
-                            return Err(ApiError::Unauthorized);
-                        }
-                        if !desktop::available() {
+                        if !owner.desktop_available(&context.origin)? {
                             return Ok(Err(Failure::DesktopUnavailable));
                         }
                         if let Err(failure) = rsi_directory_picker_api::validate_path(&path) {
@@ -396,13 +380,12 @@ impl PluginFactory for DirectoryPickerFactory {
                 json_handler(move |context, (): ()| {
                     let owner = apps_owner.clone();
                     async move {
-                        if !owner
-                            .devices
-                            .owns_managed_slot(owner.browser_slot, &context.origin)?
+                        if !owner.devices.owns_managed_slot(owner.browser_slot, &context.origin)?
+                            || !desktop::available()
                         {
-                            return Ok(Ok::<Vec<LocalApp>, Failure>(Vec::new()));
+                            return Ok(Ok::<_, Failure>(Vec::new()));
                         }
-                        Ok(Ok::<Vec<LocalApp>, Failure>(desktop::apps()))
+                        Ok(Ok::<_, Failure>(desktop::apps()))
                     }
                 }),
             )
@@ -414,13 +397,7 @@ impl PluginFactory for DirectoryPickerFactory {
                 json_handler(move |context, request: OpenAppRequest| {
                     let owner = open_app_owner.clone();
                     async move {
-                        if !owner
-                            .devices
-                            .owns_managed_slot(owner.browser_slot, &context.origin)?
-                        {
-                            return Err(ApiError::Unauthorized);
-                        }
-                        if !desktop::apps_available() {
+                        if !owner.desktop_available(&context.origin)? {
                             return Ok(Err(Failure::DesktopUnavailable));
                         }
                         if let Err(failure) =
@@ -502,7 +479,7 @@ impl PluginFactory for DirectoryPickerFactory {
             "drain actual directory work",
             Box::new(move || {
                 Box::pin(async move {
-                    drop((status, list, create, desktop, reveal, apps, open_app));
+                    drop((status, list, create, reveal, apps, open_app));
                     #[cfg(any(unix, windows))]
                     owner.work.close().await;
                     drop(owner);
