@@ -1288,15 +1288,12 @@ impl<'a> CompileState<'a> {
 
         #[cfg(not(target_family = "wasm"))]
         {
-            let (canonical, bytes, stamp) = read_profile_source_with_stamp(
-                requested,
-                self.compiler.limits.maximum_document_bytes,
-            )
-            .map_err(|error| {
+            let maximum = self.compiler.limits.maximum_document_bytes;
+            let source_error = |error: std::io::Error| {
                 if error.kind() == std::io::ErrorKind::InvalidData {
                     ProfileError::CapacityExceeded {
                         resource: "document bytes",
-                        maximum: self.compiler.limits.maximum_document_bytes,
+                        maximum,
                     }
                 } else {
                     ProfileError::Source {
@@ -1306,16 +1303,20 @@ impl<'a> CompileState<'a> {
                         ),
                     }
                 }
-            })?;
+            };
             let invalid_utf8 = || ProfileError::Source {
                 message: "required source is not UTF-8".into(),
             };
             if self.include_stack.is_empty()
                 && let Some(edit) = self.root_source
             {
+                let (canonical, _, _) =
+                    native_source::open_profile_source(requested, maximum).map_err(source_error)?;
                 let text = std::str::from_utf8(edit).map_err(|_| invalid_utf8())?;
                 return Ok((canonical, Cow::Borrowed(text), None));
             }
+            let (canonical, bytes, stamp) =
+                read_profile_source_with_stamp(requested, maximum).map_err(source_error)?;
             let text = String::from_utf8(bytes).map_err(|_| invalid_utf8())?;
             Ok((canonical, Cow::Owned(text), Some(stamp)))
         }

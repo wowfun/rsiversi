@@ -1032,6 +1032,22 @@ fn root_edit_preview_preserves_file_identity_includes_and_linked_order_without_w
             .to_string()
             .contains("secret-value")
     );
+    std::fs::write(&root, [0xff]).unwrap();
+    assert_eq!(
+        compiler
+            .preview_file_edit(&program, &after)
+            .unwrap()
+            .source_digest(),
+        preview.source_digest()
+    );
+    std::fs::write(&root, oversized).unwrap();
+    assert!(matches!(
+        compiler.preview_file_edit(&program, &after),
+        Err(ProfileError::CapacityExceeded {
+            resource: "document bytes",
+            ..
+        })
+    ));
 }
 
 #[test]

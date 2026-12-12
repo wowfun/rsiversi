@@ -18,10 +18,10 @@ impl SourceStamp {
     }
 }
 
-pub(crate) fn read_profile_source_with_stamp(
+pub(crate) fn open_profile_source(
     path: &Path,
     maximum_bytes: usize,
-) -> std::io::Result<(PathBuf, Vec<u8>, SourceStamp)> {
+) -> std::io::Result<(PathBuf, File, std::fs::Metadata)> {
     let initial = path.symlink_metadata()?;
     if !initial.file_type().is_file() {
         return Err(std::io::Error::new(
@@ -60,8 +60,24 @@ pub(crate) fn read_profile_source_with_stamp(
             "Profile source identity changed while resolving its canonical path",
         ));
     }
-    let stamp = SourceStamp::from_metadata(&opened);
-    read_open_file_bounded(file, maximum_bytes).map(|bytes| (canonical, bytes, stamp))
+    if opened.len() > maximum_bytes as u64 {
+        return Err(source_too_large());
+    }
+    Ok((canonical, file, opened))
+}
+
+pub(crate) fn read_profile_source_with_stamp(
+    path: &Path,
+    maximum_bytes: usize,
+) -> std::io::Result<(PathBuf, Vec<u8>, SourceStamp)> {
+    let (canonical, file, opened) = open_profile_source(path, maximum_bytes)?;
+    let mut bytes = Vec::new();
+    file.take((maximum_bytes as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > maximum_bytes {
+        return Err(source_too_large());
+    }
+    Ok((canonical, bytes, SourceStamp::from_metadata(&opened)))
 }
 
 pub(crate) fn read_profile_source(
@@ -99,23 +115,11 @@ fn changed_profile_source() -> std::io::Error {
     )
 }
 
-fn read_open_file_bounded(file: File, maximum_bytes: usize) -> std::io::Result<Vec<u8>> {
-    if file.metadata()?.len() > maximum_bytes as u64 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Profile source exceeds its document bound",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(maximum_bytes as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > maximum_bytes {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "Profile source exceeds its document bound",
-        ));
-    }
-    Ok(bytes)
+fn source_too_large() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "Profile source exceeds its document bound",
+    )
 }
 
 #[cfg(unix)]

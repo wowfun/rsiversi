@@ -59,6 +59,10 @@ open, and is read through a byte bound; special files are rejected without a
 blocking read. Canonical identities are checked against fixed cycle, include
 depth, group depth, file-count, and aggregate-byte bounds.
 
+A native edit preview opens the existing root to establish its identity and
+check its size. It parses the proposed bytes at that location and reads any
+includes they select. Previewing does not read the superseded root body.
+
 An immutable `ProfileBundle` supplies bounded UTF-8 TOML documents under relative
 slash-separated identities. Programs can select different roots from the same
 immutable documents. Includes resolve within that bundle; absolute
