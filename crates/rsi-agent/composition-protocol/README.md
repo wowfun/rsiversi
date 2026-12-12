@@ -355,6 +355,12 @@ contribute `NamedPromptSection` entries merged into native `PromptAssembler` whe
 
 ## Command contributions
 
+A registration selects one audience. Only an application command appears in
+discovery and accepts draft or ordinary dispatch. An Agent command accepts
+a started Tool caller on the same tree through the [Turn service](../turn-protocol/README.md).
+Continuation commands retain their separate reserve and settle authority.
+A callback cannot change its audience through invocation arguments.
+
 Each ordinary command receives a read-only publication outcome handle. Its
 move-only owner transfers through callback preparation and admission. Dropping
 it before Store admission proves rejection; entering a potentially durable write

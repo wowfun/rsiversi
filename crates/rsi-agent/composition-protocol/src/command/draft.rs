@@ -273,7 +273,7 @@ impl AgentSessionDraft {
             .iter()
             .find_map(|entry| match entry.kind() {
                 ContributionKind::Command(command)
-                    if entry.id() == &invocation.command && !command.is_continuation_only() =>
+                    if entry.id() == &invocation.command && command.is_application() =>
                 {
                     Some(command.clone())
                 }

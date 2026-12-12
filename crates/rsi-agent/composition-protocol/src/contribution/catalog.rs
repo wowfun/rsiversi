@@ -166,7 +166,7 @@ impl ContributionCatalog {
         self.entries
             .iter()
             .filter_map(|entry| match entry.kind() {
-                ContributionKind::Command(command) if !command.is_continuation_only() => {
+                ContributionKind::Command(command) if command.is_application() => {
                     Some(command.descriptor().clone())
                 }
                 _ => None,

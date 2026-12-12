@@ -41,7 +41,17 @@ impl CommandRequest {
     }
 
     fn matches(&self, other: &Self) -> bool {
-        self.invocation == other.invocation && self.authorization.same_binding(&other.authorization)
+        self.authorization.same_binding(&other.authorization)
+            && self.matches_invocation(&other.invocation)
+    }
+
+    fn matches_invocation(&self, other: &SessionCommandInvocation) -> bool {
+        // Agent Tools supply an effect-bound operation. The Kernel selects their predecessor.
+        self.invocation.command == other.command
+            && self.invocation.request_id == other.request_id
+            && self.invocation.arguments == other.arguments
+            && (matches!(self.authorization, CommandAuthorization::Agent(_))
+                || self.invocation.expected_revision == other.expected_revision)
     }
 }
 
@@ -398,7 +408,7 @@ impl AgentKernel {
             .domain_request(header.session_id(), &invocation.request_id)
             .await?
         {
-            return matching_receipt(receipt, &request.source()).map(Ok);
+            return matching_receipt(receipt, &request).map(Ok);
         }
         if let CommandAuthorization::Continuation {
             lease,
@@ -461,7 +471,7 @@ impl AgentKernel {
             request_id: invocation.request_id.clone(),
             continuation_input: match authorization {
                 CommandAuthorization::Continuation { reservation, .. } => reservation.clone(),
-                CommandAuthorization::Ordinary => None,
+                CommandAuthorization::Ordinary | CommandAuthorization::Agent(_) => None,
             },
             header: Arc::new(header.clone()),
             revision: invocation.expected_revision,
@@ -544,6 +554,15 @@ impl AgentKernel {
         &self,
         mut candidate: CommandCandidate,
     ) -> TurnResult<std::result::Result<DomainMutationReceipt, PreparedCommandCommit>> {
+        if matches!(
+            candidate.request.authorization,
+            CommandAuthorization::Agent(_)
+        ) && !candidate.inputs.is_empty()
+        {
+            return Err(TurnError::Invalid(
+                "Agent commands can only replace state".into(),
+            ));
+        }
         if (candidate.proposals.is_empty() && candidate.inputs.is_empty())
             || candidate.proposals.len() > rsi_agent_session_protocol::MAXIMUM_SESSION_DOMAINS
         {
@@ -563,7 +582,7 @@ impl AgentKernel {
             .domain_request(&session_id, &candidate.request.invocation.request_id)
             .await?
         {
-            return matching_receipt(receipt, &candidate.request.source()).map(Ok);
+            return matching_receipt(receipt, &candidate.request).map(Ok);
         }
         let page = observation::read_domain_states_bounded(&self.inner, &session_id, None)
             .await
@@ -837,6 +856,9 @@ impl AgentKernel {
             .authorization
             .check_live(self, &candidate.session)?;
         let _execution_admission = match &candidate.request.authorization {
+            CommandAuthorization::Agent(caller) => {
+                execution_admission::admit(caller.header(), caller.execution())?
+            }
             CommandAuthorization::Continuation {
                 lease,
                 reservation: Some(_),
@@ -996,18 +1018,27 @@ fn request_conflict(invocation: &SessionCommandInvocation) -> TurnError {
     }
 }
 
-fn matching_receipt(
-    receipt: DomainMutationReceipt,
-    source: &DomainMutationSource,
-) -> CommandResult {
-    let matches = match (receipt.commit().first_command_source(), source) {
-        (Some(first), DomainMutationSource::Command { invocation }) => {
+fn matching_receipt(receipt: DomainMutationReceipt, request: &CommandRequest) -> CommandResult {
+    let commit = receipt.commit();
+    let matches = match (
+        &request.authorization,
+        commit.first_command_source(),
+        commit.source(),
+    ) {
+        (CommandAuthorization::Ordinary, Some(first), _) => {
             first.invocation_sha256
-                == invocation
+                == request
+                    .invocation
                     .digest()
                     .map_err(|error| TurnError::Invalid(error.to_string()))?
         }
-        _ => receipt.commit().source() == source,
+        (
+            CommandAuthorization::Ordinary | CommandAuthorization::Agent(_),
+            None,
+            DomainMutationSource::Command { invocation },
+        ) => request.matches_invocation(invocation),
+        (CommandAuthorization::Continuation { .. }, _, source) => *source == request.source(),
+        _ => false,
     };
     if !matches {
         let request_id = receipt

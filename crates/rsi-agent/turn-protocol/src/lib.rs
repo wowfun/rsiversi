@@ -1132,6 +1132,20 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
             "this Turn service does not support Agent messaging".into(),
         ))
     }
+    /// Invokes a state-only Agent contribution on the root of the caller's tree.
+    /// The Kernel binds the caller Session ID as `actor` and the supplied value
+    /// as `input`. One started Tool effect names one immutable operation.
+    async fn agent_command(
+        &self,
+        caller: Arc<AgentCallerAuthority>,
+        command: rsi_agent_session_protocol::ContributionId,
+        input: serde_json::Value,
+    ) -> Result<DomainMutationReceipt> {
+        let _ = (caller, command, input);
+        Err(TurnError::Invalid(
+            "this Turn service does not support Agent commands".into(),
+        ))
+    }
     /// Lists direct children or all descendants below one live caller.
     async fn list_agents(
         &self,

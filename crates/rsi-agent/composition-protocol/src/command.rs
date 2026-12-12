@@ -281,12 +281,19 @@ pub enum ContinuationCommand {
     Settle,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Audience {
+    Application,
+    Agent,
+    Continuation(ContinuationCommand),
+}
+
 /// Bounded metadata paired with its exact linked callback.
 #[derive(Clone, Debug)]
 pub struct SessionCommandRegistration {
     descriptor: SessionCommandDescriptor,
     callback: Arc<dyn SessionCommand>,
-    continuation: Option<ContinuationCommand>,
+    audience: Audience,
 }
 
 impl SessionCommandRegistration {
@@ -295,23 +302,36 @@ impl SessionCommandRegistration {
         Self {
             descriptor,
             callback,
-            continuation: None,
+            audience: Audience::Application,
         }
     }
     /// Restricts dispatch to the Kernel's authenticated continuation service.
     /// This process-local flag is frozen with the callback, never supplied on the wire.
     #[must_use]
     pub fn continuation_only(mut self, kind: ContinuationCommand) -> Self {
-        self.continuation = Some(kind);
+        self.audience = Audience::Continuation(kind);
         self
     }
-    /// Whether ordinary command discovery and dispatch must exclude this callback.
-    pub const fn is_continuation_only(&self) -> bool {
-        self.continuation.is_some()
+    /// Restricts this callback to a started Tool in the root's Agent tree.
+    #[must_use]
+    pub fn agent_only(mut self) -> Self {
+        self.audience = Audience::Agent;
+        self
+    }
+    /// Whether discovery, drafts and ordinary command requests may select this callback.
+    pub const fn is_application(&self) -> bool {
+        matches!(self.audience, Audience::Application)
+    }
+    /// Whether only Agent command dispatch can invoke this callback.
+    pub const fn is_agent_only(&self) -> bool {
+        matches!(self.audience, Audience::Agent)
     }
     /// Returns the internal reserve or settlement contract selected by registration.
     pub const fn continuation_kind(&self) -> Option<ContinuationCommand> {
-        self.continuation
+        match self.audience {
+            Audience::Continuation(kind) => Some(kind),
+            _ => None,
+        }
     }
     /// Returns immutable discovery metadata.
     pub const fn descriptor(&self) -> &SessionCommandDescriptor {

@@ -569,6 +569,64 @@ impl TurnService for AgentKernel {
         }
     }
 
+    async fn agent_command(
+        &self,
+        caller: Arc<AgentCallerAuthority>,
+        command: rsi_agent_session_protocol::ContributionId,
+        input: serde_json::Value,
+    ) -> TurnResult<rsi_agent_turn_protocol::DomainMutationReceipt> {
+        use rsi_agent_session_protocol::{
+            CommandArguments, CommandRevision, DomainRequestId, SessionCommandInvocation,
+        };
+        use sha2::{Digest as _, Sha256};
+
+        let effect = caller
+            .tool_effect_id()
+            .ok_or_else(|| TurnError::Invalid("Agent command requires a started Tool".into()))?;
+        self.validate_agent_caller(&caller)?;
+        let header = caller.header();
+        let root = header
+            .fork_origin()
+            .map_or(header.session_id(), |origin| &origin.root_session_id);
+        // Each component may fill an entire request ID. Identifiers exclude NUL.
+        let mut id = Sha256::new();
+        for part in [
+            caller.session_id().as_str(),
+            caller.turn_id().as_str(),
+            effect.as_str(),
+        ] {
+            id.update(part);
+            id.update([0]);
+        }
+        let request_id = DomainRequestId::new(format!("agent-{:x}", id.finalize()))
+            .expect("bounded Agent effect identity");
+        let arguments = CommandArguments::new(serde_json::Value::Object(
+            [
+                (
+                    "actor".into(),
+                    serde_json::Value::from(caller.session_id().as_str()),
+                ),
+                ("input".into(), input),
+            ]
+            .into_iter()
+            .collect(),
+        ))
+        .map_err(|e| TurnError::Invalid(e.to_string()))?;
+        let session = self.prepare_resume(root).await?;
+        let control_seq = observation::control_tail(&self.inner, root).await?;
+        self.execute_command_authorized(
+            session,
+            SessionCommandInvocation {
+                command,
+                request_id,
+                arguments,
+                expected_revision: CommandRevision::Durable { control_seq },
+            },
+            super::continuation::CommandAuthorization::Agent(caller),
+        )
+        .await
+    }
+
     async fn list_agents(
         &self,
         caller: &AgentCallerAuthority,

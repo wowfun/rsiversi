@@ -6,6 +6,11 @@ model routes, JSON values, Facts, Tool results, Media references, batch sizes,
 and CAS bytes all have explicit finite bounds. Custom deserialization must not
 bypass constructor invariants.
 
+Agent commands derive the calling member from a started Tool authority and
+the target from that member's immutable tree origin. The [Turn service](../turn-protocol/README.md)
+owns this binding. A transport, draft or model argument cannot select that
+dispatch path. A stored owner grants no authority to act for that Session.
+
 Generation metadata contains a diagnostic digest, not evaluated executable recipes.
 Domain state and its explicit durable references remain private Session contents.
 Current plugins validate retained state before execution. Offline maintenance

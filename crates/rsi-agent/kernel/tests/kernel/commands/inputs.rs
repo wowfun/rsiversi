@@ -3,7 +3,7 @@ use rsi_agent_composition_protocol::{CommandInput, DraftCommandPreparation};
 use rsi_agent_session_protocol::{AgentControlRecord, InputMessageSource, MessageDelivery};
 use rsi_agent_store_protocol::MailboxRead;
 
-fn text_input(delivery: MessageDelivery, text: &str) -> CommandInput {
+pub(super) fn text_input(delivery: MessageDelivery, text: &str) -> CommandInput {
     CommandInput {
         delivery,
         content: vec![AgentMessageContent::Text { text: text.into() }],

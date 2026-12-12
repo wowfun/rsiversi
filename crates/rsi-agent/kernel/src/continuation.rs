@@ -22,6 +22,7 @@ pub(super) enum ContinuationClaim {
 #[derive(Clone, Debug)]
 pub(super) enum CommandAuthorization {
     Ordinary,
+    Agent(Arc<AgentCallerAuthority>),
     Continuation {
         lease: ContinuationLease,
         reservation: Option<ContinuationInput>,
@@ -31,7 +32,7 @@ pub(super) enum CommandAuthorization {
 impl CommandAuthorization {
     pub(super) fn source(&self, invocation: SessionCommandInvocation) -> DomainMutationSource {
         match self {
-            Self::Ordinary => DomainMutationSource::Command { invocation },
+            Self::Ordinary | Self::Agent(_) => DomainMutationSource::Command { invocation },
             Self::Continuation { lease, reservation } => DomainMutationSource::Continuation {
                 invocation,
                 domain: lease.binding().domain.clone(),
@@ -43,7 +44,7 @@ impl CommandAuthorization {
 
     pub(super) fn same_binding(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Ordinary, Self::Ordinary) => true,
+            (Self::Ordinary, Self::Ordinary) | (Self::Agent(_), Self::Agent(_)) => true,
             (
                 Self::Continuation {
                     lease: a,
@@ -83,7 +84,8 @@ impl CommandAuthorization {
                 TurnError::Invalid("command is unavailable in this generation".into())
             })?;
         match self {
-            Self::Ordinary if !command.is_continuation_only() => Ok(()),
+            Self::Ordinary if command.is_application() => Ok(()),
+            Self::Agent(caller) if command.is_agent_only() => kernel.validate_agent_caller(caller),
             Self::Continuation { lease, reservation } => {
                 kernel.validate_continuation(lease, header, composition, reservation.is_some())?;
                 match (command.continuation_kind(), reservation) {
@@ -101,8 +103,8 @@ impl CommandAuthorization {
                     )),
                 }
             }
-            Self::Ordinary => Err(TurnError::Invalid(
-                "internal command requires continuation dispatch".into(),
+            Self::Ordinary | Self::Agent(_) => Err(TurnError::Invalid(
+                "command does not accept this caller".into(),
             )),
         }?;
         Ok(command.callback().clone())
@@ -113,11 +115,14 @@ impl CommandAuthorization {
         kernel: &AgentKernel,
         session: &PreparedResumeSession,
     ) -> TurnResult<()> {
-        if let Self::Continuation { lease, reservation } = self {
-            let (header, composition) = kernel.inner.resume_issuer.inspect(session)?;
-            kernel.validate_continuation(lease, header, composition, reservation.is_some())?;
+        match self {
+            Self::Ordinary => Ok(()),
+            Self::Agent(caller) => kernel.validate_agent_caller(caller),
+            Self::Continuation { lease, reservation } => {
+                let (header, composition) = kernel.inner.resume_issuer.inspect(session)?;
+                kernel.validate_continuation(lease, header, composition, reservation.is_some())
+            }
         }
-        Ok(())
     }
 
     pub(super) fn validate_updates(&self, updates: &[DomainStateUpdate]) -> TurnResult<()> {

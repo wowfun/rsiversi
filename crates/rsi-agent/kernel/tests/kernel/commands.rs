@@ -158,8 +158,10 @@ impl SessionCommand for Toggle {
         if self.blocked {
             self.release.acquire().await.unwrap().forget();
         }
-        let mut output: rsi_agent_composition_protocol::SessionCommandOutput = arguments
-            .value()
+        let value = arguments.value();
+        let mut output: rsi_agent_composition_protocol::SessionCommandOutput = value
+            .get("input")
+            .unwrap_or(value)
             .as_bool()
             .map(|value| {
                 vec![
@@ -311,6 +313,28 @@ impl Fixture {
                 position.clone(),
             ),
         ];
+        let agent_id = ContributionId::new("fixture.member").unwrap();
+        registrations.push((
+            ContributionRegistration::new(
+                agent_id.clone(),
+                0,
+                ContributionKind::Command(
+                    SessionCommandRegistration::new(
+                        SessionCommandDescriptor::new(
+                            agent_id,
+                            "member",
+                            "Agent update",
+                            false,
+                            None,
+                        )
+                        .unwrap(),
+                        callback.clone(),
+                    )
+                    .agent_only(),
+                ),
+            ),
+            position.clone(),
+        ));
         for (name, kind) in [
             (
                 "reserve",
@@ -433,6 +457,139 @@ async fn finish_initial_turn(kernel: &AgentKernel) {
 
 #[path = "commands/projection.rs"]
 mod projection;
+
+#[tokio::test]
+async fn only_started_agent_tools_can_update_their_root_and_recover_the_exact_receipt() {
+    let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
+    let kernel = &fixture.kernel;
+    let command = ContributionId::new("fixture.member").unwrap();
+    let mut forged = fixture.invocation("spoof", true).await;
+    forged.command = command.clone();
+    forged.arguments =
+        CommandArguments::new(serde_json::json!({"actor": fixture.session_id, "input":true}))
+            .unwrap();
+    let session = kernel.prepare_resume(&fixture.session_id).await.unwrap();
+    assert!(matches!(
+        kernel.execute(session, forged).await,
+        Err(TurnError::Invalid(_))
+    ));
+    assert_eq!(fixture.callback.calls.load(Ordering::SeqCst), 0);
+    kernel
+        .submit_message(SubmitMessage {
+            session: SubmitSession::Resume(
+                kernel.prepare_resume(&fixture.session_id).await.unwrap(),
+            ),
+            message: mailbox_message("member-root"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let root_worker = kernel.register("root".into()).unwrap();
+    let root = kernel
+        .claim("root", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let caller = Arc::new(control_tool_caller(kernel, &root).await);
+    let child_id = SessionId::new("child-member").unwrap();
+    kernel
+        .spawn_agent(SpawnAgentRequest {
+            output_contract: None,
+            role: None,
+            model: None,
+            reasoning_effort: None,
+            cancellation: CancellationToken::new(),
+            caller: caller.as_ref().clone(),
+            child_session_id: child_id.clone(),
+            task_name: "member".into(),
+            message_id: MessageId::new("child-work").unwrap(),
+            message: "work".into(),
+            fork_turns: ForkTurnSelection::None,
+        })
+        .await
+        .unwrap();
+    let child_worker = kernel.register("child".into()).unwrap();
+    let child = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        kernel.claim("child", CancellationToken::new()),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("child activation stalled: {:?}", kernel.ready_health()))
+    .unwrap()
+    .unwrap();
+    let member = Arc::new(control_tool_caller(kernel, &child).await);
+    assert!(
+        kernel
+            .agent_command(
+                member.clone(),
+                ContributionId::new("fixture.command").unwrap(),
+                true.into()
+            )
+            .await
+            .is_err()
+    );
+    fixture
+        .callback
+        .inputs
+        .lock()
+        .unwrap()
+        .push(inputs::text_input(
+            rsi_agent_session_protocol::MessageDelivery::NextTurn,
+            "must not queue",
+        ));
+    assert!(
+        matches!(kernel.agent_command(member.clone(),command.clone(),true.into()).await, Err(TurnError::Invalid(message)) if message.contains("only replace state"))
+    );
+    let receipt = kernel
+        .agent_command(member.clone(), command.clone(), true.into())
+        .await
+        .unwrap();
+    assert_eq!(receipt.session_id(), &fixture.session_id);
+    let rsi_agent_session_protocol::DomainMutationSource::Command { invocation } =
+        receipt.commit().source()
+    else {
+        panic!("missing Agent operation")
+    };
+    assert_eq!(invocation.arguments.value()["actor"], child_id.as_str());
+    // The fixture issues the same local effect ID to both agents.
+    let other = kernel
+        .agent_command(caller, command.clone(), false.into())
+        .await
+        .unwrap();
+    assert_ne!(receipt.commit().request_id(), other.commit().request_id());
+    assert_eq!(
+        kernel
+            .agent_command(member.clone(), command.clone(), true.into())
+            .await
+            .unwrap(),
+        receipt
+    );
+    assert!(matches!(
+        kernel
+            .agent_command(member.clone(), command.clone(), false.into())
+            .await,
+        Err(TurnError::DomainRequestConflict { .. })
+    ));
+    assert_eq!(fixture.callback.calls.load(Ordering::SeqCst), 3);
+    super::tool_origin::finish_control_tool(kernel, &child).await;
+    assert!(
+        kernel
+            .agent_command(member, command, true.into())
+            .await
+            .is_err()
+    );
+    kernel
+        .finish_turn(&child, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    super::tool_origin::finish_control_tool(kernel, &root).await;
+    kernel
+        .finish_turn(&root, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    drop((root_worker, child_worker));
+    fixture.stop().await;
+}
 
 #[tokio::test]
 async fn commands_commit_idle_state_once_and_query_after_cold_recovery_without_callbacks() {

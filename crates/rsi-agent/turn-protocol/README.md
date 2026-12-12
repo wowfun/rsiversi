@@ -20,6 +20,19 @@ Message feedback uses Session submission admission to compare and append one
 operator rating without loading a cold Agent or starting a model turn. A
 version conflict returns the current rating to the caller.
 
+A started Agent Tool may address a registered Agent command on the root of
+its own tree. The Kernel takes the root and the caller from the issued claim
+and the request identity from the started effect. Its command envelope binds
+the caller Session ID and the supplied input. The root callback selects its
+own domain and validates the operation. The command may replace state only.
+It cannot submit input, launch a Turn or grant continuation authority.
+
+The callback runs against a captured root predecessor. Admission checks that
+predecessor and the live caller before publication. A retry of the same
+effect, contribution and input can recover the original receipt after the
+root advances. Client-supplied command requests still include their explicit
+predecessor in retry identity.
+
 Host controllers can select one current domain by name. The Kernel reads its
 canonical snapshot and control sequence from one Store observation under the
 same bounded admission as a full domain read. An absent domain yields no value.
