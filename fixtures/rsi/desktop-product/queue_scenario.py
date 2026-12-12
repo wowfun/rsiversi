@@ -1,47 +1,55 @@
-"""Pending queue operations through the actual native WebKit document and Rust bridge."""
+"""Stop parks pending work. A new waking prompt resumes the queue in order."""
 import json
 
+HOLD = 'Desktop queue hold active'
+NEXT = 'Desktop queue survivor'
+WAKE = 'Desktop wake the queue'
 
-def verify(script, button, fill, until, screenshot, report, requests):
-    composer = 'textarea[aria-label="Main message"]'
 
-    def send(text):
-        fill(composer, text)
-        button('Send')
-        until(lambda: script('return document.querySelector(arguments[0]).value === ""', [composer]))
+def latest_prompt(messages):
+    # A stopped round can have no final assistant reply. Only the fixture's
+    # exact user inputs identify turns. Appended runtime context never does.
+    for message in reversed(messages):
+        if message.get('role') != 'user':
+            continue
+        text = message.get('content')
+        if isinstance(text, list):
+            text = ''.join(part.get('text', '') for part in text)
+        if text in (HOLD, NEXT, WAKE):
+            return text
+    return None
 
-    send('Desktop queue hold active')
-    until(lambda: script('return document.querySelector(".transcript").textContent.includes("Queue fixture is waiting.")'))
-    send('Desktop queue original')
-    send('Desktop queue survivor')
-    until(lambda: script('return document.querySelectorAll(".queue-row").length === 2'))
-    slot = script('return document.querySelector(".queue-row").dataset.slot')
-    scope = f'.queue-row[data-slot={json.dumps(slot)}]'
-    original = script('return document.querySelector(arguments[0]).querySelector(".queue-summary").textContent', [scope])
-    fill(composer, 'Desktop draft remains intact')
-    button('Edit', scope)
-    fill('textarea[aria-label="Queued text 1"]', 'Desktop queue edited')
-    screenshot('queue-editor.png')
-    button('Save replacement')
-    until(lambda: script('return !document.querySelector(".queue-editor")'))
-    until(lambda: script('const row=document.querySelector(arguments[0]);return row && row.querySelector(".queue-summary").textContent!==arguments[1]', [scope, original]))
-    button('Edit', scope)
-    until(lambda: script("return document.querySelector('textarea[aria-label=\"Queued text 1\"]')?.value === 'Desktop queue edited'"))
-    button('Close')
-    until(lambda: script('return !document.querySelector(".queue-editor")'))
-    assert script('return [...document.querySelectorAll(".message.user")].filter(e=>e.textContent.includes("Desktop queue edited")).length') == 0
-    assert script('return document.querySelector(".queue-row").dataset.slot') == slot
-    assert script('return [...document.querySelectorAll(".message.user")].filter(e=>e.textContent.includes("Desktop queue original")).length') == 0
-    assert script('return ![...document.querySelector(".queue-row").querySelectorAll("button")].some(e=>e.textContent==="Steer now")')
-    button('Withdraw', scope)
-    until(lambda: script('return document.querySelectorAll(".queue-row").length === 1'))
-    screenshot('queue-before-stop.png')
-    button('Stop')
-    until(lambda: any(item.get('prompt') == 'Desktop queue survivor' for item in requests))
-    until(lambda: script('return document.querySelector(".pane-status").textContent === "Completed"'))
-    assert script('return document.querySelector(arguments[0]).value', [composer]) == 'Desktop draft remains intact'
-    assert not any(item.get('prompt') in ('Desktop queue original', 'Desktop queue edited') for item in requests)
-    assert script('return [...document.querySelectorAll(".message.user")].filter(e=>e.textContent.includes("Desktop queue survivor")).length') == 1
-    screenshot('queue-after-stop.png')
-    (report / 'queue.json').write_text(json.dumps({'replacementKeepsSlot': True, 'pendingOnlyInQueue': True, 'replacementReadback': True, 'explicitAccessPreventsSteering': True, 'pendingOnlyWithdrawal': True, 'stopPreservesQueueAndDraft': True}, indent=2))
-    fill(composer, '')
+
+def verify(script, click, enter, until, screenshot, report, requests):
+    prompt = 'textarea[name="prompt"]'
+    stop = '[data-action="stop-turn"]'
+    send = '[data-action="send-prompt"]'
+    until(lambda: script("""
+        return !document.querySelector(arguments[0]).hidden &&
+            document.querySelector('.rsi-transcript').textContent.includes('Queue fixture is waiting.');
+    """, [stop]))
+    enter(prompt, NEXT)
+    until(lambda: script("return !document.querySelector('[data-action=alternate-send]').hidden"))
+    click(send)
+    until(lambda: script("return !document.querySelector(arguments[0]).value", [prompt]))
+    enter(prompt, WAKE)
+    screenshot('queued.png')
+    click(stop)
+    until(lambda: script("return document.querySelector(arguments[0]).hidden", [stop]))
+    assert [row['prompt'] for row in requests] == [HOLD]
+    assert script('return document.querySelector(arguments[0]).value', [prompt]) == WAKE
+    screenshot('queue-paused.png')
+    click(send)
+    until(lambda: script("""
+        const replies = document.querySelectorAll('.rsi-entry-assistant');
+        return document.querySelector(arguments[0]).hidden &&
+            [...replies].filter(el => el.textContent.includes('Desktop conversation verified.')).length === 2;
+    """, [stop]), 45)
+    prompts = [row['prompt'] for row in requests]
+    assert prompts == [HOLD, NEXT, WAKE], prompts
+    users = script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].map(el => el.textContent)")
+    assert users == prompts, users
+    screenshot('queue-delivered.png')
+    (report / 'queue.json').write_text(json.dumps({
+        'pausedAfterStop': True, 'draftPreserved': True, 'deliveryOrder': prompts,
+    }, indent=2))

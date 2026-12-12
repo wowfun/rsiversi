@@ -39,57 +39,10 @@ Use a short report path on a native Unix filesystem: the Service Host socket is
 under its isolated state home and must fit the platform's Unix socket path limit.
 CI keeps every evidence root, including each mode in a loop, short enough for
 that derived socket path and uploads those roots after failures.
-Registered settings stay inside the Settings dialog and close with that dialog.
-Button selection requires an enabled, visible control with an unobstructed center
-hit, including when a closed menu retains a same-label descendant's layout box.
-Queue actions scope repeated labels to the original slot and wait for its
-replacement message identity before reading the edited content again.
-Clicks relocate only after WebDriver explicitly reports a stale element
-before dispatch; ambiguous click failures are never replayed.
-Workflow resource controls must be visible and enabled before dispatch. A
-completed run and a rendered result button can still coexist with a pending
-detail read, which temporarily disables the control.
-Input readiness includes enabled ancestors, visibility, an unobstructed hit point
-and actual focus before any native keystroke. A readiness timeout dispatches none.
-If WebDriver rejects a handle as stale while resolving focus, reading the
-pre-input state or resolving a Send Keys target, readiness reacquires the current
-input before dispatch. The WebDriver stale-element category establishes that
-target resolution failed before key dispatch; other input errors never replay.
-Directory selection waits for a completed listing or the known-path form; the
-initial empty, non-busy render does not establish browsing readiness.
-The ordinary conversation run also records the composer's native focus state,
-trusted input receipt and computed outline before sending, with a focused
-screenshot. Only trusted input events recorded after that fill began can satisfy
-its receipt; an earlier input with the same length cannot. Its forced-colors media
-state is reported without changing system settings. The composer has no inner
-outline; the outer composer carries a visible 2px keyboard outline in ordinary
-and forced colors modes.
-WebKit may retain a computed outline width while its style is `none`; the ordinary
-focus check uses the rendered outline style.
-Replacing input uses native select-all/backspace keystrokes and waits for the
-empty value before typing. Nonempty composer replacement also requires a trusted
-deletion input event: WebKit's WebDriver `clear` changes the DOM without updating
-the draft editor through its input listener.
-Value reads resolve the current input after each native gesture, and typing
-acquires focus again after deletion. A rendered replacement must not leave the
-fixture polling an obsolete WebDriver handle; neither gesture is replayed.
-Model selection waits for the completed setup action and the exact deployment's
-enabled option; the earlier provider receipt alone does not finish its readback.
-After scenarios close a dialog, the final composer geometry check waits for the
-closed document view; native click delivery alone does not settle a Rust command.
-Appearance checks use General settings and wait for the current read ticket and
-enabled fields before editing. Saving waits for its replacement ticket; React may
-retain the same field nodes across reads.
-Viewport alignment waits for the requested inner width and the shared paint
-barrier before issuing a native click. Settings closure is observed before
-composer geometry is read; a missing command palette fails without replay.
-Profile reopening waits for the requested root catalog before selecting a Profile;
-the old leaf catalog can remain visible while the asynchronous read changes layout.
-The transport probe observes the actual shared Worker with a WebDriver-installed
-postMessage observer. Requests use a disjoint negative-ID namespace; replies and
-frame acknowledgements are real. Deliberately withholding an ACK verifies Worker
-failure, separately from the native close watchdog. Removed custom HTTP routes
-are not used as transport; negative probes require their authentication rejection.
+The driver uses the public workbench controls. Real WebDriver key events enter
+the message and activate the application shortcuts. It waits for the expected
+rendered state after asynchronous actions and captures the painted document.
+The retired `/_frame`, `/_ack` and `/_call/command` routes must reject a POST.
 The fixture streams each executable once for its receipt check and artifact
 report. The report identifies the resident core, the launched Desktop and the
 selected Web metadata. Chooser failures are recorded in the export phase.
@@ -98,12 +51,6 @@ precede the shell's append. Extra or duplicated bytes never satisfy readiness.
 Terminal reattachment checks a fresh visible marker written after geometry settles,
 then verifies the [PTY viewport snapshot](../../../crates/rsi-pty/core/README.md)
 after reopening.
-Each
-rejection checks its exact source-defined category and message.
-The native window also reads and refreshes Plugins status, reads the separate
-Exa credential status, and opens the typed retrieval Settings controls without
-submitting a model request. Screenshots, capabilities, request summaries and
-native cleanup logs are evidence.
 Teardown attempts every owned process, stream and temporary-directory cleanup
 even if another cleanup fails. Cleanup diagnostics attach to an active primary
 failure; without one, cleanup failures make the run fail after all phases finish.
@@ -116,11 +63,9 @@ The final sweep redacts decoded JSON strings and literal or JSON-escaped key
 occurrences in text, log and HTML evidence. It rejects symlinks without reading
 or modifying their targets; it does not scrub images or arbitrary encodings. A detected key fails an
 otherwise successful run; during failure it adds a note to the original exception.
-CI independently runs
-conversation, missing-ACK and document-close-deadline scenarios after the shared build.
-The Tool-using task scenario additionally requires the native sandbox preflight;
-missing-ACK and document-close-deadline do not depend on that preflight. CI attempts artifact upload even on failure. A scenario
-that never starts cannot produce product evidence.
+CI exercises the native close deadline independently of the deterministic
+conversation and sandbox scenarios. It attempts artifact upload even on failure.
+A scenario that never starts cannot produce product evidence.
 When a fixture distribution receipt is present, the fixture verifies both
 executable hashes and its frozen input manifest. `--foreign-bundle` launches a
 second independently built Desktop/Web bundle against the same resident core
@@ -170,12 +115,10 @@ exercise this path with the isolated provider or in explicit live mode.
 Every scenario starts an isolated resident Host and verifies that closing and
 reopening Desktop preserves its PID and Host epoch. Compatibility follows required wire
 interfaces; a different compiler/build family alone is not a rejection reason.
-`--save-failure` injects an IndexedDB write failure, verifies input survives a
-cancelled window close beyond its original deadline, then explicitly recovers.
-`--ack-timeout` withholds a real Worker frame ACK, requires the Worker failure,
-then closes the failed document through the native window manager (the connected
-workbench controls are no longer visible). It verifies successful cleanup after
-the failed document acknowledges the native close request.
+`--close-veto` emulates a document refusing the first native window close.
+It sends `ready: false` for that exact attempt and checks that the document
+and unsent text survive the original deadline. The next close must complete.
+This exercises the bridge acknowledgement, independently of storage.
 `--close-timeout` blocks delivery of the native close event through WebDriver
 in a fully admitted paired document, then closes twice. It requires one bounded
 deadline, unsuccessful document-drain status and completed Runtime cleanup.
@@ -184,7 +127,7 @@ before the document installs its listener. That startup interval currently lacks
 a dedicated product fixture.
 `--refresh-during-click` forces a draft input refresh during native mouse down
 on Send. It checks preserved glyph/label child identity, exactly one real click and the
-resulting submission; this gates the WebKit draft-save/click interleaving.
+resulting submission.
 
 `--tasks` additionally drives recorded inline patch evidence, Goal pause/resume/
 cancel and a real background Bash job through the native window. Explicit
@@ -324,12 +267,11 @@ with the corresponding Adwaita palette; the presentation check then requires
 WebKit's system color-scheme query to match that native input. It changes no user
 settings and does not claim native Windows or macOS behavior.
 
-`--queue` uses a held deterministic response to exercise replacement and pending-only
-withdrawal through the shared Worker. Inputs freeze their explicit access policy,
-so the fixture requires the steering conversion to be unavailable. It checks a
-prepared user block only after the surviving input enters a Turn, replacement
-content read back through the queue editor, stable slot identity, retained composer text and a surviving
-queued Turn after Stop. This mode is separate from live-provider scenarios.
+`--queue` holds the first provider reply open, queues another message through
+the primary Send control and stops the current turn. The queued message must
+stay pending with the draft intact. Submitting the draft wakes the queue.
+The deterministic provider must receive the held, queued and waking messages
+in order once each. The last two settle in the transcript in that order.
 
 `--ui-alignment` copies a code block and pastes its text into the composer on
 a private Xvfb display, opens a child of the isolated workspace in the
@@ -338,15 +280,10 @@ choices through Settings. The viewport, composer bounds and send hit target
 are checked in each capture. The Xvfb screen must be at least 1920 pixels
 wide. CI provides 2560×1440. Captures support manual comparison.
 
-`--reload` performs an
-actual WebDriver document refresh after the owning DraftStore confirms the exact
-text for the captured Session. A passive edit observer retains the actual writer,
-including its authenticated Device namespace; Host metadata does not select it.
-It waits for the reselected Session's identity after native click delivery, then verifies
-its saved draft survives observer replacement. Like restart, it does not assume
-the new Pane retains its previous in-memory selection. Document-local transport
-and trusted-input probes are reattached before later native gestures. This is distinct from
-application restart and a synthetic view refresh.
+`--reload` refreshes the document through WebDriver and reselects the saved
+conversation. Like restart it requires the same origin and submitted text.
+It also checks that unsubmitted text remains local to the previous document,
+as specified by [document persistence](../../../apps/web/docs/persistence.md).
 
 `--dock --terminals` also exercises the inspector split, separator keyboard
 controls, floating header drag, docking and fullscreen on the same terminal.

@@ -40,7 +40,7 @@ parser.add_argument('--reload', action='store_true')
 parser.add_argument('--automation-fixture', type=Path)
 parser.add_argument('--automation-grant-probe', type=Path)
 parser.add_argument('--foreign-bundle', type=Path)
-parser.add_argument('--save-failure', action='store_true')
+parser.add_argument('--close-veto', action='store_true')
 parser.add_argument('--close-timeout', action='store_true')
 parser.add_argument('--refresh-during-click', action='store_true')
 parser.add_argument('--tasks', action='store_true')
@@ -80,7 +80,7 @@ if args.dock and not args.terminals:
     parser.error('dock gestures require the real terminal scenario')
 if args.host_loss and not args.restart:
     parser.error('--host-loss requires --restart')
-if args.close_timeout and (args.restart or args.save_failure or args.live_env_file or args.refresh_during_click):
+if args.close_timeout and (args.restart or args.close_veto or args.live_env_file or args.refresh_during_click):
     parser.error('close timeout is a separate deterministic scenario')
 
 secret = read_deepseek_key(args.live_env_file) if args.live_env_file else None
@@ -106,14 +106,10 @@ class Provider(BaseHTTPRequestHandler):
             active_workspace.respond(self, body)
             return
         if args.queue:
-            from provider_input import current_input
-            messages = body.get('messages', [])
-            index = current_input(messages)
-            prompt = messages[index].get('content', '') if index >= 0 else ''
-            if isinstance(prompt, list):
-                prompt = ''.join(part.get('text', '') for part in prompt)
+            from queue_scenario import HOLD, latest_prompt
+            prompt = latest_prompt(body.get('messages', []))
             requests[-1]['prompt'] = prompt
-            if prompt == 'Desktop queue hold active':
+            if prompt == HOLD:
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.end_headers()
@@ -516,6 +512,9 @@ try:
         prompt_text = '桌面首次对话：请确认收到。'
         if secret:
             prompt_text = live_prompt(args.action_cards)
+        elif args.queue:
+            from queue_scenario import HOLD
+            prompt_text = HOLD
         elif args.workspace_review:
             prompt_text = 'REVIEW_PATCH'
         elif args.workflows:
@@ -561,6 +560,10 @@ try:
             if not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks, args.attention)):
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
+    if args.queue:
+        phase = 'queued-message'
+        from queue_scenario import verify as verify_queue
+        verify_queue(script, click, enter, until, screenshot, args.report, requests)
     screenshot('conversation.png')
     if args.presentation:
         phase = 'appearance'
@@ -660,7 +663,16 @@ try:
         }
         (args.report / 'sandbox-slice.json').write_text(json.dumps(sandbox_slice_result, indent=2))
 
-    if args.save_failure:
+    def fill_unsent():
+        prompt = 'textarea[name="prompt"]'
+        click(prompt)
+        chord('\ue009', 'a')
+        enter(prompt, 'UNSENT_DESKTOP_INPUT')
+        assert script('return document.querySelector(arguments[0]).value', [prompt]) == 'UNSENT_DESKTOP_INPUT'
+
+    if args.close_veto:
+        phase = 'close-veto'
+        fill_unsent()
         script(
             """
             const protocol = arguments[0];
@@ -680,18 +692,39 @@ try:
         time.sleep(31)
         assert script('return document.visibilityState') == 'visible'
         assert 'document drain timed out' not in (args.report / 'webdriver.log').read_text()
-        (args.report / 'failed-save-recovery.json').write_text(
-            json.dumps({'vetoed_attempt': attempt, 'visible_after_seconds': 31}, indent=2)
+        assert script('return document.querySelector(\'textarea[name="prompt"]\').value') == 'UNSENT_DESKTOP_INPUT'
+        chord('\ue009', 'a')
+        chord('\ue003')
+        (args.report / 'close-veto.json').write_text(
+            json.dumps({'vetoed_attempt': attempt, 'visible_after_seconds': 31, 'input_preserved': True}, indent=2)
         )
 
-    if args.reload:
-        call('POST', root + '/refresh', {})
+    initial_origin = geometry['origin']
+
+    def reopen_conversation():
         wait_workbench()
+        assert script('return location.origin') == initial_origin, 'Desktop changed the storage Origin'
+        until(lambda: script("return [...document.querySelectorAll('.rsi-session-item')].some(el => el.dataset.sessionId === arguments[0])", [session_id]))
+        click(f'.rsi-session-item[data-session-id="{session_id}"]')
+        until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === arguments[0]", [session_id]))
+        if submitted_text:
+            until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
+        if secret:
+            until(live_complete)
+
+    if args.reload:
+        phase = 'document-reload'
+        fill_unsent()
+        call('POST', root + '/refresh', {})
+        reopen_conversation()
+        assert script('return document.querySelector(\'textarea[name="prompt"]\').value') == ''
         screenshot('reloaded.png')
-        (args.report / 'reload.json').write_text(json.dumps({'reload': True, 'session': session_id}))
+        (args.report / 'reload.json').write_text(json.dumps({
+            'sameOrigin': True, 'sameSession': True, 'savedText': submitted_text is not None,
+            'draftCleared': True,
+        }, indent=2))
 
     phase = 'desktop-close'
-    initial_origin = geometry['origin']
     if args.restart:
         chord('\ue009', '/')
         click('[data-shortcut="search-history"]')
@@ -740,15 +773,7 @@ try:
         )
         session = result['sessionId']
         root = f'/session/{session}'
-        wait_workbench()
-        assert script('return location.origin') == initial_origin, 'Desktop restart changed the storage Origin'
-        until(lambda: script("return [...document.querySelectorAll('.rsi-session-item')].some(el => el.dataset.sessionId === arguments[0])", [session_id]))
-        click(f'.rsi-session-item[data-session-id="{session_id}"]')
-        until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === arguments[0]", [session_id]))
-        if submitted_text:
-            until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
-        if secret:
-            until(live_complete)
+        reopen_conversation()
         if args.host_loss:
             assert script("""return document.querySelector('textarea[name="prompt"]').value === '' &&
                 !document.querySelector('.rsi-transcript').textContent.includes(arguments[0])""", [unsent])
