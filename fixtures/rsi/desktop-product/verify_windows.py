@@ -47,6 +47,7 @@ def main():
     parser.add_argument('--live-env-file', type=Path)
     parser.add_argument('--live-model')
     parser.add_argument('--restart', action='store_true')
+    parser.add_argument('--action-cards', action='store_true')
     memory_mode = parser.add_mutually_exclusive_group()
     memory_mode.add_argument('--idle-memory', action='store_true')
     memory_mode.add_argument('--active-memory', action='store_true')
@@ -82,6 +83,9 @@ def main():
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
             delta = {'choices': [{'delta': {'role': 'assistant', 'content': 'Desktop conversation verified. 中文输入已收到。'}, 'finish_reason': None}]}
+            if args.action_cards:
+                from action_cards import FENCE
+                delta['choices'][0]['delta']['content'] += FENCE
             done = {'choices': [{'delta': {}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 20, 'completion_tokens': 12}}
             self.wfile.write(('data: ' + json.dumps(delta) + '\n\ndata: ' + json.dumps(done) + '\n\ndata: [DONE]\n\n').encode())
 
@@ -241,6 +245,9 @@ def main():
                 if secret else 'Windows桌面首次对话：请确认收到。'
             )
             expected_reply = 'LIVE_DESKTOP_WIN_VERIFIED' if secret else 'Desktop conversation verified.'
+            if args.action_cards and secret:
+                from action_cards import request
+                prompt_text = request(expected_reply)
             picked_dir = (dirs['workspace'] / 'picked-dir').resolve()
             picked_dir.mkdir(exist_ok=True)
             watcher_stop = threading.Event()
@@ -262,6 +269,7 @@ def main():
                 'protocol': str(BRIDGE_CONTRACT.resolve()),
                 'prompt': prompt_text,
                 'expected': expected_reply,
+                'actionCards': args.action_cards,
                 'live': bool(secret),
                 'sandboxSlice': bool(args.sandbox_slice and mode == 'first'),
                 'session': session_id,
@@ -298,6 +306,8 @@ def main():
 
         assert daemon.poll() is None, 'desktop shutdown stopped its borrowed daemon'
         assert daemon_ready() == daemon_metadata, 'desktop reconnect replaced daemon generation'
+        if secret:
+            assert not requests, 'Live turn reached the deterministic provider'
 
         report = {
             'ok': True,
@@ -308,6 +318,7 @@ def main():
             'reopened': reopened,
             'requests': requests,
             'live': bool(secret),
+            'action_cards': args.action_cards,
             'borrowedDaemonPreserved': True,
         }
         (args.report / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

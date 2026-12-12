@@ -62,6 +62,7 @@ parser.add_argument('--typed-results', action='store_true')
 parser.add_argument('--file-previews', action='store_true')
 parser.add_argument('--sandbox-slice', action='store_true')
 parser.add_argument('--export', action='store_true')
+parser.add_argument('--action-cards', action='store_true')
 args = parser.parse_args()
 
 if args.automation_fixture and not args.automation_grant_probe:
@@ -131,6 +132,9 @@ class Provider(BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
         delta = {'choices': [{'delta': {'role': 'assistant', 'content': 'Desktop conversation verified. 中文输入已收到。'}, 'finish_reason': None}]}
+        if args.action_cards:
+            from action_cards import FENCE
+            delta['choices'][0]['delta']['content'] += FENCE
         if args.ui_alignment:
             delta['choices'][0]['delta']['content'] += '\n\n```text\nnative clipboard verified\n```'
         done = {'choices': [{'delta': {}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 20, 'completion_tokens': 12}}
@@ -544,9 +548,13 @@ try:
         phase = 'conversation'
         prompt_text = '桌面首次对话：请确认收到。'
         if secret:
+            final_reply = 'Reply LIVE_DESKTOP_VERIFIED.'
+            if args.action_cards:
+                from action_cards import request
+                final_reply = request('LIVE_DESKTOP_VERIFIED')
             prompt_text = (
                 'Use the shell tool to write exactly "rsi-live-ok" and one LF newline to milestone.txt '
-                'in this workspace. Read it back using the shell. Only after that, reply LIVE_DESKTOP_VERIFIED.'
+                'in this workspace. Read it back using the shell. Only after that, ' + final_reply
             )
         elif args.workspace_review:
             prompt_text = 'REVIEW_PATCH'
@@ -598,6 +606,10 @@ try:
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
     screenshot('conversation.png')
+    if args.action_cards:
+        from action_cards import check
+        phase = 'create-page'
+        check(script, click, until, screenshot)
     geometry = script("return {overflow: document.documentElement.scrollWidth - innerWidth, origin: location.origin}")
     assert geometry['overflow'] <= 1, geometry
 
@@ -740,16 +752,17 @@ try:
         if submitted_text:
             until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
         screenshot('restarted.png')
+        if args.action_cards:
+            phase = 'undo-page'
+            check(script, click, until, screenshot, reopened=True)
+        phase = 'restored-shortcut'
         chord('\ue009', '\ue00a', 'y')
-        until(lambda: script("return !!document.querySelector('dialog.rsi-history-search[open]')"))
-        assert async_script("""
-            const done = arguments[0];
-            requestAnimationFrame(() => requestAnimationFrame(() => {
-                const dialog = document.querySelector('dialog.rsi-history-search[open]');
-                const box = dialog.getBoundingClientRect();
-                done(dialog.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)));
-            }));
-        """)
+        until(lambda: script("""
+            const field = document.querySelector('.rsi-history-search [role="searchbox"]:focus');
+            if (!field) return false;
+            const box = field.getBoundingClientRect();
+            return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === field;
+        """))
         screenshot('restored-shortcut.png')
         chord('\ue00c')
         request_document_close()
@@ -765,6 +778,7 @@ try:
         'capabilities': result['capabilities'],
         'requests': requests,
         'live': live_result,
+        'action_cards': args.action_cards,
         'geometry': geometry,
         'cleanupBeforeMainThreadExit': True,
         'windowClose': args.window_close,

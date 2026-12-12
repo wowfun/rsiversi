@@ -151,8 +151,13 @@ to the deterministic provider. The maximum reserve must accommodate the default 
 The bounded credential file rejects empty or whitespace-only keys after unquoting.
 `--window-close` exercises the platform window close request and retained drain.
 `--restart` additionally reopens the same private state, checks the persisted
-conversation and uses a custom shortcut recorded before closing the first
-window. Both launches must have the same exact document Origin.
+conversation. The Linux driver uses a custom shortcut recorded before closing
+the first window and verifies that the sidebar search field receives focus
+and pointer hits. Both launches must have the same exact document Origin.
+`--action-cards` adds a page proposal to the reply. The user creates it in
+the native WebView. With `--restart`, reopening must offer the saved page
+without recreating it, and undo must restore the proposal. Both drivers can
+exercise this path with the isolated provider or in explicit live mode.
 Every scenario starts an isolated resident Host and verifies that closing and
 reopening Desktop preserves its PID and Host epoch. Compatibility follows required wire
 interfaces; a different compiler/build family alone is not a rejection reason.

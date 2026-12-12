@@ -61,6 +61,22 @@ const expectedReply = opts.expected || 'Desktop conversation verified.';
 const sessionIdArg = opts.session || '';
 const expectedOrigin = opts.origin || '';
 const isLive = opts.live === true || opts.live === '1';
+
+async function checkActionCard(page, reopened) {
+  const action = reopened ? 'open-page' : 'create-page';
+  await page.locator('[data-action="' + action + '"]').click();
+  const view = page.locator('.rsi-card-page[data-placement="sidebar-right"]');
+  await view.getByText('Check the seedlings.').waitFor();
+  if (!await view.evaluate(el => el.contains(document.activeElement))) throw Error('Page did not receive focus');
+  await page.screenshot({path:join(reportDir,reopened ? 'card-reopened.png' : 'card-created.png')});
+  await page.keyboard.press('Escape');
+  await page.locator('[data-action="open-page"]:focus').waitFor();
+  if (reopened) {
+    await page.locator('[data-action="undo-card"]').click();
+    await page.locator('[data-action="create-page"]').waitFor();
+    await page.screenshot({path:join(reportDir,'card-undone.png')});
+  }
+}
 const runSandboxSlice = opts.sandboxSlice === true || opts.sandboxSlice === '1';
 const protocol = JSON.parse(await readFile(opts.protocol, 'utf8'));
 
@@ -204,6 +220,7 @@ async function verifySession(page) {
       { timeout: waitMs },
     );
     await page.screenshot({ path: join(reportDir, 'conversation.png') });
+    if (opts.actionCards) await checkActionCard(page,false);
     if (runSandboxSlice) {
       await page.locator('[data-action="open-plugins"]').click();
       await page.locator('[data-plugin-tab="workspace"]').click();
@@ -384,6 +401,7 @@ async function verifySession(page) {
       { timeout: 25000 },
     );
     await page.screenshot({ path: join(reportDir, 'restarted.png') });
+    if (opts.actionCards) await checkActionCard(page,true);
   }
 
   const geometry = await page.evaluate(() => ({
