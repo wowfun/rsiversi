@@ -12,6 +12,7 @@ import time
 
 from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
+from provider_input import LIVE_MARKER, live_prompt, live_receipt
 from diagnostics import record_failure, redact_evidence, run_cleanup
 from native_bridge_v10 import seed_windows_clipboard_image, start_windows_folder_dialog_watcher
 
@@ -240,14 +241,8 @@ def main():
             child_env = dict(env)
             child_env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'--remote-debugging-port={cdp_port} --remote-allow-origins=*'
             desktop_proc = subprocess.Popen([str(args.binary.resolve()), *desktop_args], env=child_env, stdout=desktop_log, stderr=subprocess.STDOUT)
-            prompt_text = (
-                'Reply with exactly LIVE_DESKTOP_WIN_VERIFIED.'
-                if secret else 'Windows桌面首次对话：请确认收到。'
-            )
-            expected_reply = 'LIVE_DESKTOP_WIN_VERIFIED' if secret else 'Desktop conversation verified.'
-            if args.action_cards and secret:
-                from action_cards import request
-                prompt_text = request(expected_reply)
+            prompt_text = live_prompt(args.action_cards) if secret else 'Windows桌面首次对话：请确认收到。'
+            expected_reply = LIVE_MARKER if secret else 'Desktop conversation verified.'
             picked_dir = (dirs['workspace'] / 'picked-dir').resolve()
             picked_dir.mkdir(exist_ok=True)
             watcher_stop = threading.Event()
@@ -270,6 +265,7 @@ def main():
                 'prompt': prompt_text,
                 'expected': expected_reply,
                 'actionCards': args.action_cards,
+                'restart': args.restart,
                 'live': bool(secret),
                 'sandboxSlice': bool(args.sandbox_slice and mode == 'first'),
                 'session': session_id,
@@ -306,9 +302,6 @@ def main():
 
         assert daemon.poll() is None, 'desktop shutdown stopped its borrowed daemon'
         assert daemon_ready() == daemon_metadata, 'desktop reconnect replaced daemon generation'
-        if secret:
-            assert not requests, 'Live turn reached the deterministic provider'
-
         report = {
             'ok': True,
             'platform': 'windows-webview2',
@@ -318,6 +311,7 @@ def main():
             'reopened': reopened,
             'requests': requests,
             'live': bool(secret),
+            'live_result': live_receipt(dirs['workspace'], model, requests) if secret else None,
             'action_cards': args.action_cards,
             'borrowedDaemonPreserved': True,
         }

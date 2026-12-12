@@ -148,10 +148,20 @@ requires the assistant's completion marker, exact file bytes, and zero calls
 to the deterministic provider. The maximum reserve must accommodate the default reserve.
 The bounded credential file rejects empty or whitespace-only keys after unquoting.
 `--window-close` exercises the platform window close request and retained drain.
-`--restart` additionally reopens the same private state, checks the persisted
-conversation. The Linux driver uses a custom shortcut recorded before closing
-the first window and verifies that the sidebar search field receives focus
-and pointer hits. Both launches must have the same exact document Origin.
+`--restart` reopens the same private state and checks the submitted message.
+Both native drivers check the restored assistant marker in live mode. Before
+closing the first window they bind sidebar search to Ctrl+Alt+Y. After
+reopening they use that shortcut and verify focus and pointer hits on the
+search field. Both launches must have the same exact document Origin.
+
+The WebView2 driver probes the loaded preview and plugin documents from
+inside their sandboxed frames. It requires opaque origins, blocked parent
+access and no application bridge. The top document separately requires an
+explicit native refusal of hello without the document capability. A child
+low-level Tauri call can remain unanswered when the frame cannot receive
+IPC callbacks. Report that outcome separately from a rejection and fail on
+any accepted call. Failure to load or run a child probe does not establish
+refusal.
 `--action-cards` adds a page proposal to the reply. The user creates it in
 the native WebView. With `--restart`, reopening must offer the saved page
 without recreating it, and undo must restore the proposal. Both drivers can

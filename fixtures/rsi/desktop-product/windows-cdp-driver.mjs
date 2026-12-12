@@ -138,6 +138,48 @@ async function measureMemory(page) {
     ...(corpus && {active_workspace:corpus})};
 }
 
+async function unauthorizedHello(protocol) {
+  if (typeof window.__TAURI_INTERNALS__?.invoke !== 'function') return 'unavailable';
+  const call = window.__TAURI_INTERNALS__.invoke('rsi_bridge', {
+    token: '0'.repeat(64), payload: JSON.stringify({ protocol, operation: { kind: 'hello' } }),
+  });
+  return Promise.race([
+    call.then(() => 'accepted', (error) => String(error).includes('restricted to the current main document')
+      ? 'restricted' : 'rejected'),
+    new Promise((resolve) => setTimeout(() => resolve('unanswered'), 1500)),
+  ]);
+}
+
+async function checkChildFrame(page, src) {
+  const iframe = await page.evaluateHandle((src) => {
+    const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.hidden = true;
+    frame.src = src;
+    document.body.appendChild(frame);
+    return frame;
+  }, src);
+  try {
+    const frame = await iframe.contentFrame();
+    await frame.waitForURL(new URL(src, page.url()).href, { timeout: 10000 });
+    const result = await frame.evaluate(() => {
+      let parentBlocked = false;
+      try { void parent.__RSI_DESKTOP_INVOKE__; } catch (error) { parentBlocked = error.name === 'SecurityError'; }
+      const directInvoke = typeof window.__RSI_DESKTOP_INVOKE__ !== 'undefined';
+      const opaque = window.origin === 'null';
+      const refused = opaque && parentBlocked && !directInvoke && !window.__TAURI__;
+      return { src: location.pathname, opaque, parentBlocked, directInvoke, refused };
+    });
+    if (result.src !== src || !result.refused) throw new Error('Child iframe bridge refusal failed: ' + src);
+    const rawHello = await frame.evaluate(unauthorizedHello, protocol);
+    if (rawHello === 'accepted') throw new Error('Unauthorized child hello succeeded: ' + src);
+    return { ...result, rawHello };
+  } finally {
+    await iframe.evaluate((frame) => frame.remove());
+    await iframe.dispose();
+  }
+}
+
 async function verifySession(page) {
   const hello = await page.evaluate(async (proto) => {
     try {
@@ -149,36 +191,11 @@ async function verifySession(page) {
   }, protocol);
   if (!hello.ok) throw new Error(`Desktop bridge hello failed: ${JSON.stringify(hello)}`);
 
-  const iframeRefusal = await page.evaluate(async () => {
-    const checkFrame = (src) => new Promise((resolve) => {
-      const frame = document.createElement('iframe');
-      frame.setAttribute('sandbox', 'allow-scripts');
-      frame.src = src;
-      frame.style.display = 'none';
-      const timer = setTimeout(() => {
-        frame.remove();
-        resolve({ src, refused: true, reason: 'opaque-sandbox-isolated' });
-      }, 1500);
-      frame.addEventListener('load', () => {
-        clearTimeout(timer);
-        let directInvoke = false;
-        let tauriInternals = false;
-        try {
-          directInvoke = Boolean(frame.contentWindow?.__RSI_DESKTOP_INVOKE__);
-          tauriInternals = Boolean(frame.contentWindow?.__TAURI_INTERNALS__);
-        } catch {
-          // Cross-origin opaque frame access threw SecurityError as required.
-        }
-        frame.remove();
-        resolve({ src, refused: !directInvoke && !tauriInternals, directInvoke, tauriInternals });
-      }, { once: true });
-      document.body.appendChild(frame);
-    });
-    return Promise.all([checkFrame('/preview-local.html'), checkFrame('/plugin-sandbox.html')]);
-  });
-  if (!iframeRefusal.every((item) => item.refused)) {
-    throw new Error(`Child iframe bridge refusal failed: ${JSON.stringify(iframeRefusal)}`);
-  }
+  const rawHello = await page.evaluate(unauthorizedHello, protocol);
+  if (rawHello !== 'restricted') throw new Error('Expected native document capability refusal, got ' + rawHello);
+  const iframeRefusal = await Promise.all(['/preview-local.html', '/plugin-sandbox.html'].map(
+    (src) => checkChildFrame(page, src),
+  ));
 
   const origin = await page.evaluate(() => location.origin);
   const retired = await page.evaluate(async () => {
@@ -193,6 +210,20 @@ async function verifySession(page) {
     throw new Error(`Retired routes returned unexpected status: ${JSON.stringify(retired)}`);
   }
 
+  const waitForReply = async () => {
+    const waitMs = isLive && mode === 'first' ? 360000 : 45000;
+    await page.waitForFunction(
+      (needle) => {
+        const err = document.querySelector('.rsi-error-banner:not([hidden])');
+        if (err) throw new Error(err.textContent || 'error banner visible');
+        const stop = document.querySelector('[data-action="stop-turn"]');
+        const rows = [...document.querySelectorAll('.rsi-entry-assistant')];
+        return (!stop || stop.hidden) && rows.some((row) => (row.textContent || '').includes(needle));
+      },
+      expectedReply,
+      { timeout: waitMs },
+    );
+  };
   let sessionId = sessionIdArg;
   let sandboxSlice = null;
   if (mode === 'first') {
@@ -207,18 +238,7 @@ async function verifySession(page) {
 
     await page.locator('textarea[name="prompt"]').fill(promptText);
     await page.locator('[data-action="send-prompt"]').click();
-    const waitMs = isLive ? 360000 : 45000;
-    await page.waitForFunction(
-      (needle) => {
-        const err = document.querySelector('.rsi-error-banner:not([hidden])');
-        if (err) throw new Error(err.textContent || 'error banner visible');
-        const stop = document.querySelector('[data-action="stop-turn"]');
-        const rows = [...document.querySelectorAll('.rsi-entry-assistant')];
-        return (!stop || stop.hidden) && rows.some((row) => (row.textContent || '').includes(needle));
-      },
-      expectedReply,
-      { timeout: waitMs },
-    );
+    await waitForReply();
     await page.screenshot({ path: join(reportDir, 'conversation.png') });
     if (opts.actionCards) await checkActionCard(page,false);
     if (runSandboxSlice) {
@@ -369,6 +389,13 @@ async function verifySession(page) {
         },
       };
     }
+    if (opts.restart) {
+      await page.keyboard.press('Control+Slash');
+      await page.locator('[data-shortcut="search-history"]').click();
+      await page.keyboard.press('Control+Alt+KeyY');
+      await page.locator('[data-reset-shortcut="search-history"]').waitFor();
+      await page.keyboard.press('Escape');
+    }
   } else if (mode === 'reopen') {
     if (expectedOrigin && origin !== expectedOrigin) {
       throw new Error(`Origin changed across Desktop restart: ${origin} !== ${expectedOrigin}`);
@@ -400,8 +427,18 @@ async function verifySession(page) {
       promptText,
       { timeout: 25000 },
     );
+    await waitForReply();
     await page.screenshot({ path: join(reportDir, 'restarted.png') });
     if (opts.actionCards) await checkActionCard(page,true);
+    await page.keyboard.press('Control+Alt+KeyY');
+    await page.waitForFunction(() => {
+      const field = document.querySelector('.rsi-history-search [role="searchbox"]:focus');
+      if (!field) return false;
+      const { x, y, width, height } = field.getBoundingClientRect();
+      return document.elementFromPoint(x + width / 2, y + height / 2) === field;
+    }, undefined, { timeout: 10000 });
+    await page.screenshot({ path: join(reportDir, 'restored-shortcut.png') });
+    await page.keyboard.press('Escape');
   }
 
   const geometry = await page.evaluate(() => ({
@@ -428,11 +465,13 @@ async function verifySession(page) {
     origin,
     sessionId,
     hello,
+    rawHello,
     iframeRefusal,
     retired,
     geometry,
     negotiated,
     sandboxSlice,
+    ...(mode === 'reopen' && { savedText: true, savedReply: true, searchShortcut: 'Mod+Alt+KeyY' }),
   };
   await writeFile(join(reportDir, `cdp-${mode}.json`), JSON.stringify(summary, null, 2));
   return summary;

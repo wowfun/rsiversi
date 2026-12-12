@@ -1,12 +1,14 @@
 """Deterministic providers keep prompts and Tool rounds distinct from runtime context."""
 import io
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock
 
 from attention import provider_reply as attention
 from external import provider_reply as external
 from plan_review import provider_reply as plan_review
-from provider_input import current_input
+from provider_input import LIVE_MARKER, current_input, live_prompt, live_receipt
 from tasks import ProviderControl
 from typed_results import provider_reply as typed_results
 from workflow import provider_reply as workflow
@@ -14,6 +16,23 @@ from workspace_review import reply as workspace_review
 
 
 class ProviderInputTest(unittest.TestCase):
+    def test_live_marker_requires_exact_tool_output_and_no_fixture_requests(self):
+        for cards in (False, True):
+            prompt = live_prompt(cards)
+            self.assertIn('milestone.txt', prompt)
+            self.assertIn(LIVE_MARKER, prompt)
+        with tempfile.TemporaryDirectory() as root:
+            workspace = Path(root)
+            target = workspace / 'milestone.txt'
+            for data in (b'rsi-live-ok', b'rsi-live-ok\r\n', b'rsi-live-ok\nmore'):
+                target.write_bytes(data)
+                with self.assertRaises(AssertionError):
+                    live_receipt(workspace, 'test', [])
+            target.write_bytes(b'rsi-live-ok\n')
+            with self.assertRaises(AssertionError):
+                live_receipt(workspace, 'test', [{}])
+            self.assertEqual(live_receipt(workspace, 'test', [])['file_bytes'], 12)
+
     def messages(self, prompt):
         return [{'role': 'user', 'content': 'earlier completed input'},
                 {'role': 'assistant', 'content': 'earlier answer'},

@@ -16,6 +16,7 @@ import time
 
 from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
+from provider_input import LIVE_MARKER, live_prompt, live_receipt
 from diagnostics import record_failure, redact_evidence, run_cleanup
 from tasks import ProviderControl
 
@@ -550,14 +551,7 @@ try:
         phase = 'conversation'
         prompt_text = '桌面首次对话：请确认收到。'
         if secret:
-            final_reply = 'Reply LIVE_DESKTOP_VERIFIED.'
-            if args.action_cards:
-                from action_cards import request
-                final_reply = request('LIVE_DESKTOP_VERIFIED')
-            prompt_text = (
-                'Use the shell tool to write exactly "rsi-live-ok" and one LF newline to milestone.txt '
-                'in this workspace. Read it back using the shell. Only after that, ' + final_reply
-            )
+            prompt_text = live_prompt(args.action_cards)
         elif args.workspace_review:
             prompt_text = 'REVIEW_PATCH'
         elif args.workflows:
@@ -594,14 +588,10 @@ try:
                     const error = document.querySelector('.rsi-error-banner:not([hidden])');
                     if (error) throw Error(error.textContent);
                     return document.querySelector('[data-action="stop-turn"]')?.hidden &&
-                      [...document.querySelectorAll('.rsi-entry-assistant')].some(row => row.textContent.includes('LIVE_DESKTOP_VERIFIED'));
-                """)
+                      [...document.querySelectorAll('.rsi-entry-assistant')].some(row => row.textContent.includes(arguments[0]));
+                """, [LIVE_MARKER])
             until(live_complete, 420)
-            with (workspace / 'milestone.txt').open('rb') as milestone:
-                contents = milestone.read(13)
-            assert contents == b'rsi-live-ok\n', contents
-            assert not requests, 'Live turn reached the deterministic provider'
-            live_result = {'model': model, 'file_bytes': len(contents), 'mock_requests': len(requests)}
+            live_result = live_receipt(workspace, model, requests)
         else:
             until(lambda: len(requests) >= 1, 45)
             if not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks, args.attention)):
@@ -767,6 +757,8 @@ try:
         until(lambda: script("return document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId === arguments[0]", [session_id]))
         if submitted_text:
             until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
+        if secret:
+            until(live_complete)
         screenshot('restarted.png')
         if args.action_cards:
             phase = 'undo-page'
