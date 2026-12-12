@@ -2,7 +2,7 @@ import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
 
-export const CONFIG_API = "rsi-configuration-api/7";
+export const CONFIG_API = "rsi-configuration-api/8";
 export const MODELS_API = "rsi-ai-models-api/3";
 export const SETTINGS_API = "rsi-settings-api/6";
 
@@ -13,6 +13,24 @@ export interface AgentPresetRow {
   is_default: boolean;
   broken: string | null;
 }
+
+export interface AgentPresetControl {
+  id: string;
+  plugin: string;
+  enabled: boolean;
+}
+
+export interface AgentPresetDraft {
+  content: string;
+  changes?: Record<string, boolean>;
+}
+
+type PresetForm = {content: string | null; controls: AgentPresetControl[]};
+type PresetSource = PresetForm & {id: string; format: "toml"; content: string; revision: string | null};
+export type PresetWrite =
+  | {action: "copy"; source: string; id: string; name: string}
+  | {action: "edit"; id: string; expected: string; draft: AgentPresetDraft}
+  | {action: "delete"; id: string; expected: string};
 
 export type ProviderKind = "deepseek" | "openai" | "openai-compatible";
 
@@ -448,10 +466,25 @@ export class SetupController {
     );
   }
 
-  readPresetDocument(id: string, signal: AbortSignal) {
-    return this.mux.call<{content: string}>(
-      `/api/v2/${CONFIG_API}/agent-presets/document/1/read`, {id}, signal,
+  async readPresetDocument(id: string, signal: AbortSignal) {
+    const result = await this.mux.call<PresetSource>(
+      `/api/v2/${CONFIG_API}/agent-presets/document/2/read`, {id}, signal,
     );
+    if (result.id !== id || result.format !== "toml") throw new Error(t("preset.readError"));
+    return result;
+  }
+
+  presetForm(draft: AgentPresetDraft, signal: AbortSignal) {
+    return this.mux.call<PresetForm>(`/api/v2/${CONFIG_API}/agent-presets/form/1/read`, draft, signal);
+  }
+
+  async writePreset(request: PresetWrite, signal: AbortSignal) {
+    const remove = request.action === "delete";
+    const receipt = await this.mux.call<{id: string}>(
+      `/api/v2/${CONFIG_API}/agent-presets/${remove ? "delete" : "put"}/1/mutation`,
+      remove ? {id: request.id, expected: request.expected} : request, signal,
+    );
+    if (receipt?.id !== request.id) throw new MuxCallError("outcome_unknown", t("preset.uncertain"));
   }
 
   readPresetSettings(signal: AbortSignal) {

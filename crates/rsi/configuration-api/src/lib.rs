@@ -8,7 +8,7 @@ use rsi_api_protocol::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::sync::Arc;
-/// Read-only catalog from the Host's current Agent composition source.
+/// Discovery and revision-checked authoring through the Host’s current Agent catalog.
 pub mod agent_presets;
 mod exa;
 /// Reviewed Host Profile leaf management, separate from Settings grants.

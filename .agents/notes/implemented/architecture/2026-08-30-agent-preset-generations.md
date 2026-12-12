@@ -40,6 +40,13 @@ Tool body continues to own process-wide settlement admission until it truly
 settles; withdrawing authority cannot manufacture quiescence or recycle a slot
 still used by trusted code.
 
+The [preset editor](../../../../crates/rsi/configuration-api/README.md) keeps
+one client draft. Only direct, literal plugin switches have a visual projection.
+The Host applies their changes to the submitted TOML so comments, includes
+and expressions survive. Compilation checks the tentative root at its existing
+location before publication. The edit revision names the opened root file.
+Selecting a default belongs to Settings and uses its own revision.
+
 Fresh session drafts are move-only and carry an exact generation pin. The
 durable Header records a separate required preset id. A resident Kernel session
 retains its original pin; a new session or cold resume resolves the current
@@ -67,6 +74,11 @@ second backend contract to abstract. Reusing the model Profile id as the Agent
 preset id was rejected because provider routing and Agent capability ownership
 change independently.
 
+A server-side draft would require cleanup, access controls and recovery for
+unpublished edits. A client rewrite of the whole composition from a list of
+plugins would lose source constructs it cannot express. Versioning the entire
+directory would also reject root edits after unrelated asset changes.
+
 ## Consequences
 
 Preset source changes affect only later drafts, fresh sessions, and cold
@@ -80,3 +92,7 @@ filesystem ownership, and deletion cannot be one transaction with a Settings
 override; the authoring API therefore preserves the preset directory when
 clearing its selected default fails and reports later filesystem cleanup
 failure explicitly.
+Concurrent writers using the shared catalog compare and publish under the
+same lock. A filesystem writer outside the catalog can race the final check
+and rename. The edited file is complete on publication, while other files
+remain independently editable.

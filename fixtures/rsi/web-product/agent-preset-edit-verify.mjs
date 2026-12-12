@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {chromium} from 'playwright';
+import {liveTurnTerminal, requireProviderUsage} from './evidence.mjs';
+import {liveFixture} from './live-fixture.mjs';
+import {assistantText} from './model-attempt.mjs';
+import {closePaired, paired} from './paired-env.mjs';
+import {startService, waitUntil} from './service.mjs';
+import {
+  connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions,
+  readSessionHistory, submitSessionPrompt,
+} from './workbench-browser.mjs';
+
+const report = process.env.RSI_WEB_REPORT;
+assert(report, 'Provide a fresh RSI_WEB_REPORT directory');
+const live = process.argv.includes('--live');
+const target = 'review-copy';
+let service, browser, fixture, config;
+const configure = async paths => { config = paths.config; };
+
+async function editor(locale, width, colorScheme) {
+  const page = await browser.newPage({
+    locale, colorScheme, ignoreHTTPSErrors:true, hasTouch:width < 768,
+    viewport:{width, height:width < 768 ? 844 : 900}, reducedMotion:'reduce',
+  });
+  page.setDefaultTimeout(25_000);
+  await connectWithDeviceReceipt(page, service.origin, service.register(locale + ' preset author'));
+  const settings = page.locator('[data-action="open-settings"]');
+  if (!await settings.isVisible()) await page.locator('[data-action="toggle-navigation"]:visible').first().click();
+  await settings.click();
+  await page.locator('[data-settings-tab="agent-presets"]').click();
+  const choice = page.getByRole('combobox', {name:/Default preset for new conversations|新会话的默认预设/});
+  await choice.waitFor();
+  const dialog = page.locator('dialog.rsi-preset-document[open]');
+  const open = async name => {
+    await page.locator('.rsi-preset-roster li').filter({hasText:name}).getByRole('button').click();
+    await dialog.waitFor();
+  };
+  const capture = async view => {
+    const geometry = await dialog.evaluate(element => {
+      const r = element.getBoundingClientRect();
+      const clipped = [...element.querySelectorAll('button')].filter(b => b.getClientRects().length && !b.closest('[inert]')).filter(b => {
+        const box = b.getBoundingClientRect();
+        return !b.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      });
+      return {fits:r.x >= 0 && r.right <= innerWidth && r.y >= 0 && r.bottom <= innerHeight,
+        overflow:element.scrollWidth - element.clientWidth, occluded:clipped.length};
+    });
+    assert.deepEqual(geometry, {fits:true, overflow:0, occluded:0});
+    await page.screenshot({path:join(report, locale + '-' + view + '.png')});
+  };
+  return {page, choice, dialog, open, capture, toggle:dialog.getByRole('checkbox', {name:/^todo /}),
+    save:dialog.getByRole('button', {name:/Save changes|保存更改/}),
+    remove:dialog.getByRole('button', {name:/Delete preset|删除预设/})};
+}
+
+try {
+  if (live) {
+    fixture = await liveFixture({configure, foregroundHost:true});
+    service = fixture.service;
+  } else {
+    await mkdir(report);
+    service = await startService({binary:paired.binary, assets:paired.assets, report, configure});
+  }
+  browser = await chromium.launch(launchBrowserOptions());
+  const first = await editor('en', 1440, 'light');
+  await first.open(/^standard/i);
+  const original = await first.dialog.locator('pre').textContent();
+  assert.match(original, /rsi\.agent\.todo/);
+  assert.equal(await first.remove.count(), 0);
+  await first.capture('readonly');
+  await first.dialog.getByRole('button', {name:'Make a copy'}).click();
+  const id = first.dialog.getByRole('textbox', {name:'New preset ID'});
+  await id.fill('../bad');
+  assert.equal(await id.evaluate(input => input.validity.valid), false);
+  await id.fill(target);
+  await first.dialog.getByRole('button', {name:'Create copy'}).click();
+  await first.toggle.waitFor();
+  const path = join(config, 'agent-presets', target, 'agent.profile.toml');
+  assert.equal(await readFile(path, 'utf8'), original);
+  assert(await first.toggle.isChecked());
+  assert(await first.save.isDisabled());
+  assert.equal(await first.dialog.getByRole('checkbox', {name:/^files /}).count(), 0);
+  const stale = await editor('zh-CN', 390, 'dark');
+  await stale.open(target);
+  assert(await stale.toggle.isChecked());
+  await first.capture('visual');
+  await stale.capture('visual');
+  await first.toggle.press('Space');
+  await first.dialog.getByRole('button', {name:'TOML'}).click();
+  const text = first.dialog.locator('textarea');
+  const draft = await text.inputValue();
+  assert.match(draft, /plugin = "rsi\.agent\.todo"\nenabled = false/);
+  await text.fill('[invalid');
+  await first.save.click();
+  await first.dialog.getByRole('status').filter({hasText:'Check the TOML'}).waitFor();
+  assert.equal(await readFile(path, 'utf8'), original);
+  await text.fill('# Revision test\n' + draft);
+  await first.capture('toml');
+  await first.dialog.getByRole('button', {name:'Plugins'}).click();
+  assert.equal(await first.toggle.isChecked(), false);
+  await first.save.click();
+  await first.dialog.waitFor({state:'hidden'});
+  const saved = await readFile(path, 'utf8');
+  assert.equal(saved, '# Revision test\n' + draft);
+  await stale.remove.click();
+  assert.equal(await stale.dialog.locator('.rsi-preset-modes[inert], .rsi-preset-body[inert]').count(), 2);
+  assert(await stale.dialog.getByRole('button', {name:'取消'}).evaluate(b => b === document.activeElement));
+  await stale.capture('confirm');
+  await stale.remove.click();
+  await stale.dialog.getByRole('status').filter({hasText:'源文件已更改'}).waitFor();
+  assert.equal(await readFile(path, 'utf8'), saved);
+  await stale.capture('stale');
+  await stale.dialog.getByRole('button', {name:'重新加载源文件'}).click();
+  assert.equal(await stale.toggle.isChecked(), false);
+  await stale.dialog.getByRole('button', {name:'TOML'}).click();
+  assert.equal(await stale.dialog.locator('textarea').inputValue(), saved);
+  await stale.capture('toml');
+  await stale.page.keyboard.press('Escape');
+  await first.choice.selectOption(target);
+  await waitUntil(() => first.choice.isEnabled(), 'select authored default');
+  assert.equal(await first.choice.inputValue(), target);
+  assert.equal(service.provider.requests.length, 0);
+  await Promise.all([first.page.close(), stale.page.close()]);
+  await service.restart();
+  const reopened = await editor('en', 1440, 'light');
+  assert.equal(await reopened.choice.inputValue(), target);
+  const {sessionId, header} = await createWorkspaceSession(reopened.page, service.workspace);
+  assert.equal(header.agent_preset_id, target);
+  const prompt = 'Reply with only PRESET_OK. Do not call any tools.';
+  await submitSessionPrompt(reopened.page, sessionId, prompt);
+  await waitUntil(() => isSessionSettled(reopened.page, sessionId), 'turn in authored preset', 90_000);
+  const facts = (await readSessionHistory(reopened.page, sessionId)).facts.map(f => ({seq:f.seq, ...f.body ?? f}));
+  const terminal = liveTurnTerminal(facts, prompt, -1);
+  assert.equal(terminal?.outcome.status, 'completed');
+  const usage = live ? requireProviderUsage(facts) : [];
+  if (live) {
+    assert.match(assistantText(facts), /PRESET_OK/);
+    assert.equal(service.provider.requests.length, 0);
+  } else assert(service.provider.requests.length > 0);
+  await reopened.open(target);
+  assert.equal(await reopened.toggle.isChecked(), false);
+  await reopened.remove.click();
+  await reopened.page.keyboard.press('Escape');
+  assert.equal(await readFile(path, 'utf8'), saved);
+  await reopened.remove.click();
+  await reopened.remove.click();
+  await reopened.dialog.waitFor({state:'hidden'});
+  await waitUntil(async () => await reopened.choice.isEnabled() && await reopened.choice.inputValue() === 'standard', 'fallback selection');
+  await assert.rejects(readFile(path), {code:'ENOENT'});
+  await writeFile(join(report, 'result.json'), JSON.stringify({
+    platform:process.platform, browser:browser.version(), live, source:'standard', target,
+    invalid_rejected:true, stale_delete_rejected:true, restart_default:header.agent_preset_id,
+    todo_enabled:false, turn:terminal.outcome.status, after_delete:await reopened.choice.inputValue(),
+    authoring_provider_requests:0, fixture_requests:service.provider.requests.length,
+    usage:usage.map(({input_tokens,output_tokens}) => ({input_tokens,output_tokens})),
+  }, null, 2));
+} catch (error) {
+  if (fixture) throw new Error(fixture.redact(error));
+  throw error;
+} finally {
+  try { await browser?.close(); }
+  finally {
+    try { if (fixture) await fixture.close(); else await service?.close(); }
+    finally { await closePaired(); }
+  }
+}

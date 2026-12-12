@@ -1,7 +1,8 @@
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
-import type { SettingsVersionWire, SetupController } from "../models/setup-store.ts";
+import { openPresetEditor } from "./agent-preset-editor.ts";
+import type { AgentPresetRow, SettingsVersionWire, SetupController } from "../models/setup-store.ts";
 
 function saveError(error: unknown) {
   if (error instanceof MuxCallError) {
@@ -35,7 +36,6 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
       select.className = "rsi-select";
       field.append(t("preset.future"), select);
       host.append(heading, field, notice, roster);
-      let reader: HTMLDialogElement | undefined;
       let settings: SettingsVersionWire | undefined;
 
       function showChoice(id: string) {
@@ -73,99 +73,109 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         }
       };
 
-      async function openDocument(id: string, name: string) {
-        const dialog = doc.createElement("dialog");
-        reader = dialog;
-        dialog.className = "rsi-preset-document";
-        const title = doc.createElement("h2");
-        title.textContent = name + " · TOML";
-        dialog.setAttribute("aria-label", title.textContent);
-        const close = doc.createElement("button");
-        close.type = "button";
-        close.autofocus = true;
-        close.className = "rsi-btn";
-        close.textContent = t("settings.close");
-        close.onclick = () => dialog.close();
-        const header = doc.createElement("header");
-        header.append(title, close);
-        const status = doc.createElement("p");
-        status.setAttribute("role", "status");
-        status.textContent = t("files.loading");
-        dialog.append(header, status);
-        host.append(dialog);
-        const request = new AbortController();
-        dialog.onclose = () => {
-          request.abort();
-          dialog.remove();
-          if (reader === dialog) reader = undefined;
-        };
-        dialog.showModal();
-        try {
-          const {content} = await setup.readPresetDocument(id, request.signal);
-          if (!dialog.open) return;
-          const source = doc.createElement("pre");
-          source.tabIndex = 0;
-          source.textContent = content;
-          status.replaceWith(source);
-        } catch (error) {
-          if (dialog.open) status.textContent = error instanceof Error ? error.message : String(error);
-        }
-      }
-
-      void Promise.allSettled([setup.readAgentPresets(pending.signal), setup.readPresetSettings(pending.signal)]).then(([catalog, choice]) => {
+      async function load(openCopy?: string) {
+        const selected = select.value;
+        roster.inert = true;
+        select.disabled = true;
+        notice.hidden = false;
+        notice.textContent = t("preset.loading");
+        const [catalog, choice] = await Promise.allSettled([
+          setup.readAgentPresets(pending.signal),
+          openCopy ? undefined : setup.readPresetSettings(pending.signal),
+        ]);
         if (pending.signal.aborted) return;
+        roster.inert = false;
         if (catalog.status === "rejected") {
           notice.textContent = String(catalog.reason);
+          select.disabled = !settings;
           return;
         }
         const {presets} = catalog.value;
+        select.replaceChildren();
+        roster.replaceChildren();
+        field.hidden = !presets.length;
         if (!presets.length) {
           notice.textContent = t("preset.empty");
           return;
         }
-        for (const row of presets) {
-          const card = doc.createElement("li");
-          const name = row.name || row.id;
-          const label = doc.createElement("strong");
-          label.textContent = name;
-          card.append(label);
-          if (name.toLowerCase() !== row.id) {
-            const id = doc.createElement("code");
-            id.textContent = row.id;
-            card.append(id);
-          }
-          const option = doc.createElement("option");
-          option.value = row.id;
-          option.textContent = name;
-          option.disabled = Boolean(row.broken);
-          select.append(option);
-          for (const text of [row.description, row.broken]) {
-            if (!text) continue;
-            const info = doc.createElement("p");
-            info.textContent = text;
-            card.append(info);
-          }
-          const view = doc.createElement("button");
-          view.type = "button";
-          view.className = "rsi-btn";
-          view.textContent = t("preset.view");
-          view.setAttribute("aria-label", view.textContent + " · " + name);
-          view.onclick = () => void openDocument(row.id, name);
-          card.append(view);
-          roster.append(card);
-        }
-        field.hidden = false;
+        for (const row of presets) appendCard(row, row.id === openCopy);
         if (choice.status === "fulfilled") {
-          settings = choice.value;
-          showChoice(choice.value.value.default);
+          if (choice.value) settings = choice.value;
+          showChoice(choice.value?.value.default ?? selected);
           notice.hidden = true;
         } else {
-          select.disabled = true;
+          settings = undefined;
           select.value = presets.find(row => row.is_default)?.id ?? "";
           notice.textContent = String(choice.reason);
         }
-      });
-      return () => { pending.abort(); reader?.close(); };
+        select.disabled = !settings;
+        if (!openCopy && doc.activeElement === doc.body) select.focus();
+      }
+
+      function appendCard(row: AgentPresetRow, openCopy: boolean) {
+        const card = doc.createElement("li");
+        const name = row.name || row.id;
+        const label = doc.createElement("strong");
+        label.textContent = name;
+        card.append(label);
+        if (name.toLowerCase() !== row.id) {
+          const id = doc.createElement("code");
+          id.textContent = row.id;
+          card.append(id);
+        }
+        const option = doc.createElement("option");
+        option.value = row.id;
+        option.textContent = name;
+        option.disabled = Boolean(row.broken);
+        select.append(option);
+        if (row.description) {
+          const info = doc.createElement("p");
+          info.textContent = row.description;
+          card.append(info);
+        }
+        let diagnostic: HTMLParagraphElement | undefined;
+        if (row.broken) {
+          diagnostic = doc.createElement("p");
+          diagnostic.textContent = row.broken;
+          card.append(diagnostic);
+        }
+        const view = doc.createElement("button");
+        view.type = "button";
+        view.className = "rsi-btn";
+        view.textContent = t("preset.view");
+        view.setAttribute("aria-label", view.textContent + " · " + name);
+        function open() {
+          openPresetEditor(host, setup, row.id, name, (action, target) => {
+            if (action === "refresh") { void load(); return; }
+            if (action === "copy") { void load(target); return; }
+            if (action === "delete") {
+              const selected = select.value === row.id;
+              card.remove();
+              option.remove();
+              if (selected) { void load(); return; }
+              select.focus();
+            } else {
+              diagnostic?.remove();
+              option.disabled = false;
+            }
+            notice.hidden = false;
+            notice.textContent = t(action === "edit" ? "preset.saved" : "preset.deleted", {name});
+          });
+        }
+        view.onclick = open;
+        card.append(view);
+        roster.append(card);
+        if (openCopy) {
+          view.focus();
+          open();
+        }
+      }
+
+      void load();
+      return () => {
+        pending.abort();
+        host.querySelector<HTMLDialogElement>("dialog[open]")?.close();
+      };
     },
   });
 }

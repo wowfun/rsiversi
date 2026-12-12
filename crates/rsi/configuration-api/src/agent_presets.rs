@@ -1,4 +1,4 @@
-//! Native preset catalog reads; defaults and Draft selection retain their owners.
+//! Native preset catalog and authoring; defaults and Draft selection retain their owners.
 use super::{Empty, Never};
 use rsi_agent_session_protocol::AgentPresetId;
 use rsi_api_protocol::{
@@ -6,17 +6,23 @@ use rsi_api_protocol::{
     OperationSpec, RequestEncoding, Result, call_json,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-/// Read-only operations against the actual composition catalog.
+/// Operations against the actual composition catalog.
 #[derive(Clone, Copy, Debug)]
 pub enum AgentPresetsOperation {
     /// Ordered, path-free catalog with its current default.
     List,
     /// Identity and compilation health for an explicit preset or the default.
     Resolve,
-    /// Exact root source for viewing a preset.
+    /// Exact root source and any editable switches.
     Document,
+    /// Convert an unsaved draft without executing a Profile.
+    Form,
+    /// Copy a preset or edit an existing user root.
+    Put,
+    /// Remove the observed user preset.
+    Delete,
 }
 impl AgentPresetsOperation {
     /// Returns the negotiated operation and encoded byte limits.
@@ -24,19 +30,23 @@ impl AgentPresetsOperation {
     /// # Panics
     /// Static operation names must be valid API identities.
     pub fn spec(self) -> OperationSpec {
-        let (name, maximum_response_bytes) = match self {
-            Self::List => ("list", 16 * 1024 * 1024),
-            Self::Resolve => ("resolve", 4 * 1024),
-            Self::Document => ("document", 4 * 1024 * 1024),
+        const DOCUMENT: usize = 4 * 1024 * 1024;
+        let (name, version, effect, maximum_request_bytes, maximum_response_bytes) = match self {
+            Self::List => ("list", 1, OperationEffect::Read, 1024, 16 * 1024 * 1024),
+            Self::Resolve => ("resolve", 1, OperationEffect::Read, 1024, 4096),
+            Self::Document => ("document", 2, OperationEffect::Read, 1024, DOCUMENT),
+            Self::Form => ("form", 1, OperationEffect::Read, DOCUMENT, DOCUMENT),
+            Self::Put => ("put", 1, OperationEffect::Mutation, DOCUMENT, 4096),
+            Self::Delete => ("delete", 1, OperationEffect::Mutation, 1024, 4096),
         };
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
-            id: OperationId::new("agent-presets", name, 1).expect("static operation"),
+            id: OperationId::new("agent-presets", name, version).expect("static operation"),
             access: OperationAccess::Authenticated,
             class: OperationClass::Data,
-            effect: OperationEffect::Read,
+            effect,
             encoding: RequestEncoding::Json,
-            maximum_request_bytes: 1024,
+            maximum_request_bytes,
             maximum_response_bytes,
         }
     }
@@ -93,7 +103,7 @@ pub enum AgentPresetFormat {
     Toml,
 }
 
-/// Exact, read-only native composition source.
+/// Exact native composition source.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentPresetDocument {
@@ -103,6 +113,10 @@ pub struct AgentPresetDocument {
     pub format: AgentPresetFormat,
     /// Complete source without conversion or truncation.
     pub content: String,
+    /// Opaque root version, present only for writable sources.
+    pub revision: Option<String>,
+    /// Direct literal switches. Read-only sources have none.
+    pub controls: Vec<AgentPresetControl>,
     /// Optional display name.
     pub name: Option<String>,
     /// Optional description.
@@ -130,7 +144,112 @@ pub enum AgentPresetDocumentError {
     },
 }
 
-/// Typed catalog reads through the caller's existing API connection.
+/// One editable, directly declared plugin instance in the root.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPresetControl {
+    /// Instance identity in this draft.
+    pub id: String,
+    /// Declared plugin name.
+    pub plugin: String,
+    /// Local literal or implicit switch, before patches.
+    pub enabled: bool,
+}
+
+/// One unsaved source and any unapplied changes to its literal switches.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPresetDraft {
+    /// Root TOML.
+    pub content: String,
+    /// Instance ID to requested state.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub changes: BTreeMap<String, bool>,
+}
+
+/// A view of a draft without compilation, publication or durable identity.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPresetForm {
+    /// Updated TOML only when the request changed switches.
+    pub content: Option<String>,
+    /// Literal switches for the resulting source.
+    pub controls: Vec<AgentPresetControl>,
+}
+
+/// A create-if-absent copy or a conditional edit.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentPresetPut {
+    /// Materialize the winning source and its siblings as a new user preset.
+    Copy {
+        /// Current source identity.
+        source: AgentPresetId,
+        /// Fresh identity for the copy.
+        id: AgentPresetId,
+        /// Optional display name.
+        name: Option<String>,
+    },
+    /// Validate and replace just the root file.
+    Edit {
+        /// Existing writable user preset.
+        id: AgentPresetId,
+        /// Observed root revision.
+        expected: String,
+        /// Proposed root and pending switches.
+        draft: AgentPresetDraft,
+    },
+}
+
+impl AgentPresetPut {
+    /// Target identity for the receipt.
+    pub fn id(&self) -> &AgentPresetId {
+        match self {
+            Self::Copy { id, .. } | Self::Edit { id, .. } => id,
+        }
+    }
+}
+
+/// Delete an observed, writable user preset.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPresetDelete {
+    /// Preset to remove.
+    pub id: AgentPresetId,
+    /// Observed root revision.
+    pub expected: String,
+}
+
+/// A completed change to the catalog.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentPresetReceipt {
+    /// Identity actually changed.
+    pub id: AgentPresetId,
+}
+
+/// Definite, path-free authoring failures.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "code", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentPresetEditError {
+    /// Source or target is absent.
+    NotFound,
+    /// The observed source has been replaced.
+    Conflict,
+    /// The target belongs to an immutable layer or is protected from deletion.
+    ReadOnly,
+    /// The copy would shadow or overwrite an existing identity.
+    Exists,
+    /// The source cannot be copied within the catalog's filesystem rules.
+    CannotCopy,
+    /// The draft is invalid.
+    Invalid {
+        /// Categorical, path-free diagnosis.
+        reason: String,
+    },
+}
+
+/// Typed catalog access through the caller's existing API connection.
 #[derive(Clone, Debug)]
 pub struct AgentPresetsClient {
     api: Arc<dyn ApiClient>,
@@ -203,6 +322,51 @@ impl AgentPresetsClient {
             return Err(ApiError::Invalid(
                 "Agent preset document identity differs".into(),
             ));
+        }
+        Ok(result)
+    }
+
+    /// Convert an unsaved draft on an explicit change of view.
+    pub async fn form(
+        &self,
+        draft: &AgentPresetDraft,
+    ) -> Result<std::result::Result<AgentPresetForm, AgentPresetEditError>> {
+        call_json(
+            self.api.as_ref(),
+            &AgentPresetsOperation::Form.spec(),
+            draft,
+        )
+        .await
+    }
+
+    /// Copy or save once against the supplied precondition.
+    pub async fn put(
+        &self,
+        request: &AgentPresetPut,
+    ) -> Result<std::result::Result<AgentPresetReceipt, AgentPresetEditError>> {
+        self.write(AgentPresetsOperation::Put, request.id(), request)
+            .await
+    }
+
+    /// Delete once against the supplied revision.
+    pub async fn delete(
+        &self,
+        request: &AgentPresetDelete,
+    ) -> Result<std::result::Result<AgentPresetReceipt, AgentPresetEditError>> {
+        self.write(AgentPresetsOperation::Delete, &request.id, request)
+            .await
+    }
+
+    async fn write(
+        &self,
+        operation: AgentPresetsOperation,
+        id: &AgentPresetId,
+        request: &(impl Serialize + Sync),
+    ) -> Result<std::result::Result<AgentPresetReceipt, AgentPresetEditError>> {
+        let result: std::result::Result<AgentPresetReceipt, AgentPresetEditError> =
+            call_json(self.api.as_ref(), &operation.spec(), request).await?;
+        if result.as_ref().is_ok_and(|receipt| &receipt.id != id) {
+            return Err(ApiError::OutcomeUnknown);
         }
         Ok(result)
     }

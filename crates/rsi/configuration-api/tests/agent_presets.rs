@@ -5,7 +5,8 @@ use rsi_api_protocol::{
     OperationCatalog, OperationClass, OperationSpec, Result, RetainedBytes,
 };
 use rsi_configuration_api::agent_presets::{
-    AgentPresetDocumentError, AgentPresetsClient, AgentPresetsOperation,
+    AgentPresetDelete, AgentPresetDocumentError, AgentPresetDraft, AgentPresetEditError,
+    AgentPresetPut, AgentPresetsClient, AgentPresetsOperation,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -27,6 +28,9 @@ impl ApiClient for Reply {
             AgentPresetsOperation::List.spec(),
             AgentPresetsOperation::Resolve.spec(),
             AgentPresetsOperation::Document.spec(),
+            AgentPresetsOperation::Form.spec(),
+            AgentPresetsOperation::Put.spec(),
+            AgentPresetsOperation::Delete.spec(),
         ])
     }
     fn input_budget(&self, _: OperationClass) -> ByteBudget {
@@ -119,7 +123,7 @@ async fn resolve_correlates_an_explicit_identity_and_preserves_absence() {
 #[tokio::test]
 async fn document_checks_response_identity_and_preserves_definite_lookup_errors() {
     let id = AgentPresetId::new("standard").unwrap();
-    let doc = json!({"id":"standard","format":"toml","content":"format = 1\n","name":null,"description":null});
+    let doc = json!({"id":"standard","format":"toml","content":"format = 1\n","controls":[],"revision":null,"name":null,"description":null});
     assert_eq!(
         client(doc.clone(), false)
             .document(&id)
@@ -147,4 +151,61 @@ async fn document_checks_response_identity_and_preserves_definite_lookup_errors(
     assert!(
         matches!(client(json!({"code":"broken","reason":"invalid source"}), true).document(&id).await.unwrap(), Err(AgentPresetDocumentError::Broken { reason }) if reason == "invalid source")
     );
+}
+
+#[tokio::test]
+async fn preset_edits_distinguish_conflicts_from_lost_or_mismatched_receipts() {
+    let id = AgentPresetId::new("mine").unwrap();
+    let save = AgentPresetPut::Edit {
+        id: id.clone(),
+        expected: "opened".into(),
+        draft: AgentPresetDraft {
+            content: "format = 1".into(),
+            changes: Default::default(),
+        },
+    };
+    let delete = AgentPresetDelete {
+        id,
+        expected: "opened".into(),
+    };
+    assert!(matches!(
+        client(json!({"code":"conflict"}), true)
+            .put(&save)
+            .await
+            .unwrap(),
+        Err(AgentPresetEditError::Conflict)
+    ));
+    for receipt in [
+        json!({"id":"other"}),
+        json!({"id":"mine","extra":1}),
+        Value::Null,
+    ] {
+        let mismatched = client(receipt, false);
+        assert!(matches!(
+            mismatched.put(&save).await,
+            Err(ApiError::OutcomeUnknown)
+        ));
+        assert!(matches!(
+            mismatched.delete(&delete).await,
+            Err(ApiError::OutcomeUnknown)
+        ));
+    }
+    let confirmed = client(json!({"id":"mine"}), false);
+    assert_eq!(confirmed.put(&save).await.unwrap().unwrap().id, delete.id);
+    assert_eq!(
+        confirmed.delete(&delete).await.unwrap().unwrap().id,
+        delete.id
+    );
+}
+
+#[test]
+fn preset_mutations_require_an_unambiguous_target_and_precondition() {
+    for input in [
+        json!({"action":"edit","id":"mine","draft":{"content":"format = 1"}}),
+        json!({"action":"copy","id":"../mine","source":"standard"}),
+        json!({"action":"copy","id":"mine","source":"standard","expected":"unused"}),
+    ] {
+        assert!(serde_json::from_value::<AgentPresetPut>(input).is_err());
+    }
+    assert!(serde_json::from_value::<AgentPresetDelete>(json!({"id":"mine"})).is_err());
 }

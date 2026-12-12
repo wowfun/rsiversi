@@ -19,7 +19,9 @@ static and semantic alias tokens, pointer-vs-keyboard focus-ring suppression via
 `5px` fading scrollbars with a mutually exclusive
 `@supports not selector(::-webkit-scrollbar)` `scrollbar-width: thin` fallback,
 hairline elevation shadows with typography delta tokens, and dual-theme Shiki
-syntax token bindings. Standard workbench chrome renders inline dual-weight
+syntax token bindings. Dark mode uses separate colors for danger labels and
+filled destructive actions. Disabled action buttons appear muted. Standard
+workbench chrome renders inline dual-weight
 (`regular` / `medium`) SVG icons without an external sprite round trip; file
 rows and cards render the 48 embedded `CodeFileType` glyphs plus 11 traditional
 `FileTypeIcon` categories, and external Markdown links identify 34 well-known
@@ -158,11 +160,20 @@ Opening that section reads the current Host roster and default selection. A
 granted device can choose a working preset for future conversations. The write
 updates only the default field against the Settings version shown. A conflicting
 or unconfirmed write refreshes the selection for review. Explicit draft choices
-and existing conversations keep their presets. View configuration reads only the selected preset and opens its
-native TOML as selectable text, including a readable source with a catalog
-diagnostic. The source scrolls beneath its title and
-Close button. Escape returns to the card. Leaving the
-section or losing access closes the reader and retires the outstanding reads.
+and existing conversations keep their presets. Opening a card reads just the
+selected source. Read-only sources offer selectable TOML and a user copy.
+A writable source opens with its literal plugin switches when present.
+The TOML view also supports broken sources. Switching views keeps one unsaved
+draft. Saving checks the source revision and compiler. Deletion requires
+confirmation and checks the same revision. Conflicts and uncertain results
+keep the draft available for review without retrying. Closing a changed
+draft requires explicit discard. A pending write can outlive the dialog.
+Leaving it requires confirmation and refreshes the roster and selection.
+Confirmation keeps the editor inactive and initially focuses Cancel. The
+editor scrolls beneath its title, with actions accessible at narrow widths.
+Escape first cancels a confirmation. Repeated Escape cannot discard a draft
+or dismiss a pending write. A clean editor returns focus to its card. Leaving
+the section or losing access retires pending reads and removes the dialog.
 The column follows the available pane width when the sidebar or inspector
 changes size. The blank heading identifies the developer preview. Its logo
 wraps above the title when the two no longer fit together. A short draft

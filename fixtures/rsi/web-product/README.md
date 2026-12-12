@@ -59,6 +59,7 @@ isolated temporary Service Host homes in Chromium.
   `RSI_LIVE_MODEL`, the three DeepSeek token limits, and a fresh `RSI_WEB_REPORT`
   directory as for the other live scenarios.
 - **Domain Acceptance Probes**:
+  - `agent-preset-verify.mjs` follows default selection through a conflicting second editor and a Host restart. `agent-preset-edit-verify.mjs` checks immutable copies, visual and TOML edits, rejection of invalid or stale work, explicit deletion, and default selection with the real Host and two registered devices. It checks hit targets for active buttons and focus and isolation during confirmation. Only explicit `--live` uses a real provider and requires its turn usage.
   - `workflow-verify.mjs`: Canonical `run_workflow` completion, restart durability, read-only child results beside the parent conversation, and Node child reaping on cancellation.
   - `terminal-verify.mjs`: Checks the Host's reason for declining a terminal on a blank session, publishes the session with one local fixture turn, then opens and closes the PTY. Only executed shell output can contain the expected marker. Terminal operations make zero model requests.
   - `presented-files-verify.mjs` runs the native present tool, restarts the Host, and checks the recorded declaration against current text, image and missing-file previews. Its opt-in `--live` path uses the explicitly configured live model and limits and checks that the isolated mock received zero requests.

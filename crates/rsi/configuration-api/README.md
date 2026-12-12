@@ -1,29 +1,43 @@
 # rsi-configuration-api
 
-Interface version 6 uses stateless Host Profile previews and direct commit results.
+Interface version 8 uses stateless Host Profile previews and direct commit results.
 
-`agent-presets` version 1 exposes read-only `list`, `resolve` and `document` operations under
-the caller's retained configuration grant. Each read captures the current Agent
-composition source, using its existing preset catalog and compiler; it neither
-activates a generation nor creates a second catalog. Filesystem discovery,
-source reads and health checks run outside the async executor. Lists preserve catalog
-order, current default and broken-preset diagnostics. Health means pure Profile
-compilation succeeded, not that activation has been tested.
+All `agent-presets` operations retain the caller's configuration grant.
+They use the current Agent composition source and its existing
+[catalog](../../rsi-agent/presets/README.md). Discovery, source I/O, parsing
+and pure compilation run outside the async executor. No operation activates
+a generation. `list/1` preserves catalog order, current default and broken-preset
+diagnostics. Health reports pure Profile compilation. `resolve/1` probes the
+winning directory for the supplied ID or the current default when omitted.
+It returns the ID and its compilation diagnostic, or JSON null when absent.
+Unrelated directory entries do not limit an exact lookup.
 
-`resolve` probes the winning directory for the supplied ID, or for the current
-default when omitted. It returns the ID and its compilation diagnostic, or
-JSON null when absent. Unrelated directory entries do not limit an exact lookup.
+`document/2` returns the exact TOML root, including a readable source that fails
+compilation. Missing IDs and invalid document bytes have distinct domain errors.
+Only a writable user source carries a revision. Its visual controls represent
+literal plugin switches in root steps, including an implicit enabled value.
+Expressions, groups, includes and later patches retain their native semantics.
+These declarations make no claim about effective activation.
 
-Documents return the exact source text with an explicit `toml` format,
-including text that fails Profile compilation. An absent
-document is identified directly even when the full roster exceeds its limit.
-Missing presets and invalid document bytes have distinct domain
-errors. Requests are at most 1 KiB; encoded lists are at most 16 MiB and documents
-4 MiB. The catalog owns filesystem and metadata limits; the API encoder owns the
-wire-size limit and returns capacity exhaustion instead of truncating content.
-Default changes continue through the existing `rsi.agent-presets` Settings
-namespace. Session selection continues through the revision-checked Draft
-command; these reads confer neither mutation nor Session authority.
+`form/1` translates an unsaved draft between controls and TOML without reading
+a preset, evaluating code or persisting anything. A draft holds the root text
+and any pending changes to literal switches by instance ID. The client needs
+this translation only to change views after editing. Saving submits the same
+draft directly. An invalid visual change fails without writing.
+
+`put/1` copies a named source into an unoccupied user ID or replaces the root
+of a writable preset against its observed revision. `delete/1` takes the same
+ID and revision. The catalog owns source validation and conditional publication.
+A receipt identifies the affected ID. A rejected operation reports a closed
+reason. A lost or mismatched receipt or uncertain publication requires a
+fresh read before another decision. Clients never replay writes automatically.
+Default selection uses the `rsi.agent-presets` Settings namespace. Session
+selection continues through the revision-checked Draft command.
+
+List, resolve, document and delete requests are at most 1 KiB. Encoded lists
+are at most 16 MiB. Documents, forms and put inputs are bounded to 4 MiB.
+The catalog owns filesystem and metadata limits. The API encoder reports
+capacity exhaustion without truncating source.
 
 Host pages also carry an optional last completed update with decimal command identity, closed origin, outcome and failure categories. This is not an action receipt or an authorization to retry. Non-Host pages omit it.
 `partial` means the ordinary reload accepted its desired target and retained

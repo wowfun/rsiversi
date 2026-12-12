@@ -1,16 +1,25 @@
-//! Read the same catalog and compiler used to create native Session generations.
+//! Configuration-granted access to the catalog that supplies Session generations.
+mod form;
+
 use async_trait::async_trait;
-use rsi_agent_composition::AgentCompositionSourceContract;
+use rsi_agent_composition::{
+    AgentCompositionSnapshot, AgentCompositionSource, AgentCompositionSourceContract,
+};
 use rsi_agent_presets::{AgentPresetHealth, PresetError};
-use rsi_api_protocol::{ApiError, ApiRegistrarContract, json_handler};
-use rsi_configuration_access::ConfigurationAccessContract;
+use rsi_api_protocol::{
+    ApiError, ApiRegistrar, ApiRegistrarContract, ApiRegistration, OperationEffect,
+    Result as ApiResult, json_handler,
+};
+use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
 use rsi_configuration_api::agent_presets::{
-    AgentPresetDocument, AgentPresetDocumentError, AgentPresetDocumentRequest, AgentPresetFormat,
-    AgentPresetList, AgentPresetResolution, AgentPresetResolveRequest, AgentPresetRow,
-    AgentPresetsOperation,
+    AgentPresetDelete, AgentPresetDocument, AgentPresetDocumentError, AgentPresetDocumentRequest,
+    AgentPresetEditError, AgentPresetFormat, AgentPresetList, AgentPresetPut, AgentPresetReceipt,
+    AgentPresetResolution, AgentPresetResolveRequest, AgentPresetRow, AgentPresetsOperation,
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::sync::Arc;
+use tokio::runtime::Handle;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +35,51 @@ fn diagnostic(health: AgentPresetHealth) -> Option<String> {
     match health {
         AgentPresetHealth::Healthy => None,
         AgentPresetHealth::Broken { reason } => Some(reason),
+    }
+}
+
+struct Routes {
+    registrar: Arc<dyn ApiRegistrar>,
+    grant: Arc<ConfigurationAccess>,
+    source: Arc<dyn AgentCompositionSource>,
+}
+
+type Reply<T, E> = ApiResult<Result<T, E>>;
+
+impl Routes {
+    fn register<I, O, E>(
+        &self,
+        operation: AgentPresetsOperation,
+        execute: fn(&dyn AgentCompositionSource, I) -> Reply<O, E>,
+    ) -> rsi_meta::Result<ApiRegistration>
+    where
+        I: DeserializeOwned + Send + 'static,
+        O: Serialize + Send + 'static,
+        E: Serialize + Send + 'static,
+    {
+        let grant = self.grant.clone();
+        let source = self.source.clone();
+        let spec = operation.spec();
+        let mutation = spec.effect == OperationEffect::Mutation;
+        self.registrar
+            .register(
+                spec,
+                json_handler(move |context, input| {
+                    let lease = grant.admit(&context.origin);
+                    let source = source.clone();
+                    async move {
+                        let lease = lease?;
+                        // This worker owns admission even if the response waiter is dropped.
+                        tokio::task::spawn_blocking(move || {
+                            let _lease = lease;
+                            execute(&*source, input)
+                        })
+                        .await
+                        .map_err(|_| ApiError::Unavailable.after_dispatch(mutation))?
+                    }
+                }),
+            )
+            .map_err(meta)
     }
 }
 
@@ -45,139 +99,161 @@ impl PluginFactory for AgentPresetsApiFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let registrar = plan.local::<ApiRegistrarContract>()?;
-        let grant = plan.local::<ConfigurationAccessContract>()?;
-        let source = plan.local::<AgentCompositionSourceContract>()?;
-        let authority = grant.clone();
-        let catalog = source.clone();
-        let list = registrar
-            .register(
-                AgentPresetsOperation::List.spec(),
-                json_handler(move |context, _: Empty| {
-                    let grant = authority.clone();
-                    let source = catalog.clone();
-                    async move {
-                        grant
-                            .retained(&context.origin, async move {
-                                let snapshot =
-                                    source.snapshot().map_err(|_| ApiError::Unavailable)?;
-                                // Catalog discovery compiles local files. The async portion
-                                // only loads its existing Settings-backed default.
-                                let roster = tokio::task::spawn_blocking(move || {
-                                    tokio::runtime::Handle::current()
-                                        .block_on(snapshot.presets().roster())
-                                })
-                                .await
-                                .map_err(|_| ApiError::Unavailable)?
-                                .map_err(|error| match error {
-                                    PresetError::RosterCapacity { .. } => ApiError::Capacity,
-                                    _ => ApiError::Unavailable,
-                                })?;
-                                Ok(Ok::<_, Never>(AgentPresetList {
-                                    presets: roster
-                                        .presets
-                                        .into_iter()
-                                        .map(|row| AgentPresetRow {
-                                            id: row.id,
-                                            is_default: row.is_default,
-                                            name: row.name,
-                                            description: row.description,
-                                            broken: diagnostic(row.health),
-                                        })
-                                        .collect(),
-                                }))
-                            })?
-                            .await
-                    }
-                }),
-            )
-            .map_err(meta)?;
-        let authority = grant.clone();
-        let catalog = source.clone();
-        let resolve = registrar
-            .register(
-                AgentPresetsOperation::Resolve.spec(),
-                json_handler(move |context, request: AgentPresetResolveRequest| {
-                    let grant = authority.clone();
-                    let source = catalog.clone();
-                    async move {
-                        grant
-                            .retained(&context.origin, async move {
-                                let snapshot =
-                                    source.snapshot().map_err(|_| ApiError::Unavailable)?;
-                                let id = match request.id {
-                                    Some(id) => id,
-                                    None => snapshot
-                                        .presets()
-                                        .default_id()
-                                        .await
-                                        .map_err(|_| ApiError::Unavailable)?,
-                                };
-                                let value = tokio::task::spawn_blocking(move || {
-                                    let found = snapshot.presets().health(&id)?;
-                                    Ok::<_, PresetError>(found.map(|health| {
-                                        AgentPresetResolution {
-                                            id,
-                                            broken: diagnostic(health),
-                                        }
-                                    }))
-                                })
-                                .await
-                                .map_err(|_| ApiError::Unavailable)?
-                                .map_err(|_| ApiError::Unavailable)?;
-                                Ok(Ok::<_, Never>(value))
-                            })?
-                            .await
-                    }
-                }),
-            )
-            .map_err(meta)?;
-        let document = registrar
-            .register(
-                AgentPresetsOperation::Document.spec(),
-                json_handler(move |context, request: AgentPresetDocumentRequest| {
-                    let grant = grant.clone();
-                    let source = source.clone();
-                    async move {
-                        grant
-                            .retained(&context.origin, async move {
-                                let snapshot =
-                                    source.snapshot().map_err(|_| ApiError::Unavailable)?;
-                                let result = tokio::task::spawn_blocking(move || {
-                                    snapshot.presets().document_if_present(&request.id)
-                                })
-                                .await
-                                .map_err(|_| ApiError::Unavailable)?;
-                                match result {
-                                    Ok(Some(document)) => Ok(Ok(AgentPresetDocument {
-                                        id: document.id,
-                                        format: AgentPresetFormat::Toml,
-                                        content: document.content,
-                                        name: document.name,
-                                        description: document.description,
-                                    })),
-                                    Ok(None) => Ok(Err(AgentPresetDocumentError::NotFound)),
-                                    Err(PresetError::BrokenPreset { reason, .. }) => {
-                                        Ok(Err(AgentPresetDocumentError::Broken { reason }))
-                                    }
-                                    Err(_) => Err(ApiError::Unavailable),
-                                }
-                            })?
-                            .await
-                    }
-                }),
-            )
-            .map_err(meta)?;
+        use AgentPresetsOperation as Op;
+
+        let routes = Routes {
+            registrar: plan.local::<ApiRegistrarContract>()?,
+            grant: plan.local::<ConfigurationAccessContract>()?,
+            source: plan.local::<AgentCompositionSourceContract>()?,
+        };
+        let registrations = [
+            routes.register(Op::List, list)?,
+            routes.register(Op::Resolve, resolve)?,
+            routes.register(Op::Document, document)?,
+            routes.register(Op::Form, |_, draft| Ok(form::project(draft)))?,
+            routes.register(Op::Put, put)?,
+            routes.register(Op::Delete, delete)?,
+        ];
         plan.defer(
             "close Agent preset API",
             Box::new(move || {
                 Box::pin(async move {
-                    list.close().await;
-                    resolve.close().await;
-                    document.close().await;
+                    for registration in registrations {
+                        registration.close().await;
+                    }
                     Ok(())
                 })
             }),
         )
     }
+}
+
+fn snapshot(source: &dyn AgentCompositionSource) -> ApiResult<Arc<AgentCompositionSnapshot>> {
+    source.snapshot().map_err(|_| ApiError::Unavailable)
+}
+
+fn list(source: &dyn AgentCompositionSource, _: Empty) -> Reply<AgentPresetList, Never> {
+    let snapshot = snapshot(source)?;
+    let roster = Handle::current()
+        .block_on(snapshot.presets().roster())
+        .map_err(|error| match error {
+            PresetError::RosterCapacity { .. } => ApiError::Capacity,
+            _ => ApiError::Unavailable,
+        })?;
+    Ok(Ok(AgentPresetList {
+        presets: roster
+            .presets
+            .into_iter()
+            .map(|row| AgentPresetRow {
+                id: row.id,
+                is_default: row.is_default,
+                name: row.name,
+                description: row.description,
+                broken: diagnostic(row.health),
+            })
+            .collect(),
+    }))
+}
+
+fn resolve(
+    source: &dyn AgentCompositionSource,
+    request: AgentPresetResolveRequest,
+) -> Reply<Option<AgentPresetResolution>, Never> {
+    let snapshot = snapshot(source)?;
+    let catalog = snapshot.presets();
+    let id = match request.id {
+        Some(id) => id,
+        None => Handle::current()
+            .block_on(catalog.default_id())
+            .map_err(|_| ApiError::Unavailable)?,
+    };
+    let found = catalog.health(&id).map_err(|_| ApiError::Unavailable)?;
+    Ok(Ok(found.map(|health| AgentPresetResolution {
+        id,
+        broken: diagnostic(health),
+    })))
+}
+
+fn document(
+    source: &dyn AgentCompositionSource,
+    request: AgentPresetDocumentRequest,
+) -> Reply<AgentPresetDocument, AgentPresetDocumentError> {
+    match snapshot(source)?.presets().document_if_present(&request.id) {
+        Ok(Some(document)) => Ok(Ok(AgentPresetDocument {
+            id: document.id,
+            format: AgentPresetFormat::Toml,
+            controls: if document.revision.is_some() {
+                form::controls(&document.content)
+            } else {
+                Vec::new()
+            },
+            content: document.content,
+            revision: document.revision,
+            name: document.name,
+            description: document.description,
+        })),
+        Ok(None) => Ok(Err(AgentPresetDocumentError::NotFound)),
+        Err(PresetError::BrokenPreset { reason, .. }) => {
+            Ok(Err(AgentPresetDocumentError::Broken { reason }))
+        }
+        Err(_) => Err(ApiError::Unavailable),
+    }
+}
+
+type Change = Reply<AgentPresetReceipt, AgentPresetEditError>;
+
+fn put(source: &dyn AgentCompositionSource, request: AgentPresetPut) -> Change {
+    let snapshot = snapshot(source)?;
+    let catalog = snapshot.presets();
+    let handle = Handle::current();
+    let (id, result) = match request {
+        AgentPresetPut::Copy { source, id, name } => {
+            let result = handle.block_on(catalog.copy(&source, id.clone(), name));
+            (id, result)
+        }
+        AgentPresetPut::Edit {
+            id,
+            expected,
+            draft,
+        } => {
+            let content = match form::proposal(draft) {
+                Ok(content) => content,
+                Err(error) => return Ok(Err(error)),
+            };
+            let result = handle.block_on(catalog.replace_document(&id, &expected, &content));
+            (id, result)
+        }
+    };
+    receipt(id, result)
+}
+
+fn delete(source: &dyn AgentCompositionSource, request: AgentPresetDelete) -> Change {
+    let snapshot = snapshot(source)?;
+    let result = Handle::current().block_on(
+        snapshot
+            .presets()
+            .delete_document(&request.id, &request.expected),
+    );
+    receipt(request.id, result)
+}
+
+fn receipt(id: rsi_agent_presets::AgentPresetId, result: rsi_agent_presets::Result<()>) -> Change {
+    use AgentPresetEditError as Edit;
+    Ok(match result {
+        Ok(()) => Ok(AgentPresetReceipt { id }),
+        Err(PresetError::RevisionConflict) => Err(Edit::Conflict),
+        Err(PresetError::PresetNotFound { .. }) => Err(Edit::NotFound),
+        Err(PresetError::PresetExists { .. }) => Err(Edit::Exists),
+        Err(
+            PresetError::NoUserRoot
+            | PresetError::ReadOnlyPreset { .. }
+            | PresetError::BaseDefaultPreset { .. },
+        ) => Err(Edit::ReadOnly),
+        Err(PresetError::CopyLimit { .. } | PresetError::UnsafeEntry { .. }) => {
+            Err(Edit::CannotCopy)
+        }
+        Err(PresetError::BrokenPreset { reason, .. }) => Err(Edit::Invalid { reason }),
+        Err(PresetError::Io { .. }) => return Err(ApiError::OutcomeUnknown),
+        Err(_) => return Err(ApiError::Unavailable),
+    })
 }

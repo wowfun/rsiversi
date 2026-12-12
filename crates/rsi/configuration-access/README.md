@@ -29,6 +29,11 @@ only `default`. Other namespaces require a Local caller. Namespace validation, e
 registration identity and revision CAS still belong to Settings. Endpoint and
 provider forms use the same grant admission when composed by their owning plugin.
 
+The [preset API](../configuration-api/README.md) retains the grant in the
+worker that owns the operation, including after the caller disconnects.
+Authoring grants access to the catalog's writable user presets. A device
+cannot select a filesystem root, change root trust or edit packaged sources.
+
 There are eight non-queued configuration mutation slots across all callers and
 one non-queued grant writer. Each device gate retains only its active lease count;
 closing it rejects new leases before waiting. Device-authentication revocation

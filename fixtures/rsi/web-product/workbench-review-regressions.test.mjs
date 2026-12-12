@@ -371,9 +371,20 @@ const mockMux = {
         {id:"broken",name:null,description:null,is_default:false,broken:"Invalid preset source"},
       ]};
     }
-    if (path.includes("agent-presets/document/1")) {
+    if (path.includes("agent-presets/document/2")) {
       if (window.__E2E__.presetRead) await window.__E2E__.presetRead.promise;
-      return {id:req.id, format:"toml", content:req.id === "broken" ? "invalid = [<b>" : "# notebook <b>literal text</b>"};
+      if (window.__E2E__.presetAuthoring) return {id:req.id, format:"toml", revision:"opened", content:"enabled = true",
+        controls:[{id:"todo",plugin:"rsi.agent.todo",enabled:true}]};
+      return {id:req.id, format:"toml", revision:null, controls:[], content:req.id === "broken" ? "invalid = [<b>" : "# notebook <b>literal text</b>"};
+    }
+    if (path.includes("agent-presets/form/1")) {
+      return {content:"enabled = false", controls:[{id:"todo",plugin:"rsi.agent.todo",enabled:false}]};
+    }
+    if (path.includes("agent-presets/put/1")) {
+      if (window.__E2E__.presetWrite) await window.__E2E__.presetWrite.promise;
+      if (window.__E2E__.presetAuthoring === "conflict") throw new MuxCallError("domain", "conflict", {code:"conflict"});
+      if (window.__E2E__.presetAuthoring === "mismatch") return {id:"other"};
+      return {id:req.id};
     }
     if (path.includes("configuration/plugins/3")) {
       const start = req.offset;
@@ -2863,6 +2874,53 @@ async function checkSettingsSections(page, name) {
   assert.equal(await reader.locator('pre b').count(), 0);
   await page.keyboard.press('Escape');
   assert(await inspect.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => { window.__E2E__.presetAuthoring = "conflict"; });
+  await inspect.click();
+  const savePreset = reader.getByRole('button', {name:/Save changes|保存更改/});
+  const toggle = reader.getByRole('checkbox', {name:/todo/});
+  assert(await toggle.isChecked());
+  assert(await savePreset.isDisabled());
+  assert.equal(await savePreset.evaluate(el => getComputedStyle(el).cursor), 'default');
+  await toggle.press('Space');
+  await reader.getByRole('button', {name:'TOML'}).click();
+  assert.equal(await reader.locator('textarea').inputValue(), 'enabled = false');
+  await page.keyboard.press('Escape');
+  await reader.getByRole('button', {name:/Cancel|取消/}).click();
+  assert.equal(await reader.locator('textarea').inputValue(), 'enabled = false');
+  await page.evaluate(() => { window.__E2E__.presetWrite = Promise.withResolvers(); });
+  await savePreset.click();
+  await page.keyboard.press('Escape');
+  const confirm = reader.locator('.rsi-preset-prompt');
+  assert.match(await confirm.innerText(), /may still take effect|仍可能生效/);
+  await page.keyboard.press('Escape');
+  assert(await reader.locator('.rsi-preset-body').evaluate(el => el.inert));
+  await page.evaluate(() => {
+    window.__E2E__.presetWrite.resolve();
+    delete window.__E2E__.presetWrite;
+  });
+  const reload = reader.getByRole('button', {name:/Reload source|重新加载源文件/});
+  await reload.waitFor();
+  assert.match(await reader.getByRole('status').innerText(), /source has changed|源文件已更改/);
+  assert.equal(await reader.locator('textarea').inputValue(), 'enabled = false');
+  await reader.locator('.rsi-preset-modes button').first().click();
+  assert.match(await reader.getByRole('status').innerText(), /source has changed|源文件已更改/);
+  const writes = () => page.evaluate(() => window.__E2E__.rpcLog
+    .filter(c => c.path.includes('agent-presets/put/1')).map(c => c.req));
+  assert.deepEqual(await writes(), [{action:"edit",id:"notes",expected:"opened",draft:{content:"enabled = false"}}]);
+  await reload.click();
+  await reader.getByRole('button', {name:/Discard changes|放弃更改/}).click();
+  assert(await toggle.isChecked());
+  await page.evaluate(() => { window.__E2E__.presetAuthoring = "mismatch"; });
+  await toggle.uncheck();
+  await savePreset.click();
+  await reload.waitFor();
+  assert.match(await reader.getByRole('status').innerText(), /could not be confirmed|无法确认/);
+  assert.deepEqual((await writes()).at(-1).draft, {content:"enabled = true",changes:{todo:false}});
+  await page.keyboard.press('Escape');
+  await reader.getByRole('button', {name:/Discard changes|放弃更改/}).click();
+  assert.equal((await writes()).length, 2);
+  assert(await inspect.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => { delete window.__E2E__.presetAuthoring; });
   await page.evaluate(() => { window.__E2E__.presetRead = Promise.withResolvers(); });
   await inspect.click();
   await reader.waitFor();
