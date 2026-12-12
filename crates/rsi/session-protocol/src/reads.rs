@@ -94,6 +94,16 @@ pub trait SessionReads: fmt::Debug + Send + Sync + 'static {
         origin: rsi_api_protocol::CallOrigin,
         session_id: &SessionId,
     ) -> Result<SessionReadLease>;
+
+    /// Admit one operator workspace mutation under the effective Session policy.
+    /// Read providers grant no writes unless they implement this operation.
+    async fn acquire_for_workspace_write(
+        &self,
+        _origin: rsi_api_protocol::CallOrigin,
+        _session_id: &SessionId,
+    ) -> Result<Option<SessionReadLease>> {
+        Ok(None)
+    }
 }
 
 /// Nominal Local contract available to server-side read adapters.

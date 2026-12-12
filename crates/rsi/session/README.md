@@ -295,6 +295,10 @@ Bound UI sources obtain their Header and read lifetime together. Durable reads n
 expired drafts are rejected and service retirement cancels leases. The owning
 API establishes authentication separately, then retains this lease through the
 read. File tokens hold only correlation data and filesystem resources.
+At [workspace write admission](../session-protocol/README.md), the service
+reads the draft baseline or the single permission domain of a published
+Session. It resolves the sandbox under the Agent's delegation ceiling without
+activating an Agent or changing the Header.
 
 Metrics cache admission reserves at most 64 own-Session or tree slots, conservatively charged
 as 256 KiB each (16 MiB total), and four concurrent readers. A Session has one

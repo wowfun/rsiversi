@@ -1,5 +1,5 @@
 use super::*;
-use rsi_api_protocol::{ApiError, ApiOutput, ByteBudget, CallOrigin, DeviceId, OperationSpec};
+use rsi_api_protocol::{ApiError, CallOrigin, DeviceId, OperationSpec};
 use rsi_directory_picker_api::Operation;
 use serde_json::{Value, json};
 async fn wire(
@@ -15,25 +15,6 @@ async fn wire(
     };
     wire_at(running, origin, spec, input).await
 }
-async fn wire_at(
-    running: &RunningRsi,
-    origin: CallOrigin,
-    spec: OperationSpec,
-    input: Value,
-) -> Result<Value, ApiError> {
-    let payload = ByteBudget::default().encode(&input, spec.maximum_request_bytes)?;
-    let ApiOutput::Reply(reply) = running
-        .api_dispatch()
-        .unwrap()
-        .admit(&spec.call(), origin)?
-        .invoke(payload)
-        .await?
-    else {
-        panic!("finite directory API")
-    };
-    Ok(serde_json::from_slice(reply.json.as_bytes()).unwrap())
-}
-
 async fn set_configuration_grant(
     running: &RunningRsi,
     device: &DeviceId,

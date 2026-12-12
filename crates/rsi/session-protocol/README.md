@@ -472,6 +472,13 @@ filesystem work. The lease establishes
 current Session correlation and lifetime, not API authentication, model Tool
 policy or permission to promote file content into instructions.
 
+For operator file changes, `SessionReads::acquire_for_workspace_write`
+returns a lease only when the current Session policy permits workspace writes.
+A read-only provider returns no lease. Draft selections and the latest
+committed permission override the frozen default within delegated limits.
+Admission applies to one operation. Revocation and retirement still govern
+the lifetime of that operation. Plain reads never require a policy lookup.
+
 `tree_metrics(refresh)` explicitly reads the current Session and up to 255 descendants
 without execution. It returns membership completeness, the root membership control
 cursor, each member's optional captured Fact watermark and reduced cursor, and

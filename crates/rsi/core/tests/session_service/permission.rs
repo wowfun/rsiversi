@@ -189,3 +189,62 @@ async fn selected_permission_is_committed_once_and_restored_from_the_session_sto
     drop(updates);
     assert!(restarted.shutdown().await.is_clean());
 }
+
+#[tokio::test]
+async fn workspace_mutations_follow_the_selected_permission_before_and_after_publication() {
+    use rsi_agent_session_protocol::CommandRevision;
+    use rsi_api_protocol::{ApiError, CallOrigin};
+    use rsi_session_files::{FilesMutationError, FilesOperation};
+    use serde_json::json;
+
+    let fixture = fixture("http://127.0.0.1:1");
+    let running = RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile)
+        .await
+        .unwrap();
+    let handle = create_standard_session(&running, &fixture, "permission-for-files").await;
+    let header = handle.header().await.unwrap();
+    for durable in [false, true] {
+        if durable {
+            handle.prepare_application_commands(None).await.unwrap();
+        }
+        for mode in ["read-only", "workspace-write"] {
+            let revision = handle.commands().await.unwrap().revision();
+            assert_eq!(matches!(revision, CommandRevision::Durable { .. }), durable);
+            let id = format!("set-{durable}-{mode}");
+            handle
+                .execute_command(SessionCommandInvocation {
+                    command: ContributionId::new(SessionPermission::COMMAND).unwrap(),
+                    request_id: DomainRequestId::new(&id).unwrap(),
+                    expected_revision: revision,
+                    arguments: CommandArguments::new(json!(mode)).unwrap(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(handle.header().await.unwrap(), header);
+            let result = wire_at(
+                &running,
+                CallOrigin::Local,
+                FilesOperation::Create.spec(),
+                json!({"target":header.session_id(),"input":{
+                    "path":id,"kind":"file","content_base64":null,"create_parents":false
+                }}),
+            )
+            .await;
+            if mode == "read-only" {
+                let Err(ApiError::Domain(body)) = result else {
+                    panic!("expected read-only refusal, got {result:?}");
+                };
+                assert_eq!(
+                    serde_json::from_slice::<FilesMutationError>(body.as_bytes()).unwrap(),
+                    FilesMutationError::ReadOnly
+                );
+                assert!(!fixture.workspace.join(id).exists());
+            } else {
+                assert_eq!(result.unwrap()["body"]["path"], id);
+                assert!(fixture.workspace.join(id).is_file());
+            }
+        }
+    }
+    drop(handle);
+    assert!(running.shutdown().await.is_clean());
+}

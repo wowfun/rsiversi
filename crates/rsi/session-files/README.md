@@ -132,6 +132,11 @@ for non-local (`SSH`) sessions so same-named SSH paths never touch the Host's
 local disk, and terminates immediately if the Session retires or the device is
 revoked.
 
+Every create, write, rename and delete obtains
+[workspace write admission](../session-protocol/README.md) before filesystem
+work. A change to Read Only takes effect at the next admission, including
+on an unpublished draft. Listing, preview and watch remain read operations.
+
 Workspace mutations return `{target, body}`. The receipt contains the affected
 path (both endpoints for rename), the entry kind and regular-file version
 where applicable, and the byte count for create and write. The payload travels

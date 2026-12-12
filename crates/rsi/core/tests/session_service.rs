@@ -289,6 +289,26 @@ impl DaemonFixture {
     }
 }
 
+async fn wire_at(
+    running: &RunningRsi,
+    origin: rsi_api_protocol::CallOrigin,
+    spec: rsi_api_protocol::OperationSpec,
+    input: serde_json::Value,
+) -> Result<serde_json::Value, rsi_api_protocol::ApiError> {
+    use rsi_api_protocol::{ApiOutput, ByteBudget};
+    let payload = ByteBudget::default().encode(&input, spec.maximum_request_bytes)?;
+    let ApiOutput::Reply(reply) = running
+        .api_dispatch()
+        .unwrap()
+        .admit(&spec.call(), origin)?
+        .invoke(payload)
+        .await?
+    else {
+        panic!("expected a finite API reply")
+    };
+    Ok(serde_json::from_slice(reply.json.as_bytes()).unwrap())
+}
+
 async fn create_standard_session(
     running: &RunningRsi,
     fixture: &Fixture,

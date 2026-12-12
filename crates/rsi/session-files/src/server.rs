@@ -5,8 +5,7 @@ use crate::mutations::{
 };
 use crate::wire::{self, FilesOperation, Input, Reply, Request};
 use crate::workspace_watch::{
-    LocalChange, WatchFilesFrame, WatchFilesRequest, WatchHub,
-    validate_watch_request,
+    LocalChange, WatchFilesFrame, WatchFilesRequest, WatchHub, validate_watch_request,
 };
 use crate::{
     SessionFilesError,
@@ -23,7 +22,6 @@ use rsi_api_protocol::{
 };
 use rsi_execution::{ExecutionLocation, ExecutionResolver};
 use rsi_files_protocol::{FilesBinding, FilesCaller, FilesError};
-use rsi_sandbox::SandboxMode;
 use rsi_session_protocol::{SessionError, SessionReads};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
@@ -180,13 +178,12 @@ pub struct SessionFilesApi {
     registrations: Vec<ApiRegistration>,
 }
 
-fn map_files_error_to_mutation(error: FilesError) -> FilesMutationError {
+fn map_files_error_to_mutation(error: &FilesError) -> FilesMutationError {
     match error {
         FilesError::Invalid | FilesError::Binding => FilesMutationError::Invalid {
             message: error.to_string(),
         },
-        FilesError::Missing => FilesMutationError::NotFound,
-        FilesError::Unavailable => FilesMutationError::NotFound,
+        FilesError::Missing | FilesError::Unavailable => FilesMutationError::NotFound,
         FilesError::Changed => FilesMutationError::VersionMismatch {
             current_version: None,
         },
@@ -202,13 +199,16 @@ fn map_files_error_to_mutation(error: FilesError) -> FilesMutationError {
 
 fn map_access_error(error: SessionFilesError) -> SessionFilesMutationError {
     match error {
-        SessionFilesError::Files(err) => map_files_error_to_mutation(err).into(),
+        SessionFilesError::Files(err) => map_files_error_to_mutation(&err).into(),
         SessionFilesError::Api(err) => err.into(),
     }
 }
 
 fn changed(receipt: &FileMutationReceipt) -> [LocalChange<'_>; 1] {
-    [LocalChange::Changed(&receipt.path, receipt.version.as_deref())]
+    [LocalChange::Changed(
+        &receipt.path,
+        receipt.version.as_deref(),
+    )]
 }
 
 fn finite_mutation<I, O, const CHANGES: usize>(
@@ -236,16 +236,6 @@ where
                     )
                     .await
                     .map_err(|_| ApiError::ShuttingDown)?;
-                let (lease, execution, _binding) = services
-                    .access(&context.origin, &request.target)
-                    .await
-                    .map_err(map_access_error)?;
-                if lease.header().settings().sandbox() == SandboxMode::ReadOnly {
-                    return Err(FilesMutationError::ReadOnly.into());
-                }
-                if *execution.binding().location() != ExecutionLocation::Local {
-                    return Err(FilesMutationError::UnsupportedTarget.into());
-                }
                 let job = services
                     .mutation_jobs
                     .clone()
@@ -254,6 +244,22 @@ where
                     .map_err(|_| {
                         SessionFilesMutationError::Mutation(FilesMutationError::Cancelled)
                     })?;
+                let lease = services
+                    .reads
+                    .acquire_for_workspace_write(context.origin.clone(), &request.target)
+                    .await
+                    .map_err(|error| map_access_error(session_error(error)))?
+                    .ok_or(FilesMutationError::ReadOnly)?;
+                let execution = services
+                    .resolver
+                    .lease(
+                        context.origin.clone(),
+                        lease.header().coordinates().location(),
+                    )
+                    .map_err(|error| map_access_error(error.into()))?;
+                if *execution.binding().location() != ExecutionLocation::Local {
+                    return Err(FilesMutationError::UnsupportedTarget.into());
+                }
                 let root_path = PathBuf::from(lease.header().canonical_cwd());
                 let cancellation = context.retiring.child_token();
                 let _on_drop = cancellation.clone().drop_guard();

@@ -216,6 +216,15 @@ impl SessionReads for TestReads {
             activity,
         ))
     }
+
+    async fn acquire_for_workspace_write(
+        &self,
+        origin: CallOrigin,
+        session_id: &SessionId,
+    ) -> rsi_session_protocol::Result<Option<SessionReadLease>> {
+        let lease = self.acquire(origin, session_id).await?;
+        Ok((lease.header().settings().sandbox() != SandboxMode::ReadOnly).then_some(lease))
+    }
 }
 
 #[derive(Debug)]

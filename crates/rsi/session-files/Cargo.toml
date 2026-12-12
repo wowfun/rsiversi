@@ -10,7 +10,6 @@ publish = false
 rsi-execution = { path = "../../rsi-execution/core" }
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
 rsi-process = { path = "../../rsi-process/core" }
-rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-workspace-path = { path = "../../rsi-workspace/path" }
 async-stream.workspace = true
 async-trait.workspace = true
@@ -32,6 +31,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
+rsi-sandbox = { path = "../../rsi-sandbox/core" }
 rsi-api = { path = "../../rsi-api/core" }
 rsi-api-http = { path = "../../rsi-api/http" }
 rsi-api-http-client = { path = "../../rsi-api/http-client" }

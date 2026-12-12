@@ -1,33 +1,87 @@
-use super::{LocalSessionService, Result, SessionError};
+use super::{HandleState, LocalSessionService, Result, SessionError, map_store_error};
 use async_trait::async_trait;
-use rsi_session_protocol::SessionId;
+use rsi_agent_session_protocol::SessionPermission;
+use rsi_api_protocol::CallOrigin;
+use rsi_sandbox::SandboxMode;
+use rsi_session_protocol::{SessionId, SessionReadLease, SessionReads};
 
 #[async_trait]
-impl rsi_session_protocol::SessionReads for LocalSessionService {
+impl SessionReads for LocalSessionService {
     async fn acquire(
         &self,
-        origin: rsi_api_protocol::CallOrigin,
+        origin: CallOrigin,
         session_id: &SessionId,
-    ) -> Result<rsi_session_protocol::SessionReadLease> {
+    ) -> Result<SessionReadLease> {
+        let (lease, _) = self.workspace_lease(origin, session_id, false).await?;
+        Ok(lease)
+    }
+
+    async fn acquire_for_workspace_write(
+        &self,
+        origin: CallOrigin,
+        session_id: &SessionId,
+    ) -> Result<Option<SessionReadLease>> {
+        let (lease, selection) = self.workspace_lease(origin, session_id, true).await?;
+        let mode = selection.map_or(lease.header().settings().sandbox(), |value| value.sandbox);
+        Ok(
+            (SessionPermission::bounded_sandbox(lease.header(), mode) != SandboxMode::ReadOnly)
+                .then_some(lease),
+        )
+    }
+}
+
+impl LocalSessionService {
+    async fn workspace_lease(
+        &self,
+        origin: CallOrigin,
+        session_id: &SessionId,
+        read_permission: bool,
+    ) -> Result<(SessionReadLease, Option<SessionPermission>)> {
         let scoped = Self {
             origin,
             ..self.clone()
         };
         let handle = scoped.attach_local(session_id).await?;
         let admission = handle.admit()?;
-        let activity = handle.begin_draft_activity()?;
-        let lifecycle = handle.lifecycle.read()?;
-        let header = handle.reconciled_header().await?;
+        let (lifecycle, activity) = handle.begin_read()?;
+        let (header, selection) = {
+            let state = handle.reconciled_state().await?;
+            handle.lifecycle.check()?;
+            let header = state.header()?.clone();
+            let selection = if read_permission {
+                let page;
+                let snapshot = if let HandleState::Fresh(draft) = &*state {
+                    draft.baseline().initial_state(SessionPermission::DOMAIN)
+                } else {
+                    drop(state);
+                    page = handle
+                        .store
+                        .read_domain_states(session_id, None, Some(SessionPermission::DOMAIN))
+                        .await
+                        .map_err(map_store_error)?;
+                    page.states.first().map(|state| &state.snapshot)
+                };
+                snapshot
+                    .map(SessionPermission::from_snapshot)
+                    .transpose()
+                    .map_err(|error| SessionError::Invalid(error.to_string()))?
+                    .flatten()
+            } else {
+                None
+            };
+            (header, selection)
+        };
         if self.projection_stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
         let protected = handle.protection_lease_for(&scoped.origin)?;
-        Ok(rsi_session_protocol::SessionReadLease::new(
+        let lease = SessionReadLease::new(
             header,
             self.projection_stopped.clone(),
             protected,
             (activity, admission),
             lifecycle,
-        ))
+        );
+        Ok((lease, selection))
     }
 }
