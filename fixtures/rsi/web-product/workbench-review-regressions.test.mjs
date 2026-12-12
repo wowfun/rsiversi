@@ -3721,6 +3721,24 @@ async function checkWorkDetails(page, locale) {
   const initiallyOpen = await panel.getAttribute('aria-expanded') === 'true';
   const button = mode => page.locator('[data-fold-mode="'+mode+'"]');
   try {
+    const launch = page.locator('.rsi-topbar [data-action=open-in-app]');
+    assert.match(await launch.getAttribute('aria-label'), /Explorer/);
+    for (const width of [320,390]) {
+      await page.setViewportSize({width,height:844});
+      const hit = await launch.evaluate(primary => {
+        const a = primary.getBoundingClientRect();
+        const caret = primary.nextElementSibling;
+        const b = caret.getBoundingClientRect();
+        const lastTab = document.querySelector('.rsi-topbar [role=tablist]').getBoundingClientRect();
+        return a.height === b.height && a.top === b.top && a.right === b.left &&
+          a.left >= lastTab.right && a.width >= 24 && b.width >= 24 &&
+          [primary, caret].every(control => {
+            const {x,y,width,height} = control.getBoundingClientRect();
+            return control.contains(document.elementFromPoint(x+width/2, y+height/2));
+          });
+      });
+      assert.ok(hit, 'compact launch controls remain aligned, separate and clickable at '+width);
+    }
     if (!initiallyOpen) await panel.click();
     const fold = page.locator('[data-action=toggle-turn-fold]');
     await button('detailed').waitFor();

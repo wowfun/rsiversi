@@ -21,6 +21,7 @@ export type WorkbenchIcon =
   | "file-diff"
   | "folder-plus"
   | "folder-open"
+  | "open-external"
   | "edit"
   | "edit-sm"
   | "restore"
@@ -107,6 +108,10 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["circle", 17.5, 16.5, 2.5],
       ["path", "M10.4 8.2 7.8 14.2M13.6 8.2l2.6 6M9 16.5h6"],
     ],
+  },
+  "open-external": {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M14 4h6v6m0-6L10 14M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"]],
   },
   "chevron-down": {
     viewBox: "0 0 16 16",

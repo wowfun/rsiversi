@@ -106,6 +106,8 @@ export function mountOpenInAppButton({doc, launcher, getTargetPath, onStatus}: O
   primary.type = "button";
   primary.className = "rsi-btn rsi-open-in-primary";
   primary.dataset.action = "open-in-app";
+  const caption = doc.createElement("span");
+  primary.append(icon(doc, "open-external"), caption);
   const toggle = doc.createElement("button");
   toggle.type = "button";
   toggle.className = "rsi-btn rsi-open-in-caret";
@@ -119,7 +121,6 @@ export function mountOpenInAppButton({doc, launcher, getTargetPath, onStatus}: O
   menu.setAttribute("role", "menu");
   menu.setAttribute("aria-label", t("openIn.choose"));
   menu.hidden = true;
-  root.append(primary, toggle, menu);
   let disposed = false;
   let chosen: LocalApp | undefined;
 
@@ -208,9 +209,16 @@ export function mountOpenInAppButton({doc, launcher, getTargetPath, onStatus}: O
     chosen = apps.find(app => app.id === choice) ?? apps[0];
     root.hidden = !path || !chosen;
     if (root.hidden || busy) closeMenu();
-    if (!path || !chosen) return;
+    if (!path || !chosen) {
+      if (primary.parentNode) root.replaceChildren();
+      return;
+    }
+    if (!primary.parentNode) root.append(primary, toggle, menu);
     const label = `${t("openIn.prefix")} ${chosen.label}`;
-    if (primary.textContent !== label) primary.textContent = label;
+    if (caption.textContent !== label) {
+      caption.textContent = label;
+      primary.setAttribute("aria-label", label);
+    }
     primary.title = label + "\n" + path;
     toggle.hidden = apps.length <= 1;
     for (const button of [primary, toggle]) {

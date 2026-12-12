@@ -473,7 +473,13 @@ For Local sessions where the caller holds Host desktop authority and the Host
 exposes verified installed applications (`directory-picker/apps/1/read`), both
 the Session Header and the active file preview mount an **Open in** split
 button (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
-terminals). The two controls share one catalog and one pending launch.
+terminals). The file toolbar and narrow conversation headers use a compact
+icon split button. Both halves stay aligned, and the launch button retains
+the selected app name in its accessible label and tooltip. Wider conversation
+headers show the label inline. Active Jobs sit beside the conversation title
+so their arrival does not displace either launch action or a view tab.
+The controls share one catalog and one pending launch. The split buttons
+unmount when the target or installed application is unavailable.
 An explicit app choice updates both controls and `rsi.open-in-app.choice`
 after the Host acknowledges the handoff. Repeated choices need no write.
 The **Open locally** shortcut opens the active

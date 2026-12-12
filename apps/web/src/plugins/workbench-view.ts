@@ -1503,7 +1503,7 @@ export function mountWorkbenchApp(
       identity.className = "rsi-conversation-identity";
       if (showNavigation) identity.append(navigationToggle(false));
       renderConversationTitle();
-      identity.append(conversationHeading);
+      identity.append(conversationHeading, jobsButton);
       topbar.append(identity);
       mainArea.setAttribute("aria-labelledby", conversationHeading.id);
       const modeGroup = tabList(doc);
@@ -1682,7 +1682,7 @@ export function mountWorkbenchApp(
       sessionOpenInApp.refresh();
       const topbarActions = doc.createElement("div");
       topbarActions.className = "rsi-topbar-actions";
-      topbarActions.append(jobsButton, sessionOpenInApp.element, sessionPanel.toggleButton, tools);
+      topbarActions.append(sessionOpenInApp.element, sessionPanel.toggleButton, tools);
       topbar.append(topbarActions, dockToggles);
     } else {
       topbar.append(tools, dockToggles);

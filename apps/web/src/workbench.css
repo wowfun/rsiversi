@@ -2273,18 +2273,41 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-open-in-split {
   position: relative;
   display: inline-flex;
-  align-items: center;
+  min-width: 0;
 }
 .rsi-open-in-split[hidden] { display: none; }
+.rsi-open-in-split > button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  min-width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+.rsi-open-in-split > [hidden],
+.rsi-open-in-primary > span { display: none; }
+@container (min-width: 560px) {
+  .rsi-topbar .rsi-open-in-primary > .rsi-icon { display: none; }
+  .rsi-topbar .rsi-open-in-primary > span {
+    display: block;
+    max-width: 16em;
+    padding-inline: 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@container (max-width: 360px) {
+  .rsi-topbar [role="tab"] { padding-inline: 5px; }
+}
 .rsi-open-in-primary:has(+ .rsi-open-in-caret:not([hidden])) {
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
-.rsi-open-in-caret {
+.rsi-open-in-split > .rsi-open-in-caret {
   border-start-start-radius: 0;
   border-end-start-radius: 0;
   border-inline-start: 0;
-  padding-inline: 6px;
 }
 .rsi-open-in-menu {
   position: absolute;

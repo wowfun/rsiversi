@@ -82,6 +82,7 @@ class MockElement {
     }
   }
   replaceChildren(...nodes) {
+    for (const child of this.childNodes) child.parentNode = null;
     this.childNodes = [];
     this.append(...nodes);
   }
@@ -449,6 +450,7 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   const primary = ctrl.element.find(el => el.dataset.action === "open-in-app");
   const peerPrimary = peer.element.find(el => el.dataset.action === "open-in-app");
   assert.ok(primary.textContent.includes("Explorer"));
+  assert.equal(primary.getAttribute("aria-label"), primary.textContent);
   const chooseCode = () => {
     ctrl.element.find(el => el.dataset.action === "open-in-app-menu").click();
     ctrl.element.find(el => el.dataset.openAppId === "vscode").click();
@@ -466,6 +468,7 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   assert.equal(storageMap.get(OPEN_IN_APP_CHOICE_KEY), "vscode");
   assert.equal(writes, 1);
   assert.ok(peerPrimary.textContent.includes("VS Code"));
+  assert.equal(peerPrimary.getAttribute("aria-label"), peerPrimary.textContent);
   const openCall = calls.at(-1);
   assert.equal(openCall.path, `${DIRECTORY_PICKER_API}/open-app/1/mutation`);
   assert.deepEqual(openCall.payload, {app_id:"vscode", path:"/work/my repo/file.ts"});
@@ -481,7 +484,11 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   isLocal = false;
   ctrl.refresh();
   assert.equal(ctrl.element.hidden, true);
+  assert.equal(primary.parentNode, null);
   ctrl.openSelected();
+  isLocal = true;
+  ctrl.refresh();
+  assert.equal(primary.parentNode, ctrl.element);
   ctrl.dispose();
   peer.dispose();
   isLocal = true;
@@ -507,7 +514,7 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
     onStatusChange: () => () => {},
     subscribe: () => () => {},
     async call(path, payload) {
-      if (path.includes(`${SESSION_API}/session/conversation-history/2/read`)) {
+      if (path.includes(`${SESSION_API}/session/conversation-history/3/read`)) {
         return {
           target: payload.target,
           body: { entries: [], durable_control_seq: 0, durable_seq: 0, has_more: false, running: false },
