@@ -918,15 +918,42 @@ impl PackageStore {
         if names.is_empty() || names.len() > MAX_PACKAGES {
             return Err(invalid("uninstall name count"));
         }
+        self.unselect(names.iter().map(String::as_str), None)
+    }
+    /// Removes only the reviewed, currently unleased generation.
+    pub fn uninstall_exact(&self, name: &str, digest: &str) -> Result<Resolution> {
+        crate::hash(digest)?;
+        self.unselect(std::iter::once(name), Some(digest))
+    }
+    fn unselect<'a>(
+        &self,
+        names: impl Iterator<Item = &'a str>,
+        expected: Option<&str>,
+    ) -> Result<Resolution> {
         let _writer = self.root.lock("writer.lock", false)?;
         let mut resolution = self.resolution_unlocked()?;
         for name in names {
             crate::identifier(name)?;
-            if resolution.packages.remove(name).is_none() {
+            let selected = resolution.packages.remove(name);
+            if let Some(digest) = expected {
+                if selected.is_none_or(|entry| entry.digest != digest) {
+                    return Err(Error::SelectionChanged);
+                }
+            } else if selected.is_none() {
                 return Err(invalid(format!("package {name} is not installed")));
             }
         }
         self.validate_resolution(&resolution)?;
+        let _generation = expected
+            .map(|digest| {
+                self.leases
+                    .lock(digest, false)
+                    .map_err(|error| match error {
+                        Error::Busy => Error::InUse,
+                        other => other,
+                    })
+            })
+            .transpose()?;
         self.write_resolution(&resolution)?;
         Ok(resolution)
     }
@@ -1317,7 +1344,10 @@ fn validate_closure(resolution: &Resolution, manifests: &BTreeMap<String, Manife
                 .get(&dependency.name)
                 .is_none_or(|value| value.digest != dependency.digest)
             {
-                return Err(invalid("dependency closure is not exact"));
+                return Err(Error::Required {
+                    consumer: name.to_owned(),
+                    dependency: dependency.name.clone(),
+                });
             }
             visit(&dependency.name, resolution, manifests, active, done)?;
         }

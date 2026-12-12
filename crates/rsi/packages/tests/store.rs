@@ -574,6 +574,37 @@ fn update_keeps_leased_bytes_and_failed_install_keeps_resolution() {
 }
 
 #[test]
+fn reviewed_removal_compares_the_selected_generation_and_preserves_live_holders() {
+    let root = temporary_root();
+    let store = PackageStore::open(&root.path().join("packages")).unwrap();
+    let first = store
+        .install(&[source(root.path(), "tool", b"v1")], &[], &[], "portable")
+        .unwrap();
+    let next = store
+        .install(&[source(root.path(), "tool", b"v2!")], &[], &[], "portable")
+        .unwrap();
+    assert!(matches!(
+        store.uninstall_exact("tool", &first.packages["tool"].digest),
+        Err(rsi_packages::Error::SelectionChanged)
+    ));
+    let digest = &next.packages["tool"].digest;
+    let lease = store.acquire("tool").unwrap();
+    assert!(matches!(
+        store.uninstall_exact("tool", digest),
+        Err(rsi_packages::Error::InUse)
+    ));
+    assert_eq!(store.resolution().unwrap().packages, next.packages);
+    drop(lease);
+    assert!(
+        store
+            .uninstall_exact("tool", digest)
+            .unwrap()
+            .packages
+            .is_empty()
+    );
+}
+
+#[test]
 fn exact_dependencies_publish_together_and_cannot_be_partially_updated() {
     let root = temporary_root();
     let store = PackageStore::open(&root.path().join("packages")).unwrap();
@@ -604,7 +635,15 @@ fn exact_dependencies_publish_together_and_cannot_be_partially_updated() {
         .install(&[application, dependency], &[], &[], "linux-x86_64")
         .unwrap();
     let old = store.resolution().unwrap();
-    assert!(store.uninstall(&["worker".into()]).is_err());
+    assert!(matches!(
+        store.uninstall_exact("worker", &old.packages["worker"].digest),
+        Err(rsi_packages::Error::Required { consumer, dependency })
+            if consumer == "web" && dependency == "worker"
+    ));
+    assert!(matches!(
+        store.uninstall(&["worker".into()]),
+        Err(rsi_packages::Error::Required { .. })
+    ));
     assert_eq!(old.packages, store.resolution().unwrap().packages);
     let update = source(root.path(), "worker", b"new worker");
     assert!(store.install(&[update], &[], &[], "linux-x86_64").is_err());

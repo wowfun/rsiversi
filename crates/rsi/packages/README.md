@@ -140,7 +140,11 @@ Executable launch transfers the exact manifest digest, so a simultaneous
 selection update cannot redirect the child to another generation. Acquisition
 by digest walks that immutable manifest's dependencies, independent of current
 name selections. Uninstall atomically removes names only when the remaining
-selected closure is complete. GC retains selected and leased objects, removes
+selected closure is complete. A broken dependency names both the dependency
+and its consumer. Interactive removal of a reviewed generation additionally
+compares its exact digest and requires an exclusive generation lease under
+the same writer. A changed selection or live holder leaves it selected.
+CLI batch unselection keeps existing leases valid. GC retains selected and leased objects, removes
 abandoned staging objects, and uses bounded no-follow directory-handle removal.
 Trust high-water receipts survive uninstall and GC. Unknown objects are retained
 and reported with their name; move them outside `objects/` before retrying GC.

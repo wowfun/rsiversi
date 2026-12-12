@@ -38,6 +38,20 @@ pub enum Error {
     /// Another package writer holds the store.
     #[error("package store is busy")]
     Busy,
+    /// A reviewed generation is no longer selected.
+    #[error("package selection changed")]
+    SelectionChanged,
+    /// A running consumer holds this generation.
+    #[error("package generation is in use")]
+    InUse,
+    /// Publication would break a selected package's exact dependency.
+    #[error("package {consumer} requires the exact generation of {dependency}")]
+    Required {
+        /// Package with the unsatisfied dependency.
+        consumer: String,
+        /// Name of the absent or different generation.
+        dependency: String,
+    },
     /// A bounded maintenance batch made progress; retry the operation to continue.
     #[error(
         "package maintenance incomplete after removing {removed} orphan leases; retry collection or purge"
