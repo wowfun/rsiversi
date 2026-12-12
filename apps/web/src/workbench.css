@@ -111,7 +111,7 @@
   --rsi-danger: light-dark(#a51e26, #ff8080);
   --rsi-danger-bg: light-dark(#a51e26, #b4232c);
   --rsi-danger-fg: white;
-  --rsi-online: light-dark(#15803d, #4ade80);
+  --rsi-success: light-dark(#15803d, #4ade80);
   --rsi-add-bg: light-dark(#dcfce7, #183325);
   --rsi-del-bg: light-dark(#fee2e2, #402327);
   --rsi-hairline-width: 1px;
@@ -501,7 +501,7 @@ pre,
 }
 
 .rsi-status-dot.is-online {
-  background: var(--rsi-online);
+  background: var(--rsi-success);
 }
 
 .rsi-section-label {
@@ -2151,8 +2151,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   border-color: var(--rsi-warning, #d29922);
 }
 .rsi-terminal-badge.is-confined {
-  color: var(--rsi-success, #3fb950);
-  border-color: var(--rsi-success, #3fb950);
+  color: var(--rsi-success);
+  border-color: var(--rsi-success);
 }
 .rsi-terminal-authority {
   color: var(--rsi-text-muted);
@@ -2674,8 +2674,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 .rsi-pill.is-ok {
-  border-color: var(--rsi-online);
-  color: var(--rsi-online);
+  border-color: var(--rsi-success);
+  color: var(--rsi-success);
 }
 
 .rsi-pill.is-warn {
@@ -3478,7 +3478,31 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-plan-chip svg { width: 12px; height: 12px; }
 .rsi-plan-chip[aria-disabled="true"] { opacity: .6; cursor: default; }
 .rsi-session-jobs { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.rsi-turn-changes { width: fit-content; max-width: 100%; }
+.rsi-turn-changes {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-inline-size: 100%;
+  inline-size: fit-content;
+  min-block-size: 34px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--rsi-surface);
+  font-size: 13px;
+  font-weight: 500;
+}
+.rsi-turn-changes > svg { flex: none; width: 16px; height: 16px; color: var(--rsi-text-muted); }
+.rsi-turn-changes > svg:last-child { transform: rotate(-90deg); }
+.rsi-turn-changes > span:first-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rsi-turn-totals { display: flex; gap: 6px; font-variant-numeric: tabular-nums; }
+.rsi-turn-totals > :first-child { color: var(--rsi-success); }
+.rsi-turn-totals > :last-child { color: var(--rsi-danger); }
+@media (hover: hover) {
+  .rsi-turn-changes:hover { background: var(--rsi-hover-bg); }
+}
+@media (pointer: coarse) {
+  .rsi-turn-changes { min-block-size: 44px; }
+}
 .rsi-topbar-actions {
   display: flex;
   align-items: center;

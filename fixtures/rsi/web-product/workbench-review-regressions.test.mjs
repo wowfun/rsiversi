@@ -236,8 +236,11 @@ const mockMux = {
       return { body: { status: "saved", current: saved } };
     }
     if (path.includes("/workspace_review/")) {
-      if (req.operation === "latest" && req.turn === "previous-work") return {kind:"summaries",
-        items:[{id:"previous-capture",turn:req.turn,phase:"complete",changed_files:0,omissions:[]}],next:null};
+      if (req.operation === "latest" && req.turn === "previous-work") {
+        if (window.__E2E__.failReview) throw Error("comparison unavailable");
+        return {kind:"summaries", items:[{id:"previous-capture",turn:req.turn,phase:"complete",
+          changed_files:0,added_lines:0,removed_lines:0,omissions:[],...window.__E2E__.turnSummary}],next:null};
+      }
       if (req.operation === "latest") return {kind:"summaries",items:[{id:"interval-a",
         phase:window.__E2E__.reviewPending ? "pending" : "complete",changed_files:3,omissions:[],
         ...window.__E2E__.reviewSummary}],next:null};
@@ -1657,6 +1660,9 @@ window.__E2E__ = {
       await window.__E2E__.controller.loadDiffReview();
       return window.__E2E__.rpcLog.slice(start).filter(call => call.path.includes('/workspace_review/')).map(call => call.req.operation);
     }, summary);
+    const reviewRequests = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
+      call.path.includes('/workspace_review/')).length);
+    const beforeMount = await reviewRequests();
     const beforeTail = await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       const previous = store.getSnapshot().entries;
@@ -1670,9 +1676,32 @@ window.__E2E__ = {
     });
     const changedFiles = page.getByRole('button', {name:locale === 'en' ? 'Changed files for turn 1' : '第 1 轮的变更文件'});
     await changedFiles.focus();
+    assert.equal(await reviewRequests(), beforeMount, 'rendering and focusing a tool turn performs no review reads');
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `turn-changes-${locale}.png`)});
     await changedFiles.press('Enter');
     await page.getByText(locale === 'en' ? 'No text changes in the compared files.' : '已比较的文件没有文本变更。').waitFor();
+    assert.equal(await changedFiles.textContent(), locale === 'en' ? 'No text changes' : '没有文本变更');
+    assert.equal(await reviewRequests(), beforeMount + 1);
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(call => call.req?.operation === 'latest').req.turn), 'previous-work');
+    const showTurn = async summary => page.evaluate(async value => {
+      window.__E2E__.turnSummary = value;
+      await window.__E2E__.controller.loadDiffReview({kind:"refresh"});
+    }, summary);
+    await showTurn({phase:'partial',omissions:[{kind:"non_git",count:1}]});
+    assert.equal(await changedFiles.textContent(), locale === 'en' ? 'Incomplete comparison.' : '比较不完整。');
+    await showTurn({changed_files:3,added_lines:14,removed_lines:6});
+    assert.equal(await changedFiles.locator('.rsi-turn-totals').textContent(), '+14−6');
+    assert.equal(await changedFiles.getAttribute('aria-description'), locale === 'en'
+      ? '3 changed files. 14 lines added, 6 removed' : '3 个变更文件，新增 14 行，删除 6 行');
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `turn-summary-${locale}.png`)});
+    await page.evaluate(() => { window.__E2E__.failReview = true; });
+    await showTurn({changed_files:1,added_lines:1,removed_lines:1});
+    assert.equal(await changedFiles.locator('.rsi-turn-totals').count(), 0);
+    assert.equal(await page.locator('.rsi-diff-add').count(), 0);
+    await page.evaluate(() => { window.__E2E__.failReview = false; });
+    await refreshReview.click();
+    await page.locator('.rsi-diff-add').filter({hasText:'+++ one.txt'}).waitFor();
+    assert.match(await changedFiles.textContent(), /one\.txt\+1−1/);
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(call => call.req?.operation === 'latest').req.turn), 'previous-work');
     await page.getByRole('button', {name:locale === 'en' ? 'Show latest comparison' : '查看最新比较'}).click();
     await page.locator('.rsi-diff-add').filter({hasText:'+++ one.txt'}).waitFor();

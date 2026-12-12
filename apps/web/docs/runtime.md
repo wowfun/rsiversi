@@ -161,10 +161,17 @@ without textual hunks can still be a rename or a mode change.
 At the end of a conversation Turn with recorded tool activity, Changed files
 opens the comparison for that Turn. Selecting it reads the authorized Turn on
 demand. A missing or evicted comparison leaves the Turn's result unavailable.
+The Turn reuses the currently displayed comparison's summary. Mounting or
+scrolling the transcript never issues comparison requests. Starting a new
+comparison clears the previous capture before awaiting the Host. A failed read
+keeps the requested Turn selected for retry and cannot show another Turn's
+files or patch.
 The changed-file picker and its page controls retain the selected comparison.
 Opening a file from a session action resolves the current comparison, including
 when that file also appeared in an earlier one.
-When the focused page control disappears, focus returns to the picker.
+When a focused control disappears, focus follows the loading status and
+returns to the file picker when results arrive. The close control remains
+reachable through refreshes.
 An empty comparison describes the captured changes in that interval.
 
 Large text comparisons can be browsed a page at a time, including a jump to

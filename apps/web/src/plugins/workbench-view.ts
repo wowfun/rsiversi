@@ -2451,8 +2451,9 @@ export function mountWorkbenchApp(
           const button = existingEl?.dataset.action === "turn-changed-files" ? existingEl : doc.createElement("button");
           if (button !== existingEl) {
             button.setAttribute("type", "button");
-            button.className = "rsi-btn-ghost rsi-turn-changes";
+            button.className = "rsi-btn rsi-turn-changes";
             button.dataset.action = "turn-changed-files";
+            button.append(icon(doc, "file-diff"), doc.createElement("span"), icon(doc, "chevron-down"));
             button.onclick = () => {
               dock.selectRightTab({kind:"builtin", tab:"review"});
               rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
@@ -2460,8 +2461,8 @@ export function mountWorkbenchApp(
             };
           }
           button.dataset.turnId = item.turnId;
-          button.textContent = t("review.changedFiles");
           button.setAttribute("aria-label", t("review.turnFiles", {turn:item.turnNumber}));
+          updateTurnComparison(button, controller.store.getSnapshot());
           return button;
         }
         if (item.kind === "turn-fold" || item.kind === "tool-fold") {
@@ -2966,6 +2967,45 @@ export function mountWorkbenchApp(
   let secondaryDispose: (() => void) | undefined;
   let lastRightDockStructure = "";
 
+  function updateTurnComparison(button: HTMLElement, state: WorkbenchModelState) {
+    const selected = button.dataset.turnId === (state.reviewTurn ?? state.reviewPage?.turn);
+    const page = selected ? state.reviewPage : undefined;
+    const summary = button.querySelector("span")!;
+    let label = t("review.changedFiles");
+    let description = "";
+    if (page?.phase === "complete" && page.changed_files > 0) {
+      const path = page.changed_files === 1 ? state.reviewFiles[0]?.path : undefined;
+      label = path ? path.slice(path.lastIndexOf("/") + 1) : t("review.fileCount", {count:page.changed_files});
+      description = t("review.totals", {label, added:page.added_lines, removed:page.removed_lines});
+      let totals = button.querySelector(".rsi-turn-totals");
+      if (!totals) {
+        totals = doc.createElement("span");
+        totals.className = "rsi-turn-totals";
+        totals.append(doc.createElement("span"), doc.createElement("span"));
+        summary.after(totals);
+      }
+      totals.firstElementChild!.textContent = `+${page.added_lines}`;
+      totals.lastElementChild!.textContent = `−${page.removed_lines}`;
+      button.title = path ?? label;
+    } else {
+      button.querySelector(".rsi-turn-totals")?.remove();
+      button.removeAttribute("title");
+      if (selected) {
+        switch (state.reviewStatus) {
+          case "loading": label = t("review.loading"); break;
+          case "pending": label = t("review.capturing"); break;
+          case "expired": label = t("review.captureExpired"); break;
+          case "failed": label = t("review.unavailable"); break;
+          case "ready": label = t(!page ? "review.unavailable" :
+            page.phase === "partial" ? "review.partial" : "review.noChanges"); break;
+        }
+      }
+    }
+    if (summary.textContent !== label) summary.textContent = label;
+    if (selected) button.setAttribute("aria-description", description || label);
+    else button.removeAttribute("aria-description");
+  }
+
   function renderReviewResult(content: HTMLElement, state: WorkbenchModelState) {
     const review = state.reviewPage;
     if (state.reviewTurn) {
@@ -2987,17 +3027,24 @@ export function mountWorkbenchApp(
       notice.textContent = reasons.length ? t("review.partialReasons", {reasons:reasons.join(t("review.separator"))}) : t("review.partial");
       content.append(notice);
     }
-    if (state.reviewStatus === "expired" || state.reviewStatus === "pending") {
+    if (state.reviewStatus === "loading" || state.reviewStatus === "failed" ||
+        state.reviewStatus === "expired" || state.reviewStatus === "pending") {
       const alert = doc.createElement("p");
       alert.setAttribute("role", "status");
-      alert.textContent = t(state.reviewStatus === "pending" ? "review.pending" : "review.expired");
+      alert.textContent = t(`review.${state.reviewStatus}`);
+      content.append(alert);
+      if (state.reviewStatus === "loading") {
+        alert.dataset.reviewControl = "loading";
+        alert.tabIndex = -1;
+        return;
+      }
       const refresh = doc.createElement("button");
       refresh.type = "button";
       refresh.className = "rsi-btn";
       refresh.dataset.reviewControl = "refresh";
       refresh.textContent = t("tasks.refresh");
       refresh.onclick = () => void controller.loadDiffReview({kind:"refresh"});
-      content.append(alert, refresh);
+      content.append(refresh);
     } else if (state.reviewHunks.length === 0 && (review?.phase !== "partial" || review.changed_files > 0)) {
       const empty = doc.createElement("p");
       empty.textContent = t(!review ? "review.none" : review.changed_files === 0 ? "review.empty" : "review.noHunks");
@@ -3238,6 +3285,7 @@ export function mountWorkbenchApp(
         content.textContent = t("files.session");
       }
     } else if (activeBuiltinTab === "review") {
+      closeBtn.dataset.reviewControl = "close";
       if (state.reviewFiles.length > 0) {
         const controls = doc.createElement("div");
         controls.className = "rsi-review-files";
@@ -3326,13 +3374,15 @@ export function mountWorkbenchApp(
       rightAside.append(header, dockBar, content);
     }
     if (focusedReview && activeBuiltinTab === "review") {
-      const control = content.querySelector<HTMLElement>(`[data-review-control="${CSS.escape(focusedReview)}"]`)
-        ?? content.querySelector<HTMLElement>("[data-review-control]");
-      control?.focus({preventScroll:true});
+      const control = focusedReview === "close" ? closeBtn :
+        content.querySelector<HTMLElement>(`[data-review-control="${CSS.escape(focusedReview)}"]`)
+        ?? content.querySelector<HTMLElement>('[data-review-control="loading"]')
+        ?? content.querySelector<HTMLElement>("[data-review-control]") ?? closeBtn;
+      control.focus({preventScroll:true});
     }
   };
 
-  let prevModel = controller.store.getSnapshot();
+  let observedModel = controller.store.getSnapshot();
   let prevSetup = controller.setup.store.getSnapshot();
   let prevDock = dock.store.getSnapshot();
 
@@ -3342,7 +3392,10 @@ export function mountWorkbenchApp(
     updateSendButton();
   });
   const unsubModel = controller.store.subscribe(() => {
+    const prevModel = observedModel;
     const next = controller.store.getSnapshot();
+    // Actions such as opening Review can publish a new state synchronously.
+    observedModel = next;
     if (next.activeSessionId !== prevModel.activeSessionId) {
       fileTransfers.onSessionChange(next.activeSessionId);
     }
@@ -3462,6 +3515,13 @@ export function mountWorkbenchApp(
     }
     const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile || next.reviewHunks !== prevModel.reviewHunks;
+    if (next.reviewPage !== prevModel.reviewPage || next.reviewStatus !== prevModel.reviewStatus || next.reviewTurn !== prevModel.reviewTurn) {
+      const before = prevModel.reviewTurn ?? prevModel.reviewPage?.turn;
+      const after = next.reviewTurn ?? next.reviewPage?.turn;
+      for (const button of transcript.querySelectorAll<HTMLElement>(".rsi-turn-changes")) {
+        if (button.dataset.turnId === before || button.dataset.turnId === after) updateTurnComparison(button, next);
+      }
+    }
     if (sessionChanged ||
         (tab === "review" && reviewChanged)) {
       renderRightDock();
@@ -3491,7 +3551,6 @@ export function mountWorkbenchApp(
     ) {
       syncStagePanels();
     }
-    prevModel = next;
   });
 
   const unsubSetup = controller.setup.store.subscribe(() => {

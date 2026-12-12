@@ -326,8 +326,11 @@ interface ReviewPage extends ReviewSummary {
 }
 interface ReviewSummary {
   id: string;
+  turn: string | null;
   phase: "pending" | "partial" | "complete";
   changed_files: number;
+  added_lines: number;
+  removed_lines: number;
   omissions: {kind: string; count: number}[];
 }
 
@@ -433,7 +436,7 @@ export interface WorkbenchModelState {
   draft: ComposerDraft;
   approvals: PendingApprovalItem[];
   questions: PendingQuestionItem[];
-  reviewStatus: "idle" | "ready" | "pending" | "expired";
+  reviewStatus: "idle" | "loading" | "ready" | "pending" | "expired" | "failed";
   reviewPage?: ReviewPage;
   reviewTurn?: string;
   reviewFiles: ReviewChangedFile[];
@@ -2953,13 +2956,14 @@ export class WorkbenchController {
     this.#reviewRead = read;
     const call = <T>(operation: string, args: object) => this.mux.call<T>(
       `/api/v2/${REVIEW_API}/workspace_review/${operation}/1/read`, {operation, ...args}, read.signal);
-    const status = (reviewStatus: "ready" | "pending" | "expired") => {
+    const status = (reviewStatus: WorkbenchModelState["reviewStatus"]) => {
       if (!read.signal.aborted) this.store.setState(s => ({...s, ...empty, reviewStatus}));
     };
     try {
       let page = current;
       let files = snap.reviewFiles;
       if (!page || action.kind === "open" || action.kind === "refresh") {
+        status("loading");
         const scope: ReviewScope = current?.scope ?? {
           workspace: await computeWorkspaceKey(workspace),
           conversation:{kind:"native", id:activeSessionId},
@@ -3009,8 +3013,8 @@ export class WorkbenchController {
       }
       if (!read.signal.aborted) this.store.setState(s => ({...s, reviewStatus:"ready", reviewTurn, reviewPage:page,
         reviewFiles:files, reviewFile:target, reviewHunks:parser.finish()}));
-    } catch (error) {
-      if (!read.signal.aborted) this.store.setState(s => ({...s, lastError:sessionErrorMessage(error)}));
+    } catch {
+      status("failed");
     }
   }
 

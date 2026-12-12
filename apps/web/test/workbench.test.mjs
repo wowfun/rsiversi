@@ -1952,3 +1952,46 @@ test("review file paging keeps the chosen capture and pending reads return immed
   assert.equal(controller.store.getSnapshot().reviewFiles.length,0);
   assert.equal(calls.length,12);
 });
+
+test("a slow or failed turn comparison never shows the previous turn's files", async () => {
+  const requests = [];
+  let fail;
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    async call(path, req) {
+      if (path.includes("/session/conversation-history/")) return {
+        target:req.target, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false},
+        coordinates:{location:{kind:"local"}, path:"/workspace"},
+      };
+      if (!path.includes("/workspace_review/")) return {body:[]};
+      if (req.operation === "latest") {
+        requests.push(req.turn);
+        if (requests.length === 2) return new Promise((_, reject) => {fail = reject;});
+        return {kind:"summaries", items:[{id:"capture",turn:req.turn,phase:"complete",
+          changed_files:1,added_lines:1,removed_lines:0,omissions:[]}]};
+      }
+      if (req.operation === "files") return {kind:"files",files:[{path:"one.txt",added:1,removed:0}],has_more:false};
+      return {kind:"diff",text:"@@ -0,0 +1 @@\n+one\n",has_more:false};
+    },
+  });
+  await controller.selectSession("source");
+  await controller.loadDiffReview({kind:"open",turn:"first"});
+  assert.equal(controller.store.getSnapshot().reviewFile, "one.txt");
+  const second = controller.loadDiffReview({kind:"open",turn:"second"});
+  for (const status of ["loading", "failed"]) {
+    const state = controller.store.getSnapshot();
+    assert.equal(state.reviewStatus, status);
+    assert.equal(state.reviewTurn, "second");
+    assert.equal(state.reviewPage, undefined);
+    assert.equal(state.reviewFile, null);
+    assert.deepEqual(state.reviewFiles, []);
+    assert.deepEqual(state.reviewHunks, []);
+    if (status === "loading") {
+      fail(new Error("lost connection"));
+      await second;
+    }
+  }
+  await controller.loadDiffReview({kind:"refresh"});
+  assert.equal(controller.store.getSnapshot().reviewPage.turn, "second");
+  assert.deepEqual(requests, ["first", "second", "second"]);
+});

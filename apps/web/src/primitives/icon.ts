@@ -18,6 +18,7 @@ export type WorkbenchIcon =
   | "back"
   | "folder"
   | "file-plus"
+  | "file-diff"
   | "folder-plus"
   | "folder-open"
   | "edit"
@@ -152,6 +153,12 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["circle", 5, 12, 1.8],
       ["circle", 12, 12, 1.8],
       ["circle", 19, 12, 1.8],
+    ],
+  },
+  "file-diff": {
+    viewBox: "0 0 24 24",
+    nodes: [
+      ["path", "M13 2.75H6.25a2 2 0 0 0-2 2v14.5a2 2 0 0 0 2 2h11.5a2 2 0 0 0 2-2V9.5L13 2.75V8a1.5 1.5 0 0 0 1.5 1.5h5.25M7.75 11h4m-2-2v4m-2 3.25h8.5"],
     ],
   },
   "file-plus": {

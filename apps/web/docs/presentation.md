@@ -526,6 +526,14 @@ history. Moving, changing or deleting the file affects subsequent opens.
 No historical copy of its bytes is kept by the declaration. Workspace
 comparison retention follows the [Review contract](../../../crates/rsi/workspace-review/README.md).
 
+For a completed Turn with tool activity, a compact Changed files button
+opens Review. Its accessible name includes the Turn number. When that
+comparison is available the button shows the single file name or file
+count, with added and removed lines from the complete summary. Partial
+coverage, a pending capture, an expired interval and an unavailable
+comparison have distinct labels. Only a complete comparison can show no
+text changes. An interrupted read offers another attempt in Review.
+
 The Tasks inspector reads workflow runs for the selected Session. The list
 shows each recorded outcome or current phase and offers continuation and
 retry. Expanding a run in Tasks or a recorded workflow call in Chat reads the
