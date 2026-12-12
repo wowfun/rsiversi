@@ -1,5 +1,7 @@
 use super::*;
+use rsi_agent_session_protocol::{MAXIMUM_REFERENCE_TEXT_BYTES, ReferenceSelection};
 use rsi_history_api::{Match, QueryCursor, QueryProgress, QueryScope, SourceCoverage};
+use rusqlite::Row;
 use std::collections::BTreeMap;
 
 fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
@@ -16,83 +18,151 @@ fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn scan_query_matches(
-    connection: &Connection,
-    admitted: &BTreeMap<&str, usize>,
-    sources: &[(String, SourceCoverage)],
-    lexical: &str,
-    start: i64,
-) -> Result<(Vec<Match>, bool, i64)> {
-    let mut more = false;
-    let mut retained = 32 * 1024;
-    let mut matches = Vec::new();
-    let mut last_id = 0i64;
-    let mut collect_row =
-        |id: i64, source: &str, length: i64, bytes: Option<String>| -> Result<bool> {
-            let Some(&source_idx) = admitted.get(source) else {
-                return Ok(true);
-            };
-            if matches.len() == 64 {
-                more = true;
-                return Ok(false);
-            }
-            let length = usize::try_from(length).map_err(invalid)?;
-            if id <= 0 || length == 0 || length > 16384 {
-                return Err(invalid("invalid query candidate"));
-            }
-            let entry = &sources[source_idx].1;
-            let charge = length + entry.label.len() * 2 + 384;
-            if retained + charge > 256 * 1024 {
-                more = true;
-                return Ok(false);
-            }
-            let bytes = bytes.ok_or_else(|| invalid("invalid query candidate"))?;
-            let hit: Hit = serde_json::from_str(&bytes).map_err(invalid)?;
-            hit.validate()?;
-            if hit.source != entry.coverage.source {
-                return Err(invalid("cached source identity mismatch"));
-            }
-            retained += charge;
-            last_id = id;
-            matches.push(Match {
-                label: entry.label.clone(),
-                scope: entry.scope.clone(),
-                hit,
-                reference_allowed: entry.reference_allowed,
-            });
-            Ok(true)
+fn quoted(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', "\"\""))
+}
+
+fn excerpt(text: &str, at: usize) -> &str {
+    let start = text.ceil_char_boundary(at.saturating_sub(24));
+    let passage = &text[start..];
+    match passage.char_indices().nth(240) {
+        Some((end, _)) => &passage[..end],
+        None => passage,
+    }
+}
+
+pub(super) struct Candidate<'a> {
+    connection: &'a Connection,
+    row: &'a Row<'a>,
+    term: &'a str,
+    expression: &'a str,
+}
+
+impl Candidate<'_> {
+    fn preview(&self, len: usize) -> Result<String> {
+        let bytes = self
+            .row
+            .get_ref(3)
+            .map_err(sql)?
+            .as_bytes()
+            .map_err(invalid)?;
+        if bytes.len() != len || len > MAXIMUM_REFERENCE_TEXT_BYTES {
+            return Err(invalid("invalid cached body length"));
+        }
+        let text = std::str::from_utf8(bytes).map_err(invalid)?;
+        if text.len() <= 240 {
+            return Ok(text.to_owned());
+        }
+        let term = self.term;
+        if let Some((at, _)) = text.match_indices(term).find(|(at, _)| {
+            !text[..*at].ends_with(char::is_alphanumeric)
+                && !text[at + term.len()..].starts_with(char::is_alphanumeric)
+        }) {
+            return Ok(excerpt(text, at).to_owned());
+        }
+        // Only the tokenizer can locate a match after Unicode folding. Limit
+        // retokenization to this admitted row, never the whole candidate list.
+        let id: i64 = self.row.get(0).map_err(sql)?;
+        let mut statement = self
+            .connection
+            .prepare_cached(
+                "SELECT snippet(documents,0,char(31),'','…',10)
+             FROM documents WHERE rowid=?1 AND documents MATCH ?2",
+            )
+            .map_err(sql)?;
+        let mut rows = statement.query(params![id, self.expression]).map_err(sql)?;
+        let matched = rows
+            .next()
+            .map_err(sql)?
+            .ok_or_else(|| invalid("invalid cached match"))?;
+        let marked = matched.get_ref(0).map_err(sql)?.as_str().map_err(invalid)?;
+        let at = marked.find('\u{1f}').unwrap_or_default();
+        let mut preview = excerpt(marked, at).replace('\u{1f}', "");
+        preview.truncate(preview.floor_char_boundary(len));
+        Ok(preview)
+    }
+
+    pub(super) fn read(&self, expected: &ReferenceSource) -> Result<(Hit, usize)> {
+        let metadata = self
+            .row
+            .get_ref(2)
+            .map_err(sql)?
+            .as_bytes()
+            .map_err(invalid)?;
+        if metadata.len() > 16384 {
+            return Err(invalid("invalid cached hit length"));
+        }
+        let (source, original): (ReferenceSource, ReferenceSelection) =
+            serde_json::from_slice(metadata).map_err(invalid)?;
+        if &source != expected {
+            return Err(invalid("cached source identity mismatch"));
+        }
+        let preview = self.preview(original.end)?;
+        // A JSON control character expands to at most six bytes. The remaining
+        // fields are already encoded, apart from the fixed Hit object keys.
+        let charge = metadata.len() + 64 + preview.len() * 6;
+        let hit = Hit {
+            source,
+            original,
+            preview,
         };
-    let (sql_text, expression) = if admitted.len() <= 16 {
-        let keys = admitted
-            .keys()
+        hit.validate()?;
+        Ok((hit, charge))
+    }
+}
+
+pub(super) fn scan_hits<'a, T>(
+    connection: &Connection,
+    keys: impl ExactSizeIterator<Item = &'a str>,
+    query: &str,
+    start: i64,
+    mut read: impl FnMut(&str, Candidate<'_>) -> Result<Option<(T, usize)>>,
+) -> Result<(Vec<T>, bool, i64)> {
+    // Only source keys and quoted user terms enter the FTS expression.
+    let words = query.split_whitespace();
+    let first = words
+        .clone()
+        .next()
+        .expect("validated nonempty history query");
+    let terms = words.map(quoted).collect::<Vec<_>>().join(" AND ");
+    let expression = if keys.len() <= 16 {
+        let keys = keys
             .map(|k| format!("\"{k}\""))
             .collect::<Vec<_>>()
             .join(" OR ");
-        (
-            "SELECT rowid,source,length(CAST(metadata AS BLOB)),CASE WHEN length(CAST(metadata AS BLOB)) BETWEEN 1 AND 16384 THEN metadata END FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid LIMIT 65",
-            format!("source : ({keys}) AND body : ({lexical})"),
-        )
+        format!("source : ({keys}) AND body : ({terms})")
     } else {
-        (
-            "SELECT rowid,source,length(CAST(metadata AS BLOB)),CASE WHEN length(CAST(metadata AS BLOB)) BETWEEN 1 AND 16384 THEN metadata END FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid",
-            format!("body : ({lexical})"),
-        )
+        format!("body : ({terms})")
     };
-    let mut statement = connection.prepare_cached(sql_text).map_err(sql)?;
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT rowid,source,metadata,body FROM documents
+             WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid",
+        )
+        .map_err(sql)?;
     let mut rows = statement.query(params![expression, start]).map_err(sql)?;
-    while let Some(r) = rows.next().map_err(sql)? {
-        let source: String = r.get(1).map_err(sql)?;
-        if !admitted.contains_key(source.as_str()) {
+    let mut retained = 32 * 1024;
+    let mut items = Vec::new();
+    let mut last = start;
+    while let Some(row) = rows.next().map_err(sql)? {
+        let key = row.get_ref(1).map_err(sql)?.as_str().map_err(invalid)?;
+        let candidate = Candidate {
+            connection,
+            row,
+            term: first,
+            expression: &expression,
+        };
+        let Some((item, charge)) = read(key, candidate)? else {
             continue;
+        };
+        if items.len() == 64 || retained + charge > 256 * 1024 {
+            return Ok((items, true, last));
         }
-        let id: i64 = r.get(0).map_err(sql)?;
-        let length: i64 = r.get(2).map_err(sql)?;
-        let bytes: Option<String> = r.get(3).map_err(sql)?;
-        if !collect_row(id, &source, length, bytes)? {
-            break;
-        }
+        retained += charge;
+        items.push(item);
+        last = row.get(0).map_err(sql)?;
     }
-    Ok((matches, more, last_id))
+    Ok((items, false, last))
 }
 
 impl Cache {
@@ -329,11 +399,10 @@ impl Cache {
             } else {
                 0
             };
-            let admitted: BTreeMap<&str, usize> = sources
+            let admitted: BTreeMap<_, _> = sources
                 .iter()
-                .enumerate()
-                .filter(|(_, (_, s))| s.coverage.indexed_through != "0")
-                .map(|(idx, (source_key, _))| (source_key.as_str(), idx))
+                .filter(|(_, s)| s.coverage.indexed_through != "0")
+                .map(|(key, source)| (key.as_str(), source))
                 .collect();
             if admitted.is_empty() {
                 return Ok(Reply::Matches {
@@ -342,13 +411,28 @@ impl Cache {
                     next: None,
                 });
             }
-            let lexical = query
-                .split_whitespace()
-                .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            let (matches, more, last_id) =
-                scan_query_matches(&db.connection, &admitted, &sources, &lexical, start)?;
+            let (matches, more, last_id) = scan_hits(
+                &db.connection,
+                admitted.keys().copied(),
+                &query,
+                start,
+                |key, candidate| {
+                    let Some(entry) = admitted.get(key) else {
+                        return Ok(None);
+                    };
+                    let (hit, charge) = candidate.read(&entry.coverage.source)?;
+                    let cost = charge + 6 * entry.label.len() + 384;
+                    Ok(Some((
+                        Match {
+                            label: entry.label.clone(),
+                            scope: entry.scope.clone(),
+                            hit,
+                            reference_allowed: entry.reference_allowed,
+                        },
+                        cost,
+                    )))
+                },
+            )?;
             let next = if more {
                 if last_id <= 0 {
                     return Err(invalid("empty query continuation"));
@@ -466,9 +550,9 @@ mod tests {
         let selected = sources[2048].clone();
         let keyed_sources: Vec<_> = sources.into_iter().map(|s| (key(&s.scope), s)).collect();
         cache.run(CancellationToken::new(), move |db| {
-            let hit: Hit = serde_json::from_value(json!({"source":selected.coverage.source,"original":{"record":{"sequence":"1","kind":"human","content_index":0},"through_seq":"1","start":0,"end":6,"text_sha256":"a".repeat(64),"scanned_bytes":128},"preview":"needle"})).unwrap();
             db.connection.execute("INSERT INTO documents(body,source,metadata) VALUES('needle','denied','{}')",[]).map_err(sql)?;
-            db.connection.execute("INSERT INTO documents(body,source,metadata) VALUES('needle',?1,?2)", params![key(&selected.scope),serde_json::to_string(&hit).unwrap()]).map_err(sql)?;
+            let body = format!("{} needle tail", "other ".repeat(700));
+            insert_text(db,&key(&selected.scope),&selected.coverage.source,1,&body)?;
             Ok(())
         }).await.unwrap();
         let Reply::Matches { matches, next, .. } = cache
@@ -487,6 +571,11 @@ mod tests {
             panic!("maximum catalog page")
         };
         assert_eq!(matches.len(), 1);
+        let hit = &matches[0].hit;
+        assert!(hit.preview.contains("needle"));
+        assert!(hit.preview.len() <= 240);
+        assert_eq!(hit.original.end, 4212);
+        assert_eq!(hit.original.start, 0);
         assert_eq!(
             serde_json::to_value(&matches[0].scope.conversation).unwrap()["id"],
             "saved-2048"
@@ -519,13 +608,15 @@ mod tests {
                 has_more: false,
             };
             let source_key = key(&scope);
-            cache.run(CancellationToken::new(),move|db|{
-                for sequence in 1..=70 {
-                    let hit:Hit=serde_json::from_value(json!({"source":source,"original":{"record":{"sequence":sequence.to_string(),"kind":"human","content_index":0},"through_seq":"70","start":0,"end":6,"text_sha256":"a".repeat(64),"scanned_bytes":128},"preview":"needle"})).unwrap();
-                    db.connection.execute("INSERT INTO documents(body,source,metadata) VALUES('needle',?1,?2)",params![source_key,serde_json::to_string(&hit).unwrap()]).map_err(sql)?;
-                }
-                Ok(())
-            }).await.unwrap();
+            cache
+                .run(CancellationToken::new(), move |db| {
+                    for sequence in 1..=70 {
+                        insert_text(db, &source_key, &source, sequence, "needle")?;
+                    }
+                    Ok(())
+                })
+                .await
+                .unwrap();
             if id != "denied" {
                 sources.push(SourceCoverage {
                     label: id.into(),

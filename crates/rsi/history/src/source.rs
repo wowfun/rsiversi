@@ -118,27 +118,22 @@ impl Batch {
     }
 }
 
-fn document(
+pub(super) fn document(
     source: &ReferenceSource,
     record: ReferenceRecord,
     text: &str,
     through: u64,
     encoded: usize,
 ) -> Result<Document> {
-    let hit = Hit {
-        source: source.clone(),
-        original: ReferenceSelection {
-            record,
-            through_seq: through,
-            start: 0,
-            end: text.len(),
-            text_sha256: hex::encode(Sha256::digest(text.as_bytes())),
-            scanned_bytes: encoded,
-        },
-        preview: text[..text.floor_char_boundary(text.len().min(2048))].into(),
+    let selection = ReferenceSelection {
+        record,
+        through_seq: through,
+        start: 0,
+        end: text.len(),
+        text_sha256: hex::encode(Sha256::digest(text.as_bytes())),
+        scanned_bytes: encoded,
     };
-    hit.validate()?;
-    let metadata_json = serde_json::to_string(&hit).map_err(invalid)?;
+    let metadata_json = serde_json::to_string(&(source, selection)).map_err(invalid)?;
     Ok(Document {
         metadata_json,
         text: text.into(),
@@ -873,11 +868,13 @@ mod tests {
         };
         assert!(next.append_original(&source, fields(9), 8192).unwrap());
         assert_eq!(
-            serde_json::from_str::<Hit>(&next.documents[0].metadata_json)
-                .unwrap()
-                .original
-                .record
-                .sequence,
+            serde_json::from_str::<(ReferenceSource, ReferenceSelection)>(
+                &next.documents[0].metadata_json
+            )
+            .unwrap()
+            .1
+            .record
+            .sequence,
             9
         );
     }

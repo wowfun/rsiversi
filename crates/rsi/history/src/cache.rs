@@ -221,7 +221,7 @@ fn open(path: &Path) -> Result<Connection> {
         .map_err(sql)?;
     Ok(connection)
 }
-const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=4;";
+const SCHEMA: &str = "CREATE TABLE state(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL CHECK(length(CAST(value AS BLOB))<=8192)) STRICT,WITHOUT ROWID;CREATE VIRTUAL TABLE documents USING fts5(body,source,metadata UNINDEXED,tokenize='unicode61');PRAGMA user_version=5;";
 
 fn schema(connection: &Connection) -> Result<CacheMeta> {
     let transaction = connection.unchecked_transaction().map_err(sql)?;
@@ -260,7 +260,7 @@ fn valid(connection: &Connection) -> Result<CacheMeta> {
     let version: u32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(sql)?;
-    if version != 4 {
+    if version != 5 {
         return Err(invalid("obsolete history cache"));
     }
     // Inspect only bounded schema metadata, never the FTS contents on startup.
@@ -686,40 +686,122 @@ impl Cache {
         coverage: Coverage,
         stop: CancellationToken,
     ) -> Result<Reply> {
-        self.run(stop,move|db|{
-        let start=if let Some(after)=after{if after.generation!=db.meta.generation{return Err(invalid("history cursor expired after rebuild"));}i64::try_from(rsi_history_api::decimal(&after.after)?).map_err(invalid)?}else{0};
-        if coverage.indexed_through=="0"{return Ok(Reply::Hits{coverage,hits:vec![],next:None});}
-        // Quote every token; callers cannot inject operators, columns or MATCH syntax.
-        let lexical=query.split_whitespace().map(|word|format!("\"{}\"",word.replace('"',"\"\""))).collect::<Vec<_>>().join(" AND ");
-        let lexical=format!("{} AND body : ({lexical})", source_match(&key));
-        let mut statement=db.connection.prepare("SELECT rowid,length(CAST(metadata AS BLOB)),CASE WHEN length(CAST(metadata AS BLOB)) BETWEEN 1 AND 16384 THEN metadata END FROM documents WHERE documents MATCH ?1 AND rowid>?2 ORDER BY rowid LIMIT 65").map_err(sql)?;
-        let mut rows=statement.query(params![lexical,start]).map_err(invalid)?;
-        let mut more=false;let mut hits=Vec::new();let mut last=0;let mut retained=32*1024;
-        while let Some(row)=rows.next().map_err(sql)? {
-            if hits.len()==64 { more=true; break; }
-            let coordinate:i64=row.get(0).map_err(sql)?;
-            let length:i64=row.get(1).map_err(sql)?;
-            if coordinate<=0 || length<=0 || length>16384 { return Err(invalid("invalid cached hit length")); }
-            if retained+length>256*1024 { more=true; break; }
-            let bytes:String=row.get::<_,Option<String>>(2).map_err(sql)?.ok_or_else(||invalid("invalid cached hit length"))?;
-            let hit:Hit=serde_json::from_str(&bytes).map_err(invalid)?;
-            hit.validate()?;
-            if hit.source!=coverage.source { return Err(invalid("cached source identity mismatch")); }
-            retained+=length;
-            hits.push(hit);last=coordinate;
-        }
-        let next=more.then(||Cursor{generation:db.meta.generation.clone(),query,scope,after:last.to_string()});
-        // Worst-case JSON escaping can exceed a page before its 64-hit ceiling.
-        let reply=Reply::Hits{coverage,hits,next};
-        if serde_json::to_vec(&reply).map_err(invalid)?.len()>256*1024 {return Err(invalid("history result byte budget exceeded"));}
-        Ok(reply)
-    }).await
+        self.run(stop, move |db| {
+            let start = if let Some(after) = after {
+                if after.generation != db.meta.generation {
+                    return Err(invalid("history cursor expired after rebuild"));
+                }
+                i64::try_from(rsi_history_api::decimal(&after.after)?).map_err(invalid)?
+            } else {
+                0
+            };
+            if coverage.indexed_through == "0" {
+                return Ok(Reply::Hits {
+                    coverage,
+                    hits: Vec::new(),
+                    next: None,
+                });
+            }
+            let (hits, more, last) = query::scan_hits(
+                &db.connection,
+                std::iter::once(key.as_str()),
+                &query,
+                start,
+                |source, candidate| {
+                    if source != key {
+                        return Err(invalid("cached source key mismatch"));
+                    }
+                    candidate.read(&coverage.source).map(Some)
+                },
+            )?;
+            let next = more.then(|| Cursor {
+                generation: db.meta.generation.clone(),
+                query,
+                scope,
+                after: last.to_string(),
+            });
+            Ok(Reply::Hits {
+                coverage,
+                hits,
+                next,
+            })
+        })
+        .await
     }
+}
+
+#[cfg(test)]
+fn insert_text(
+    db: &Database,
+    key: &str,
+    source: &ReferenceSource,
+    seq: u64,
+    text: &str,
+) -> Result<()> {
+    use rsi_agent_session_protocol::{ReferenceContentKind, ReferenceRecord};
+    let record = ReferenceRecord {
+        sequence: seq,
+        kind: ReferenceContentKind::Human,
+        content_index: 0,
+    };
+    let document = super::source::document(source, record, text, seq, text.len() + 128)?;
+    db.connection
+        .execute(
+            "INSERT INTO documents(body,source,metadata) VALUES(?1,?2,?3)",
+            params![document.text, key, document.metadata_json],
+        )
+        .map_err(sql)?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn snippets_locate_folded_words_and_reject_mismatched_metadata() {
+        let connection = Connection::open_in_memory().unwrap();
+        let meta = schema(&connection).unwrap();
+        let db = Database {
+            connection,
+            meta,
+            catalog_snapshot: None,
+        };
+        let source = ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "saved".into(),
+            epoch: 1,
+        };
+        let body = format!("{} Café résumé {}", "🫖".repeat(1600), "故事".repeat(400));
+        insert_text(&db, "abc", &source, 1, &body).unwrap();
+        let lookup = |term: &str, expected: &ReferenceSource| {
+            query::scan_hits(
+                &db.connection,
+                std::iter::once("abc"),
+                term,
+                0,
+                |_, candidate| candidate.read(expected).map(Some),
+            )
+        };
+        for term in ["cafe resume", "CAFÉ", "Café"] {
+            let (hits, more, _) = lookup(term, &source).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert!(!more);
+            assert!(hits[0].preview.contains("Café"));
+            assert!(hits[0].preview.chars().count() <= 240);
+            assert_eq!(hits[0].original.end, body.len());
+        }
+        let other = ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "saved".into(),
+            epoch: 2,
+        };
+        assert!(lookup("Café", &other).is_err());
+        db.connection
+            .execute("UPDATE documents SET body='Café'", [])
+            .unwrap();
+        assert!(lookup("Café", &source).is_err());
+    }
+
     #[tokio::test]
     async fn source_search_and_rebuild_do_not_scan_unrelated_documents() {
         let root = tempfile::tempdir().unwrap();
@@ -731,11 +813,12 @@ mod tests {
         };
         let scope:Scope=serde_json::from_value(serde_json::json!({"workspace":"b".repeat(64),"conversation":{"kind":"external","id":"history"}})).unwrap();
         let key = key(&scope);
-        let hit:Hit=serde_json::from_value(serde_json::json!({"source":source,"original":{"record":{"sequence":"1","kind":"human","content_index":0},"through_seq":"1","start":0,"end":6,"text_sha256":"a".repeat(64),"scanned_bytes":256},"preview":"needle"})).unwrap();
-        cache.run(CancellationToken::new(),{let key=key.clone();move |db| {
+        cache.run(CancellationToken::new(),{let key=key.clone();let source=source.clone();move |db| {
             db.connection.progress_handler(0,None::<fn()->bool>).unwrap();
             db.connection.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<500000) INSERT INTO documents(body,source,metadata) SELECT 'needle','unrelated','{}' FROM n",[]).map_err(sql)?;
-            db.connection.execute("INSERT INTO documents(body,source,metadata) VALUES('needle',?1,?2)",params![key,serde_json::to_string(&hit).unwrap()]).map_err(sql)?;Ok(())
+            let text = format!("{} needle trailing words", "前文".repeat(750));
+            insert_text(db, &key, &source, 1, &text)
+
         }}).await.unwrap();
         let coverage = Coverage {
             source: source.clone(),
@@ -756,7 +839,7 @@ mod tests {
             .await;
         let rebuilt = cache.rebuild(key, source, CancellationToken::new()).await;
         assert!(
-            matches!(searched,Ok(Reply::Hits{ref hits,..}) if hits.len()==1),
+            matches!(searched,Ok(Reply::Hits{ref hits,..}) if hits.len()==1 && hits[0].preview.contains("needle") && hits[0].original.end>4000),
             "source query: {searched:?}"
         );
         rebuilt.expect("one-source reset cannot scan unrelated sources");
@@ -852,12 +935,21 @@ mod tests {
             json!({"workspace":"b".repeat(64),"conversation":{"kind":"external","id":"history"}}),
         )
         .unwrap();
-        let mut hit:Hit=serde_json::from_value(json!({"source":source,"original":{"record":{"sequence":"1","kind":"human","content_index":0},"through_seq":"70","start":0,"end":2048,"text_sha256":"a".repeat(64),"scanned_bytes":16384},"preview":"\u{1}".repeat(2048)})).unwrap();
         let key = key(&scope);
-        cache.run(CancellationToken::new(), {let key=key.clone();move |db| {
-            for sequence in 1..=70 { hit.original.record.sequence=sequence; hit.validate()?; db.connection.execute("INSERT INTO documents(body,source,metadata) VALUES('needle',?1,?2)", params![key,serde_json::to_string(&hit).unwrap()]).map_err(sql)?; }
-            Ok(())
-        }}).await.unwrap();
+        cache
+            .run(CancellationToken::new(), {
+                let key = key.clone();
+                let source = source.clone();
+                move |db| {
+                    let text = format!("needle{}", "\u{1}".repeat(2042));
+                    for sequence in 1..=70 {
+                        insert_text(db, &key, &source, sequence, &text)?;
+                    }
+                    Ok(())
+                }
+            })
+            .await
+            .unwrap();
         let coverage = Coverage {
             source,
             indexed_through: "70".into(),
@@ -1061,7 +1153,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_uses_20_total_sqlite_columns_and_rebuilds_version_3_caches() {
+    async fn schema_uses_20_total_sqlite_columns_and_rebuilds_previous_document_layout() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("cache");
         // Establish the private 0o700 cache directory and 0o600 database file first.
@@ -1071,14 +1163,10 @@ mod tests {
             .await
             .unwrap();
         initial.close().await;
-        // Overwrite with a legacy user_version=3 cache and confirm automatic rebuild to user_version=4.
+        // Version 4 has the same tables but stores a full Hit as metadata.
         {
             let legacy = Connection::open(path.join("history.sqlite3")).unwrap();
-            legacy
-                .execute_batch(
-                    "DROP TABLE state; DROP TABLE documents; PRAGMA page_size=4096; CREATE TABLE meta(generation TEXT NOT NULL,revision INTEGER NOT NULL); INSERT INTO meta VALUES('00000000000000000000000000000000',0); PRAGMA user_version=3;",
-                )
-                .unwrap();
+            legacy.execute_batch("PRAGMA user_version=4;").unwrap();
         }
         let cache = Cache::open(path.clone()).await.unwrap();
         let (version, visible_cols, total_cols) = cache
@@ -1107,7 +1195,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         assert_eq!(
             visible_cols, 7,
             "history.sqlite3 must have 7 table/virtual columns (state=2 + documents FTS5=5)"

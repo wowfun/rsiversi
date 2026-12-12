@@ -45,6 +45,9 @@ continuations are opaque owner-retained tokens bound to the caller and range.
 Unauthorized sources contribute no identity, preview or count.
 Results contain at most 64 hits and
 256 KiB, queries at most 256 bytes, and original reads at most 64 KiB of UTF-8.
+The untrusted preview is a query-dependent excerpt of at most 2,048 UTF-8
+bytes. Its offsets do not identify a selection. Read or freeze uses the
+original coordinates and digest, independently of the preview.
 Freeze binds the selected original to an independently authorized actual target
 Session Header through caller-scoped admission. Authorized humans may read
 protected history; capture follows [References' protection rules](../../rsi-agent/references/README.md). Human
