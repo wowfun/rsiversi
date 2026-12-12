@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
 import { chooseConversationAction, launchBrowserOptions } from './workbench-browser.mjs';
+import { checkActionCards } from './action-cards-browser.mjs';
 
 const fixtureDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(fixtureDir, '../../..');
@@ -747,6 +748,7 @@ window.__E2E__ = {
   try {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
+    await checkActionCards(context,serverOrigin,locale,false);
     const page = await context.newPage();
     page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));
 
@@ -790,6 +792,7 @@ window.__E2E__ = {
     await checkSidebarPanels(context, serverOrigin, locale);
     const touch = await browser.newContext({ locale, hasTouch: true, viewport: { width: 390, height: 844 } });
     try {
+      await checkActionCards(touch,serverOrigin,locale,true);
       const touchPage = await touch.newPage();
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
       await touchPage.goto(`${serverOrigin}/workbench`);

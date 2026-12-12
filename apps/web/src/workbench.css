@@ -3738,6 +3738,59 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-plan-chip svg { width: 12px; height: 12px; }
 .rsi-plan-chip[aria-disabled="true"] { opacity: .6; cursor: default; }
 .rsi-session-jobs { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rsi-action-card {
+  display: grid;
+  gap: 8px;
+  inline-size: min(100%, 560px);
+  margin-block: 6px 16px;
+  padding: 16px;
+  border: 1px solid var(--rsi-border);
+  border-radius: 14px;
+  background: var(--rsi-surface);
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.rsi-action-card h3, .rsi-card-page h2 { margin: 0; font-size: 16px; line-height: 1.4; }
+.rsi-action-card p { margin: 0; white-space: pre-wrap; }
+.rsi-action-card [role=status] { color: var(--rsi-text-muted); font-size: 13px; }
+.rsi-card-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.rsi-card-controls .rsi-select { inline-size: auto; max-inline-size: 100%; }
+.rsi-card-controls :is(button,select), .rsi-card-page button { min-block-size: 36px; scroll-margin-block: 12px; }
+.rsi-card-page {
+  flex: 0 0 min(32vw, 360px);
+  min-inline-size: 0;
+  border-inline: 1px solid var(--rsi-border);
+  background: var(--rsi-surface);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.rsi-card-page[data-placement="page"] { flex: 1 1 auto; }
+.rsi-card-page > header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--rsi-border);
+  background: var(--rsi-surface);
+}
+.rsi-card-page > article { max-width: 760px; padding: 16px; margin-inline: auto; }
+.rsi-workbench-panes:has(> .rsi-card-page[data-placement="page"]) > .rsi-pane-main,
+.rsi-workbench-panes:has(> .rsi-card-page[data-placement="sidebar-left"]) > .rsi-pane-left,
+.rsi-workbench-panes:has(> .rsi-card-page[data-placement="sidebar-right"]) > :is(.rsi-pane-right, .rsi-inspector-divider) {
+  display: none;
+}
+@media (max-width: 800px) {
+  .rsi-workbench-panes:has(> .rsi-card-page) > :not(.rsi-card-page) { display: none; }
+  .rsi-card-page { flex: 1; }
+}
+@media (pointer: coarse) {
+  .rsi-card-controls :is(button,select), .rsi-card-page button { min-block-size: 44px; }
+}
 .rsi-turn-changes {
   display: inline-flex;
   align-items: center;

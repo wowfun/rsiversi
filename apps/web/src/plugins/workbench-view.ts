@@ -29,6 +29,7 @@ import { createSearchableModelPicker } from "../features/composer/model-selectio
 import { createPermissionPresets } from "../features/composer/permission-presets.ts";
 import { createWorkspaceBrowser, displayWorkspaceName, findSidebarControl } from "./workspace-browser.ts";
 import { sidebarPanels } from "./sidebar-panels.ts";
+import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
 import { createTeamMode } from "../features/composer/team-mode.ts";
@@ -198,7 +199,7 @@ export function mountWorkbenchApp(
   panelArea.id = "rsi-main-panel";
   panelArea.className = "rsi-pane-main";
   panelArea.hidden = true;
-  let activePanel: {opener: HTMLButtonElement; dispose(): void; showInstalled?(): void} | undefined;
+  let activePanel: {opener: HTMLButtonElement; dispose(): void; showInstalled?(): void; showProfile?(): void} | undefined;
 
   const rightAside = doc.createElement("aside");
   rightAside.id = "rsi-inspector";
@@ -1144,6 +1145,7 @@ export function mountWorkbenchApp(
     if (focus) (opener.checkVisibility() ? opener : panels.more.checkVisibility() ? panels.more : promptInput).focus();
   }
   function openPanel(kind: "plugins" | "schedules") {
+    actionCards.closePage();
     clearHistorySearch();
     const opener = panels[kind];
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
@@ -1995,6 +1997,7 @@ export function mountWorkbenchApp(
   type TranscriptRow = {
     el: HTMLElement;
     entry: ConversationEntry;
+    displayText?: string;
     stream?: ReturnType<typeof streamMarkdown>;
     hydrated?: boolean;
     showReasoning?: boolean;
@@ -2006,6 +2009,10 @@ export function mountWorkbenchApp(
     tool?: ReturnType<typeof createToolDisclosure>;
   };
   const copyCode = (code: string) => void bridge.copyText(code);
+  const actionCards = createActionCards(panes, controller, copyCode, () => {
+    openPanel("plugins");
+    activePanel?.showProfile?.();
+  });
 
   const addRecordToggle = (row: TranscriptRow, entry: ConversationEntry, toggle?: HTMLButtonElement) => {
     if (entry.role === "tool") return;
@@ -2083,8 +2090,10 @@ export function mountWorkbenchApp(
     forceHydrate = false,
     showReasoning = false,
     turnNumber = 0,
+    displayText?: string,
   ) => {
     const prevTurnId = row.entry.turnId;
+    row.displayText = displayText;
     row.entry = entry;
     row.showReasoning = showReasoning;
     row.renderedMode = viewMode;
@@ -2215,7 +2224,7 @@ export function mountWorkbenchApp(
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
     } else {
-      renderSafeMarkdown(body, entry.text, copyCode);
+      renderSafeMarkdown(body, displayText ?? entry.text, copyCode);
     }
 
     if (entry.previewOnly) {
@@ -2350,7 +2359,8 @@ export function mountWorkbenchApp(
       lastTurns = assembleConversationTurns(entries);
       const detailed = rowOptions.ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
       return projectFoldedChatItems(lastTurns, currentFoldingPolicy(), manualDisclosures, lastRunning,
-        detailed ? turn => controller.turnUsage(turn) : undefined);
+        detailed ? turn => controller.turnUsage(turn) : undefined,
+        rowOptions.ownHistory ? turn => controller.canOfferAction(turn) : undefined);
     };
 
     const filterRow = (el: HTMLElement, entry: ConversationEntry, query?: RegExp) => {
@@ -2412,6 +2422,7 @@ export function mountWorkbenchApp(
       host: root,
       getKey: item => item.key,
       estimateHeight: (item, mode) => {
+        if (item.kind === "action-card") return 150;
         if (item.kind === "turn-usage") return 28;
         if (item.kind === "presented-files") return 62;
         if (item.kind === "tool-fold" || item.kind === "changed-files") return 34;
@@ -2428,6 +2439,7 @@ export function mountWorkbenchApp(
       getFocusTarget: el =>
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
       onUnmountItem: (_key, el) => {
+        if (el.dataset.actionCard) actionCards.unmount(el);
         if (el.dataset.entryId) reconciledEntries.get(el.dataset.entryId)?.tool?.setMounted(false);
         if (reconciledEntries.size <= MAX_RETAINED_ROWS) return;
         for (const [k, r] of reconciledEntries) {
@@ -2438,6 +2450,7 @@ export function mountWorkbenchApp(
         }
       },
       renderItem: (item, existingEl, mode) => {
+        if (item.kind === "action-card") return actionCards.render(item.card, existingEl);
         if (item.kind === "turn-usage") {
           return statistics.turnButton(item.tokens, item.turnNumber);
         }
@@ -2497,6 +2510,7 @@ export function mountWorkbenchApp(
             mode === "chat" &&
             existing.hydrated &&
             existing.entry === entry &&
+            existing.displayText === item.displayText &&
             !rowLocaleChanged &&
             !rowModeChanged &&
             reasoningChanged
@@ -2504,6 +2518,7 @@ export function mountWorkbenchApp(
             syncReasoningInPlace(existing, item.showReasoning, displayView, item.turnNumber);
           } else if (
             existing.entry !== entry ||
+            existing.displayText !== item.displayText ||
             reasoningChanged ||
             rowLocaleChanged ||
             needsHydrate ||
@@ -2517,6 +2532,7 @@ export function mountWorkbenchApp(
               needsHydrate,
               item.showReasoning,
               item.turnNumber,
+              item.displayText,
             );
             existing.entry = entry;
           } else if (
@@ -2531,7 +2547,7 @@ export function mountWorkbenchApp(
         } else {
           el = doc.createElement("article");
           const row: TranscriptRow = { el, entry };
-          buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoning, item.turnNumber);
+          buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoning, item.turnNumber, item.displayText);
           reconciledEntries.set(entry.id, row);
         }
         if (entry.role === "tool") {
@@ -3437,6 +3453,7 @@ export function mountWorkbenchApp(
     if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
     if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
+      actionCards.reset();
       suggestions.close();
       suggestions.clearCommandClaim();
       quotePreview.clearQuotes();
@@ -4056,6 +4073,7 @@ export function mountWorkbenchApp(
       removePresetSettings?.();
       childChat.close();
       removeWorkflowRun();
+      actionCards.reset();
       removeGeneralSettings();
       unsubComposer();
       unsubDisplay();

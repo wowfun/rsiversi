@@ -286,6 +286,47 @@ its own settlement is read, including when a later fact is already durable.
 Receiving a commit marker alone preserves the mounted reply.
 Each settled answer offers copy, positive and negative feedback, and a fork
 when it belongs to a Turn. Copy preserves the answer's Markdown source.
+An optional action card follows a normally completed Turn on its own root
+Session. The first valid `action-card` fence in an assistant answer
+offers a title, brief, action and details. A nested code example, quoted
+example, inherited answer, child Session, partial Turn or interrupted answer
+cannot offer an action. Chat replaces the proposal fence with the card.
+The offer stays available when intermediate replies fold away.
+Trajectory and Copy preserve the original text. The model cannot trigger a
+write or submit another prompt by proposing a card.
+
+The user can dismiss any proposal, including an unavailable action.
+`create_personalized_page` offers a readable Session page with a choice of
+placement on the left, on the right or in the main area. The page uses the
+existing safe Markdown renderer and contains no executable module.
+`enable_official_plugin` names a plugin. Enabling it requires an exact,
+unambiguous disabled leaf in the active Profile, permission to enable it
+and review of the specific target. The result distinguishes a saved change
+from runtime activation. Undo checks the
+[reviewed source version](../../../crates/rsi/configuration-api/README.md).
+Changed or uncertain outcomes offer inspection without an automatic replay.
+
+The answer remains the proposal. Only explicit decisions are saved through
+[Session plugin records](../../../crates/rsi/session-api/README.md).
+Receipts are scoped to their originating Session and answer. An operation
+uses the displayed record revision, including for undo or restore. A newer
+decision wins a conflict. Reopening an answer or changing Sessions never
+reapplies a previous edit. An unreadable decision prevents actions on that
+answer alone. A local edit keeps other controls and their focus intact.
+The focused confirmation stays inside the visible transcript.
+
+The `rsi.action-cards` producer replaces its bounded Session checkpoint
+on an explicit decision. It stores the originating Session and current
+decisions keyed by the answer Fact sequence. Restoring a dismissed offer
+or removing a created page clears its decision. Proposals, page bodies and
+an event log of clicks are unnecessary. Reading a card loads this state
+once for the selection. A page can be reopened at the chosen location
+from its receipt. Changes to a separate Host Profile first reserve the
+reviewed decision, then replace it with the result. A lost reply between
+those writes leaves an unresolved receipt with a link to inspect Plugins.
+No further source mutation follows an unresolved result or a rejected
+reservation.
+
 Earlier message actions appear on hover or keyboard focus. Touch screens and
 the newest message of each role keep their actions visible. Feedback controls
 expose their selected state to assistive technology.

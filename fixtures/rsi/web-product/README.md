@@ -51,6 +51,11 @@ isolated temporary Service Host homes in Chromium.
   ID so unrelated traffic cannot satisfy the check.
   It verifies the resulting file bytes, assistant response,
   absence of fixture-provider traffic and sign-out.
+- The opt-in `live-action-cards.mjs` scenario requests a small Markdown
+  page from the configured model. It checks the original answer text, a
+  user-selected placement, a stale second client, restart and undo. The
+  default browser checks exercise profile recommendations without changing
+  any installed plugin.
 - The opt-in `live-session-panel.mjs` scenario sends one arithmetic question
   through the composer, checks the settled answer, and reopens that same
   conversation after restarting the Host. It checks docked and narrow overlay

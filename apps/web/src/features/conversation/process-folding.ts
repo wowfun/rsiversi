@@ -8,6 +8,7 @@ import type {
 import type { ConversationEntry } from "../../models/session-store.ts";
 
 import { collectPresentedFiles, type PresentedFile } from "./presented-files.ts";
+import { proposedAction, type ActionCard } from "./action-cards.ts";
 
 export interface AssembledTurn {
   turnNumber: number;
@@ -24,6 +25,7 @@ export interface AssembledTurn {
   interleaved: boolean;
   hasTool: boolean;
   presentedFiles?: readonly PresentedFile[];
+  card?: ActionCard;
   reasoningPreview: string;
   stepCount: number;
   isStreaming: boolean;
@@ -37,6 +39,7 @@ export interface FoldingPolicy {
 }
 
 export type FoldedChatItem =
+  | {kind: "action-card"; key: string; card: ActionCard}
   | {kind: "turn-usage"; key: string; turnNumber: number; tokens: TokenCounts}
   | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean}
   | {kind: "presented-files"; key: string; files: readonly PresentedFile[]}
@@ -46,6 +49,7 @@ export type FoldedChatItem =
       key: string;
       turnNumber: number;
       entry: ConversationEntry;
+      displayText?: string;
       showReasoning: boolean;
       nested?: boolean;
     }
@@ -103,6 +107,7 @@ export function assembleConversationTurns(
 
     let finalAssistantEntry: ConversationEntry | null = null;
     let intermediateReplies: ConversationEntry[] | undefined;
+    let card: ActionCard | undefined;
     let interleaved = false;
     let hasTool = false;
     let presented: Map<string, PresentedFile> | undefined;
@@ -134,6 +139,7 @@ export function assembleConversationTurns(
       } else if (item.role === "user") {
         interleaved = true;
       } else if (item.text || item.historicalSurface) {
+        card ??= proposedAction(item);
         if (finalAssistantEntry) (intermediateReplies ??= []).push(finalAssistantEntry);
         finalAssistantEntry = item;
       }
@@ -166,6 +172,7 @@ export function assembleConversationTurns(
       interleaved,
       hasTool,
       presentedFiles: presented && Array.from(presented.values()),
+      card,
       reasoningPreview,
       stepCount,
       isStreaming,
@@ -214,10 +221,11 @@ export function projectFoldedChatItems(
   manualDisclosures: ReadonlyMap<string, boolean>,
   lastTurnRunning = false,
   turnUsage?: (turnId: string) => TokenCounts | undefined,
+  canOfferAction?: (turnId: string) => boolean,
 ): readonly FoldedChatItem[] {
   const locale = localeStore.getSnapshot();
   // Mutable observation state lives outside the memoized transcript.
-  const canCache = manualDisclosures.size === 0 && !turnUsage;
+  let canCache = manualDisclosures.size === 0 && !turnUsage;
   const policyKey = canCache
     ? `${locale}\0${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}`
     : "";
@@ -274,6 +282,7 @@ export function projectFoldedChatItems(
       });
     }
 
+    const bodyStart = items.length;
     if (expanded) {
       for (const entry of turn.body) {
         if (entry.subcall && turn.subcallsByEffect?.has(entry.subcall.parent_effect_id)) continue;
@@ -300,6 +309,20 @@ export function projectFoldedChatItems(
       }
       const entry = turn.finalAssistantEntry;
       if (entry) items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry, showReasoning:false});
+    }
+    if (turn.card) {
+      canCache = false;
+      if (!running && turn.turnId && canOfferAction?.(turn.turnId)) {
+        const card = turn.card;
+        for (let i = bodyStart; i < items.length; i++) {
+          const row = items[i]!;
+          if (row.kind === "entry" && row.entry.factSeq === card.answer) {
+            row.displayText = card.visibleText;
+            break;
+          }
+        }
+        items.push({kind:"action-card", key:"card:" + card.answer, card});
+      }
     }
     if (!running && turn.turnId && turnUsage) {
       const tokens = turnUsage(turn.turnId);

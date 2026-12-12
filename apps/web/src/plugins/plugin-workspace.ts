@@ -340,6 +340,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   });
   return {
     showInstalled: () => select("installed"),
+    showProfile: () => select("profile"),
     dispose() {
       stopModel();
       stopSetup();
