@@ -1474,7 +1474,9 @@ impl LanguageRequest {
     /// Construction and deserialization establish this closed type's invariant;
     /// callers may invoke [`Self::validate`] explicitly when they need a separate check.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, SemanticError> {
-        self.canonical_bytes_unchecked()
+        let mut bytes = Vec::with_capacity(self.encoded_weight());
+        self.write_canonical(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// Revalidates deserialized request structure, relationships, and aggregate bounds.
@@ -1566,97 +1568,44 @@ impl LanguageRequest {
         Ok(encoded)
     }
 
-    /// Streams deterministic canonical key-sorted JSON bytes directly to `writer`,
-    /// enforcing [`MAX_REQUEST_BYTES`] without materializing a whole-request JSON tree.
+    /// Streams the validated request with sorted object keys, returning its exact byte count.
     pub fn write_canonical(
         &self,
         writer: &mut impl std::io::Write,
     ) -> Result<usize, SemanticError> {
-        use std::io::Write as _;
-        struct BoundedCanonicalWriter<'a, W: std::io::Write> {
-            inner: &'a mut W,
-            written: usize,
-            too_large: bool,
-        }
-        impl<W: std::io::Write> std::io::Write for BoundedCanonicalWriter<'_, W> {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                if buf.len() > MAX_REQUEST_BYTES.saturating_sub(self.written) {
-                    self.too_large = true;
-                    return Err(std::io::Error::other("canonical encoding exceeds limit"));
-                }
-                self.inner.write_all(buf)?;
-                self.written += buf.len();
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                self.inner.flush()
-            }
-        }
+        self.write_sorted_request(writer).map_err(|error| {
+            SemanticError::new("request.encoding", "request", error.to_string())
+        })?;
+        Ok(self.encoded_weight())
+    }
 
-        fn write_canonical_value(
-            val: &serde_json::Value,
-            w: &mut impl std::io::Write,
-        ) -> std::io::Result<()> {
-            match val {
-                serde_json::Value::Null
-                | serde_json::Value::Bool(_)
-                | serde_json::Value::Number(_)
-                | serde_json::Value::String(_) => serde_json::to_writer(&mut *w, val)?,
-                serde_json::Value::Array(items) => {
-                    w.write_all(b"[")?;
-                    for (idx, item) in items.iter().enumerate() {
-                        if idx > 0 {
-                            w.write_all(b",")?;
-                        }
-                        write_canonical_value(item, w)?;
-                    }
-                    w.write_all(b"]")?;
-                }
-                serde_json::Value::Object(map) => {
-                    let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
-                    entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-                    w.write_all(b"{")?;
-                    for (idx, (k, v)) in entries.into_iter().enumerate() {
-                        if idx > 0 {
-                            w.write_all(b",")?;
-                        }
-                        serde_json::to_writer(&mut *w, k)?;
-                        w.write_all(b":")?;
-                        write_canonical_value(v, w)?;
-                    }
-                    w.write_all(b"}")?;
-                }
-            }
+    fn write_sorted_request(&self, w: &mut impl std::io::Write) -> std::io::Result<()> {
+        use std::io::{Result, Write};
+
+        fn sorted<T: Serialize>(item: &T, w: &mut impl Write) -> Result<()> {
+            let mut value = serde_json::to_value(item)?;
+            value.sort_all_objects();
+            serde_json::to_writer(w, &value)?;
             Ok(())
         }
 
-        fn write_canonical_item<T: Serialize>(
-            item: &T,
-            w: &mut impl std::io::Write,
-        ) -> std::io::Result<()> {
-            let val = serde_json::to_value(item).map_err(std::io::Error::other)?;
-            write_canonical_value(&val, w)
-        }
-
-        fn write_canonical_slice<T: Serialize>(
+        fn array<T, W: Write>(
             items: &[T],
-            w: &mut impl std::io::Write,
-        ) -> std::io::Result<()> {
+            w: &mut W,
+            write: fn(&T, &mut W) -> Result<()>,
+        ) -> Result<()> {
             w.write_all(b"[")?;
             for (idx, item) in items.iter().enumerate() {
                 if idx > 0 {
                     w.write_all(b",")?;
                 }
-                write_canonical_item(item, w)?;
+                write(item, w)?;
             }
             w.write_all(b"]")
         }
 
-        fn write_canonical_block(
-            block: &MessageContent,
-            w: &mut impl std::io::Write,
-        ) -> std::io::Result<()> {
-            match block {
+        fn block(item: &MessageContent, w: &mut impl Write) -> Result<()> {
+            match item {
                 MessageContent::Text { text } => {
                     w.write_all(br#"{"content":{"text":"#)?;
                     serde_json::to_writer(&mut *w, text)?;
@@ -1664,10 +1613,7 @@ impl LanguageRequest {
                 }
                 MessageContent::Reasoning { text, evidence } => {
                     w.write_all(br#"{"content":{"evidence":"#)?;
-                    match evidence {
-                        Some(ext) => write_canonical_item(ext, w)?,
-                        None => w.write_all(b"null")?,
-                    }
+                    sorted(evidence, w)?;
                     w.write_all(br#","text":"#)?;
                     serde_json::to_writer(&mut *w, text)?;
                     w.write_all(br#"},"type":"reasoning"}"#)
@@ -1679,84 +1625,39 @@ impl LanguageRequest {
                 } => {
                     w.write_all(br#"{"content":{"call_id":"#)?;
                     serde_json::to_writer(&mut *w, call_id)?;
-                    w.write_all(br#","content":["#)?;
-                    for (idx, child) in content.iter().enumerate() {
-                        if idx > 0 {
-                            w.write_all(b",")?;
-                        }
-                        write_canonical_block(child, w)?;
-                    }
-                    w.write_all(br#"],"is_error":"#)?;
+                    w.write_all(br#","content":"#)?;
+                    array(content, w, block)?;
+                    w.write_all(br#","is_error":"#)?;
                     w.write_all(if *is_error { b"true" } else { b"false" })?;
                     w.write_all(br#"},"type":"tool_result"}"#)
                 }
-                other => write_canonical_item(other, w),
+                other => sorted(other, w),
             }
         }
 
-        fn write_canonical_message(
-            msg: &Message,
-            w: &mut impl std::io::Write,
-        ) -> std::io::Result<()> {
-            w.write_all(br#"{"content":["#)?;
-            for (idx, block) in msg.content.iter().enumerate() {
-                if idx > 0 {
-                    w.write_all(b",")?;
-                }
-                write_canonical_block(block, w)?;
-            }
-            w.write_all(br#"],"role":"#)?;
+        fn message(msg: &Message, w: &mut impl Write) -> Result<()> {
+            w.write_all(br#"{"content":"#)?;
+            array(&msg.content, w, block)?;
+            w.write_all(br#","role":"#)?;
             serde_json::to_writer(&mut *w, &msg.role)?;
             w.write_all(b"}")
         }
 
-        let mut sink = BoundedCanonicalWriter {
-            inner: writer,
-            written: 0,
-            too_large: false,
-        };
-        let io_res = (|| -> std::io::Result<()> {
-            sink.write_all(br#"{"extensions":"#)?;
-            write_canonical_slice(&self.data.extensions, &mut sink)?;
-            sink.write_all(br#","hosted_tools":"#)?;
-            write_canonical_slice(&self.data.hosted_tools, &mut sink)?;
-            sink.write_all(br#","messages":["#)?;
-            for (idx, msg) in self.data.messages.iter().enumerate() {
-                if idx > 0 {
-                    sink.write_all(b",")?;
-                }
-                write_canonical_message(msg, &mut sink)?;
-            }
-            sink.write_all(br#"],"response_format":"#)?;
-            write_canonical_item(&self.data.response_format, &mut sink)?;
-            sink.write_all(br#","settings":"#)?;
-            write_canonical_item(&self.data.settings, &mut sink)?;
-            sink.write_all(br#","tool_choice":"#)?;
-            write_canonical_item(&self.data.tool_choice, &mut sink)?;
-            sink.write_all(br#","tools":"#)?;
-            write_canonical_slice(&self.data.tools, &mut sink)?;
-            sink.write_all(b"}")
-        })();
-
-        match io_res {
-            Ok(()) => Ok(sink.written),
-            Err(_) if sink.too_large => Err(SemanticError::new(
-                "request.too_large",
-                "request",
-                format!("canonical encoding exceeds {MAX_REQUEST_BYTES} bytes"),
-            )),
-            Err(error) => Err(SemanticError::new(
-                "request.encoding",
-                "request",
-                error.to_string(),
-            )),
-        }
-    }
-
-    fn canonical_bytes_unchecked(&self) -> Result<Vec<u8>, SemanticError> {
-        let mut bytes = Vec::with_capacity(self.data.encoded_weight.min(MAX_REQUEST_BYTES));
-        self.write_canonical(&mut bytes)?;
-        Ok(bytes)
+        w.write_all(br#"{"extensions":"#)?;
+        array(&self.data.extensions, w, sorted)?;
+        w.write_all(br#","hosted_tools":"#)?;
+        array(&self.data.hosted_tools, w, sorted)?;
+        w.write_all(br#","messages":"#)?;
+        array(&self.data.messages, w, message)?;
+        w.write_all(br#","response_format":"#)?;
+        sorted(&self.data.response_format, w)?;
+        w.write_all(br#","settings":"#)?;
+        sorted(&self.data.settings, w)?;
+        w.write_all(br#","tool_choice":"#)?;
+        sorted(&self.data.tool_choice, w)?;
+        w.write_all(br#","tools":"#)?;
+        array(&self.data.tools, w, sorted)?;
+        w.write_all(b"}")
     }
 }
 

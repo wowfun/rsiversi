@@ -1071,6 +1071,13 @@ fn cloned_validated_options_share_schema_storage_across_request_builds() {
     let bytes_a = req_a.canonical_bytes().unwrap();
     let bytes_b = req_b.canonical_bytes().unwrap();
     assert_eq!(bytes_a, bytes_b);
+    let mut streamed = Vec::new();
+    assert_eq!(req_a.write_canonical(&mut streamed).unwrap(), bytes_a.len());
+    assert_eq!(streamed, bytes_a);
+    assert_eq!(req_a.encoded_weight(), streamed.len());
+    let mut short = &mut [0_u8; 10][..];
+    let error = req_a.write_canonical(&mut short).unwrap_err();
+    assert_eq!(error.code(), "request.encoding");
 
     let mut oracle_val = serde_json::to_value(&req_a).unwrap();
     oracle_val.sort_all_objects();
