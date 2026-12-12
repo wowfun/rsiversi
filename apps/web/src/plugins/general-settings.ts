@@ -1,6 +1,7 @@
 import { deviceLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
 import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, FONT_FAMILIES, fontFamilies, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
+import { PERMISSION_PRESETS, confirmFullAccess } from "../features/composer/permission-presets.ts";
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
@@ -79,11 +80,8 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
     builtins.register({slot:"settings.general.item", id:"language", order:0, render:host => languageRow(host, controller)}),
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:host => appearanceRow(host, controller)}),
     builtins.register({slot:"settings.general.item", id:"font-size", order:11, render:host => fontSizeRow(host, controller)}),
-    displaySelectSetting("default-permission", 10, "default_permission", "settings.permission.title", "settings.permission.description", [
-      ["read-only", "settings.permission.readOnly"],
-      ["workspace-write", "settings.permission.workspaceWrite"],
-      ["danger-full-access", "settings.permission.fullAccess"],
-    ]),
+    builtins.register({slot:"settings.general.group.display.item", id:"default-permission", order:10,
+      render:host => permissionRow(host, controller)}),
     builtins.register({slot:"settings.general.group.display.item", id:"transcript-view", order:12, render:host => transcriptViewRows(host, controller)}),
     displaySelectSetting("performance-usage", 30, "performance_usage", "settings.performance.title", "settings.performance.description", [
       ["compact", "settings.performance.compact"],
@@ -350,13 +348,8 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
   return () => { preference(); access(); };
 }
 
-function buildDisplaySelectField<K extends keyof DisplayPreferences>(
-  doc: Document,
-  key: K,
-  titleKey: string,
-  descKey: string,
-  options: readonly (readonly [DisplayPreferences[K], string])[],
-  controller: WorkbenchController,
+function preferenceSelect(
+  doc: Document, key: string, titleKey: string, descKey: string, options: readonly (readonly [string,string])[],
 ) {
   const field = doc.createElement("div");
   field.className = "rsi-field";
@@ -377,6 +370,66 @@ function buildDisplaySelectField<K extends keyof DisplayPreferences>(
   }
   text.append(label, desc);
   field.append(text, wrapSettingsSelect(doc, select));
+  return {field, select, text};
+}
+
+function permissionRow(host: HTMLElement, controller: WorkbenchController) {
+  const doc = host.ownerDocument;
+  const {field, select, text} = preferenceSelect(doc, "default_permission",
+    "settings.permission.title", "settings.permission.description",
+    PERMISSION_PRESETS.map(([mode, label]) => [mode, label]));
+  const status = doc.createElement("small");
+  status.setAttribute("role", "status");
+  text.append(status);
+  host.append(field);
+
+  const {setup} = controller;
+  let dialog: HTMLDialogElement | undefined;
+  const sync = () => {
+    const {defaultPermission, allowed, agentSettingsVersion, busyOperation} = setup.store.getSnapshot();
+    select.value = defaultPermission ?? "";
+    select.disabled = !allowed || !agentSettingsVersion || Boolean(busyOperation);
+    field.hidden = !agentSettingsVersion;
+  };
+  select.onchange = () => {
+    const mode = PERMISSION_PRESETS[select.selectedIndex]?.[0];
+    const before = setup.store.getSnapshot();
+    sync();
+    if (!mode || mode === before.defaultPermission) return;
+    delete status.dataset.settingLabel;
+    delete status.dataset.outcome;
+    status.textContent = "";
+    const save = async () => {
+      const receipt = await setup.setDefaultPermission(mode);
+      status.dataset.outcome = receipt.outcome;
+      if (typeof receipt.message === "string") status.textContent = receipt.message;
+      else settingLabel(status, receipt.message[0]);
+    };
+    if (mode !== "danger-full-access") void save();
+    else dialog = confirmFullAccess(doc, true, confirmed => {
+      dialog = undefined;
+      if (!confirmed) return;
+      if (before.agentSettingsVersion === setup.store.getSnapshot().agentSettingsVersion) void save();
+      else {
+        status.dataset.outcome = "failed";
+        settingLabel(status, "settings.permission.changed");
+      }
+    });
+  };
+  sync();
+  const unsubscribe = setup.store.subscribe(sync);
+  return () => { unsubscribe(); dialog?.remove(); };
+}
+
+function buildDisplaySelectField<K extends keyof DisplayPreferences>(
+  doc: Document,
+  key: K,
+  titleKey: string,
+  descKey: string,
+  options: readonly (readonly [DisplayPreferences[K], string])[],
+  controller: WorkbenchController,
+) {
+  const {field, select} = preferenceSelect(doc, key, titleKey, descKey, options);
   const sync = () => {
     select.value = controller.preferences.displayStore.getSnapshot()[key];
   };

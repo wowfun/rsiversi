@@ -17,6 +17,7 @@ import {
 } from "../features/files/file-actions.ts";
 import { workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import type { FileTransferManager } from "../features/files/file-drag.ts";
+import type { SessionObservations } from "../models/session-observations.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { completeWorkspacePaths, FILES_API, workspaceFiles } from "../models/workspace-files.ts";
 import { mountOpenInAppButton, type LocalLauncher } from "../features/open-in-app/open-in-app.ts";
@@ -64,7 +65,7 @@ export function mountWorkspaceFiles(
   content: HTMLElement,
   closeInspector: HTMLButtonElement,
   controller: WorkbenchController,
-  target: string,
+  {target, permission}: SessionObservations,
   transfers: FileTransferManager,
   launcher: LocalLauncher,
   initialFile?: WorkspaceFileSelection,
@@ -76,8 +77,9 @@ export function mountWorkspaceFiles(
   const files = workspaceFiles(mux, target);
 
   function mutationBlock() {
+    if (!controller.store.getSnapshot().connected) return "status.reconnecting";
     if (!controller.localSessionWorkspace) return "files.sshMutationUnsupported";
-    if (controller.store.getSnapshot().sandboxMode === "read-only") return "files.readOnlyMutation";
+    if (permission.getSnapshot()?.value.sandbox === "read-only") return "files.readOnlyMutation";
   }
 
   const tree = doc.createElement("nav");
@@ -1069,6 +1071,7 @@ export function mountWorkspaceFiles(
     if (message && !lifetime.signal.aborted) showActionStatus(message);
   });
 
+  const stopPermission = permission.subscribe(syncCreationActions);
   syncFiles();
   if (initialFile) {
     showNavigator(false);
@@ -1117,9 +1120,10 @@ export function mountWorkspaceFiles(
 
   function syncFiles() {
     syncCreationActions();
+    if (!controller.store.getSnapshot().connected) return;
     syncReveal();
     openInApp.refresh();
-    if (!controller.localSessionWorkspace || !mux.connected) return;
+    if (!controller.localSessionWorkspace) return;
     void launcher.load();
     for (const dir of directories.values()) dir.observe();
     for (const key of viewerPool.keys()) {
@@ -1129,7 +1133,7 @@ export function mountWorkspaceFiles(
   }
 
   return {
-    sync: syncFiles,
+    syncFiles,
     openFile: (file: WorkspaceFileSelection) => open(file, true),
     focusFiles() {
       showNavigator(true);
@@ -1141,6 +1145,7 @@ export function mountWorkspaceFiles(
       lookup?.abort();
       contextMenu.dispose();
       transfers.cancel();
+      stopPermission();
       stopReveal();
       openInApp.dispose();
       lifetime.abort();

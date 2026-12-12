@@ -1799,17 +1799,16 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-send { background: light-dark(rgb(65, 118, 230), rgb(122, 170, 255)); color: #fff; }
 .rsi-send:disabled { opacity: 0.4; cursor: default; }
-.rsi-composer-group > .rsi-select {
-  border: 0;
-  padding: 4px;
+.rsi-composer-bar .rsi-permission-trigger {
+  anchor-name: --permission-trigger;
+  padding-inline: 4px;
   font-size: 13px;
-  max-width: 132px;
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--rsi-text-muted);
-  background: transparent;
-  field-sizing: content;
 }
+.rsi-permission-trigger::after { content: "⌄"; margin-inline-start: 5px; }
 .rsi-composer-bar .rsi-composer-group { flex-wrap: nowrap; min-width: 0; }
 .rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; }
 
@@ -1923,6 +1922,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 
 .rsi-input:focus-visible,
 .rsi-composer-icon:focus-visible,
+.rsi-permission-option:focus-visible,
 .rsi-select:focus-visible,
 .rsi-btn:focus-visible,
 .rsi-btn-ghost:focus-visible,
@@ -1950,10 +1950,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 @container (max-width: 30rem) {
-  .rsi-composer-group > .rsi-select {
-    font-size: 13px;
-    max-width: 34cqw;
-  }
   .rsi-composer-bar .rsi-model-trigger {
     font-size: 13px;
     max-width: 32cqw;
@@ -2571,10 +2567,14 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   color: var(--rsi-text);
 }
 .rsi-preferences .rsi-field-text small {
-  color: var(--rsi-text-tertiary);
+  color: var(--rsi-text-muted);
   font-size: 12px;
   font-weight: 400;
   line-height: 18px;
+}
+.rsi-preferences .rsi-field-text small[role=status]:empty { display: none; }
+.rsi-preferences .rsi-field-text small:is([data-outcome=failed], [data-outcome=unknown]) {
+  color: var(--rsi-danger);
 }
 .rsi-preferences > :last-child .rsi-field:last-child,
 .rsi-preferences > :last-child > .rsi-field:last-child {
@@ -2959,7 +2959,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 @media (pointer: coarse) {
-  .rsi-composer-input, .rsi-input, .rsi-select:not(.rsi-composer-group > .rsi-select, .rsi-preferences .rsi-select) { font-size: max(16px, 1em); }
+  .rsi-composer-input, .rsi-input, .rsi-select:not(.rsi-preferences .rsi-select) { font-size: max(16px, 1em); }
 }
 
 @media (forced-colors: active) {
@@ -4298,11 +4298,22 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   display: flex;
   flex-direction: column;
   gap: 4px;
+  max-height: 76dvh;
+  overflow-y: auto;
   border: 1px solid var(--rsi-border);
   border-radius: 14px;
   background: var(--rsi-surface);
   color: var(--rsi-text);
   box-shadow: 0 8px 24px #0003;
+}
+@supports (position-area: top) {
+  .rsi-permission-menu:popover-open {
+    inset: auto;
+    position-anchor: --permission-trigger;
+    position-area: top span-right;
+    position-try-fallbacks: flip-inline, flip-block;
+    margin-bottom: 4px;
+  }
 }
 .rsi-permission-option {
   display: flex;
@@ -4318,7 +4329,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   cursor: pointer;
 }
 .rsi-permission-option:hover,
-.rsi-permission-option.is-active {
+.rsi-permission-option[aria-checked="true"] {
   background: var(--rsi-surface-muted);
   border-color: var(--rsi-border);
 }

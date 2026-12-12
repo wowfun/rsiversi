@@ -1099,7 +1099,7 @@ window.__E2E__ = {
     const focusDuringUpdate = await page.evaluate(async () => {
       const controller = window.__E2E__.controller;
       const tab = document.querySelector('.rsi-topbar .rsi-seg-btn');
-      const permission = document.querySelector('.rsi-composer-bar select').options[0];
+      const permission = document.querySelector('[data-action=permission-options]');
       tab.focus();
       window.__E2E__.finishFileLookup();
       await new Promise(resolve => requestAnimationFrame(resolve));
@@ -1808,7 +1808,8 @@ window.__E2E__ = {
     await diffRow.filter({hasText:/^\+fragment 180$/}).waitFor();
     await page.locator(".rsi-diff-pager button").first().click();
     await diffRow.filter({hasText:/^\+fragment 97$/}).waitFor();
-    assert(await page.evaluate(() => document.body.querySelectorAll("*").length < 500));
+    const mountedNodes = await page.evaluate(() => document.body.querySelectorAll("*").length);
+    assert(mountedNodes < 500, `mounted ${mountedNodes} elements for a page of short fragments`);
 
     const expectedRemoteKey = createHash('sha256').update('ssh\0build\0/repo/a').digest('hex');
     await page.evaluate(() => { void window.__E2E__.controller.selectSession('remote-review'); });
@@ -1876,14 +1877,15 @@ window.__E2E__ = {
     const findFile = page.getByRole('searchbox', {name:locale === 'en' ? 'Find files by name' : '按名称查找文件'});
     await findFile.waitFor();
     assert(await findFile.evaluate(el => document.activeElement === el));
-    const sandboxBefore = await page.evaluate(() => {
-      const {store} = window.__E2E__.controller;
-      const previous = store.getSnapshot().sandboxMode;
-      store.setState(s => ({...s, sandboxMode:'read-only'}));
-      return previous;
-    });
+    const projectPermission = (sandbox, control_seq) => page.evaluate(({sandbox, control_seq}) => {
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
+      stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
+        cursor:{kind:'durable',control_seq,fact_seq:101},entries:[
+          {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox,preset:sandbox,approval:'ask'}}}]}});
+    }, {sandbox,control_seq});
+    await projectPermission('read-only', 101);
     assert.deepEqual(await buttonsDisabled(), [true, true]);
-    await page.evaluate(sandboxMode => window.__E2E__.controller.store.setState(s => ({...s, sandboxMode})), sandboxBefore);
+    await projectPermission('workspace-write', 102);
     assert.deepEqual(await buttonsDisabled(), [false, false]);
     await findFile.press('Tab');
     assert.equal(await creation.first().evaluate(el => el === document.activeElement), true);
@@ -2067,9 +2069,11 @@ window.__E2E__ = {
       window.__E2E__.controller.store.setState(s => ({...s, connected:false}));
     });
     assert.deepEqual(await watchPaths(), []);
+    assert.deepEqual(await buttonsDisabled(), [true, true]);
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s, connected:true})));
     await page.waitForFunction(() => window.__E2E__.fileWatches.size === 2);
     assert.deepEqual(await watchPaths(), ['', 'docs']);
+    assert.deepEqual(await buttonsDisabled(), [false, false]);
     await iconFile.waitFor();
     await fileInspector.locator('[data-action="close-inspector"]').click();
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');

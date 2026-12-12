@@ -6,13 +6,11 @@ import { SETTINGS_API, type SettingsVersionWire } from "./setup-store.ts";
 
 export type ComposerKeys = {submit_key: "enter" | "mod_enter"; busy_submit: "queue" | "steer"};
 export type Delivery = "next_turn" | "steer";
-export type DefaultPermissionPreset = "read-only" | "workspace-write" | "danger-full-access";
 export type TranscriptViewMode = "compact" | "standard" | "detailed" | "verbose";
 export type CollapseTiming = "completion" | "next-input";
 export type FoldedReplies = "all" | "final";
 export type PerformanceUsageMode = "compact" | "detailed";
 export interface DisplayPreferences {
-  default_permission: DefaultPermissionPreset;
   transcript_view: TranscriptViewMode;
   collapse_timing: CollapseTiming;
   folded_replies: FoldedReplies;
@@ -24,7 +22,6 @@ export type ClientPreferenceSnapshot = SettingsVersionWire & {value: Values};
 const defaults: ComposerKeys = {submit_key: "enter", busy_submit: "queue"};
 const isDesktopCarrier = typeof globalThis !== "undefined" && typeof (globalThis as {__RSI_DESKTOP_INVOKE__?: unknown}).__RSI_DESKTOP_INVOKE__ === "function";
 export const defaultDisplayPreferences: DisplayPreferences = {
-  default_permission: "workspace-write",
   transcript_view: isDesktopCarrier ? "standard" : "detailed",
   collapse_timing: "completion",
   folded_replies: "all",

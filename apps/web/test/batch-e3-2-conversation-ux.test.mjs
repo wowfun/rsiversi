@@ -311,10 +311,12 @@ class FakeElement {
     this.dispatchEvent({ type: "close", target: this });
   }
   showPopover() {
+    this.onbeforetoggle?.({newState:"open"});
     this._popoverOpen = true;
     this.hidden = false;
   }
   hidePopover() {
+    this.onbeforetoggle?.({newState:"closed"});
     this._popoverOpen = false;
     this.hidden = true;
   }
@@ -707,7 +709,6 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
     viewMode: "chat",
     cwd: "/workspace/rsiversi",
     location: { kind: "ssh", target: "devbox" },
-    sandboxMode: "workspace-write",
     workspacePluginCount: 2,
     activeSessionRunning: true,
     foldMode: "standard",
@@ -744,6 +745,14 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.match(panel.panel.textContent, /SSH devbox/);
   assert.match(panel.panel.textContent, /~64K \/ 128K \(50%\)/);
   assert.match(panel.panel.textContent, /2\/2 MCP servers ready \(7 tools\)/);
+
+  const mode = panel.panel.querySelector('[data-session-sandbox]');
+  const close = panel.panel.querySelector('[data-action="close-session-panel"]');
+  panel.setSandbox("workspace-write");
+  assert.equal(mode.dataset.sessionSandbox, "workspace-write");
+  panel.setSandbox("read-only");
+  assert.equal(mode.dataset.sessionSandbox, "read-only");
+  assert.equal(panel.panel.querySelector('[data-action="close-session-panel"]'), close);
 
   // Click Verbose fold switcher
   const verboseBtn = panel.panel.querySelector('[data-fold-mode="verbose"]');
@@ -803,7 +812,7 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
     onSelectSubagent: id => opened.push(id), onSelectFoldMode() {}});
   doc.body.append(panel.panel);
   const view = {sessionId: "parent", viewMode: "chat", cwd: "/", location: {kind: "local"},
-    sandboxMode: "", workspacePluginCount: 0, activeSessionRunning: false, foldMode: "standard",
+    workspacePluginCount: 0, activeSessionRunning: false, foldMode: "standard",
     telemetry: {sessionId: "parent", subagents: {byParent: new Map([["parent", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1}}};
   panel.update(view, 1600, 700);
   const row = panel.panel.querySelector("li");
@@ -840,7 +849,7 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
     ["parent", [{sessionId:"agent",taskName:"Reviewer",status:"running"}]],
   ])};
   const data = {sessionId:"parent", viewMode:"chat", foldMode:"standard", activeSessionRunning:false,
-    location:{kind:"local"}, cwd:"/", sandboxMode:"", workspacePluginCount:0, telemetry:{sessionId:"parent",subagents:agents}};
+    location:{kind:"local"}, cwd:"/", workspacePluginCount:0, telemetry:{sessionId:"parent",subagents:agents}};
   const tasks = Array.from({length:16}, (_,i) => ({id:i+1,subject:"Inspect " + i,
     status:i ? "pending" : "in_progress",owner:i ? undefined : "agent"}));
   panel.update(data,1600,700);
@@ -871,7 +880,7 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
     ["parent", [{sessionId: "review", taskName: "Review", status: "idle"}]],
   ])};
   const view = {sessionId: "parent", viewMode: "chat", foldMode: "standard", activeSessionRunning: false,
-    location: {kind: "local"}, cwd: "/", sandboxMode: "", workspacePluginCount: 0, telemetry: {sessionId: "parent", subagents}};
+    location: {kind: "local"}, cwd: "/", workspacePluginCount: 0, telemetry: {sessionId: "parent", subagents}};
   panel.update(view, 1600, 700);
   const row = panel.panel.querySelector("li");
   assert.equal(panel.panel.querySelectorAll("li").length, 1);
@@ -1268,23 +1277,46 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   assert.deepEqual(picked, [{ deployment: "ds", model: "deepseek-chat" }]);
   picker.dispose();
 
-  // PermissionPresets risk confirmation dialog
   const applied = [];
-  const perms = createPermissionPresets({ doc, onApply: (sandbox, reqApproval) => applied.push({ sandbox, reqApproval }) });
-  perms.selectPreset("read-only");
-  assert.deepEqual(applied, [{ sandbox: "read-only", reqApproval: true }]);
-  assert.equal(perms.riskDialog.open, false);
-
-  perms.selectPreset("danger-full-access");
-  assert.equal(perms.riskDialog.open, true);
-  assert.equal(applied.length, 1, "high-risk preset must wait for explicit dialog confirmation");
-  perms.riskDialog.close("cancel");
-  assert.equal(applied.length, 1, "cancelling risk dialog must leave sandbox unchanged");
-
-  perms.selectPreset("danger-full-access");
-  assert.equal(perms.riskDialog.open, true);
-  perms.riskDialog.close("confirm");
-  assert.deepEqual(applied.at(-1), { sandbox: "danger-full-access", reqApproval: false });
+  const perms = createPermissionPresets(doc, async (mode, revision) => {
+    applied.push({mode, revision});
+    return true;
+  });
+  doc.body.append(perms.button, perms.menu);
+  assert(perms.button.hidden);
+  const revision = {kind:"draft",revision:3};
+  let current = {value:{preset:null,sandbox:"workspace-write",approval:"ask"},revision};
+  const session = {permission:{getSnapshot:() => current},owner:{getSnapshot:() => true}, requestOwner() {}};
+  perms.bind(session);
+  const full = () => {
+    assert.equal(perms.menu.childElementCount, 0);
+    perms.menu.showPopover();
+    perms.menu.children[2].click();
+  };
+  const dialog = () => doc.body.querySelector(".rsi-risk-dialog");
+  full();
+  assert(dialog().open);
+  assert.equal(applied.length, 0, "wait for explicit confirmation");
+  dialog().close("cancel");
+  assert.equal(applied.length, 0);
+  full();
+  current = {...current,revision:{kind:"draft",revision:4}};
+  perms.bind(session);
+  assert(!dialog(), "a new revision cancels an unconfirmed request");
+  assert.equal(applied.length, 0);
+  full();
+  const previous = dialog();
+  perms.bind(undefined);
+  previous.close("confirm");
+  assert.equal(applied.length, 0, "a dismissed Session cannot apply a decision");
+  perms.bind(session);
+  full();
+  dialog().close("confirm");
+  assert.deepEqual(applied, [{mode:"danger-full-access",revision:current.revision}]);
+  assert.equal(perms.button.dataset.permission,"workspace-write","no optimistic elevation");
+  assert(perms.button.disabled);
+  perms.bind({permission:{getSnapshot:() => null},owner:session.owner});
+  assert(perms.button.hidden);
   perms.dispose();
 });
 

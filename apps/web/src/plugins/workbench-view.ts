@@ -74,7 +74,7 @@ import {
   truncateDockTabTitle,
   type RightDockTab,
 } from "../kernel/dockkit.ts";
-import { deviceLocale, localeStore, sandboxLabels, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
+import { deviceLocale, localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
 import { SlotRegistry, type RegisteredSlotContribution } from "../kernel/slots.ts";
@@ -83,7 +83,6 @@ import {
   WorkbenchController,
   type BrowserExportWritable,
   type ConversationEntry,
-  type SandboxMode,
   type WorkbenchModelState,
   type WorkspaceItem,
 } from "../models/session-store.ts";
@@ -339,13 +338,6 @@ export function mountWorkbenchApp(
   attachBtn.dataset.action = "attach-file";
   attachBtn.addEventListener("click", () => fileInput.click());
 
-  const sandboxSelect = doc.createElement("select");
-  sandboxSelect.className = "rsi-select";
-  sandboxSelect.addEventListener("change", () => {
-    const val = sandboxSelect.value as SandboxMode;
-    controller.store.setState(s => ({ ...s, sandboxMode: val }));
-  });
-
   let effortModel: ModelRefWire | undefined;
   const effortSelect = doc.createElement("select");
   effortSelect.className = "rsi-select";
@@ -470,18 +462,13 @@ export function mountWorkbenchApp(
     prev.dispose();
   };
 
-  const permissionPresets = createPermissionPresets({
-    doc,
-    onApply: sandbox => {
-      sandboxSelect.value = sandbox;
-      controller.store.setState(s => ({ ...s, sandboxMode: sandbox }));
-      syncStagePanels();
-    },
-  });
+  const permissionPresets = createPermissionPresets(doc, (mode, revision) =>
+    controller.executeSessionCommand("rsi.permission.select", mode, revision));
 
   leftComposerActions.append(
     attachBtn,
-    sandboxSelect,
+    permissionPresets.button,
+    permissionPresets.menu,
     composerPluginOutlet,
     fileInput,
   );
@@ -683,20 +670,12 @@ export function mountWorkbenchApp(
       controller.removeStagedReference(ref);
       updateSendButton();
     },
+    canSelectPermission: () => !permissionPresets.button.hidden && !permissionPresets.button.disabled,
     onExecuteBuiltinCommand: builtin => {
       if (builtin === "model") {
-        if (modelButton.popoverTargetElement) {
-          try {
-            modelMenu.showPopover();
-          } catch {
-            modelButton.click();
-          }
-        } else {
-          modelButton.click();
-        }
+        modelButton.click();
       } else if (builtin === "permission") {
-        permissionPresets.sync(controller.store.getSnapshot().sandboxMode);
-        permissionPresets.openMenu();
+        permissionPresets.button.click();
       } else if (builtin === "compact") {
         void controller.compactActiveSession();
       } else if (builtin === "clear") {
@@ -769,7 +748,6 @@ export function mountWorkbenchApp(
           viewMode: state.viewMode,
           cwd,
           location,
-          sandboxMode: state.sandboxMode,
           workspacePluginCount: state.mountedWorkspacePlugins.length,
           activeSessionRunning: state.activeSessionRunning,
           foldMode: controller.preferences.displayStore.getSnapshot().transcript_view,
@@ -1427,6 +1405,10 @@ export function mountWorkbenchApp(
   }, (enabled, revision) => controller.executeSessionCommand("rsi.team.mode", enabled, revision));
   modelMenu.append(teamMode.element);
   let observations: SessionObservations | undefined;
+  function updatePermission() {
+    permissionPresets.bind(observations);
+    sessionPanel.setSandbox(observations?.permission.getSnapshot()?.value.sandbox ?? "");
+  }
   function updateTeam() {
     teamMode.bind(observations);
     const board = observations?.team.getSnapshot()?.value;
@@ -1486,11 +1468,17 @@ export function mountWorkbenchApp(
         const stopJobs = observations.jobs.subscribe(updateJobCount);
         const stopPlan = observations.plan.subscribe(updatePlanMode);
         const stopTeam = observations.team.subscribe(updateTeam);
-        const stopOwner = observations.owner.subscribe(() => { updatePlanMode(); teamMode.bind(observations); });
-        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopTeam(); stopOwner(); };
+        const stopPermission = observations.permission.subscribe(updatePermission);
+        const stopOwner = observations.owner.subscribe(() => {
+          updatePlanMode();
+          teamMode.bind(observations);
+          permissionPresets.bind(observations);
+        });
+        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopTeam(); stopPermission(); stopOwner(); };
       } else unsubscribeObservations = undefined;
       updatePlanMode();
       updateTeam();
+      updatePermission();
     }
     return observations;
   }
@@ -1724,22 +1712,11 @@ export function mountWorkbenchApp(
     sessionPanel.setFoldMode(controller.preferences.displayStore.getSnapshot().transcript_view);
   });
   const renderComposerLabels = () => {
-    const state = controller.store.getSnapshot();
     autocompleteBox.setAttribute("aria-label", t("composer.fileSuggestions"));
     promptInput.placeholder = t("composer.placeholder");
     promptInput.setAttribute("aria-label", t("composer.input"));
-    sandboxSelect.setAttribute("aria-label", t("composer.permissions"));
     stopBtn.textContent = t("composer.cancel");
     renderSubmission();
-
-    sandboxSelect.replaceChildren();
-    for (const [val, key] of Object.entries(sandboxLabels)) {
-      const opt = doc.createElement("option");
-      opt.value = val;
-      opt.textContent = t(key);
-      opt.selected = state.sandboxMode === val;
-      sandboxSelect.appendChild(opt);
-    }
   };
 
   const renderModelOptions = (open = modelMenu.matches(":popover-open")) => {
@@ -2744,13 +2721,10 @@ export function mountWorkbenchApp(
   let readPane: {
     tab: "files" | "tasks" | "terminal"; sessionId: string | null; locale: LocaleCode;
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
+    syncFiles?: () => void;
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number }; focusFiles?: () => void;
   } | undefined;
   let syncSecondaryFiles: (() => void) | undefined;
-  function syncFiles() {
-    if (readPane?.tab === "files") readPane.sync?.();
-    syncSecondaryFiles?.();
-  }
   function closeAndForgetBrowserTab(id: string) {
     const entry = mountedBrowsers.get(id);
     if (entry) {
@@ -3051,11 +3025,11 @@ export function mountWorkbenchApp(
         container,
         dummyClose,
         controller,
-        state.activeSessionId,
+        observationsFor(state.activeSessionId)!,
         fileTransfers,
         localLauncher,
       );
-      syncSecondaryFiles = filesPane.sync;
+      syncSecondaryFiles = filesPane.syncFiles;
       secondaryDispose = () => {
         syncSecondaryFiles = undefined;
         filesPane.dispose();
@@ -3253,7 +3227,7 @@ export function mountWorkbenchApp(
             content,
             closeBtn,
             controller,
-            sessionId,
+            observationsFor(sessionId)!,
             fileTransfers,
             localLauncher,
             fileOnMount,
@@ -3436,10 +3410,6 @@ export function mountWorkbenchApp(
     if (next.lastTerminalTurn && (sessionChanged ? !sessionPanel.isOpen() : next.lastTerminalTurn !== prevModel.lastTerminalTurn)) {
       void refreshActiveTelemetry();
     }
-    if (next.sandboxMode !== prevModel.sandboxMode) {
-      sandboxSelect.value = next.sandboxMode;
-      permissionPresets.sync(next.sandboxMode);
-    }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
         next.turnModelOverride !== prevModel.turnModelOverride) {
@@ -3487,9 +3457,10 @@ export function mountWorkbenchApp(
     if (next.historyLoaded && (sessionChanged || !prevModel.historyLoaded)) {
       if (tab === "review" || splitReview) void controller.loadDiffReview();
     }
-    if (!sessionChanged && (next.sandboxMode !== prevModel.sandboxMode ||
-      (next.connected && !prevModel.connected) || (next.historyLoaded && !prevModel.historyLoaded))) {
-      syncFiles();
+    if (!sessionChanged && (next.connected !== prevModel.connected ||
+        (next.historyLoaded && !prevModel.historyLoaded))) {
+      readPane?.syncFiles?.();
+      syncSecondaryFiles?.();
     }
     const reviewChanged = next.reviewStatus !== prevModel.reviewStatus || next.reviewFiles !== prevModel.reviewFiles ||
       next.reviewFile !== prevModel.reviewFile || next.reviewHunks !== prevModel.reviewHunks;
@@ -3522,7 +3493,6 @@ export function mountWorkbenchApp(
       sessionChanged ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.activeWorkspace !== prevModel.activeWorkspace ||
-      next.sandboxMode !== prevModel.sandboxMode ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
       next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins ||
       next.viewMode !== prevModel.viewMode

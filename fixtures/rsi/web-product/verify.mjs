@@ -115,9 +115,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await page.locator('button[data-action="new-session"]').click();
     await page.getByRole('combobox', {name:'Choose workspace', exact:true}).waitFor();
 
-    for (const mode of ['read-only', 'danger-full-access', 'workspace-write', '']) {
-      await page.locator('select[aria-label="Sandbox Mode"]').selectOption(mode);
-    }
+    const access = page.locator('[data-action=permission-options]');
+    await access.waitFor();
+    const initial = await access.getAttribute('data-permission');
+    await access.click();
+    await waitUntil(() => access.isDisabled(), 'a registered device cannot change owner permissions');
+    assert.equal(await access.getAttribute('data-permission'),initial);
+    assert.equal(await page.locator('.rsi-permission-menu').isVisible(),false);
 
     await page.locator('input[type="file"]').setInputFiles({
       name: 'notes.txt',

@@ -1,3 +1,4 @@
+import type { PermissionPolicy } from "./setup-store.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
@@ -38,9 +39,17 @@ export interface TeamSummary {
 }
 export interface ProjectedTeam {value: TeamSummary; revision: CommandRevisionWire}
 
+export interface ProjectedPermission {value: PermissionPolicy; revision: CommandRevisionWire}
+
+type Projection<Producer, Value> = {producer: Producer; content:{kind:string; value?:Value | null}};
 type ProjectionFrame = {
   cursor: {kind:"draft"; revision:number} | {kind:"durable"; control_seq:number; fact_seq:number};
-  entries: {producer: string; content: {kind: string; value?: {enabled?: boolean; goal?: SessionGoal | null} & Partial<TeamSummary>}}[];
+  entries: (
+    | Projection<"rsi.permission.view", PermissionPolicy>
+    | Projection<"rsi.team.view", TeamSummary>
+    | Projection<"rsi.goal.view", {goal?:SessionGoal | null}>
+    | Projection<"rsi.plan-policy.view", {enabled:boolean}>
+  )[];
 };
 type Frame = {source:"projections";body:ProjectionFrame;stopped?:false}
   | {source:"background_jobs";body:Job[];stopped?:false}
@@ -51,6 +60,7 @@ export function observeSession(mux: MuxClient, target: string) {
   const plan = createStore<CommandRevisionWire | null>(null);
   const goal = createStore<ProjectedGoal | null>(null);
   const team = createStore<ProjectedTeam | null>(null);
+  const permission = createStore<ProjectedPermission | null>(null);
   const owner = createStore<boolean | null>(null);
   let ownerRead: AbortController | undefined;
   let scope: Scope = null;
@@ -60,6 +70,7 @@ export function observeSession(mux: MuxClient, target: string) {
     plan.setState(null);
     goal.setState(null);
     team.setState(null);
+    permission.setState(null);
   }
   function disconnect() {
     unsubscribe?.();
@@ -101,13 +112,18 @@ export function observeSession(mux: MuxClient, target: string) {
               }
               const {cursor, entries} = frame.body;
               const revision: CommandRevisionWire = cursor.kind === "draft" ? cursor : {kind:"durable", control_seq:cursor.control_seq};
+              const access = entries.find(item => item.producer === "rsi.permission.view")?.content;
+              if (access?.kind !== "value" || !access.value) permission.setState(null);
+              else if (!sameCommandRevision(permission.getSnapshot()?.revision ?? null, revision)) {
+                permission.setState({value:access.value, revision});
+              }
               const planEntry = entries.find(item => item.producer === "rsi.plan-policy.view");
               const nextPlan = planEntry?.content.kind === "value" && planEntry.content.value?.enabled ? revision : null;
               if (!sameCommandRevision(plan.getSnapshot(), nextPlan)) plan.setState(nextPlan);
               const board = entries.find(item => item.producer === "rsi.team.view")?.content;
               if (board?.kind !== "value" || !board.value) team.setState(null);
               else if (!sameCommandRevision(team.getSnapshot()?.revision ?? null, revision)) {
-                team.setState({value:board.value as TeamSummary, revision});
+                team.setState({value:board.value, revision});
               }
               const goalEntry = entries.find(item => item.producer === "rsi.goal.view");
               const value = goalEntry?.content.kind === "value" ? goalEntry.content.value?.goal : null;
@@ -129,7 +145,7 @@ export function observeSession(mux: MuxClient, target: string) {
       );
     } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
   }
-  return {target, jobs, plan, goal, team, owner, requestOwner, retry: connect, dispose: disconnect,
+  return {target, jobs, plan, goal, team, permission, owner, requestOwner, retry: connect, dispose: disconnect,
     setScope(next: Scope) {
       if (next === scope) return;
       scope = next;

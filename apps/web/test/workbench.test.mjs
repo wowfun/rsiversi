@@ -451,7 +451,7 @@ test("GovernedModuleLoader boots fresh documents without reload and triggers rel
   assert.equal(loader.state.getSnapshot().reloadRequired, true);
 });
 
-test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRef submit, idempotent retry, multi-question answers, and feedback conflict reconciliation", async () => {
+test("WorkbenchController keeps Session permissions, selection fencing, FileRef submit, idempotent retry, multi-question answers, and feedback conflict reconciliation", async () => {
   const calls = [];
   let submitOutcomeMode = "ok";
   let feedbackOutcomeMode = "saved";
@@ -574,7 +574,6 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
   };
 
   const controller = new WorkbenchController(fakeMux);
-  assert.equal(controller.store.getSnapshot().sandboxMode, "");
 
   // 1. Workspace records + WorkspaceKey SHA-256
   await controller.refreshWorkspaces();
@@ -626,7 +625,7 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
 
   // 4. FileRef attachment + outcome_unknown idempotent messageId reuse!
   const override = {model:{deployment:"fixture",model:"first"},reasoning_effort:"high"};
-  controller.store.setState(s => ({...s, sandboxMode: "workspace-write", turnModelOverride:override}));
+  controller.store.setState(s => ({...s, turnModelOverride:override}));
   controller.store.getSnapshot().draft.media.setState({files: [{ id: "file_123", name: "spec.md", bytes: 512 }], uploading: 0});
   submitOutcomeMode = "unknown";
   const sub1 = await controller.submitPrompt("  Review attached spec\n", "steer");
@@ -637,11 +636,11 @@ test("WorkbenchController enforces kebab-case sandbox, selection fencing, FileRe
     { kind: "text", text: "  Review attached spec\n" },
     { kind: "file", file: { id: "file_123", name: "spec.md", bytes: 512 } },
   ]);
-  assert.equal(firstSubmitCall.payload.input.sandbox, "workspace-write");
+  assert.equal(firstSubmitCall.payload.input.sandbox, null, "submissions defer to the saved Session policy");
 
   submitOutcomeMode = "ok";
   const next = {model:{deployment:"fixture",model:"second"},reasoning_effort:null};
-  controller.store.setState(s => ({...s, sandboxMode:"read-only", turnModelOverride:next}));
+  controller.store.setState(s => ({...s, turnModelOverride:next}));
   const sub2 = await controller.submitPrompt("  Review attached spec\n");
   assert.equal(sub2.restoreText, undefined);
   const secondSubmitCall = calls.findLast(c => c.path.includes("session/submit"));

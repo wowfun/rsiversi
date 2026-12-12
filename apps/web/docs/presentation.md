@@ -198,6 +198,17 @@ tabs, including plugin tabs. Escape returns focus to the button. Opening
 an inspector moves focus inside it and closing it returns focus to the button.
 At 390 pixels the idle composer keeps attachment,
 the selected permission mode, model selection and Send on one row.
+The permission control and the installed `/permission` suggestion share one
+chooser for the current [Session policy](../../../crates/rsi-agent/permission/README.md).
+The control appears only with the Session projection. The menu creates
+its options on open. An unavailable chooser leaves the slash input intact.
+A non-owner can inspect the effective sandbox. An owner changes it at the displayed revision. Full
+access requires explicit confirmation with Cancel focused. Escape, a different
+Session or a replacement of the displayed revision cancels a pending choice. The displayed
+mode, Session panel and workspace editing controls share the saved projection.
+A permission update preserves the panel's other controls and keyboard focus.
+Submissions leave the sandbox override unset so the Host applies the current
+policy. An attached terminal reports its own OS sandbox independently.
 The composer follows the [profile submission preferences](../../../crates/rsi/client-preferences/README.md).
 The workbench displays an optimistic message while submission is in flight.
 It takes turn activity from the Host's history and live observations. A rejected
@@ -491,6 +502,9 @@ reopening re-reads fresh bytes from the Host, and image previews revoke their
 object URLs on load, error, or unload. A direct file preview watches its file
 without opening a workspace tree. Opening the navigator adds observation of
 the root and expanded directories. Unrelated changes leave the preview alone.
+Permission changes update the file actions without reopening previews or
+reattaching watches. File creation is unavailable while disconnected.
+On reconnect the pane resumes observation of the open paths.
 Background refresh keeps the existing rows visible without a loading message.
 Directories exceeding 160 loaded entries
 virtualize their visible rows. A preview can
@@ -750,6 +764,13 @@ its draft and open inspector. The sidebar Settings action and keyboard shortcut 
 (language, appearance, font size), Chat experience (default session permission,
 work details, collapse timing, folded replies, and performance/usage detail),
 and Interaction and shortcuts (composer submission keys and device shortcuts).
+Default permission edits the versioned `rsi.agent.permission_default`
+setting for future Sessions. A Full access confirmation explicitly names
+that scope. An existing draft or conversation retains its own policy.
+The chooser shows the accepted Host value. A conflicting update or a lost
+reply triggers one read of the current setting, never a second write. A lost
+reply remains unconfirmed. A read-only refusal explains the missing access.
+Neither permission choice enters browser storage.
 The unauthenticated launcher shell detects `en` and `zh-CN` from browser
 language preferences.
 All connected windows adopt an accepted language, theme or typography edit.
@@ -879,7 +900,7 @@ viewport rows even across `3,000` sessions), preserving deterministic
 `sessionId` ascending tie-break) and auto-paging on scroll with `limit: 256`.
 
 The composer integrates unified `/` slash commands (session commands plus
-built-in `/model`, `/permission`, `/compact`, `/clear` with leading claim
+the installed `/permission` picker and built-in `/model`, `/compact`, `/clear` with leading claim
 pills), `@file`/`@dir` (with `Tab` folder drilling and breadcrumb header),
 `@session` (capturing durable `FrozenReference` pills submitted as
 `{ kind: "reference", reference }`), and `$skill` triggers (with IME

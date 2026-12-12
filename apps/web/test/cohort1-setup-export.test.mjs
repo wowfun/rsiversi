@@ -25,6 +25,44 @@ import {
   supplementDiscoveredModel,
 } from "../src/models/setup-store.ts";
 
+test("permission edits share the model revision, reconcile conflicts and lost replies once, and distinguish refusal", async () => {
+  const model = {deployment:"alpha", model:"chat"};
+  const full = {preset:"danger-full-access", sandbox:"danger-full-access", approval:"never"};
+  for (const [code, outcome, key, expectedReads] of [
+    ["ok", "confirmed", "saved", 1],
+    ["conflict", "failed", "changed", 2],
+    ["outcome_unknown", "unknown", "unconfirmed", 2],
+    ["read_only", "failed", "unavailable", 1],
+  ]) {
+    let reads = 0;
+    const writes = [];
+    const snapshot = revision => ({
+      scope_id:"user", revision, value:{
+        default_model:model, default_reasoning_effort:"high", sandbox:"workspace-write",
+        permission_default: revision === 1 ? null : code === "conflict"
+          ? {preset:"read-only", sandbox:"read-only", approval:"ask"} : full,
+      },
+    });
+    const setup = new SetupController({async call(path, input) {
+      if (path.endsWith("/settings/read/1/read")) return snapshot(++reads);
+      writes.push(input);
+      if (code === "ok") return snapshot(2);
+      throw new MuxCallError(code === "outcome_unknown" ? code : "domain", "unavailable", {code});
+    }});
+    await setup.refreshAgentDefaults();
+    const receipt = await setup.setDefaultPermission("danger-full-access");
+    assert.deepEqual(receipt, {operation:"default-permission", outcome, message:["settings.permission." + key]});
+    assert.deepEqual(writes, [{namespace:"rsi.agent", expected:{scope_id:"user", revision:1}, fields:{permission_default:full}}]);
+    assert.equal(reads, expectedReads);
+    const state = setup.store.getSnapshot();
+    assert.equal(state.defaultPermission, code === "read_only" ? "workspace-write"
+      : code === "conflict" ? "read-only" : "danger-full-access");
+    assert.deepEqual(state.defaultModel, model);
+    assert.equal(state.defaultReasoningEffort, "high");
+    assert.equal(state.busyOperation, null);
+  }
+});
+
 test("model choices follow the last catalog page and obsolete reads cannot replace newer choices", async () => {
   const models = Array.from({length:4097}, (_,i) => ({deployment:"lab",model:String(i).padStart(4,"0")}));
   const held = Promise.withResolvers();

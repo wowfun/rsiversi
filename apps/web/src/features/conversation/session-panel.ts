@@ -37,7 +37,6 @@ export interface SessionPanelViewData {
   viewMode: "chat" | "trajectory";
   cwd: string;
   location: WorkspaceLocation;
-  sandboxMode: SandboxMode;
   workspacePluginCount: number;
   activeSessionRunning: boolean;
   foldMode: TranscriptViewMode;
@@ -137,6 +136,7 @@ export interface SessionPanelController {
   isOpen(): boolean;
   getLayoutMode(): "closed" | "docked" | "overlay";
   setFoldMode(mode: TranscriptViewMode): void;
+  setSandbox(mode: SandboxMode): void;
   setTeam(target: string | undefined, board?: TeamSummary): void;
   update(data: SessionPanelViewData, stageWidth: number, readingWidth: number): void;
   dispose(): void;
@@ -173,7 +173,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     viewMode: "chat",
     cwd: "/",
     location: { kind: "local" },
-    sandboxMode: "",
     workspacePluginCount: 0,
     activeSessionRunning: false,
     foldMode: "standard",
@@ -195,6 +194,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   panel.className = "rsi-session-panel";
   panel.dataset.sessionPanel = "true";
   panel.hidden = true;
+
+  const sandboxVal = doc.createElement("span");
+  sandboxVal.className = "rsi-session-panel-val";
+  sandboxVal.dataset.sessionSandbox = "default";
+  let sandboxMode: SandboxMode = "";
 
   const sharedTasks = createSharedTasks(doc);
   let teamSession: string | undefined;
@@ -362,10 +366,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const sandboxLabel = doc.createElement("span");
     sandboxLabel.className = "rsi-session-panel-key";
     sandboxLabel.textContent = t("sessionPanel.sandbox");
-    const sandboxVal = doc.createElement("span");
-    sandboxVal.className = "rsi-session-panel-val";
-    sandboxVal.dataset.sessionSandbox = lastData.sandboxMode || "default";
-    sandboxVal.textContent = t(sandboxLabels[lastData.sandboxMode]);
+    sandboxVal.textContent = t(sandboxLabels[sandboxMode]);
     sandboxRow.append(sandboxLabel, sandboxVal);
 
     envSection.append(cwdRow, targetRow, sandboxRow);
@@ -549,6 +550,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     isOpen: () => layoutMode !== "closed",
     getLayoutMode: () => layoutMode,
     setFoldMode,
+    setSandbox(mode) {
+      if (mode === sandboxMode) return;
+      sandboxMode = mode;
+      sandboxVal.dataset.sessionSandbox = mode || "default";
+      sandboxVal.textContent = t(sandboxLabels[mode]);
+    },
     setTeam(target, next) {
       if (teamSession === target && board === next) return;
       teamSession = target;

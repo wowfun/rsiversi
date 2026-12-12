@@ -774,7 +774,6 @@ test("SessionPanel.setFoldMode updates buttons in-place preserving element ident
       viewMode: "chat",
       cwd: "/repo",
       location: { kind: "local" },
-      sandboxMode: "",
       workspacePluginCount: 0,
       activeSessionRunning: false,
       foldMode: "standard",

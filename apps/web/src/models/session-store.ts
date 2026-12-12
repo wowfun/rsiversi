@@ -24,6 +24,7 @@ import {
   type AgentPresetRow,
   type LanguageModelDescriptionWire,
   type ModelSelectionWire,
+  type PermissionMode,
 } from "./setup-store.ts";
 import { Vt100Screen } from "../features/terminal/vt100.ts";
 import type { SubagentCatalog } from "../features/conversation/session-activity.ts";
@@ -370,7 +371,7 @@ export interface BrowserExportWritable {
   abort(reason?: unknown): Promise<void>;
 }
 
-export type SandboxMode = "" | "read-only" | "workspace-write" | "danger-full-access";
+export type SandboxMode = "" | PermissionMode;
 
 export interface TerminalShellOption {
   id: string;
@@ -419,7 +420,6 @@ export interface WorkbenchModelState {
   activeSessionRunning: boolean;
   lastTerminalTurn?: string;
   viewMode: "chat" | "trajectory";
-  sandboxMode: SandboxMode;
   sessionModelSelection: ModelSelectionWire | null;
   sessionModelUnavailableReason: string | null;
   turnModelOverride: ModelSelectionWire | null;
@@ -827,7 +827,6 @@ export class WorkbenchController {
     historyLoaded: false,
     activeSessionRunning: false,
     viewMode: "chat",
-    sandboxMode: "",
     sessionModelSelection: null,
     sessionModelUnavailableReason: null,
     turnModelOverride: null,
@@ -2472,7 +2471,7 @@ export class WorkbenchController {
       input = {
         origin: "user", delivery, message_id: `msg_${this.#clientMessageTag}_${++this.#nextMessageSeq}`, content,
         model: override?.model ?? null, reasoning_effort: override?.reasoning_effort ?? null,
-        sandbox: snap.sandboxMode || null,
+        sandbox: null,
       };
     }
 
@@ -3182,7 +3181,7 @@ export class WorkbenchController {
               id: string;
               controller?: string | null;
               controller_epoch: number;
-              sandbox?: SandboxMode;
+              sandbox: SandboxMode;
               size?: { rows: number; columns: number };
               phase?: { state?: "running" | "exited" | "failed" };
             };
@@ -3218,7 +3217,7 @@ export class WorkbenchController {
         shell: defaultShellId,
         title: options?.title?.trim() || null,
         phase: attached.terminal.phase?.state ?? "running",
-        sandbox: attached.terminal.sandbox ?? catalog?.sandbox ?? this.store.getSnapshot().sandboxMode,
+        sandbox: attached.terminal.sandbox,
         hasControl: attached.terminal.controller === undefined || attached.terminal.controller === attached.id,
         epoch: attached.terminal.controller_epoch,
         streamEpoch: attached.stream_epoch,

@@ -190,6 +190,7 @@ export interface RichComposerOptions {
   getStagedReferences: () => readonly FrozenReferenceWire[];
   onCaptureSessionReference: (sessionId: string, label: string) => Promise<void>;
   onRemoveStagedReference: (ref: FrozenReferenceWire) => void;
+  canSelectPermission: () => boolean;
   onExecuteBuiltinCommand: (builtin: "model" | "permission" | "compact" | "clear") => void;
   onExecuteBareCommand: (cmd: SessionCommandDescriptor, revision: CommandRevisionWire | null) => void;
   onEdited: () => void;
@@ -428,6 +429,10 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
 
     if (option.kind !== "command") return;
+    if (option.builtin === "permission" && !options.canSelectPermission()) {
+      close();
+      return;
+    }
     // Slash command
     replaceRange("", trigger);
     close();
@@ -601,17 +606,6 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         },
         {
           kind: "command",
-          id: "builtin-permission",
-          name: "permission",
-          description: t("composer.command.permission"),
-          inputKind: "none",
-          inputHint: "",
-          acceptsAttachments: false,
-          builtin: "permission",
-          revision: null,
-        },
-        {
-          kind: "command",
           id: "builtin-compact",
           name: "compact",
           description: t("composer.command.compact"),
@@ -637,6 +631,8 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       if (request.signal.aborted) return;
       const seen = new Set<string>();
       for (const cmd of hostResult.commands) {
+        const permission = cmd.id === "rsi.permission.select";
+        if (permission && !options.canSelectPermission()) continue;
         if (cmd.inputKind === "text" && !detected.leading) continue;
         if (lowerQuery && !cmd.name.toLowerCase().includes(lowerQuery) && !cmd.description.toLowerCase().includes(lowerQuery)) {
           continue;
@@ -646,7 +642,8 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
           kind: "command",
           id: cmd.id,
           name: cmd.name,
-          description: cmd.description,
+          description: permission ? t("composer.command.permission") : cmd.description,
+          builtin: permission ? "permission" : undefined,
           inputKind: cmd.inputKind,
           inputHint: cmd.inputHint,
           acceptsAttachments: cmd.acceptsAttachments,

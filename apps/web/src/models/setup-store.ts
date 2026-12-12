@@ -46,6 +46,19 @@ export const DEFAULT_ENDPOINT_BY_KIND: Record<ProviderKind, string> = {
   "openai-compatible": "",
 };
 
+export type PermissionMode = "read-only" | "workspace-write" | "danger-full-access";
+export interface PermissionPolicy {
+  preset: string | null;
+  sandbox: PermissionMode;
+  approval: "ask" | "never";
+}
+type AgentDefaults = SettingsVersionWire & {value: {
+  default_model?: ModelRefWire | null;
+  default_reasoning_effort?: string | null;
+  sandbox?: PermissionMode;
+  permission_default?: PermissionPolicy;
+}};
+
 export interface ModelRefWire {
   deployment: string;
   model: string;
@@ -184,6 +197,7 @@ export interface SetupModelState {
   configuredModels: ModelRefWire[];
   latestDescription: LanguageModelDescriptionWire | null;
   agentSettingsVersion: SettingsVersionWire | null;
+  defaultPermission: PermissionMode | null;
   defaultModel: ModelRefWire | null;
   defaultReasoningEffort: string | null;
   discoveryRequest: DiscoveryRequestWire | null;
@@ -303,6 +317,7 @@ export class SetupController {
     configuredModels: [],
     latestDescription: null,
     agentSettingsVersion: null,
+    defaultPermission: null,
     defaultModel: null,
     defaultReasoningEffort: null,
     discoveryRequest: null,
@@ -411,31 +426,27 @@ export class SetupController {
     return promise;
   }
 
+  #adoptAgentDefaults({scope_id, revision, value}: AgentDefaults): void {
+    const previous = this.store.getSnapshot().agentSettingsVersion;
+    if (previous?.scope_id === scope_id && previous.revision >= revision) return;
+    const model = value.default_model;
+    const defaultModel = model && typeof model.deployment === "string" && typeof model.model === "string"
+      ? model : null;
+    this.store.setState(s => ({
+      ...s,
+      agentSettingsVersion: {scope_id, revision},
+      defaultModel,
+      defaultReasoningEffort: typeof value.default_reasoning_effort === "string" ? value.default_reasoning_effort : null,
+      defaultPermission: value.permission_default?.sandbox ?? value.sandbox ?? null,
+    }));
+  }
+
   async refreshAgentDefaults(): Promise<void> {
     try {
-      const snap = await this.mux.call<{
-        scope_id?: string;
-        revision?: number;
-        value?: Record<string, unknown>;
-      }>(`/api/v2/${SETTINGS_API}/settings/read/1/read`, { namespace: "rsi.agent" });
-      if (snap && typeof snap.scope_id === "string" && typeof snap.revision === "number") {
-        const rawModel = snap.value?.default_model as Record<string, unknown> | null | undefined;
-        const defaultModel =
-          rawModel &&
-          typeof rawModel.deployment === "string" &&
-          typeof rawModel.model === "string"
-            ? { deployment: rawModel.deployment, model: rawModel.model }
-            : null;
-        const defaultReasoningEffort =
-          typeof snap.value?.default_reasoning_effort === "string"
-            ? snap.value.default_reasoning_effort
-            : null;
-        this.store.setState(s => ({
-          ...s,
-          agentSettingsVersion: { scope_id: snap.scope_id!, revision: snap.revision! },
-          defaultModel,
-          defaultReasoningEffort,
-        }));
+      const snap = await this.mux.call<AgentDefaults>(
+        `/api/v2/${SETTINGS_API}/settings/read/1/read`, {namespace:"rsi.agent"});
+      if (typeof snap?.scope_id === "string" && Number.isSafeInteger(snap.revision) && snap.value) {
+        this.#adoptAgentDefaults(snap);
       }
     } catch {
       // Optional settings surface when ungranted or absent.
@@ -864,68 +875,58 @@ export class SetupController {
     model: ModelRefWire | null,
     reasoningEffort: string | null,
   ): Promise<boolean> {
+    const receipt = await this.#writeAgentDefaults("default-model", {
+      default_model: model,
+      default_reasoning_effort: reasoningEffort,
+    }, model ? "settings.models.defaultSaved" : "settings.models.defaultCleared");
+    this.#pushReceipt(receipt.operation, receipt.outcome, receipt.message);
+    return receipt.outcome === "confirmed";
+  }
+
+  setDefaultPermission(mode: PermissionMode): Promise<SetupReceipt> {
+    return this.#writeAgentDefaults("default-permission", {
+      permission_default: {preset:mode, sandbox:mode, approval:mode === "danger-full-access" ? "never" : "ask"},
+    }, "settings.permission.saved");
+  }
+
+  async #writeAgentDefaults(
+    operation: "default-model" | "default-permission",
+    fields: AgentDefaults["value"],
+    success: string,
+  ): Promise<SetupReceipt> {
+    const unavailable = operation === "default-permission"
+      ? "settings.permission.unavailable" : "settings.models.defaultReadOnly";
     let expected = this.store.getSnapshot().agentSettingsVersion;
     if (!expected) {
       await this.refreshAgentDefaults();
       expected = this.store.getSnapshot().agentSettingsVersion;
     }
-    if (!expected) {
-      this.#pushReceipt(
-        "default-model",
-        "failed",
-        ["settings.models.defaultReadOnly"],
-      );
-      return false;
-    }
+    if (!expected) return {operation, outcome:"failed", message:[unavailable]};
 
-    this.store.setState(s => ({ ...s, busyOperation: "default-model", lastDiagnostic: null }));
+    this.store.setState(s => ({...s, busyOperation:operation, lastDiagnostic:null}));
     try {
-      const snap = await this.mux.call<{
-        scope_id: string;
-        revision: number;
-        value: Record<string, unknown>;
-      }>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
-        namespace: "rsi.agent",
-        expected,
-        fields: {
-          default_model: model,
-          default_reasoning_effort: reasoningEffort,
-        },
-      });
-      this.store.setState(s => ({
-        ...s,
-        agentSettingsVersion: { scope_id: snap.scope_id, revision: snap.revision },
-        defaultModel: model,
-        defaultReasoningEffort: reasoningEffort,
-      }));
-      this.#pushReceipt(
-        "default-model",
-        "confirmed",
-        model
-          ? ["settings.models.defaultSaved"]
-          : ["settings.models.defaultCleared"],
-      );
-      return true;
+      const snap = await this.mux.call<AgentDefaults>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
+        {namespace:"rsi.agent", expected, fields});
+      this.#adoptAgentDefaults(snap);
+      return {operation, outcome:"confirmed", message:[success]};
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
-        this.#pushReceipt(
-          "default-model",
-          "unknown",
-          ["settings.models.defaultUnconfirmed"],
-        );
-      } else {
-        if (err instanceof MuxCallError && err.kind === "domain") {
-          await this.refreshAgentDefaults();
-        }
-        this.#pushReceipt(
-          "default-model",
-          "failed",
-          String(err instanceof Error ? err.message : err),
-        );
+        await this.refreshAgentDefaults();
+        return {operation, outcome:"unknown", message:[operation === "default-permission"
+          ? "settings.permission.unconfirmed" : "settings.models.defaultUnconfirmed"]};
       }
-      return false;
+      const code = err instanceof MuxCallError && err.kind === "domain"
+        ? (err.detail as {code?:string} | null)?.code : undefined;
+      if (code === "read_only") return {operation, outcome:"failed", message:[unavailable]};
+      if (code === "conflict" || code === "concurrent_document_change" || code === "stale_registration") {
+        await this.refreshAgentDefaults();
+        if (operation === "default-permission") {
+          return {operation, outcome:"failed", message:["settings.permission.changed"]};
+        }
+      }
+      return {operation, outcome:"failed", message:err instanceof Error ? err.message : String(err)};
     } finally {
-      this.store.setState(s => ({ ...s, busyOperation: null }));
+      this.store.setState(s => ({...s, busyOperation:null}));
     }
   }
 }
