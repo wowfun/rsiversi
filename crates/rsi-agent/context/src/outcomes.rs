@@ -1000,7 +1000,7 @@ mod tests {
                 .unwrap(),
                 turn_id: Some(turn.clone()),
                 model: ModelRef::new("test", "model").unwrap(),
-                eligible_summary: false,
+                summary_view: crate::SummaryView::Ineligible,
                 purpose: rsi_agent_session_protocol::ModelPurpose::Conversation,
             },
         );

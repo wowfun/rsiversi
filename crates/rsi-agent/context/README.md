@@ -315,9 +315,11 @@ installed summary. That prior is an inductive proof: it is usable only after
 its own sources and prior were validated in this same replay/fork selection.
 A source binding describes the frozen Fact prefix at summary intent, not the
 latest source head at installation. Eligibility validates that complete prefix
-before the intent is recorded; subsequent summary Facts advance the source head
-without altering its bound prefix. Installation rechecks the projected view and
-shrink, while replay repeats the intent-time validation. Comparing the frozen
+before the intent is recorded. Starting the model advances the source head
+without changing the canonical view. Settlement reuses the verified view when
+only such bookkeeping followed the intent. Any intervening Fact that can change
+the view requires a fresh comparison before replacement. Installation always
+checks shrink, and replay performs the same intent-time validation. Comparing the frozen
 binding to the latest head would reject valid summaries of an active Turn.
 Transitive raw bindings are not copied into every descendant plan. Fully
 summarized completed Turns and their source metadata are released. The cold

@@ -1885,6 +1885,43 @@ fn active_turn_summary_keeps_its_frozen_source_prefix_as_summary_facts_advance()
 }
 
 #[test]
+fn intervening_input_invalidates_an_already_verified_summary() {
+    let (mut state, mut history, _) = history(None);
+    let mut bodies = model_bodies(
+        "current",
+        "summary",
+        ModelPurpose::ContextCompaction(Box::new(plan(&state))),
+        "Outdated checkpoint.",
+        None,
+        FinishReason::Stop,
+    );
+    let settlement = bodies.pop().unwrap();
+    append(&mut state, &mut history, bodies);
+    append(
+        &mut state,
+        &mut history,
+        vec![SessionFactBody::InputMessageClaimed {
+            turn_id: TurnId::new("current").unwrap(),
+            step_id: StepId::new("late-input").unwrap(),
+            source: InputMessageSource::RuntimeContext,
+            content: vec![AgentMessageContent::Text {
+                text: "Context entered after model start".into(),
+            }],
+        }],
+    );
+    let current = wire(&mut state);
+    assert!(current.contains("Context entered after model start"));
+    append(&mut state, &mut history, vec![settlement]);
+    let effect = EffectId::new("summary").unwrap();
+    assert!(!state.summary_installed(&effect));
+    assert_eq!(wire(&mut state), current);
+    let mut replay = cursor();
+    replay.ingest(ContextPage::Canonical(&history)).unwrap();
+    assert!(!replay.summary_installed(&effect));
+    assert_eq!(wire(&mut replay), current);
+}
+
+#[test]
 fn invalid_stale_and_unsupported_summaries_are_inert_without_becoming_assistant_text() {
     for mode in [
         "max_tokens",

@@ -183,11 +183,18 @@ struct ProjectedTurn {
     batches: outcomes::Batches,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum SummaryView {
+    Ineligible,
+    Verified,
+    Recheck,
+}
+
 #[derive(Debug)]
 struct PendingModel {
     binding_bytes: usize,
     purpose: rsi_agent_session_protocol::ModelPurpose,
-    eligible_summary: bool,
+    summary_view: SummaryView,
     model: rsi_ai_protocol::ModelRef,
     turn_id: Option<TurnId>,
 }
@@ -1063,22 +1070,20 @@ impl ContextFold {
             }
             SessionFactBody::ManualCompaction {
                 effect_id, event, ..
-            } => {
-                self.apply_manual_compaction(effect_id, event, seq)?;
-            }
+            } => return self.apply_manual_compaction(effect_id, event, seq),
             SessionFactBody::ModelIntent {
                 turn_id,
                 effect_id,
                 purpose,
                 snapshot,
                 ..
-            } => self.start_model(Some(turn_id), effect_id, purpose.clone(), snapshot)?,
+            } => return self.start_model(Some(turn_id), effect_id, purpose.clone(), snapshot),
             SessionFactBody::ModelAttemptSettled {
                 turn_id,
                 effect_id,
                 attempt,
                 purpose,
-            } => self.apply_attempt(Some(turn_id), effect_id, *purpose, seq, attempt)?,
+            } => return self.apply_attempt(Some(turn_id), effect_id, *purpose, seq, attempt),
             SessionFactBody::ToolCallsSuperseded { .. }
             | SessionFactBody::ToolIntent { .. }
             | SessionFactBody::ToolStarted { .. }
@@ -1120,9 +1125,18 @@ impl ContextFold {
             | SessionFactBody::ContextCompactionInstalled { .. }
             | SessionFactBody::ModelStarted { .. }
             | SessionFactBody::ImageIntent { .. }
-            | SessionFactBody::ImageStarted { .. } => {}
+            | SessionFactBody::ImageStarted { .. } => return Ok(()),
         }
+        self.invalidate_pending_views();
         Ok(())
+    }
+
+    fn invalidate_pending_views(&mut self) {
+        for pending in self.pending_models.values_mut() {
+            if matches!(pending.summary_view, SummaryView::Verified) {
+                pending.summary_view = SummaryView::Recheck;
+            }
+        }
     }
 
     fn set_step_prompt(&mut self, prompt: &rsi_agent_session_protocol::StepPrompt) -> Result<()> {
@@ -1147,11 +1161,13 @@ impl ContextFold {
         if let Some(turn) = turn_id {
             self.require_live_turn(turn)?;
         }
-        let eligible_summary = match &purpose {
-            rsi_agent_session_protocol::ModelPurpose::Conversation => false,
-            rsi_agent_session_protocol::ModelPurpose::ContextCompaction(plan) => {
-                self.summary_eligible(plan)
+        let summary_view = match &purpose {
+            rsi_agent_session_protocol::ModelPurpose::ContextCompaction(plan)
+                if self.summary_eligible(plan) =>
+            {
+                SummaryView::Verified
             }
+            _ => SummaryView::Ineligible,
         };
         let model =
             rsi_ai_protocol::ModelRef::new(snapshot.deployment_id.clone(), snapshot.model.clone())
@@ -1169,7 +1185,7 @@ impl ContextFold {
                 PendingModel {
                     binding_bytes: budget::weight(&(effect_id, &purpose, &model, turn_id))?,
                     purpose,
-                    eligible_summary,
+                    summary_view,
                     model,
                     turn_id: turn_id.cloned(),
                 },
@@ -1235,7 +1251,7 @@ impl ContextFold {
         }
         let conversation = purpose == rsi_agent_session_protocol::ModelEventPurpose::Conversation;
         let partial_owner = turn_id.filter(|_| conversation && attempt.retain_context());
-        if (!conversation && !active.eligible_summary)
+        if (!conversation && matches!(active.summary_view, SummaryView::Ineligible))
             || (partial_owner.is_none()
                 && matches!(
                     attempt.terminal(),
@@ -1244,6 +1260,8 @@ impl ContextFold {
         {
             return Ok(());
         }
+        // This settlement can change the input for other pending summaries.
+        self.invalidate_pending_views();
         match attempt.assemble() {
             Ok(output) => {
                 if output.finish_reason == rsi_ai_protocol::FinishReason::Cancelled {
@@ -1259,7 +1277,7 @@ impl ContextFold {
                     return Ok(());
                 }
 
-                self.finish_semantic(effect_id, &active.purpose, active.model, seq, &output)?;
+                self.finish_semantic(effect_id, active, seq, &output)?;
                 if !conversation {
                     return Ok(());
                 }

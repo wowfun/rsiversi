@@ -1,7 +1,7 @@
 //! Pure pressure planning, source binding and summary installation.
 
-use crate::TurnKey;
 use crate::pruning::{InteractionUnit, PruneMode};
+use crate::{PendingModel, SummaryView, TurnKey};
 fn selection_key(selection: &CompactionSelection) -> TurnKey {
     TurnKey::new(&selection.session, &selection.turn)
 }
@@ -1536,37 +1536,42 @@ impl ContextFold {
         }
     }
 
-    pub(crate) fn finish_semantic(
+    pub(super) fn finish_semantic(
         &mut self,
         effect: &EffectId,
-        purpose: &ModelPurpose,
-        model: ModelRef,
+        active: PendingModel,
         seq: u64,
         output: &LanguageOutput,
     ) -> Result<()> {
-        let ModelPurpose::ContextCompaction(plan) = purpose else {
-            return self.observe_conversation_usage(purpose, model, seq, output.usage);
+        let ModelPurpose::ContextCompaction(plan) = &active.purpose else {
+            return self.observe_conversation_usage(
+                &active.purpose,
+                active.model,
+                seq,
+                output.usage,
+            );
         };
         let Some(text) = summary_text(output, plan.maximum_text_bytes as usize) else {
             return Ok(());
         };
-        self.install_summary(effect, plan, self.source_session().clone(), seq, text)
+        self.install_summary(effect, plan, active.summary_view, seq, text)
     }
 
-    #[allow(clippy::too_many_lines)] // One replay transaction stages, checks shrink, and installs the exact summary and coordinates.
     fn install_summary(
         &mut self,
         effect: &EffectId,
         plan: &ContextCompactionPlan,
-        session: SessionId,
+        view: SummaryView,
         seq: u64,
         text: String,
     ) -> Result<()> {
-        let projected = self.projected_turns()?;
         let region = matches!(plan.trigger, CompactionTrigger::Region { .. });
-        let current = self.semantic_messages_from(&projected, region)?;
-        if view_digest(&current)?.0 != plan.view_sha256 {
-            return Ok(());
+        if matches!(view, SummaryView::Recheck) {
+            let projected = self.projected_turns()?;
+            let current = self.semantic_messages_from(&projected, region)?;
+            if view_digest(&current)?.0 != plan.view_sha256 {
+                return Ok(());
+            }
         }
         let in_turn = region && plan.prior.is_none();
         let checkpoint = in_turn.then(|| summary_message(&text)).transpose()?;
@@ -1586,7 +1591,7 @@ impl ContextFold {
         }
         self.commit_replacement(
             effect,
-            session,
+            self.source_session().clone(),
             seq,
             plan.through_seq,
             &plan.sources,
@@ -2017,12 +2022,11 @@ mod view_tests {
             maximum_output_tokens: 8192,
         };
         let effect = EffectId::new("summary").unwrap();
-        let session = plan.session.clone();
-        fold.install_summary(&effect, &plan, session.clone(), 2, "brief".into())
+        fold.install_summary(&effect, &plan, SummaryView::Recheck, 2, "brief".into())
             .unwrap();
         assert_eq!(fold.turns.len(), 2, "digest rejection is inert");
         plan.view_sha256 = digest;
-        fold.install_summary(&effect, &plan, session, 2, "brief".into())
+        fold.install_summary(&effect, &plan, SummaryView::Recheck, 2, "brief".into())
             .unwrap();
         assert_eq!(fold.turns.len(), 2);
         assert_eq!(fold.turns[1].messages.as_ptr(), pointer);
