@@ -6,6 +6,13 @@ import {
   shouldInitiateTitlebarDrag,
 } from "../src/kernel/desktop-bridge.ts";
 
+test("copying requires an actual clipboard write", async ctx => {
+  ctx.mock.getter(globalThis, "navigator", () => ({}));
+  const bridge = new DesktopBridgeClient();
+  assert.equal(bridge.isDesktop, false);
+  await assert.rejects(bridge.copyText("example"), TypeError);
+});
+
 function fakeElement(tagName, attrs = {}, parentNode = null) {
   const map = new Map(Object.entries(attrs));
   return {

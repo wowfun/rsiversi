@@ -276,8 +276,9 @@ edits one pending slot, withdraws a separate one and rereads the remaining
 message after document refresh before waking it. No unclaimed message can
 appear as a submitted transcript row.
 
-`--ui-alignment` copies a code block and pastes its text into the composer on
-a private Xvfb display, opens a child of the isolated workspace in the
+`--ui-alignment` waits for the code block's copy confirmation before
+pasting its text into the composer on a private Xvfb display. It also
+opens a child of the isolated workspace in the
 directory picker, and exercises seven viewport widths with all three theme
 choices through Settings. The viewport, composer bounds and send hit target
 are checked in each capture. The Xvfb screen must be at least 1920 pixels

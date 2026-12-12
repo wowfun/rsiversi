@@ -1,3 +1,4 @@
+import { copyButton } from "../features/conversation/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { renderPresentedFiles } from "../features/conversation/presented-files.ts";
 import { tabList } from "../primitives/tab-list.ts";
@@ -2001,8 +2002,8 @@ export function mountWorkbenchApp(
     tool?: ReturnType<typeof createToolDisclosure>;
     actions?: HTMLElement;
   };
-  const copyCode = (code: string) => void bridge.copyText(code);
-  const actionCards = createActionCards(panes, controller, copyCode, () => {
+  const copyText = (text: string) => bridge.copyText(text);
+  const actionCards = createActionCards(panes, controller, copyText, () => {
     openPanel("plugins");
     activePanel?.showProfile?.();
   });
@@ -2119,7 +2120,7 @@ export function mountWorkbenchApp(
       body.dataset.textInteractionSource = "true";
       row.bodyEl = body;
       article.replaceChildren(body);
-      row.stream = streamMarkdown(body, copyCode);
+      row.stream = streamMarkdown(body, copyText);
       row.stream(entry.text);
       return;
     }
@@ -2208,9 +2209,7 @@ export function mountWorkbenchApp(
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       clocks.append(actions, entry.timestampMs);
-      const copy = messageAction("copy", t("message.copy"), () => void bridge.copyText(entry.text));
-      copy.classList.add("rsi-copy-message");
-      actions.append(copy);
+      actions.append(copyButton(doc, "message", () => entry.text, copyText));
       article.append(actions);
     } else if (entry.role === "tool") {
       row.tool = createToolDisclosure(doc, entry, composition.handles["tool.call.toolview"]);
@@ -2218,7 +2217,7 @@ export function mountWorkbenchApp(
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
     } else {
-      renderSafeMarkdown(body, displayText ?? entry.text, copyCode);
+      renderSafeMarkdown(body, displayText ?? entry.text, copyText);
     }
 
     if (entry.previewOnly) {
@@ -2233,7 +2232,7 @@ export function mountWorkbenchApp(
     if (entry.role === "assistant" && !entry.streaming) {
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
-      actions.append(messageAction("copy", t("message.copy"), () => void bridge.copyText(entry.text)));
+      actions.append(copyButton(doc, "message", () => entry.text, copyText));
       if (entry.factSeq && controller.store.getSnapshot().activeSessionId) {
         for (const [rating, glyph, label] of [
           ["positive", "thumb-up", "feedback.helpful"],

@@ -8,6 +8,7 @@ def verify(script, click, enter, chord, until, screenshot, report, workspace, re
     require_private_xvfb()
     prompt = 'textarea[name="prompt"]'
     click('.rsi-copy-code')
+    until(lambda: script("return document.querySelector('.rsi-copy-code')?.textContent === 'Copied'"))
     click(prompt)
     chord('\ue009', 'v')
     until(lambda: script("return document.querySelector(arguments[0]).value.trim() === 'native clipboard verified'", [prompt]))

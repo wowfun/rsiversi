@@ -298,8 +298,6 @@ export class DesktopBridgeClient {
       await this.invoke({ kind: "clipboard", text });
       return;
     }
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      await navigator.clipboard.writeText(text);
-    }
+    await navigator.clipboard.writeText(text);
   }
 }

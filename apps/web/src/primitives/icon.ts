@@ -10,6 +10,8 @@ export type WorkbenchIcon =
   | "arrow-up"
   | "settings"
   | "copy"
+  | "check"
+  | "alert"
   | "eye"
   | "eye-off"
   | "search"
@@ -262,6 +264,14 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["circle", 11, 7, 2],
       ["circle", 15, 17, 2],
     ],
+  },
+  check: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "m4 12 5 5L20 6"]],
+  },
+  alert: {
+    viewBox: "0 0 24 24",
+    nodes: [["circle", 12, 12, 9], ["path", "M12 7v6m0 3v.1"]],
   },
   copy: {
     viewBox: "0 0 24 24",

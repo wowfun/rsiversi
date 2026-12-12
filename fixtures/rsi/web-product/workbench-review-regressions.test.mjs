@@ -4452,8 +4452,12 @@ https://operator:${password}@example.invalid  `;
   }, locale);
   assert.equal(await controls.first().getAttribute('aria-pressed'), 'true');
   await controls.first().click();
-  await article.locator('.rsi-copy-message').click();
+  const copy = article.locator('.rsi-copy-message');
+  await copy.focus();
+  await copy.press('Enter');
   assert.equal(await page.evaluate(() => window.__E2E__.copied), text);
+  assert.equal(await copy.getAttribute('aria-label'), locale === 'en' ? 'Copied' : '已复制');
+  assert(await copy.evaluate(el => el === document.activeElement && !!el.querySelector('[data-icon="check"]')));
   await page.locator('textarea[name="prompt"]').focus();
 }
 

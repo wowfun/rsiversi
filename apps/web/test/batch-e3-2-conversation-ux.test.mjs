@@ -112,6 +112,9 @@ class FakeTextNode {
   set textContent(v) {
     this.data = String(v);
   }
+  appendData(text) {
+    this.data += text;
+  }
   remove() {
     if (!this.parentNode) return;
     const idx = this.parentNode.childNodes.indexOf(this);
@@ -1596,6 +1599,43 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
 // =========================================================================
 // 6. Native `<dialog closedby="any">` ImageLightbox & Safe Markdown Images/Tables
 // =========================================================================
+
+test("code copy reports only the latest write and allows new streaming text", async ctx => {
+  ctx.mock.timers.enable({ apis: ["setTimeout"] });
+  setLocale("en");
+  const { doc } = createFakeDoc();
+  const host = doc.createElement("div");
+  doc.body.append(host);
+  const writes = [];
+  const update = streamMarkdown(host, text => {
+    const write = Promise.withResolvers();
+    writes.push({ text, ...write });
+    return write.promise;
+  });
+  update("```js\none");
+  const copy = host.querySelector("button");
+  copy.focus();
+  copy.click();
+  copy.click();
+  update("```js\none two");
+  copy.click();
+  assert.deepEqual(writes.map(w => w.text), ["one", "one two"]);
+  assert.equal(copy.textContent, "Copy code");
+  writes[1].reject(new Error("clipboard denied"));
+  await Promise.resolve();
+  assert.equal(copy.textContent, "Copy failed");
+  writes[0].resolve();
+  await Promise.resolve();
+  assert.equal(copy.textContent, "Copy failed");
+  copy.click();
+  assert.equal(copy.textContent, "Copy code");
+  writes[2].resolve();
+  await Promise.resolve();
+  assert.equal(copy.textContent, "Copied");
+  ctx.mock.timers.tick(1000);
+  assert.equal(copy.textContent, "Copy code");
+  assert.equal(doc.activeElement, copy);
+});
 
 test("chat paragraphs preserve soft lines, blank separation and inert markup while streaming", () => {
   const { doc } = createFakeDoc();

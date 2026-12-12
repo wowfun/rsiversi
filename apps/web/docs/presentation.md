@@ -355,6 +355,12 @@ its own settlement is read, including when a later fact is already durable.
 Receiving a commit marker alone preserves the mounted reply.
 Each settled answer offers copy, positive and negative feedback, and a fork
 when it belongs to a Turn. Copy preserves the answer's Markdown source.
+Message and code copy buttons confirm the clipboard write in place for
+one second or indicate that it failed. Both outcomes leave the button
+focused when invoked by keyboard. A repeated click during the same write
+does not send it again. A streaming code block copies the text visible at
+each new click, including changes made while an earlier write was pending.
+Copy feedback belongs to the mounted button and never enters the transcript.
 An optional action card follows a normally completed Turn on its own root
 Session. The first valid `action-card` fence in an assistant answer
 offers a title, brief, action and details. A nested code example, quoted

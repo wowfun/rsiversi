@@ -1,3 +1,4 @@
+import type { CopyText } from "../features/conversation/copy-button.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import { ActionDecisions, CardIssue, PAGE_SLOTS, reviewPlugin, type PageSlot } from "../models/action-decisions.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
@@ -6,7 +7,7 @@ import type { ActionCard } from "../features/conversation/action-cards.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
 
 export function createActionCards(panes: HTMLElement, controller: WorkbenchController,
-    copyCode: (text: string) => void, inspect: () => void) {
+    copyCode: CopyText, inspect: () => void) {
   const doc = panes.ownerDocument;
   const mounted = new Map<HTMLElement, {card:ActionCard; draw:() => void; locale:string}>();
   let selection: ReturnType<typeof select> | undefined;

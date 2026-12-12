@@ -131,7 +131,9 @@ failure. The export consumer owns cleanup of its file sink or native reservation
 Aborting a pending mux call cancels that call. Settlement releases its abort
 listener, including when the caller keeps its signal for subsequent reads.
 Desktop lifecycle and clipboard operations use the top-document bridge injected
-by the carrier.
+by the carrier. Copy resolves after the native or browser clipboard accepts
+the write. A missing browser clipboard rejects the request just like a
+denied write.
 
 Session exports (`session/export/2`) check the source, contiguous UTF-8 byte
 offsets, final length and EOF before closing the sink or releasing a download.

@@ -1,3 +1,4 @@
+import { copyButton, type CopyText } from "../features/conversation/copy-button.ts";
 import { t } from "../kernel/i18n.ts";
 import { createSiteGlyph } from "../primitives/site-glyph.ts";
 
@@ -142,7 +143,7 @@ function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): v
 export function renderSafeMarkdown(
   container: HTMLElement,
   markdown: string,
-  onCopyCode?: (code: string) => void,
+  onCopyCode?: CopyText,
 ): void {
   container.replaceChildren();
   appendMarkdown(container, markdown, onCopyCode);
@@ -219,7 +220,7 @@ function openTable(header: Element, source: string, delimiter: string): OpenTabl
 }
 
 function openFence(
-  container: HTMLElement, language: string, start: number, onCopy?: (text: string) => void,
+  container: HTMLElement, language: string, start: number, onCopy?: CopyText,
 ): OpenFence {
   const doc = container.ownerDocument;
   const block = doc.createElement("div");
@@ -231,14 +232,7 @@ function openFence(
   bar.append(label);
 
   const code = doc.createTextNode("");
-  if (onCopy) {
-    const copy = doc.createElement("button");
-    copy.type = "button";
-    copy.className = "rsi-btn-ghost rsi-copy-code";
-    copy.textContent = t("message.copyCode");
-    copy.addEventListener("click", () => onCopy(code.data));
-    bar.append(copy);
-  }
+  if (onCopy) bar.append(copyButton(doc, "code", () => code.data, onCopy));
   const pre = doc.createElement("pre");
   const source = doc.createElement("code");
   source.append(code);
@@ -269,7 +263,7 @@ function extendFence(fence: OpenFence, markdown: string): number {
 }
 
 /** Keep completed blocks mounted while the current reply grows. */
-export function streamMarkdown(container: HTMLElement, onCopyCode: (code: string) => void) {
+export function streamMarkdown(container: HTMLElement, onCopyCode: CopyText) {
   const tail: MarkdownTail = { offset: 0, after: null };
   let previous = "";
   return (markdown: string) => {
@@ -292,7 +286,7 @@ export function streamMarkdown(container: HTMLElement, onCopyCode: (code: string
 }
 
 function appendMarkdown(
-  container: HTMLElement, markdown: string, onCopyCode?: (code: string) => void,
+  container: HTMLElement, markdown: string, onCopyCode?: CopyText,
   tail?: MarkdownTail,
 ) {
   const doc = container.ownerDocument;
