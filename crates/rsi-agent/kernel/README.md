@@ -710,7 +710,11 @@ Session after its parent activation has settled. Its frozen tree lineage, shared
 root admission and bounded parent-completion reservation remain unchanged. Agent
 messages still require an active parent; an existing parent activation is guarded
 atomically for every source. Attaching or inspecting a child never creates an
-activation. This admission rule does not create a new durable record shape.
+activation. The ready scanner skips activation-owned children whose source
+requires an inactive parent to resume first. It uses the captured subtree,
+continues to later messages, and leaves the skipped input pending. Claim
+commit still checks the live parent. Program and plugin children have
+independent execution lifetimes.
 
 Speculative Turn copies share Tool source metadata. Ordinary text/reasoning
 events do not copy it. Argument chunks expose an immutable prefix length per

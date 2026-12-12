@@ -317,6 +317,11 @@ or historical Facts. The Memory adapter holds one state lock; SQLite uses one
 read transaction. Clients cannot reconstruct this contract by combining
 independent reads across concurrent commits.
 
+Agent subtree snapshots carry descendants in strict Session ID order. Validate
+that order, the complete parent chain and owner correspondence at the Store
+boundary. Readers can resolve a descendant directly in the ordered snapshot
+without constructing another index.
+
 Mailbox entries retain immutable delivery intent, original acceptance timestamp,
 and an optional bound steering Turn separately from their mutable current
 target. Pending next-Step completion and bound human-steer messages can be

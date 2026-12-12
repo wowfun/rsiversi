@@ -1386,6 +1386,26 @@ pub struct StoreAgentSubtreeSnapshot {
 }
 
 impl StoreAgentSubtreeSnapshot {
+    fn index(&self, id: &SessionId) -> Option<usize> {
+        self.descendants
+            .binary_search_by(|child| child.status.session_id.cmp(id))
+            .ok()
+    }
+
+    /// Resolves one strict descendant in a validated snapshot.
+    pub fn descendant(&self, id: &SessionId) -> Option<&StoreAgentDescendantStatus> {
+        self.index(id).map(|i| &self.descendants[i])
+    }
+
+    /// Reads the root or any descendant's activity at the same cut.
+    pub fn status(&self, id: &SessionId) -> Option<&StoreAgentSessionStatus> {
+        if self.session.session_id == *id {
+            Some(&self.session)
+        } else {
+            self.descendant(id).map(|child| &child.status)
+        }
+    }
+
     /// Tests whether a strict descendant belongs to this root's activation lifetime.
     /// Requires a validated snapshot; parent lookup uses its strict Session ordering.
     pub fn activation_owns(&self, descendant: &StoreAgentDescendantStatus) -> bool {
@@ -1400,13 +1420,10 @@ impl StoreAgentSubtreeSnapshot {
             if next.parent_session_id == self.session.session_id {
                 return true;
             }
-            let Ok(parent) = self
-                .descendants
-                .binary_search_by(|child| child.status.session_id.cmp(&next.parent_session_id))
-            else {
+            let Some(parent) = self.descendant(&next.parent_session_id) else {
                 return false;
             };
-            next = &self.descendants[parent];
+            next = parent;
         }
         false
     }
@@ -1418,7 +1435,6 @@ impl StoreAgentSubtreeSnapshot {
             ));
         }
         let mut previous = None;
-        let mut parents = BTreeMap::new();
         for status in
             std::iter::once(&self.session).chain(self.descendants.iter().map(|child| &child.status))
         {
@@ -1453,18 +1469,25 @@ impl StoreAgentSubtreeSnapshot {
                 ));
             }
             previous = Some(id);
-            parents.insert(id, &descendant.parent_session_id);
         }
-        for descendant in &self.descendants {
-            let mut next = &descendant.parent_session_id;
-            let mut seen = BTreeSet::from([&descendant.status.session_id]);
-            while next != &self.session.session_id {
-                if !seen.insert(next) {
+        // Each walk marks only previously unseen edges. Reaching an earlier
+        // walk joins a chain already proved to end at this root.
+        let mut visited = vec![0; self.descendants.len()];
+        for start in 0..self.descendants.len() {
+            let mut i = start;
+            let walk = start + 1;
+            while visited[i] == 0 {
+                visited[i] = walk;
+                let parent = &self.descendants[i].parent_session_id;
+                if parent == &self.session.session_id {
+                    break;
+                }
+                i = self
+                    .index(parent)
+                    .ok_or_else(|| StoreError::Corrupt("Agent subtree parent is missing".into()))?;
+                if visited[i] == walk {
                     return Err(StoreError::Corrupt("Agent subtree contains a cycle".into()));
                 }
-                next = parents
-                    .get(next)
-                    .ok_or_else(|| StoreError::Corrupt("Agent subtree parent is missing".into()))?;
             }
         }
         Ok(())
@@ -2842,7 +2865,9 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             "this Agent Store does not support durable child listing".into(),
         ))
     }
-    /// Atomically snapshots complete descendant membership and control watermarks.
+    /// Atomically returns validated descendant membership and control watermarks.
+    /// Verify tree ordering, lineage and activity at the Store boundary, before
+    /// the snapshot becomes available to in-process consumers.
     async fn read_agent_subtree_snapshot(
         &self,
         parent_session_id: &SessionId,
@@ -3736,6 +3761,27 @@ mod tests {
                 "{}",
                 child.status.session_id
             );
+        }
+        assert_eq!(tree.status(&tree.session.session_id), Some(&tree.session));
+        for child in &tree.descendants {
+            assert_eq!(tree.descendant(&child.status.session_id), Some(child));
+        }
+        // The deepest node sorts before its own ancestors.
+        for parent in ["node-001", "node-002", "absent"] {
+            let head = &mut tree.descendants[2];
+            head.parent_session_id = SessionId::new(parent).unwrap();
+            head.execution_owner = ExecutionOwner::TurnActivation {
+                session_id: head.parent_session_id.clone(),
+                turn_id: TurnId::new("turn").unwrap(),
+            };
+            let Err(StoreError::Corrupt(message)) = tree.validate() else {
+                panic!("invalid lineage accepted")
+            };
+            assert!(message.contains(if parent == "absent" {
+                "missing"
+            } else {
+                "cycle"
+            }));
         }
     }
 }

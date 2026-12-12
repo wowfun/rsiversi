@@ -639,7 +639,6 @@ impl TurnService for AgentKernel {
             .read_agent_subtree_snapshot(caller.session_id())
             .await
             .map_err(turn_store_error)?;
-        snapshot.validate().map_err(turn_store_error)?;
         let mut nodes = snapshot
             .descendants
             .into_iter()
@@ -1920,13 +1919,7 @@ impl AgentKernel {
                 .active_activation(parent_session_id)
                 .await
                 .map_err(turn_store_error)?;
-            if active.is_none()
-                && !entry.message.source.is_direct()
-                && !matches!(
-                    entry.message.source,
-                    AgentMessageSource::Continuation { .. }
-                )
-            {
+            if active.is_none() && crate::ready::needs_active_parent(entry.message.source.kind()) {
                 return Err(TurnError::Invalid(
                     "Agent-sourced child activation requires its parent activation to remain active".into(),
                 ));

@@ -207,7 +207,6 @@ impl SessionContinuations for AgentKernel {
                 .await
             {
                 Ok(tree) => {
-                    tree.validate().map_err(turn_store_error)?;
                     changes.extend(
                         tree.descendants.iter().map(|child| {
                             self.inner.session_changes.session(&child.status.session_id)
@@ -776,7 +775,6 @@ impl AgentKernel {
             Err(StoreError::NotFound(_)) => return Ok(true),
             Err(error) => return Err(turn_store_error(error)),
         };
-        tree.validate().map_err(turn_store_error)?;
         if std::iter::once(&tree.session)
             .chain(tree.descendants.iter().map(|child| &child.status))
             .any(|status| {

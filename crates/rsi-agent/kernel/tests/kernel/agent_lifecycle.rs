@@ -2446,3 +2446,88 @@ async fn agent_wait_ignores_unrelated_claims_and_skips_empty_mailbox_payloads() 
         .unwrap();
     kernel.shutdown(workers).await.unwrap();
 }
+
+#[tokio::test]
+async fn inactive_parent_does_not_spin_or_block_its_own_later_wake() {
+    let store = Arc::new(MemoryStore::new());
+    let kernel = kernel(store).await;
+    let workers = kernel.start_workers();
+    let parent = SessionId::new("z-parent").unwrap();
+    let child = SessionId::new("a-child").unwrap();
+    kernel
+        .submit(SubmitTurn {
+            session: fresh(header(parent.as_str())),
+            turn_id: TurnId::new("direct-turn").unwrap(),
+            text: "delegate".into(),
+            model: None,
+            reasoning_effort: None,
+            sandbox: None,
+        })
+        .await
+        .unwrap();
+    let parent_worker = kernel.register("direct-parent".into()).unwrap();
+    let direct = kernel
+        .claim("direct-parent", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    kernel
+        .spawn_agent(SpawnAgentRequest {
+            output_contract: None,
+            role: None,
+            model: None,
+            reasoning_effort: None,
+            cancellation: CancellationToken::new(),
+            caller: control_tool_caller(&kernel, &direct).await,
+            child_session_id: child.clone(),
+            task_name: "deferred".into(),
+            message_id: MessageId::new("child-work").unwrap(),
+            message: "wait for the parent activation".into(),
+            fork_turns: ForkTurnSelection::None,
+        })
+        .await
+        .unwrap();
+    super::tool_origin::finish_control_tool(&kernel, &direct).await;
+    kernel
+        .finish_turn(&direct, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel
+        .submit_message(SubmitMessage {
+            session: SubmitSession::Resume(kernel.prepare_resume(&parent).await.unwrap()),
+            message: mailbox_message("activate-parent"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let parent_claim = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        kernel.claim("direct-parent", CancellationToken::new()),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("blocked behind child: {:?}", kernel.ready_health()))
+    .unwrap()
+    .unwrap();
+    assert_eq!(parent_claim.session_id(), &parent);
+    let child_worker = kernel.register("deferred-child".into()).unwrap();
+    let child_claim = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        kernel.claim("deferred-child", CancellationToken::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert_eq!(child_claim.session_id(), &child);
+    assert_eq!(kernel.ready_health().failures, 0);
+    kernel
+        .finish_turn(&child_claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel
+        .finish_turn(&parent_claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    drop((parent_worker, child_worker));
+    kernel.shutdown(workers).await.unwrap();
+}

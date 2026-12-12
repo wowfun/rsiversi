@@ -93,7 +93,6 @@ impl AgentKernel {
                 .read_agent_subtree_snapshot(claim.session_id())
                 .await
                 .map_err(turn_store_error)?;
-            snapshot.validate().map_err(turn_store_error)?;
             let cancellations = snapshot
                 .descendants
                 .iter()
@@ -548,7 +547,6 @@ impl AgentKernel {
                     .read_agent_subtree_snapshot(&session_id)
                     .await
                     .map_err(turn_store_error)?;
-                subtree.validate().map_err(turn_store_error)?;
                 if subtree
                     .descendants
                     .iter()

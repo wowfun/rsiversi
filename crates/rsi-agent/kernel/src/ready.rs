@@ -1,4 +1,35 @@
 use super::*;
+use rsi_agent_session_protocol::{AgentMessageSourceKind, ExecutionOwner};
+use rsi_agent_store_protocol::{StoreAgentSubtreeSnapshot, StoreReadyMessage};
+
+pub(super) const fn needs_active_parent(kind: AgentMessageSourceKind) -> bool {
+    !matches!(
+        kind,
+        AgentMessageSourceKind::Human
+            | AgentMessageSourceKind::Application
+            | AgentMessageSourceKind::Continuation
+    )
+}
+
+pub(super) fn eligible(tree: &StoreAgentSubtreeSnapshot, message: &StoreReadyMessage) -> bool {
+    let target = if message.session_id == tree.session.session_id {
+        &tree.session
+    } else {
+        let Some(child) = tree.descendant(&message.session_id) else {
+            return false;
+        };
+        if matches!(child.execution_owner, ExecutionOwner::TurnActivation { .. })
+            && needs_active_parent(message.source_kind)
+            && !tree
+                .status(&child.parent_session_id)
+                .is_some_and(|parent| parent.has_active_activation)
+        {
+            return false;
+        }
+        &child.status
+    };
+    !target.has_open_turn && !target.has_active_activation
+}
 
 #[derive(Default)]
 pub(super) struct ReadySchedulerState {

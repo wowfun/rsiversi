@@ -410,7 +410,6 @@ pub(super) async fn descendant_session_ids(
         .read_agent_subtree_snapshot(parent_session_id)
         .await
         .map_err(turn_store_error)?;
-    snapshot.validate().map_err(turn_store_error)?;
     let mut descendants = snapshot.descendants;
     descendants.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(descendants

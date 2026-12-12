@@ -777,16 +777,6 @@ impl AgentKernel {
             .read_agent_subtree_snapshot(root_session_id)
             .await
             .map_err(turn_store_error)?;
-        snapshot.validate().map_err(turn_store_error)?;
-        let mut claimable_sessions = BTreeMap::new();
-        for status in std::iter::once(snapshot.session)
-            .chain(snapshot.descendants.into_iter().map(|child| child.status))
-        {
-            claimable_sessions.insert(
-                status.session_id,
-                !status.has_open_turn && !status.has_active_activation,
-            );
-        }
         let mut after = None;
         loop {
             if cancellation.is_cancelled() {
@@ -816,10 +806,7 @@ impl AgentKernel {
                 {
                     continue;
                 }
-                if !claimable_sessions
-                    .get(&message.session_id)
-                    .copied()
-                    .unwrap_or(false)
+                if !crate::ready::eligible(&snapshot, message)
                     || self
                         .inner
                         .submission_admission
