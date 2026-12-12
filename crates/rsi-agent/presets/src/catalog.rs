@@ -253,6 +253,8 @@ pub struct AgentPresetDocument {
     pub trust: AgentPresetTrust,
     /// Exact UTF-8 Profile source.
     pub content: String,
+    /// Opaque version of the writable root. Read-only sources have no revision.
+    pub revision: Option<String>,
     /// Optional display name.
     pub name: Option<String>,
     /// Optional description.
@@ -286,6 +288,8 @@ pub trait AgentPresetDefaultStore: std::fmt::Debug + Send + Sync + 'static {
     async fn load(&self) -> Result<Option<AgentPresetId>>;
     /// Atomically replaces or clears the user override.
     async fn replace(&self, selected: Option<AgentPresetId>) -> Result<()>;
+    /// Clears only this identity, without overwriting a concurrent selection.
+    async fn clear_if_selected(&self, id: &AgentPresetId) -> Result<()>;
 }
 
 #[derive(Debug)]
@@ -295,6 +299,10 @@ struct NoDefaultOverride;
 impl AgentPresetDefaultStore for NoDefaultOverride {
     async fn load(&self) -> Result<Option<AgentPresetId>> {
         Ok(None)
+    }
+
+    async fn clear_if_selected(&self, _: &AgentPresetId) -> Result<()> {
+        Ok(())
     }
 
     async fn replace(&self, selected: Option<AgentPresetId>) -> Result<()> {
@@ -656,15 +664,23 @@ impl AgentPresetCatalog {
     }
 
     fn document_at(&self, preset: ResolvedPreset<'_>) -> Result<AgentPresetDocument> {
-        let content = preset
-            .read_content(self.compiler.document_byte_limit())?
-            .into_owned();
+        let maximum = self.compiler.document_byte_limit();
+        #[cfg(any(unix, windows))]
+        let (content, revision) = if preset.root.writable {
+            let (content, revision) = crate::document::read(&preset.path, maximum)?;
+            (content, Some(revision))
+        } else {
+            (preset.read_content(maximum)?.into_owned(), None)
+        };
+        #[cfg(not(any(unix, windows)))]
+        let (content, revision) = (preset.read_content(maximum)?.into_owned(), None);
         let metadata = preset.root.metadata(&preset.path);
         Ok(AgentPresetDocument {
             id: preset.id,
             source: preset.root.source,
             trust: preset.root.trust,
             content,
+            revision,
             name: metadata.name,
             description: metadata.description,
         })
@@ -847,7 +863,7 @@ impl AgentPresetCatalog {
         name: Option<String>,
     ) -> Result<()> {
         let _mutation = self.mutations.lock().await;
-        let source = self.resolve_selected(source)?;
+        let source = self.authoring_source(source)?;
         if self.id_is_occupied(&target)? {
             return Err(PresetError::PresetExists {
                 id: target.as_str().to_owned(),
@@ -855,6 +871,46 @@ impl AgentPresetCatalog {
         }
         let user_root = self.user_root.as_deref().ok_or(PresetError::NoUserRoot)?;
         authoring::copy_preset(&source.location()?, user_root, &target, name)
+    }
+
+    /// Replaces just the winning user preset's root after a pure preflight.
+    ///
+    /// # Errors
+    /// Fails for stale, missing or read-only sources, invalid programs or I/O errors.
+    #[cfg(any(unix, windows))]
+    pub async fn replace_document(
+        &self,
+        id: &AgentPresetId,
+        expected: &str,
+        content: &str,
+    ) -> Result<()> {
+        let _mutation = self.mutations.lock().await;
+        let preset = self.writable_preset(id)?;
+        self.compiler
+            .validate_edit(&preset.path.join(COMPOSITION_FILE), content)
+            .map_err(|reason| PresetError::BrokenPreset {
+                id: id.as_str().to_owned(),
+                reason,
+            })?;
+        crate::document::replace(&preset.path, expected, content)
+    }
+
+    fn authoring_source(&self, id: &AgentPresetId) -> Result<ResolvedPreset<'_>> {
+        self.find_selected(id)?
+            .ok_or_else(|| PresetError::PresetNotFound {
+                id: id.to_string(),
+                available: Vec::new(),
+            })
+    }
+
+    fn writable_preset(&self, id: &AgentPresetId) -> Result<ResolvedPreset<'_>> {
+        let preset = self.authoring_source(id)?;
+        if !preset.root.writable {
+            return Err(PresetError::ReadOnlyPreset {
+                id: id.as_str().to_owned(),
+            });
+        }
+        Ok(preset)
     }
 
     /// Deletes one preset whose winning row comes from the explicit user root.
@@ -865,20 +921,29 @@ impl AgentPresetCatalog {
     /// default-adapter failure, or a filesystem failure.
     pub async fn delete(&self, id: &AgentPresetId) -> Result<()> {
         let _mutation = self.mutations.lock().await;
-        let preset = self.resolve_selected(id)?;
-        if !preset.root.writable {
-            return Err(PresetError::ReadOnlyPreset {
-                id: id.as_str().to_owned(),
-            });
-        }
+        self.writable_preset(id)?;
+        self.delete_owned(id).await
+    }
+
+    /// Deletes a user preset only if its root still has the observed revision.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::delete`] or a revision conflict.
+    #[cfg(any(unix, windows))]
+    pub async fn delete_document(&self, id: &AgentPresetId, expected: &str) -> Result<()> {
+        let _mutation = self.mutations.lock().await;
+        let preset = self.writable_preset(id)?;
+        crate::document::check_revision(&preset.path, expected)?;
+        self.delete_owned(id).await
+    }
+
+    async fn delete_owned(&self, id: &AgentPresetId) -> Result<()> {
         if *id == self.base_default {
             return Err(PresetError::BaseDefaultPreset {
                 id: id.as_str().to_owned(),
             });
         }
-        if self.defaults.load().await?.as_ref() == Some(id) {
-            self.defaults.replace(None).await?;
-        }
+        self.defaults.clear_if_selected(id).await?;
         let user_root = self.user_root.as_deref().ok_or(PresetError::NoUserRoot)?;
         authoring::delete_preset(user_root, id)
     }
@@ -1147,7 +1212,17 @@ fn read_utf8_regular(path: &Path, maximum: u64, operation: &'static str) -> Resu
             ),
         });
     }
-    let capacity = usize::try_from(opened.len()).map_err(|_| PresetError::BrokenPreset {
+    read_utf8_file(file, path, operation, opened.len(), maximum)
+}
+
+pub(crate) fn read_utf8_file(
+    file: impl std::io::Read,
+    path: &Path,
+    operation: &'static str,
+    length: u64,
+    maximum: u64,
+) -> Result<String> {
+    let capacity = usize::try_from(length).map_err(|_| PresetError::BrokenPreset {
         id: "<unknown>".to_owned(),
         reason: format!(
             "the composition file {} length does not fit memory",
@@ -1187,7 +1262,11 @@ fn bounded_file_label(path: &Path) -> &str {
         .unwrap_or("<unknown>")
 }
 
-fn io_error(operation: &'static str, path: &Path, error: impl std::fmt::Display) -> PresetError {
+pub(crate) fn io_error(
+    operation: &'static str,
+    path: &Path,
+    error: impl std::fmt::Display,
+) -> PresetError {
     PresetError::Io {
         operation,
         path: path.to_path_buf(),

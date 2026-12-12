@@ -387,6 +387,11 @@ ID [--name NAME]`. JSON roster and show rows always expose `id`, a `metadata`
 object containing `name` and `description`, independent `source` and `trust`,
 flat `status` and nullable `reason`, and `default`.
 
+Deleting a preset removes a matching explicit selection using the revision
+of the same Settings read that established the match. Other selections and
+configured roots survive. A concurrent Settings change can reject deletion
+before the directory is removed.
+
 The shipped asset bundle also contains `acp-internal`, a private composition
 which includes the standard preset and disables its human-question contribution.
 The build embeds one content revision for the shipped names, profiles and

@@ -190,6 +190,22 @@ impl AgentPresetProfileCompiler {
         self.validate(candidate)
     }
 
+    #[cfg(any(unix, windows))]
+    pub(crate) fn validate_edit(
+        &self,
+        path: &Path,
+        content: &str,
+    ) -> std::result::Result<(), String> {
+        if content.len() as u64 > crate::MAX_COPY_BYTES {
+            return Err("the composition file exceeds the preset copy limit".into());
+        }
+        let candidate = self
+            .compiler
+            .preview_file_edit(&ProfileProgram::from_file(path), content.as_bytes())
+            .map_err(|error| profile_health_reason(&error))?;
+        self.validate(candidate).map(drop)
+    }
+
     pub(crate) fn origins(
         &self,
         program: &ProfileProgram,

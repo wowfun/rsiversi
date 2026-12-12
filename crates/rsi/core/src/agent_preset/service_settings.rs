@@ -34,6 +34,9 @@ impl AgentPresetDefaultStore for Selection {
     async fn replace(&self, selected: Option<AgentPresetId>) -> rsi_agent_presets::Result<()> {
         self.store()?.replace(selected).await
     }
+    async fn clear_if_selected(&self, id: &AgentPresetId) -> rsi_agent_presets::Result<()> {
+        self.store()?.clear_if_selected(id).await
+    }
 }
 #[derive(Debug)]
 pub(crate) struct ServicePresetSettingsFactory {
@@ -180,9 +183,14 @@ mod tests {
             .await
             .unwrap();
         let app = AgentPresetId::new("minimal").unwrap();
-        defaults.set_choice(None, Some(&app)).await.unwrap();
-        assert_eq!(catalog.load().await.unwrap(), Some(app));
-        catalog.replace(None).await.unwrap();
+        let latest = defaults.set_choice(None, Some(&app)).await.unwrap();
+        catalog.clear_if_selected(&standard).await.unwrap();
+        assert_eq!(
+            defaults.choice().await.unwrap(),
+            (latest, Some(app.clone()))
+        );
+        catalog.clear_if_selected(&app).await.unwrap();
+        assert_eq!(catalog.load().await.unwrap(), None);
         assert_eq!(scope.user_value(None).await.unwrap().1, Some(roots));
         assert!(runtime.shutdown().await.is_clean());
         assert!(matches!(

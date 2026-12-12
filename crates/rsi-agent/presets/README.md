@@ -40,7 +40,8 @@ within the catalog's copy-size ceiling. Inspection reports an invalid compositio
 include source layers for a healthy one. The roster limit applies to listing
 and missing-ID suggestions.
 A failed generation selection enumerates bounded valid directory IDs for its
-diagnostic. `compile` compiles the selected source once,
+diagnostic. Copy, edit and delete resolve just the named sources and report
+absence independently of the roster limit. `compile` compiles the selected source once,
 while `document` reads the winning root's bounded UTF-8 text without evaluating
 the Profile or its includes. A readable invalid Profile can be inspected in the
 viewer. Inspection checks the displayed text against the source used to
@@ -87,7 +88,24 @@ discovery or health; generation resolution reports a missing or broken source
 when a fresh session actually needs that preset. Selection is explicitly
 unavailable when no persistence adapter was injected.
 
-Authoring is copy-only. `copy` clones one selected preset directory
+Only the explicit user root permits authoring. Reading a writable document
+returns the version of the opened `agent.profile.toml` alongside its text.
+The version covers that root file. Windows uses the native helper's local
+drive grammar for this directory, including its prohibition on verbatim input.
+An edit preserves siblings, display metadata and included files. The submitted
+root must fit the same copy ceiling as a source read. The catalog checks the submitted root with the
+same Profile compiler, include location, marker policy and Agent contribution
+allowlist as discovery. A failed preview leaves the source intact.
+
+Conditional replacement and deletion compare the observed version under the
+same authoring lock as copy and local deletion. A stale request must reread
+before making another change. Replacement stages a private file beside the
+root and publishes it by rename through the opened directory. No revision
+files or additional source copies survive a successful save. The lock covers
+writers sharing the catalog. Other filesystem writers can change the source
+after the final version check.
+
+`copy` clones one selected preset directory
 into the explicit user root. On Linux and Windows, the first copy creates
 missing ancestor directories beneath the configured absolute path using the
 platform's no-follow directory operations. Without a name override, bounded `preset.toml`
@@ -110,7 +128,9 @@ materialization remains an integration requirement. `delete` accepts only a
 real preset directory owned by
 the explicit user root; configured roots remain read-only even when their trust
 is `user`. It removes the row from discovery atomically before recursive cleanup
-and clears a matching user-default override first. A user-owned deployment base
+and clears a matching user-default override first. The default store checks
+the selected identity as part of the clear so a concurrent choice survives.
+A failed clear leaves the preset in place. A user-owned deployment base
 default cannot be deleted because clearing an override cannot replace that base.
 Existing Agent generations are outside this package and therefore remain
 unaffected.

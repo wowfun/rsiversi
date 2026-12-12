@@ -617,6 +617,14 @@ impl AgentPresetDefaultStore for MutableDefaultStore {
         *self.selected.lock().unwrap() = selected;
         Ok(())
     }
+
+    async fn clear_if_selected(&self, id: &AgentPresetId) -> rsi_agent_presets::Result<()> {
+        self.selected
+            .lock()
+            .unwrap()
+            .take_if(|current| current == id);
+        Ok(())
+    }
 }
 
 #[tokio::test]

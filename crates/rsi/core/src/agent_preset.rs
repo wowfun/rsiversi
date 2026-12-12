@@ -494,6 +494,13 @@ impl AgentPresetDefaultStore for AgentPresetDefaults {
     async fn replace(&self, selected: Option<AgentPresetId>) -> rsi_agent_presets::Result<()> {
         self.replace_default(selected.as_ref()).await
     }
+
+    async fn clear_if_selected(&self, id: &AgentPresetId) -> rsi_agent_presets::Result<()> {
+        self.write_choice(None, None, Some(id))
+            .await
+            .map(drop)
+            .map_err(|error| self.error("clear", error))
+    }
 }
 
 /// Local field access granted by the active default-preset Settings owner.
@@ -540,6 +547,15 @@ impl AgentPresetDefaults {
         expected: Option<&SettingsVersion>,
         selected: Option<&AgentPresetId>,
     ) -> rsi_settings_protocol::Result<SettingsVersion> {
+        self.write_choice(expected, selected, None).await
+    }
+
+    async fn write_choice(
+        &self,
+        expected: Option<&SettingsVersion>,
+        selected: Option<&AgentPresetId>,
+        only_if_selected: Option<&AgentPresetId>,
+    ) -> rsi_settings_protocol::Result<SettingsVersion> {
         let (version, raw) = self.scope.user_value(None).await?;
         if let Some(expected) = expected {
             if expected.scope_id != version.scope_id {
@@ -563,7 +579,10 @@ impl AgentPresetDefaults {
                 ));
             }
         };
-        if section.get("default").and_then(Value::as_str) == selected.map(AgentPresetId::as_str) {
+        let current = section.get("default").and_then(Value::as_str);
+        if current == selected.map(AgentPresetId::as_str)
+            || only_if_selected.is_some_and(|id| current != Some(id.as_str()))
+        {
             return Ok(version);
         }
         if let Some(id) = selected {

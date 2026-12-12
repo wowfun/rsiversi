@@ -276,6 +276,18 @@ async fn roster_bounds_all_examined_directory_entries() {
             maximum: MAX_ROSTER_ROWS,
         })
     ));
+    let absent = AgentPresetId::new("absent").unwrap();
+    for result in [
+        catalog
+            .copy(&absent, AgentPresetId::new("new").unwrap(), None)
+            .await,
+        catalog.replace_document(&absent, "stale", "format=1").await,
+        catalog.delete_document(&absent, "stale").await,
+    ] {
+        assert!(
+            matches!(result, Err(PresetError::PresetNotFound { available, .. }) if available.is_empty())
+        );
+    }
     for origins in [false, true] {
         let selected = catalog
             .inspect(&AgentPresetId::new("standard").unwrap(), origins)
@@ -791,6 +803,14 @@ impl AgentPresetDefaultStore for TestDefaults {
 
     async fn replace(&self, selected: Option<AgentPresetId>) -> rsi_agent_presets::Result<()> {
         *self.selected.lock().unwrap() = selected;
+        Ok(())
+    }
+
+    async fn clear_if_selected(&self, id: &AgentPresetId) -> rsi_agent_presets::Result<()> {
+        self.selected
+            .lock()
+            .unwrap()
+            .take_if(|current| current == id);
         Ok(())
     }
 }
@@ -1562,6 +1582,105 @@ async fn copy_bounds_directory_depth_before_publication() {
 }
 
 #[tokio::test]
+async fn conditional_edits_validate_the_proposal_and_fence_save_and_delete() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path();
+    let user = root.join("user");
+    let configured = root.join("configured");
+    fs::create_dir(&user).unwrap();
+    fs::create_dir(&configured).unwrap();
+    let metadata = "name = 'Review'\n# keep this comment\n";
+    write_preset(&user, "mine", Some("broken = ["), Some(metadata));
+    write_preset(&configured, "locked", Some("format = 1\n"), None);
+    let mine = AgentPresetId::new("mine").unwrap();
+    let locked = AgentPresetId::new("locked").unwrap();
+    let catalog = AgentPresetCatalog::with_default_store(
+        AgentPresetCatalogConfig::new(AgentPresetId::new("standard").unwrap())
+            .with_configured_root(
+                AgentPresetRoot::new(&configured, AgentPresetTrust::User).unwrap(),
+            )
+            .with_user_root(&user),
+        Arc::new(TestDefaults::default()),
+    )
+    .unwrap();
+    assert_eq!(catalog.document(&locked).unwrap().revision, None);
+    let original = catalog.document(&mine).unwrap();
+    let revision = original.revision.as_deref().unwrap();
+    assert!(matches!(
+        catalog
+            .replace_document(&locked, revision, "format = 1\n")
+            .await,
+        Err(PresetError::ReadOnlyPreset { .. })
+    ));
+    assert!(matches!(
+        catalog.delete_document(&locked, revision).await,
+        Err(PresetError::ReadOnlyPreset { .. })
+    ));
+
+    let body = "format=1\n[[steps]]\nkind='include'\npath='child.toml'\n";
+    for invalid in [
+        "secret = [",
+        body,
+        "format=1\n[[steps]]\nkind='plugin'\nid='bad'\nplugin='rsi.host'\n",
+    ] {
+        let error = catalog
+            .replace_document(&mine, revision, invalid)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, PresetError::BrokenPreset { .. }));
+        assert!(!error.to_string().contains("secret"));
+        assert_eq!(catalog.document(&mine).unwrap(), original);
+    }
+    let child = user.join("mine/child.toml");
+    let source = "format=1\n[[steps]]\nkind='plugin'\nid='leaf'\nplugin='test.child'\n";
+    fs::write(&child, source).unwrap();
+    catalog.set_default(&mine).await.unwrap();
+    let other = catalog.clone();
+    let (first, second) = tokio::join!(
+        catalog.replace_document(&mine, revision, body),
+        other.replace_document(&mine, revision, source)
+    );
+    let winner = match (first, second) {
+        (Ok(()), Err(PresetError::RevisionConflict)) => body,
+        (Err(PresetError::RevisionConflict), Ok(())) => source,
+        pair => panic!("Expected one winner, got {pair:?}"),
+    };
+    let saved = catalog.document(&mine).unwrap();
+    assert_eq!(saved.content, winner);
+    assert_ne!(saved.revision, original.revision);
+    assert_eq!(catalog.compile(&mine).unwrap().leaves().len(), 1);
+    assert_eq!(fs::read_to_string(&child).unwrap(), source);
+    assert_eq!(
+        fs::read_to_string(user.join("mine/preset.toml")).unwrap(),
+        metadata
+    );
+    assert_eq!(user.join("mine").read_dir().unwrap().count(), 3);
+    assert!(matches!(
+        catalog.delete_document(&mine, revision).await,
+        Err(PresetError::RevisionConflict)
+    ));
+    assert_eq!(catalog.default_id().await.unwrap(), mine);
+    let current = saved.revision.unwrap();
+    fs::write(
+        user.join("mine/agent.profile.toml"),
+        "format = 1\n# external\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        catalog.replace_document(&mine, &current, source).await,
+        Err(PresetError::RevisionConflict)
+    ));
+    let external = catalog.document(&mine).unwrap();
+    assert_eq!(external.content, "format = 1\n# external\n");
+    catalog
+        .delete_document(&mine, &external.revision.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(catalog.default_id().await.unwrap().as_str(), "standard");
+    assert!(!user.join("mine").exists());
+}
+
+#[tokio::test]
 async fn delete_uses_origin_authority_and_clears_a_matching_override() {
     let temporary = tempfile::tempdir().unwrap();
     let system = temporary.path().join("system");
@@ -1622,6 +1741,13 @@ struct RejectingDefaults {
 impl AgentPresetDefaultStore for RejectingDefaults {
     async fn load(&self) -> rsi_agent_presets::Result<Option<AgentPresetId>> {
         Ok(Some(self.selected.clone()))
+    }
+
+    async fn clear_if_selected(&self, id: &AgentPresetId) -> rsi_agent_presets::Result<()> {
+        if id == &self.selected {
+            self.replace(None).await?;
+        }
+        Ok(())
     }
 
     async fn replace(&self, _selected: Option<AgentPresetId>) -> rsi_agent_presets::Result<()> {

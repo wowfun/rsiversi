@@ -11,6 +11,8 @@ use thiserror::Error;
 
 mod authoring;
 mod catalog;
+#[cfg(any(unix, windows))]
+mod document;
 #[cfg(unix)]
 mod owned_root;
 mod source;
@@ -196,11 +198,11 @@ pub enum PresetError {
         maximum: usize,
     },
     /// No configured root supplied the requested preset id.
-    #[error("Agent preset {id:?} was not found (available: {available:?})")]
+    #[error("Agent preset {id:?} was not found{}", suggestions(.available))]
     PresetNotFound {
         /// Requested id.
         id: String,
-        /// Currently discoverable ids.
+        /// Discoverable IDs when the caller needs suggestions.
         available: Vec<String>,
     },
     /// A discovered preset cannot supply a bounded composition document.
@@ -220,7 +222,10 @@ pub enum PresetError {
         /// Occupied preset id.
         id: String,
     },
-    /// Only the explicit user root grants delete authority.
+    /// A conditional edit no longer targets the observed root.
+    #[error("Agent preset source changed since it was opened")]
+    RevisionConflict,
+    /// Only the explicit user root grants mutation authority.
     #[error("Agent preset {id:?} is read-only")]
     ReadOnlyPreset {
         /// Requested preset id.
@@ -270,6 +275,14 @@ pub enum PresetError {
     /// The blank-session backend name was empty, oversized, or not an ASCII identifier.
     #[error("blank backend identity must satisfy the Agent identifier contract")]
     InvalidBlankBackend,
+}
+
+fn suggestions(available: &[String]) -> String {
+    if available.is_empty() {
+        String::new()
+    } else {
+        format!(" (available: {available:?})")
+    }
 }
 
 /// Preset construction result.
