@@ -1,10 +1,10 @@
 # rsi-service-host
 
 Startup provenance may identify a validated installation id and canonical prefix.
-An ordinary launcher forwards the claimed installation id and prefix to its child.
-The process publishing owner metadata verifies its own executable against that
-installation's record on first use. Upgrade and recovery also verify the selected
-source artifact before launching it.
+The process publishing owner metadata resolves its own
+[installation origin](../installation/README.md#installation-authority)
+on first use and retains the result for its lifetime. A detached child
+derives this independently of its launcher.
 Two installations can share all three homes and a build. Lifecycle consumers
 distinguish them by the admitted installation identity. They preserve older metadata
 without provenance and require explicit consent before assuming its origin.

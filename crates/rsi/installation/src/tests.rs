@@ -544,6 +544,13 @@ fn launch_provenance_validates_the_selected_source_artifact() {
     let origin = crate::origin::for_executable(&executable).unwrap().unwrap();
     assert_eq!(origin.prefix, f.layout.prefix);
     assert_eq!(origin.id, f.layout.record().unwrap().unwrap().id);
+    std::fs::write(&executable, format!("new {}", Role::Core.name())).unwrap();
+    assert!(
+        crate::origin::for_executable(&executable)
+            .unwrap_err()
+            .to_string()
+            .contains("installation origin does not match")
+    );
     std::fs::write(&executable, "").unwrap();
     assert!(crate::origin::for_executable(&f.layout.target(Role::Core)).is_err());
     assert!(

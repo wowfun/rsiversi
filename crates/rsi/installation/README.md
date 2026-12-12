@@ -13,7 +13,11 @@ files are `libexec/rsi/rsi-uninstall[.exe]`, the platform's `uninstall.sh` or
 `uninstall.ps1`, and `libexec/rsi/install.json`. Record format 1 is at most 64 KiB,
 rejects unknown fields, and records an installation id, canonical prefix, fixed
 artifact digests, phase and exact PATH additions. A record never supplies an
-arbitrary deletion path. Publication stages verified bytes in each destination
+arbitrary deletion path. A process claiming the recorded installation must
+match the core digest at its own fixed executable path. The [Service
+Host](../service-host/README.md) resolves this once when publishing ownership.
+Missing provenance leaves the Host usable without an installation claim.
+Publication stages verified bytes in each destination
 directory and never replaces an existing installation. Incomplete installs and
 removals retain recoverable intent and the uninstaller whenever possible.
 
