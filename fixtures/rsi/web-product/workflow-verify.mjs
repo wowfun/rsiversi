@@ -82,9 +82,16 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await call.locator('summary').press('Enter');
     const detail = call.locator('.rsi-workflow-detail');
     await detail.locator('li').nth(1).waitFor();
-    const members = await detail.locator('li bdi').allTextContents();
+    const record = await rsiApi(page, protocols.session, 'session', 'read-workflow', 2, 'read',
+      {target, input:{run_id:restored.run_id, expected_control_seq:restored.control_seq,
+        children_offset:0, result_offset:null, script_offset:null}});
+    assert.equal(record.status, 200);
+    const members = record.body.body.children.map(child => child.session_id);
     assert.equal(new Set(members).size, 2);
-    assert.deepEqual(await detail.locator('li > :first-child').allTextContents(), ['Child 1', 'Child 2']);
+    const labels = ['Child 1', 'Child 2'];
+    assert.deepEqual(await detail.locator('li button').allTextContents(), labels);
+    const visibleDetail = await detail.innerText();
+    assert(members.every(id => !visibleDetail.includes(id)), 'Workflow rows exposed raw Session IDs');
     assert.equal(await detail.locator('li').filter({hasText:'Completed'}).count(), 2);
     await page.screenshot({ path: join(folder, 'reopened-workflow-chat.png') });
     const pane = page.getByRole('region', { name: 'Child conversation', exact: true });
@@ -103,7 +110,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       const recorded = rows.find(row => row.tool_name === 'report_result');
       const value = recorded.tool_result.value.n;
       assert.equal(typeof value, 'number');
-      assert.match(await output.textContent(), new RegExp(String(value)));
+      assert.deepEqual(JSON.parse(await output.textContent()), recorded.tool_result.value);
       childValues.push(value);
       assert.equal(await pane.getByText('WORKFLOW_FIXTURE_COMPLETE', { exact: true }).count(), 0);
       assert.equal(await pane.locator('textarea').count(), 0);
@@ -117,11 +124,18 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const workflows = page.getByRole('region', { name: 'Conversation workflows' });
     await workflows.getByText('Completed', { exact: true }).waitFor();
     await workflows.locator('summary').first().press('Enter');
-    await workflows.locator('li bdi').nth(1).waitFor();
-    assert.deepEqual(await workflows.locator('li bdi').allTextContents(), members);
+    const taskChildren = workflows.getByRole('button', { name: /^Child [12]$/ });
+    await taskChildren.nth(1).waitFor();
+    assert.deepEqual(await taskChildren.allTextContents(), labels);
+    assert.equal(await workflows.locator('.rsi-workflow-detail li').filter({hasText:'Completed'}).count(), 2);
     await page.screenshot({ path: join(folder, 'completed-wide.png') });
+    await taskChildren.nth(1).press('Enter');
+    const selectedResult = pane.locator('details[data-tool-name="report_result"]');
+    await selectedResult.locator('summary').press('Enter');
+    assert.deepEqual(JSON.parse(await selectedResult.locator('.rsi-tool-output').innerText()), {n:childValues[1]});
+    await chooseConversationAction(page, '[data-dock-tab="tasks"]');
 
-    await submitSessionPrompt(page, sessionId, 'WORKFLOW_FIXTURE_CANCEL');
+    await submitSessionPrompt(page, sessionId, 'WORKFLOW_FIXTURE_CANCEL', 'next_turn');
 
     let running;
     await waitUntil(async () => {

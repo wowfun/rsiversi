@@ -27,6 +27,10 @@ export function renderToolOutput(doc: Document, entry: Pick<ConversationEntry, "
       : "";
   };
   switch (entry.toolName) {
+    case "report_result": {
+      if (value && !entry.isError && !result?.is_error) text("pre", JSON.stringify(value, null, 2));
+      break;
+    }
     case "bash":
     case "pwsh": {
       const stdout = record(value?.stdout);

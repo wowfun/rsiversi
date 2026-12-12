@@ -79,14 +79,13 @@ export function mountWorkflowRun(host: HTMLElement, mux: MuxClient, target: stri
         title.type = "button";
         title.className = "rsi-workflow-child";
         title.dataset.action = "open-child-chat";
-        title.textContent = t("workflow.child", {ordinal:child.ordinal});
+        const label = t("workflow.child", {ordinal:child.ordinal});
+        title.textContent = label;
         title.title = t("childChat.openBeside");
-        title.onclick = () => openChild(target, child.session_id, t("workflow.child", {ordinal:child.ordinal}));
-        const id = doc.createElement("bdi");
-        id.textContent = child.session_id;
+        title.onclick = () => openChild(target, child.session_id, label);
         const outcome = child.receipt?.outcome;
-        row.append(title, " · ", t("tasks." + (outcome?.status ?? "running")), id);
-        if (outcome?.message) row.append(outcome.message);
+        row.append(title, " · ", t("tasks." + (outcome?.status ?? "running")));
+        if (outcome?.message) row.append(" · ", outcome.message);
         children.append(row);
       }
       revision = run.control_seq;
@@ -95,8 +94,7 @@ export function mountWorkflowRun(host: HTMLElement, mux: MuxClient, target: stri
       refresh.hidden = !!run.outcome;
       notice.textContent = "";
       if (paging && opener === more) {
-        const first = children.children[offset] as HTMLElement | undefined;
-        if (first) { first.tabIndex = -1; first.focus(); }
+        children.children[offset]?.querySelector("button")?.focus();
       }
     } catch (error) {
       if (scope.signal.aborted) return;

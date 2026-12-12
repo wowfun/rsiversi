@@ -78,5 +78,7 @@ isolated temporary Service Host homes in Chromium.
   It checks the completed run again after a Host restart, then checks the cancelled
   run's recorded outcome and the disappearance of its native Node process. Both
   outcomes must also appear in the conversation's Tasks panel. After restart,
-  Chat and Tasks must show the same two admitted children and their settled outcomes.
+  Chat and Tasks must show the same two numbered children and their settled outcomes.
+  Their navigation and displayed results are checked against the recorded children.
+  The independent cancellation request starts a new Turn.
   The live conversation check reads the operator's messages through `session/history`.

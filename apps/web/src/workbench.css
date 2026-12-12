@@ -1029,7 +1029,6 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-workflow-detail p { white-space: pre-wrap; margin: 4px 0; }
 .rsi-workflow-detail ol { list-style: none; padding-inline-start: 12px; border-inline-start: 1px solid var(--rsi-border); }
 .rsi-workflow-detail li + li { margin-block-start: 6px; }
-.rsi-workflow-detail bdi { display: block; color: var(--rsi-text-muted); font-size: 0.85em; }
 .rsi-workflow-detail :is(p, ol):empty { display: none; }
 .rsi-deliveries { container-type: inline-size; }
 .rsi-delivery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

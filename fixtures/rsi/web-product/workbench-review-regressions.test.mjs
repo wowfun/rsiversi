@@ -1528,7 +1528,9 @@ window.__E2E__ = {
     const readCount = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.path.includes('/read-workflow/')).length);
     const beforeOpen = await readCount();
     await workflowSummary.press('Enter');
-    await workflowDetail.getByText('sess_child_16', {exact:true}).waitFor();
+    const childButton = number => workflowDetail.getByRole('button', {name:(locale === 'en' ? 'Child ' : '子会话 ') + number, exact:true});
+    await childButton(16).waitFor();
+    assert.doesNotMatch(await workflowDetail.innerText(), /sess_child_/);
     assert.equal(await readCount(), beforeOpen + 1);
     await page.evaluate(() => { window.__E2E__.staleWorkflow = true; });
     const nextChildren = workflowDetail.getByRole('button', {name:locale === 'en' ? 'More children' : '更多子会话'});
@@ -1537,9 +1539,9 @@ window.__E2E__ = {
     await page.evaluate(() => { window.__E2E__.staleWorkflow = false; });
     await workflowDetail.getByRole('button',{name:locale === 'en' ? 'Refresh':'刷新'}).click();
     await nextChildren.click();
-    await workflowDetail.getByText('sess_child_17', {exact:true}).waitFor();
+    await childButton(17).waitFor();
     assert.equal(await workflowDetail.locator('li').count(),17);
-    assert.equal(await workflowDetail.locator('li').last().evaluate(row => row === document.activeElement),true);
+    assert.equal(await childButton(17).evaluate(button => button === document.activeElement),true);
     await workflowSummary.press('Space');
     await workflowDetail.waitFor({state:'detached'});
     await page.evaluate(() => { window.__E2E__.holdWorkflowPage = true; });
@@ -3261,6 +3263,7 @@ async function checkToolResults(page, locale) {
       ['custom_tool', {extra:{count:42}}],
       ['run_workflow',{run:{run_id:'run-1',session_id:'sess_a'},outcome:{status:'completed'},detached:false,value:42}],
       ['run_workflow',{run:{run_id:'elsewhere',session_id:'sess_b'}},'Recorded foreign locator'],
+      ['report_result',{answer:42}],
     ];
     store.setState(s => ({...s,viewMode:'trajectory',entries:tools.map(([toolName,value,output], i) => ({
       id:'tool-sample-'+i, factSeq:i+1, effectId:'effect-'+i, role:'tool', text:'', toolName,
@@ -3343,6 +3346,8 @@ async function checkToolResults(page, locale) {
     assert.equal(await (await open(9)).innerText(),'Recorded foreign locator');
     assert.equal(await rpcCount(), count);
     await close(9);
+    assert.deepEqual(JSON.parse(await (await open(10)).innerText()),{answer:42});
+    await close(10);
     await details(8).locator('summary').press('Enter');
     await details(8).getByText('Checked the notes').waitFor();
     assert.equal(await details(8).locator('.rsi-workflow-value').textContent(),'42');
