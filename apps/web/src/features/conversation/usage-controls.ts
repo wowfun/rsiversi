@@ -53,7 +53,7 @@ function activityRows(snapshot: SessionMetrics): Reading[] {
   return rows;
 }
 
-export function createUsageControls(doc: Document, slots: SlotRegistry) {
+export function createUsageControls(doc: Document, slots: SlotRegistry, contextMeter: HTMLButtonElement) {
   const dock = doc.createElement("div");
   dock.className = "rsi-stat-dock";
   const popup = doc.createElement("section");
@@ -175,9 +175,13 @@ export function createUsageControls(doc: Document, slots: SlotRegistry) {
   const plugin = "rsi.chat.statistics";
   const slot = "conversation.composer.dock";
   const registrar = slots.forGeneration(plugin, plugin);
-  const remove = (["activity", "usage"] as const).map((id, order) => registrar.register({
+  const remove = (["activity", "usage", "context"] as const).map((id, order) => registrar.register({
     slot, id, order,
     render(host) {
+      if (id === "context") {
+        host.append(contextMeter);
+        return;
+      }
       hosts.set(id, host);
       showReading(id, host);
       return () => hosts.delete(id);

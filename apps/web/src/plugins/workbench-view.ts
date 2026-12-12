@@ -415,7 +415,6 @@ export function mountWorkbenchApp(
 
   const inputQueue = createInputQueue(doc, controller.mux, slots, () => promptInput.focus());
   const goalBar = createGoalBar(doc, controller.mux, slots, () => promptInput.focus());
-  const statistics = createUsageControls(doc, slots);
   const inputDock = doc.createElement("div");
   const showInputDock = slotList<string>(inputDock, slots, "conversation.input.dock",
     (item, host) => slots.mountContribution(item, host, `input-dock:${item.pluginId}:${item.id}`), "div");
@@ -551,6 +550,7 @@ export function mountWorkbenchApp(
     readMcpSummary: signal => controller.readMcpSummary(signal),
   });
 
+  const statistics = createUsageControls(doc, slots, sessionPanel.contextMeterPill);
   const jumpToTurn = (turn: AssembledTurn) => {
     const existing = transcript.querySelector<HTMLElement>(
       `[data-entry-id="${CSS.escape(turn.anchorEntryId)}"]`,
@@ -623,7 +623,7 @@ export function mountWorkbenchApp(
     onQuotesChange: () => updateSendButton(),
   });
 
-  rightComposerActions.append(sessionPanel.contextMeterPill, modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
+  rightComposerActions.append(modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
   composerControls.append(leftComposerActions, rightComposerActions);
 
   let recalledSeq: number | undefined;

@@ -4238,7 +4238,11 @@ async function checkUsageControls(context, origin, locale) {
       window.__E2E__.controller.preferences.setDisplay("performance_usage",value),value);
     await mode('compact');
     assert.equal(await turn.count(),0);
-    assert.equal(await dock.getByRole("button").count(),0);
+    assert.equal(await activity.getByRole("button").count(),0);
+    assert.equal(await usage.getByRole("button").count(),0);
+    const meter = dock.locator('[data-composer-stat="context"] [data-context-meter]');
+    assert.equal(await dock.getByRole("button").count(),1);
+    assert(await meter.isVisible());
     assert.doesNotMatch(await usage.innerText(),/240/);
     assert.match(await usage.innerText(),/80\.0%/);
     assert.match(await activity.innerText(),/40\.0/);
@@ -4616,10 +4620,10 @@ async function checkReadingColumn(page) {
       });
       const preferred = Math.min(880, Math.max(680, sizes.pane * 0.64));
       const text = Math.min(sizes.pane - 64 - sizes.gutter, preferred);
-      const composer = Math.min(sizes.pane - 32, preferred + 32);
+      const composer = text + 32;
       assert(Math.abs(sizes.text - text) <= 1 && Math.abs(sizes.composer - composer) <= 1,
         JSON.stringify({width, ...sizes, expectedText:text, expectedComposer:composer}));
-      assert(Math.abs(sizes.left - 16) <= 1 && sizes.right >= 15, JSON.stringify(sizes));
+      assert(Math.abs(sizes.left - 16) <= 1 && Math.abs(sizes.right - 16) <= 1, JSON.stringify(sizes));
       if (sizes.space !== undefined) assert(sizes.space >= 40, JSON.stringify(sizes));
       if (width === 1440) {
         assert(sizes.space < 50, JSON.stringify(sizes));

@@ -1088,9 +1088,15 @@ clamping that restores the saved wider preference on widen, and reopen
 persistence via `rsi.conversation.readingWidth`.
 
 Performance & usage defaults to Detailed. The `conversation.composer.dock`
-shows activity and token usage beneath the composer. Its built-in entries
-`activity` at order 0 and `usage` at order 1 yield to a contribution with
+places related readings below the composer. Built-in `activity`, `usage`
+and `context` have orders 0, 1 and 2. Each yields to a contribution with
 the same ID and order. Other contributions keep their own positions.
+Active Chat reserves one row for these readings so their arrival leaves the
+composer in place. The row aligns with the transcript's reading column,
+including the scrollbar gutter. Compact controls preserve a 44px touch
+target and keep the context percentage visible. On a touch device the active
+composer reduces vertical padding between text and actions. Empty draft
+sessions retain the larger centered layout.
 Menus, active terminal tabs and usage breakdowns use the opaque theme surface
 so background content cannot obscure their text. Detailed opens one breakdown
 at a time with exact available readings. Escape returns focus to
@@ -1112,8 +1118,8 @@ Active Chat sessions expose a topbar `SessionPanel` toggle
 (`[data-action="toggle-session-panel"]`). The panel initially shows the working
 folder, any SSH target, current activity and shared tasks. The folder button
 opens session details with the execution target, current permission preset,
-context usage, Tools & MCP and Work details controls. The composer context
-meter also opens these details. The disclosure closes with the panel or a
+context usage, Tools & MCP and Work details controls. The context meter
+beneath the composer also opens these details. The disclosure closes with the panel or a
 change of session. Its state is local to the view.
 
 The composer meter refreshes when the selected

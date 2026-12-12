@@ -1577,6 +1577,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   --rsi-chat-end: max(32px, var(--rsi-chat-space) / 2, var(--rsi-chat-end-inset, 0px));
   --rsi-chat-start: max(32px, var(--rsi-chat-space) - var(--rsi-chat-end));
 }
+.rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body {
+  --rsi-column-width: min(calc(100% - 34px - var(--rsi-scrollbar-width)), calc(var(--rsi-reading-width) + 32px));
+}
 .rsi-pane-main:not(.rsi-new-conversation) .rsi-conversation-body :is(.rsi-composer, .rsi-stat-dock, .rsi-input-queue) {
   align-self: flex-start;
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
@@ -1712,6 +1715,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 4px 8px;
 }
 .rsi-entry-user > .rsi-entry-actions { justify-content: flex-end; }
+.rsi-entry-assistant > .rsi-entry-actions { margin-block-start: 16px; }
+@media (pointer: coarse) {
+  .rsi-entry-assistant > .rsi-entry-actions { margin-block-start: 8px; }
+}
 .rsi-entry-actions time { color: var(--rsi-text-muted); font-size: 0.85em; font-variant-numeric: tabular-nums; }
 .rsi-message-action {
   display: inline-grid;
@@ -1847,14 +1854,16 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   justify-content: center;
   align-items: center;
   gap: 6px;
-  margin-block-end: max(8px, env(safe-area-inset-bottom));
+  min-height: 24px;
+  margin-block-end: max(4px, env(safe-area-inset-bottom));
   color: var(--rsi-text-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .rsi-stat-dock[hidden],
-.rsi-stat-dock:not(:has(> :not([hidden]))) { display: none; }
-.rsi-composer:has(+ .rsi-stat-dock:not([hidden]) > :not([hidden])) { margin-block-end: 5px; }
+.rsi-stat-dock > [data-composer-stat]:has(> [hidden]:only-child) { display: none; }
+.rsi-composer:has(+ .rsi-stat-dock:not([hidden])) { margin-block-end: 2px; }
+.rsi-stat-dock > [data-composer-stat="context"] { flex: none; }
 .rsi-stat-dock > [data-composer-stat],
 .rsi-stat {
   min-width: 0;
@@ -1865,8 +1874,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-stat {
   width: fit-content;
   max-width: 100%;
-  min-height: 28px;
-  padding: 3px 8px;
+  min-height: 24px;
+  padding: 2px 8px;
   border: 0;
   border-radius: 9px;
   background: transparent;
@@ -1917,7 +1926,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-stat-popup dt { color: var(--rsi-text-muted); }
 .rsi-stat-popup dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
 @media (pointer: coarse) {
-  .rsi-stat, .rsi-stat-popup button { min-height: 40px; min-width: 40px; }
+  .rsi-stat-dock { min-height: 44px; }
+  .rsi-stat, .rsi-stat-popup button, .rsi-stat-dock .rsi-context-meter-pill {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 
 .rsi-composer-input,
@@ -2122,11 +2135,17 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   }
 }
 @media (pointer: coarse) {
-  .rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger, .rsi-composer-icon, .rsi-context-meter-pill, .rsi-btn) {
+  .rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger, .rsi-composer-icon, .rsi-btn) {
     min-width: 44px;
     min-height: 44px;
   }
   .rsi-composer-input { min-height: 44px; }
+  .rsi-pane-main:not(.rsi-new-conversation) .rsi-composer {
+    padding-block: 4px;
+    gap: 4px;
+    & .rsi-composer-input { padding-top: 8px; }
+    & .rsi-composer-bar { padding-top: 0; }
+  }
 }
 
 .rsi-attachments {
@@ -4580,13 +4599,13 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   background: var(--rsi-accent);
 }
 .rsi-context-meter-pill {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
+  min-height: 24px;
   padding: 0 8px;
-  border: 1px solid var(--rsi-border);
-  border-radius: 999px;
+  border: 0;
+  border-radius: 9px;
   background: transparent;
   color: var(--rsi-text-muted);
   font: inherit;

@@ -199,10 +199,33 @@ try {
   await page.setViewportSize({width:390,height:844});
   await trigger.locator('[data-icon=shield-alert]').waitFor();
   assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Full access');
+  const meter = page.locator('.rsi-stat-dock [data-context-meter]');
+  await meter.waitFor();
+  const contextControl = await meter.evaluate(el => {
+    const box = target => {
+      const {x,y,width,height,bottom} = target.getBoundingClientRect();
+      const hit = target.contains(document.elementFromPoint(x+width/2,y+height/2));
+      return {x,y,width,height,bottom,hit};
+    };
+    return {
+      meter:box(el),composer:box(document.querySelector('.rsi-composer')),
+      input:box(document.querySelector('textarea[name=prompt]')),
+      actions:[...document.querySelectorAll('.rsi-composer-bar button:not([hidden]),.rsi-stat-dock button:not([hidden])')]
+        .filter(button => button.checkVisibility()).map(box),
+    };
+  });
+  const {input,actions,composer} = contextControl;
+  assert.ok(input.hit && input.height >= 44 && contextControl.meter.y >= composer.bottom);
+  for (const [i,t] of actions.entries()) {
+    assert.ok(t.hit && t.width >= 44 && t.height >= 44 && t.x >= 0 && t.x + t.width <= 390 &&
+      t.bottom <= 844 && input.bottom <= t.y,JSON.stringify(t));
+    for (const other of actions.slice(0,i)) {
+      assert.ok(t.x >= other.x+other.width || t.y >= other.bottom, JSON.stringify([t,other]));
+    }
+  }
   await page.screenshot({path:join(report,'composer-restored.png')});
   await page.setViewportSize({width:1440,height:900});
   assert.equal(await trigger.innerText(),'Full access');
-  const meter = page.locator('[data-context-meter]');
   if (await meter.getAttribute('aria-expanded') === 'false') await meter.click();
   await page.locator('[data-session-sandbox=danger-full-access]').waitFor();
   await page.screenshot({path:join(report,'restored.png')});
@@ -212,7 +235,7 @@ try {
   assert.deepEqual(errors,[]);
   await writeFile(join(report,'result.json'),JSON.stringify({
     platform:process.platform,engine,browser:browser.version(),compact,contrast:{light,dark},initial,restored:'danger-full-access',
-    newSession:'read-only',cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
+    newSession:'read-only',contextControl,cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
   },null,2));
 } catch (error) {
   if (page) await page.screenshot({path:join(report,'failed.png')}).catch(() => {});
