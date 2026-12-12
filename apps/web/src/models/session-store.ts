@@ -1267,7 +1267,11 @@ export class WorkbenchController {
       if (!workspaces.length && initial === this.store.getSnapshot().workspaces) {
         const defaultWorkspace = await this.mux.call<WorkspaceRecord | null>(
           `/api/v2/${WORKSPACE_DEFAULT_API}/workspace-default/initialize/3/mutation`, {},
-        );
+        ).catch(error => {
+          if (error instanceof MuxCallError && error.kind === "api" &&
+              (error.detail as {code?: string})?.code === "unauthorized") return null;
+          throw error;
+        });
         if (defaultWorkspace) workspaces.push(workspaceItem(defaultWorkspace));
       }
       const state = this.store.getSnapshot();

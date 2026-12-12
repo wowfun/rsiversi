@@ -1,7 +1,9 @@
 # rsi-workspace-default-api
 
 The standard product initializes its first workspace through one authenticated,
-idempotent mutation. It accepts no path or model. The Service uses its captured
+idempotent mutation. It accepts no path or model. The caller needs configuration
+authority on its own credential, even in a shared browser session. Clients
+without that grant can continue with an empty workspace list. The Service uses its captured
 existing Documents directory and creates only its `RSIversi/default-workspace`
 children through retained no-follow directory handles, independently of
 Session creation and provider configuration. An existing workspace or persisted

@@ -30,7 +30,7 @@ pub fn operation() -> OperationSpec {
     OperationSpec {
         protocol: rsi_api_protocol::wire_contract!(),
         id: OperationId::new("workspace-default", "initialize", 3).expect("static operation"),
-        access: OperationAccess::Authenticated,
+        access: OperationAccess::Credential,
         class: OperationClass::Data,
         effect: OperationEffect::Mutation,
         encoding: RequestEncoding::Json,

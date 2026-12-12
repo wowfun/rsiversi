@@ -296,7 +296,7 @@ impl Operation {
             access: if matches!(self, Self::ConfirmTrust) {
                 OperationAccess::Local
             } else {
-                OperationAccess::Authenticated
+                OperationAccess::Credential
             },
             class: OperationClass::Data,
             effect: if matches!(self, Self::Catalog | Self::ResolveDirectory) {

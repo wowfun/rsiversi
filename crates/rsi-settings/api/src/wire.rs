@@ -66,7 +66,11 @@ impl Operation {
                 OperationClass::Data
             },
             effect,
-            access: rsi_api_protocol::OperationAccess::Authenticated,
+            access: if effect == OperationEffect::Mutation {
+                rsi_api_protocol::OperationAccess::Credential
+            } else {
+                rsi_api_protocol::OperationAccess::Authenticated
+            },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: if matches!(self, Self::Replace | Self::SetFields) {
                 8 * 1024 * 1024
@@ -187,6 +191,16 @@ impl Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_writes_retain_the_device_behind_the_cookie() {
+        for operation in [Operation::Replace, Operation::SetFields, Operation::Clear] {
+            assert_eq!(
+                operation.spec().access,
+                rsi_api_protocol::OperationAccess::Credential
+            );
+        }
+    }
 
     #[test]
     fn publication_uncertainty_and_recovery_remain_distinct_on_the_wire() {

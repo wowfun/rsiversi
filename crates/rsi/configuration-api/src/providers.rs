@@ -101,7 +101,7 @@ impl ProvidersOperation {
                 if matches!(self, Self::Discover) { 2 } else { 1 },
             )
             .expect("static operation"),
-            access: OperationAccess::Authenticated,
+            access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect: match self {
                 Self::Read | Self::Discover => OperationEffect::Read,

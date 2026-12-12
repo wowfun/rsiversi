@@ -33,7 +33,7 @@ impl ExaOperation {
                 1,
             )
             .expect("static Exa operation"),
-            access: OperationAccess::Authenticated,
+            access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect: if self == Self::Status {
                 OperationEffect::Read

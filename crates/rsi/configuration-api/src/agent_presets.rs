@@ -42,7 +42,7 @@ impl AgentPresetsOperation {
         OperationSpec {
             protocol: rsi_api_protocol::wire_contract!(),
             id: OperationId::new("agent-presets", name, version).expect("static operation"),
-            access: OperationAccess::Authenticated,
+            access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect,
             encoding: RequestEncoding::Json,

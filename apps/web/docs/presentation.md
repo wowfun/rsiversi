@@ -111,7 +111,8 @@ plugin controls retain their DOM state across that switch. The built-in local
 `RSIversi/default-workspace` directory displays its localized label
 (`"Default workspace"` / `"默认工作区"`) in workspace selectors and sidebar
 headings while keeping its underlying filesystem path in tooltips and
-descriptions. Registered workspace rows expose quick disclosure and new-session
+descriptions. An empty list remains usable when the browser lacks the grant
+to initialize a default workspace. Registered workspace rows expose quick disclosure and new-session
 actions on hover or touch, and the expanded sidebar footer pairs the Settings
 launcher and Sign Out action on a single compact row.
 Plugins stays in the sidebar. Scheduled reminders can move into More from

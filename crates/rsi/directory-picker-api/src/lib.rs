@@ -328,12 +328,7 @@ impl Operation {
                 },
             )
             .expect("static operation"),
-            access: match self {
-                Self::Reveal | Self::Apps | Self::OpenApp => {
-                    OperationAccess::Credential
-                }
-                _ => OperationAccess::Authenticated,
-            },
+            access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect: match self {
                 Self::Create | Self::Reveal | Self::OpenApp => OperationEffect::Mutation,
@@ -654,6 +649,13 @@ mod tests {
         value.entries.last_mut().unwrap().path.push('x');
         assert_eq!(value.validate(&request), Err(Failure::Invalid));
     }
+    #[test]
+    fn directory_grants_apply_to_the_actual_cookie_device() {
+        for op in [Operation::Status, Operation::List, Operation::Create] {
+            assert_eq!(op.spec().access, OperationAccess::Credential);
+        }
+    }
+
     #[test]
     fn local_app_operations_validate_ids_and_use_credential_access() {
         assert_eq!(validate_app_id("vscode"), Ok(()));

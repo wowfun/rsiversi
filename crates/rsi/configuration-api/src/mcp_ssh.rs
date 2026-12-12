@@ -132,7 +132,7 @@ impl Operation {
                 1,
             )
             .expect("static MCP SSH operation"),
-            access: OperationAccess::Authenticated,
+            access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect: if self == Self::Get {
                 OperationEffect::Read

@@ -1,6 +1,11 @@
 # rsi-configuration-api
 
-Interface version 9 uses stateless Host Profile previews and direct commit results.
+Interface version 10 uses stateless Host Profile previews and direct commit results.
+
+Browser configuration calls use the authenticated cookie device for grant,
+owner and revocation checks, including status and credential reads. A shared
+conversation principal conveys no configuration authority. Local operations
+remain Local-only.
 
 All `agent-presets` operations retain the caller's configuration grant.
 They use the current Agent composition source and its existing

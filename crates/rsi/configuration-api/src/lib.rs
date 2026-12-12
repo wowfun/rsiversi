@@ -38,14 +38,10 @@ impl ConfigurationOperation {
     /// Panics if the static operation identities are invalid.
     pub fn spec(self) -> OperationSpec {
         let (name, access, effect) = match self {
-            Self::Status => (
-                "status",
-                OperationAccess::Authenticated,
-                OperationEffect::Read,
-            ),
+            Self::Status => ("status", OperationAccess::Credential, OperationEffect::Read),
             Self::Plugins => (
                 "plugins",
-                OperationAccess::Authenticated,
+                OperationAccess::Credential,
                 OperationEffect::Read,
             ),
             Self::Grants => ("grants", OperationAccess::Local, OperationEffect::Read),

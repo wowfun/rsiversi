@@ -29,7 +29,9 @@ lexical order, cursor progress, exact namespace binding, metadata and default
 value bounds before exposing descriptions. Discovery carries no authority to
 register namespaces or to bypass the existing write scope and revision checks.
 
-Writes require an explicitly composed SettingsMutationPolicy.
+Writes require an explicitly composed SettingsMutationPolicy. Browser writes
+use the authenticated credential's own device, independent of any shared
+conversation principal.
 The policy receives the trusted connection origin, exact namespace and proposed
 change (replacement, named field assignments, or clear), and returns a retained admission lease. The endpoint
 holds that lease through the complete domain mutation, including durable commit.

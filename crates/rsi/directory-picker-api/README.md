@@ -24,7 +24,8 @@ The standard product's directory picker uses authenticated version-2 `status`,
 and native GUI transports. Status reports platform support and grant availability;
 it discloses no filesystem paths. Every request explicitly selects an execution location. Local browse and creation
 require ConfigurationAccess; SSH browse and creation require the caller's current
-Use grant for that exact target. Status tests admission without connecting or
+Use grant for that exact target. The caller is the device behind the browser
+cookie, independent of any shared conversation principal. Status tests admission without connecting or
 disclosing target paths. A known workspace path can still be registered independently.
 
 List accepts an optional absolute UTF-8 path in the selected location, at most 16 KiB. Omission selects

@@ -36,7 +36,7 @@ impl CredentialOperation {
                 2,
             )
             .expect("static credential operation"),
-            access: OperationAccess::Authenticated,
+            access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect: if self == Self::Status {
                 OperationEffect::Read

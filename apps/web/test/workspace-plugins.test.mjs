@@ -8,6 +8,26 @@ import {
   WorkbenchController,
 } from "../src/models/session-store.ts";
 
+test("a browser without a configuration grant can start with an empty workspace list", async () => {
+  let code = "unauthorized";
+  const controller = new WorkbenchController({
+    onStatusChange() {}, subscribe() { return () => {}; }, close() {},
+    async call(path) {
+      if (path.includes("/workspace/list/")) return {records:[], next:null};
+      assert(path.includes("/workspace-default/initialize/"));
+      throw new MuxCallError("api", code, {code});
+    },
+  });
+  try {
+    await controller.refreshWorkspaces();
+    assert.equal(controller.store.getSnapshot().workspaces.length, 0);
+    assert(!controller.store.getSnapshot().lastError);
+    code = "unavailable";
+    await controller.refreshWorkspaces();
+    assert.equal(controller.store.getSnapshot().lastError, "unavailable");
+  } finally { controller.dispose(); }
+});
+
 test("late registry pages bind a searched Session only to its attached execution target", async () => {
   const local = {id:"a".repeat(64), coordinates:{location:{kind:"local"}, path:"/repo"}};
   const remote = {id:"b".repeat(64), coordinates:{location:{kind:"ssh",target:"build"}, path:"/repo"}};

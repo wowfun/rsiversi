@@ -42,7 +42,7 @@ impl McpOperation {
                 1,
             )
             .expect("static MCP operation"),
-            access: OperationAccess::Authenticated,
+            access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect: if matches!(self, Self::Status | Self::CredentialStatus) {
                 OperationEffect::Read
