@@ -1,5 +1,8 @@
 export type WorkbenchIcon =
   | "sidebar"
+  | "split"
+  | "float"
+  | "fullscreen"
   | "more"
   | "apps-add"
   | "plus"
@@ -64,6 +67,18 @@ interface IconDef {
 const NS = "http://www.w3.org/2000/svg";
 
 const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
+  split: {
+    viewBox: "0 0 24 24",
+    nodes: [["rect", 2.5, 4, 19, 16, 2], ["path", "M12 4v16"]],
+  },
+  float: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M5 8H3v13h15v-2"], ["rect", 7, 3, 14, 13, 2]],
+  },
+  fullscreen: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"]],
+  },
   "reminders-empty": {
     viewBox: "0 0 170 170",
     fillOnly: true,

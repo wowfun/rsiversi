@@ -89,11 +89,11 @@ def verify_layout(script, click, chord, until, screenshot, report):
     before = bounds()
     x, y = script("""
         window.fixtureDrag = [];
-        const header = document.querySelector('.is-floating .rsi-dock-header');
+        const header = document.querySelector('.is-floating .rsi-dock-grip');
         for (const type of ['pointerdown', 'pointerup'])
             header.addEventListener(type, e => { if (e.isTrusted) window.fixtureDrag.push(type); }, {once:true});
         const rect = header.getBoundingClientRect();
-        return [screenX + rect.x + 100, screenY + outerHeight - innerHeight + rect.y + rect.height / 2];
+        return [screenX + rect.x + rect.width / 2, screenY + outerHeight - innerHeight + rect.y + rect.height / 2];
     """)
     drag(x, y, -40, 35)
     moved = bounds()

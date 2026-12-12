@@ -656,6 +656,7 @@ pre,
 }
 
 .rsi-pane-right {
+  container: inspector / inline-size;
   width: var(--rsi-inspector-width);
   max-width: 100vw;
   flex-shrink: 0;
@@ -685,67 +686,66 @@ pre,
 @media (width < 768px) { .rsi-inspector-divider { display: none; } }
 
 .rsi-dock-header {
+  grid-column: 1 / -1;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 8px 12px;
+  gap: 2px;
+  padding: 6px;
   border-bottom: 1px solid var(--rsi-border);
-}
-.rsi-dock-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--rsi-border);
-  background: var(--rsi-surface);
 }
 .rsi-dock-tablist {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex: 1 1 auto;
+  gap: 2px;
+  flex: 1;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
-.rsi-dock-tablist::-webkit-scrollbar { display: none; }
-.rsi-dock-tab-item { display: inline-flex; align-items: center; flex: 0 0 auto; border-radius: 6px; }
-.rsi-dock-tab {
+.rsi-dock-header button {
+  display: grid;
+  place-items: center;
+  flex: none;
   border: 0;
   background: transparent;
   color: var(--rsi-text-muted);
   font: inherit;
   font-size: 12px;
-  padding: 4px 8px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px 6px;
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
 }
-.rsi-dock-tab.is-active {
+.rsi-dock-header button:is(:hover, [aria-selected="true"], [aria-pressed="true"]) {
   background: var(--rsi-surface-muted);
   color: var(--rsi-text);
-  font-weight: 600;
 }
-.rsi-dock-tab-close {
-  min-width: 24px;
-  min-height: 24px;
-  border: 0;
-  background: transparent;
-  color: var(--rsi-text-muted);
-  cursor: pointer;
-  padding: 2px 4px;
-  border-radius: 4px;
-  font-size: 12px;
+.rsi-dock-tab[aria-selected="true"] { font-weight: 600; }
+.rsi-dock-tab:has(+ .rsi-dock-tab-close) { scroll-margin-inline-end: 46px; }
+.rsi-dock-header [data-action="close-inspector"] .rsi-icon { transform: scaleX(-1); }
+.rsi-dock-header button:focus-visible { outline-offset: -2px; }
+.rsi-dock-tab-close .rsi-icon { width: 14px; height: 14px; }
+.rsi-dock-grip { display: none; }
+.is-floating .rsi-dock-grip {
+  display: block;
+  flex: 0 0 28px;
+  height: 32px;
+  cursor: move;
+  touch-action: none;
+  background: radial-gradient(circle, var(--rsi-text-muted) 1px, transparent 1.5px) center / 6px 6px;
+  background-clip: content-box;
+  padding: 7px 8px;
 }
-.rsi-dock-tab-close:hover { background: var(--rsi-surface-muted); color: var(--rsi-text); }
-.rsi-dock-actions { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
+@container inspector (width < 560px) {
+  .rsi-dock-header [data-dock-action="split"][aria-pressed="false"] { display: none; }
+}
 .rsi-pane-right:has(> .rsi-dock-secondary) {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
 }
-.rsi-dock-header, .rsi-dock-bar { grid-column: 1 / -1; }
 .rsi-dock-split-divider {
   cursor: col-resize;
   touch-action: none;
@@ -761,7 +761,6 @@ pre,
   border-radius: 10px;
   box-shadow: 0 14px 38px rgba(0, 0, 0, 0.28);
 }
-.rsi-pane-right.is-floating .rsi-dock-header { cursor: move; touch-action: none; }
 .rsi-pane-right.is-fullscreen {
   position: fixed;
   inset: 0;
@@ -855,7 +854,7 @@ pre,
   border-top: 1px solid var(--rsi-border);
 }
 @media (pointer: coarse) {
-  .rsi-dock-bar button, .rsi-browser-pane .rsi-btn, .rsi-browser-toolbar :is(.rsi-browser-tool, .rsi-browser-address) {
+  .rsi-dock-header button, .rsi-browser-pane .rsi-btn, .rsi-browser-toolbar :is(.rsi-browser-tool, .rsi-browser-address) {
     min-width: 44px;
     min-height: 44px;
   }
@@ -877,6 +876,11 @@ pre,
 .rsi-file-dir-summary { display: flex; align-items: center; gap: 6px; }
 .rsi-file-row-menu { opacity: 0.72; flex: 0 0 auto; padding: 2px 6px; }
 .rsi-file-row-menu:hover, .rsi-file-row-menu:focus-visible { opacity: 1; }
+@media (pointer: coarse) {
+  .rsi-file-nav-header button:not([hidden]),
+  .rsi-file-row-menu { min-width: 44px; min-height: 44px; }
+  .rsi-file-row > .rsi-file-entry-btn, .rsi-file-dir-summary { min-height: 44px; }
+}
 .rsi-context-menu {
   position: fixed;
   z-index: 90;
@@ -1012,9 +1016,10 @@ pre,
   }
   .rsi-pane-right {
     right: 0;
-    width: min(86vw, 320px);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+    width: 100%;
+    border-left: 0;
   }
+  .rsi-dock-header :is([data-dock-action="float"], [data-dock-action="fullscreen"]) { display: none; }
 }
 
 .rsi-terminal-form {

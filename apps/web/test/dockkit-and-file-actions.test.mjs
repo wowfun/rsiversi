@@ -8,7 +8,6 @@ import {
   DOCK_FLOAT_TOP_CLEARANCE,
   DOCK_SPLIT_MAX_FRACTION,
   DOCK_SPLIT_MIN_FRACTION,
-  DOCK_SPLIT_MIN_WIDTH,
 } from "../src/kernel/dockkit.ts";
 import { createFileTransferManager } from "../src/features/files/file-drag.ts";
 import { bindInspectorDrag } from "../src/primitives/inspector-divider.ts";
@@ -53,12 +52,41 @@ test("selecting the secondary inspector tab never shows the same tab twice", () 
     dock.selectRightTab({kind:"builtin", tab:"tasks"});
     dock.toggleSplit();
     const review = {kind:"builtin", tab:"review"};
-    assert.deepEqual(dock.store.getSnapshot().secondaryTab, review);
+    assert.equal(dock.store.getSnapshot().secondaryTab, "review");
     select(review);
     const state = dock.store.getSnapshot();
     assert(state.rightOpen);
     assert.deepEqual(state.rightTab, review);
     assert.equal(state.secondaryTab, null);
+  }
+});
+
+test("returning to Files cannot duplicate it after a browser or plugin disappears", () => {
+  for (const leave of ["reset", "close", "uninstall"]) {
+    const dock = createDockStore(1440);
+    dock.selectRightTab({kind:"builtin", tab:"review"});
+    dock.toggleSplit();
+    assert.equal(dock.store.getSnapshot().secondaryTab, "files");
+    if (leave === "uninstall") {
+      dock.selectRightTab({kind:"plugin", key:"notes:panel"});
+      dock.reconcilePluginTabs(new Set());
+    } else {
+      const id = dock.openBrowserTab();
+      if (leave === "close") dock.closeBrowserTab(id);
+      else dock.resetBrowserTabs([]);
+    }
+    const state = dock.store.getSnapshot();
+    assert.deepEqual(state.rightTab, {kind:"builtin", tab:"files"});
+    assert.equal(state.secondaryTab, null);
+  }
+});
+
+test("the viewport takes priority over the floating inspector minimum size", () => {
+  const rect = {x:500, y:600, width:800, height:600};
+  for (const [width, height] of [[320, 640], [900, 240], [320, 220]]) {
+    const box = clampFloatRect(rect, width, height);
+    assert(box.x >= 8 && box.width > 0 && box.x + box.width <= width - 8);
+    assert(box.y >= DOCK_FLOAT_TOP_CLEARANCE && box.height > 0 && box.y + box.height <= height - 8);
   }
 });
 
@@ -76,13 +104,8 @@ test("dockkit supports multi-tab browser occurrences, bounded split, clamped flo
   assert.equal(dock.navigateBrowserTab(id2, {...target}), false);
   assert.equal(dock.store.getSnapshot().browserTabs, tabs);
 
-  // Room guard rejects split when width < DOCK_SPLIT_MIN_WIDTH.
-  dock.toggleSplit({ kind: "builtin", tab: "review" }, DOCK_SPLIT_MIN_WIDTH - 10);
-  assert.equal(dock.store.getSnapshot().secondaryTab, null);
-
-  // Room guard admits split when width >= DOCK_SPLIT_MIN_WIDTH and clamps split ratio to [0.2, 0.8].
-  dock.toggleSplit({ kind: "builtin", tab: "review" }, DOCK_SPLIT_MIN_WIDTH + 100);
-  assert.deepEqual(dock.store.getSnapshot().secondaryTab, { kind: "builtin", tab: "review" });
+  dock.toggleSplit();
+  assert.equal(dock.store.getSnapshot().secondaryTab, "review");
   dock.setSplitRatio(0.05);
   assert.equal(dock.store.getSnapshot().splitRatio, DOCK_SPLIT_MIN_FRACTION);
   dock.setSplitRatio(0.95);

@@ -51,7 +51,16 @@ def verify(script, click, chord, until, screenshot, report, resize, open_termina
                     return r.left < -1 || r.top < -1 || r.bottom > innerHeight + 1 || r.right > innerWidth + 1;
                 }).map(el => el.className);
                 const actions = [...pane.querySelectorAll('.rsi-terminal-tab-icon')];
+                const panel = document.querySelector('#rsi-inspector');
+                const strip = panel.querySelector('.rsi-dock-tablist').getBoundingClientRect();
+                const visibleTabs = [...panel.querySelectorAll('.rsi-dock-tab')].slice(0, 4).filter(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.left >= strip.left - 1 && r.right <= strip.right + 1;
+                }).length;
                 return {rows:rows.length, screenWidth:rect.width, screenHeight:rect.height,
+                    panelWidth:panel.clientWidth, visibleTabs,
+                    layout:[...panel.querySelectorAll('.rsi-dock-header > [data-dock-action]')]
+                        .filter(el => el.checkVisibility()).map(el => el.dataset.dockAction),
                     actions:actions.length, target:Math.min(...actions.map(el => Math.min(el.offsetWidth, el.offsetHeight))),
                     probe:pane.querySelector('.rsi-term-probe').getBoundingClientRect().height,
                     rowHeight:last.height, gap, clipped,
@@ -70,6 +79,12 @@ def verify(script, click, chord, until, screenshot, report, resize, open_termina
             view['terminal'] = terminal
             screenshot(f'terminal-{theme}-{width}.png')
             assert terminal['probe'] == terminal['rowHeight'], view
+            if width < 768:
+                assert terminal['panelWidth'] == width and terminal['visibleTabs'] == 4, view
+            layout = ['split'] if terminal['panelWidth'] >= 560 else []
+            if width >= 768:
+                layout.extend(['float', 'fullscreen'])
+            assert terminal['layout'] == layout, view
             assert terminal['actions'] == 2 and terminal['target'] >= (40 if width <= 767 else 24), view
             assert terminal['overflow'] <= 1 and not terminal['clipped'] and terminal['noNotice'], view
         assert script('return document.querySelector(".rsi-terminal-tab.is-active").dataset.terminalTab') == key

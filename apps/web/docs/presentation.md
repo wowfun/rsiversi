@@ -38,23 +38,28 @@ occurrences (`{ kind: "browser", id }`), and `sidebar.right.tab` plugin
 contributions as isolated peer tabs (`{ kind: "builtin", tab } | { kind: "browser", id } | { kind: "plugin", key }`)
 sorted after built-in tabs by `(order, pluginId, id)`, truncating labels at 24
 characters with full `title` tooltips, and falling back to `files` (or closing
-when auto-opened) on unmount. The right-dock strip exposes a scrollable WAI-ARIA
-`tablist` with close/middle-click actions for repeatable tabs, horizontal split
-(`<= 2` docked panes, `0.2–0.8` split fraction when width allows), floating panel
-mode (`FloatLayer` clamped within viewport bounds with at least `20px` top
-clearance), and fullscreen toggle.
+when auto-opened) on unmount. The right dock has one header. Its scrollable
+WAI-ARIA `tablist` names the active view beside the available layout controls
+and Close. Left, Right, Home and End move focus between tabs. Enter or Space
+selects the focused tab so browsing the strip cannot start a terminal or
+load a comparison. Repeatable tabs support close and middle-click actions.
 
-Opening or closing the secondary pane keeps the primary view mounted.
+At 560 pixels of available panel width the split action opens Diff Review
+beside the current view, or Files beside Diff Review. The action to close
+an existing split stays available as the panel narrows. Opening or closing
+the secondary pane keeps the primary view mounted.
 Choosing the current secondary tab as primary ends the split. The split
 separator exposes the primary share as a percentage. Left and Right adjust
 it by five percentage points, Home and End select its limits. Dragging a
-separator or floating header follows only the initiating pointer through
+separator or floating header grip follows only the initiating pointer through
 release or cancellation. Geometry changes preserve focus, pane contents,
-and active subscriptions. A floating panel follows the actual viewport
-height on resize. No split position is written to storage.
+and active subscriptions. A floating panel stays within the viewport with
+20 pixels of top clearance, shrinking below its preferred minimum to fit.
+No split position is written to storage.
 
 The Workspace Files navigator keeps search and two labelled, single-line
-icon buttons for creating a file or folder in one row. It exposes right-click and visible-button `file-actions`
+icon buttons for creating a file or folder in one row. Its toolbar and
+row actions have 44 pixel touch targets. It exposes right-click and visible-button `file-actions`
 context menus (`New File`, `New Folder`, `Rename`, single-shot `Delete`, `Download`,
 `Save As`, and `Copy Image` for raster previews, disabling write actions on read-only
 or SSH sessions), gesture-bound cross-pane `file-drag`, live `files/watch/2` tree and
@@ -151,8 +156,9 @@ text and attachments and leaves submission to the user.
 The resizable inspector first opens at 45% of the frame width. It keeps its
 preferred pixel width across close and reopen in the same workbench. Resizing
 allows at least 300 pixels, caps the inspector at 70% of the frame and reserves
-400 pixels for the conversation when the inspector shares its row. The phone
-drawer uses its own responsive width. User
+400 pixels for the conversation when the inspector shares its row. Below
+768 pixels an open inspector fills the viewport automatically. Floating and
+manual fullscreen controls are omitted at that width. User
 messages use a right-aligned bubble. The conversation and composer share a
 centered reading column. In Chat the text width follows 64% of the conversation
 pane, between 680 and 880 pixels when space permits. The composer keeps at

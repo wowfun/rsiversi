@@ -74,7 +74,7 @@ async function checkSidebarBrowser(browser, origin, locale) {
       await address.fill(site);
       await address.press("Enter");
       await page.waitForSelector(`iframe[title="${site}"]`);
-      assert.equal(await page.locator(".rsi-dock-header strong").textContent(), site);
+      assert.equal(await page.locator(".rsi-dock-header [aria-selected=true]").textContent(), site);
     }
     await page.locator(".rsi-browser-guidance").waitFor();
     assert.ok(await page.locator(".rsi-browser-guidance").textContent());
@@ -105,20 +105,61 @@ async function checkSidebarBrowser(browser, origin, locale) {
       const active = rect('[data-dock-strip-tab][aria-selected="true"]');
       return {
         address:rect(".rsi-browser-address").width,
-        visible:active.right <= strip.right + 1 && active.right > strip.left,
-        small:[...document.querySelectorAll(".rsi-browser-toolbar button, .rsi-dock-tablist button")].filter(el => {
+        visible:active.right <= strip.right + 1 && active.left >= strip.left - 1,
+        small:[...document.querySelectorAll(".rsi-browser-toolbar button, .rsi-dock-header button")].filter(el => {
           const box = el.getBoundingClientRect();
-          return box.width < 44 || box.height < 44;
+          return box.width > 0 && (box.width < 44 || box.height < 44);
         }).map(el => el.className),
         scroll:document.querySelector("#rsi-inspector").scrollWidth,
       };
     });
     assert.ok(geometry.address >= 128 && geometry.visible && !geometry.small.length && geometry.scroll <= 320, JSON.stringify(geometry));
+    for (const action of ["split", "float", "fullscreen"]) {
+      assert.equal(await page.locator(`[data-dock-action="${action}"]`).isVisible(),false);
+    }
+    assert.equal((await page.locator("#rsi-inspector").boundingBox()).width,320);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`browser-restore-${locale}.png`)});
     await action("restore").click();
     await page.frameLocator(".rsi-browser-frame").getByText("Local fixture").waitFor();
     assert.deepEqual(requests.slice(before),["three.example"]);
     assert.deepEqual(await writes(),[]);
+    const selected = page.locator(".rsi-dock-tab[aria-selected=true]");
+    const focusedTab = () => page.locator(".rsi-dock-tab:focus").getAttribute("data-dock-strip-tab");
+    await selected.focus();
+    for (const [key, id] of [["Home","files"],["ArrowRight","review"],["ArrowRight","terminal"],["ArrowLeft","review"]]) {
+      await page.keyboard.press(key);
+      assert.equal(await focusedTab(),id);
+      assert.equal(await selected.textContent(),"three.example");
+    }
+    await page.keyboard.press("End");
+    assert.equal(await focusedTab(),"plugin:ext.notes:scratchpad");
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await focusedTab(),"files");
+    assert.deepEqual(requests.slice(before),["three.example"]);
+    assert.deepEqual(await writes(),[]);
+    await page.keyboard.press("Enter");
+    assert.equal(await focusedTab(),"files");
+    assert.equal(await selected.getAttribute("data-dock-strip-tab"),"files");
+    for (const width of [320,390]) {
+      await page.setViewportSize({width,height:740});
+      const metrics = await page.locator(".rsi-dock-tablist").evaluate(list => {
+        const area = list.getBoundingClientRect();
+        return [...list.querySelectorAll(".rsi-dock-tab")].slice(0,4).map(el => {
+          const r = el.getBoundingClientRect();
+          return {id:el.dataset.dockStripTab, visible:r.left >= area.left - 1 && r.right <= area.right + 1};
+        });
+      });
+      assert.equal(metrics.length,4);
+      assert.ok(metrics.every(tab => tab.visible),JSON.stringify(metrics));
+      for (const control of await page.locator(".rsi-file-nav-header button:visible, .rsi-file-row-menu:visible").all()) {
+        const box = await control.boundingBox();
+        assert.ok(box.width >= 44 && box.height >= 44 && box.x + box.width <= width,JSON.stringify(box));
+      }
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`inspector-${locale}-${width}.png`)});
+    }
+    await columns.last().press("Space");
+    assert.equal(await selected.textContent(),"three.example");
+    assert.equal(await focusedTab(),await selected.getAttribute("data-dock-strip-tab"));
     await page.setViewportSize({width:1440, height:900});
     await page.locator('[data-action="close-inspector"]').click();
     await toggle();
@@ -1577,7 +1618,7 @@ window.__E2E__ = {
       });
     });
     const tabChoice = page.locator('[data-dock-tab="plugin:ext.notes:scratchpad"]');
-    const panelTitle = page.locator('#rsi-inspector .rsi-dock-header strong');
+    const panelTitle = page.locator('#rsi-inspector .rsi-dock-header [aria-selected=true]');
     await moreActions.click();
     assert.equal(await tabChoice.count(), 1);
     assert.equal(await tabChoice.textContent(), replacementTitle);
@@ -1920,6 +1961,7 @@ window.__E2E__ = {
     const splitButton = page.locator('[data-dock-action="split"]');
     const fullscreen = page.locator('[data-dock-action="fullscreen"]');
     const needsWidth = await page.locator('#rsi-inspector').evaluate(el => el.clientWidth < 560);
+    assert.equal(await splitButton.isVisible(),!needsWidth);
     if (needsWidth) await fullscreen.click();
     const primary = await page.locator('#rsi-inspector .rsi-dock-body').elementHandle();
     await splitButton.click();
@@ -2265,21 +2307,25 @@ window.__E2E__ = {
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `files-split-${locale}.png`)});
     }
+    await divider.press("Home");
+    assert.equal((await fileInspector.boundingBox()).width,300);
+    assert.equal(await splitButton.getAttribute("aria-pressed"),"true");
     await splitButton.click();
     await secondReview.waitFor({state:"detached"});
+    assert.equal(await splitButton.isVisible(),false);
     const floatButton = page.locator('[data-dock-action="float"]');
     await floatButton.click();
-    const floatHeader = fileInspector.locator(".rsi-dock-header");
+    const floatHeader = fileInspector.locator(".rsi-dock-grip");
     const start = await floatHeader.boundingBox();
-    await page.mouse.move(start.x + 150, start.y + 12);
+    await page.mouse.move(start.x + start.width / 2, start.y + 12);
     await page.mouse.down();
-    await page.mouse.move(start.x + 194, start.y + 60, {steps:3});
+    await page.mouse.move(start.x + start.width / 2 + 44, start.y + 60, {steps:3});
     await page.mouse.up();
     const moved = await floatHeader.boundingBox();
     assert.equal(moved.x - start.x, 44);
     assert.equal(moved.y - start.y, 48);
     const wideViewport = page.viewportSize();
-    await page.setViewportSize({...wideViewport, height:390});
+    await page.setViewportSize({...wideViewport, height:240});
     await page.waitForFunction(() => document.querySelector('#rsi-inspector').getBoundingClientRect().bottom <= innerHeight,
       undefined, {timeout:3000});
     await page.setViewportSize(wideViewport);
