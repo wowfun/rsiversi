@@ -179,6 +179,51 @@ pub enum ContentDelta {
     ToolArguments(String),
 }
 
+/// The content an indexed run of language deltas appends.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContentDeltaKind {
+    /// Visible assistant text.
+    Text,
+    /// Reasoning text.
+    Reasoning,
+    /// Arguments of a single tool call.
+    ToolArguments,
+}
+
+impl ContentDeltaKind {
+    /// Restores one normalized delta, moving the fragment into it.
+    #[must_use]
+    pub fn delta(self, text: String) -> ContentDelta {
+        match self {
+            Self::Text => ContentDelta::Text(text),
+            Self::Reasoning => ContentDelta::Reasoning(text),
+            Self::ToolArguments => ContentDelta::ToolArguments(text),
+        }
+    }
+}
+
+impl ContentDelta {
+    /// Moves the original fragment out of the normalized event.
+    #[must_use]
+    pub fn into_parts(self) -> (ContentDeltaKind, String) {
+        match self {
+            Self::Text(value) => (ContentDeltaKind::Text, value),
+            Self::Reasoning(value) => (ContentDeltaKind::Reasoning, value),
+            Self::ToolArguments(value) => (ContentDeltaKind::ToolArguments, value),
+        }
+    }
+
+    /// Borrows the normalized fragment with its block kind.
+    #[must_use]
+    pub fn parts(&self) -> (ContentDeltaKind, &str) {
+        match self {
+            Self::Text(value) => (ContentDeltaKind::Text, value),
+            Self::Reasoning(value) => (ContentDeltaKind::Reasoning, value),
+            Self::ToolArguments(value) => (ContentDeltaKind::ToolArguments, value),
+        }
+    }
+}
+
 /// One citeable source returned by a provider-hosted operation.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -394,11 +439,7 @@ impl LanguageEvent {
             }
             Self::ContentDelta { index, delta } => {
                 validate_index(*index)?;
-                let bytes = match delta {
-                    ContentDelta::Text(value)
-                    | ContentDelta::Reasoning(value)
-                    | ContentDelta::ToolArguments(value) => value.len(),
-                };
+                let bytes = delta.parts().1.len();
                 if bytes == 0 {
                     return Err(StreamError::invalid(
                         "stream.empty_delta",

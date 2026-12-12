@@ -536,3 +536,56 @@ fn assembler_preserves_maximum_escaped_provider_failure() {
     };
     assert_eq!(error.safe_summary(), summary);
 }
+
+#[test]
+fn packed_deltas_match_individual_events_and_leave_rejected_runs_out() {
+    use rsi_ai_protocol::ContentDeltaKind::{Reasoning, Text, ToolArguments};
+
+    let mut packed = LanguageAssembler::new();
+    let mut individual = LanguageAssembler::new();
+    let fragments = ["a".to_owned(), "中".to_owned(), "🙂".to_owned()];
+    let malformed = ["not accepted".to_owned(), String::new()];
+    for (index, content, kind) in [
+        (0, ContentStart::Text, Text),
+        (1, ContentStart::Reasoning, Reasoning),
+        (
+            2,
+            ContentStart::ToolCall {
+                id: "call".into(),
+                name: "save".into(),
+                kind: rsi_ai_protocol::ToolCallKind::Freeform,
+            },
+            ToolArguments,
+        ),
+    ] {
+        let open = LanguageEvent::ContentStarted { index, content };
+        packed.push(&open).unwrap();
+        individual.push(&open).unwrap();
+        assert!(packed.push_deltas(index, kind, &malformed).is_err());
+        assert!(packed.push_deltas(index, kind, &[]).is_err());
+        assert!(packed.push_deltas(u32::MAX, kind, &fragments).is_err());
+        let other = if kind == Text { Reasoning } else { Text };
+        assert!(packed.push_deltas(index, other, &fragments).is_err());
+        packed.push_deltas(index, kind, &fragments).unwrap();
+        for text in &fragments {
+            individual
+                .push(&LanguageEvent::ContentDelta {
+                    index,
+                    delta: kind.delta(text.clone()),
+                })
+                .unwrap();
+        }
+        let close = LanguageEvent::ContentFinished { index };
+        packed.push(&close).unwrap();
+        individual.push(&close).unwrap();
+        assert!(packed.push_deltas(index, kind, &fragments).is_err());
+    }
+    let finish = LanguageEvent::Finished {
+        reason: FinishReason::ToolCalls,
+        replay: None,
+    };
+    packed.push(&finish).unwrap();
+    individual.push(&finish).unwrap();
+    assert!(packed.push_deltas(0, Text, &fragments).is_err());
+    assert_eq!(packed.finish().unwrap(), individual.finish().unwrap());
+}

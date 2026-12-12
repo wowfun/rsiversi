@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use super::{
-    AiError, ContentBlock, ContentDelta, ContentStart, FinishReason, LanguageAssemblyError,
+    AiError, ContentBlock, ContentDeltaKind, ContentStart, FinishReason, LanguageAssemblyError,
     LanguageEvent, LanguageOutput, LanguagePartialOutput, LanguageStreamValidator,
     ProviderExtension, Source, StreamError, TokenUsage, ToolCall, Warning,
 };
@@ -36,7 +36,6 @@ impl LanguageAssembler {
     }
 
     /// Checks grammar and bounds before retaining one normalized event.
-    #[allow(clippy::missing_panics_doc)] // Successful grammar validation establishes every index.
     pub fn push(&mut self, event: &LanguageEvent) -> Result<(), StreamError> {
         self.grammar.push(event)?;
         match event {
@@ -58,18 +57,7 @@ impl LanguageAssembler {
                 self.content.push(block);
             }
             LanguageEvent::ContentDelta { index, delta } => {
-                let (ContentDelta::Text(value)
-                | ContentDelta::Reasoning(value)
-                | ContentDelta::ToolArguments(value)) = delta;
-                // The grammar established this index and its matching content kind.
-                match &mut self.content
-                    [usize::try_from(*index).expect("validated index fits usize")]
-                {
-                    ContentBlock::Text { text } | ContentBlock::Reasoning { text } => {
-                        text.push_str(value);
-                    }
-                    ContentBlock::ToolCall(call) => call.arguments.push_str(value),
-                }
+                self.content_buffer(*index).push_str(delta.parts().1);
             }
             LanguageEvent::ContentFinished { .. } => {}
             LanguageEvent::Source { source } => self.sources.push(source.clone()),
@@ -82,6 +70,32 @@ impl LanguageAssembler {
             }
         }
         Ok(())
+    }
+
+    /// Appends a packed run without constructing an owned event per fragment.
+    ///
+    /// # Errors
+    /// Propagates the same atomic rejection as [`LanguageStreamValidator::push_deltas`].
+    pub fn push_deltas(
+        &mut self,
+        index: u32,
+        kind: ContentDeltaKind,
+        fragments: &[String],
+    ) -> Result<(), StreamError> {
+        self.grammar.push_deltas(index, kind, fragments)?;
+        let buffer = self.content_buffer(index);
+        for fragment in fragments {
+            buffer.push_str(fragment);
+        }
+        Ok(())
+    }
+
+    fn content_buffer(&mut self, index: u32) -> &mut String {
+        // Both entry points have already validated the index and block kind.
+        match &mut self.content[usize::try_from(index).expect("accepted block index")] {
+            ContentBlock::Text { text } | ContentBlock::Reasoning { text } => text,
+            ContentBlock::ToolCall(call) => &mut call.arguments,
+        }
     }
 
     /// Returns complete output or bounded partial evidence after a terminal event.

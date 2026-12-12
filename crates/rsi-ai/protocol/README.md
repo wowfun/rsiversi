@@ -76,7 +76,11 @@ not content, sources, warnings, replay payloads, or provider errors. A valid
 Failed, MaxTokens, or Cancelled stream is admissible evidence; validation alone
 never authorizes Tool execution. `push(Finished)` checks terminal relationships
 before accepting the terminal event; `finish()` verifies terminal presence.
-A rejected event leaves the accepted prefix intact. A caller replacing a
+Both the validator and assembler accept a borrowed run of consecutive deltas
+for the same open block. A run must contain at least one fragment. Every
+fragment makes nonempty progress and the whole run fits the same assembled
+byte bound as individual deltas. A rejected event or run leaves the accepted
+prefix intact. A caller replacing a
 rejected event with a failure terminal may continue from that prefix.
 `LanguageAssembler` uses that same validator and appends each accepted text,
 reasoning or Tool-argument fragment directly to its output block. Its

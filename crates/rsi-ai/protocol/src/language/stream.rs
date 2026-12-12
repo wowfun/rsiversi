@@ -1,12 +1,5 @@
-use super::{ContentDelta, ContentStart, FinishReason, LanguageEvent, StreamError};
+use super::{ContentDeltaKind, ContentStart, FinishReason, LanguageEvent, StreamError};
 use crate::{MAX_LANGUAGE_OUTPUT_BYTES, MAX_SOURCES, MAX_WARNINGS};
-
-#[derive(Clone, Copy, Debug)]
-enum BlockKind {
-    Text,
-    Reasoning,
-    ToolCall,
-}
 
 /// Incremental stream grammar without retaining event payloads.
 ///
@@ -14,7 +7,7 @@ enum BlockKind {
 /// execution authority. A rejected event leaves the accepted prefix intact.
 #[derive(Debug, Default)]
 pub struct LanguageStreamValidator {
-    blocks: Vec<Option<BlockKind>>,
+    blocks: Vec<Option<ContentDeltaKind>>,
     open_blocks: usize,
     assembled_bytes: usize,
     sources: usize,
@@ -45,12 +38,7 @@ impl LanguageStreamValidator {
     #[allow(clippy::too_many_lines)] // One exhaustive transition owns the stream grammar.
     #[allow(clippy::missing_panics_doc)] // Event field validation establishes index conversion bounds.
     pub fn push(&mut self, event: &LanguageEvent) -> Result<(), StreamError> {
-        if self.finish_reason.is_some() || self.failed {
-            return Err(StreamError::invalid(
-                "stream.already_finished",
-                "language stream emitted an event after its terminal event",
-            ));
-        }
+        self.require_open()?;
         event.validate()?;
         match event {
             LanguageEvent::ContentStarted { index, content } => {
@@ -65,30 +53,20 @@ impl LanguageStreamValidator {
                     ));
                 }
                 let kind = match content {
-                    ContentStart::Text => BlockKind::Text,
-                    ContentStart::Reasoning => BlockKind::Reasoning,
+                    ContentStart::Text => ContentDeltaKind::Text,
+                    ContentStart::Reasoning => ContentDeltaKind::Reasoning,
                     ContentStart::ToolCall { id, name, .. } => {
                         self.add_bytes(id.len().saturating_add(name.len()))?;
                         self.has_tool_call = true;
-                        BlockKind::ToolCall
+                        ContentDeltaKind::ToolArguments
                     }
                 };
                 self.blocks.push(Some(kind));
                 self.open_blocks += 1;
             }
             LanguageEvent::ContentDelta { index, delta } => {
-                let added = match (*self.open_block(*index)?, delta) {
-                    (BlockKind::Text, ContentDelta::Text(value))
-                    | (BlockKind::Reasoning, ContentDelta::Reasoning(value))
-                    | (BlockKind::ToolCall, ContentDelta::ToolArguments(value)) => value.len(),
-                    _ => {
-                        return Err(StreamError::invalid(
-                            "stream.content_type_mismatch",
-                            "content delta does not match the open block type",
-                        ));
-                    }
-                };
-                self.add_bytes(added)?;
+                let (kind, text) = delta.parts();
+                self.append(*index, kind, text.len())?;
             }
             LanguageEvent::ContentFinished { index } => {
                 self.open_block(*index)?;
@@ -160,6 +138,56 @@ impl LanguageStreamValidator {
         Ok(())
     }
 
+    /// Accepts consecutive fragments for one open block as a single transition.
+    ///
+    /// # Errors
+    /// Rejects an empty run, an empty fragment, a wrong or closed block, or
+    /// an output larger than the assembled byte limit. Rejection is atomic.
+    pub fn push_deltas(
+        &mut self,
+        index: u32,
+        kind: ContentDeltaKind,
+        fragments: &[String],
+    ) -> Result<(), StreamError> {
+        self.require_open()?;
+        let mut bytes = 0;
+        for fragment in fragments {
+            if fragment.is_empty() {
+                return Err(empty_delta());
+            }
+            bytes += fragment.len();
+        }
+        if bytes == 0 {
+            return Err(empty_delta());
+        }
+        self.append(index, kind, bytes)
+    }
+
+    fn require_open(&self) -> Result<(), StreamError> {
+        if self.finish_reason.is_some() || self.failed {
+            return Err(StreamError::invalid(
+                "stream.already_finished",
+                "language stream emitted an event after its terminal event",
+            ));
+        }
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        index: u32,
+        kind: ContentDeltaKind,
+        bytes: usize,
+    ) -> Result<(), StreamError> {
+        if *self.open_block(index)? != kind {
+            return Err(StreamError::invalid(
+                "stream.content_type_mismatch",
+                "content delta does not match the open block type",
+            ));
+        }
+        self.add_bytes(bytes)
+    }
+
     /// Checks complete-stream grammar, including failed and incomplete evidence.
     pub fn finish(&self) -> Result<(), StreamError> {
         if self.failed {
@@ -174,9 +202,10 @@ impl LanguageStreamValidator {
         Ok(())
     }
 
-    fn open_block(&self, index: u32) -> Result<&BlockKind, StreamError> {
-        self.blocks
-            .get(usize::try_from(index).expect("validated index fits usize"))
+    fn open_block(&self, index: u32) -> Result<&ContentDeltaKind, StreamError> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|index| self.blocks.get(index))
             .and_then(Option::as_ref)
             .ok_or_else(|| {
                 StreamError::invalid(
@@ -204,4 +233,11 @@ impl LanguageStreamValidator {
         self.assembled_bytes = projected;
         Ok(())
     }
+}
+
+fn empty_delta() -> StreamError {
+    StreamError::invalid(
+        "stream.empty_delta",
+        "language content deltas must make nonempty progress",
+    )
 }

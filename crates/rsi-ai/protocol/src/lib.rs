@@ -21,7 +21,7 @@ mod validation;
 
 pub use error::{AiError, DispatchStatus, ErrorKind, ErrorPhase, sanitize_error_summary};
 pub use language::{
-    ContentBlock, ContentDelta, ContentStart, FinishReason, LanguageAssembler,
+    ContentBlock, ContentDelta, ContentDeltaKind, ContentStart, FinishReason, LanguageAssembler,
     LanguageAssemblyError, LanguageEvent, LanguageOutput, LanguagePartialOutput,
     LanguageStreamValidator, ProviderExtension, Source, StreamError, TokenUsage, ToolCall,
     ToolCallKind, Warning,
