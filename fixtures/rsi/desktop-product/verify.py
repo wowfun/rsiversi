@@ -344,23 +344,31 @@ try:
         assert not re.search(r'lib(?:gtk|webkit|javascriptcore)', libraries, re.I), libraries
         (args.report / 'headless-libraries.txt').write_text(libraries)
 
-    daemon = subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'], env=env, stdout=daemon_log, stderr=subprocess.STDOUT)
+    def start_daemon():
+        return subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'],
+                                env=env, stdout=daemon_log, stderr=subprocess.STDOUT)
+
+    def daemon_ready(previous_epoch=None):
+        assert daemon.poll() is None, f'paired daemon exited during startup: {daemon.returncode}'
+        owner = next(Path(env['XDG_STATE_HOME']).rglob('owner.json'), None)
+        if not owner:
+            return None
+        try:
+            value = json.loads(owner.read_text())
+        except FileNotFoundError:
+            return None
+        if value.get('endpoint_id') and value.get('host_epoch') and value['host_epoch'] != previous_epoch:
+            return value
+
+    daemon = start_daemon()
     phase = 'webdriver-startup'
     process = subprocess.Popen([str(args.driver.resolve()), '--host=127.0.0.1', f'--port={port}'], env=env, stdout=log, stderr=subprocess.STDOUT)
-    if daemon:
-        phase = 'paired-daemon-startup'
-        def daemon_ready():
-            assert daemon.poll() is None, f'paired daemon exited during startup: {daemon.returncode}'
-            files = list(Path(env['XDG_STATE_HOME']).rglob('owner.json'))
-            if not files:
-                return None
-            value = json.loads(files[0].read_text())
-            return value if value.get('endpoint_id') and value.get('host_epoch') else None
-        daemon_metadata = until(daemon_ready)
-        if args.foreign_bundle:
-            foreign = args.foreign_bundle.resolve()
-            args.binary = foreign / 'rsi-desktop'
-            desktop_arguments = homes + ['--assets', str((foreign / 'assets').resolve())]
+    phase = 'paired-daemon-startup'
+    daemon_metadata = until(daemon_ready)
+    if args.foreign_bundle:
+        foreign = args.foreign_bundle.resolve()
+        args.binary = foreign / 'rsi-desktop'
+        desktop_arguments = homes + ['--assets', str((foreign / 'assets').resolve())]
     phase = 'webdriver-startup'
     def ready():
         if process.poll() is not None:
@@ -722,7 +730,14 @@ try:
         chord('\ue009', '\ue00a', 'y')
         until(lambda: script("return !!document.querySelector('[data-reset-shortcut=search-history]')"))
         chord('\ue00c')
-    if args.window_close:
+    if args.host_loss:
+        phase = 'desktop-host-loss'
+        unsent = 'UNSENT_BEFORE_HOST_LOSS'
+        enter('textarea[name="prompt"]', unsent)
+        assert script('return document.querySelector(\'textarea[name="prompt"]\').value') == unsent
+        daemon.kill()
+        assert daemon.wait(timeout=10) < 0
+    elif args.window_close:
         denied = async_script(
             """
             const done = arguments[0];
@@ -743,6 +758,13 @@ try:
     if args.restart:
         phase = 'desktop-restart'
         call('DELETE', root)
+        if args.host_loss:
+            history = (args.report / 'webdriver.log').read_text()
+            assert 'desktop: Host listener connection closed' in history
+            assert 'document drain timed out' not in history
+            retired = daemon_metadata['host_epoch']
+            daemon = start_daemon()
+            daemon_metadata = until(lambda: daemon_ready(retired))
         result = call(
             'POST',
             '/session',
@@ -759,6 +781,9 @@ try:
             until(lambda: script("return [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some(el => el.textContent.includes(arguments[0]))", [submitted_text]))
         if secret:
             until(live_complete)
+        if args.host_loss:
+            assert script("""return document.querySelector('textarea[name="prompt"]').value === '' &&
+                !document.querySelector('.rsi-transcript').textContent.includes(arguments[0])""", [unsent])
         screenshot('restarted.png')
         if args.action_cards:
             phase = 'undo-page'
@@ -775,7 +800,13 @@ try:
         chord('\ue00c')
         request_document_close()
         (args.report / 'restart.json').write_text(json.dumps({'origin': initial_origin, 'retained_session': session_id, 'saved_text_checked': submitted_text is not None, 'search_shortcut': 'Mod+Alt+KeyY'}))
-        until(lambda: (args.report / 'webdriver.log').read_text().count('desktop: cleanup completed with status 0') == 2, 45)
+        successful_closes = 1 if args.host_loss else 2
+        until(lambda: (args.report / 'webdriver.log').read_text().count('desktop: cleanup completed with status 0') == successful_closes, 45)
+        if args.host_loss:
+            (args.report / 'host-loss.json').write_text(json.dumps({
+                'listenerEOF': True, 'cleanupStatus': 1, 'replacementStatus': 0, 'differentEpoch': True,
+                'sameOrigin': True, 'sameSession': True, 'unsentAbsent': True,
+            }, indent=2))
 
     if daemon:
         assert daemon.poll() is None, 'desktop shutdown stopped its borrowed daemon'
@@ -789,7 +820,7 @@ try:
         'action_cards': args.action_cards,
         'geometry': geometry,
         'cleanupBeforeMainThreadExit': True,
-        'windowClose': args.window_close,
+        'windowClose': args.window_close and not args.host_loss,
         'restart': args.restart,
         'borrowedDaemonPreserved': bool(daemon),
         'independentBuildAccepted': bool(args.foreign_bundle),

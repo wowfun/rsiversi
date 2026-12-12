@@ -1,4 +1,4 @@
-//! WebKitGTK 2.42's feature API is newer than the GTK3 Rust bindings.
+//! `WebKitGTK` 2.42's feature API is newer than the GTK3 Rust bindings.
 #![allow(unsafe_code)]
 
 use std::ffi::{CStr, c_char, c_int, c_uint, c_void};

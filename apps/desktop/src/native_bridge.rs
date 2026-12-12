@@ -17,7 +17,7 @@ const MAX_DROPPED_FILES: usize = 64;
 
 pub(super) struct Bridge {
     pub origin: Url,
-    pub bridge_token: [u8; 32],
+    token: [u8; 32],
     pub stop: CancellationToken,
     pub finished: CancellationToken,
     pub failed: AtomicBool,
@@ -72,7 +72,7 @@ impl Bridge {
         getrandom::fill(&mut bridge_token).expect("CSPRNG Desktop bridge token");
         Self {
             origin,
-            bridge_token,
+            token: bridge_token,
             stop: CancellationToken::new(),
             finished: CancellationToken::new(),
             failed: AtomicBool::new(false),
@@ -85,7 +85,7 @@ impl Bridge {
         }
     }
     pub fn token_hex(&self) -> String {
-        hex::encode(self.bridge_token)
+        hex::encode(self.token)
     }
     pub fn request_close(self: &Arc<Self>, app: &AppHandle) {
         let mut close = self.close.lock().expect("close state");
@@ -197,7 +197,7 @@ pub(super) async fn rsi_bridge(
     // and further fenced by the top-frame CSPRNG bridge token verified before decoding.
     if webview.label() != "main"
         || !admits_root(&owner.origin, &webview.url().map_err(crate::error)?)
-        || !verify_bridge_token(&owner.bridge_token, &token)
+        || !verify_bridge_token(&owner.token, &token)
     {
         return Err("Desktop bridge is restricted to the current main document".into());
     }

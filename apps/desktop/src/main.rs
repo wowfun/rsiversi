@@ -42,47 +42,17 @@ fn run() -> Result<i32, String> {
     }
     let runtime = runtime_builder.enable_all().build().map_err(error)?;
     tauri::async_runtime::set(runtime.handle().clone());
-    let (mut stream, launch) = prepare_launch(&options, &runtime)?;
+    let (stream, launch) = prepare_launch(&options, &runtime)?;
     let mut root = launch.clone();
     root.set_fragment(None);
     let data = data::prepare(options.paths.state())?;
     let owner = Arc::new(Bridge::new(root.clone(), runtime.handle().clone()));
     let app = create_window(root, launch, data, owner.clone())?;
-    let control = owner.clone();
-    let listener_app = app.handle().clone();
-    let listener = runtime.spawn(async move {
-        tokio::select! { biased;
-            () = control.stop.cancelled() => {},
-            () = async {
-                if let Some(stream) = &mut stream { wait_for_listener_end(stream).await; }
-                else { std::future::pending::<()>().await; }
-            } => {
-                eprintln!("desktop: Host listener connection closed");
-                control.failed.store(true, Ordering::Release); control.request_close(&listener_app);
-            },
-        }
-        drop(stream);
-    });
-    let closing = owner.clone();
-    let handle = app.handle().clone();
-    let cleanup = runtime.spawn(async move {
-        closing.stop.cancelled().await;
-        closing.drain().await;
-        closing.finished.cancel();
-        handle.exit(i32::from(closing.failed.load(Ordering::Acquire)));
-    });
-    let signals = owner.clone();
-    let handle = app.handle().clone();
-    let signal_task = runtime.spawn(async move {
-        tokio::select! { biased;
-            () = signals.stop.cancelled() => {},
-            result = tokio::signal::ctrl_c() => if result.is_ok() { signals.request_close(&handle); },
-        }
-    });
-    let managed_owner = owner.clone();
-    let managed_app = app.handle().clone();
+    let cleanup = runtime.spawn(supervise(owner.clone(), app.handle().clone(), stream));
     let parent_thread = managed
         .then(|| {
+            let managed_owner = owner.clone();
+            let managed_app = app.handle().clone();
             std::thread::Builder::new()
                 .name("launcher-control".into())
                 .spawn(move || {
@@ -123,11 +93,7 @@ fn run() -> Result<i32, String> {
         _ => {}
     });
     owner.stop.cancel();
-    runtime.block_on(async {
-        cleanup.await.map_err(error)?;
-        listener.await.map_err(error)?;
-        signal_task.await.map_err(error)
-    })?;
+    runtime.block_on(cleanup).map_err(error)?;
     // Standard input has no portable cancellable read. This observer owns no
     // mutation or Tokio blocking task; process exit closes its pipe after all
     // admitted native persistence and listener cleanup has settled.
@@ -141,11 +107,37 @@ fn run() -> Result<i32, String> {
     Ok(status)
 }
 
-type Launch = (Option<Box<dyn rsi_service_host::LocalStream>>, tauri::Url);
+type Listener = Box<dyn rsi_service_host::LocalStream>;
+
+async fn supervise(owner: Arc<Bridge>, app: tauri::AppHandle, listener: Option<Listener>) {
+    let disconnected = async {
+        if let Some(mut stream) = listener {
+            tokio::select! { biased;
+                () = owner.stop.cancelled() => {},
+                () = wait_for_listener_end(&mut stream) => {
+                    eprintln!("desktop: Host listener connection closed");
+                    owner.failed.store(true, Ordering::Release);
+                    owner.request_close(&app);
+                }
+            }
+        }
+    };
+    let interrupted = async {
+        tokio::select! { biased;
+            () = owner.stop.cancelled() => {},
+            result = tokio::signal::ctrl_c() => if result.is_ok() { owner.request_close(&app); },
+        }
+    };
+    tokio::join!(disconnected, interrupted, owner.stop.cancelled());
+    owner.drain().await;
+    owner.finished.cancel();
+    app.exit(i32::from(owner.failed.load(Ordering::Acquire)));
+}
+
 fn prepare_launch(
     options: &options::Options,
     runtime: &tokio::runtime::Runtime,
-) -> Result<Launch, String> {
+) -> Result<(Option<Listener>, tauri::Url), String> {
     let result = if options.frontend {
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let input = std::thread::spawn(move || {
@@ -244,14 +236,13 @@ fn create_window(
                 .inner_size(1440.0, 980.0)
                 .data_directory(data);
             #[cfg(not(target_os = "linux"))]
-            let builder = builder.on_navigation(move |url| {
+            builder.on_navigation(move |url| {
                 native_bridge::admits_navigation(&setup_owner.origin, url)
-            });
-            let _window = builder.build()?;
+            }).build()?;
             #[cfg(target_os = "linux")]
             {
                 let nav_origin = setup_owner.origin.clone();
-                _window.with_webview(move |view| {
+                builder.build()?.with_webview(move |view| {
                     webkit_storage::install_navigation_policy(&view.inner(), nav_origin);
                     webkit_storage::enable(&view.inner());
                 })?;

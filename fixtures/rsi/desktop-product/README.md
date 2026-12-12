@@ -379,8 +379,9 @@ The ignored CLI PTY test
 It uses isolated Host paths and real UDS API negotiation. ANSI, terminal cells
 and text captures retain projection evidence separately from provider results.
 
-`--host-loss --restart` holds a draft edit before its durable write and kills only
-the fixture-owned Host. It observes the native close request while the window
-remains alive, then releases persistence and requires failed native cleanup
-through document drain. A new Host generation and window must retain the same
-Origin, conversation and draft.
+`--host-loss --restart` kills only the fixture-owned Host with an unsent edit
+in the composer. Listener EOF must trigger Desktop cleanup with a failure
+status without waiting for the watchdog. The driver starts a new Host
+generation on the same private roots and checks the original Origin, saved
+conversation and shortcut. The unsent edit belongs to the old document and
+must be absent from the reopened composer and transcript.

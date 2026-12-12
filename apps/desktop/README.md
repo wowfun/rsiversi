@@ -12,7 +12,9 @@ its backend connection. It passes the admitted launch URL through one bounded
 private stdin frame within thirty seconds, then retains that pipe as a lifetime lease. The managed
 Desktop package validates this handoff before creating the main window and
 uses the same exact-Origin native bridge checks. Ordinary installed Desktop
-continues to own its own Host listener connection.
+owns its own Host listener connection. A single lifecycle task watches for
+interrupts and, only when Desktop owns that connection, its end. The task
+waits for the close decision and drains native work before requesting exit.
 
 The executable receives resolved `--config-home`, `--data-home`, `--state-home`,
 `--cache-home` and `--tmp-home` directories from its launcher. `--assets` optionally selects an
@@ -23,12 +25,13 @@ loopback listener for the lifetime of this Desktop connection. Closing the
 window releases that listener and leaves the shared Host running.
 An installed executable also retains its own package lease. Its launcher's
 control input closes when that Application attachment retires or disappears;
-Desktop then uses the same draft-draining close path as a window close.
+Desktop then uses the same document close path as a window close.
 
 The window loads the static Web workbench bundle using a one-use launch
 ticket and connects directly to the Host's native Serve gateway. Its private WebView data lives beneath the selected state home.
 The Host's [Desktop listener contract](../serve/README.md#resident-product-listeners)
-preserves its Origin across restarts so that saved drafts remain accessible.
+preserves its Origin across restarts so that saved [shortcuts](../web/docs/persistence.md)
+remain accessible. Unsubmitted composer input belongs to the current document.
 Windows requires the Microsoft Edge WebView2 Runtime. Linux uses WebKitGTK 4.1
 (2.42 or later) and enables origin-private file storage and writable streams on
 the workbench WebView. WebKit owns the files inside the WebView profile.
