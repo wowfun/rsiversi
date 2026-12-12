@@ -263,23 +263,22 @@ It also pages a retained reference result after replacing the private source wit
 an oversized file, verifies that explicit Repeat query rejects that current file,
 then restores the original and verifies Repeat query recovers.
 
-The `--file-previews` scenario first admits a valid main-document bridge request,
-then attempts the same invocation through the preview's parent. It records the
-actual SecurityError and absence of iframe native internals in `preview-native-ipc.json`.
-The scenario also verifies the native application frame gate and
-captures the actual application/bootstrap response bodies and CSP in
-`preview-responses.json`. The separate opt-in `csp_engine.py --responses PATH
---report PATH` probe runs under Xvfb with system Python, PyGObject and WebKit2 4.1
-GI. It checks custom-scheme parent origins, including a foreign-origin transport
-control and rejection of foreign parents even when frame-ancestors is removed.
-This separates the engine's custom-scheme frame-ancestors limitation from the
-product navigation gate and the bootstrap's one-use origin-bound handshake.
-The desktop CI job runs both scenarios. The engine probe serves no-store responses
-and unique case URLs so restrictive and permissive responses cannot share a cache hit.
-It also injects iframe/object/embed from admitted HTML, records CSP violations,
-custom-protocol requests and engine navigation decisions, and compares a permissive
-frame/object policy control. The product fixture checks the actual WebView's nested
-element violations separately; engine decision callbacks do not claim to be Tauri callbacks.
+The `--file-previews` scenario opens code, Markdown, SVG and HTML in the
+workspace Files inspector through WebDriver. It checks the main document bridge,
+a watched code refresh, wrap, rendered Markdown and exact source, SVG decode and
+zoom, static HTML, source and disposal. The opaque child must lack native
+access and fail to reach the parent's bridge. The fixture records browser
+violations for nested frames, objects, embeds and network access. The
+`preview-policy.json` receipt keeps the local preview response policy with
+the ephemeral ancestor replaced by a placeholder. It omits response bodies.
+
+The separate opt-in `csp_engine.py --policy PATH --assets DIRECTORY --report PATH`
+probe runs under Xvfb with system Python, PyGObject and WebKit2 4.1 GI.
+It serves the same local viewer and recorded policy on loopback, rebinding the
+ancestor to the test origin. It exercises a same-origin parent, a foreign parent
+and a foreign parent with the ancestor restriction removed. It uses the actual
+paint signal to distinguish a running viewer from a refused frame. These cases
+measure engine enforcement independently of Tauri.
 
 Native close scenarios send WM_DELETE_WINDOW on their isolated Xvfb display using
 libX11, rather than granting the document a test-only Tauri capability. The normal

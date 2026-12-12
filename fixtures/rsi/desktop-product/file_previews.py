@@ -1,96 +1,129 @@
-"""Actual native Files sources and opaque HTML frame, with WebDriver input."""
+"""Exercise the shipped opaque file viewer through native workbench controls."""
+from contextlib import contextmanager
 import json
-import hashlib
-from pathlib import Path
-from preview_policy import verify as verify_policy
 
-def verify(script, button, fill, until, screenshot, frame, workspace, report):
-    encoded = (Path(__file__).resolve().parents[3] / 'crates/rsi/desktop-bridge/wire-contract.json').read_bytes()
-    descriptor = json.loads(encoded)
-    payload = json.dumps({'protocol':descriptor,'operation':{'kind':'hello'}})
-    invocation = "window.__TAURI_INTERNALS__.invoke('rsi_bridge',{payload:" + json.dumps(payload) + "})"
-    script("window.mainBridgeProbe=null;"+invocation+".then(()=>mainBridgeProbe='accepted',()=>mainBridgeProbe='rejected');return true")
-    until(lambda: script('return mainBridgeProbe'))
-    assert script('return mainBridgeProbe') == 'accepted'
-    policy = verify_policy(script, frame, until, report)
-    directory = workspace / 'previews'; directory.mkdir()
-    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320"><rect width="640" height="320" fill="#0b716c"/><text x="30" y="160" font-size="36" fill="white">Linux workspace preview</text></svg>'
-    (directory / 'diagram.svg').write_text(svg)
-    (directory / 'sample.rs').write_text('// Native preview · 界\nfn main() { println!("hello"); }\n')
-    (directory / 'report.md').write_text('# Native report\n\n| Result | Status |\n|---|---|\n| WebKit | Ready |\n\n```rust\nfn answer() -> u8 { 42 }\n```\n\n![diagram](diagram.svg)\n\n<script>parent.markdownExecuted=true</script>')
-    (directory / 'colors.css').write_text('body { background: rgb(235, 247, 241); color: rgb(10, 80, 70); }')
-    (directory / 'theme.css').write_text('@import "colors.css"; body { padding:24px; font-family:sans-serif; }')
-    (directory / 'app.js').write_text("document.querySelector('#loaded').textContent='Local script loaded';let n=0;document.querySelector('#counter').onclick=()=>document.querySelector('#count').textContent=String(++n);try{parent.document.body.dataset.previewEscaped='yes'}catch{document.querySelector('#isolated').textContent='Parent isolated'}document.querySelector('#bridge').textContent=typeof window.__TAURI_INTERNALS__;document.addEventListener('securitypolicyviolation',e=>{if(e.effectiveDirective==='connect-src')document.querySelector('#network').dataset.blocked='connect-src'});fetch('https://preview-fixture.invalid/probe').catch(()=>document.querySelector('#network').textContent='Network blocked');")
-    (directory / 'demo.html').write_text('<!doctype html><html><head><link rel="stylesheet" href="theme.css"></head><body><h1>Interactive native preview</h1><p id="loaded"></p><button id="counter">Count: <span id="count">0</span></button><p id="isolated"></p><p id="bridge"></p><p id="network"></p><img src="diagram.svg" width="300"><script src="app.js"></script></body></html>')
+
+@contextmanager
+def preview(name, script, click, until, frame):
+    click(f'[data-file-name="{name}"]')
+    element = until(lambda: script("""
+        const viewer = document.querySelector('.rsi-file-viewer');
+        return viewer?.dataset.previewPainted === arguments[0] &&
+            viewer.querySelector('iframe:not([hidden])');
+    """, [name]))
+    frame(element)
+    try:
+        assert script("""
+            if (window.origin !== 'null' || window.__RSI_DESKTOP_INVOKE__ || window.__TAURI__) return false;
+            try { void parent.__RSI_DESKTOP_INVOKE__; } catch (error) { return error.name === 'SecurityError'; }
+            return false;
+        """), 'Preview could reach the native bridge or parent'
+        yield element
+    finally:
+        frame(None)
+    click('.rsi-file-preview > header > button:last-child')
+
+
+def policy_checks(async_script, report):
+    policy = async_script("""
+        const done = arguments[0];
+        fetch('/preview-local.html').then(r => {
+            const csp = r.headers.get('content-security-policy');
+            done(r.ok && csp && csp.replace(location.origin, '{workbench}'));
+        }).catch(() => done(null));
+    """)
+    assert policy, 'Missing local preview response policy'
+    directives = dict(part.strip().split(' ', 1) for part in policy.split(';') if part.strip())
+    assert directives['sandbox'] == 'allow-scripts'
+    assert directives['frame-ancestors'] == '{workbench}'
+    assert directives['worker-src'] == 'blob:'
+    for key in ('default-src', 'frame-src', 'object-src', 'connect-src', 'form-action', 'base-uri'):
+        assert directives[key] == "'none'", key
+    (report / 'preview-policy.json').write_text(json.dumps(directives, indent=2))
+
+
+def verify(script, async_script, click, until, screenshot, frame, workspace, report):
+    policy_checks(async_script, report)
+    code = '// Native preview · 界\nfn main() { println!("hello"); }\n'
+    updated = code.replace('hello', 'updated')
+    markdown = '---\nstatus: Ready\n---\n# Native report\n\nA **local** document.\n\n<script>window.markdownRan = true</script>'
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="320"><rect width="640" height="320" fill="#0b716c"/><text x="30" y="160" font-size="36" fill="white">Workspace preview</text></svg>'
+    html = """<!doctype html><html><head><style>h1{color:rgb(11, 93, 83)}</style></head>
+        <body><h1>Native preview</h1><a href="#outside">Local report</a>
+        <img alt="status" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle fill='teal' cx='6' cy='6' r='6'/%3E%3C/svg%3E">
+        <script>window.htmlRan = true</script><iframe></iframe></body></html>"""
+    files = {'sample.rs': code, 'report.md': markdown, 'diagram.svg': svg, 'demo.html': html}
+    for name, text in files.items():
+        (workspace / name).write_text(text, encoding='utf-8')
+    click('[data-action="conversation-actions"]')
+    click('.rsi-topbar :popover-open [data-dock-tab="files"]')
+
     def open_file(name):
-        if script('return document.querySelector(".file-preview")'): button('Close details')
-        button('Workspace files')
-        fill('input[aria-label="Workspace-relative path"]', 'previews/' + name)
-        button('Read file')
-        until(lambda: script('return !!document.querySelector(".file-preview")'))
-    (directory / 'missing.html').write_text((directory / 'demo.html').read_text().replace('<h1>Interactive native preview</h1>', '<h1>Missing resources preserve HTML</h1><img alt="Missing image" src="missing.png"><link rel="stylesheet" href="missing.css"><script src="missing.js"></script>'))
-    open_file('missing.html')
-    until(lambda: script('return document.querySelector("iframe.file-html")'))
-    frame(script('return document.querySelector("iframe.file-html")'))
-    try:
-        until(lambda: script('return document.querySelector("#loaded")?.textContent==="Local script loaded"'))
-        assert script('return document.querySelector("h1").textContent') == 'Missing resources preserve HTML'
-        assert script('return document.querySelector("img[alt]").getAttribute("src")') == 'about:blank'
-        button('Count: 0'); assert script('return document.querySelector("#count").textContent') == '1'
-    finally: frame(None)
-    assert script('return document.querySelector(".file-preview").textContent.includes("missing.png")')
-    screenshot('preview-missing.png')
-    open_file('sample.rs')
-    until(lambda: script('return document.querySelector(".file-code")?.textContent.includes("fn main")'))
-    assert script('return document.querySelectorAll(".file-token[style]").length') > 0
-    button('Wrap lines'); screenshot('preview-code.png')
-    script('window.fixtureSvgSources=new Map();window.fixtureCreateUrl=URL.createObjectURL;URL.createObjectURL=function(blob){const url=window.fixtureCreateUrl.call(this,blob);if(blob.type==="image/svg+xml")void blob.text().then(text=>window.fixtureSvgSources.set(url,text));return url};return true')
-    open_file('report.md')
-    until(lambda: script('const img=document.querySelector(".file-markdown img");return document.querySelector(".file-markdown table")&&img?.complete&&img.naturalWidth>0'))
-    # WebKitGTK's natural size follows responsive SVG layout. Keep the measured
-    # size and require successful decode plus the fixture's exact aspect ratio.
-    image=script('const img=document.querySelector(".file-markdown img");return {naturalWidth:img.naturalWidth,naturalHeight:img.naturalHeight,box:img.getBoundingClientRect().toJSON()}')
-    assert abs(image['box']['width']/image['box']['height']-2)<.01,image
-    until(lambda: script('return window.fixtureSvgSources.has(document.querySelector(".file-markdown img").src)'))
-    intrinsic=script('const text=window.fixtureSvgSources.get(document.querySelector(".file-markdown img").src);const root=new DOMParser().parseFromString(text,"image/svg+xml").documentElement;URL.createObjectURL=window.fixtureCreateUrl;delete window.fixtureCreateUrl;delete window.fixtureSvgSources;return {width:root.getAttribute("width"),height:root.getAttribute("height"),style:root.getAttribute("style")}')
-    assert intrinsic['width']=='640' and intrinsic['height']=='320',intrinsic
-    image['sourceIntrinsic']=intrinsic
-    (report/'markdown-image.json').write_text(json.dumps(image,indent=2))
-    assert not script('return Boolean(window.markdownExecuted)')
-    screenshot('preview-markdown.png'); button('Source')
-    until(lambda: script('return document.querySelector(".file-code")?.textContent.includes("![diagram]")'))
-    (directory / 'report.md').write_text('# Explicit refresh\n')
-    button('Preview'); until(lambda: script('return document.querySelector(".file-markdown h1")?.textContent==="Native report"'))
-    button('Refresh'); until(lambda: script('return document.querySelector(".file-markdown h1")?.textContent==="Explicit refresh"'))
-    open_file('diagram.svg');until(lambda: script('const img=document.querySelector(".file-image");return img?.complete&&img.naturalWidth>0'))
-    button('100%');assert script('return document.querySelector(".file-image").style.width') == '640px'
-    button('Fit');screenshot('preview-image.png')
-    open_file('demo.html');until(lambda: script('return document.querySelector("iframe.file-html")'))
-    frame(script('return document.querySelector("iframe.file-html")'))
-    try:
-        until(lambda: script('return document.querySelector("#loaded")?.textContent==="Local script loaded"'))
-        assert script('return document.querySelector("#isolated").textContent') == 'Parent isolated'
-        assert script('return document.querySelector("#bridge").textContent') == 'undefined'
-        probe = script("try { parent.__TAURI_INTERNALS__.invoke('rsi_bridge',{payload:"+json.dumps(payload)+"}); return 'accepted'; } catch(error) { return error.name; }")
-        assert probe == 'SecurityError', probe
-        assert script('return typeof window.__TAURI_INTERNALS__') == 'undefined'
-        (report / 'preview-native-ipc.json').write_text(json.dumps({'main_document':'accepted','preview_parent_invoke':probe,'preview_internals':'undefined'},indent=2))
-        assert script('return getComputedStyle(document.body).backgroundColor') == 'rgb(235, 247, 241)'
-        until(lambda: script('return document.querySelector("#network").textContent==="Network blocked" && document.querySelector("#network").dataset.blocked==="connect-src"'))
-        button('Count: 0');assert script('return document.querySelector("#count").textContent') == '1'
-        # Use a path admitted by native navigation so CSP owns the rejection.
-        script("""window.nestedViolations=[];document.addEventListener('securitypolicyviolation',e=>nestedViolations.push({directive:e.effectiveDirective,blocked:e.blockedURI}));for(const tag of ['iframe','object','embed']){const element=document.createElement(tag),url=location.origin+'/preview-local.html';if(tag==='object'){element.data=url;element.type='text/html'}else{element.src=url;if(tag==='embed')element.type='text/html'}document.body.append(element)}return true""")
-        try:
-            until(lambda: script("return nestedViolations.some(v=>v.directive==='frame-src') && nestedViolations.filter(v=>v.directive==='object-src').length===2"))
-        finally:
-            (report / 'nested-preview-policy.json').write_text(json.dumps(script('return nestedViolations'), indent=2))
-    finally: frame(None)
-    assert not script('return !!document.body.dataset.previewEscaped')
-    screenshot('preview-html.png');button('Source');assert not script('return !!document.querySelector("iframe.file-html")')
-    button('Preview');until(lambda: script('return document.querySelector("iframe.file-html")'))
-    frame(script('return document.querySelector("iframe.file-html")'))
-    try: until(lambda: script('return document.querySelector("#count")?.textContent==="0"'))
-    finally: frame(None)
-    button('Close details')
-    (report / 'preview-policy.json').write_text(json.dumps(policy, indent=2))
-    (report / 'previews.json').write_text(json.dumps({'status':'passed','native_bridge':True,'formats':['code','markdown','svg','html'],'local_css_import':True,'local_classic_script':True,'opaque_parent':True,'no_native_bridge':True,'explicit_refresh':True,'frame_reset':True,'connect_src_violation':True},indent=2))
+        return preview(name, script, click, until, frame)
+
+    def capture(name):
+        # WebKit can expose the new DOM before the compositor presents the iframe.
+        assert async_script("""
+            const done = arguments[0];
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                done(innerWidth > 0 && document.querySelector('.preview-bar').offsetHeight > 0);
+            }));
+        """)
+        screenshot(f'preview-{name}.png')
+
+    with open_file('sample.rs'):
+        assert script("return document.querySelector('pre.code-pre')?.textContent") == code
+        highlights = script("return Number(document.querySelector('pre').dataset.highlighted || 0)")
+        if script("return Boolean(CSS.highlights && window.Highlight && window.StaticRange)"):
+            assert highlights > 0
+        click('.preview-bar button')
+        assert script("return !!document.querySelector('pre.is-wrapped')")
+        capture('code')
+        (workspace / 'sample.rs').write_text(updated, encoding='utf-8')
+        until(lambda: script("return document.querySelector('pre')?.textContent") == updated)
+    with open_file('report.md'):
+        assert script("""
+            return document.querySelector('.md-frontmatter td')?.textContent === 'Ready' &&
+                document.querySelector('.md-body h1')?.textContent === 'Native report' &&
+                !document.querySelector('.md-body script') && !window.markdownRan;
+        """)
+        capture('markdown')
+        click('.preview-bar button:nth-child(2)')
+        assert script("return document.querySelector('pre').textContent") == markdown
+    with open_file('diagram.svg'):
+        until(lambda: script("return document.querySelector('img.preview-image')?.naturalWidth > 0"))
+        click('.preview-bar button:last-child')
+        assert script("return document.querySelector('.meta-pill').textContent") == '100%'
+        click('.preview-bar button:first-child')
+        assert script("return document.querySelector('img').style.maxWidth") == '100%'
+        capture('image')
+    with open_file('demo.html') as original:
+        assert script("""
+            const doc = document.querySelector('.html-sandbox-host').shadowRoot;
+            return !window.htmlRan && !doc.querySelector('script,iframe,[href]') &&
+                getComputedStyle(doc.querySelector('h1')).color === 'rgb(11, 93, 83)';
+        """)
+        until(lambda: script("return document.querySelector('.html-sandbox-host').shadowRoot.querySelector('img').naturalWidth === 12"))
+        capture('html')
+        click('.preview-bar button:nth-child(3)')
+        assert script("return document.querySelector('pre').textContent") == html
+        script("""
+            window.violations = [];
+            document.addEventListener('securitypolicyviolation', e => violations.push(e.effectiveDirective));
+            for (const tag of ['iframe', 'object', 'embed']) {
+                const node = document.createElement(tag);
+                node.type = 'text/html';
+                node[tag === 'object' ? 'data' : 'src'] = location.href;
+                document.body.append(node);
+            }
+            fetch(location.href).catch(() => {});
+        """)
+        violations = until(lambda: script("""
+            return violations.includes('connect-src') && violations.includes('frame-src') &&
+                violations.filter(d => d === 'object-src').length >= 2 && violations;
+        """))
+    assert original not in script("return [...document.querySelectorAll('.rsi-file-viewer iframe')]")
+    result = {'formats': list(files), 'wrap': True, 'highlights': highlights, 'watch': True,
+              'opaque': True, 'source': True, 'frameRetired': True, 'violations': sorted(violations)}
+    (report / 'previews.json').write_text(json.dumps(result, indent=2))
+    return result

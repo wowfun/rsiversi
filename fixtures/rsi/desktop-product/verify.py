@@ -587,6 +587,15 @@ try:
         from workspace_review import verify as verify_workspace_review
         verify_workspace_review(script, click, until, screenshot, workspace, args.report)
 
+    def switch_frame(element):
+        call('POST', root + '/frame', {'id': element})
+
+    previews = None
+    if args.file_previews:
+        from file_previews import verify as verify_previews
+        phase = 'file-previews'
+        previews = verify_previews(script, async_script, click, until, screenshot, switch_frame, workspace, args.report)
+
     sandbox_slice_result = None
     if args.sandbox_slice:
         phase = 'sandbox-slice'
@@ -602,19 +611,9 @@ try:
         assert probe_report['refused'] and 'accepted' not in probe_report['raw'].values(), probe_report
         click('[data-action="conversation-actions"]')
         click('.rsi-topbar :popover-open [data-dock-tab="files"]')
-        until(lambda: script("return [...document.querySelectorAll('.rsi-file-preview button[value]')].some(b => b.textContent?.trim() === 'preview-slice.txt')"), 20)
-        script("[...document.querySelectorAll('.rsi-file-preview button[value]')].find(b => b.textContent?.trim() === 'preview-slice.txt').click(); return true")
-        frame = until(lambda: script("return document.querySelector('.rsi-file-preview iframe')"), 20)
-        call('POST', root + '/frame', {'id': frame})
-        try:
-            until(lambda: script("return document.querySelector('pre')?.textContent") == 'Lazy preview slice verified.\n')
-            assert script("""
-                if (window.origin !== 'null' || window.__RSI_DESKTOP_INVOKE__ || window.__TAURI__) return false;
-                try { void parent.__RSI_DESKTOP_INVOKE__; } catch (error) { return error.name === 'SecurityError'; }
-                return false;
-            """)
-        finally:
-            call('POST', root + '/frame', {'id': None})
+        from file_previews import preview
+        with preview('preview-slice.txt', script, click, until, switch_frame):
+            assert script("return document.querySelector('pre')?.textContent") == 'Lazy preview slice verified.\n'
         # Tamper .rsi/plugins/sandbox-probe/index.js on disk -> rescan must revoke approval & unmount iframe.
         (workspace / '.rsi' / 'plugins' / 'sandbox-probe' / 'index.js').write_text(
             'export async function render() { /* tampered */ }\n',
@@ -776,6 +775,7 @@ try:
         'borrowedDaemonPreserved': bool(daemon),
         'independentBuildAccepted': bool(args.foreign_bundle),
         'sandboxSlice': sandbox_slice_result,
+        'filePreviews': previews,
         'daemonIdentity': daemon_metadata,
     }
     (args.report / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2))
