@@ -67,7 +67,7 @@ fn model_prefix_before_started_is_replayed_once_when_start_arrives() {
     builder
         .push(
             0,
-            &LanguageEvent::ContentStarted {
+            LanguageEvent::ContentStarted {
                 index: 0,
                 content: ContentStart::Text,
             },
@@ -76,7 +76,7 @@ fn model_prefix_before_started_is_replayed_once_when_start_arrives() {
     builder
         .push(
             1,
-            &LanguageEvent::ContentDelta {
+            LanguageEvent::ContentDelta {
                 index: 0,
                 delta: ContentDelta::Text("head 界🦀".into()),
             },
@@ -129,19 +129,19 @@ fn model_prefix_before_started_is_replayed_once_when_start_arrives() {
     builder
         .push(
             2,
-            &LanguageEvent::ContentDelta {
+            LanguageEvent::ContentDelta {
                 index: 0,
                 delta: ContentDelta::Text(" tail".into()),
             },
         )
         .unwrap();
     builder
-        .push(3, &LanguageEvent::ContentFinished { index: 0 })
+        .push(3, LanguageEvent::ContentFinished { index: 0 })
         .unwrap();
     builder
         .push(
             4,
-            &LanguageEvent::Finished {
+            LanguageEvent::Finished {
                 reason: FinishReason::Stop,
                 replay: None,
             },
@@ -184,7 +184,7 @@ fn pending_model_credit_is_released_by_settlement_or_terminal() {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -193,7 +193,7 @@ fn pending_model_credit_is_released_by_settlement_or_terminal() {
         builder
             .push(
                 1,
-                &LanguageEvent::ContentDelta {
+                LanguageEvent::ContentDelta {
                     index: 0,
                     delta: ContentDelta::Text("pending".into()),
                 },
@@ -227,12 +227,12 @@ fn pending_model_credit_is_released_by_settlement_or_terminal() {
         assert!(pool.retained_bytes() > 0);
         let body = if settle {
             builder
-                .push(2, &LanguageEvent::ContentFinished { index: 0 })
+                .push(2, LanguageEvent::ContentFinished { index: 0 })
                 .unwrap();
             builder
                 .push(
                     3,
-                    &LanguageEvent::Finished {
+                    LanguageEvent::Finished {
                         reason: FinishReason::Stop,
                         replay: None,
                     },

@@ -38,7 +38,7 @@ fn viewport_retry_outcome_uses_only_the_reserved_start_in_the_owning_turn() {
     attempt
         .push(
             1,
-            &LanguageEvent::Failed {
+            LanguageEvent::Failed {
                 error: AiError::new(
                     ErrorKind::RateLimited,
                     ErrorPhase::Stream,

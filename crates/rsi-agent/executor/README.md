@@ -85,6 +85,9 @@ A policy denial or declined approval settles only that Tool call. Executor
 stages its exact `ToolRejected` Fact without Tool intent, start or body, then
 publishes rejections and executed results in source order for the batch.
 Context supplies the rejected call's error reply to the next model request.
+Recovery takes pending call IDs from a settled ToolCalls response. Intent,
+rejection or supersession retires those IDs. No partial stream can leave an
+executable call behind.
 A completed middleware refusal may also supply ordered Tool messages. Executor
 commits them with the rejected model call, including when the user declined
 a shared approval. A lost application answer still leaves the user's refusal
@@ -162,6 +165,14 @@ Unavailable when the optional package cannot fit. Fact construction validates
 the package and Kernel validates exact references. A capacity flush commits only
 the preceding prefix and leaves the returned batch unpublished. Failed or
 uncertain publication never authorizes another Prepare.
+
+The executor and manual compaction move normalized language events into the
+[attempt builder](../session-protocol/README.md). Invalid stream transitions settle
+as protocol failures. Only refusal at the evidence capacity boundary sets
+`model_output.capacity`. Retry and cancellation use the accepted terminal.
+The executor reads the finish reason and projects only requested Tool calls
+from the settlement. Both compaction paths rely on the [context cursor](../context/README.md)
+to validate and install the exact summary before confirming it.
 
 Normal, parallel and retained Tool results share one settlement path. A recovered
 accepted conclusion is latched for the remainder of that Turn. Pure

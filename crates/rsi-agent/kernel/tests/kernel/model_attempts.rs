@@ -310,7 +310,7 @@ async fn settlement_and_live_commit_require_exact_started_identity_and_durable_s
     builder
         .push(
             0,
-            &LanguageEvent::ContentStarted {
+            LanguageEvent::ContentStarted {
                 index: 0,
                 content: ContentStart::Text,
             },
@@ -319,7 +319,7 @@ async fn settlement_and_live_commit_require_exact_started_identity_and_durable_s
     builder
         .push(
             1,
-            &LanguageEvent::ContentDelta {
+            LanguageEvent::ContentDelta {
                 index: 0,
                 delta: ContentDelta::Text("界".into()),
             },
@@ -331,11 +331,11 @@ async fn settlement_and_live_commit_require_exact_started_identity_and_durable_s
         index: 0,
         delta: ContentDelta::Text("x".repeat(128 * 1024)),
     };
-    while builder.push(1, &large_delta).is_ok() {}
+    while builder.push(1, large_delta.clone()).is_ok() {}
     builder
         .push(
             2,
-            &LanguageEvent::Finished {
+            LanguageEvent::Finished {
                 reason: rsi_ai_protocol::FinishReason::MaxTokens,
                 replay: None,
             },

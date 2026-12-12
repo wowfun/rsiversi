@@ -45,6 +45,39 @@ try {
     { target: sessionId, input: null });
   assert.equal(metricRead.status, 200, 'settled session metrics HTTP status');
   const summary = metricRead.body.body.summary;
+  assert.equal(metricRead.body.body.complete, true);
+  assert.ok(summary.attempts > 0 && summary.attempts === summary.reported_attempts);
+  const {tokens, timing} = summary;
+  const total = tokens.input_tokens + tokens.output_tokens;
+  const checkUsage = async (view, name) => {
+    const dock = view.locator('[data-slot="conversation.composer.dock"]');
+    const session = dock.locator('[data-composer-stat="usage"] button');
+    const activity = dock.locator('[data-composer-stat="activity"] button');
+    if (timing.decode_ms > 0) {
+      const rate = (timing.decode_output_tokens / timing.decode_ms * 1000).toFixed(1);
+      await activity.filter({hasText:rate + ' tok/s'}).waitFor();
+    }
+    if (tokens.cache_read_tokens != null && tokens.input_tokens > 0) {
+      const ratio = (tokens.cache_read_tokens / tokens.input_tokens * 100).toFixed(1);
+      await session.filter({hasText:ratio + '% cached'}).waitFor();
+    }
+    const expected = [total, tokens.input_tokens, tokens.cache_read_tokens, tokens.cache_write_tokens,
+      tokens.output_tokens, tokens.reasoning_tokens].filter(n => n != null).map(n => n.toLocaleString('en'));
+    const popup = view.locator('.rsi-stat-popup:popover-open');
+    for (const control of [session, view.locator('[data-action="turn-usage"]')]) {
+      await control.press('Enter');
+      await popup.waitFor();
+      assert.deepEqual((await popup.locator('dd').allTextContents()).slice(0, expected.length), expected);
+      await view.keyboard.press('Escape');
+      await popup.waitFor({state:'hidden'});
+      assert.ok(await control.evaluate(element => element === document.activeElement));
+    }
+    await session.click();
+    await popup.waitFor();
+    await view.screenshot({path:join(report,name + '-usage.png')});
+    await view.keyboard.press('Escape');
+  };
+  await checkUsage(page, 'settled');
   const used = summary.last_context.input_tokens;
   const capacity = summary.last_context.description.profile.context_window_tokens;
   assert.ok(used > 0 && capacity >= used);
@@ -100,11 +133,14 @@ try {
   assert.ok(await isSessionSettled(reopened, sessionId));
   await reopened.locator('[data-session-panel]').waitFor({ state: 'hidden' });
   await reopened.getByRole('button', {name: `${percent}% of context used`, exact: true}).waitFor();
+  await checkUsage(reopened, 'reopened');
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
     passed: true, model, platform: process.platform, browser: browser.version(), answer: '323',
     context_percent: percent, cached_input_reported: cacheRead > 0, mcp_status_published: true, configured_mcp_servers: mcpServers,
     reopened_same_session: true, reopened_composer_meter: true, deterministic_provider_calls: service.provider.requests.length,
+    exact_usage_before_and_after_restart: true, total_tokens: total, attempts: summary.attempts,
+    speed_checked: timing.decode_ms > 0, cache_hit_checked: tokens.cache_read_tokens != null && tokens.input_tokens > 0,
     docked_viewport: wide, overlay_viewport: narrow, escape_restored_focus: true, send_hit_test: true,
   }, null, 2));
 } catch (error) {

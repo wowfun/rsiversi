@@ -138,7 +138,9 @@ never durable cursors. Each delivered snapshot retains observation byte credits;
 slow readers receive the latest complete prefix. Snapshot pages carry incremental
 typed UTF-8 JSON `ModelLiveRecord` entries directly inside `ModelLivePage` (no
 binary attachment), are at most 256 KiB including identity and framing, and anchor
-each delta revision to the previous prefix's exact `event_count()`. A committed status includes the exact
+each delta revision to the previous prefix's exact `event_count()`. A revision
+may span multiple pages for one [oversized record](../session-protocol/README.md).
+It becomes observable only after the final complete event. A committed status includes the exact
 settlement Fact sequence only after the Kernel verifies its durable identity.
 Publication returns a sealed, process-local `PublishedFacts` receipt containing
 the exact claim and the accepted shared Fact batch. It proves acceptance, not

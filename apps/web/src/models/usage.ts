@@ -1,0 +1,155 @@
+/** Inclusive provider counts. Cache and reasoning are subsets of input and output. */
+export interface TokenCounts {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens?: number | null;
+  cache_write_tokens?: number | null;
+  reasoning_tokens?: number | null;
+}
+
+export function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function readTokenCounts(value: unknown): TokenCounts | undefined {
+  if (!value || typeof value !== "object") return;
+  const tokens = value as TokenCounts;
+  const {input_tokens:input, output_tokens:output, cache_read_tokens:read, cache_write_tokens:write,
+    reasoning_tokens:reasoning} = tokens;
+  if (isCount(input) && isCount(output) && Number.isSafeInteger(input + output) &&
+      (read == null || isCount(read)) && (write == null || isCount(write)) &&
+      (read ?? 0) + (write ?? 0) <= input &&
+      (reasoning == null || (isCount(reasoning) && reasoning <= output))) return tokens;
+}
+
+function addSubset(a?: number | null, b?: number | null) {
+  return a == null || b == null ? undefined : a + b;
+}
+
+function sum(a: TokenCounts, b: TokenCounts): TokenCounts | undefined {
+  const input_tokens = a.input_tokens + b.input_tokens;
+  const output_tokens = a.output_tokens + b.output_tokens;
+  if (!Number.isSafeInteger(input_tokens + output_tokens)) return;
+  return {
+    input_tokens, output_tokens,
+    cache_read_tokens: addSubset(a.cache_read_tokens, b.cache_read_tokens),
+    cache_write_tokens: addSubset(a.cache_write_tokens, b.cache_write_tokens),
+    reasoning_tokens: addSubset(a.reasoning_tokens, b.reasoning_tokens),
+  };
+}
+
+interface TurnUsagePart {
+  admitted: boolean;
+  terminal: boolean;
+  started: number;
+  settled: number;
+  tokens?: TokenCounts;
+}
+export type TurnUsagePage = Record<string, TurnUsagePart>;
+
+function combine(part: TurnUsagePart, settled: number, tokens?: TokenCounts) {
+  if (!settled) return;
+  part.tokens = part.settled === 0 ? tokens : part.tokens && tokens && sum(part.tokens, tokens);
+  part.settled += settled;
+}
+
+/** One selection's contiguous history, extended backwards by pages and forwards by durable Facts. */
+export class TurnUsageWindow {
+  readonly #parts = new Map<string, TurnUsagePart & {invalid?: true}>();
+
+  clear() { this.#parts.clear(); }
+
+  #part(turn: string) {
+    let part = this.#parts.get(turn);
+    if (!part) {
+      part = {admitted:false, terminal:false, started:0, settled:0};
+      this.#parts.set(turn, part);
+    }
+    return part;
+  }
+
+  include(page?: TurnUsagePage) {
+    if (!page) return;
+    for (const [turn, row] of Object.entries(page)) {
+      const part = this.#part(turn);
+      if (!row || !isCount(row.started) || !isCount(row.settled)) {
+        part.invalid = true;
+        continue;
+      }
+      part.admitted ||= row.admitted === true;
+      part.terminal ||= row.terminal === true;
+      part.started += row.started;
+      combine(part, row.settled, readTokenCounts(row.tokens));
+    }
+  }
+
+  observe(turn: string, kind: string, tokens?: TokenCounts) {
+    switch (kind) {
+      case "turn_accepted":
+      case "message_turn_accepted":
+        this.#part(turn).admitted = true;
+        break;
+      case "model_started":
+        this.#part(turn).started++;
+        break;
+      case "model_attempt_settled":
+        combine(this.#part(turn), 1, tokens);
+        break;
+      case "turn_terminal":
+        this.#part(turn).terminal = true;
+    }
+  }
+
+  complete(turn: string) {
+    const part = this.#parts.get(turn);
+    if (part?.admitted && !part.invalid && part.terminal && part.started === part.settled) return part.tokens;
+  }
+}
+
+export interface SessionTiming {
+  turns: number;
+  timed_attempts: number;
+  model_ms: number;
+  first_token_attempts: number;
+  first_token_ms: number;
+  decode_ms: number;
+  decode_output_tokens: number;
+}
+
+export interface SessionMetrics {
+  sessionId: string;
+  contextUsedTokens?: number;
+  contextWindowTokens?: number;
+  tokens?: TokenCounts;
+  timing?: SessionTiming;
+  attempts?: number;
+  failedAttempts?: number;
+  incomplete?: boolean;
+}
+
+export interface MetricsRead {
+  complete: boolean;
+  summary: {
+    attempts: number;
+    reported_attempts: number;
+    failed_attempts: number;
+    tokens: TokenCounts;
+    timing: SessionTiming;
+    last_context?: {
+      input_tokens: number;
+      description: {profile: {context_window_tokens: number}};
+    } | null;
+  };
+}
+
+export function outputSpeed(timing?: SessionTiming): number | undefined {
+  if (timing && isCount(timing.decode_ms) && timing.decode_ms > 0 && isCount(timing.decode_output_tokens)) {
+    return timing.decode_output_tokens / timing.decode_ms * 1000;
+  }
+}
+
+export function cacheHit(tokens?: TokenCounts): number | undefined {
+  if (tokens?.cache_read_tokens != null && tokens.input_tokens > 0) {
+    return tokens.cache_read_tokens / tokens.input_tokens * 100;
+  }
+}

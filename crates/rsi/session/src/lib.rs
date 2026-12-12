@@ -2714,6 +2714,7 @@ impl SessionHandle for LocalSessionHandle {
                     next_before_seq: None,
                     running: false,
                     last_terminal_turn: None,
+                    turn_usage: Default::default(),
                     settled_effects: Vec::new(),
                     unmatched_tool_intents: Vec::new(),
                     entries: Vec::new(),

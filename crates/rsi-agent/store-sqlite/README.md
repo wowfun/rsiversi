@@ -5,6 +5,10 @@ indexed Session read supplies both expected-sequence comparisons. A newly
 admitted Header starts with empty stream positions. The same transaction indexes
 only the durable references declared by the typed Header, Fact or control.
 
+Backward conversation windows keep the small `ModelStarted` Facts alongside
+Turn boundaries and settled attempts. Internal preparation snapshots and Step
+records can be skipped without changing page cursors or attempt counts.
+
 Live summary and access reads select the Header and check retirement in the
 same indexed statement. An access batch reuses that statement inside one
 snapshot and keeps each selected Header's decode result in its own slot.
@@ -97,11 +101,11 @@ Offline verification compares that frame with the exact catalog bytes. A Fact ca
 `k` ("f"), `s` (sequence), `ms` (timestamp) and `d` (the typed body). A control carries
 `k` ("c"), `s`, `fs` (its Fact watermark), `ms` and `d`. Writers use this key
 order so readers can locate records while skipping unselected bodies. Trusted
-durable Fact reads validate stored frame byte lengths, sequence coordinates, and
-turn ordinals against the committed SQLite index without re-serializing every
-inner `ModelAttemptSettled` `LanguageEvent` or re-measuring compact JSON lengths
-already proven at write admission; external wire deserialization retains strict
-canonical-JSON verification. A referenced claim stores its acceptance sequence in its body. The Fact index
+durable Fact reads check the frame length, sequence coordinates and Turn
+ordinal against the committed SQLite index. They use the same
+[attempt decoder](../session-protocol/README.md) as wire reads. A frame
+checksum cannot establish model stream grammar. Direct frames reuse their
+indexed Fact length without encoding the entire Fact again. A referenced claim stores its acceptance sequence in its body. The Fact index
 counts reconstructed protocol bytes. The control index counts stored bytes
 excluding compact envelope overhead, including any JSON body whitespace used
 by the reader's page and replay limits.

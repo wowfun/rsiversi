@@ -4,6 +4,25 @@ import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
 import { SESSION_API, sameCommandRevision, type CommandRevisionWire } from "./session-store.ts";
 
+export interface Subagent {
+  sessionId: string;
+  taskName: string;
+  status: "running" | "waiting" | "idle";
+}
+
+export interface SubagentCatalog {
+  byParent: Map<string, Subagent[]>;
+  activeCount: number;
+}
+
+export interface SessionPanelDetails {
+  runningTurns?: number;
+  subagents?: SubagentCatalog;
+  mcpServersTotal?: number;
+  mcpServersReady?: number;
+  mcpToolsCount?: number;
+}
+
 export interface Job {
   id: string;
   origin: string | null;
@@ -101,7 +120,7 @@ export function observeSession(mux: MuxClient, target: string) {
     }
     try {
       unsubscribe = mux.subscribe<Frame>(
-        `/api/v2/${SESSION_API}/session/surface-observe/4/stream`,
+        `/api/v2/${SESSION_API}/session/surface-observe/5/stream`,
         {target, input:{sources, cursor:{control_seq:0, fact_seq:0}}},
         {
           onItem: frame => {

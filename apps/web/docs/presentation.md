@@ -863,15 +863,39 @@ writes, click-without-movement zero storage writes, dynamic narrow-viewport
 clamping that restores the saved wider preference on widen, and reopen
 persistence via `rsi.conversation.readingWidth`.
 
+Performance & usage defaults to Detailed. The `conversation.composer.dock`
+shows activity and token usage beneath the composer. Its built-in entries
+`activity` at order 0 and `usage` at order 1 yield to a contribution with
+the same ID and order. Other contributions keep their own positions.
+Menus, active terminal tabs and usage breakdowns use the opaque theme surface
+so background content cannot obscure their text. Detailed opens one breakdown
+at a time with exact available readings. Escape returns focus to
+the opener and an outside click dismisses the breakdown. Dismissal releases
+its contents. A completed Turn
+can open its own token breakdown when the loaded history includes the Turn's
+start and all attempts have exact usage. Changing to Compact leaves only
+available output speed and cache-hit percentage as plain text. The selection
+does not change accounting, reread history, or persist measurements.
+
+Output speed divides reported decode tokens by recorded decode time. Cache
+hit uses cache-read tokens as a fraction of inclusive input. Neither ratio
+appears with a zero denominator. Missing or partial usage never appears as
+zero or as an exact total. The context meter is independent of this setting.
+
 Active Chat sessions also expose a topbar `SessionPanel` toggle
 (`[data-action="toggle-session-panel"]`) that opens an aside panel displaying
 **Environment** (working directory, `Local machine` vs `SSH` target, and active
 sandbox/permission preset), **Tools & MCP** summary, **Context usage meter**
 (`14x14` SVG occupancy ring, token ratio, and breakdown, mirrored as a compact
-pill below the composer when metrics exist), quick **Work details** folding
+pill in the composer when metrics exist), quick **Work details** folding
 controls, and activity counts. The composer meter refreshes when the selected
 session reports a completed turn, including one delivered in its initial
-history page. Opening the panel also reads descendant activity and MCP status.
+history page. A partial metrics scan is marked as incomplete. It cannot
+replace a current reading with a partial total. Opening the panel reads
+descendant activity and MCP status independently. It never repeats or interrupts
+the meter read. These details refresh on completed turns while the panel is open.
+Streaming text and width changes within
+the same layout preserve mounted panel controls, scroll and keyboard focus.
 Cached input uses the model's reported cache-read count. A ready MCP server
 contributes its selected tools. The MCP summary appears once configuration status is available, including
 an explicit empty state for zero configured servers. The activity badge counts the current open turn and descendants with open

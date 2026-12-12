@@ -254,7 +254,8 @@ Format 53's version-2 compact attempt stream packs consecutive deltas of the sam
 fragments preserving exact stream boundaries), while structural non-delta events use
 `event` (`t`, `e`). No Base64 wrapping, custom binary varints, or secondary
 canonical-JSON byte re-serialization is used. In-process attempts share immutable
-`Arc<ModelStreamRecord>` entries across prefix snapshots, and sealing a durable attempt
+packed records with their event offsets and page sizes across prefix snapshots.
+Sealing a durable attempt
 coalesces adjacent same-`(kind, index)` runs into minimal packed records for Zstd-friendly
 UTF-8 storage. Readers preserve the original event index and elapsed time within its
 single settlement Fact. The attempt owns one immutable stream and its event
@@ -265,17 +266,30 @@ all count as output. Visible answer and reasoning text are infallible projection
 of validated blocks in index order. Tool arguments remain outside both fields.
 Cross-language consumers decode the typed JSON records directly.
 
-The attempt builder checks stream grammar as events enter the accepted prefix.
-Sealing a local attempt reuses that validation. Deserializing an attempt checks
-the complete stored stream, including block order and terminal state.
+The attempt builder takes ownership of each normalized event and checks stream
+grammar as it enters the accepted prefix. Rejection leaves the prefix intact.
+The current terminal can be borrowed to decide cancellation and retry.
+Sealing a local attempt reuses that validation. Deserializing an attempt from
+any source checks the complete stream, including block order, fragment
+progress, timing, byte bounds and terminal state. Packed runs pass through
+the AI grammar by reference. Consumers can borrow the validated records for
+block-level projections without expanding or copying each original event.
+Only a completed `ToolCalls` attempt exposes the ordered calls for admission
+and execution. The stream grammar assigns contiguous block indices in source
+order. Argument runs join their call by that index under the Tool input bound.
+This projection alone grants no authority to execute a call.
 
 `ModelAttemptSettled` is the only durable language-output record. Its canonical
 version-2 packed JSON stream preserves every accepted normalized event, original
 fragment boundary and elapsed millisecond offset. Text, reasoning and argument
 deltas pack into typed UTF-8 runs; other events use their normalized `LanguageEvent`
-JSON. Live transport splits oversized single delta fragments across bounded `<= 256 KiB`
-UTF-8 JSON pages (`text_part` / `reasoning_part` / `tool_args_part` with `more: true`)
-and reassembles the exact original fragment boundary without binary attachments.
+JSON. Live transport splits oversized fragments across bounded `<= 256 KiB`
+UTF-8 JSON pages (`text_part`, `reasoning_part`, `tool_args_part`). An oversized
+structural event such as a terminal with provider replay uses `event_part`
+with slices of the normalized event's compact JSON text. Each part carries the
+original time, a nonempty `s` and `more`. Only the final part advances the event
+cursor. Parts must be contiguous with the same kind, time and block where
+applicable. A structural event cannot contain a packed delta.
 The complete settlement body is limited to 32 MiB, including 64 KiB reserved for a terminal
 event. Capacity failure cancels the provider and settles the accepted prefix
 with `model_output.capacity`; it never silently drops evidence or authorizes

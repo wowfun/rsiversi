@@ -1,6 +1,5 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
-import type { TeamSummary } from "../../models/session-observations.ts";
-import type { SubagentCatalog } from "./session-activity.ts";
+import type { SubagentCatalog, TeamSummary } from "../../models/session-observations.ts";
 
 export function createSharedTasks(doc: Document) {
   const section = doc.createElement("section");

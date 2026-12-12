@@ -1,34 +1,12 @@
 //! Canonical bounded evidence for one model attempt, independent of transport framing.
 
 use crate::{Result, SessionError};
-use rsi_ai_protocol::{ContentDelta, LanguageEvent, LanguageStreamValidator, TokenUsage};
+use rsi_ai_protocol::{
+    ContentDeltaKind as DeltaKind, LanguageAssembler, LanguageAssemblyError, LanguageEvent,
+    LanguageOutput, LanguageStreamValidator, TokenUsage,
+};
 use serde::{Deserialize, Serialize};
-use std::{cell::Cell, collections::BTreeMap, io, sync::Arc};
-
-thread_local! {
-    static TRUSTED_DURABLE_DECODE: Cell<bool> = const { Cell::new(false) };
-}
-
-struct DurableDecodeGuard(bool);
-
-impl Drop for DurableDecodeGuard {
-    fn drop(&mut self) {
-        TRUSTED_DURABLE_DECODE.with(|flag| flag.set(self.0));
-    }
-}
-
-/// Runs `f` with trusted durable-store decoding active on the current thread so
-/// already-validated persisted [`ModelAttemptLog`] records skip redundant
-/// grammar re-validation on read.
-pub fn with_trusted_durable_decode<R>(f: impl FnOnce() -> R) -> R {
-    let previous = TRUSTED_DURABLE_DECODE.with(|flag| flag.replace(true));
-    let _guard = DurableDecodeGuard(previous);
-    f()
-}
-
-fn in_trusted_durable_decode() -> bool {
-    TRUSTED_DURABLE_DECODE.with(Cell::get)
-}
+use std::{collections::BTreeMap, io, sync::Arc};
 
 /// Complete encoded settlement body ceiling, including identities and terminal reserve.
 pub const MAXIMUM_MODEL_ATTEMPT_BYTES: usize = 32 * 1024 * 1024;
@@ -49,67 +27,37 @@ fn invalid(reason: impl Into<String>) -> SessionError {
     SessionError::Invalid(format!("model attempt: {}", reason.into()))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum DeltaKind {
-    Text,
-    Reasoning,
-    ToolArgs,
+const fn run_prefix_len(kind: DeltaKind) -> usize {
+    match kind {
+        DeltaKind::Text => 16,
+        DeltaKind::Reasoning | DeltaKind::ToolArguments => 21,
+    }
 }
 
-impl DeltaKind {
-    const fn run_prefix_len(self) -> usize {
-        match self {
-            // `{"k":"text","i":`
-            Self::Text => 16,
-            // `{"k":"reasoning","i":` or `{"k":"tool_args","i":`
-            Self::Reasoning | Self::ToolArgs => 21,
+impl ModelStreamRecord {
+    fn run(kind: DeltaKind, i: u32, t0: u64, dt: Vec<u64>, s: Vec<String>) -> Self {
+        match kind {
+            DeltaKind::Text => Self::Text { i, t0, dt, s },
+            DeltaKind::Reasoning => Self::Reasoning { i, t0, dt, s },
+            DeltaKind::ToolArguments => Self::ToolArgs { i, t0, dt, s },
+        }
+    }
+}
+
+impl ModelLiveRecord {
+    fn run(kind: DeltaKind, i: u32, t0: u64, dt: Vec<u64>, s: Vec<String>) -> Self {
+        match kind {
+            DeltaKind::Text => Self::Text { i, t0, dt, s },
+            DeltaKind::Reasoning => Self::Reasoning { i, t0, dt, s },
+            DeltaKind::ToolArguments => Self::ToolArgs { i, t0, dt, s },
         }
     }
 
-    const fn part_prefix_len(self) -> usize {
-        match self {
-            // `{"k":"text_part","i":`
-            Self::Text => 21,
-            // `{"k":"reasoning_part","i":` or `{"k":"tool_args_part","i":`
-            Self::Reasoning | Self::ToolArgs => 26,
-        }
-    }
-
-    fn into_delta(self, text: String) -> ContentDelta {
-        match self {
-            Self::Text => ContentDelta::Text(text),
-            Self::Reasoning => ContentDelta::Reasoning(text),
-            Self::ToolArgs => ContentDelta::ToolArguments(text),
-        }
-    }
-
-    fn into_stream_record(
-        self,
-        i: u32,
-        t0: u64,
-        dt: Vec<u64>,
-        s: Vec<String>,
-    ) -> ModelStreamRecord {
-        match self {
-            Self::Text => ModelStreamRecord::Text { i, t0, dt, s },
-            Self::Reasoning => ModelStreamRecord::Reasoning { i, t0, dt, s },
-            Self::ToolArgs => ModelStreamRecord::ToolArgs { i, t0, dt, s },
-        }
-    }
-
-    fn into_live_record(self, i: u32, t0: u64, dt: Vec<u64>, s: Vec<String>) -> ModelLiveRecord {
-        match self {
-            Self::Text => ModelLiveRecord::Text { i, t0, dt, s },
-            Self::Reasoning => ModelLiveRecord::Reasoning { i, t0, dt, s },
-            Self::ToolArgs => ModelLiveRecord::ToolArgs { i, t0, dt, s },
-        }
-    }
-
-    fn into_live_part(self, i: u32, t: u64, s: String, more: bool) -> ModelLiveRecord {
-        match self {
-            Self::Text => ModelLiveRecord::TextPart { i, t, s, more },
-            Self::Reasoning => ModelLiveRecord::ReasoningPart { i, t, s, more },
-            Self::ToolArgs => ModelLiveRecord::ToolArgsPart { i, t, s, more },
+    fn part(kind: DeltaKind, i: u32, t: u64, s: String, more: bool) -> Self {
+        match kind {
+            DeltaKind::Text => Self::TextPart { i, t, s, more },
+            DeltaKind::Reasoning => Self::ReasoningPart { i, t, s, more },
+            DeltaKind::ToolArguments => Self::ToolArgsPart { i, t, s, more },
         }
     }
 }
@@ -166,7 +114,7 @@ const fn char_json_len(ch: char) -> usize {
 }
 
 fn delta_run_json_len(kind: DeltaKind, index: u32, t0: u64, dt: &[u64], s: &[String]) -> usize {
-    let mut len = kind.run_prefix_len()
+    let mut len = run_prefix_len(kind)
         + u64_decimal_len(u64::from(index))
         + 6 // `,"t0":`
         + u64_decimal_len(t0);
@@ -181,18 +129,6 @@ fn delta_run_json_len(kind: DeltaKind, index: u32, t0: u64, dt: &[u64], s: &[Str
         len += json_escaped_str_len(frag);
     }
     len
-}
-
-fn live_part_json_len(kind: DeltaKind, index: u32, t: u64, text: &str, more: bool) -> usize {
-    kind.part_prefix_len()
-        + u64_decimal_len(u64::from(index))
-        + 5 // `,"t":`
-        + u64_decimal_len(t)
-        + 5 // `,"s":`
-        + json_escaped_str_len(text)
-        + 8 // `,"more":`
-        + if more { 4 } else { 5 }
-        + 1 // `}`
 }
 
 fn event_record_json_len(t: u64, event: &LanguageEvent) -> Result<usize> {
@@ -249,21 +185,14 @@ pub enum ModelStreamRecord {
     },
 }
 
+type DeltaRun<'a> = (DeltaKind, u32, u64, &'a [u64], &'a [String]);
+
 impl ModelStreamRecord {
-    fn delta_parts(&self) -> Option<(DeltaKind, u32, u64, &[u64], &[String])> {
+    fn delta_parts(&self) -> Option<DeltaRun<'_>> {
         match self {
             Self::Text { i, t0, dt, s } => Some((DeltaKind::Text, *i, *t0, dt, s)),
             Self::Reasoning { i, t0, dt, s } => Some((DeltaKind::Reasoning, *i, *t0, dt, s)),
-            Self::ToolArgs { i, t0, dt, s } => Some((DeltaKind::ToolArgs, *i, *t0, dt, s)),
-            Self::Event { .. } => None,
-        }
-    }
-
-    fn delta_key(&self) -> Option<(DeltaKind, u32)> {
-        match self {
-            Self::Text { i, .. } => Some((DeltaKind::Text, *i)),
-            Self::Reasoning { i, .. } => Some((DeltaKind::Reasoning, *i)),
-            Self::ToolArgs { i, .. } => Some((DeltaKind::ToolArgs, *i)),
+            Self::ToolArgs { i, t0, dt, s } => Some((DeltaKind::ToolArguments, *i, *t0, dt, s)),
             Self::Event { .. } => None,
         }
     }
@@ -282,36 +211,9 @@ impl ModelStreamRecord {
                 Ok(delta_run_json_len(DeltaKind::Reasoning, *i, *t0, dt, s))
             }
             Self::ToolArgs { i, t0, dt, s } => {
-                Ok(delta_run_json_len(DeltaKind::ToolArgs, *i, *t0, dt, s))
+                Ok(delta_run_json_len(DeltaKind::ToolArguments, *i, *t0, dt, s))
             }
             Self::Event { t, e } => event_record_json_len(*t, e),
-        }
-    }
-
-    fn to_live_record(&self) -> ModelLiveRecord {
-        match self {
-            Self::Text { i, t0, dt, s } => ModelLiveRecord::Text {
-                i: *i,
-                t0: *t0,
-                dt: dt.clone(),
-                s: s.clone(),
-            },
-            Self::Reasoning { i, t0, dt, s } => ModelLiveRecord::Reasoning {
-                i: *i,
-                t0: *t0,
-                dt: dt.clone(),
-                s: s.clone(),
-            },
-            Self::ToolArgs { i, t0, dt, s } => ModelLiveRecord::ToolArgs {
-                i: *i,
-                t0: *t0,
-                dt: dt.clone(),
-                s: s.clone(),
-            },
-            Self::Event { t, e } => ModelLiveRecord::Event {
-                t: *t,
-                e: e.clone(),
-            },
         }
     }
 }
@@ -389,6 +291,15 @@ pub enum ModelLiveRecord {
         /// True until the final piece of the original fragment.
         more: bool,
     },
+    /// One UTF-8 piece of an oversized structural event's compact JSON.
+    EventPart {
+        /// Original elapsed time in milliseconds.
+        t: u64,
+        /// A nonempty slice of the serialized event.
+        s: String,
+        /// True until the last piece of this event.
+        more: bool,
+    },
     /// One non-delta structural `LanguageEvent` and its elapsed millisecond offset.
     Event {
         /// Elapsed milliseconds of this event.
@@ -442,104 +353,139 @@ impl Serialize for ModelAttemptLog {
 
 impl<'de> Deserialize<'de> for ModelAttemptLog {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        Self::validate_data(StreamData::deserialize(d)?, !in_trusted_durable_decode())
-            .map_err(serde::de::Error::custom)
+        Self::validate_data(StreamData::deserialize(d)?).map_err(serde::de::Error::custom)
     }
 }
 
 impl ModelAttemptLog {
-    fn validate_data(data: StreamData, check_grammar: bool) -> Result<Self> {
+    fn validate_data(data: StreamData) -> Result<Self> {
         if data.v != 2 {
             return Err(invalid("unsupported version"));
         }
-        if data.records.is_empty() {
-            return Err(invalid("empty evidence"));
-        }
         let mut encoded = STREAM_ENVELOPE_BASE_BYTES - usize::from(data.retain_context)
             + match &data.scheduled_retry {
-                // `,"scheduled_retry":` (19)
                 Some(retry) => 19 + compact_json_len(retry)?,
                 None => 0,
             };
         let mut starts = Vec::with_capacity(data.records.len());
-        let mut validator = check_grammar.then(LanguageStreamValidator::new);
-        let mut terminal = false;
+        let mut validator = LanguageStreamValidator::new();
         let mut elapsed = 0_u64;
         let mut event_total = 0_u64;
-        let mut previous_delta_key: Option<(DeltaKind, u32)> = None;
+        let mut previous_delta = None;
 
-        for (record_idx, record) in data.records.iter().enumerate() {
-            if record_idx > 0 {
-                encoded = encoded
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("size overflow"))?;
-            }
-            let record_len = record.json_len()?;
-            encoded = encoded
-                .checked_add(record_len)
-                .ok_or_else(|| invalid("size overflow"))?;
+        for record in &data.records {
+            encoded += usize::from(!starts.is_empty()) + record.json_len()?;
             if encoded > STREAM_BYTES {
                 return Err(invalid("encoded evidence exceeds 32 MiB"));
             }
             starts.push(event_total);
-
-            if let Some((kind, index, t0, dt, s)) = record.delta_parts() {
-                if previous_delta_key == Some((kind, index)) {
-                    return Err(invalid("noncanonical uncoalesced delta run"));
-                }
-                if s.is_empty() || dt.len() != s.len() - 1 {
-                    return Err(invalid("malformed delta run"));
-                }
-                if terminal || t0 < elapsed {
-                    return Err(invalid("event follows terminal or clock moved backwards"));
-                }
-                elapsed = t0;
-                for (frag_idx, frag) in s.iter().enumerate() {
-                    if frag_idx > 0 {
-                        elapsed = elapsed
-                            .checked_add(dt[frag_idx - 1])
-                            .ok_or_else(|| invalid("clock overflow"))?;
-                    }
-                    if let Some(validator) = validator.as_mut() {
-                        let event = LanguageEvent::ContentDelta {
-                            index,
-                            delta: kind.into_delta(frag.clone()),
-                        };
-                        validator
-                            .push(&event)
-                            .map_err(|error| invalid(error.to_string()))?;
-                    }
-                }
-                event_total = event_total
-                    .checked_add(s.len() as u64)
-                    .ok_or_else(|| invalid("event count overflow"))?;
-                previous_delta_key = Some((kind, index));
-            } else if let ModelStreamRecord::Event { t, e } = record {
+            if let ModelStreamRecord::Event { t, e } = record {
                 if matches!(e, LanguageEvent::ContentDelta { .. }) {
                     return Err(invalid("content delta must use a packed delta run"));
                 }
-                if terminal || *t < elapsed {
-                    return Err(invalid("event follows terminal or clock moved backwards"));
+                if *t < elapsed {
+                    return Err(invalid("clock moved backwards"));
                 }
                 elapsed = *t;
-                if let Some(validator) = validator.as_mut() {
-                    validator
-                        .push(e)
-                        .map_err(|error| invalid(error.to_string()))?;
+                validator
+                    .push(e)
+                    .map_err(|error| invalid(error.to_string()))?;
+                previous_delta = None;
+            } else if let Some((kind, index, t0, dt, s)) = record.delta_parts() {
+                if previous_delta == Some((kind, index)) {
+                    return Err(invalid("noncanonical uncoalesced delta run"));
                 }
-                terminal = is_terminal(e);
-                event_total = event_total
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("event count overflow"))?;
-                previous_delta_key = None;
+                if s.len() != dt.len() + 1 {
+                    return Err(invalid("malformed delta run"));
+                }
+                if t0 < elapsed {
+                    return Err(invalid("clock moved backwards"));
+                }
+                elapsed = dt
+                    .iter()
+                    .try_fold(t0, |t, gap| t.checked_add(*gap))
+                    .ok_or_else(|| invalid("clock overflow"))?;
+                validator
+                    .push_deltas(index, kind, s)
+                    .map_err(|error| invalid(error.to_string()))?;
+                previous_delta = Some((kind, index));
             }
-        }
-        if let Some(validator) = validator {
-            validator
-                .finish()
-                .map_err(|error| invalid(error.to_string()))?;
+            event_total += record.event_count() as u64;
         }
         Self::from_validated_stream(data, starts)
+    }
+
+    /// Borrows the original admitted stream in record order, including its terminal event.
+    #[must_use]
+    pub fn records(&self) -> &[ModelStreamRecord] {
+        &self.0.data.records
+    }
+
+    /// Projects requested calls in source order. Interrupted attempts yield no calls.
+    pub fn tool_calls(&self) -> Result<impl ExactSizeIterator<Item = rsi_ai_protocol::ToolCall>> {
+        let calls = match self.terminal() {
+            LanguageEvent::Finished {
+                reason: rsi_ai_protocol::FinishReason::ToolCalls,
+                ..
+            } => self.requested_calls()?,
+            _ => Vec::new(),
+        };
+        Ok(calls.into_iter())
+    }
+
+    fn requested_calls(&self) -> Result<Vec<rsi_ai_protocol::ToolCall>> {
+        use rsi_ai_protocol::{ContentStart, ToolCall};
+        let mut calls = Vec::new();
+        let mut positions = Vec::new();
+        for record in self.records() {
+            match record {
+                ModelStreamRecord::Event {
+                    e: LanguageEvent::ContentStarted { content, .. },
+                    ..
+                } => {
+                    // Only tool blocks can receive ToolArgs. Their indices are contiguous
+                    // with text and reasoning blocks, even when runs are interleaved.
+                    positions.push(calls.len());
+                    if let ContentStart::ToolCall { id, name, kind } = content {
+                        calls.push(ToolCall {
+                            id: id.clone(),
+                            name: name.clone(),
+                            kind: *kind,
+                            arguments: String::new(),
+                        });
+                    }
+                }
+                ModelStreamRecord::ToolArgs { i, s, .. } => {
+                    let call = &mut calls[positions[*i as usize]];
+                    for fragment in s {
+                        let actual = call.arguments.len() + fragment.len();
+                        if actual > rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES {
+                            return Err(SessionError::TooLarge {
+                                kind: "model Tool arguments",
+                                actual,
+                                maximum: rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES,
+                            });
+                        }
+                        call.arguments.push_str(fragment);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(calls)
+    }
+
+    /// Restores semantic output without materializing individual delta events.
+    pub fn assemble(&self) -> std::result::Result<LanguageOutput, LanguageAssemblyError> {
+        let mut assembler = LanguageAssembler::new();
+        for record in self.records() {
+            if let ModelStreamRecord::Event { e, .. } = record {
+                assembler.push(e)?;
+            } else if let Some((kind, index, _, _, s)) = record.delta_parts() {
+                assembler.push_deltas(index, kind, s)?;
+            }
+        }
+        assembler.finish()
     }
 
     /// Extracts visible assistant text and reasoning in ascending content-block
@@ -594,7 +540,7 @@ impl ModelAttemptLog {
 
     /// Iterates the lossless normalized events without expanding the whole log.
     pub fn events(&self) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + '_ {
-        RecordEvents::new(RecordSlice::Direct(&self.0.data.records))
+        RecordEvents::new(RecordSlice::Direct(&self.0))
     }
 
     /// Resumes without rescanning previously delivered original events.
@@ -602,11 +548,7 @@ impl ModelAttemptLog {
         &'a self,
         cursor: &'a mut ModelEventCursor,
     ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
-        events_after(
-            RecordSlice::Direct(&self.0.data.records),
-            &self.0.starts,
-            cursor,
-        )
+        events_after(RecordSlice::Direct(&self.0), cursor)
     }
 
     fn end(&self) -> (u64, &LanguageEvent) {
@@ -669,7 +611,7 @@ impl ModelAttemptLog {
     ) -> Result<Self> {
         let mut builder = ModelAttemptBuilder::new();
         for (elapsed, event) in events {
-            builder.push(elapsed, &event)?;
+            builder.push(elapsed, event)?;
         }
         builder.finish(retain_context)
     }
@@ -691,22 +633,43 @@ impl ModelEventCursor {
 
 #[derive(Clone, Copy)]
 enum RecordSlice<'a> {
-    Direct(&'a [ModelStreamRecord]),
-    Shared(&'a [Arc<ModelStreamRecord>]),
+    Direct(&'a IndexedStream),
+    Shared(&'a [Arc<PrefixRecord>]),
 }
 
 impl<'a> RecordSlice<'a> {
-    fn len(self) -> usize {
+    fn get(self, index: usize) -> Option<&'a ModelStreamRecord> {
         match self {
-            Self::Direct(slice) => slice.len(),
-            Self::Shared(slice) => slice.len(),
+            Self::Direct(stream) => stream.data.records.get(index),
+            Self::Shared(slice) => slice.get(index).map(|sealed| &sealed.record),
         }
     }
 
-    fn get(self, index: usize) -> Option<&'a ModelStreamRecord> {
-        match self {
-            Self::Direct(slice) => slice.get(index),
-            Self::Shared(slice) => slice.get(index).map(Arc::as_ref),
+    fn locate(self, count: u64) -> (usize, usize) {
+        let (index, start) = match self {
+            Self::Direct(stream) => {
+                let pos = stream.starts.partition_point(|&start| start <= count);
+                if pos == 0 {
+                    return (0, 0);
+                }
+                (pos - 1, stream.starts[pos - 1])
+            }
+            Self::Shared(records) => {
+                let pos = records.partition_point(|record| record.start_event <= count);
+                if pos == 0 {
+                    return (0, 0);
+                }
+                (pos - 1, records[pos - 1].start_event)
+            }
+        };
+        let offset = usize::try_from(count - start).unwrap_or(usize::MAX);
+        if self
+            .get(index)
+            .is_some_and(|record| offset < record.event_count())
+        {
+            (index, offset)
+        } else {
+            (index + 1, 0)
         }
     }
 }
@@ -730,41 +693,14 @@ impl<'a> RecordEvents<'a> {
         }
     }
 
-    fn at(records: RecordSlice<'a>, starts: &[u64], cursor: &ModelEventCursor) -> Self {
-        if records.len() == 0 {
-            return Self::new(records);
-        }
-        let pos = starts.partition_point(|&start| start <= cursor.count);
-        if pos == 0 {
-            return Self::new(records);
-        }
-        let record_idx = pos - 1;
-        let Some(record) = records.get(record_idx) else {
-            return Self {
-                records,
-                record_idx: records.len(),
-                frag_idx: 0,
-                elapsed: cursor.elapsed,
-                failed: false,
-            };
-        };
-        let offset = (cursor.count - starts[record_idx]) as usize;
-        if offset >= record.event_count() {
-            Self {
-                records,
-                record_idx: record_idx + 1,
-                frag_idx: 0,
-                elapsed: cursor.elapsed,
-                failed: false,
-            }
-        } else {
-            Self {
-                records,
-                record_idx,
-                frag_idx: offset,
-                elapsed: cursor.elapsed,
-                failed: false,
-            }
+    fn at(records: RecordSlice<'a>, cursor: &ModelEventCursor) -> Self {
+        let (record_idx, frag_idx) = records.locate(cursor.count);
+        Self {
+            records,
+            record_idx,
+            frag_idx,
+            elapsed: cursor.elapsed,
+            failed: false,
         }
     }
 }
@@ -777,51 +713,39 @@ impl Iterator for RecordEvents<'_> {
             return None;
         }
         let record = self.records.get(self.record_idx)?;
-        match record {
-            ModelStreamRecord::Event { t, e } => {
-                self.elapsed = *t;
-                self.record_idx += 1;
-                self.frag_idx = 0;
-                Some(Ok((*t, e.clone())))
-            }
-            _ => {
-                let (kind, index, t0, dt, s) = record.delta_parts()?;
-                let elapsed = if self.frag_idx == 0 {
-                    t0
-                } else {
-                    match self.elapsed.checked_add(dt[self.frag_idx - 1]) {
-                        Some(next) => next,
-                        None => {
-                            self.failed = true;
-                            return Some(Err(invalid("clock overflow")));
-                        }
-                    }
-                };
-                self.elapsed = elapsed;
-                let text = s[self.frag_idx].clone();
-                self.frag_idx += 1;
-                if self.frag_idx >= s.len() {
-                    self.record_idx += 1;
-                    self.frag_idx = 0;
-                }
-                Some(Ok((
-                    elapsed,
-                    LanguageEvent::ContentDelta {
-                        index,
-                        delta: kind.into_delta(text),
-                    },
-                )))
-            }
+        if let ModelStreamRecord::Event { t, e } = record {
+            self.elapsed = *t;
+            self.record_idx += 1;
+            return Some(Ok((*t, e.clone())));
         }
+        let (kind, index, t0, dt, s) = record.delta_parts()?;
+        self.elapsed = if self.frag_idx == 0 {
+            t0
+        } else {
+            let Some(next) = self.elapsed.checked_add(dt[self.frag_idx - 1]) else {
+                self.failed = true;
+                return Some(Err(invalid("clock overflow")));
+            };
+            next
+        };
+        let delta = kind.delta(s[self.frag_idx].clone());
+        self.frag_idx += 1;
+        if self.frag_idx == s.len() {
+            self.record_idx += 1;
+            self.frag_idx = 0;
+        }
+        Some(Ok((
+            self.elapsed,
+            LanguageEvent::ContentDelta { index, delta },
+        )))
     }
 }
 
 fn events_after<'a>(
     records: RecordSlice<'a>,
-    starts: &[u64],
     cursor: &'a mut ModelEventCursor,
 ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
-    let mut iter = RecordEvents::at(records, starts, cursor);
+    let mut iter = RecordEvents::at(records, cursor);
     std::iter::from_fn(move || {
         let next = iter.next()?;
         if let Ok((elapsed, _)) = &next {
@@ -832,33 +756,103 @@ fn events_after<'a>(
     })
 }
 
-fn split_live_fragment(text: &str, max_json_bytes: usize) -> Vec<String> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut current_json = 2; // quotes
-    for (idx, ch) in text.char_indices() {
-        let add = char_json_len(ch);
-        if idx > start && current_json + add > max_json_bytes {
-            parts.push(text[start..idx].to_owned());
-            start = idx;
-            current_json = 2 + add;
-        } else {
-            current_json += add;
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+struct PrefixRecord {
+    #[serde(skip)]
+    start_event: u64,
+    #[serde(skip)]
+    end_ms: u64,
+    #[serde(skip)]
+    json_bytes: usize,
+    record: ModelStreamRecord,
+}
+
+#[derive(Default)]
+struct LivePages {
+    pages: Vec<Vec<ModelLiveRecord>>,
+    used: usize,
+}
+
+impl LivePages {
+    fn push(&mut self, record: ModelLiveRecord, bytes: usize) {
+        if self.pages.is_empty() || self.used + 1 + bytes > MAX_LIVE_PAGE_RECORD_BYTES {
+            self.pages.push(Vec::new());
+            self.used = 2; // JSON array delimiters
+        }
+        let page = self.pages.last_mut().expect("page just opened");
+        self.used += usize::from(!page.is_empty()) + bytes;
+        page.push(record);
+    }
+
+    fn parts(&mut self, text: &str, make: impl Fn(String, bool) -> ModelLiveRecord) {
+        // The longest header has a 10-digit block index and 20-digit time.
+        const HEADER: usize = 96;
+        let mut start = 0;
+        let mut bytes = 0;
+        for (i, ch) in text.char_indices() {
+            let width = char_json_len(ch);
+            if bytes + width > MAX_LIVE_FRAGMENT_JSON_BYTES {
+                self.push(make(text[start..i].into(), true), HEADER + bytes);
+                start = i;
+                bytes = 0;
+            }
+            bytes += width;
+        }
+        self.push(make(text[start..].into(), false), HEADER + bytes);
+    }
+
+    fn append(&mut self, sealed: &PrefixRecord, offset: usize) {
+        let whole_fits = sealed.json_bytes + 2 <= MAX_LIVE_PAGE_RECORD_BYTES;
+        if let ModelStreamRecord::Event { t, e } = &sealed.record {
+            if whole_fits {
+                self.push(
+                    ModelLiveRecord::Event {
+                        t: *t,
+                        e: e.clone(),
+                    },
+                    sealed.json_bytes,
+                );
+            } else {
+                let json = serde_json::to_string(e).expect("event already measured as JSON");
+                self.parts(&json, |s, more| ModelLiveRecord::EventPart {
+                    t: *t,
+                    s,
+                    more,
+                });
+            }
+            return;
+        }
+        let (kind, index, t0, dt, s) = sealed.record.delta_parts().expect("delta run");
+        // A run is sealed as soon as it reaches 32 KiB. Only its last fragment
+        // can make it too large for a page.
+        let end = s.len() - usize::from(!whole_fits);
+        if offset < end {
+            let start = t0 + dt[..offset].iter().sum::<u64>();
+            let gaps = &dt[offset..end - 1];
+            let fragments = &s[offset..end];
+            let bytes = if offset == 0 && whole_fits {
+                sealed.json_bytes
+            } else {
+                delta_run_json_len(kind, index, start, gaps, fragments)
+            };
+            self.push(
+                ModelLiveRecord::run(kind, index, start, gaps.to_vec(), fragments.to_vec()),
+                bytes,
+            );
+        }
+        if !whole_fits {
+            self.parts(&s[end], |part, more| {
+                ModelLiveRecord::part(kind, index, sealed.end_ms, part, more)
+            });
         }
     }
-    if start < text.len() || parts.is_empty() {
-        parts.push(text[start..].to_owned());
-    }
-    parts
 }
 
 /// Immutable event-aligned live prefix. Sealed packed records are shared via `Arc`.
 #[derive(schemars::JsonSchema, Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ModelAttemptPrefix {
-    records: Vec<Arc<ModelStreamRecord>>,
-    #[serde(skip)]
-    #[schemars(skip)]
-    starts: Vec<u64>,
+    records: Vec<Arc<PrefixRecord>>,
     events: u64,
     #[serde(skip)]
     #[schemars(skip)]
@@ -875,218 +869,12 @@ impl ModelAttemptPrefix {
             event_offset <= self.events,
             "live suffix event offset exceeds prefix"
         );
-        if event_offset == self.events {
-            return Vec::new();
+        let (first, offset) = RecordSlice::Shared(&self.records).locate(event_offset);
+        let mut pages = LivePages::default();
+        for (i, record) in self.records[first..].iter().enumerate() {
+            pages.append(record, if i == 0 { offset } else { 0 });
         }
-        let pos = self.starts.partition_point(|&start| start <= event_offset);
-        debug_assert!(pos > 0);
-        let first_record_idx = pos - 1;
-        let first_frag_offset = (event_offset - self.starts[first_record_idx]) as usize;
-
-        let mut pages: Vec<Vec<ModelLiveRecord>> = Vec::new();
-        let mut current: Vec<ModelLiveRecord> = Vec::new();
-        let mut current_bytes: usize = 0;
-
-        let flush_page = |pages: &mut Vec<Vec<ModelLiveRecord>>,
-                          current: &mut Vec<ModelLiveRecord>,
-                          current_bytes: &mut usize| {
-            if !current.is_empty() {
-                pages.push(std::mem::take(current));
-                *current_bytes = 0;
-            }
-        };
-
-        let push_live_record = |pages: &mut Vec<Vec<ModelLiveRecord>>,
-                                current: &mut Vec<ModelLiveRecord>,
-                                current_bytes: &mut usize,
-                                record: ModelLiveRecord,
-                                record_bytes: usize| {
-            let sep = usize::from(!current.is_empty());
-            if !current.is_empty()
-                && *current_bytes + sep + record_bytes > MAX_LIVE_PAGE_RECORD_BYTES
-            {
-                flush_page(pages, current, current_bytes);
-            }
-            let sep = usize::from(!current.is_empty());
-            current.push(record);
-            *current_bytes += sep + record_bytes;
-        };
-
-        for (offset_idx, record) in self.records[first_record_idx..].iter().enumerate() {
-            let start_frag = if offset_idx == 0 {
-                first_frag_offset
-            } else {
-                0
-            };
-            if start_frag == 0 {
-                let record_bytes = record
-                    .json_len()
-                    .expect("validated prefix record has bounded JSON size");
-                if record_bytes <= MAX_LIVE_PAGE_RECORD_BYTES {
-                    push_live_record(
-                        &mut pages,
-                        &mut current,
-                        &mut current_bytes,
-                        record.to_live_record(),
-                        record_bytes,
-                    );
-                    continue;
-                }
-            }
-            match record.as_ref() {
-                ModelStreamRecord::Event { t, e } => {
-                    let record_bytes = event_record_json_len(*t, e)
-                        .expect("validated prefix event has bounded JSON size");
-                    push_live_record(
-                        &mut pages,
-                        &mut current,
-                        &mut current_bytes,
-                        ModelLiveRecord::Event {
-                            t: *t,
-                            e: e.clone(),
-                        },
-                        record_bytes,
-                    );
-                }
-                _ => {
-                    let (kind, index, t0, dt, s) = record.delta_parts().expect("delta record");
-                    let mut elapsed = t0;
-                    for &gap in &dt[..start_frag] {
-                        elapsed += gap;
-                    }
-                    let mut run_t0 = 0_u64;
-                    let mut run_last_t = 0_u64;
-                    let mut run_dt: Vec<u64> = Vec::new();
-                    let mut run_s: Vec<String> = Vec::new();
-                    let mut run_bytes = 0_usize;
-
-                    let flush_run = |pages: &mut Vec<Vec<ModelLiveRecord>>,
-                                     current: &mut Vec<ModelLiveRecord>,
-                                     current_bytes: &mut usize,
-                                     run_t0: u64,
-                                     run_dt: &mut Vec<u64>,
-                                     run_s: &mut Vec<String>,
-                                     run_bytes: &mut usize| {
-                        if !run_s.is_empty() {
-                            let rec = kind.into_live_record(
-                                index,
-                                run_t0,
-                                std::mem::take(run_dt),
-                                std::mem::take(run_s),
-                            );
-                            let bytes = *run_bytes;
-                            *run_bytes = 0;
-                            push_live_record(pages, current, current_bytes, rec, bytes);
-                        }
-                    };
-
-                    for frag_idx in start_frag..s.len() {
-                        if frag_idx > start_frag {
-                            elapsed += dt[frag_idx - 1];
-                        }
-                        let frag = &s[frag_idx];
-                        let frag_json = json_escaped_str_len(frag);
-                        if frag_json > MAX_LIVE_FRAGMENT_JSON_BYTES {
-                            flush_run(
-                                &mut pages,
-                                &mut current,
-                                &mut current_bytes,
-                                run_t0,
-                                &mut run_dt,
-                                &mut run_s,
-                                &mut run_bytes,
-                            );
-                            let parts = split_live_fragment(frag, MAX_LIVE_FRAGMENT_JSON_BYTES);
-                            let last_part = parts.len() - 1;
-                            for (part_idx, part) in parts.into_iter().enumerate() {
-                                let more = part_idx < last_part;
-                                let part_bytes =
-                                    live_part_json_len(kind, index, elapsed, &part, more);
-                                push_live_record(
-                                    &mut pages,
-                                    &mut current,
-                                    &mut current_bytes,
-                                    kind.into_live_part(index, elapsed, part, more),
-                                    part_bytes,
-                                );
-                            }
-                            continue;
-                        }
-                        let next_run_bytes = if run_s.is_empty() {
-                            kind.run_prefix_len()
-                                + u64_decimal_len(u64::from(index))
-                                + 6
-                                + u64_decimal_len(elapsed)
-                                + 6
-                                + frag_json
-                                + 2
-                        } else {
-                            let gap = elapsed - run_last_t;
-                            let dt_add = if run_dt.is_empty() {
-                                8 + u64_decimal_len(gap)
-                            } else {
-                                1 + u64_decimal_len(gap)
-                            };
-                            run_bytes + dt_add + 1 + frag_json
-                        };
-                        let sep = usize::from(!current.is_empty());
-                        if !run_s.is_empty()
-                            && (current_bytes + sep + next_run_bytes > MAX_LIVE_PAGE_RECORD_BYTES)
-                        {
-                            flush_run(
-                                &mut pages,
-                                &mut current,
-                                &mut current_bytes,
-                                run_t0,
-                                &mut run_dt,
-                                &mut run_s,
-                                &mut run_bytes,
-                            );
-                        }
-                        if run_s.is_empty() {
-                            let single_bytes = kind.run_prefix_len()
-                                + u64_decimal_len(u64::from(index))
-                                + 6
-                                + u64_decimal_len(elapsed)
-                                + 6
-                                + frag_json
-                                + 2;
-                            if !current.is_empty()
-                                && current_bytes + 1 + single_bytes > MAX_LIVE_PAGE_RECORD_BYTES
-                            {
-                                flush_page(&mut pages, &mut current, &mut current_bytes);
-                            }
-                            run_t0 = elapsed;
-                            run_last_t = elapsed;
-                            run_s.push(frag.clone());
-                            run_bytes = single_bytes;
-                        } else {
-                            let gap = elapsed - run_last_t;
-                            let dt_add = if run_dt.is_empty() {
-                                8 + u64_decimal_len(gap)
-                            } else {
-                                1 + u64_decimal_len(gap)
-                            };
-                            run_dt.push(gap);
-                            run_s.push(frag.clone());
-                            run_last_t = elapsed;
-                            run_bytes += dt_add + 1 + frag_json;
-                        }
-                    }
-                    flush_run(
-                        &mut pages,
-                        &mut current,
-                        &mut current_bytes,
-                        run_t0,
-                        &mut run_dt,
-                        &mut run_s,
-                        &mut run_bytes,
-                    );
-                }
-            }
-        }
-        flush_page(&mut pages, &mut current, &mut current_bytes);
-        pages
+        pages.pages
     }
 
     /// Original event count, used to anchor incremental live deltas and suppress duplicates.
@@ -1109,15 +897,22 @@ impl ModelAttemptPrefix {
         &'a self,
         cursor: &'a mut ModelEventCursor,
     ) -> impl Iterator<Item = Result<(u64, LanguageEvent)>> + 'a {
-        events_after(RecordSlice::Shared(&self.records), &self.starts, cursor)
+        events_after(RecordSlice::Shared(&self.records), cursor)
     }
+}
+
+#[derive(Debug)]
+struct PartialRecord {
+    delta: Option<(DeltaKind, u32)>,
+    t: u64,
+    text: String,
 }
 
 /// Incremental external-prefix validation. A failed decoder must be discarded.
 #[derive(Debug, Default)]
 pub struct ModelPrefixDecoder {
     builder: ModelAttemptBuilder,
-    partial: Option<(DeltaKind, u32, u64, String)>,
+    partial: Option<PartialRecord>,
     failed: bool,
 }
 
@@ -1128,100 +923,110 @@ impl ModelPrefixDecoder {
     }
 
     /// Appends one bounded live JSON page; validates stream grammar incrementally.
-    pub fn append(&mut self, records: &[ModelLiveRecord], max_encoded_bytes: usize) -> Result<()> {
+    pub fn append(
+        &mut self,
+        records: Vec<ModelLiveRecord>,
+        max_encoded_bytes: usize,
+    ) -> Result<()> {
         if self.failed {
             return Err(invalid("decoder previously failed"));
         }
-        let result = self.append_inner(records, max_encoded_bytes);
-        if result.is_err() {
-            self.failed = true;
-        }
-        result
-    }
-
-    fn append_inner(
-        &mut self,
-        records: &[ModelLiveRecord],
-        max_encoded_bytes: usize,
-    ) -> Result<()> {
+        self.failed = true;
         for record in records {
             match record {
+                ModelLiveRecord::EventPart { t, s, more } => {
+                    self.append_part(None, t, s, more, max_encoded_bytes)?;
+                }
                 ModelLiveRecord::TextPart { i, t, s, more } => {
-                    self.append_part(DeltaKind::Text, *i, *t, s, *more, max_encoded_bytes)?;
+                    self.append_part(Some((DeltaKind::Text, i)), t, s, more, max_encoded_bytes)?;
                 }
                 ModelLiveRecord::ReasoningPart { i, t, s, more } => {
-                    self.append_part(DeltaKind::Reasoning, *i, *t, s, *more, max_encoded_bytes)?;
+                    self.append_part(
+                        Some((DeltaKind::Reasoning, i)),
+                        t,
+                        s,
+                        more,
+                        max_encoded_bytes,
+                    )?;
                 }
                 ModelLiveRecord::ToolArgsPart { i, t, s, more } => {
-                    self.append_part(DeltaKind::ToolArgs, *i, *t, s, *more, max_encoded_bytes)?;
+                    self.append_part(
+                        Some((DeltaKind::ToolArguments, i)),
+                        t,
+                        s,
+                        more,
+                        max_encoded_bytes,
+                    )?;
+                }
+                _ if self.partial.is_some() => {
+                    return Err(invalid("unterminated part before next record"));
                 }
                 ModelLiveRecord::Text { i, t0, dt, s } => {
-                    self.append_run(DeltaKind::Text, *i, *t0, dt, s, max_encoded_bytes)?;
+                    self.append_run(DeltaKind::Text, i, t0, &dt, s)?;
                 }
                 ModelLiveRecord::Reasoning { i, t0, dt, s } => {
-                    self.append_run(DeltaKind::Reasoning, *i, *t0, dt, s, max_encoded_bytes)?;
+                    self.append_run(DeltaKind::Reasoning, i, t0, &dt, s)?;
                 }
                 ModelLiveRecord::ToolArgs { i, t0, dt, s } => {
-                    self.append_run(DeltaKind::ToolArgs, *i, *t0, dt, s, max_encoded_bytes)?;
+                    self.append_run(DeltaKind::ToolArguments, i, t0, &dt, s)?;
                 }
-                ModelLiveRecord::Event { t, e } => {
-                    if self.partial.is_some() {
-                        return Err(invalid("unterminated delta part before event"));
-                    }
-                    if matches!(e, LanguageEvent::ContentDelta { .. }) {
-                        return Err(invalid("content delta must use a packed delta run"));
-                    }
-                    self.push_bounded(*t, e, max_encoded_bytes)?;
-                }
+                ModelLiveRecord::Event { t, e } => self.append_event(t, e)?,
+            }
+            if self.builder.encoded_len() > max_encoded_bytes {
+                return Err(invalid("prefix capacity exceeded"));
             }
         }
+        self.failed = false;
         Ok(())
+    }
+
+    fn append_event(&mut self, t: u64, event: LanguageEvent) -> Result<()> {
+        if matches!(event, LanguageEvent::ContentDelta { .. }) {
+            return Err(invalid("content delta must use a packed delta run"));
+        }
+        self.builder.push(t, event)
     }
 
     fn append_part(
         &mut self,
-        kind: DeltaKind,
-        index: u32,
+        delta: Option<(DeltaKind, u32)>,
         t: u64,
-        slice: &str,
+        slice: String,
         more: bool,
         max_encoded_bytes: usize,
     ) -> Result<()> {
         if slice.is_empty() {
-            return Err(invalid("empty delta part"));
+            return Err(invalid("empty live part"));
         }
-        let buf = match &mut self.partial {
-            Some((cur_kind, cur_index, cur_t, buf)) => {
-                if (*cur_kind, *cur_index, *cur_t) != (kind, index, t) {
-                    return Err(invalid("mismatched delta part continuation"));
-                }
-                buf
-            }
-            slot @ None => {
-                *slot = Some((kind, index, t, String::new()));
-                &mut slot.as_mut().expect("just inserted").3
-            }
-        };
-        if buf.len().saturating_add(slice.len()) > STREAM_BYTES
-            || self
-                .builder
-                .encoded_len()
-                .saturating_add(buf.len())
-                .saturating_add(slice.len())
-                > max_encoded_bytes
-        {
+        let received = self.partial.as_ref().map_or(0, |part| part.text.len()) + slice.len();
+        if self.builder.encoded_len() + received > max_encoded_bytes.min(STREAM_BYTES) {
             return Err(invalid("prefix capacity exceeded"));
         }
-        buf.push_str(slice);
-        if !more {
-            let (kind, index, t, full) = self.partial.take().expect("active partial");
-            let event = LanguageEvent::ContentDelta {
-                index,
-                delta: kind.into_delta(full),
-            };
-            self.push_bounded(t, &event, max_encoded_bytes)?;
+        let text = if let Some(mut pending) = self.partial.take() {
+            if (pending.delta, pending.t) != (delta, t) {
+                return Err(invalid("mismatched part continuation"));
+            }
+            pending.text.push_str(&slice);
+            pending.text
+        } else {
+            slice
+        };
+        if more {
+            self.partial = Some(PartialRecord { delta, t, text });
+            Ok(())
+        } else if let Some((kind, index)) = delta {
+            self.builder.push(
+                t,
+                LanguageEvent::ContentDelta {
+                    index,
+                    delta: kind.delta(text),
+                },
+            )
+        } else {
+            let event = serde_json::from_str(&text)
+                .map_err(|_| invalid("invalid structural event JSON"))?;
+            self.append_event(t, event)
         }
-        Ok(())
     }
 
     fn append_run(
@@ -1230,40 +1035,26 @@ impl ModelPrefixDecoder {
         index: u32,
         t0: u64,
         dt: &[u64],
-        s: &[String],
-        max_encoded_bytes: usize,
+        s: Vec<String>,
     ) -> Result<()> {
-        if self.partial.is_some() {
-            return Err(invalid("unterminated delta part before delta run"));
-        }
-        if s.is_empty() || dt.len() != s.len() - 1 {
+        if s.len() != dt.len() + 1 {
             return Err(invalid("malformed live delta run"));
         }
         let mut elapsed = t0;
-        for (frag_idx, frag) in s.iter().enumerate() {
-            if frag_idx > 0 {
-                elapsed = elapsed
-                    .checked_add(dt[frag_idx - 1])
-                    .ok_or_else(|| invalid("clock overflow"))?;
-            }
-            let event = LanguageEvent::ContentDelta {
-                index,
-                delta: kind.into_delta(frag.clone()),
-            };
-            self.push_bounded(elapsed, &event, max_encoded_bytes)?;
-        }
-        Ok(())
-    }
-
-    fn push_bounded(
-        &mut self,
-        elapsed_ms: u64,
-        event: &LanguageEvent,
-        max_encoded_bytes: usize,
-    ) -> Result<()> {
-        self.builder.push(elapsed_ms, event)?;
-        if self.builder.encoded_len() > max_encoded_bytes {
-            return Err(invalid("prefix capacity exceeded"));
+        for (frag, gap) in s
+            .into_iter()
+            .zip(std::iter::once(0).chain(dt.iter().copied()))
+        {
+            elapsed = elapsed
+                .checked_add(gap)
+                .ok_or_else(|| invalid("clock overflow"))?;
+            self.builder.push(
+                elapsed,
+                LanguageEvent::ContentDelta {
+                    index,
+                    delta: kind.delta(frag),
+                },
+            )?;
         }
         Ok(())
     }
@@ -1275,7 +1066,7 @@ impl ModelPrefixDecoder {
         }
         if self.partial.is_some() {
             self.failed = true;
-            return Err(invalid("unterminated delta part at snapshot boundary"));
+            return Err(invalid("unterminated live part at snapshot boundary"));
         }
         if self.builder.events != expected_events {
             self.failed = true;
@@ -1285,40 +1076,48 @@ impl ModelPrefixDecoder {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct OpenDeltaRun {
     kind: DeltaKind,
     index: u32,
     start_event: u64,
     t0: u64,
-    last_t: u64,
     dt: Vec<u64>,
     s: Vec<String>,
     json_bytes: usize,
 }
 
 impl OpenDeltaRun {
-    fn to_record(&self) -> ModelStreamRecord {
-        self.kind
-            .into_stream_record(self.index, self.t0, self.dt.clone(), self.s.clone())
-    }
-
-    fn into_record(self) -> ModelStreamRecord {
-        self.kind
-            .into_stream_record(self.index, self.t0, self.dt, self.s)
+    fn seal(self, end_ms: u64) -> Arc<PrefixRecord> {
+        Arc::new(PrefixRecord {
+            start_event: self.start_event,
+            json_bytes: self.json_bytes,
+            end_ms,
+            record: ModelStreamRecord::run(self.kind, self.index, self.t0, self.dt, self.s),
+        })
     }
 }
 
 /// An admitted attempt's compact accumulator. Capacity refusal leaves the accepted prefix intact.
 #[derive(Debug, Default)]
 pub struct ModelAttemptBuilder {
-    sealed: Vec<Arc<ModelStreamRecord>>,
-    sealed_starts: Vec<u64>,
-    sealed_json_bytes: usize,
+    sealed: Vec<Arc<PrefixRecord>>,
+    records_json_bytes: usize,
     open: Option<OpenDeltaRun>,
     elapsed_ms: u64,
     validator: LanguageStreamValidator,
     events: u64,
+}
+
+fn check_capacity(actual: usize, maximum: usize) -> Result<()> {
+    if actual > maximum {
+        return Err(SessionError::TooLarge {
+            kind: "model_output.capacity",
+            maximum,
+            actual,
+        });
+    }
+    Ok(())
 }
 
 impl ModelAttemptBuilder {
@@ -1327,195 +1126,120 @@ impl ModelAttemptBuilder {
         Self::default()
     }
 
-    fn current_records_json_bytes(&self) -> usize {
-        match &self.open {
-            Some(open) => {
-                self.sealed_json_bytes + usize::from(!self.sealed.is_empty()) + open.json_bytes
-            }
-            None => self.sealed_json_bytes,
-        }
-    }
-
     fn encoded_len(&self) -> usize {
-        STREAM_ENVELOPE_BASE_BYTES + self.current_records_json_bytes()
+        STREAM_ENVELOPE_BASE_BYTES + self.records_json_bytes
     }
 
     /// Appends exactly one original event and its clock offset.
-    pub fn push(&mut self, elapsed_ms: u64, event: &LanguageEvent) -> Result<()> {
+    pub fn push(&mut self, elapsed_ms: u64, event: LanguageEvent) -> Result<()> {
         if elapsed_ms < self.elapsed_ms {
             return Err(invalid("clock moved backwards"));
         }
-        let maximum = STREAM_BYTES
-            - if is_terminal(event) {
+        let encoded = self.encoded_len();
+        let separator = usize::from(self.events != 0);
+        if let LanguageEvent::ContentDelta { index, delta } = event {
+            let (kind, text) = delta.into_parts();
+            let fragment = json_escaped_str_len(&text);
+            let gap = elapsed_ms - self.elapsed_ms;
+            let open = self
+                .open
+                .as_mut()
+                .filter(|r| r.kind == kind && r.index == index);
+            let added = if let Some(run) = &open {
+                // The first gap introduces the dt array. Later gaps add a comma.
+                (if run.dt.is_empty() { 8 } else { 1 }) + u64_decimal_len(gap) + 1 + fragment
+            } else {
+                separator
+                    + run_prefix_len(kind)
+                    + u64_decimal_len(u64::from(index))
+                    + 6
+                    + u64_decimal_len(elapsed_ms)
+                    + 8
+                    + fragment
+            };
+            check_capacity(
+                encoded + added,
+                STREAM_BYTES - MODEL_ATTEMPT_TERMINAL_RESERVE,
+            )?;
+            self.validator
+                .push_deltas(index, kind, std::slice::from_ref(&text))
+                .map_err(|error| invalid(error.to_string()))?;
+            if let Some(run) = open {
+                run.dt.push(gap);
+                run.s.push(text);
+                run.json_bytes += added;
+            } else {
+                self.seal_open();
+                self.open = Some(OpenDeltaRun {
+                    kind,
+                    index,
+                    start_event: self.events,
+                    t0: elapsed_ms,
+                    dt: Vec::new(),
+                    s: vec![text],
+                    json_bytes: added - separator,
+                });
+            }
+            self.records_json_bytes += added;
+        } else {
+            let bytes = event_record_json_len(elapsed_ms, &event)?;
+            let reserve = if is_terminal(&event) {
                 0
             } else {
                 MODEL_ATTEMPT_TERMINAL_RESERVE
             };
-
-        match event {
-            LanguageEvent::ContentDelta { index, delta } => {
-                let (kind, text) = match delta {
-                    ContentDelta::Text(text) => (DeltaKind::Text, text),
-                    ContentDelta::Reasoning(text) => (DeltaKind::Reasoning, text),
-                    ContentDelta::ToolArguments(text) => (DeltaKind::ToolArgs, text),
-                };
-                let frag_json = json_escaped_str_len(text);
-                let extends_open = self.open.as_ref().is_some_and(|open| {
-                    open.kind == kind
-                        && open.index == *index
-                        && open.json_bytes < MAX_OPEN_RUN_BYTES
-                        && open.s.len() < MAX_OPEN_RUN_FRAGMENTS
-                });
-                let next_records_bytes = if extends_open {
-                    let open = self.open.as_ref().expect("checked");
-                    let gap = elapsed_ms - open.last_t;
-                    let dt_add = if open.dt.is_empty() {
-                        8 + u64_decimal_len(gap)
-                    } else {
-                        1 + u64_decimal_len(gap)
-                    };
-                    self.current_records_json_bytes()
-                        .checked_add(dt_add)
-                        .and_then(|n| n.checked_add(1))
-                        .and_then(|n| n.checked_add(frag_json))
-                        .ok_or_else(|| invalid("size overflow"))?
-                } else {
-                    let new_run_bytes = kind.run_prefix_len()
-                        + u64_decimal_len(u64::from(*index))
-                        + 6
-                        + u64_decimal_len(elapsed_ms)
-                        + 6
-                        + frag_json
-                        + 2;
-                    let has_existing = !self.sealed.is_empty() || self.open.is_some();
-                    self.current_records_json_bytes()
-                        .checked_add(usize::from(has_existing))
-                        .and_then(|n| n.checked_add(new_run_bytes))
-                        .ok_or_else(|| invalid("size overflow"))?
-                };
-                let next_encoded = STREAM_ENVELOPE_BASE_BYTES
-                    .checked_add(next_records_bytes)
-                    .ok_or_else(|| invalid("size overflow"))?;
-                if next_encoded > maximum {
-                    return Err(SessionError::TooLarge {
-                        kind: "model_output.capacity",
-                        maximum,
-                        actual: next_encoded,
-                    });
-                }
-                self.validator
-                    .push(event)
-                    .map_err(|error| invalid(error.to_string()))?;
-
-                if extends_open {
-                    let open = self.open.as_mut().expect("checked");
-                    let gap = elapsed_ms - open.last_t;
-                    let dt_add = if open.dt.is_empty() {
-                        8 + u64_decimal_len(gap)
-                    } else {
-                        1 + u64_decimal_len(gap)
-                    };
-                    open.dt.push(gap);
-                    open.s.push(text.clone());
-                    open.last_t = elapsed_ms;
-                    open.json_bytes += dt_add + 1 + frag_json;
-                    if open.json_bytes >= MAX_OPEN_RUN_BYTES
-                        || open.s.len() >= MAX_OPEN_RUN_FRAGMENTS
-                    {
-                        self.seal_open();
-                    }
-                } else {
-                    self.seal_open();
-                    let run_bytes = kind.run_prefix_len()
-                        + u64_decimal_len(u64::from(*index))
-                        + 6
-                        + u64_decimal_len(elapsed_ms)
-                        + 6
-                        + frag_json
-                        + 2;
-                    self.open = Some(OpenDeltaRun {
-                        kind,
-                        index: *index,
-                        start_event: self.events,
-                        t0: elapsed_ms,
-                        last_t: elapsed_ms,
-                        dt: Vec::new(),
-                        s: vec![text.clone()],
-                        json_bytes: run_bytes,
-                    });
-                    if run_bytes >= MAX_OPEN_RUN_BYTES {
-                        self.seal_open();
-                    }
-                }
-            }
-            event => {
-                // Bound structured fields before computing their compact JSON length.
-                event
-                    .validate()
-                    .map_err(|error| invalid(error.to_string()))?;
-                let record_bytes = event_record_json_len(elapsed_ms, event)?;
-                let has_existing = !self.sealed.is_empty() || self.open.is_some();
-                let next_records_bytes = self
-                    .current_records_json_bytes()
-                    .checked_add(usize::from(has_existing))
-                    .and_then(|n| n.checked_add(record_bytes))
-                    .ok_or_else(|| invalid("size overflow"))?;
-                let next_encoded = STREAM_ENVELOPE_BASE_BYTES
-                    .checked_add(next_records_bytes)
-                    .ok_or_else(|| invalid("size overflow"))?;
-                if next_encoded > maximum {
-                    return Err(SessionError::TooLarge {
-                        kind: "model_output.capacity",
-                        maximum,
-                        actual: next_encoded,
-                    });
-                }
-                self.validator
-                    .push(event)
-                    .map_err(|error| invalid(error.to_string()))?;
-                self.seal_open();
-                let sep = usize::from(!self.sealed.is_empty());
-                self.sealed.push(Arc::new(ModelStreamRecord::Event {
+            check_capacity(encoded + separator + bytes, STREAM_BYTES - reserve)?;
+            self.validator
+                .push(&event)
+                .map_err(|error| invalid(error.to_string()))?;
+            self.seal_open();
+            self.sealed.push(Arc::new(PrefixRecord {
+                start_event: self.events,
+                end_ms: elapsed_ms,
+                json_bytes: bytes,
+                record: ModelStreamRecord::Event {
                     t: elapsed_ms,
-                    e: event.clone(),
-                }));
-                self.sealed_starts.push(self.events);
-                self.sealed_json_bytes += sep + record_bytes;
-            }
+                    e: event,
+                },
+            }));
+            self.records_json_bytes += separator + bytes;
         }
         self.elapsed_ms = elapsed_ms;
         self.events += 1;
+        if self.open.as_ref().is_some_and(|run| {
+            run.json_bytes >= MAX_OPEN_RUN_BYTES || run.s.len() == MAX_OPEN_RUN_FRAGMENTS
+        }) {
+            self.seal_open();
+        }
         Ok(())
     }
 
-    fn seal_open(&mut self) {
-        let Some(open) = self.open.take() else {
-            return;
-        };
-        let sep = usize::from(!self.sealed.is_empty());
-        let bytes = open.json_bytes;
-        let start = open.start_event;
-        self.sealed.push(Arc::new(open.into_record()));
-        self.sealed_starts.push(start);
-        self.sealed_json_bytes += sep + bytes;
+    /// Borrows the terminal once one has been admitted.
+    #[must_use]
+    pub fn terminal(&self) -> Option<&LanguageEvent> {
+        match &self.sealed.last()?.record {
+            ModelStreamRecord::Event { e, .. } if is_terminal(e) => Some(e),
+            _ => None,
+        }
     }
 
-    /// Takes a stable prefix while sharing every sealed record via `Arc`.
+    fn seal_open(&mut self) {
+        if let Some(open) = self.open.take() {
+            self.sealed.push(open.seal(self.elapsed_ms));
+        }
+    }
+
+    /// Takes a stable prefix while sharing every sealed record via Arc.
     pub fn prefix(&self) -> ModelAttemptPrefix {
         let mut records = Vec::with_capacity(self.sealed.len() + usize::from(self.open.is_some()));
-        records.extend(self.sealed.iter().cloned());
-        let mut starts =
-            Vec::with_capacity(self.sealed_starts.len() + usize::from(self.open.is_some()));
-        starts.extend_from_slice(&self.sealed_starts);
+        records.extend_from_slice(&self.sealed);
         if let Some(open) = &self.open {
-            records.push(Arc::new(open.to_record()));
-            starts.push(open.start_event);
+            records.push(open.clone().seal(self.elapsed_ms));
         }
         ModelAttemptPrefix {
             records,
-            starts,
             events: self.events,
-            records_json_bytes: self.current_records_json_bytes(),
+            records_json_bytes: self.records_json_bytes,
         }
     }
 
@@ -1531,79 +1255,56 @@ impl ModelAttemptBuilder {
         retain_context: bool,
         scheduled_retry: Option<ScheduledModelRetry>,
     ) -> Result<ModelAttemptLog> {
+        use ModelStreamRecord::{Reasoning, Text, ToolArgs};
         self.seal_open();
-        let mut coalesced: Vec<ModelStreamRecord> = Vec::with_capacity(self.sealed.len());
-        let mut starts: Vec<u64> = Vec::with_capacity(self.sealed.len());
-        let mut last_elapsed = 0_u64;
-        let mut event_total = 0_u64;
-
-        for arc_rec in self.sealed {
-            let rec = Arc::unwrap_or_clone(arc_rec);
-            let rec_events = rec.event_count() as u64;
-            let merged = match (coalesced.last_mut(), &rec) {
-                (Some(prev), next)
-                    if prev.delta_key().is_some() && prev.delta_key() == next.delta_key() =>
-                {
-                    true
+        let mut coalesced = Vec::new();
+        let mut starts = Vec::new();
+        let mut last_elapsed = 0;
+        for sealed in self.sealed {
+            let PrefixRecord {
+                start_event,
+                end_ms,
+                mut record,
+                ..
+            } = Arc::unwrap_or_clone(sealed);
+            match (coalesced.last_mut(), &mut record) {
+                (
+                    Some(Text { i, dt, s, .. }),
+                    Text {
+                        i: next,
+                        t0,
+                        dt: gaps,
+                        s: parts,
+                    },
+                )
+                | (
+                    Some(Reasoning { i, dt, s, .. }),
+                    Reasoning {
+                        i: next,
+                        t0,
+                        dt: gaps,
+                        s: parts,
+                    },
+                )
+                | (
+                    Some(ToolArgs { i, dt, s, .. }),
+                    ToolArgs {
+                        i: next,
+                        t0,
+                        dt: gaps,
+                        s: parts,
+                    },
+                ) if i == next => {
+                    dt.push(*t0 - last_elapsed);
+                    dt.append(gaps);
+                    s.append(parts);
                 }
-                _ => false,
-            };
-            if merged {
-                let prev = coalesced.last_mut().expect("checked");
-                match (prev, rec) {
-                    (
-                        ModelStreamRecord::Text {
-                            dt: p_dt, s: p_s, ..
-                        },
-                        ModelStreamRecord::Text {
-                            t0: n_t0,
-                            dt: mut n_dt,
-                            s: mut n_s,
-                            ..
-                        },
-                    )
-                    | (
-                        ModelStreamRecord::Reasoning {
-                            dt: p_dt, s: p_s, ..
-                        },
-                        ModelStreamRecord::Reasoning {
-                            t0: n_t0,
-                            dt: mut n_dt,
-                            s: mut n_s,
-                            ..
-                        },
-                    )
-                    | (
-                        ModelStreamRecord::ToolArgs {
-                            dt: p_dt, s: p_s, ..
-                        },
-                        ModelStreamRecord::ToolArgs {
-                            t0: n_t0,
-                            dt: mut n_dt,
-                            s: mut n_s,
-                            ..
-                        },
-                    ) => {
-                        let join_gap = n_t0 - last_elapsed;
-                        last_elapsed = n_t0 + n_dt.iter().copied().sum::<u64>();
-                        p_dt.push(join_gap);
-                        p_dt.append(&mut n_dt);
-                        p_s.append(&mut n_s);
-                    }
-                    _ => unreachable!("matching delta kinds"),
+                _ => {
+                    starts.push(start_event);
+                    coalesced.push(record);
                 }
-            } else {
-                last_elapsed = match &rec {
-                    ModelStreamRecord::Event { t, .. } => *t,
-                    _ => {
-                        let (_, _, t0, dt, _) = rec.delta_parts().expect("delta record");
-                        t0 + dt.iter().copied().sum::<u64>()
-                    }
-                };
-                starts.push(event_total);
-                coalesced.push(rec);
             }
-            event_total += rec_events;
+            last_elapsed = end_ms;
         }
         ModelAttemptLog::from_validated_stream(
             StreamData {
@@ -1628,7 +1329,7 @@ fn is_terminal(event: &LanguageEvent) -> bool {
 mod tests {
     use super::*;
     use rsi_ai_protocol::{
-        AiError, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
+        AiError, ContentDelta, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
     };
 
     #[test]
@@ -1688,7 +1389,7 @@ mod tests {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -1697,7 +1398,7 @@ mod tests {
         builder
             .push(
                 10,
-                &LanguageEvent::ContentDelta {
+                LanguageEvent::ContentDelta {
                     index: 0,
                     delta: ContentDelta::Text("hello\n\"界\"".into()),
                 },
@@ -1706,19 +1407,19 @@ mod tests {
         builder
             .push(
                 15,
-                &LanguageEvent::ContentDelta {
+                LanguageEvent::ContentDelta {
                     index: 0,
                     delta: ContentDelta::Text("\x00🦀".into()),
                 },
             )
             .unwrap();
         builder
-            .push(20, &LanguageEvent::ContentFinished { index: 0 })
+            .push(20, LanguageEvent::ContentFinished { index: 0 })
             .unwrap();
         builder
             .push(
                 25,
-                &LanguageEvent::Finished {
+                LanguageEvent::Finished {
                     reason: FinishReason::Stop,
                     replay: None,
                 },
@@ -1736,7 +1437,7 @@ mod tests {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -1745,7 +1446,7 @@ mod tests {
         let mut decoder = ModelPrefixDecoder::default();
         let first = builder.prefix();
         for page in first.live_pages_after(0) {
-            decoder.append(&page, MAXIMUM_MODEL_ATTEMPT_BYTES).unwrap();
+            decoder.append(page, MAXIMUM_MODEL_ATTEMPT_BYTES).unwrap();
         }
         assert_eq!(decoder.prefix(1).unwrap().events().count(), 1);
         let mismatch = LanguageEvent::ContentDelta {
@@ -1754,7 +1455,7 @@ mod tests {
         };
         assert!(
             builder
-                .push(1, &mismatch)
+                .push(1, mismatch)
                 .unwrap_err()
                 .to_string()
                 .contains("block type")
@@ -1769,7 +1470,7 @@ mod tests {
         };
         assert!(
             decoder
-                .append(&[wrong], MAXIMUM_MODEL_ATTEMPT_BYTES)
+                .append(vec![wrong], MAXIMUM_MODEL_ATTEMPT_BYTES)
                 .unwrap_err()
                 .to_string()
                 .contains("block type")
@@ -1794,12 +1495,153 @@ mod tests {
     }
 
     #[test]
+    fn tool_calls_follow_start_order_and_only_complete_attempts_authorize_projection() {
+        use rsi_ai_protocol::ToolCallKind;
+        let call = |index: u32, id: &str| LanguageEvent::ContentStarted {
+            index,
+            content: ContentStart::ToolCall {
+                id: id.into(),
+                name: "read".into(),
+                kind: ToolCallKind::Function,
+            },
+        };
+        let arguments = |index, s: &str| LanguageEvent::ContentDelta {
+            index,
+            delta: ContentDelta::ToolArguments(s.into()),
+        };
+        for reason in [
+            FinishReason::ToolCalls,
+            FinishReason::Cancelled,
+            FinishReason::MaxTokens,
+        ] {
+            let events = [
+                call(0, "z"),
+                arguments(0, "{"),
+                LanguageEvent::ContentStarted {
+                    index: 1,
+                    content: ContentStart::Text,
+                },
+                call(2, "a"),
+                arguments(2, "{}"),
+                LanguageEvent::ContentFinished { index: 2 },
+                arguments(0, "}"),
+                LanguageEvent::ContentFinished { index: 1 },
+                LanguageEvent::ContentFinished { index: 0 },
+                LanguageEvent::Finished {
+                    reason: reason.clone(),
+                    replay: None,
+                },
+            ];
+            let log =
+                ModelAttemptLog::from_events(events.into_iter().map(|e| (1, e)), true).unwrap();
+            let mut calls = log.tool_calls().unwrap();
+            if reason == FinishReason::ToolCalls {
+                assert_eq!(calls.len(), 2);
+                let first = calls.next().unwrap();
+                assert_eq!(first.id, "z");
+                assert_eq!(first.arguments, "{}");
+                assert_eq!(calls.next().unwrap().id, "a");
+            } else {
+                assert_eq!(calls.len(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn suffix_inside_a_run_keeps_exact_clocks_before_a_large_escaped_fragment() {
+        let mut builder = ModelAttemptBuilder::new();
+        builder
+            .push(
+                0,
+                LanguageEvent::ContentStarted {
+                    index: 0,
+                    content: ContentStart::Text,
+                },
+            )
+            .unwrap();
+        let mut decoder = ModelPrefixDecoder::default();
+        for (elapsed, text) in [
+            (1, "a".into()),
+            (127, "b".into()),
+            (129, "汉".into()),
+            (40_000, "\x01🦀".repeat(62_000)),
+        ] {
+            builder
+                .push(
+                    elapsed,
+                    LanguageEvent::ContentDelta {
+                        index: 0,
+                        delta: ContentDelta::Text(text),
+                    },
+                )
+                .unwrap();
+            if elapsed == 1 {
+                let prefix = builder.prefix();
+                for page in prefix.live_pages_after(0) {
+                    decoder.append(page, prefix.encoded_len()).unwrap();
+                }
+            }
+        }
+        let prefix = builder.prefix();
+        let pages = prefix.live_pages_after(2);
+        assert!(pages.len() > 2);
+        for page in pages {
+            assert!(serde_json::to_vec(&page).unwrap().len() <= MAX_LIVE_PAGE_RECORD_BYTES);
+            decoder.append(page, prefix.encoded_len()).unwrap();
+        }
+        assert_eq!(decoder.prefix(5).unwrap(), prefix);
+        let mut cursor = ModelEventCursor::default();
+        let _ = prefix.events_after(&mut cursor).take(2).count();
+        let times = decoder
+            .prefix(5)
+            .unwrap()
+            .events_after(&mut cursor)
+            .map(|item| item.unwrap().0)
+            .collect::<Vec<_>>();
+        assert_eq!(times, [127, 129, 40_000]);
+    }
+
+    #[test]
+    fn structural_pieces_cannot_change_identity_or_hide_packed_deltas() {
+        let part = |t, s: &str, more| ModelLiveRecord::EventPart {
+            t,
+            s: s.into(),
+            more,
+        };
+        let initial = part(0, r#"{"type":"content_"#, true);
+        let mut pending = ModelPrefixDecoder::default();
+        pending.append(vec![initial.clone()], 4096).unwrap();
+        assert_eq!(pending.event_count(), 0);
+        assert!(pending.prefix(0).is_err());
+        for next in [
+            part(
+                0,
+                r#"delta","index":0,"delta":{"type":"text","value":"x"}}"#,
+                false,
+            ),
+            part(1, r#"started","index":0,"content":{"type":"text"}}"#, false),
+            ModelLiveRecord::TextPart {
+                i: 0,
+                t: 0,
+                s: "x".into(),
+                more: false,
+            },
+            part(0, "", false),
+        ] {
+            let mut decoder = ModelPrefixDecoder::default();
+            decoder.append(vec![initial.clone()], 4096).unwrap();
+            assert!(decoder.append(vec![next], 4096).is_err());
+            assert!(decoder.append(vec![], 4096).is_err());
+        }
+    }
+
+    #[test]
     fn suffix_page_boundaries_are_checked_before_indexing() {
         let mut builder = ModelAttemptBuilder::new();
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -1819,7 +1661,7 @@ mod tests {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -1830,7 +1672,7 @@ mod tests {
             index: 0,
             delta: ContentDelta::Text(big),
         };
-        builder.push(127, &event).unwrap();
+        builder.push(127, event).unwrap();
         let prefix = builder.prefix();
         let pages = prefix.live_pages_after(0);
         assert!(pages.len() > 3);
@@ -1838,7 +1680,7 @@ mod tests {
         for page in &pages {
             assert!(serde_json::to_vec(page).unwrap().len() <= MAX_LIVE_PAGE_RECORD_BYTES + 128);
             decoder
-                .append(page, MAXIMUM_MODEL_ATTEMPT_BYTES + 4096)
+                .append(page.clone(), MAXIMUM_MODEL_ATTEMPT_BYTES + 4096)
                 .unwrap();
         }
         assert_eq!(decoder.prefix(2).unwrap(), prefix);
@@ -1846,7 +1688,7 @@ mod tests {
         // Unterminated part fails closed at snapshot boundary.
         let mut partial = ModelPrefixDecoder::default();
         partial
-            .append(&pages[0], MAXIMUM_MODEL_ATTEMPT_BYTES + 4096)
+            .append(pages[0].clone(), MAXIMUM_MODEL_ATTEMPT_BYTES + 4096)
             .unwrap();
         if pages[0]
             .iter()
@@ -1908,7 +1750,7 @@ mod tests {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -1920,7 +1762,7 @@ mod tests {
             index: 0,
             delta: ContentDelta::Text("界🦀".repeat(MAX_LIVE_PAGE_RECORD_BYTES * 3 / 7 + 1)),
         };
-        builder.push(127, &event).unwrap();
+        builder.push(127, event.clone()).unwrap();
         let prefix = builder.prefix();
         assert!(prefix.live_pages_after(0).len() > 3);
         assert_eq!(
@@ -1932,12 +1774,12 @@ mod tests {
         );
         assert_eq!(prefix.events_after(&mut cursor).count(), 0);
         builder
-            .push(128, &LanguageEvent::ContentFinished { index: 0 })
+            .push(128, LanguageEvent::ContentFinished { index: 0 })
             .unwrap();
         builder
             .push(
                 16_384,
-                &LanguageEvent::Finished {
+                LanguageEvent::Finished {
                     reason: FinishReason::Stop,
                     replay: None,
                 },
@@ -1966,7 +1808,7 @@ mod tests {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -1979,7 +1821,7 @@ mod tests {
                 builder
                     .push(
                         batch * 1000 + offset,
-                        &LanguageEvent::ContentDelta {
+                        LanguageEvent::ContentDelta {
                             index: 0,
                             delta: ContentDelta::Text("界🙂".into()),
                         },
@@ -1997,12 +1839,12 @@ mod tests {
             assert_eq!(prefix.events_after(&mut cursor).count(), 0);
         }
         builder
-            .push(50_000, &LanguageEvent::ContentFinished { index: 0 })
+            .push(50_000, LanguageEvent::ContentFinished { index: 0 })
             .unwrap();
         builder
             .push(
                 50_001,
-                &LanguageEvent::Finished {
+                LanguageEvent::Finished {
                     reason: FinishReason::Stop,
                     replay: None,
                 },
@@ -2028,7 +1870,7 @@ mod tests {
             builder
                 .push(
                     0,
-                    &LanguageEvent::ContentStarted {
+                    LanguageEvent::ContentStarted {
                         index: 0,
                         content: ContentStart::Text,
                     },
@@ -2037,7 +1879,7 @@ mod tests {
             builder
                 .push(
                     1,
-                    &LanguageEvent::ContentDelta {
+                    LanguageEvent::ContentDelta {
                         index: 0,
                         delta: ContentDelta::Text("partial".into()),
                     },
@@ -2046,7 +1888,7 @@ mod tests {
             builder
                 .push(
                     2,
-                    &LanguageEvent::Finished {
+                    LanguageEvent::Finished {
                         reason,
                         replay: None,
                     },
@@ -2139,13 +1981,15 @@ mod tests {
         );
         let wire = serde_json::to_vec(&log).unwrap();
         let decoded: ModelAttemptLog = serde_json::from_slice(&wire).unwrap();
-        let trusted: ModelAttemptLog =
-            with_trusted_durable_decode(|| serde_json::from_slice(&wire).unwrap());
         assert_eq!(decoded, log);
-        assert_eq!(trusted, log);
-        assert_eq!(trusted.first_output_ms(), Some(5));
-        assert_eq!(trusted.elapsed_ms(), 35);
-        assert_eq!(trusted.usage(), None);
+        let mut assembled = LanguageAssembler::new();
+        for (_, event) in &tool_events {
+            assembled.push(event).unwrap();
+        }
+        assert_eq!(decoded.assemble().unwrap(), assembled.finish().unwrap());
+        assert_eq!(decoded.first_output_ms(), Some(5));
+        assert_eq!(decoded.elapsed_ms(), 35);
+        assert_eq!(decoded.usage(), None);
         assert_eq!(
             decoded.events().collect::<Result<Vec<_>>>().unwrap(),
             tool_events
@@ -2155,7 +1999,7 @@ mod tests {
         let mut retry_builder = ModelAttemptBuilder::new();
         let usage = TokenUsage::new(400, 0, Some(240), None, None).unwrap();
         retry_builder
-            .push(10, &LanguageEvent::Usage { usage })
+            .push(10, LanguageEvent::Usage { usage })
             .unwrap();
         let err = AiError::new(
             ErrorKind::RateLimited,
@@ -2167,7 +2011,7 @@ mod tests {
         retry_builder
             .push(
                 12,
-                &LanguageEvent::Failed {
+                LanguageEvent::Failed {
                     error: err,
                     replay: None,
                 },
@@ -2196,7 +2040,7 @@ mod tests {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -2206,7 +2050,7 @@ mod tests {
             builder
                 .push(
                     ordinal,
-                    &LanguageEvent::ContentDelta {
+                    LanguageEvent::ContentDelta {
                         index: 0,
                         delta: ContentDelta::Text("界".into()),
                     },
@@ -2214,12 +2058,12 @@ mod tests {
                 .unwrap();
         }
         builder
-            .push(1_048_577, &LanguageEvent::ContentFinished { index: 0 })
+            .push(1_048_577, LanguageEvent::ContentFinished { index: 0 })
             .unwrap();
         builder
             .push(
                 u64::MAX,
-                &LanguageEvent::Finished {
+                LanguageEvent::Finished {
                     reason: FinishReason::Stop,
                     replay: None,
                 },
@@ -2255,7 +2099,7 @@ mod tests {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -2266,7 +2110,7 @@ mod tests {
             delta: ContentDelta::Text("x".repeat(128 * 1024)),
         };
         let mut accepted = 0;
-        while builder.push(1, &delta).is_ok() {
+        while builder.push(1, delta.clone()).is_ok() {
             accepted += 1;
         }
         let error = AiError::new(
@@ -2279,7 +2123,7 @@ mod tests {
         builder
             .push(
                 2,
-                &LanguageEvent::Failed {
+                LanguageEvent::Failed {
                     error,
                     replay: None,
                 },

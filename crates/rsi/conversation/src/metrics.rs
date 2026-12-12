@@ -450,6 +450,9 @@ fn subset(a: Option<u64>, b: Option<u64>) -> Result<Option<u64>, &'static str> {
     a.zip(b).map(|(a, b)| add(a, b)).transpose()
 }
 /// Adds inclusive counts, preserving a subset only if both readings reported it.
+///
+/// # Errors
+/// Returns an error if a component or the combined token total overflows.
 pub fn sum_token_usage(a: TokenUsage, b: TokenUsage) -> Result<TokenUsage, &'static str> {
     TokenUsage::new(
         add(a.input_tokens(), b.input_tokens())?,

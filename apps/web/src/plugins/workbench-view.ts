@@ -1,3 +1,4 @@
+import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { renderPresentedFiles, type PresentedFile } from "../features/conversation/presented-files.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
@@ -7,7 +8,8 @@ import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
 import { createChildChat } from "../features/conversation/child-chat.ts";
 import { createToolDisclosure } from "../features/conversation/tool-output.ts";
-import { createSessionPanel, type SessionTelemetrySnapshot } from "../features/conversation/session-panel.ts";
+import type { SessionMetrics } from "../models/usage.ts";
+import { createSessionPanel } from "../features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
   projectFoldedChatItems,
@@ -33,7 +35,7 @@ import { createTeamMode } from "../features/composer/team-mode.ts";
 import { createGoalBar } from "./goal-bar.ts";
 import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { mountTasks } from "./tasks.ts";
-import { observeSession, type SessionObservations } from "../models/session-observations.ts";
+import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
 import { renderReviewLines } from "./review-lines.ts";
 import { mountWorkspaceFiles, type WorkspaceFileSelection } from "./workspace-files.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
@@ -413,6 +415,7 @@ export function mountWorkbenchApp(
   });
 
   const goalBar = createGoalBar(doc, controller.mux, slots, () => promptInput.focus());
+  const statistics = createUsageControls(doc, slots);
   const inputDock = doc.createElement("div");
   const showInputDock = slotList<string>(inputDock, slots, "conversation.input.dock",
     (item, host) => slots.mountContribution(item, host, `input-dock:${item.pluginId}:${item.id}`), "div");
@@ -512,7 +515,9 @@ export function mountWorkbenchApp(
     imageLightbox.open(src, alt);
   });
 
-  let activeTelemetry: SessionTelemetrySnapshot | null = null;
+  let activeTelemetry: SessionMetrics | null = null;
+  let panelDetails: SessionPanelDetails | undefined;
+  let panelAbort: AbortController | undefined;
   let telemetryAbort: AbortController | undefined;
   let lastDurableTurns: readonly AssembledTurn[] = [];
   let syncingStagePanels = false;
@@ -527,7 +532,6 @@ export function mountWorkbenchApp(
     return conversationBody.clientWidth || 1200;
   };
 
-  let refreshActiveTelemetry = async () => {};
   let syncStagePanels = () => {};
 
   const readingWidth = createReadingWidthController({
@@ -555,7 +559,7 @@ export function mountWorkbenchApp(
       else delete conversationBody.dataset.panelDocked;
     },
     onOpenRequest: () => {
-      void refreshActiveTelemetry();
+      void refreshPanelDetails();
     },
   });
 
@@ -726,7 +730,13 @@ export function mountWorkbenchApp(
   const transcriptArea = doc.createElement("div");
   transcriptArea.className = "rsi-transcript-area";
   transcriptArea.append(transcript, sessionPanel.panel);
-  conversationBody.append(transcriptArea, surfaceStrip, interactionZone, inputDock, composerForm);
+  conversationBody.append(transcriptArea, surfaceStrip, interactionZone, inputDock, composerForm,
+    statistics.dock, statistics.popup);
+  function syncStatistics() {
+    const {activeSessionId, viewMode} = controller.store.getSnapshot();
+    statistics.update(viewMode === "chat" ? activeSessionId : null, activeTelemetry,
+      controller.preferences.displayStore.getSnapshot().performance_usage);
+  }
   mainArea.append(topbar, errorBanner, trajectoryTools, conversationBody);
 
   syncStagePanels = () => {
@@ -752,31 +762,37 @@ export function mountWorkbenchApp(
           activeSessionRunning: state.activeSessionRunning,
           foldMode: controller.preferences.displayStore.getSnapshot().transcript_view,
           telemetry: activeTelemetry,
+          details: panelDetails,
         },
         stageW,
         readingWidth.getResolvedWidth(),
       );
       turnOutline.update(lastDurableTurns, stageW, isChat);
+      syncStatistics();
     } finally {
       syncingStagePanels = false;
     }
   };
 
-  refreshActiveTelemetry = async () => {
+  async function refreshPanelDetails() {
     const sid = controller.store.getSnapshot().activeSessionId;
-    telemetryAbort?.abort();
-    if (!sid) {
-      activeTelemetry = null;
-      syncStagePanels();
-      return;
-    }
-    const abort = new AbortController();
-    telemetryAbort = abort;
-    const snap = await controller.readSessionTelemetry(sid, abort.signal, sessionPanel.isOpen());
-    if (abort.signal.aborted || controller.store.getSnapshot().activeSessionId !== sid) return;
-    activeTelemetry = snap;
+    if (!sid) return;
+    panelAbort?.abort();
+    const abort = panelAbort = new AbortController();
+    const details = await controller.readSessionPanelDetails(sid, abort.signal);
+    if (abort.signal.aborted) return;
+    panelDetails = details;
     syncStagePanels();
-  };
+  }
+
+  async function refreshActiveTelemetry(sid: string) {
+    telemetryAbort?.abort();
+    const abort = telemetryAbort = new AbortController();
+    const metrics = await controller.readSessionMetrics(sid, abort.signal);
+    if (abort.signal.aborted) return;
+    activeTelemetry = metrics;
+    syncStagePanels();
+  }
 
   const sessionSurfacesView = createSessionSurfacesCoordinator({
     doc,
@@ -1710,6 +1726,7 @@ export function mountWorkbenchApp(
     foldRevision += 1;
     renderTranscript(false, false, true);
     sessionPanel.setFoldMode(controller.preferences.displayStore.getSnapshot().transcript_view);
+    syncStatistics();
   });
   const renderComposerLabels = () => {
     autocompleteBox.setAttribute("aria-label", t("composer.fileSuggestions"));
@@ -2262,7 +2279,9 @@ export function mountWorkbenchApp(
           }));
       }
       lastTurns = assembleConversationTurns(entries);
-      return projectFoldedChatItems(lastTurns, currentFoldingPolicy(), manualDisclosures, lastRunning);
+      const detailed = rowOptions.ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
+      return projectFoldedChatItems(lastTurns, currentFoldingPolicy(), manualDisclosures, lastRunning,
+        detailed ? turn => controller.turnUsage(turn) : undefined);
     };
 
     const filterRow = (el: HTMLElement, entry: ConversationEntry, query?: RegExp) => {
@@ -2324,6 +2343,7 @@ export function mountWorkbenchApp(
       host: root,
       getKey: item => item.key,
       estimateHeight: (item, mode) => {
+        if (item.kind === "turn-usage") return 28;
         if (item.kind === "presented-files") return 62;
         if (item.kind === "tool-fold" || item.kind === "changed-files") return 34;
         if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
@@ -2349,6 +2369,9 @@ export function mountWorkbenchApp(
         }
       },
       renderItem: (item, existingEl, mode) => {
+        if (item.kind === "turn-usage") {
+          return statistics.turnButton(item.tokens, item.turnNumber);
+        }
         if (item.kind === "presented-files") {
           const session = controller.store.getSnapshot().activeSessionId;
           const locale = localeStore.getSnapshot();
@@ -2669,8 +2692,11 @@ export function mountWorkbenchApp(
       }
     }
     heroMark.show(empty && !state.activeSessionId && !mainArea.hidden);
-    lastDurableTurns = durableRows.getTurns();
-    syncStagePanels();
+    const turns = durableRows.getTurns();
+    if (lastDurableTurns !== turns) {
+      lastDurableTurns = turns;
+      turnOutline.update(turns, getStageWidth(), Boolean(state.activeSessionId) && state.viewMode === "chat");
+    }
   };
   trajectoryFilter.addEventListener("input", () => {
     const text = trajectoryFilter.value.trim();
@@ -3349,7 +3375,10 @@ export function mountWorkbenchApp(
       foldRevision += 1;
       activeTelemetry = null;
       telemetryAbort?.abort();
+      panelAbort?.abort();
       telemetryAbort = undefined;
+      panelAbort = undefined;
+      panelDetails = undefined;
       recalledSeq = undefined;
       trajectoryFilter.value = "";
       trajectoryQuery = undefined;
@@ -3381,8 +3410,9 @@ export function mountWorkbenchApp(
       if (next.viewMode !== prevModel.viewMode) selectViewTab();
     }
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
-    if (next.lastTerminalTurn && (sessionChanged ? !sessionPanel.isOpen() : next.lastTerminalTurn !== prevModel.lastTerminalTurn)) {
-      void refreshActiveTelemetry();
+    if (next.activeSessionId && next.lastTerminalTurn && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn)) {
+      void refreshActiveTelemetry(next.activeSessionId);
+      if (!sessionChanged && sessionPanel.isOpen()) void refreshPanelDetails();
     }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
@@ -3468,6 +3498,8 @@ export function mountWorkbenchApp(
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||
       next.activeWorkspace !== prevModel.activeWorkspace ||
       next.activeSessionRunning !== prevModel.activeSessionRunning ||
+      next.activeSummary !== prevModel.activeSummary ||
+      next.workspaces !== prevModel.workspaces ||
       next.mountedWorkspacePlugins !== prevModel.mountedWorkspacePlugins ||
       next.viewMode !== prevModel.viewMode
     ) {
@@ -3933,6 +3965,7 @@ export function mountWorkbenchApp(
         turnScrollRaf = null;
       }
       telemetryAbort?.abort();
+      panelAbort?.abort();
       clocks.dispose();
       inheritedHistory?.rows.dispose();
       durableRows.dispose();
@@ -3965,6 +3998,7 @@ export function mountWorkbenchApp(
       goalBar.dispose();
       teamMode.dispose();
       showInputDock(undefined);
+      statistics.dispose();
       sessionOpenInApp.dispose();
       readPane?.dispose();
       secondaryDispose?.();

@@ -16,10 +16,21 @@ RSIversi removes cumulative Turn allowances and output recovery. Independent
 resource capacities, domain round limits, cooperative cancellation and external
 evaluation deadlines remain. Each model attempt is persisted atomically after
 completion or controlled interruption, retaining lossless bounded evidence. Kernel owns live
-stream admission and observation; Store remains mechanical persistence.
+stream admission and observation. Store remains mechanical persistence.
 
-Remote live observation sends an initial prefix followed by offset-checked byte
-suffixes. Incremental grammar validation retains charged prefix ownership between
+A compressed frame can have a valid checksum while its contents disagree
+with the block that the model opened. A thread-local exemption also affects
+unrelated decodes inside the same operation. Checking each packed run in the
+AI grammar preserves the admission boundary without allocating one temporary
+event per fragment. Once admitted, block-level consumers can borrow the
+immutable settlement directly.
+
+Remote live observation sends an initial prefix followed by event-aligned
+suffixes. Sealed records share the event position, end time and measured length
+across prefix snapshots. A valid replay extension can already fill a transport
+page before framing. Splitting its structural event preserves the original event
+and cursor without enlarging every observation buffer.
+Incremental grammar validation retains charged prefix ownership between
 revisions. Source-free terminal scene text crosses the same bounded display
 boundary and invalidates cached layouts on change. Hosts may raise logical model
 reservations in whole attempt units; this remains a pre-dispatch reservation,

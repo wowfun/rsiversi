@@ -69,10 +69,17 @@ pre-admission epoch retry sends the original request.
 Live model pages and settled attempts share the [packed JSON stream format](../../../crates/rsi-agent/session-protocol/README.md).
 Live model updates travel as pure JSON `ModelLivePage` envelopes (`records`, no binary
 attachments) over `rsi-mux-v2` WebSocket Text frames, eliminating browser `TextDecoder`,
-Base64, and varint parsing while appending UTF-8 text, reasoning and tool arguments to
-their indexed blocks directly. Initial conversation opens and earlier-page loads request the
-server-derived `session/conversation-history/2/read` projection so opening a
-saved session performs zero main-thread transcript decoding. Session switches
+Base64, and varint parsing while appending UTF-8 text and reasoning directly
+to indexed blocks. Tool argument fragments advance the live cursor without
+retaining a second copy for display. A settled attempt outside the transcript
+needs only its usage record. Oversized structural events arrive as contiguous
+`event_part` records. Only their complete JSON text is parsed and admitted at
+the original event boundary. Initial conversation opens and earlier-page loads request the
+server-derived [`session/conversation-history/3/read`](../../../crates/rsi/session-api/README.md)
+projection so opening a saved session performs zero main-thread transcript
+decoding. The selected attachment merges Turn usage at the same cut as its
+transcript. Earlier pages can complete a partial Turn. Live settlements
+extend the same counts without a second history read. Session switches
 are fenced by a monotonic attachment generation and `AbortController` so stale
 in-flight replies from superseded sessions are aborted and discarded. In browser
 runtimes, live subscriptions (`interactions`, `model-observe`, `observe`, and

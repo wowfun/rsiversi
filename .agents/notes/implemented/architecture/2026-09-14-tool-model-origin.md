@@ -24,11 +24,13 @@ Claim-only authority remains for internal domain and supervision operations,
 but cannot create children. Tool authority expires when its effect settles.
 
 Kernel retains only the latest request's bounded Tool call proofs, never its
-ordinary prose. Argument fragments use shared bounded chunks so speculative
-publication does not repeatedly copy a growing full argument string. Completed
-call arguments become fixed SHA-256 fingerprints of typed JSON equality. They
-are consumed by exact ToolIntent admission and recomputed during recovery,
-so parsed JSON trees do not accumulate in resident control state.
+ordinary prose. A complete settlement already contains every fragment and
+block boundary. Its admission builds the outstanding call set locally before
+publishing it. Speculative branches share only completed proofs and never
+synchronize on partial strings. Fixed SHA-256 fingerprints of typed JSON
+equality let the Kernel check later ToolIntent arguments without retaining
+up to 32 MiB of raw output per waiting Turn or the larger decoded trees.
+Recovery reconstructs the same proofs from the settlement.
 MaxTokens closes the source without authorizing any calls, including complete
 siblings. A recovery marker consumes that exact truncated source before a new
 Conversation intent can replace it; source-bound recovery cannot be reused.

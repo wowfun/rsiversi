@@ -716,8 +716,9 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
       sessionId: "sess_1",
       contextUsedTokens: 64_000,
       contextWindowTokens: 128_000,
-      inputTokens: 50_000,
-      outputTokens: 14_000,
+      tokens: {input_tokens: 50_000, output_tokens: 14_000},
+    },
+    details: {
       mcpServersTotal: 2,
       mcpServersReady: 2,
       mcpToolsCount: 7,
@@ -725,9 +726,9 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
       subagents: {byParent: new Map([["sess_1", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1},
     },
   };
-  panel.update({...viewData, telemetry: null}, 1400, 760);
+  panel.update({...viewData, telemetry: null, details: undefined}, 1400, 760);
   assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]'), null);
-  panel.update({...viewData, telemetry: {sessionId: "sess_1", mcpServersTotal: 0}}, 1400, 760);
+  panel.update({...viewData, details: {mcpServersTotal: 0}}, 1400, 760);
   assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]').textContent, "No MCP servers configured");
   panel.update(viewData, 1400, 760);
   assert.equal(panel.getLayoutMode(), "docked");
@@ -748,6 +749,9 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
 
   const mode = panel.panel.querySelector('[data-session-sandbox]');
   const close = panel.panel.querySelector('[data-action="close-session-panel"]');
+  close.focus();
+  panel.update({...viewData}, 1350, 740);
+  assert.ok(doc.activeElement === close && close.isConnected, "resizing a docked panel preserves keyboard focus");
   panel.setSandbox("workspace-write");
   assert.equal(mode.dataset.sessionSandbox, "workspace-write");
   panel.setSandbox("read-only");
@@ -813,7 +817,7 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   doc.body.append(panel.panel);
   const view = {sessionId: "parent", viewMode: "chat", cwd: "/", location: {kind: "local"},
     workspacePluginCount: 0, activeSessionRunning: false, foldMode: "standard",
-    telemetry: {sessionId: "parent", subagents: {byParent: new Map([["parent", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1}}};
+    details: {subagents: {byParent: new Map([["parent", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1}}};
   panel.update(view, 1600, 700);
   const row = panel.panel.querySelector("li");
   const button = row.querySelector("button");
@@ -832,7 +836,7 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   detail.open = false;
   detail.dispatchEvent({type: "toggle"});
   assert.deepEqual(disposed, ["details", "content"]);
-  panel.update({...view, sessionId: "other", telemetry: null}, 1550, 700);
+  panel.update({...view, sessionId: "other", details: undefined}, 1550, 700);
   assert.equal(panel.panel.querySelector("li"), null);
   button.click();
   assert.deepEqual(opened, ["child"]);
@@ -849,7 +853,7 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
     ["parent", [{sessionId:"agent",taskName:"Reviewer",status:"running"}]],
   ])};
   const data = {sessionId:"parent", viewMode:"chat", foldMode:"standard", activeSessionRunning:false,
-    location:{kind:"local"}, cwd:"/", workspacePluginCount:0, telemetry:{sessionId:"parent",subagents:agents}};
+    location:{kind:"local"}, cwd:"/", workspacePluginCount:0, details:{subagents:agents}};
   const tasks = Array.from({length:16}, (_,i) => ({id:i+1,subject:"Inspect " + i,
     status:i ? "pending" : "in_progress",owner:i ? undefined : "agent"}));
   panel.update(data,1600,700);
@@ -861,7 +865,7 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
   assert.equal(section.querySelectorAll("li").length, 5);
   section.querySelector("button").onclick();
   assert.equal(section.querySelectorAll("li").length, 16);
-  panel.update({...data,sessionId:"child",telemetry:null},1600,700);
+  panel.update({...data,sessionId:"child",details:undefined},1600,700);
   assert.equal(panel.panel.querySelector('[data-panel-section="shared-tasks"]'),null);
   panel.setTeam("child",{total:16,completed:0,tasks,enabled:true});
   assert.equal(section.querySelectorAll("li").length, 5);
@@ -880,7 +884,7 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
     ["parent", [{sessionId: "review", taskName: "Review", status: "idle"}]],
   ])};
   const view = {sessionId: "parent", viewMode: "chat", foldMode: "standard", activeSessionRunning: false,
-    location: {kind: "local"}, cwd: "/", workspacePluginCount: 0, telemetry: {sessionId: "parent", subagents}};
+    location: {kind: "local"}, cwd: "/", workspacePluginCount: 0, details: {subagents}};
   panel.update(view, 1600, 700);
   const row = panel.panel.querySelector("li");
   assert.equal(panel.panel.querySelectorAll("li").length, 1);
@@ -893,7 +897,7 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   assert.match(grandchild.textContent, /Check evidence.*Waiting/);
   grandchild.querySelector("button").click();
   assert.deepEqual(opened, ["proof"]);
-  panel.update({...view, telemetry: {...view.telemetry, subagents: {...subagents}}}, 1590, 700);
+  panel.update({...view, details: {...view.details, subagents: {...subagents}}}, 1590, 700);
   assert.equal(detail.querySelector("li"), grandchild);
   detail.open = false;
   detail.dispatchEvent({type: "toggle"});
@@ -1470,8 +1474,8 @@ test("session telemetry reads the host's model usage, descendant activity and re
         ]};
       }
       assert.deepEqual(payload, {target: "selected", input: null});
-      if (path.endsWith("/session/metrics/1/read")) return {body: {summary: {
-        attempts: 1, tokens: {input_tokens: 110, output_tokens: 12, reasoning_tokens: 4, cache_read_tokens: 92},
+      if (path.endsWith("/session/metrics/1/read")) return {body: {complete:true, summary: {
+        attempts: 1, reported_attempts:1, tokens: {input_tokens: 110, output_tokens: 12, reasoning_tokens: 4, cache_read_tokens: 92},
         last_context: {input_tokens: 110, description: {profile: {context_window_tokens: 8192}}},
       }}};
       assert.match(path, /\/session\/inspect\/10\/read$/);
@@ -1482,18 +1486,19 @@ test("session telemetry reads the host's model usage, descendant activity and re
       ]}}};
     },
   });
-  assert.deepEqual(await controller.readSessionTelemetry("selected", signal), {
-    sessionId: "selected", attempts: 1, inputTokens: 110, outputTokens: 12, reasoningTokens: 4,
-    cachedInputTokens: 92, contextUsedTokens: 110, contextWindowTokens: 8192, runningTurns: 1,
+  assert.deepEqual(await controller.readSessionMetrics("selected", signal), {
+    sessionId: "selected", attempts: 1,
+    tokens: {input_tokens:110, output_tokens:12, reasoning_tokens:4, cache_read_tokens:92}, contextUsedTokens: 110, contextWindowTokens: 8192,
+  });
+  assert.equal(calls.length, 1);
+  calls.length = 0;
+  assert.deepEqual(await controller.readSessionPanelDetails("selected", signal), {
+    runningTurns: 1,
     subagents: {byParent: new Map([
       ["c", [{sessionId: "a", taskName: "Build", status: "running"}]],
       ["selected", [{sessionId: "b", taskName: "Review", status: "waiting"}, {sessionId: "c", taskName: "Idle", status: "idle"}]],
     ]), activeCount: 2}, mcpServersTotal: 2, mcpServersReady: 1, mcpToolsCount: 1,
   });
-  calls.length = 0;
-  const usage = await controller.readSessionTelemetry("selected", signal, false);
-  assert.equal(usage.contextUsedTokens, 110);
-  assert.equal(usage.mcpServersTotal, undefined);
-  assert.equal(calls.length, 1);
-  assert.ok(calls[0].endsWith("/session/metrics/1/read"));
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(path => !path.includes("/metrics/")));
 });

@@ -485,7 +485,7 @@ impl Driver {
             }
             let composition = &request_composition;
             request = ModelRequest::ToolFollowup;
-            let (source_model_effect_id, output) = match self
+            let (source_model_effect_id, attempt) = match self
                 .run_model_attempt(
                     claim,
                     prepared_options
@@ -515,40 +515,32 @@ impl Driver {
                     request = ModelRequest::Stopping;
                     continue;
                 }
-                ModelAttempt::Output { effect, output, .. } => (effect, *output),
+                ModelAttempt::Output {
+                    effect, attempt, ..
+                } => (effect, attempt),
             };
-            if cancellation.is_cancelled()
-                || matches!(output.finish_reason, FinishReason::Cancelled)
-            {
+            if cancellation.is_cancelled() {
                 return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
             }
             slot = AttemptSlot::First;
-            if !matches!(output.finish_reason, FinishReason::ToolCalls) {
+            if !matches!(
+                attempt.terminal(),
+                LanguageEvent::Finished {
+                    reason: FinishReason::ToolCalls,
+                    ..
+                }
+            ) {
                 request = ModelRequest::Stopping;
                 continue;
             }
             if self.claim_step_messages(claim, fold).await? {
                 continue;
             }
-            let calls = output
-                .content
-                .into_iter()
-                .filter_map(|content| match content {
-                    rsi_ai_protocol::ContentBlock::ToolCall(call) => Some(call),
-                    rsi_ai_protocol::ContentBlock::Text { .. }
-                    | rsi_ai_protocol::ContentBlock::Reasoning { .. } => None,
-                })
-                .collect::<Vec<_>>();
-            if calls.is_empty() {
-                return Err(failed(
-                    "provider.tool_calls_missing",
-                    "Tool-call finish reason contained no Tool call",
-                ));
-            }
+            let calls = attempt.tool_calls().map_err(fatal)?;
             let tools = composition.tools();
             let mut scheduled = VecDeque::with_capacity(calls.len());
             let total_calls = calls.len();
-            for (index, call) in calls.into_iter().enumerate() {
+            for (index, call) in calls.enumerate() {
                 if selected_tools
                     .as_ref()
                     .is_some_and(|names| names.binary_search(&call.name).is_err())
@@ -1007,21 +999,17 @@ impl Driver {
                 stream,
             )
             .await?;
-        if let rsi_agent_session_protocol::ModelPurpose::ContextCompaction(plan) = purpose
-            && let ModelAttempt::Output {
-                output,
-                settlement_seq,
-                ..
-            } = &result
+        if matches!(
+            purpose,
+            rsi_agent_session_protocol::ModelPurpose::ContextCompaction(_)
+        ) && let ModelAttempt::Output { settlement_seq, .. } = &result
         {
             if stop.is_cancelled() {
                 return Err(DriveFailure::Stopped);
             }
-            if cancellation.is_cancelled() || output.finish_reason == FinishReason::Cancelled {
+            if cancellation.is_cancelled() {
                 return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
             }
-            rsi_agent_context::validate_summary_output(&plan, output)
-                .map_err(|error| context_failure("context.compaction_failed", &error))?;
             if !fold.summary_installed(&effect_id) {
                 return Err(failed(
                     "context.compaction_failed",
@@ -1060,11 +1048,9 @@ impl Driver {
             combined,
             mut live,
         } = attempt;
-        let mut assembler = LanguageAssembler::new();
         let mut evidence = rsi_agent_session_protocol::ModelAttemptBuilder::new();
         let mut last_live = tokio::time::Instant::now();
         let mut live_bytes = 0_usize;
-        let mut capacity = false;
         loop {
             let received = tokio::select! {
                 biased;
@@ -1082,26 +1068,17 @@ impl Driver {
                 },
             };
             let elapsed = live.elapsed_ms();
-            let (event, exceeded) = record_event(&mut assembler, &mut evidence, elapsed, received)
-                .map_err(DriveFailure::Fatal)?;
-            if exceeded {
-                combined.cancel();
-                capacity = true;
-            }
-            live_bytes = live_bytes.saturating_add(match &event {
-                LanguageEvent::ContentDelta { delta, .. } => match delta {
-                    rsi_ai_protocol::ContentDelta::Text(value)
-                    | rsi_ai_protocol::ContentDelta::Reasoning(value)
-                    | rsi_ai_protocol::ContentDelta::ToolArguments(value) => value.len(),
-                },
-                _ => 0,
-            });
-            let terminal = matches!(
-                event,
-                LanguageEvent::Finished { .. } | LanguageEvent::Failed { .. }
-            );
-            if terminal
-                || !matches!(event, LanguageEvent::ContentDelta { .. })
+            let delta = if let Ok(LanguageEvent::ContentDelta { delta, .. }) = &received {
+                live_bytes += delta.parts().1.len();
+                true
+            } else {
+                false
+            };
+            let capacity =
+                record_event(&mut evidence, elapsed, received).map_err(DriveFailure::Fatal)?;
+            let terminal = evidence.terminal();
+            if terminal.is_some()
+                || !delta
                 || live_bytes >= 32 * 1024
                 || last_live.elapsed() >= Duration::from_millis(50)
             {
@@ -1109,11 +1086,9 @@ impl Driver {
                 last_live = tokio::time::Instant::now();
                 live_bytes = 0;
             }
-            if !terminal {
-                continue;
-            }
+            let Some(event) = terminal else { continue };
             combined.cancel();
-            let retry = match (&event, retry_attempt) {
+            let retry = match (event, retry_attempt) {
                 (LanguageEvent::Failed { error, .. }, Some(number))
                     if !(error.kind() == ErrorKind::ContextLimit
                         && error.dispatch_status() != DispatchStatus::Unknown
@@ -1142,7 +1117,7 @@ impl Driver {
                         purpose,
                         turn_id: claim.turn_id().clone(),
                         effect_id: effect_id.clone(),
-                        attempt,
+                        attempt: attempt.clone(),
                     }],
                 )
                 .await?;
@@ -1160,7 +1135,7 @@ impl Driver {
             if cancellation.is_cancelled() {
                 return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
             }
-            if let LanguageEvent::Failed { error, .. } = event {
+            if let LanguageEvent::Failed { error, .. } = attempt.terminal() {
                 if let Some(retry) = retry {
                     tokio::select! {
                         biased;
@@ -1174,19 +1149,22 @@ impl Driver {
                 {
                     return Ok(ModelAttempt::ContextLimit);
                 }
-                return Err(ai_failure(&error));
+                return Err(ai_failure(error));
             }
-            return match assembler.finish() {
-                Ok(output) => Ok(ModelAttempt::Output {
+            return match attempt.terminal() {
+                LanguageEvent::Finished {
+                    reason: FinishReason::MaxTokens,
+                    ..
+                } => Ok(ModelAttempt::Incomplete),
+                LanguageEvent::Finished {
+                    reason: FinishReason::Cancelled,
+                    ..
+                } => Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
+                _ => Ok(ModelAttempt::Output {
                     effect: effect_id.clone(),
                     settlement_seq: facts.facts()[0].seq(),
-                    output: Box::new(output),
+                    attempt,
                 }),
-                Err(LanguageAssemblyError::Incomplete { .. }) => Ok(ModelAttempt::Incomplete),
-                Err(LanguageAssemblyError::Provider { error, .. }) => Err(ai_failure(&error)),
-                Err(LanguageAssemblyError::Protocol(error)) => {
-                    Err(failed(error.code(), error.to_string()))
-                }
             };
         }
     }
@@ -2733,25 +2711,25 @@ fn tool_approval_review(
     })
 }
 
-/// Normalizes stream grammar and preserves terminal capacity for every paid language attempt.
+/// Returns true only when the accepted prefix exhausted the evidence capacity.
 pub(super) fn record_event(
-    assembler: &mut LanguageAssembler,
     evidence: &mut rsi_agent_session_protocol::ModelAttemptBuilder,
     elapsed: u64,
     received: std::result::Result<LanguageEvent, rsi_ai_protocol::AiError>,
-) -> std::result::Result<(LanguageEvent, bool), String> {
-    let mut event = received.unwrap_or_else(|error| LanguageEvent::Failed {
+) -> std::result::Result<bool, String> {
+    let event = received.unwrap_or_else(|error| LanguageEvent::Failed {
         error,
         replay: None,
     });
-    if let Err(error) = assembler.push(&event) {
-        event = LanguageEvent::Failed {
-            error: model_stream_error(&error.to_string()),
-            replay: None,
-        };
-    }
-    if let Err(error) = evidence.push(elapsed, &event) {
-        let failure = rsi_ai_protocol::AiError::new(
+    let Err(error) = evidence.push(elapsed, event) else {
+        return Ok(false);
+    };
+    let capacity = matches!(
+        error,
+        rsi_agent_session_protocol::SessionError::TooLarge { .. }
+    );
+    let error = if capacity {
+        rsi_ai_protocol::AiError::new(
             ErrorKind::OutputValidation,
             rsi_ai_protocol::ErrorPhase::Assemble,
             DispatchStatus::Dispatched,
@@ -2759,17 +2737,20 @@ pub(super) fn record_event(
         )
         .map_err(|error| bounded(&error.to_string()))?
         .with_provider_code("model_output.capacity")
+        .map_err(|error| bounded(&error.to_string()))?
+    } else {
+        model_stream_error(&error.to_string())
+    };
+    evidence
+        .push(
+            elapsed,
+            LanguageEvent::Failed {
+                error,
+                replay: None,
+            },
+        )
         .map_err(|error| bounded(&error.to_string()))?;
-        event = LanguageEvent::Failed {
-            error: failure,
-            replay: None,
-        };
-        evidence
-            .push(elapsed, &event)
-            .map_err(|error| bounded(&error.to_string()))?;
-        return Ok((event, true));
-    }
-    Ok((event, false))
+    Ok(capacity)
 }
 
 pub(super) fn model_cancelled() -> rsi_ai_protocol::AiError {

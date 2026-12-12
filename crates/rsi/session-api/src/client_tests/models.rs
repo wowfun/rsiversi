@@ -8,7 +8,7 @@ fn frames() -> Vec<(Value, Vec<u8>)> {
     builder
         .push(
             0,
-            &LanguageEvent::ContentStarted {
+            LanguageEvent::ContentStarted {
                 index: 0,
                 content: ContentStart::Text,
             },
@@ -20,7 +20,7 @@ fn frames() -> Vec<(Value, Vec<u8>)> {
         builder
             .push(
                 revision,
-                &LanguageEvent::ContentDelta {
+                LanguageEvent::ContentDelta {
                     index: 0,
                     delta: ContentDelta::Text("界".repeat(80_000)),
                 },

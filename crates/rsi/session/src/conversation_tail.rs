@@ -80,6 +80,7 @@ mod tests {
             next_before_seq: None,
             running: false,
             last_terminal_turn: None,
+            turn_usage: Default::default(),
             settled_effects: vec![],
             unmatched_tool_intents: vec![],
             entries: vec![],

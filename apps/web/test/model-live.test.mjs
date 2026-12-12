@@ -141,6 +141,46 @@ test("packed JSON model records enforce u32 indices, block types, and delta reco
   assert.throws(() => read([{ k: "text_part", i: 0, t: 0, s: "half", more: true }], 1), /unterminated/i);
 });
 
+test("structural fragments count once and cannot be interleaved or disguise deltas", () => {
+  const payload = JSON.stringify({type:"finished",reason:"stop",replay:{namespace:"fixture",version:1,value:"汉🦀".repeat(36_000)}});
+  const part = (s, more) => ({k:"event_part", t:3, s, more});
+  const first = part(payload.slice(0, 60_000), true);
+  const last = part(payload.slice(60_000), false);
+  const pages = (records, eventCount = 1) => buildModelLivePages({
+    revision:1, offset:0, status:{state:"streaming"}, pages:records.map(r=>[r]), eventCount,
+  });
+  const decoder = new ModelLiveDecoder();
+  const [start, end] = pages([first, last]);
+  assert.equal(decoder.push(start), null);
+  const snapshot = decoder.push(end);
+  assert.equal(snapshot.eventCount, 1);
+  assert.deepEqual(snapshot.blocks, []);
+  const reject = (records, message) => {
+    const reader = new ModelLiveDecoder();
+    assert.throws(() => pages(records).forEach(p => reader.push(p)), message);
+  };
+  reject([first], /unterminated/i);
+  reject([first,{...last,t:4}],/mismatched/i);
+  reject([first,{k:"text_part",i:0,t:3,s:"x",more:false}],/mismatched/i);
+  reject([first,{k:"text",i:0,t0:3,s:["x"]}],/unterminated/i);
+  reject([part(JSON.stringify({type:"content_delta"}),false)],/packed delta/i);
+  reject([part("[]",false)],/structural/i);
+  reject([part("",false)],/malformed/i);
+});
+
+test("live token accounting advances over arguments without retaining them as transcript text", () => {
+  const records = [
+    { k:"event", t:0, e:{type:"content_started",index:0,content:{type:"tool_call",id:"call",name:"list",kind:"function"}} },
+    { k:"tool_args", i:0, t0:1, s:['{"path":'], },
+    { k:"tool_args_part", i:0, t:2, s:'"secret-path"}', more:false },
+    { k:"event", t:3, e:{type:"content_finished",index:0} },
+  ];
+  const [page] = buildModelLivePages({revision:1, offset:0, status:{state:"streaming"}, pages:[records], eventCount:4});
+  const snapshot = new ModelLiveDecoder().push(page);
+  assert.equal(snapshot.eventCount, 4);
+  assert.deepEqual(snapshot.blocks, [{index:0,kind:"tool_call",text:"",finished:true}]);
+});
+
 test("settled and live transcripts project mixed blocks in index order", () => {
   const records = [
     { k: "text", i: 4, t0: 0, s: ["second"] },

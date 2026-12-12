@@ -31,7 +31,7 @@ export const defaultDisplayPreferences: DisplayPreferences = {
   transcript_view: isDesktopCarrier ? "standard" : "detailed",
   collapse_timing: "completion",
   folded_replies: "all",
-  performance_usage: "compact",
+  performance_usage: "detailed",
 };
 const namespace = "rsi.client";
 export const TRANSCRIPT_VIEW_STORAGE_KEY = "rsi.transcript.view";
@@ -41,7 +41,7 @@ function loadSavedTranscriptDisplay(): Partial<DisplayPreferences> {
     if (typeof globalThis.localStorage === "undefined") return {};
     const raw = globalThis.localStorage.getItem(TRANSCRIPT_VIEW_STORAGE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as { view?: unknown; timing?: unknown; replies?: unknown };
+    const parsed = JSON.parse(raw) as { view?: unknown; timing?: unknown; replies?: unknown; usage?: unknown };
     const out: Partial<DisplayPreferences> = {};
     if (
       parsed.view === "compact"
@@ -57,6 +57,9 @@ function loadSavedTranscriptDisplay(): Partial<DisplayPreferences> {
     if (parsed.replies === "all" || parsed.replies === "final") {
       out.folded_replies = parsed.replies;
     }
+    if (parsed.usage === "compact" || parsed.usage === "detailed") {
+      out.performance_usage = parsed.usage;
+    }
     return out;
   } catch {
     return {};
@@ -66,22 +69,18 @@ function loadSavedTranscriptDisplay(): Partial<DisplayPreferences> {
 function persistTranscriptDisplay(next: DisplayPreferences): void {
   try {
     if (typeof globalThis.localStorage === "undefined") return;
-    if (
-      next.transcript_view === defaultDisplayPreferences.transcript_view
-      && next.collapse_timing === defaultDisplayPreferences.collapse_timing
-      && next.folded_replies === defaultDisplayPreferences.folded_replies
-    ) {
+    const defaults = defaultDisplayPreferences;
+    const overrides = {
+      view: next.transcript_view === defaults.transcript_view ? undefined : next.transcript_view,
+      timing: next.collapse_timing === defaults.collapse_timing ? undefined : next.collapse_timing,
+      replies: next.folded_replies === defaults.folded_replies ? undefined : next.folded_replies,
+      usage: next.performance_usage === defaults.performance_usage ? undefined : next.performance_usage,
+    };
+    if (overrides.view || overrides.timing || overrides.replies || overrides.usage) {
+      globalThis.localStorage.setItem(TRANSCRIPT_VIEW_STORAGE_KEY, JSON.stringify(overrides));
+    } else {
       globalThis.localStorage.removeItem(TRANSCRIPT_VIEW_STORAGE_KEY);
-      return;
     }
-    globalThis.localStorage.setItem(
-      TRANSCRIPT_VIEW_STORAGE_KEY,
-      JSON.stringify({
-        view: next.transcript_view,
-        timing: next.collapse_timing,
-        replies: next.folded_replies,
-      }),
-    );
   } catch {
     // Ignore storage quota or private-mode restrictions.
   }
@@ -157,9 +156,7 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     displayStore.setState(current => {
       if (current[key] === value) return current;
       const next = { ...current, [key]: value };
-      if (key === "transcript_view" || key === "collapse_timing" || key === "folded_replies") {
-        schedulePersistTranscriptDisplay(next);
-      }
+      schedulePersistTranscriptDisplay(next);
       return next;
     });
   }

@@ -606,7 +606,7 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
     attempt_builder
         .push(
             1,
-            &LanguageEvent::ContentStarted {
+            LanguageEvent::ContentStarted {
                 index: 0,
                 content: ContentStart::ToolCall {
                     id: call.id.clone(),
@@ -619,19 +619,19 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
     attempt_builder
         .push(
             2,
-            &LanguageEvent::ContentDelta {
+            LanguageEvent::ContentDelta {
                 index: 0,
                 delta: ContentDelta::ToolArguments(r#"{"query":"hello"}"#.into()),
             },
         )
         .unwrap();
     attempt_builder
-        .push(3, &LanguageEvent::ContentFinished { index: 0 })
+        .push(3, LanguageEvent::ContentFinished { index: 0 })
         .unwrap();
     attempt_builder
         .push(
             4,
-            &LanguageEvent::Finished {
+            LanguageEvent::Finished {
                 reason: FinishReason::ToolCalls,
                 replay: None,
             },

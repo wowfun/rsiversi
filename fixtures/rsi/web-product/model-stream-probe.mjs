@@ -22,7 +22,7 @@ export function observeModelSocket(totals, onCall) {
       if (typeof payload !== 'string' || !payload.startsWith('01:')) return;
       const header = payload.slice(0, payload.indexOf('\n'));
       const [, id, path] = header.split(':', 3);
-      if (path.endsWith('/session/model-observe/4/stream')) subscriptions.add(Number(id));
+      if (path.endsWith('/session/model-observe/5/stream')) subscriptions.add(Number(id));
       onCall(path);
     },
     received({payload}) {

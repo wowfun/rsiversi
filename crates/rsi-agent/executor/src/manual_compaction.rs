@@ -412,7 +412,6 @@ impl Driver {
             Ok(stream) => stream,
             Err(error) => futures_util::stream::once(async move { Err(error) }).boxed(),
         };
-        let mut assembler = LanguageAssembler::new();
         let mut events = ModelAttemptBuilder::new();
         loop {
             let next = tokio::select! { biased;
@@ -421,12 +420,8 @@ impl Driver {
                 next = stream.next() => next.unwrap_or_else(|| Err(driver::model_stream_error("Language stream ended without a terminal event"))),
             };
             let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let (event, _) = driver::record_event(&mut assembler, &mut events, elapsed, next)
-                .map_err(TurnError::Invariant)?;
-            if matches!(
-                event,
-                LanguageEvent::Failed { .. } | LanguageEvent::Finished { .. }
-            ) {
+            driver::record_event(&mut events, elapsed, next).map_err(TurnError::Invariant)?;
+            if events.terminal().is_some() {
                 break;
             }
         }

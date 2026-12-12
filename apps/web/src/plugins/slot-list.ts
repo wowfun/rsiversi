@@ -7,6 +7,7 @@ export function slotList<Owner>(
   name: SlotName,
   mount: (item: RegisteredSlotContribution, host: HTMLElement, owner: Owner) => () => void,
   tag: "span" | "div" = "span",
+  fallbackPlugin?: string,
 ) {
   element.dataset.slot = name;
   element.hidden = true;
@@ -25,7 +26,9 @@ export function slotList<Owner>(
       while (pending) {
         pending = false;
         const current = owner;
-        const items = current === undefined ? [] : slots.contributionsFor(name);
+        const entries = current === undefined ? [] : slots.contributionsFor(name);
+        const items = fallbackPlugin ? entries.filter(item => item.pluginId !== fallbackPlugin ||
+          !entries.some(peer => peer.pluginId !== fallbackPlugin && peer.id === item.id && peer.order === item.order)) : entries;
         const retained = displayed === current && mounted.size ? new Set(items) : undefined;
         displayed = current;
         for (const [item, previous] of mounted) {

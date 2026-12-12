@@ -454,7 +454,7 @@ fn wrong_settlement_is_atomic_and_fragment_count_does_not_change_attempt_count()
     builder
         .push(
             0,
-            &LanguageEvent::ContentStarted {
+            LanguageEvent::ContentStarted {
                 index: 0,
                 content: ContentStart::Text,
             },
@@ -464,7 +464,7 @@ fn wrong_settlement_is_atomic_and_fragment_count_does_not_change_attempt_count()
         builder
             .push(
                 elapsed,
-                &LanguageEvent::ContentDelta {
+                LanguageEvent::ContentDelta {
                     index: 0,
                     delta: ContentDelta::Text("界".into()),
                 },
@@ -474,7 +474,7 @@ fn wrong_settlement_is_atomic_and_fragment_count_does_not_change_attempt_count()
     builder
         .push(
             10001,
-            &LanguageEvent::Finished {
+            LanguageEvent::Finished {
                 reason: FinishReason::MaxTokens,
                 replay: None,
             },

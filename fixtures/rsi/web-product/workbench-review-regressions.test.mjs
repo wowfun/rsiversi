@@ -495,14 +495,22 @@ const mockMux = {
     if (path.includes("session/select-model/1")) {
       return { ok: true };
     }
-    if (path.endsWith("/session/inspect/10/read") && window.__E2E__.childPaneProbe) {
+    if (req.target === "usage-fixture" && path.endsWith("/session/metrics/1/read")) {
+      return {target:req.target,body:{complete:true, summary:{
+        attempts:2, reported_attempts:2, failed_attempts:0,
+        timing:{turns:2, timed_attempts:2, model_ms:1400, first_token_attempts:2, first_token_ms:400, decode_output_tokens:40, decode_ms:1000},
+        tokens:{input_tokens:200, output_tokens:40, cache_read_tokens:160, reasoning_tokens:8},
+        last_context:{input_tokens:100, description:{profile:{context_window_tokens:8192}}},
+      }}};
+    }
+    if (path.endsWith("/session/inspect/10/read") && window.__E2E__?.childPaneProbe) {
       if (req.target !== "sess_a") throw Error("Incorrect parent read");
       return {target:req.target,body:{tree:{descendants:window.__E2E__.childRemoved ? [] : [
         {task_name:"Check evidence", parent_session_id:"sess_child_1", status:{session_id:"proof", has_waking_message:true}},
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
       ]}}};
     }
-    if (path.includes("session/conversation-history/2") && req.target === "sess_child_1") {
+    if (path.includes("session/conversation-history/3") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -515,13 +523,24 @@ const mockMux = {
       return {target:req.target,body:{entries:[entry],durable_seq:2,durable_control_seq:10,
         has_more:initial,next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/2")) {
+    if (path.includes("session/conversation-history/3")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
         const location = target === "remote-review" ? {kind:"ssh",target:"build"} : {kind:"local"};
         return {target, coordinates:req.input.include_coordinates ? {location,path:"/repo/a"} : undefined,
           body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
+      }
+      if (target === "usage-fixture") {
+        return {target,body:{durable_control_seq:0,durable_seq:16,has_more:false,running:false,last_terminal_turn:"two",entries:[
+          {id:"user-1",role:"user",turn_id:"one",text:"Find the smallest file."},
+          {id:"assistant-1",role:"assistant",turn_id:"one",text:"The smallest file is notes.txt."},
+          {id:"user-2",role:"user",turn_id:"two",text:"How long is it?"},
+          {id:"assistant-2",role:"assistant",turn_id:"two",text:"The file is 24 bytes long."},
+        ],turn_usage:{
+          one:{admitted:false,terminal:true,started:0,settled:1},
+          two:{admitted:true,terminal:true,started:1,settled:1,tokens:{input_tokens:100,output_tokens:20,cache_read_tokens:80,reasoning_tokens:4}},
+        }}};
       }
       if (target === "paged-fixture") {
         const start = req.input.before === null ? 33 : 1;
@@ -643,6 +662,7 @@ window.__E2E__ = {
   wsA,
   wsB,
   controller,
+  slots,
   app,
   rpcLog,
   streams,
@@ -753,6 +773,7 @@ window.__E2E__ = {
     await checkClosedReview(page, locale);
     await checkToolResults(page, locale);
     await checkWorkDetails(page, locale);
+    await checkUsageControls(context, serverOrigin, locale);
     await checkWorkspaceDockStyle(page, locale);
     await checkPromptRecall(page);
     await checkComposerSubmission(context, serverOrigin, locale);
@@ -1414,7 +1435,7 @@ window.__E2E__ = {
 
     const jobStreamCounts = await page.evaluate(() => {
       const {controller, streams} = window.__E2E__;
-      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/4/stream')).map(s => s.req.input.sources);
+      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/5/stream')).map(s => s.req.input.sources);
       const previous = controller.store.getSnapshot();
       controller.store.setState(s => ({...s,activeSummary:{...s.activeSummary,draftKind:'local'}}));
       const draft = count();
@@ -1428,7 +1449,7 @@ window.__E2E__ = {
     assert.deepEqual(jobStreamCounts, [[8],[40],[],[40]]);
     const sendPlan = (enabled, cursor = {kind:'durable',control_seq:12,fact_seq:99}) =>
       page.evaluate(({enabled,cursor}) => {
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/5/stream'));
         stream.handlers.onItem({target:stream.req.target,source:'projections',body:{cursor,entries:[
           {producer:'rsi.plan-policy.view',content:{kind:'value',value:{enabled}}}]}});
       }, {enabled,cursor});
@@ -1484,7 +1505,7 @@ window.__E2E__ = {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req.input.command), 'rsi.plan-policy.command');
     const goalRegion = page.getByRole('region', {name:locale === 'en' ? 'Goal' : '目标',exact:true});
     const goalOpen = async (value, control_seq) => page.evaluate(({value,control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/5/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:99}, entries:[{producer:'rsi.goal.view',content:{kind:'value',value:{goal:value}}}]}});
     }, {value,control_seq});
@@ -1546,7 +1567,7 @@ window.__E2E__ = {
     assert(await goalRegion.isHidden());
     assert.equal(await goalStreams(),0);
     const emitJobs = rows => page.evaluate(items => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/5/stream'));
       if (stream.req.input.sources !== 40) throw new Error('Expected a shared projection and job subscription');
       stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
     }, rows);
@@ -1558,7 +1579,7 @@ window.__E2E__ = {
     await badge.press('Enter');
     assert.equal(await page.locator('[data-section="background-jobs"]').evaluate(el => el === document.activeElement), true);
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s =>
-      s.path.endsWith('/session/surface-observe/4/stream') && s.req.input.sources === 40).length), 1);
+      s.path.endsWith('/session/surface-observe/5/stream') && s.req.input.sources === 40).length), 1);
     const workflows = page.getByRole('region', {name:locale === 'en' ? 'Conversation workflows' : '会话工作流'});
     await workflows.getByText('Workflow history is unavailable').waitFor();
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/scheduled-tasks-observe/')).length), 0);
@@ -1644,7 +1665,7 @@ window.__E2E__ = {
     assert.equal(await jobs.getByRole('listitem').count(), 5);
     assert.equal(await countOutputs(), 0);
     await page.evaluate(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.endsWith('/session/surface-observe/4/stream')).handlers.onError(new Error('Job service interrupted')));
+      s.path.endsWith('/session/surface-observe/5/stream')).handlers.onError(new Error('Job service interrupted')));
     await jobs.getByText('Job service interrupted').waitFor();
     await jobs.getByRole('button', {name:locale === 'en' ? 'Retry' : '重试'}).click();
     await emitJobs([savedJob]);
@@ -1856,7 +1877,7 @@ window.__E2E__ = {
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.deepEqual(await page.evaluate(() => [...window.__E2E__.streams.values()]
-      .filter(s => s.path.endsWith('/session/surface-observe/4/stream'))
+      .filter(s => s.path.endsWith('/session/surface-observe/5/stream'))
       .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 40]]);
     const command = page.locator('input[name="terminal-command"]');
     await command.fill('echo unfinished');
@@ -1879,7 +1900,7 @@ window.__E2E__ = {
     await findFile.waitFor();
     assert(await findFile.evaluate(el => document.activeElement === el));
     const projectPermission = (sandbox, control_seq) => page.evaluate(({sandbox, control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/4/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/5/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:101},entries:[
           {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox,preset:sandbox,approval:'ask'}}}]}});
@@ -3792,6 +3813,97 @@ async function checkWorkDetails(page, locale) {
       for (const [key,value] of Object.entries(display)) preferences.setDisplay(key,value);
     }, previous);
   }
+}
+
+async function checkUsageControls(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390, height:844});
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
+    await page.evaluate(() => window.__E2E__.controller.selectSession("usage-fixture"));
+    const dock = page.locator('[data-slot="conversation.composer.dock"]');
+    const activity = dock.locator('[data-composer-stat="activity"]');
+    const usage = dock.locator('[data-composer-stat="usage"]');
+    const turn = page.locator('[data-action="turn-usage"]');
+    const popup = page.locator('.rsi-stat-popup:popover-open');
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+      c.path.includes('/session/metrics/') || c.path.includes('/conversation-history/')).length);
+    await activity.getByRole('button').waitFor();
+    await turn.waitFor();
+    assert.equal(await turn.count(),1);
+    assert.match(await turn.textContent(), /120/);
+    assert.match(await activity.innerText(), /40\.0/);
+    assert.match(await usage.innerText(), /240.*80\.0%/);
+    const initial = await reads();
+    const bounds = async () => {
+      const box = await popup.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x+box.width <= page.viewportSize().width &&
+        box.y >= 0 && box.y+box.height <= page.viewportSize().height, "readings fit the visible viewport");
+    };
+    await turn.press("Enter");
+    await popup.waitFor();
+    assert.match(await popup.evaluate(el => getComputedStyle(el).backgroundColor), /^rgb\(/, "opaque readings");
+    await bounds();
+    assert.deepEqual(await popup.locator('dd').allTextContents(),["120","100","80","20","4","80.0%"]);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'turn-usage-'+locale+'.png')});
+    await page.keyboard.press('Escape');
+    await popup.waitFor({state:'hidden'});
+    assert(await turn.evaluate(el => el === document.activeElement));
+    await activity.getByRole("button").click();
+    await bounds();
+    assert.deepEqual(await popup.locator('dd').allTextContents(),locale === "en"
+      ? ["2","2","40.0 tok/s","1400 ms","200 ms"]
+      : ["2","2","40.0 Token/秒","1400 毫秒","200 毫秒"]);
+    await usage.getByRole("button").click();
+    await bounds();
+    assert.equal(await popup.count(),1);
+    assert.equal((await popup.locator('dd').allTextContents())[0],"240");
+    await page.mouse.click(5,150);
+    await popup.waitFor({state:'hidden'});
+    const mode = value => page.evaluate(value =>
+      window.__E2E__.controller.preferences.setDisplay("performance_usage",value),value);
+    await mode('compact');
+    assert.equal(await turn.count(),0);
+    assert.equal(await dock.getByRole("button").count(),0);
+    assert.doesNotMatch(await usage.innerText(),/240/);
+    assert.match(await usage.innerText(),/80\.0%/);
+    assert.match(await activity.innerText(),/40\.0/);
+    assert.equal(await reads(), initial);
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("rsi.transcript.view"))?.usage === "compact");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'compact-usage-'+locale+'.png')});
+    await mode('detailed');
+    await turn.waitFor();
+    assert.equal(await reads(),initial);
+    await page.evaluate(() => {
+      window.__E2E__.removeStat = window.__E2E__.slots.forGeneration("extended", "extended").register({
+        slot:"conversation.composer.dock", id:"usage", order:1, render(host) { host.textContent = "Workspace usage"; },
+      });
+    });
+    assert.equal(await usage.count(), 1);
+    assert.equal(await usage.textContent(), "Workspace usage");
+    assert.equal(await activity.getByRole('button').count(),1);
+    await page.evaluate(() => window.__E2E__.removeStat());
+    await usage.getByRole("button").waitFor();
+    await page.setViewportSize({width:1440,height:900});
+    await page.locator('[data-session-panel][data-mode=docked]').waitFor();
+    assert.equal(await reads(), initial, "opening panel details reuses the existing meter reading");
+    await page.evaluate(() => {
+      const close = document.querySelector('[data-action=close-session-panel]');
+      close.focus();
+      const {controller} = window.__E2E__;
+      controller.store.setState(s => ({...s,liveEntries:[{id:'live',role:'assistant',text:'Working',streaming:true}]}));
+      controller.store.setState(s => ({...s,liveEntries:[]}));
+      if (!close.isConnected || document.activeElement !== close) throw Error('Streaming replaced the focused panel control');
+    });
+    await activity.getByRole('button').click();
+    await bounds();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-activity-'+locale+'.png')});
+    await page.evaluate(() => window.__E2E__.controller.selectSession("sess_b"));
+    await popup.waitFor({state:'hidden'});
+    await usage.waitFor({state:'hidden'});
+    assert.equal(await turn.count(),0);
+  } finally { await page.close(); }
 }
 
 async function checkPromptRecall(page) {

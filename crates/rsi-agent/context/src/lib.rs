@@ -10,7 +10,7 @@ pub use budget::{ContextBudget, ContextBudgetContract, ContextBudgetFactory, Con
 mod compaction;
 mod outcomes;
 mod pruning;
-pub use compaction::{PlannedCompaction, validate_summary_output};
+pub use compaction::PlannedCompaction;
 mod default_provider;
 mod emission;
 mod turn_key;
@@ -32,8 +32,7 @@ use rsi_agent_session_protocol::{
 #[cfg(test)]
 use rsi_ai_protocol::LanguageRequest;
 use rsi_ai_protocol::{
-    ContentBlock, LanguageAssembler, LanguageAssemblyError, LanguageRequestOptions, Message,
-    MessageContent,
+    ContentBlock, LanguageAssemblyError, LanguageRequestOptions, Message, MessageContent,
 };
 use rsi_media_protocol::{MediaDescriptor, MediaKind};
 use rsi_tools_protocol::{ToolContent, ToolResult};
@@ -994,13 +993,16 @@ impl ContextFold {
         Ok(())
     }
 
-    fn admit_message(&mut self, bytes: usize) -> Result<()> {
+    fn admit_message(&mut self, message: &Message) -> Result<usize> {
+        let bytes = encoded_message_bytes(message)?;
         if self.retained_messages >= MAXIMUM_CONTEXT_MESSAGES
             || bytes > MAXIMUM_CONTEXT_BYTES.saturating_sub(self.retained_message_bytes)
         {
             return Err(ContextError::TooLarge);
         }
-        Ok(())
+        self.retained_messages += 1;
+        self.retained_message_bytes += bytes;
+        Ok(bytes)
     }
 
     /// Builds one provider-neutral Language request.
@@ -1026,16 +1028,6 @@ impl ContextFold {
     fn apply_body(&mut self, fact: &SessionFact) -> Result<()> {
         let body = fact.body();
         let seq = fact.seq();
-        if matches!(
-            body,
-            SessionFactBody::TurnAccepted { .. }
-                | SessionFactBody::MessageTurnAccepted { .. }
-                | SessionFactBody::ImageRequested { .. }
-        ) {
-            // Prompt admission can proceed only after an idle command has released its claim.
-            self.pending_models
-                .retain(|_, active| active.turn_id.is_some());
-        }
         match body {
             SessionFactBody::StepPrepared {
                 prompt: Some(prompt),
@@ -1047,11 +1039,11 @@ impl ContextFold {
                 self.set_step_prompt(&StepPrompt::default())?;
             }
             SessionFactBody::TurnAccepted { turn_id, .. } => {
-                self.insert_empty_turn(turn_id)?;
+                self.insert_turn(turn_id, None)?;
                 self.claim_input(turn_id, fact)?;
             }
             SessionFactBody::MessageTurnAccepted { turn_id, .. } => {
-                self.insert_empty_turn(turn_id)?;
+                self.insert_turn(turn_id, None)?;
             }
             SessionFactBody::InputMessageClaimed { turn_id, .. }
             | SessionFactBody::ToolContextsClaimed { turn_id, .. } => {
@@ -1067,7 +1059,7 @@ impl ContextFold {
             } => {
                 let message = Message::user_text(request.prompt())
                     .map_err(|error| ContextError::Invalid(error.to_string()))?;
-                self.insert_turn(turn_id, message)?;
+                self.insert_turn(turn_id, Some(message))?;
             }
             SessionFactBody::ManualCompaction {
                 effect_id, event, ..
@@ -1252,14 +1244,7 @@ impl ContextFold {
         {
             return Ok(());
         }
-        let mut assembler = LanguageAssembler::new();
-        for item in attempt.events() {
-            let (_, event) = item.map_err(|error| ContextError::Invalid(error.to_string()))?;
-            assembler
-                .push(&event)
-                .map_err(|error| ContextError::Invalid(error.to_string()))?;
-        }
-        match assembler.finish() {
+        match attempt.assemble() {
             Ok(output) => {
                 if output.finish_reason == rsi_ai_protocol::FinishReason::Cancelled {
                     self.observe_conversation_usage(
@@ -1346,65 +1331,39 @@ impl ContextFold {
         Ok(())
     }
 
-    fn insert_turn(&mut self, turn_id: &TurnId, message: Message) -> Result<()> {
-        if self.turn_index.contains_key(&self.turn_key(turn_id)) {
+    fn insert_turn(&mut self, turn_id: &TurnId, initial: Option<Message>) -> Result<()> {
+        let key = self.turn_key(turn_id);
+        if self.turn_index.contains_key(&key) {
             return Err(ContextError::Invalid(
                 "turn was accepted more than once".into(),
             ));
         }
-        let message_bytes = encoded_message_bytes(&message)?;
-        self.admit_message(message_bytes)?;
-        let retained_messages = self
-            .retained_messages
-            .checked_add(1)
-            .ok_or_else(|| ContextError::Invalid("context message count overflowed".into()))?;
-        let retained_message_bytes = self
-            .retained_message_bytes
-            .checked_add(message_bytes)
-            .ok_or_else(|| ContextError::Invalid("context byte count overflowed".into()))?;
         let index = self
             .base_ordinal
             .checked_add(self.turns.len())
             .ok_or_else(|| ContextError::Invalid("turn ordinal overflowed".into()))?;
+        let (messages, message_bytes) = match initial {
+            Some(message) => {
+                let bytes = self.admit_message(&message)?;
+                (vec![message], bytes)
+            }
+            None => (Vec::new(), 0),
+        };
+        // A new prompt implies that any prior idle command has released its claim.
+        self.pending_models
+            .retain(|_, active| active.turn_id.is_some());
         self.turns.push_back(ProjectedTurn {
-            id: self.turn_key(turn_id),
+            id: key.clone(),
             context_input_times: BTreeMap::new(),
             runtime_context: None,
             claimed: Vec::new(),
             claimed_bytes: 0,
-            messages: vec![message],
+            messages,
             message_bytes,
             terminal: false,
             batches: outcomes::Batches::new(),
         });
-        self.turn_index.insert(self.turn_key(turn_id), index);
-        self.retained_messages = retained_messages;
-        self.retained_message_bytes = retained_message_bytes;
-        Ok(())
-    }
-
-    fn insert_empty_turn(&mut self, turn_id: &TurnId) -> Result<()> {
-        if self.turn_index.contains_key(&self.turn_key(turn_id)) {
-            return Err(ContextError::Invalid(
-                "turn was accepted more than once".into(),
-            ));
-        }
-        let index = self
-            .base_ordinal
-            .checked_add(self.turns.len())
-            .ok_or_else(|| ContextError::Invalid("turn ordinal overflowed".into()))?;
-        self.turns.push_back(ProjectedTurn {
-            id: self.turn_key(turn_id),
-            context_input_times: BTreeMap::new(),
-            runtime_context: None,
-            claimed: Vec::new(),
-            claimed_bytes: 0,
-            messages: Vec::new(),
-            message_bytes: 0,
-            terminal: false,
-            batches: outcomes::Batches::new(),
-        });
-        self.turn_index.insert(self.turn_key(turn_id), index);
+        self.turn_index.insert(key, index);
         Ok(())
     }
 
@@ -1420,47 +1379,27 @@ impl ContextFold {
         message: Message,
         commit: impl FnOnce(&mut ProjectedTurn),
     ) -> Result<()> {
-        let index = self
-            .turn_index
-            .get(&self.turn_key(turn_id))
-            .copied()
-            .ok_or_else(|| ContextError::Invalid("Fact references an unknown turn".into()))?;
-        let message_bytes = encoded_message_bytes(&message)?;
-        self.admit_message(message_bytes)?;
-        let index = self.relative_index(index)?;
-        let retained_messages = self
-            .retained_messages
-            .checked_add(1)
-            .ok_or_else(|| ContextError::Invalid("context message count overflowed".into()))?;
-        let retained_message_bytes = self
-            .retained_message_bytes
-            .checked_add(message_bytes)
-            .ok_or_else(|| ContextError::Invalid("context byte count overflowed".into()))?;
-        let turn = self
-            .turns
-            .get_mut(index)
-            .ok_or_else(|| ContextError::Invalid("turn index is corrupt".into()))?;
-        turn.message_bytes = turn
-            .message_bytes
-            .checked_add(message_bytes)
-            .ok_or_else(|| ContextError::Invalid("context byte count overflowed".into()))?;
+        let index = self.turn_position(turn_id)?;
+        let bytes = self.admit_message(&message)?;
+        let turn = &mut self.turns[index];
+        turn.message_bytes += bytes;
         turn.messages.push(message);
         commit(turn);
-        self.retained_messages = retained_messages;
-        self.retained_message_bytes = retained_message_bytes;
         Ok(())
     }
 
     fn turn_mut(&mut self, turn_id: &TurnId) -> Result<&mut ProjectedTurn> {
-        let index = self
+        let index = self.turn_position(turn_id)?;
+        Ok(&mut self.turns[index])
+    }
+
+    fn turn_position(&self, turn_id: &TurnId) -> Result<usize> {
+        let absolute = self
             .turn_index
             .get(&self.turn_key(turn_id))
             .copied()
             .ok_or_else(|| ContextError::Invalid("Fact references an unknown turn".into()))?;
-        let index = self.relative_index(index)?;
-        self.turns
-            .get_mut(index)
-            .ok_or_else(|| ContextError::Invalid("turn index is corrupt".into()))
+        self.relative_index(absolute)
     }
 
     fn relative_index(&self, absolute: usize) -> Result<usize> {

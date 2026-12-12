@@ -53,9 +53,10 @@ Presentation-only layout and transcript view preferences live in browser-local
   default. In a narrower Chat, the toggle opens an overlay for that session
   only. Dismissal, switching sessions or views, and gaining room to dock
   clear the overlay in memory.
-- `rsi.transcript.view`: compact JSON `{ view, timing, replies }` for
-  presentation-only process folding preferences, written only when changed from
-  defaults. Interactive mode switches in browser windows coalesce writes via a
+- `rsi.transcript.view` contains only overrides of the local display defaults
+  for `view`, `timing`, `replies` and `usage`. Resetting all four removes the
+  key. Session readings and Turn totals remain in memory for the selection.
+  Interactive mode switches in browser windows coalesce writes via a
   `250 ms` write-behind timer flushed immediately on `pagehide` /
   `visibilitychange` (zero synchronous `localStorage` writes during active
   folding transitions).

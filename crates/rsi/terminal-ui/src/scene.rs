@@ -631,7 +631,7 @@ mod tests {
             builder
                 .push(
                     0,
-                    &LanguageEvent::ContentStarted {
+                    LanguageEvent::ContentStarted {
                         index: 0,
                         content: ContentStart::Text,
                     },
@@ -645,7 +645,7 @@ mod tests {
                 builder
                     .push(
                         revision,
-                        &LanguageEvent::ContentDelta {
+                        LanguageEvent::ContentDelta {
                             index: 0,
                             delta: ContentDelta::Text(text.into()),
                         },

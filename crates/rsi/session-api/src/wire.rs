@@ -379,22 +379,18 @@ impl Operation {
     #[allow(clippy::match_same_arms)]
     const fn version(self) -> u16 {
         match self {
-            Self::Cancel => 5,
+            Self::Cancel | Self::ModelObserve | Self::SurfaceObserve => 5,
             Self::Terminal | Self::TerminalOutput | Self::MessageStatus => 4,
             Self::Create => 12,
-            Self::SurfaceObserve
-            | Self::ModelObserve
-            | Self::ScheduledTasks
-            | Self::ScheduledTasksObserve => 4,
+            Self::ScheduledTasks | Self::ScheduledTasksObserve => 4,
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
             Self::History => 10,
-            Self::ListWorkflows => 3,
+            Self::ListWorkflows | Self::ConversationHistory => 3,
             Self::Submit => 8,
             Self::ReadMessage => 7,
             Self::ExecuteCommand | Self::Jobs | Self::MutateQueue | Self::Projections => 3,
             Self::Commands
-            | Self::ConversationHistory
             | Self::Purge
             | Self::PurgeStatus
             | Self::CancelWorkflow
@@ -753,6 +749,9 @@ mod setup_tests {
     }
     #[test]
     fn closed_review_operations_advertise_the_new_wire_version() {
+        assert_eq!(Operation::ConversationHistory.spec().id.version(), 3);
+        assert_eq!(Operation::ModelObserve.spec().id.version(), 5);
+        assert_eq!(Operation::SurfaceObserve.spec().id.version(), 5);
         assert_eq!(Operation::ListWorkflows.spec().id.version(), 3);
         for operation in [
             Operation::ReadWorkflow,

@@ -235,7 +235,7 @@ impl ModelLiveDecoder {
             return Err(invalid());
         }
         self.prefix
-            .append(&records, header.encoded_bytes)
+            .append(records, header.encoded_bytes)
             .map_err(|_| invalid())?;
         self.pages += 1;
         if self.pages != header.count {
@@ -290,7 +290,7 @@ mod tests {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -300,7 +300,7 @@ mod tests {
             builder
                 .push(
                     i,
-                    &LanguageEvent::ContentDelta {
+                    LanguageEvent::ContentDelta {
                         index: 0,
                         delta: ContentDelta::Text("界".repeat(30_000)),
                     },
@@ -319,12 +319,69 @@ mod tests {
     }
 
     #[test]
+    fn full_provider_replay_fits_live_pages_on_append_and_reconnect() {
+        use rsi_ai_protocol::{FinishReason, ProviderExtension};
+
+        let mut builder = ModelAttemptBuilder::new();
+        builder
+            .push(
+                0,
+                LanguageEvent::ContentStarted {
+                    index: 0,
+                    content: ContentStart::Text,
+                },
+            )
+            .unwrap();
+        builder
+            .push(1, LanguageEvent::ContentFinished { index: 0 })
+            .unwrap();
+        let mut value = ModelLiveSnapshot {
+            prefix: builder.prefix(),
+            ..snapshot()
+        };
+        let mut encoder = ModelLiveEncoder::default();
+        let mut decoder = ModelLiveDecoder::default();
+        let first = encoder.pages(&value).next().unwrap();
+        assert_eq!(decoder.push(first).unwrap().as_ref(), Some(&value));
+
+        let replay = ProviderExtension::new(
+            "fixture",
+            1,
+            serde_json::Value::String("x".repeat(256 * 1024 - 64)),
+        )
+        .unwrap();
+        let final_event = LanguageEvent::Finished {
+            reason: FinishReason::Stop,
+            replay: Some(replay),
+        };
+        assert!(serde_json::to_vec(&final_event).unwrap().len() > 256 * 1024);
+        builder.push(2, final_event).unwrap();
+        value.prefix = builder.prefix();
+        value.revision += 1;
+        for (mut tx, mut rx, offset) in [
+            (encoder, decoder, 2),
+            (ModelLiveEncoder::default(), ModelLiveDecoder::default(), 0),
+        ] {
+            let pages = tx.pages(&value).collect::<Vec<_>>();
+            assert!(pages.len() > 1);
+            for page in pages {
+                assert_eq!(page.offset, offset);
+                let last = page.index + 1 == page.count;
+                let bytes = serde_json::to_vec(&page).unwrap();
+                assert!(bytes.len() <= 256 * 1024);
+                let restored = rx.push(serde_json::from_slice(&bytes).unwrap()).unwrap();
+                assert_eq!(restored.as_ref(), last.then_some(&value));
+            }
+        }
+    }
+
+    #[test]
     fn delta_pages_are_linear_resumable_and_reject_rewrites() {
         let mut builder = ModelAttemptBuilder::new();
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: ContentStart::Text,
                 },
@@ -338,7 +395,7 @@ mod tests {
             builder
                 .push(
                     revision,
-                    &LanguageEvent::ContentDelta {
+                    LanguageEvent::ContentDelta {
                         index: 0,
                         delta: ContentDelta::Text("界🦀".repeat(1_000)),
                     },

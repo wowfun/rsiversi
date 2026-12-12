@@ -408,10 +408,14 @@ Store retries, and resident installation even when the caller stops waiting.
 Tool callers additionally bind an active, started Tool effect. Its ToolIntent
 names a completed Conversation model effect in the same Turn and must match
 that response's exact call identity, name and arguments. Kernel retains only
-that latest response's Tool proofs: at most 256 calls, 32 MiB aggregate source
-arguments and 4 MiB per call, with shared 64 KiB fragments during assembly.
-Completed arguments retain only a SHA-256 fingerprint of typed JSON equality;
-these fingerprints are recomputed during recovery and never persisted.
+the latest response's outstanding calls by call ID. Only a settled ToolCalls
+response supplies these proofs. It admits at most 256 calls, 32 MiB aggregate
+output and 4 MiB of arguments per call. Assembly borrows packed Tool argument
+runs and discards the working text when each block closes. Completed arguments
+retain only a SHA-256 fingerprint of typed JSON equality. Recovery rebuilds
+the proofs from the same settlement. Neither proofs nor partial arguments have
+a separate durable record. Consumption removes the call, and supersession
+releases the entire outstanding set.
 Model effect IDs cannot be reused within a Turn. Their bounded set is charged
 by the existing maximum-provider-attempt count and rebuilt during recovery.
 The caller captures the source request's actual model and effective effort.

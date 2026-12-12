@@ -2105,7 +2105,7 @@ async fn capacity_limited_model_attempt_progresses_with_minimum_observation_and_
     builder
         .push(
             0,
-            &LanguageEvent::ContentStarted {
+            LanguageEvent::ContentStarted {
                 index: 0,
                 content: ContentStart::Text,
             },
@@ -2115,11 +2115,11 @@ async fn capacity_limited_model_attempt_progresses_with_minimum_observation_and_
         index: 0,
         delta: ContentDelta::Text("x".repeat(64 * 1024)),
     };
-    while builder.push(0, &delta).is_ok() {}
+    while builder.push(0, delta.clone()).is_ok() {}
     builder
         .push(
             0,
-            &LanguageEvent::Finished {
+            LanguageEvent::Finished {
                 reason: rsi_ai_protocol::FinishReason::MaxTokens,
                 replay: None,
             },

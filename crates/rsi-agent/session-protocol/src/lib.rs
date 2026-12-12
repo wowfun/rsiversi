@@ -44,7 +44,7 @@ mod queue;
 pub use model_attempt::{
     MAXIMUM_MODEL_ATTEMPT_BYTES, MODEL_ATTEMPT_TERMINAL_RESERVE, ModelAttemptBuilder,
     ModelAttemptLog, ModelAttemptPrefix, ModelEventCursor, ModelLiveRecord, ModelPrefixDecoder,
-    ModelStreamRecord, ScheduledModelRetry, with_trusted_durable_decode,
+    ModelStreamRecord, ScheduledModelRetry,
 };
 pub use queue::*;
 mod program;

@@ -48,7 +48,7 @@ try {
   const cards = page.getByRole('region', {name:'Presented files'});
   await waitUntil(() => isSessionSettled(page, sessionId), 'settled turn',live ? 180_000 : 30_000);
   const history = async () => {
-    const {status,body} = await rsiApi(page, protocols.session, 'session','conversation-history',2,'read',
+    const {status,body} = await rsiApi(page, protocols.session, 'session','conversation-history',3,'read',
       {target:sessionId, input:{before:null,limit:32,include_inherited:false}});
     assert.equal(status,200);
     const tool = body.body.entries.find(entry => entry.tool_name === 'present' && entry.tool_result);

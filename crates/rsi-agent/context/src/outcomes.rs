@@ -675,7 +675,7 @@ mod tests {
         )
         .unwrap();
         let turn = TurnId::new("turn").unwrap();
-        fold.insert_turn(&turn, Message::user_text("work").unwrap())
+        fold.insert_turn(&turn, Some(Message::user_text("work").unwrap()))
             .unwrap();
         (fold, turn)
     }
@@ -895,6 +895,31 @@ mod tests {
             fold.push_turn_message(turn, Message::user_text("more").unwrap())
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn initial_and_deferred_messages_charge_once_and_failed_admission_is_inert() {
+        let (mut fold, first) = fold();
+        let second = TurnId::new("second").unwrap();
+        let message = Message::user_text("work").unwrap();
+        let bytes = fold.retained_message_bytes;
+        assert_eq!(fold.retained_messages, 1);
+        fold.insert_turn(&second, None).unwrap();
+        assert_eq!(fold.retained_message_bytes, bytes);
+        assert!(fold.insert_turn(&first, Some(message.clone())).is_err());
+        fold.push_turn_message(&second, message.clone()).unwrap();
+        assert_eq!(fold.retained_message_bytes, 2 * bytes);
+        assert_eq!(fold.retained_messages, 2);
+        assert_eq!(fold.turn_mut(&second).unwrap().message_bytes, bytes);
+        full(&mut fold, &first);
+        let before = fold.retained_message_bytes;
+        let third = TurnId::new("third").unwrap();
+        assert!(fold.insert_turn(&third, Some(message.clone())).is_err());
+        assert!(fold.push_turn_message(&second, message).is_err());
+        assert_eq!(fold.turns.len(), 2);
+        assert_eq!(fold.turn_mut(&second).unwrap().messages.len(), 1);
+        assert_eq!(fold.retained_messages, crate::MAXIMUM_CONTEXT_MESSAGES);
+        assert_eq!(fold.retained_message_bytes, before);
     }
 
     #[test]

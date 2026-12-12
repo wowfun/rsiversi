@@ -2460,10 +2460,7 @@ fn decode_logical_fact(
                 "indexed Fact length differs from its frame".into(),
             ));
         }
-        (
-            rsi_agent_session_protocol::with_trusted_durable_decode(|| decode_body(record.body))?,
-            true,
-        )
+        (decode_body(record.body)?, true)
     };
     let fact = if direct_frame {
         SessionFact::from_durable_parts(record.seq, record.ms, body, length)
@@ -2493,6 +2490,7 @@ fn is_conversation_relevant_body(body: &[u8]) -> bool {
         br#"{"type":"turn_accepted""#,
         br#"{"type":"message_turn_accepted""#,
         br#"{"type":"input_message_claimed""#,
+        br#"{"type":"model_started""#,
         br#"{"type":"model_attempt_settled""#,
         br#"{"type":"tool_intent""#,
         br#"{"type":"tool_result""#,

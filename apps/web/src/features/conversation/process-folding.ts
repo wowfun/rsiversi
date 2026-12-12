@@ -1,3 +1,4 @@
+import type { TokenCounts } from "../../models/usage.ts";
 import { localeStore, t } from "../../kernel/i18n.ts";
 import type {
   CollapseTiming,
@@ -36,6 +37,7 @@ export interface FoldingPolicy {
 }
 
 export type FoldedChatItem =
+  | {kind: "turn-usage"; key: string; turnNumber: number; tokens: TokenCounts}
   | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean}
   | {kind: "presented-files"; key: string; files: readonly PresentedFile[]}
   | {kind: "changed-files"; key: string; turnNumber: number; turnId: string}
@@ -211,9 +213,11 @@ export function projectFoldedChatItems(
   policy: FoldingPolicy,
   manualDisclosures: ReadonlyMap<string, boolean>,
   lastTurnRunning = false,
+  turnUsage?: (turnId: string) => TokenCounts | undefined,
 ): readonly FoldedChatItem[] {
   const locale = localeStore.getSnapshot();
-  const canCache = manualDisclosures.size === 0;
+  // Mutable observation state lives outside the memoized transcript.
+  const canCache = manualDisclosures.size === 0 && !turnUsage;
   const policyKey = canCache
     ? `${locale}\0${policy.viewMode}\0${policy.collapseTiming}\0${policy.foldedReplies}\0${Number(lastTurnRunning)}`
     : "";
@@ -296,6 +300,10 @@ export function projectFoldedChatItems(
       }
       const entry = turn.finalAssistantEntry;
       if (entry) items.push({kind:"entry", key:entry.id, turnNumber:turn.turnNumber, entry, showReasoning:false});
+    }
+    if (!running && turn.turnId && turnUsage) {
+      const tokens = turnUsage(turn.turnId);
+      if (tokens) items.push({kind:"turn-usage", key:`usage:${turn.turnId}`, turnNumber:turn.turnNumber, tokens});
     }
     if (!running && turn.presentedFiles && turn.turnId) {
       items.push({kind:"presented-files", key:`presented:${turn.turnId}`, files:turn.presentedFiles});

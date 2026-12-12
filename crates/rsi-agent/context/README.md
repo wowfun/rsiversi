@@ -1,5 +1,9 @@
 # rsi-agent-context
 
+Context restores a settled attempt through the Language assembler. It borrows
+whole runs of matching deltas and retains the same complete, partial and
+failed-output semantics as the original event stream.
+
 Manual compaction keeps the last complete interaction unit, active project
 instructions and incomplete tool batches. Earlier complete units, including
 the original user input, are eligible even in a short conversation.
@@ -208,6 +212,11 @@ fit. This is a feasibility lower bound, not a guarantee that one bounded summary
 will make an ordinary request fit. Source-count, quoted-byte and retry bounds can
 require multiple successful plans; each installed plan must strictly shrink the
 canonical view and remains replayable independently of current emission pressure.
+The context cursor owns summary validation. A positive `summary_installed`
+result attests to a valid natural stop, bounded nonempty summary text and
+installation against the exact selected view and effect. It collects visible
+text up to the plan limit in one pass. Only installation frames the summary
+as a developer message for the shrink check.
 
 A capacity retry
 halves selected canonical message bytes, choosing whole units oldest-first and
@@ -380,6 +389,12 @@ records the session binding and Fact cursor used by the executor. A well-formed 
 cached message text can affect the restored projection. Replay from canonical
 Facts regenerates it.
 
+Turn admission releases completed idle claims and installs a single source
+identity. A turn may begin with an image prompt or receive its first message
+later. Both paths account each retained message once, after checking the target
+and remaining aggregate capacity. A rejected message leaves the turn and
+aggregate totals unchanged.
+
 An accepted mailbox turn becomes checkpointable only after its first
 model-visible input has entered; Context never writes an empty turn that its
 restore boundary would reject.
@@ -481,7 +496,9 @@ length `C`. Opening a bare fold reserves `2H`; the standard `ModelContextState`
 also holds its own Header copy, making the opening peak `3H`. Applying a Fact
 temporarily raises the fold's credit to `3S + 8F`; a projection/request adds
 `4S + O` while retaining the fold,
-so it needs at least `5S + O` in an otherwise empty shared pool. Restore reserves
+so it needs at least `5S + O` in an otherwise empty shared pool. Both expanded
+and pruned requests apply the target's image policy before retaining the
+exact final request weight. Restore reserves
 `3C` for decoding in addition to the still-owned read buffer, existing cursor
 and newly opened fold. Independent states each own their wrapper Header.
 At the 64 MiB checkpoint bound, the read buffer and

@@ -28,9 +28,8 @@ use rsi_agent_turn_protocol::{
 };
 use rsi_ai_protocol::{
     DispatchStatus, ErrorKind, FinishReason, ImageAssembler, ImageCall, ImageCallContract,
-    ImageEvent, ImageRequest, LanguageAssembler, LanguageAssemblyError, LanguageCall,
-    LanguageCallContract, LanguageEvent, ModelRef, PreparedCallSnapshot, ToolCall as ModelToolCall,
-    ToolCallKind,
+    ImageEvent, ImageRequest, LanguageCall, LanguageCallContract, LanguageEvent, ModelRef,
+    PreparedCallSnapshot, ToolCall as ModelToolCall, ToolCallKind,
 };
 use rsi_approval_protocol::{
     Approval, ApprovalContract, ApprovalDecision, ApprovalError, ApprovalRequest, ApprovalSubject,
@@ -46,7 +45,7 @@ use rsi_tools_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -408,7 +407,7 @@ enum ModelAttempt {
     Output {
         effect: EffectId,
         settlement_seq: u64,
-        output: Box<rsi_ai_protocol::LanguageOutput>,
+        attempt: rsi_agent_session_protocol::ModelAttemptLog,
     },
     Incomplete,
     Retry(rsi_agent_session_protocol::ScheduledModelRetry),
@@ -467,7 +466,7 @@ struct ScannedTurn {
     completed_model_source: Option<EffectId>,
     conversation_source: Option<EffectId>,
     region_effect: Option<EffectId>,
-    pending_model_calls: BTreeMap<u32, (String, bool)>,
+    pending_model_calls: BTreeSet<String>,
     max_tokens: bool,
     request: ModelRequest,
     effects: Vec<ResumeEffect>,
@@ -630,22 +629,17 @@ fn scan_turn(
                         continue;
                     }
                     state.completed_model_source = Some(effect_id.clone());
-                    for item in attempt.events() {
-                        match item.map_err(|_| "invalid model attempt evidence")?.1 {
-                            LanguageEvent::ContentStarted {
-                                index,
-                                content: rsi_ai_protocol::ContentStart::ToolCall { id, .. },
-                            } => {
-                                state.pending_model_calls.insert(index, (id, false));
-                            }
-                            LanguageEvent::ContentFinished { index } => {
-                                if let Some((_, complete)) =
-                                    state.pending_model_calls.get_mut(&index)
-                                {
-                                    *complete = true;
-                                }
-                            }
-                            _ => {}
+                    for record in attempt.records() {
+                        if let rsi_agent_session_protocol::ModelStreamRecord::Event {
+                            e:
+                                LanguageEvent::ContentStarted {
+                                    content: rsi_ai_protocol::ContentStart::ToolCall { id, .. },
+                                    ..
+                                },
+                            ..
+                        } = record
+                        {
+                            state.pending_model_calls.insert(id.clone());
                         }
                     }
                 }
@@ -655,10 +649,7 @@ fn scan_turn(
                 source_model_effect_id,
             } if turn_id == claim.turn_id() => {
                 if state.completed_model_source.as_ref() != Some(source_model_effect_id)
-                    || !state
-                        .pending_model_calls
-                        .values()
-                        .any(|(_, complete)| *complete)
+                    || state.pending_model_calls.is_empty()
                 {
                     return Err("Tool supersession lacks its completed model source");
                 }
@@ -671,9 +662,7 @@ fn scan_turn(
                 origin: rsi_agent_session_protocol::ToolOrigin::Model { .. },
                 ..
             } if turn_id == claim.turn_id() => {
-                state
-                    .pending_model_calls
-                    .retain(|_, (id, _)| id != identity.call_id());
+                state.pending_model_calls.remove(identity.call_id());
                 state.completed_model_without_successor = true;
             }
             SessionFactBody::ToolIntent {
@@ -685,9 +674,7 @@ fn scan_turn(
             } if turn_id == claim.turn_id() => {
                 if matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. }) {
                     state.completed_model_without_successor = false;
-                    state
-                        .pending_model_calls
-                        .retain(|_, (id, _)| id != identity.call_id());
+                    state.pending_model_calls.remove(identity.call_id());
                 }
                 state.effects.push(ResumeEffect::Tool {
                     intent: Arc::clone(fact),

@@ -1,10 +1,8 @@
 //! Bounded source proofs; ordinary model prose never enters this state.
 
 use super::*;
-use rsi_agent_session_protocol::ModelSelection;
-use rsi_ai_protocol::{ContentDelta, ContentStart, LanguageEvent, ModelRef, ToolCallKind};
-
-const CHUNK_BYTES: usize = 64 * 1024;
+use rsi_agent_session_protocol::{ModelAttemptLog, ModelSelection};
+use rsi_ai_protocol::{ModelRef, ToolCallKind};
 
 #[derive(Clone)]
 pub(super) struct ToolSource {
@@ -12,60 +10,14 @@ pub(super) struct ToolSource {
     selection: Option<ModelSelection>,
     tools: Option<Arc<[String]>>,
     completed: bool,
-    bytes: usize,
-    calls: BTreeMap<u32, Arc<Call>>,
+    calls: BTreeMap<Arc<str>, Call>,
 }
 
 #[derive(Clone)]
 struct Call {
-    id: Arc<str>,
     name: Arc<str>,
-    kind: ToolCallKind,
-    arguments: Arguments,
-}
-
-#[derive(Clone)]
-enum Arguments {
-    Building {
-        chunks: Vec<ArgumentChunk>,
-        bytes: usize,
-    },
-    // Invalid model JSON is still valid stream evidence, but cannot authorize a Tool.
-    Complete(Option<[u8; 32]>),
-    Consumed,
-}
-
-// Each snapshot owns a visible prefix length; only bytes beyond it may be appended.
-#[derive(Clone)]
-struct ArgumentChunk {
-    data: Arc<Mutex<Vec<u8>>>,
-    len: usize,
-}
-impl ArgumentChunk {
-    fn new() -> Self {
-        Self {
-            data: Arc::new(Mutex::new(Vec::new())),
-            len: 0,
-        }
-    }
-    fn append(&mut self, remaining: &[u8]) -> usize {
-        let length = remaining.len().min(CHUNK_BYTES - self.len);
-        let mut data = self
-            .data
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if data.len() == self.len {
-            data.extend_from_slice(&remaining[..length]);
-        } else {
-            // Another speculative branch already appended here. Preserve our prefix.
-            let mut branch = data[..self.len].to_vec();
-            branch.extend_from_slice(&remaining[..length]);
-            drop(data);
-            self.data = Arc::new(Mutex::new(branch));
-        }
-        self.len += length;
-        length
-    }
+    // Malformed model JSON can be superseded but cannot authorize any call.
+    arguments: Option<[u8; 32]>,
 }
 
 // This fingerprint is never persisted. Both admission and recovery recompute it
@@ -115,7 +67,6 @@ impl ToolSource {
             selection,
             tools,
             completed: false,
-            bytes: 0,
             calls: BTreeMap::new(),
         })
     }
@@ -124,122 +75,29 @@ impl ToolSource {
         self.tools.as_ref()
     }
 
-    pub(super) fn observe_shared(source: &mut Arc<Self>, event: &LanguageEvent) -> TurnResult<()> {
-        let changes_source = match event {
-            LanguageEvent::ContentStarted {
-                content: ContentStart::ToolCall { .. },
-                ..
+    /// Only the matching, validated `ToolCalls` settlement can reach this transition.
+    pub(super) fn settle(&mut self, attempt: &ModelAttemptLog) -> TurnResult<()> {
+        let mut calls = BTreeMap::new();
+        for call in attempt
+            .tool_calls()
+            .map_err(|error| invalid(&error.to_string()))?
+        {
+            let value = match call.kind {
+                ToolCallKind::Function => {
+                    rsi_tools_protocol::parse_tool_arguments(&call.arguments).ok()
+                }
+                ToolCallKind::Freeform => Some(serde_json::Value::String(call.arguments)),
+            };
+            let proof = Call {
+                name: Arc::from(call.name),
+                arguments: value.as_ref().map(argument_digest),
+            };
+            if calls.insert(Arc::from(call.id), proof).is_some() {
+                return Err(invalid("duplicate call ID"));
             }
-            | LanguageEvent::ContentDelta {
-                delta: ContentDelta::ToolArguments(_),
-                ..
-            }
-            | LanguageEvent::Finished { .. } => true,
-            LanguageEvent::ContentFinished { index } => source.calls.contains_key(index),
-            _ => false,
-        };
-        if changes_source {
-            Arc::make_mut(source).observe(event)?;
         }
-        Ok(())
-    }
-
-    pub(super) fn observe(&mut self, event: &LanguageEvent) -> TurnResult<()> {
-        match event {
-            LanguageEvent::ContentStarted {
-                index,
-                content: ContentStart::ToolCall { id, name, kind },
-            } => {
-                if self.completed
-                    || self.calls.len() == rsi_ai_protocol::MAX_CONTENT_BLOCKS
-                    || self.calls.contains_key(index)
-                    || self.calls.values().any(|call| call.id.as_ref() == id)
-                {
-                    return Err(invalid("duplicate or excessive call"));
-                }
-                self.calls.insert(
-                    *index,
-                    Arc::new(Call {
-                        id: Arc::from(id.as_str()),
-                        name: Arc::from(name.as_str()),
-                        kind: *kind,
-                        arguments: Arguments::Building {
-                            chunks: Vec::new(),
-                            bytes: 0,
-                        },
-                    }),
-                );
-            }
-            LanguageEvent::ContentDelta {
-                index,
-                delta: ContentDelta::ToolArguments(delta),
-            } => {
-                let call = self
-                    .calls
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("arguments have no call"))?;
-                let call = Arc::make_mut(call);
-                let Arguments::Building { chunks, bytes } = &mut call.arguments else {
-                    return Err(invalid("arguments follow call completion"));
-                };
-                self.bytes = self
-                    .bytes
-                    .checked_add(delta.len())
-                    .ok_or_else(|| invalid("argument size overflow"))?;
-                *bytes = bytes
-                    .checked_add(delta.len())
-                    .ok_or_else(|| invalid("argument size overflow"))?;
-                if self.bytes > rsi_ai_protocol::MAX_LANGUAGE_OUTPUT_BYTES
-                    || *bytes > rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES
-                {
-                    return Err(invalid("argument byte budget exceeded"));
-                }
-                let mut remaining = delta.as_bytes();
-                while !remaining.is_empty() {
-                    if chunks.last().is_none_or(|chunk| chunk.len == CHUNK_BYTES) {
-                        chunks.push(ArgumentChunk::new());
-                    }
-                    let length = chunks.last_mut().expect("chunk inserted").append(remaining);
-                    remaining = &remaining[length..];
-                }
-            }
-            LanguageEvent::ContentFinished { index } => {
-                if let Some(call) = self.calls.get_mut(index) {
-                    let call = Arc::make_mut(call);
-                    let Arguments::Building { chunks, bytes } = &call.arguments else {
-                        return Err(invalid("duplicate call completion"));
-                    };
-                    let mut raw = Vec::with_capacity(*bytes);
-                    for chunk in chunks {
-                        let data = chunk
-                            .data
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        raw.extend_from_slice(&data[..chunk.len]);
-                    }
-                    let text =
-                        String::from_utf8(raw).map_err(|_| invalid("invalid argument UTF-8"))?;
-                    let arguments = match call.kind {
-                        ToolCallKind::Function => {
-                            rsi_tools_protocol::parse_tool_arguments(&text).ok()
-                        }
-                        ToolCallKind::Freeform => Some(serde_json::Value::String(text)),
-                    };
-                    call.arguments = Arguments::Complete(arguments.as_ref().map(argument_digest));
-                }
-            }
-            LanguageEvent::Finished { reason, .. } => {
-                if self
-                    .calls
-                    .values()
-                    .any(|call| matches!(call.arguments, Arguments::Building { .. }))
-                {
-                    return Err(invalid("model finished with an open call"));
-                }
-                self.completed = matches!(reason, rsi_ai_protocol::FinishReason::ToolCalls);
-            }
-            _ => {}
-        }
+        self.calls = calls;
+        self.completed = true;
         Ok(())
     }
 
@@ -248,23 +106,14 @@ impl ToolSource {
     }
 
     pub(super) fn pending_source(&self) -> Option<&EffectId> {
-        (self.completed
-            && self
-                .calls
-                .values()
-                .any(|call| matches!(call.arguments, Arguments::Complete(_))))
-        .then_some(&self.effect_id)
+        (self.completed && !self.calls.is_empty()).then_some(&self.effect_id)
     }
 
     pub(super) fn supersede(&mut self, source: &EffectId) -> TurnResult<()> {
         if self.pending_source() != Some(source) {
             return Err(invalid("supersession has no outstanding completed source"));
         }
-        for call in self.calls.values_mut() {
-            if matches!(call.arguments, Arguments::Complete(_)) {
-                Arc::make_mut(call).arguments = Arguments::Consumed;
-            }
-        }
+        self.calls.clear();
         Ok(())
     }
 
@@ -305,17 +154,16 @@ impl ToolSource {
         }
         let call = self
             .calls
-            .values_mut()
-            .find(|call| call.id.as_ref() == id)
-            .ok_or_else(|| invalid("call ID does not occur in source"))?;
+            .get(id)
+            .ok_or_else(|| invalid("call is absent or already consumed"))?;
         if call.name.as_ref() != name
-            || !matches!(&call.arguments, Arguments::Complete(Some(actual)) if *actual == argument_digest(arguments))
+            || call
+                .arguments
+                .is_none_or(|expected| expected != argument_digest(arguments))
         {
-            return Err(invalid(
-                "call name or arguments disagree, or call was already consumed",
-            ));
+            return Err(invalid("call name or arguments disagree"));
         }
-        Arc::make_mut(call).arguments = Arguments::Consumed;
+        self.calls.remove(id);
         Ok(())
     }
 }
@@ -340,7 +188,9 @@ pub(super) fn validate_caller(turn: &TurnControl, caller: &AgentCallerAuthority)
 pub(super) mod tests {
     use super::*;
 
-    pub(crate) fn source(calls: &[(&str, &str)]) -> ToolSource {
+    use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
+
+    fn prepared_source() -> ToolSource {
         let high = rsi_ai_protocol::ReasoningEffortId::new("high").unwrap();
         let profile = rsi_ai_protocol::LanguageProfile::new(
             100_000,
@@ -371,37 +221,52 @@ pub(super) mod tests {
                 rsi_ai_protocol::PreparedLanguageSettings::new(profile, None).unwrap(),
             ),
         };
-        let mut source =
-            ToolSource::new(EffectId::new("source-model").unwrap(), &snapshot, None).unwrap();
-        for (index, (id, name)) in calls.iter().enumerate() {
-            let index = u32::try_from(index).unwrap();
-            source
-                .observe(&LanguageEvent::ContentStarted {
-                    index,
-                    content: ContentStart::ToolCall {
-                        id: (*id).into(),
-                        name: (*name).into(),
-                        kind: ToolCallKind::Function,
-                    },
-                })
-                .unwrap();
-            source
-                .observe(&LanguageEvent::ContentDelta {
-                    index,
-                    delta: ContentDelta::ToolArguments("{}".into()),
-                })
-                .unwrap();
-            source
-                .observe(&LanguageEvent::ContentFinished { index })
-                .unwrap();
+        ToolSource::new(EffectId::new("source-model").unwrap(), &snapshot, None).unwrap()
+    }
+
+    fn tool(index: u32, id: &str, name: &str, kind: ToolCallKind) -> LanguageEvent {
+        LanguageEvent::ContentStarted {
+            index,
+            content: ContentStart::ToolCall {
+                id: id.to_string(),
+                name: name.to_string(),
+                kind,
+            },
         }
-        source
-            .observe(&LanguageEvent::Finished {
-                reason: rsi_ai_protocol::FinishReason::ToolCalls,
-                replay: None,
-            })
-            .unwrap();
-        source
+    }
+
+    fn delta(index: u32, text: &str) -> LanguageEvent {
+        LanguageEvent::ContentDelta {
+            index,
+            delta: ContentDelta::ToolArguments(text.to_string()),
+        }
+    }
+
+    fn settle(events: impl IntoIterator<Item = LanguageEvent>) -> TurnResult<ToolSource> {
+        let end = LanguageEvent::Finished {
+            reason: FinishReason::ToolCalls,
+            replay: None,
+        };
+        let attempt = ModelAttemptLog::from_events(
+            events.into_iter().chain([end]).map(|event| (1, event)),
+            true,
+        )
+        .unwrap();
+        let mut source = prepared_source();
+        source.settle(&attempt)?;
+        Ok(source)
+    }
+
+    pub(crate) fn source(calls: &[(&str, &str)]) -> ToolSource {
+        settle(calls.iter().enumerate().flat_map(|(index, (id, name))| {
+            let index = u32::try_from(index).unwrap();
+            [
+                tool(index, id, name, ToolCallKind::Function),
+                delta(index, "{}"),
+                LanguageEvent::ContentFinished { index },
+            ]
+        }))
+        .unwrap()
     }
 
     pub(crate) fn selected_source(calls: &[(&str, &str)], names: &[&str]) -> ToolSource {
@@ -498,7 +363,7 @@ pub(super) mod tests {
             .consume(&effect, "first", "read", &serde_json::json!({}))
             .unwrap();
         // Invalid model arguments can be superseded without preparing a Tool.
-        Arc::make_mut(remaining.calls.get_mut(&1).unwrap()).arguments = Arguments::Complete(None);
+        remaining.calls.get_mut("second").unwrap().arguments = None;
         assert!(
             remaining
                 .reject(
@@ -557,140 +422,90 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn simultaneous_speculative_appends_preserve_both_branches() {
-        let mut base = ArgumentChunk::new();
-        base.append(b"prefix");
-        let gate = Arc::new(std::sync::Barrier::new(3));
-        let threads: Vec<_> = [b"-first".as_slice(), b"-second".as_slice()]
-            .into_iter()
-            .map(|suffix| {
-                let mut branch = base.clone();
-                let gate = gate.clone();
-                std::thread::spawn(move || {
-                    gate.wait();
-                    branch.append(suffix);
-                    let data = branch.data.lock().unwrap();
-                    assert_eq!(&data[..branch.len], [b"prefix".as_slice(), suffix].concat());
-                })
-            })
-            .collect();
-        gate.wait();
-        for thread in threads {
-            thread.join().unwrap();
-        }
-        assert_eq!(&base.data.lock().unwrap()[..base.len], b"prefix");
-    }
-
-    #[test]
-    fn speculative_chunk_prefixes_are_isolated_and_divergent_writes_do_not_overwrite() {
-        let mut original = ArgumentChunk::new();
-        original.append(b"prefix");
-        let mut first = original.clone();
-        first.append(b"-first");
-        assert!(Arc::ptr_eq(&original.data, &first.data));
-        let mut second = original.clone();
-        second.append(b"-second");
-        assert!(!Arc::ptr_eq(&first.data, &second.data));
-        for (chunk, expected) in [
-            (&original, &b"prefix"[..]),
-            (&first, &b"prefix-first"[..]),
-            (&second, &b"prefix-second"[..]),
-        ] {
-            let data = chunk.data.lock().unwrap();
-            assert_eq!(&data[..chunk.len], expected);
-            assert!(data.len() <= CHUNK_BYTES);
-        }
-        let mut source = Arc::new(source(&[("call-first", "tool_first")]));
-        let previous = Arc::clone(&source);
-        for event in [
-            LanguageEvent::ContentDelta {
-                index: 20,
-                delta: ContentDelta::Text("text".into()),
+    fn interleaved_packed_calls_share_no_mutable_state_between_consumers() {
+        let big = "字".repeat(50_000);
+        let source = settle([
+            tool(0, "first", "read", ToolCallKind::Function),
+            LanguageEvent::ContentStarted {
+                index: 1,
+                content: ContentStart::Text,
             },
+            tool(2, "second", "plan", ToolCallKind::Freeform),
+            delta(0, r#"{"v":"#),
+            delta(2, &big),
             LanguageEvent::ContentDelta {
-                index: 20,
-                delta: ContentDelta::Reasoning("thinking".into()),
+                index: 1,
+                delta: ContentDelta::Text("ignored".into()),
             },
-            LanguageEvent::ContentFinished { index: 20 },
-        ] {
-            ToolSource::observe_shared(&mut source, &event).unwrap();
-            assert!(Arc::ptr_eq(&source, &previous));
-        }
-    }
-
-    #[test]
-    fn argument_chunks_preserve_speculative_copy_and_bound_fragment_growth() {
-        let mut source = source(&[]);
-        source.completed = false;
-        source
-            .observe(&LanguageEvent::ContentStarted {
-                index: 0,
-                content: ContentStart::ToolCall {
-                    id: "call".into(),
-                    name: "tool".into(),
-                    kind: ToolCallKind::Freeform,
-                },
-            })
+            delta(2, "end"),
+            LanguageEvent::ContentFinished { index: 2 },
+            delta(0, "1}"),
+            LanguageEvent::ContentFinished { index: 0 },
+            LanguageEvent::ContentFinished { index: 1 },
+        ])
+        .unwrap();
+        let effect = source.effect_id.clone();
+        let mut left = source.clone();
+        let mut right = source.clone();
+        left.consume(&effect, "first", "read", &serde_json::json!({"v":1}))
             .unwrap();
-        let delta = "字".repeat(10_000);
-        for _ in 0..16 {
-            source
-                .observe(&LanguageEvent::ContentDelta {
-                    index: 0,
-                    delta: ContentDelta::ToolArguments(delta.clone()),
-                })
-                .unwrap();
-        }
-        let before = source.clone();
-        source
-            .observe(&LanguageEvent::ContentDelta {
-                index: 0,
-                delta: ContentDelta::ToolArguments("suffix".into()),
-            })
-            .unwrap();
-        if let Arguments::Building { chunks, .. } = &source.calls[&0].arguments {
-            let Arguments::Building {
-                chunks: previous, ..
-            } = &before.calls[&0].arguments
-            else {
-                unreachable!()
-            };
-            assert!(
-                Arc::ptr_eq(&chunks.last().unwrap().data, &previous.last().unwrap().data),
-                "appending must not copy the shared 64 KiB tail"
-            );
-        }
-        if let Arguments::Building { chunks, bytes } = &before.calls[&0].arguments {
-            assert_eq!(*bytes, delta.len() * 16);
-            assert_eq!(chunks.len(), bytes.div_ceil(CHUNK_BYTES));
-            assert!(chunks.iter().all(|chunk| chunk.len <= CHUNK_BYTES));
-        } else {
-            panic!("building source expected");
-        }
-        source
-            .observe(&LanguageEvent::ContentFinished { index: 0 })
-            .unwrap();
-        source
-            .observe(&LanguageEvent::Finished {
-                reason: rsi_ai_protocol::FinishReason::ToolCalls,
-                replay: None,
-            })
-            .unwrap();
-        let arguments = serde_json::Value::String(format!("{}suffix", delta.repeat(16)));
-        source
-            .consume(
-                &EffectId::new("source-model").unwrap(),
-                "call",
-                "tool",
-                &arguments,
+        right
+            .reject(
+                &effect,
+                "second",
+                "plan",
+                &serde_json::Value::String(big + "end"),
             )
             .unwrap();
+        assert_eq!(source.calls.len(), 2);
+        assert_eq!(left.calls.len(), 1);
+        assert!(left.calls.contains_key("second"));
+        assert_eq!(right.calls.len(), 1);
+        assert!(right.calls.contains_key("first"));
+        right.supersede(&effect).unwrap();
+        assert!(right.calls.is_empty());
     }
-}
 
-#[cfg(test)]
-mod digest_tests {
-    use super::*;
+    #[test]
+    fn duplicate_call_ids_and_an_oversized_closed_call_are_refused() {
+        assert!(
+            settle([
+                tool(0, "same", "one", ToolCallKind::Function),
+                LanguageEvent::ContentFinished { index: 0 },
+                tool(1, "same", "two", ToolCallKind::Function),
+                LanguageEvent::ContentFinished { index: 1 },
+            ])
+            .is_err()
+        );
+        let full = "a".repeat(rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES);
+        assert!(
+            settle([
+                tool(0, "call", "one", ToolCallKind::Freeform),
+                delta(0, &full),
+                delta(0, "a"),
+                LanguageEvent::ContentFinished { index: 0 },
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn an_unparseable_call_can_only_be_superseded() {
+        let mut source = settle([
+            tool(0, "call", "read", ToolCallKind::Function),
+            delta(0, r#"{"a":0,"a":1}"#),
+            LanguageEvent::ContentFinished { index: 0 },
+        ])
+        .unwrap();
+        let effect = source.effect_id.clone();
+        assert!(
+            source
+                .reject(&effect, "call", "read", &serde_json::json!({"a":1}))
+                .is_err()
+        );
+        source.supersede(&effect).unwrap();
+    }
+
     #[test]
     fn argument_fingerprint_ignores_nested_object_order_but_preserves_array_order() {
         let a: serde_json::Value =

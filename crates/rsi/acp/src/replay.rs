@@ -291,7 +291,7 @@ mod tests {
             builder
                 .push(
                     0,
-                    &LanguageEvent::ContentStarted {
+                    LanguageEvent::ContentStarted {
                         index: 0,
                         content: ContentStart::Reasoning,
                     },
@@ -300,19 +300,19 @@ mod tests {
             builder
                 .push(
                     1,
-                    &LanguageEvent::ContentDelta {
+                    LanguageEvent::ContentDelta {
                         index: 0,
                         delta: ContentDelta::Reasoning("private reasoning".into()),
                     },
                 )
                 .unwrap();
             builder
-                .push(2, &LanguageEvent::ContentFinished { index: 0 })
+                .push(2, LanguageEvent::ContentFinished { index: 0 })
                 .unwrap();
             builder
                 .push(
                     3,
-                    &LanguageEvent::ContentStarted {
+                    LanguageEvent::ContentStarted {
                         index: 1,
                         content: ContentStart::Text,
                     },
@@ -321,7 +321,7 @@ mod tests {
             builder
                 .push(
                     4,
-                    &LanguageEvent::ContentDelta {
+                    LanguageEvent::ContentDelta {
                         index: 1,
                         delta: ContentDelta::Text(part.into()),
                     },
@@ -356,12 +356,12 @@ mod tests {
                 delivery.live("session", &peer, &live).await.unwrap();
             }
             builder
-                .push(5, &LanguageEvent::ContentFinished { index: 1 })
+                .push(5, LanguageEvent::ContentFinished { index: 1 })
                 .unwrap();
             builder
                 .push(
                     6,
-                    &LanguageEvent::Finished {
+                    LanguageEvent::Finished {
                         reason: FinishReason::Stop,
                         replay: None,
                     },

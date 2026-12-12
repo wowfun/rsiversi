@@ -1,7 +1,8 @@
-import type { TeamSummary } from "../../models/session-observations.ts";
+import type { SessionMetrics } from "../../models/usage.ts";
+import type { TeamSummary, SessionPanelDetails } from "../../models/session-observations.ts";
 import { createSharedTasks } from "./shared-tasks.ts";
-import { createSessionActivity, type SubagentCatalog, type ActivitySlots } from "./session-activity.ts";
-import { sandboxLabels, t } from "../../kernel/i18n.ts";
+import { createSessionActivity, type ActivitySlots } from "./session-activity.ts";
+import { localeStore, sandboxLabels, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 import { TRANSCRIPT_VIEWS, type TranscriptViewMode } from "../../models/client-preferences.ts";
 import type { SandboxMode, WorkspaceLocation } from "../../models/session-store.ts";
@@ -16,22 +17,6 @@ export interface SessionPanelStorage {
   removeItem(key: string): void;
 }
 
-export interface SessionTelemetrySnapshot {
-  sessionId: string;
-  contextUsedTokens?: number;
-  contextWindowTokens?: number;
-  inputTokens?: number;
-  outputTokens?: number;
-  reasoningTokens?: number;
-  cachedInputTokens?: number;
-  attempts?: number;
-  runningTurns?: number;
-  subagents?: SubagentCatalog;
-  mcpServersTotal?: number;
-  mcpServersReady?: number;
-  mcpToolsCount?: number;
-}
-
 export interface SessionPanelViewData {
   sessionId: string | null;
   viewMode: "chat" | "trajectory";
@@ -40,7 +25,8 @@ export interface SessionPanelViewData {
   workspacePluginCount: number;
   activeSessionRunning: boolean;
   foldMode: TranscriptViewMode;
-  telemetry: SessionTelemetrySnapshot | null;
+  telemetry: SessionMetrics | null;
+  details?: SessionPanelDetails;
 }
 
 export function formatTokenCount(value: number): string {
@@ -168,6 +154,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   let lastStageWidth = 1200;
   let lastReadingWidth = 760;
   let foldButtons: HTMLButtonElement[] = [];
+  let locale = localeStore.getSnapshot();
   let lastData: SessionPanelViewData = {
     sessionId: null,
     viewMode: "chat",
@@ -205,7 +192,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   let board: TeamSummary | undefined;
   function showSharedTasks() {
     if (layoutMode !== "closed") sharedTasks.update(panel, lastData.sessionId,
-      teamSession === lastData.sessionId ? board : undefined, lastData.telemetry?.subagents);
+      teamSession === lastData.sessionId ? board : undefined, lastData.details?.subagents);
   }
   let activity: ReturnType<typeof createSessionActivity> | undefined;
   const releaseActivity = () => {
@@ -272,8 +259,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       contextMeterPill.hidden = true;
       if (contextMeterPill.childNodes.length) contextMeterPill.replaceChildren();
     }
-    const activeTurns = lastData.activeSessionRunning ? 1 : lastData.telemetry?.runningTurns ?? 0;
-    const subagents = lastData.telemetry?.subagents?.activeCount ?? 0;
+    const activeTurns = lastData.activeSessionRunning ? 1 : lastData.details?.runningTurns ?? 0;
+    const subagents = lastData.details?.subagents?.activeCount ?? 0;
     const totalActive = activeTurns + subagents;
     toggleBadge.hidden = totalActive === 0;
     toggleBadge.textContent = totalActive > 0 ? String(totalActive) : "";
@@ -294,7 +281,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       return;
     }
     foldButtons = [];
-    const agents = lastData.telemetry?.subagents;
+    const agents = lastData.details?.subagents;
     if (activeTurns || agents?.byParent.size) {
       if (!activity) {
         activity = createSessionActivity(doc, options.activitySlots ?? {}, options.onSelectSubagent, options.onInspectSubagent);
@@ -317,7 +304,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     heading.textContent = t("sessionPanel.title");
     const closeBtn = doc.createElement("button");
     closeBtn.type = "button";
-    closeBtn.className = "rsi-icon-btn";
+    closeBtn.className = "rsi-btn-ghost";
     closeBtn.dataset.action = "close-session-panel";
     closeBtn.setAttribute("aria-label", t("sessionPanel.hide"));
     closeBtn.append(icon(doc, "close"));
@@ -400,11 +387,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
       const stats = doc.createElement("div");
       stats.className = "rsi-context-breakdown";
-      const pairs: Array<[string, number | undefined]> = [
-        [t("sessionPanel.tokensInput"), lastData.telemetry?.inputTokens],
-        [t("sessionPanel.tokensOutput"), lastData.telemetry?.outputTokens],
-        [t("sessionPanel.tokensReasoning"), lastData.telemetry?.reasoningTokens],
-        [t("sessionPanel.tokensCached"), lastData.telemetry?.cachedInputTokens],
+      const tokens = lastData.telemetry?.tokens;
+      const pairs: Array<[string, number | null | undefined]> = [
+        [t("sessionPanel.tokensInput"), tokens?.input_tokens],
+        [t("sessionPanel.tokensOutput"), tokens?.output_tokens],
+        [t("sessionPanel.tokensReasoning"), tokens?.reasoning_tokens],
+        [t("sessionPanel.tokensCached"), tokens?.cache_read_tokens],
       ];
       for (const [label, count] of pairs) {
         if (typeof count !== "number" || count <= 0) continue;
@@ -423,7 +411,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     } else {
       const empty = doc.createElement("p");
       empty.className = "rsi-muted-note";
-      empty.textContent = t("sessionPanel.contextEmpty");
+      empty.textContent = t(lastData.telemetry?.incomplete ? "stats.incomplete" : "sessionPanel.contextEmpty");
       ctxSection.append(empty);
     }
     panel.insertBefore(ctxSection, activity?.element ?? null);
@@ -442,16 +430,16 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       ? `${t("sessionPanel.toolsActive")} · ${t("sessionPanel.pluginsCount", { count: lastData.workspacePluginCount })}`
       : t("sessionPanel.toolsActive");
     toolsSection.append(toolsLine);
-    const totalMcp = lastData.telemetry?.mcpServersTotal;
+    const totalMcp = lastData.details?.mcpServersTotal;
     if (totalMcp !== undefined) {
       const mcpLine = doc.createElement("p");
       mcpLine.className = "rsi-session-panel-note";
       mcpLine.dataset.mcpSummary = "true";
       mcpLine.textContent = totalMcp > 0
         ? t("sessionPanel.mcpReady", {
-          ready: lastData.telemetry?.mcpServersReady ?? 0,
+          ready: lastData.details?.mcpServersReady ?? 0,
           total: totalMcp,
-          tools: lastData.telemetry?.mcpToolsCount ?? 0,
+          tools: lastData.details?.mcpToolsCount ?? 0,
         })
         : t("sessionPanel.mcpNone");
       toolsSection.append(mcpLine);
@@ -559,12 +547,22 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       showSharedTasks();
     },
     update(data, stageWidth, readingWidth) {
-      const previousSession = lastData.sessionId;
+      const previous = lastData;
+      const previousMode = layoutMode;
+      const changedLocale = locale !== localeStore.getSnapshot();
+      locale = localeStore.getSnapshot();
       lastData = data;
       lastStageWidth = stageWidth > 0 ? stageWidth : lastStageWidth;
       lastReadingWidth = readingWidth > 0 ? readingWidth : lastReadingWidth;
-      applyLayout(previousSession);
-      renderPanelBody();
+      applyLayout(previous.sessionId);
+      if (previousMode !== layoutMode || changedLocale || previous.sessionId !== data.sessionId ||
+          previous.viewMode !== data.viewMode || previous.cwd !== data.cwd ||
+          previous.location.kind !== data.location.kind ||
+          (previous.location.kind === "ssh" && data.location.kind === "ssh" && previous.location.target !== data.location.target) ||
+          previous.workspacePluginCount !== data.workspacePluginCount ||
+          previous.activeSessionRunning !== data.activeSessionRunning ||
+          previous.foldMode !== data.foldMode || previous.telemetry !== data.telemetry ||
+          previous.details !== data.details) renderPanelBody();
     },
     dispose() {
       doc.removeEventListener("keydown", onKeyDown, true);

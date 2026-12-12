@@ -1295,7 +1295,7 @@ mod tests {
         builder
             .push(
                 0,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: rsi_ai_protocol::ContentStart::Text,
                 },
@@ -1304,7 +1304,7 @@ mod tests {
         builder
             .push(
                 100,
-                &LanguageEvent::ContentDelta {
+                LanguageEvent::ContentDelta {
                     index: 0,
                     delta: ContentDelta::Text("Answer body".into()),
                 },
@@ -1349,12 +1349,12 @@ mod tests {
                 .contains("Request ·")
         );
         builder
-            .push(250, &LanguageEvent::ContentFinished { index: 0 })
+            .push(250, LanguageEvent::ContentFinished { index: 0 })
             .unwrap();
         builder
             .push(
                 250,
-                &LanguageEvent::Finished {
+                LanguageEvent::Finished {
                     reason: rsi_ai_protocol::FinishReason::Stop,
                     replay: None,
                 },

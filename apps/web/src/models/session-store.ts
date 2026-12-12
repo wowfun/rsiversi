@@ -1,3 +1,4 @@
+import { TurnUsageWindow, isCount, readTokenCounts, type MetricsRead, type SessionMetrics, type TurnUsagePage } from "./usage.ts";
 import { completeWorkspacePaths } from "./workspace-files.ts";
 import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
@@ -27,8 +28,7 @@ import {
   type PermissionMode,
 } from "./setup-store.ts";
 import { Vt100Screen } from "../features/terminal/vt100.ts";
-import type { SubagentCatalog } from "../features/conversation/session-activity.ts";
-import type { SessionTelemetrySnapshot } from "../features/conversation/session-panel.ts";
+import type { SubagentCatalog, SessionPanelDetails } from "./session-observations.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
 type WorkspaceCoordinates = { path: string; location: WorkspaceLocation };
@@ -450,7 +450,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/60";
+export const SESSION_API = "rsi-session-api/61";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -499,6 +499,7 @@ interface ToolIntentSummary {
 
 function projectConversationFact(
   factWrapper: Record<string, unknown>,
+  turnUsage: TurnUsageWindow,
   toolIntentsByEffect: Map<string, ToolIntentSummary>,
 ): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; turnId?: string; messageId?: string; settledEffect?: string; entry?: ConversationEntry } {
   const seq = Number(factWrapper.seq ?? 0);
@@ -512,6 +513,7 @@ function projectConversationFact(
   let sawTurnAccepted = kind === "message_turn_accepted";
   let sawTurnTerminal = false;
 
+  if (turnId && kind !== "model_attempt_settled") turnUsage.observe(turnId, kind);
   if (kind === "turn_accepted") {
     sawTurnAccepted = true;
     if (typeof factBody.text === "string" && factBody.text.length > 0) {
@@ -553,9 +555,11 @@ function projectConversationFact(
         };
       }
     }
-  } else if (kind === "model_attempt_settled" && factBody.purpose === "conversation" && typeof factBody.effect_id === "string") {
-    settledEffect = factBody.effect_id;
-    const decoded = decodeSettledAttempt(factBody.attempt);
+  } else if (kind === "model_attempt_settled" && typeof factBody.effect_id === "string") {
+    const visible = factBody.purpose === "conversation";
+    if (visible) settledEffect = factBody.effect_id;
+    const decoded = decodeSettledAttempt(factBody.attempt, visible);
+    if (turnId) turnUsage.observe(turnId, kind, decoded.usage);
     if (decoded.text || decoded.reasoning) {
       entry = {
         id: `assistant-${settledEffect}`,
@@ -792,6 +796,7 @@ interface HistoryPageSnapshot {
   coordinates?: WorkspaceCoordinates;
   entries: Array<{ messageId?: string; entry: ConversationEntry }>;
   settledEffects: string[];
+  turnUsage?: TurnUsagePage;
   unmatchedToolIntents: Array<ToolIntentSummary & {effect_id:string}>;
   running: boolean;
   lastTerminalTurn?: string;
@@ -866,6 +871,10 @@ export class WorkbenchController {
   #localDrafts = new Map<string, SessionSummaryItem>();
   #workspaceRead?: Promise<void>;
   #attachedWorkspace?: WorkspaceCoordinates;
+  readonly #turnUsage = new TurnUsageWindow();
+
+  turnUsage(turn: string) { return this.#turnUsage.complete(turn); }
+
   #toolIntentsByEffect = new Map<string, ToolIntentSummary>();
   #stopInteractions?: () => void;
   #stopModel?: () => void;
@@ -1770,6 +1779,7 @@ export class WorkbenchController {
       this.#prefetchedHistory = undefined;
       clearTimeout(prefetched!.timer);
       page = prefetched!.resolvedPage;
+      this.#turnUsage.include(page.turnUsage);
       for (const effectId of page.settledEffects) reconciler.markDurableSettled(effectId);
       for (const item of page.entries) entries.push(item.entry);
       running = page.running;
@@ -1870,6 +1880,7 @@ export class WorkbenchController {
         page = await pagePromise;
         if (seq !== this.#selectionSeq) return;
         const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
+        this.#turnUsage.include(page.turnUsage);
         for (const effectId of page.settledEffects) reconciler.markDurableSettled(effectId);
         for (const item of page.entries) {
           entries.push(item.entry);
@@ -1983,7 +1994,7 @@ export class WorkbenchController {
           flushLiveEntries();
         };
         this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
-          `/api/v2/${SESSION_API}/session/model-observe/4/stream`,
+          `/api/v2/${SESSION_API}/session/model-observe/5/stream`,
           { target, input: null },
           {
             onItem: wrapper => {
@@ -2013,7 +2024,7 @@ export class WorkbenchController {
                 const fact = obs.fact as Record<string, unknown>;
                 if (typeof fact.seq !== "number" || fact.seq <= observedFactSeq) return;
                 observedFactSeq = fact.seq;
-                const signals = projectConversationFact(fact, this.#toolIntentsByEffect);
+                const signals = projectConversationFact(fact, this.#turnUsage, this.#toolIntentsByEffect);
                 if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
                     signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
                   void this.refreshInteractions(sessionId, seq);
@@ -2181,6 +2192,7 @@ export class WorkbenchController {
       body: {
         entries: WireEntry[];
         settled_effects?: string[];
+        turn_usage?: TurnUsagePage;
         unmatched_tool_intents?: HistoryPageSnapshot["unmatchedToolIntents"];
         running?: boolean;
         last_terminal_turn?: string;
@@ -2191,7 +2203,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/2/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/3/read`,
       {
         target: sessionId,
         input: {
@@ -2252,6 +2264,7 @@ export class WorkbenchController {
           ...(row.is_error && { isError: true }),
         } as ConversationEntry,
       })),
+      turnUsage: reply.body.turn_usage,
       settledEffects: Array.isArray(settled_effects) ? settled_effects : [],
       unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
       running: Boolean(running),
@@ -2295,6 +2308,7 @@ export class WorkbenchController {
       }
       const page = await this.#readHistoryPage(activeSessionId, earlierHistoryBefore, false, this.#attachAbort?.signal);
       if (selection !== this.#selectionSeq) return;
+      this.#turnUsage.include(page.turnUsage);
       const older: ConversationEntry[] = page.entries.map(item => item.entry);
       const intents = new Map(page.unmatchedToolIntents.map(intent => [intent.effect_id, intent]));
       this.store.setState(s => {
@@ -2660,27 +2674,34 @@ export class WorkbenchController {
     this.store.getSnapshot().draft.references.setState(list => list.filter(item => item !== ref));
   }
 
-  async readSessionTelemetry(sessionId: string, signal?: AbortSignal, includePanelDetails = true): Promise<SessionTelemetrySnapshot> {
-    const snapshot: SessionTelemetrySnapshot = { sessionId };
-    const [metricsRes, inspectRes, mcpRes] = await Promise.all([
+  async readSessionMetrics(sessionId: string, signal?: AbortSignal): Promise<SessionMetrics> {
+    const snapshot: SessionMetrics = { sessionId };
+    const metricsRes = await this.mux.call<{body?: MetricsRead}>(`/api/v2/${SESSION_API}/session/metrics/1/read`,
+      {target: sessionId, input: null}, signal).catch(() => null);
+    const metrics = metricsRes?.body;
+    if (metrics?.complete && metrics.summary) {
+      const {attempts, reported_attempts, failed_attempts, timing, tokens, last_context} = metrics.summary;
+      if (isCount(attempts)) {
+        snapshot.attempts = attempts;
+        if (isCount(failed_attempts) && failed_attempts <= attempts) snapshot.failedAttempts = failed_attempts;
+        if (attempts && attempts === reported_attempts) snapshot.tokens = readTokenCounts(tokens);
+      }
+      if (timing) snapshot.timing = timing;
+      if (last_context) {
+        snapshot.contextUsedTokens = last_context.input_tokens;
+        snapshot.contextWindowTokens = last_context.description?.profile?.context_window_tokens;
+      }
+    } else if (metrics?.complete === false) {
+      snapshot.incomplete = true;
+    }
+
+    return snapshot;
+  }
+
+  async readSessionPanelDetails(sessionId: string, signal?: AbortSignal): Promise<SessionPanelDetails> {
+    const snapshot: SessionPanelDetails = {};
+    const [inspectRes, mcpRes] = await Promise.all([
       this.mux.call<{
-        body?: {
-          summary?: {
-            attempts?: number;
-            tokens?: {
-              input_tokens?: number;
-              output_tokens?: number;
-              reasoning_tokens?: number;
-              cache_read_tokens?: number | null;
-            };
-            last_context?: {
-              input_tokens?: number;
-              description?: { profile?: { context_window_tokens?: number } };
-            } | null;
-          };
-        };
-      }>(`/api/v2/${SESSION_API}/session/metrics/1/read`, { target: sessionId, input: null }, signal).catch(() => null),
-      includePanelDetails ? this.mux.call<{
         body?: {
           active_turn_id: string | null;
           tree: {descendants: Array<{task_name: string; parent_session_id: string; status: {
@@ -2689,25 +2710,12 @@ export class WorkbenchController {
             has_waking_message: boolean; has_active_program: boolean;
           }}>};
         };
-      }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal).catch(() => null) : null,
-      includePanelDetails ? this.mux.call<{
+      }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal).catch(() => null),
+      this.mux.call<{
         servers: Array<{ ready: boolean; tools: Array<{selected: boolean}> }>;
-      }>(`/api/v2/${CONFIG_API}/mcp-configuration/status/1/read`, {}, signal).catch(() => null) : null,
+      }>(`/api/v2/${CONFIG_API}/mcp-configuration/status/1/read`, {}, signal).catch(() => null),
     ]);
 
-    const summary = metricsRes?.body?.summary;
-    if (summary) {
-      snapshot.attempts = summary.attempts;
-      snapshot.inputTokens = summary.tokens?.input_tokens;
-      snapshot.outputTokens = summary.tokens?.output_tokens;
-      snapshot.reasoningTokens = summary.tokens?.reasoning_tokens;
-      snapshot.cachedInputTokens = summary.tokens?.cache_read_tokens ?? undefined;
-      const lastCtx = summary.last_context;
-      if (lastCtx) {
-        snapshot.contextUsedTokens = lastCtx.input_tokens;
-        snapshot.contextWindowTokens = lastCtx.description?.profile?.context_window_tokens;
-      }
-    }
     const inspect = inspectRes?.body;
     if (inspect) {
       snapshot.runningTurns = inspect.active_turn_id ? 1 : 0;
@@ -3927,6 +3935,7 @@ export class WorkbenchController {
 
   #disposeSessionStreams(): void {
     this.#toolIntentsByEffect.clear();
+    this.#turnUsage.clear();
     this.#attachAbort?.abort();
     this.#attachAbort = undefined;
     this.#pendingStreamAttach?.cancel();

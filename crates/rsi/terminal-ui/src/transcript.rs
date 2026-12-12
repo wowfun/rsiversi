@@ -1346,7 +1346,7 @@ mod tests {
         builder
             .push(
                 5,
-                &LanguageEvent::ContentStarted {
+                LanguageEvent::ContentStarted {
                     index: 0,
                     content: rsi_ai_protocol::ContentStart::Reasoning,
                 },
@@ -1355,7 +1355,7 @@ mod tests {
         builder
             .push(
                 10,
-                &LanguageEvent::ContentDelta {
+                LanguageEvent::ContentDelta {
                     index: 0,
                     delta: ContentDelta::Reasoning("界🦀".into()),
                 },
@@ -1412,7 +1412,7 @@ mod tests {
         builder
             .push(
                 20,
-                &LanguageEvent::ContentDelta {
+                LanguageEvent::ContentDelta {
                     index: 0,
                     delta: ContentDelta::Reasoning(" next".into()),
                 },
@@ -1439,12 +1439,12 @@ mod tests {
         assert_eq!(restored_live.blocks[0].text(), "界🦀 next");
         assert!(restored_live.blocks[0].sources().is_empty());
         builder
-            .push(25, &LanguageEvent::ContentFinished { index: 0 })
+            .push(25, LanguageEvent::ContentFinished { index: 0 })
             .unwrap();
         builder
             .push(
                 30,
-                &LanguageEvent::Finished {
+                LanguageEvent::Finished {
                     reason: rsi_ai_protocol::FinishReason::MaxTokens,
                     replay: None,
                 },

@@ -442,11 +442,7 @@ pub(super) fn apply_model_body(
                 }
             ) {
                 if let Some(source) = &mut turn.tool_source {
-                    for item in attempt.events() {
-                        let (_, event) =
-                            item.map_err(|error| TurnError::Invalid(error.to_string()))?;
-                        tool_origin::ToolSource::observe_shared(source, &event)?;
-                    }
+                    Arc::make_mut(source).settle(attempt)?;
                 }
             } else {
                 turn.tool_source = None;

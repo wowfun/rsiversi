@@ -9,6 +9,54 @@ use rsi_sandbox::SandboxMode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+#[test]
+fn model_attempt_refusals_keep_the_prefix_and_distinguish_stream_from_capacity() {
+    use rsi_ai_protocol::{ContentDelta, ContentStart, ErrorPhase};
+    for (delta, capacity, kind, phase) in [
+        (
+            ContentDelta::Reasoning("wrong block".into()),
+            false,
+            ErrorKind::Protocol,
+            ErrorPhase::Stream,
+        ),
+        (
+            ContentDelta::Text("\x01".repeat(6 * 1024 * 1024)),
+            true,
+            ErrorKind::OutputValidation,
+            ErrorPhase::Assemble,
+        ),
+    ] {
+        let mut builder = rsi_agent_session_protocol::ModelAttemptBuilder::new();
+        let start = LanguageEvent::ContentStarted {
+            index: 0,
+            content: ContentStart::Text,
+        };
+        assert!(!driver::record_event(&mut builder, 0, Ok(start.clone())).unwrap());
+        assert!(builder.terminal().is_none());
+        let event = LanguageEvent::ContentDelta { index: 0, delta };
+        assert_eq!(
+            driver::record_event(&mut builder, 13, Ok(event)).unwrap(),
+            capacity
+        );
+        let log = builder.finish(true).unwrap();
+        let LanguageEvent::Failed { error, .. } = log.terminal() else {
+            panic!("missing failure")
+        };
+        assert_eq!(error.kind(), kind);
+        assert_eq!(error.phase(), phase);
+        assert_eq!(error.dispatch_status(), DispatchStatus::Dispatched);
+        assert_eq!(
+            error.provider_code(),
+            capacity.then_some("model_output.capacity")
+        );
+        let accepted = log
+            .events()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(accepted, [(0, start), (13, log.terminal().clone())]);
+    }
+}
+
 #[tokio::test]
 async fn parked_tool_lane_releases_admission_and_reacquires_before_resume() {
     let admission = Arc::new(Semaphore::new(1));

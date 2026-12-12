@@ -501,6 +501,53 @@ async fn compressed_model_events_reopen_and_reject_wrong_coordinates_or_damaged_
         page.facts[0].body(),
         SessionFactBody::ModelAttemptSettled { .. }
     ));
+    let window = store
+        .read_conversation_facts_before(
+            &id,
+            0,
+            128,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    let mut attempts = Vec::new();
+    for fact in &window.facts {
+        match fact.body() {
+            SessionFactBody::ModelStarted { effect_id, .. }
+            | SessionFactBody::ModelAttemptSettled { effect_id, .. } => {
+                attempts.push(effect_id.as_str())
+            }
+            SessionFactBody::ModelIntent { .. } => {
+                panic!("conversation materialized a preparation snapshot")
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(attempts, ["model-1", "model-1", "model-2", "model-2"]);
+    drop(store);
+
+    // A well-framed, re-compressed record can still assign arguments to a closed text block.
+    let mut invalid_run = raw_facts.clone();
+    let row = &mut invalid_run[settled_pos];
+    let altered = row
+        .json
+        .replacen(r#""k":"tool_args","i":2"#, r#""k":"tool_args","i":1"#, 1);
+    assert_ne!(row.json, altered);
+    assert_eq!(row.json.len(), altered.len());
+    row.json = altered;
+    log_tamper::rewrite_raw_records(
+        &path,
+        &db,
+        id.as_str(),
+        true,
+        invalid_run,
+        raw_controls.clone(),
+    );
+    let store = SqliteStore::open(&path).unwrap();
+    assert!(matches!(
+        store.read_facts(&id, after, 1, logical).await,
+        Err(StoreError::Corrupt(_))
+    ));
     drop(store);
 
     let mut damaged_facts = raw_facts.clone();

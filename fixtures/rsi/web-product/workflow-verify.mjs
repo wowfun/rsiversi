@@ -114,7 +114,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       await result.locator('summary').press('Enter');
       const output = result.locator('.rsi-tool-output');
       await output.waitFor();
-      const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 2, 'read',
+      const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 3, 'read',
         { target: members[index], input: { before: null, limit: 32, include_inherited: false } });
       assert.equal(history.status, 200);
       const rows = history.body.body.entries;

@@ -346,38 +346,25 @@ impl SemanticState {
     }
 }
 
-/// Validates provider truth shared by the executor and replay. Shrink is checked
-/// separately against the cursor's exact ordinary view, including summary framing.
-pub fn validate_summary_output(
-    plan: &ContextCompactionPlan,
-    output: &LanguageOutput,
-) -> Result<String> {
-    if output.finish_reason != FinishReason::Stop
-        || output
-            .content
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolCall(_)))
-    {
-        return Err(invalid("summary requires natural Stop without Tool calls"));
+/// Shrink is checked separately against the exact ordinary view including framing.
+fn summary_text(output: &LanguageOutput, limit: usize) -> Option<String> {
+    if output.finish_reason != FinishReason::Stop {
+        return None;
     }
-    let bytes = output
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.len()),
-            _ => None,
-        })
-        .try_fold(0_usize, usize::checked_add)
-        .ok_or_else(|| invalid("summary text length overflow"))?;
-    if bytes > plan.maximum_text_bytes as usize {
-        return Err(invalid("summary text exceeds its byte bound"));
+    let mut text = String::new();
+    for block in &output.content {
+        match block {
+            ContentBlock::Text { text: part } => {
+                if part.len() > limit - text.len() {
+                    return None;
+                }
+                text.push_str(part);
+            }
+            ContentBlock::ToolCall(_) => return None,
+            ContentBlock::Reasoning { .. } => {}
+        }
     }
-    let text = output.visible_text();
-    if text.trim().is_empty() || text.len() > plan.maximum_text_bytes as usize {
-        return Err(invalid("summary text is empty or exceeds its byte bound"));
-    }
-    summary_message(&text)?;
-    Ok(text)
+    (!text.trim().is_empty()).then_some(text)
 }
 
 fn summary_message(text: &str) -> Result<Message> {
@@ -535,9 +522,9 @@ impl ContextFold {
                 }
                 CheckpointContent::Plugin(message) => {
                     rsi_agent_session_protocol::PluginCheckpoint::validate_message(message)
-                        .map_err(|error| invalid(error.to_string()))?
+                        .map_err(|error| invalid(error.to_string()))?;
                 }
-                _ => {}
+                CheckpointContent::Native(_) => {}
             }
             if summary.sources.is_empty()
                 || summary.sources.len() > 1024
@@ -677,7 +664,7 @@ impl ContextFold {
         );
         self.ensure_usable()?;
         let mode = self.sync_pruning_latch(input_window, model)?;
-        let mut credit = self.projection_credit(options.encoded_weight())?;
+        let credit = self.projection_credit(options.encoded_weight())?;
         let limits = crate::emission_limits(self.retention_limits, &options)?;
         let projected = self.projected_turns_with(mode)?;
         let view = self.semantic_messages_from(&projected, false)?;
@@ -704,6 +691,16 @@ impl ContextFold {
         } else {
             return Err(ContextError::TooLarge);
         };
+        self.retain_request(messages, options, profile, credit)
+    }
+
+    fn retain_request(
+        &self,
+        messages: Vec<Message>,
+        options: LanguageRequestOptions,
+        profile: &LanguageProfile,
+        mut credit: crate::ContextCredit,
+    ) -> Result<LanguageRequest> {
         let request = crate::emission::project_tool_images(
             messages,
             options,
@@ -730,7 +727,7 @@ impl ContextFold {
         let mode = self
             .sync_pruning_latch(input_window, model)
             .map_err(Failure::Compaction)?;
-        let mut credit = self
+        let credit = self
             .projection_credit(options.encoded_weight())
             .map_err(Failure::Compaction)?;
         let has_region_intent = self
@@ -766,17 +763,10 @@ impl ContextFold {
             if expanded_view.len() <= limits.max_messages && expanded_bytes <= limits.max_bytes {
                 let messages = expanded_view.into_iter().map(Cow::into_owned).collect();
                 drop(expanded_turns);
-                let request = crate::emission::project_tool_images(
-                    messages,
-                    options,
-                    profile,
-                    self.retention_limits,
-                )
-                .map_err(Failure::Request)?;
-                credit
-                    .resize(request.encoded_weight())
-                    .map_err(Failure::Request)?;
-                return Ok(Prepared::Request(request.with_retention(credit)));
+                return self
+                    .retain_request(messages, options, profile, credit)
+                    .map(Prepared::Request)
+                    .map_err(Failure::Request);
             }
             drop(expanded_view);
             drop(expanded_turns);
@@ -814,13 +804,9 @@ impl ContextFold {
         }
         let messages = view.into_iter().map(Cow::into_owned).collect();
         drop(projected);
-        let request =
-            crate::emission::project_tool_images(messages, options, profile, self.retention_limits)
-                .map_err(Failure::Request)?;
-        credit
-            .resize(request.encoded_weight())
-            .map_err(Failure::Request)?;
-        Ok(Prepared::Request(request.with_retention(credit)))
+        self.retain_request(messages, options, profile, credit)
+            .map(Prepared::Request)
+            .map_err(Failure::Request)
     }
 
     pub(crate) fn plan_compaction(
@@ -1530,7 +1516,7 @@ impl ContextFold {
         let ModelPurpose::ContextCompaction(plan) = purpose else {
             return self.observe_conversation_usage(purpose, model, seq, output.usage);
         };
-        let Ok(text) = validate_summary_output(plan, output) else {
+        let Some(text) = summary_text(output, plan.maximum_text_bytes as usize) else {
             return Ok(());
         };
         self.install_summary(effect, plan, self.source_session().clone(), seq, text)
@@ -1790,6 +1776,31 @@ mod view_tests {
     use super::*;
     use rsi_agent_session_protocol::TurnId;
     use rsi_ai_protocol::MessageContent;
+
+    #[test]
+    fn summary_text_counts_visible_bytes_across_blocks_and_requires_a_natural_stop() {
+        let mut output = LanguageOutput {
+            content: vec![
+                ContentBlock::Text { text: " ".into() },
+                ContentBlock::Reasoning {
+                    text: "hidden".into(),
+                },
+            ],
+            finish_reason: FinishReason::Stop,
+            usage: None,
+            replay: None,
+            warnings: Vec::new(),
+            sources: Vec::new(),
+        };
+        assert_eq!(summary_text(&output, 4), None);
+        output
+            .content
+            .push(ContentBlock::Text { text: "字".into() });
+        assert_eq!(summary_text(&output, 3), None);
+        assert_eq!(summary_text(&output, 4).as_deref(), Some(" 字"));
+        output.finish_reason = FinishReason::MaxTokens;
+        assert_eq!(summary_text(&output, 4), None);
+    }
 
     #[test]
     fn ordered_remap_matches_scan_oracle_for_fragmented_selections() {

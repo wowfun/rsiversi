@@ -241,7 +241,7 @@ pub trait ModelContextCursor: fmt::Debug + Send + 'static {
             "selected context builder does not support plugin checkpoints",
         ))
     }
-    /// Reports whether the exact summary effect installed.
+    /// Confirms that a valid summary installed against this exact source view and effect.
     fn summary_installed(&self, _effect: &rsi_agent_session_protocol::EffectId) -> bool {
         false
     }

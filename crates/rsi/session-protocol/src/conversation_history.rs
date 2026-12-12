@@ -3,10 +3,11 @@
 use crate::SessionHistoryPage;
 use rsi_agent_session_protocol::{
     AgentMessageContent, EffectId, InputMessageSource, ModelEventPurpose, SessionFactBody,
-    ToolOrigin,
+    ToolOrigin, TurnId,
 };
+use rsi_ai_protocol::TokenUsage;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Visible transcript entry role.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -94,6 +95,36 @@ pub struct ConversationToolIntentView {
     pub historical_surface: Option<serde_json::Value>,
 }
 
+/// Evidence from one Turn within the scanned window, including invisible attempts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationTurnUsage {
+    /// The page includes the Turn's acceptance fact.
+    pub admitted: bool,
+    /// The page includes the terminal outcome.
+    pub terminal: bool,
+    /// Attempt starts in this window, including retries and compaction.
+    pub started: u64,
+    /// Attempt settlements in this window, even when usage is unavailable.
+    pub settled: u64,
+    /// Missing for no settlements, a missing report or an unrepresentable sum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<TokenUsage>,
+}
+
+impl ConversationTurnUsage {
+    fn settle(&mut self, usage: Option<TokenUsage>) {
+        self.tokens = if self.settled == 0 {
+            usage
+        } else {
+            self.tokens
+                .zip(usage)
+                .and_then(|(a, b)| rsi_conversation::sum_token_usage(a, b).ok())
+        };
+        self.settled += 1;
+    }
+}
+
 /// Server-derived conversation page with exact `(durable_seq, durable_control_seq)` watermarks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +145,9 @@ pub struct ConversationHistoryPage {
     /// Last terminal Turn observed within this scanned window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_terminal_turn: Option<String>,
+    /// Adjacent pages can contain different parts of one Turn.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub turn_usage: BTreeMap<TurnId, ConversationTurnUsage>,
     /// Settled conversation-purpose model effect IDs in this page for live reconciliation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settled_effects: Vec<String>,
@@ -209,6 +243,7 @@ fn project_facts(
     let mut entries = Vec::new();
     let mut settled_effects = Vec::new();
     let mut tool_intents = HashMap::new();
+    let mut turn_usage = BTreeMap::<TurnId, ConversationTurnUsage>::new();
     let mut running = false;
     let mut last_terminal_turn = None;
 
@@ -237,8 +272,10 @@ fn project_facts(
                         is_error: false,
                     });
                 }
+                turn_usage.entry(turn_id).or_default().admitted = true;
             }
-            SessionFactBody::MessageTurnAccepted { .. } => {
+            SessionFactBody::MessageTurnAccepted { turn_id, .. } => {
+                turn_usage.entry(turn_id).or_default().admitted = true;
                 running = true;
             }
             SessionFactBody::InputMessageClaimed {
@@ -289,34 +326,43 @@ fn project_facts(
                     }
                 }
             }
+            SessionFactBody::ModelStarted { turn_id, .. } => {
+                turn_usage.entry(turn_id).or_default().started += 1;
+            }
             SessionFactBody::ModelAttemptSettled {
                 turn_id,
                 effect_id,
                 attempt,
                 purpose,
-            } if purpose == ModelEventPurpose::Conversation => {
-                let effect_str = effect_id.as_str().to_owned();
-                settled_effects.push(effect_str.clone());
-                let (text, reasoning) = attempt.extract_visible_text_and_reasoning();
-                if !text.is_empty() || !reasoning.is_empty() {
-                    entries.push(ConversationEntryView {
-                        id: format!("assistant-{effect_str}"),
-                        role: ConversationEntryRole::Assistant,
-                        turn_id: Some(turn_id.as_str().to_owned()),
-                        effect_id: Some(effect_str),
-                        fact_seq: Some(seq),
-                        timestamp_ms: Some(ms),
-                        message_id: None,
-                        text,
-                        prompt_text: None,
-                        reasoning: (!reasoning.is_empty()).then_some(reasoning),
-                        tool_name: None,
-                        tool_result: None,
-                        subcall: None,
-                        historical_surface: None,
-                        is_error: false,
-                    });
+            } => {
+                if purpose == ModelEventPurpose::Conversation {
+                    let effect_str = effect_id.as_str().to_owned();
+                    settled_effects.push(effect_str.clone());
+                    let (text, reasoning) = attempt.extract_visible_text_and_reasoning();
+                    if !text.is_empty() || !reasoning.is_empty() {
+                        entries.push(ConversationEntryView {
+                            id: format!("assistant-{effect_str}"),
+                            role: ConversationEntryRole::Assistant,
+                            turn_id: Some(turn_id.as_str().to_owned()),
+                            effect_id: Some(effect_str),
+                            fact_seq: Some(seq),
+                            timestamp_ms: Some(ms),
+                            message_id: None,
+                            text,
+                            prompt_text: None,
+                            reasoning: (!reasoning.is_empty()).then_some(reasoning),
+                            tool_name: None,
+                            tool_result: None,
+                            subcall: None,
+                            historical_surface: None,
+                            is_error: false,
+                        });
+                    }
                 }
+                turn_usage
+                    .entry(turn_id)
+                    .or_default()
+                    .settle(attempt.usage());
             }
             SessionFactBody::ToolIntent {
                 effect_id,
@@ -372,6 +418,7 @@ fn project_facts(
             SessionFactBody::TurnTerminal { turn_id, .. } => {
                 running = false;
                 last_terminal_turn = Some(turn_id.as_str().to_owned());
+                turn_usage.entry(turn_id).or_default().terminal = true;
             }
             _ => {}
         }
@@ -397,6 +444,7 @@ fn project_facts(
         next_before_seq,
         running,
         last_terminal_turn,
+        turn_usage,
         settled_effects,
         unmatched_tool_intents,
         entries,
@@ -406,9 +454,112 @@ fn project_facts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_agent_session_protocol::{SessionFact, TurnId};
+    use rsi_agent_session_protocol::{ModelAttemptLog, SessionFact, TurnOutcome};
     use rsi_tools_protocol::{ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity};
     use serde_json::json;
+
+    #[test]
+    fn page_accounts_for_invisible_attempts_and_preserves_unknown_buckets() {
+        use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
+        let mut facts = Vec::new();
+        let turn_id = TurnId::new("turn").unwrap();
+        let mut push = |body| {
+            let seq = facts.len() as u64 + 1;
+            facts.push(SessionFact::new(seq, seq, body).unwrap());
+        };
+        push(
+            serde_json::from_value(json!({
+                "type":"turn_accepted","turn_id":"turn","text":"Count usage","model":null,
+                "reasoning_effort":null,"sandbox":"workspace-write","require_approval":false
+            }))
+            .unwrap(),
+        );
+        for (id, purpose, cached) in [
+            ("summary", ModelEventPurpose::ContextCompaction, None),
+            ("answer", ModelEventPurpose::Conversation, Some(7)),
+        ] {
+            let effect_id = EffectId::new(id).unwrap();
+            let usage = TokenUsage::new(10, 5, cached, None, Some(3)).unwrap();
+            let attempt = ModelAttemptLog::from_events(
+                [
+                    (
+                        0,
+                        LanguageEvent::ContentStarted {
+                            index: 0,
+                            content: ContentStart::Text,
+                        },
+                    ),
+                    (
+                        1,
+                        LanguageEvent::ContentDelta {
+                            index: 0,
+                            delta: ContentDelta::Text(id.into()),
+                        },
+                    ),
+                    (1, LanguageEvent::ContentFinished { index: 0 }),
+                    (1, LanguageEvent::Usage { usage }),
+                    (
+                        2,
+                        LanguageEvent::Finished {
+                            reason: FinishReason::Stop,
+                            replay: None,
+                        },
+                    ),
+                ],
+                true,
+            )
+            .unwrap();
+            push(SessionFactBody::ModelStarted {
+                turn_id: turn_id.clone(),
+                effect_id: effect_id.clone(),
+            });
+            push(SessionFactBody::ModelAttemptSettled {
+                turn_id: turn_id.clone(),
+                effect_id,
+                attempt,
+                purpose,
+            });
+        }
+        push(SessionFactBody::TurnTerminal {
+            turn_id: turn_id.clone(),
+            outcome: TurnOutcome::Completed,
+            result: None,
+        });
+        let tail = facts.split_off(4);
+        let first = project_facts(0, 5, 6, false, None, facts.clone());
+        let last = project_facts(0, 7, 6, true, Some(5), tail.clone());
+        let before = &first.turn_usage[&turn_id];
+        assert!(before.admitted && !before.terminal);
+        assert_eq!((before.started, before.settled), (2, 1));
+        let after = &last.turn_usage[&turn_id];
+        assert!(!after.admitted && after.terminal);
+        assert_eq!((after.started, after.settled), (0, 1));
+        facts.extend(tail);
+        let page = project_facts(0, 7, 6, false, None, facts);
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(page.entries[1].text, "answer");
+        assert_eq!(page.settled_effects, ["answer"]);
+        let row = &page.turn_usage[&turn_id];
+        assert_eq!(
+            row.tokens,
+            Some(TokenUsage::new(20, 10, None, None, Some(6)).unwrap())
+        );
+        let decoded: ConversationHistoryPage =
+            serde_json::from_value(serde_json::to_value(&page).unwrap()).unwrap();
+        assert_eq!(decoded, page);
+    }
+
+    #[test]
+    fn incomplete_usage_cannot_turn_into_a_partial_total() {
+        for first in [None, TokenUsage::new(u64::MAX, 0, None, None, None).ok()] {
+            let mut part = ConversationTurnUsage::default();
+            part.settle(first);
+            part.settle(Some(TokenUsage::new(1, 0, None, None, None).unwrap()));
+            part.settle(Some(TokenUsage::default()));
+            assert_eq!(part.settled, 3);
+            assert_eq!(part.tokens, None);
+        }
+    }
 
     #[test]
     fn page_moves_settled_tool_output_and_returns_only_unmatched_intents() {

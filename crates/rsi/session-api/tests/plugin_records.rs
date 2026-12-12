@@ -602,7 +602,7 @@ async fn run_simulated_turn(
     builder
         .push(
             1,
-            &LanguageEvent::ContentStarted {
+            LanguageEvent::ContentStarted {
                 index: 0,
                 content: ContentStart::Text,
             },
@@ -611,19 +611,19 @@ async fn run_simulated_turn(
     builder
         .push(
             2,
-            &LanguageEvent::ContentDelta {
+            LanguageEvent::ContentDelta {
                 index: 0,
                 delta: ContentDelta::Text(answer_text.into()),
             },
         )
         .unwrap();
     builder
-        .push(3, &LanguageEvent::ContentFinished { index: 0 })
+        .push(3, LanguageEvent::ContentFinished { index: 0 })
         .unwrap();
     builder
         .push(
             4,
-            &LanguageEvent::Finished {
+            LanguageEvent::Finished {
                 reason: FinishReason::Stop,
                 replay: None,
             },

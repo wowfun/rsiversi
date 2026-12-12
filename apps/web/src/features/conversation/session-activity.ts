@@ -1,16 +1,7 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 
-export interface Subagent {
-  sessionId: string;
-  taskName: string;
-  status: "running" | "waiting" | "idle";
-}
-
-export interface SubagentCatalog {
-  byParent: Map<string, Subagent[]>;
-  activeCount: number;
-}
+import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
 
 type ActivitySlot = `conversation.session.panel.activity.item.${"status" | "details" | "content"}`;
 export type ActivitySlots = Readonly<Partial<Record<ActivitySlot, SlotAuthorityHandle>>>;

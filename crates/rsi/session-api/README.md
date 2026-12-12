@@ -86,10 +86,12 @@ Purge previews include UncertainWork for missing native settlement evidence.
 The decoder bounds total refusal evidence by the Store protocol limit and checks
 selected identities and uniqueness, without mirroring a per-target server count.
 
-`session/model-observe` v4 carries incremental packed UTF-8 JSON `ModelLiveRecord`
+`session/model-observe` v5 carries incremental packed UTF-8 JSON `ModelLiveRecord`
 entries inline in `ModelLivePage.records` with no binary attachment, so `rsi-mux-v2`
 delivers live model deltas as pure WebSocket Text frames.
-`session/surface-observe` v4 uses the same pure-JSON model update payload.
+`session/surface-observe` v5 uses the same pure-JSON model update payload.
+Both operations support [split structural events](../../rsi-agent/session-protocol/README.md)
+so a provider replay extension can use the full language protocol bound.
 A status-only page has an empty `records` array. A connection starts at event offset
 zero. Subsequent revisions append at the previous prefix's exact event count (`offset`).
 A new attempt or an empty terminal status resets that prefix. Each complete API item
@@ -127,7 +129,7 @@ read-summary v1. Create admits an optional fork selection before an accepted Tur
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
 `history` v10 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v2 accepts a
+authoritative raw `SessionFact` page. `conversation-history` v3 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
 projection (`entries` with assembled visible text, reasoning, tool results and
@@ -140,6 +142,16 @@ ID and admission ordinal recorded on its intent. An intent awaiting a later
 result contributes its effect ID, Tool name, optional subcall origin and
 optional historical surface summary. A client can
 pair that metadata with a result from a later page or the live observation.
+The optional `turn_usage` map groups the window's evidence by local Turn ID.
+Each part marks the admission and terminal boundaries seen in this page and
+counts started and settled model attempts, including retries and compaction.
+The Agent matches each settlement to its exact started effect. A positive
+settlement count with absent tokens means at least one usage was missing or
+the exact sum overflowed. Token inputs include cached tokens and outputs
+include reasoning. A subset is available only if every attempt reported it.
+Clients combine adjacent parts and live Facts at the existing observation
+cursor. A complete total requires both Turn boundaries and one exact report
+for every started attempt.
 Both pages return the
 durable Fact and control watermarks together so observation can resume directly
 after that snapshot, and skip Header decoding when neither workspace coordinates
