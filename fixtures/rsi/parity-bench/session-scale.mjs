@@ -22,7 +22,7 @@ import {
   launchShell,
   seedReferenceCorpus,
 } from './shell-process.mjs';
-import { verifyFlatListOrder } from './flat-list-order.mjs';
+import { hydrateNativeDirectory, verifyFlatListOrder } from './flat-list-order.mjs';
 import { instrumentBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -618,44 +618,7 @@ max_output_reserve_tokens = 16384
     let scrollBottomOk = true;
     let ceremony = null;
 
-    const hydrateAllNativeFlatSummaries = async () => {
-      const mode = await toggleBtn.getAttribute('data-group-mode');
-      if (mode !== 'flat') {
-        await toggleBtn.click();
-        await page.waitForFunction(
-          () => document.querySelector('[data-action="toggle-session-grouping"]')?.dataset.groupMode === 'flat',
-        );
-      }
-      for (let guard = 0; guard < 200; guard++) {
-        const hasMore = (await page.locator('[data-action="page-sessions"]').count()) > 0;
-        if (!hasMore) break;
-        await page.evaluate(() => {
-          const sc = document.querySelector('.rsi-session-scroll');
-          if (sc) {
-            sc.scrollTop = sc.scrollHeight;
-            sc.dispatchEvent(new Event('scroll'));
-          }
-        });
-        await page.waitForTimeout(50);
-      }
-      assert.equal(
-        await page.locator('[data-action="page-sessions"]').count(),
-        0,
-        'all 3,000 native session summaries must be loaded in memory',
-      );
-      await toggleBtn.click();
-      await page.waitForFunction(
-        () => document.querySelector('[data-action="toggle-session-grouping"]')?.dataset.groupMode === 'workspace',
-      );
-      await page.evaluate(() => {
-        const sc = document.querySelector('.rsi-session-scroll');
-        if (sc) sc.scrollTop = 0;
-      });
-    };
-
-    // Pre-hydrate all 3,000 flat directory summaries into client memory outside timing
-    // (matching Reference's in-memory 3,000 list) and reset back to grouped workspace view.
-    await hydrateAllNativeFlatSummaries();
+    await hydrateNativeDirectory(page);
 
     if (ceremonyOnly) {
       await readBrowserCalls(page);

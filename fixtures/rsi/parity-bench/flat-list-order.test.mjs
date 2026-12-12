@@ -2,9 +2,41 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
-import {verifyFlatListOrder} from './flat-list-order.mjs';
+import {hydrateNativeDirectory, verifyFlatListOrder} from './flat-list-order.mjs';
 
 const {chromium} = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
+
+test('directory preparation waits for public pages in grouped mode and rejects a failed read', async t => {
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<button data-action="toggle-session-grouping" data-group-mode="workspace"></button><div class="rsi-session-scroll"></div>');
+  await page.evaluate(() => {
+    const root = document.querySelector('.rsi-session-scroll');
+    const toggle = document.querySelector('[data-action="toggle-session-grouping"]');
+    toggle.onclick = () => toggle.dataset.groupMode = 'flat';
+    window.requests = [];
+    const appendPage = page => {
+      const more = document.createElement('button');
+      more.dataset.action = 'page-sessions';
+      more.onclick = () => {
+        window.requests.push([page, document.activeElement === toggle]);
+        more.setAttribute('aria-busy','true');
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          more.remove();
+          if (page < 3) appendPage(page + 1);
+        }));
+      };
+      root.append(more);
+    };
+    appendPage(1);
+  });
+  await hydrateNativeDirectory(page);
+  assert.deepEqual(await page.evaluate(() => window.requests), [[1,true],[2,true],[3,true]]);
+  await page.evaluate(() => document.querySelector('.rsi-session-scroll').innerHTML =
+    '<p role="status">Unavailable</p><button data-action="page-sessions">Retry</button>');
+  await assert.rejects(hydrateNativeDirectory(page), /page read failed/);
+});
 
 test('flat-list order covers every identity and title across overlapping viewports', async t => {
   const browser = await chromium.launch(launchBrowserOptions());

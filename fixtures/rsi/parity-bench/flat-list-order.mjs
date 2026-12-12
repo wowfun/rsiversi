@@ -1,3 +1,22 @@
+// Load summaries without warming the measured flat list or moving focus into new rows.
+export async function hydrateNativeDirectory(page) {
+  const toggle = page.locator('[data-action="toggle-session-grouping"]');
+  await toggle.focus();
+  await page.locator('.rsi-session-scroll > [data-action="page-sessions"]').waitFor({state:'attached'});
+  await page.waitForFunction(() => {
+    if (document.querySelector('[data-action="toggle-session-grouping"]')?.dataset.groupMode !== 'workspace') {
+      throw new Error('Directory preparation must stay grouped');
+    }
+    const root = document.querySelector('.rsi-session-scroll');
+    if (root.querySelector(':scope > [role="status"]')) throw new Error('Directory page read failed');
+    if (root.querySelectorAll('[data-row-key^="session:"]').length > 5) throw new Error('Directory preparation exposed extra rows');
+    const more = root.querySelector(':scope > [data-action="page-sessions"]');
+    if (!more) return true;
+    if (!more.hasAttribute('aria-busy')) more.click();
+    return false;
+  });
+}
+
 // Capture the complete user-visible ordering outside the timing and instrumentation passes.
 export async function verifyFlatListOrder(page, mode, count) {
   return page.evaluate(async ({ mode, count }) => {

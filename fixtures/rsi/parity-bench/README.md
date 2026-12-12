@@ -254,8 +254,11 @@ directory rendering and FTS5 history search across four independently gated
 sub-modes (`list_3000_first_screen`, `list_3000_scroll_bottom`,
 `search_1000_cold`, and `search_1000_warm`). The directory workload seeds 3,000
 titled sessions with deterministic recency order and hydrates all 3,000 session
-summaries in client memory in grouped workspace view before timing (so neither
-product pre-mounts rows `6..3000` outside timing): `list_3000_first_screen`
+summaries in client memory in grouped workspace view before timing. Native
+preparation follows the directory's public page control, waits for each busy
+state to clear and fails on a reported read error. Neither product activates
+the flat list or pre-mounts rows `6..3000` during preparation.
+`list_3000_first_screen`
 times flat-view activation through newest-row (`conv-03000`) visibility and
 hit-test, and `list_3000_scroll_bottom` times flat-view activation plus 24-step
 progressive scrolling from top to bottom (unlocking nested outer scrollports
