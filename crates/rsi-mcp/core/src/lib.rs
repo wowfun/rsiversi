@@ -35,4 +35,4 @@ pub use private::PrivateMcp;
 mod content;
 mod contribution;
 pub use contribution::McpToolsFactory;
-pub use service::{FrozenServer, McpContract, McpService};
+pub use service::{McpContract, McpService};

@@ -1,7 +1,6 @@
 use crate::{
-    FrozenServer,
+    FrozenCatalog, FrozenServer,
     error::{McpError, Result},
-    service::validate_frozen_servers,
     transport::Connection,
 };
 use rsi_agent_session_protocol::{DomainStateValue, MAXIMUM_DOMAIN_STATE_BYTES};
@@ -149,7 +148,7 @@ pub(crate) async fn discover(
         templates,
     };
     let manifest = Arc::new(FrozenServer::new(manifest)?);
-    validate_frozen_servers(std::slice::from_ref(&manifest))?;
+    FrozenCatalog::new(std::slice::from_ref(&manifest))?;
     if !connection.valid() {
         return Err(McpError::Disconnected);
     }

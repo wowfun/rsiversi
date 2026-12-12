@@ -7061,6 +7061,7 @@ dependencies = [
  "base64 0.22.1",
  "iri-string",
  "rsi-agent-session-protocol",
+ "rsi-ai-protocol",
  "rsi-credentials-protocol",
  "rsi-execution",
  "rsi-persistence-testkit",

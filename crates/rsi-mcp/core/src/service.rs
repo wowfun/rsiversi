@@ -5,8 +5,8 @@ use crate::{
 };
 use rsi_credentials_protocol::CredentialsResolve;
 use rsi_mcp_protocol::{
-    McpConfig, McpManifest, McpToolChoice, McpTransportKind, ServerConfig, ServerManifest,
-    ServerStatus, TransportConfig,
+    FrozenCatalog, FrozenServer, McpConfig, McpManifest, McpToolChoice, McpTransportKind,
+    ServerConfig, ServerStatus, TransportConfig,
 };
 use rsi_process::DuplexProcess;
 use rsi_sandbox::Sandbox;
@@ -21,57 +21,6 @@ use std::{
 use tokio::sync::{Semaphore, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-/// Validated immutable server schema with cached canonical identity and size.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FrozenServer {
-    manifest: ServerManifest,
-    sha256: String,
-    encoded_bytes: usize,
-}
-impl FrozenServer {
-    /// Freezes a discovered or decoded saved server manifest before dispatch.
-    pub fn new(manifest: ServerManifest) -> Result<Self> {
-        manifest.validate().map_err(|_| McpError::Protocol)?;
-        let (encoded_bytes, sha256) = manifest
-            .measure_and_sha256()
-            .map_err(|_| McpError::Capacity)?;
-        Ok(Self {
-            manifest,
-            sha256,
-            encoded_bytes,
-        })
-    }
-    /// Borrows the exact schema without mutation authority.
-    pub fn manifest(&self) -> &ServerManifest {
-        &self.manifest
-    }
-    /// Returns the cached canonical digest.
-    pub fn sha256(&self) -> &str {
-        &self.sha256
-    }
-}
-impl std::ops::Deref for FrozenServer {
-    type Target = ServerManifest;
-    fn deref(&self) -> &Self::Target {
-        &self.manifest
-    }
-}
-/// Checks already validated immutable servers in strictly ascending ID order.
-/// Returns the complete manifest byte count without cloning or encoding schemas.
-pub(crate) fn validate_frozen_servers(servers: &[Arc<FrozenServer>]) -> Result<usize> {
-    rsi_mcp_protocol::validate_manifest_catalog(servers.iter().map(|server| server.manifest()))
-        .map_err(|_| McpError::Capacity)?;
-    let bytes = br#"{"servers":[]}"#.len()
-        + servers
-            .iter()
-            .map(|server| server.encoded_bytes)
-            .sum::<usize>()
-        + servers.len().saturating_sub(1);
-    if bytes > rsi_agent_session_protocol::MAXIMUM_DOMAIN_STATE_BYTES {
-        return Err(McpError::Capacity);
-    }
-    Ok(bytes)
-}
 #[derive(Debug)]
 struct Verified {
     manifest: Arc<FrozenServer>,
@@ -311,18 +260,19 @@ impl McpService {
     /// # Panics
     /// Panics if an earlier panic poisoned the owner state lock.
     pub fn manifest(&self) -> Result<McpManifest> {
+        let servers = self.current_servers()?;
+        FrozenCatalog::new(&servers)?;
         Ok(McpManifest {
-            servers: self
-                .current_manifest()?
+            servers: servers
                 .iter()
-                .map(|server| server.manifest.clone())
+                .map(|server| server.manifest().clone())
                 .collect(),
         })
     }
     pub(crate) fn generation_seed(
         &self,
     ) -> Result<rsi_agent_composition_protocol::AgentGenerationSeed> {
-        let servers = self.current_manifest()?;
+        let servers = self.current_servers()?;
         let mut cached = self.seed.lock().expect("MCP seed poisoned");
         if let Some(cached) = cached.as_ref()
             && cached.servers.len() == servers.len()
@@ -334,16 +284,9 @@ impl McpService {
         {
             return Ok(cached.seed.clone());
         }
-        let manifest = McpManifest {
-            servers: servers
-                .iter()
-                .map(|server| server.manifest.clone())
-                .collect(),
-        };
-        let seed = rsi_agent_composition_protocol::AgentGenerationSeed::new(vec![
-            manifest.snapshot().map_err(|_| McpError::Capacity)?,
-        ])
-        .map_err(|_| McpError::Capacity)?;
+        let snapshot = FrozenCatalog::new(&servers)?.snapshot()?;
+        let seed = rsi_agent_composition_protocol::AgentGenerationSeed::new(vec![snapshot])
+            .map_err(|_| McpError::Capacity)?;
         *cached = Some(SeedCache {
             servers,
             seed: seed.clone(),
@@ -351,20 +294,18 @@ impl McpService {
         Ok(seed)
     }
     pub(crate) fn readiness(&self) -> Result<()> {
-        self.current_manifest().map(|_| ())
+        FrozenCatalog::new(&self.current_servers()?).map(|_| ())
     }
-    fn current_manifest(&self) -> Result<Vec<Arc<FrozenServer>>> {
+    fn current_servers(&self) -> Result<Vec<Arc<FrozenServer>>> {
         if self.closed.load(Ordering::Acquire) {
             return Err(McpError::Disabled);
         }
         let entries = self.entries.read().expect("MCP entries poisoned");
-        let servers = entries
+        entries
             .values()
             .filter(|entry| entry.config.enabled)
             .map(|entry| entry.current().map(|current| current.0))
-            .collect::<Result<Vec<_>>>()?;
-        validate_frozen_servers(&servers)?;
-        Ok(servers)
+            .collect()
     }
     /// Observes actual bounded endpoint state; no network request is made.
     ///
@@ -405,7 +346,9 @@ impl McpService {
                     }),
                     enabled: entry.config.enabled,
                     epoch: entry.epoch.load(Ordering::Acquire).to_string(),
-                    last_verified_sha256: last.as_ref().map(|manifest| manifest.sha256.clone()),
+                    last_verified_sha256: last
+                        .as_ref()
+                        .map(|manifest| manifest.sha256().to_owned()),
                     ready: current.is_ok(),
                     error: current.err(),
                 }
@@ -558,7 +501,7 @@ impl McpService {
             return Err(McpError::CatalogChanged);
         }
         let (current, connection) = entry.current()?;
-        if current.sha256 != frozen.sha256 {
+        if current.sha256() != frozen.sha256() {
             return Err(McpError::CatalogChanged);
         }
         let permit = entry

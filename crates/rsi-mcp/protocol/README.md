@@ -30,6 +30,12 @@ bounded to 16 MiB before JSON materialization. Each manifest must fit the existi
 is truncated, sharded or replaced by a digest-only record. The server target digest
 includes its explicit non-secret configuration.
 
+The complete `{"servers":[...]}` envelope uses the Session Domain's JSON
+node and depth limits, including every wrapper, nullable field and extension.
+Freezing a server measures its actual compact serialization while hashing it
+once. Catalog admission combines those immutable measurements before
+publishing a live catalog. The snapshot borrows the same validated servers.
+
 `public_tool_name(server, tool)` is a pure, order-independent function of `(server, tool)`
 that is unambiguous on the clean subset and uses a disjoint collision-resistant
 fallback namespace:

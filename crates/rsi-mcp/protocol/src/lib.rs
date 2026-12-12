@@ -3,6 +3,8 @@
 #![warn(missing_docs)]
 #![allow(clippy::missing_errors_doc)]
 mod config;
+mod frozen;
+pub use frozen::{FrozenCatalog, FrozenServer};
 mod headers;
 mod manifest;
 pub use headers::{

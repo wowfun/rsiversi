@@ -14,7 +14,8 @@ iri-string.workspace = true
 rsi-agent-session-protocol = { path = "../../rsi-agent/session-protocol" }
 rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
-serde.workspace = true
+rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2.workspace = true
 url.workspace = true

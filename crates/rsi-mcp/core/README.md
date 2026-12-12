@@ -34,14 +34,13 @@ Fresh composition obtains a verified manifest snapshot; offline restoration rece
 its saved Domain seed. HTTP and managed stdio implement the same finite RPC owner,
 which validates frames and response identities before publishing results. Its
 registry exposes no permission shortcut around normal ToolPolicy admission.
-Each frozen server catalog carries its immutable digest and encoded size.
-Observation checks connection health and aggregate catalog limits using these
-proofs; it does not clone schemas or assemble a composition seed. Tool/resource
+Each frozen server carries the [protocol's immutable catalog measurements](../protocol/README.md).
+Observation checks connection health and aggregate catalog limits without
+cloning schemas or assembling a composition seed. Tool/resource
 dispatch compares frozen digests, retaining exact schema and target fencing.
 Frozen catalogs enter aggregate validation in ascending server-ID order. The
-protocol owns the shared catalog rules; the live owner additionally checks the
-complete envelope size from immutable server lengths. Tests compare that count
-and acceptance with actual manifest encoding at the Domain byte boundary.
+protocol checks the complete catalog. Tests compare admission with actual
+manifest encoding at the Domain byte, node and depth boundaries.
 
 Each discovery list admits up to 16 parsed result pages. Their combined compact
 JSON size includes metadata and cursors, even for empty lists. Each page must

@@ -1,4 +1,5 @@
 use super::*;
+use rsi_mcp_protocol::ServerManifest;
 
 fn catalog_server(id: &str, tools: usize, resources: usize) -> ServerManifest {
     ServerManifest {
@@ -38,11 +39,17 @@ fn check_catalog(servers: Vec<ServerManifest>, accepted: bool) {
         .cloned()
         .map(|server| Arc::new(FrozenServer::new(server).unwrap()))
         .collect();
-    let result = validate_frozen_servers(&frozen);
+    for (server, original) in frozen.iter().zip(&manifest.servers) {
+        assert_eq!(server.sha256(), rsi_mcp_protocol::digest(original));
+    }
+    let result = FrozenCatalog::new(&frozen);
     assert_eq!(manifest.validate().is_ok(), accepted);
     assert_eq!(result.is_ok(), accepted);
-    if let Ok(bytes) = result {
-        assert_eq!(bytes, serde_json::to_vec(&manifest).unwrap().len());
+    if let Ok(catalog) = result {
+        assert_eq!(
+            catalog.snapshot().unwrap().state(),
+            manifest.snapshot().unwrap().state()
+        );
     }
 }
 
@@ -89,6 +96,41 @@ fn frozen_and_decoded_catalogs_share_order_count_and_registration_limits() {
         tool.selected = false;
     }
     check_catalog(vec![unselected], true);
+}
+
+#[test]
+fn frozen_and_decoded_catalogs_count_all_json_nodes_across_servers() {
+    fn nodes(value: &Value) -> usize {
+        1 + match value {
+            Value::Array(values) => values.iter().map(nodes).sum::<usize>(),
+            Value::Object(fields) => fields.values().map(nodes).sum(),
+            _ => 0,
+        }
+    }
+    let mut servers = vec![catalog_server("a", 1, 1), catalog_server("b", 1, 0)];
+    servers[0].capabilities["items"] = json!(vec![0; 32_768]);
+    servers[1].capabilities["items"] = json!([]);
+    let fixed = nodes(&json!({"servers": servers}));
+    for extra in [0, 1] {
+        servers[1].capabilities["items"] = json!(vec![0; 65_536 - fixed + extra]);
+        check_catalog(servers.clone(), extra == 0);
+    }
+}
+
+#[test]
+fn frozen_and_decoded_catalogs_count_the_depth_of_the_domain_envelope() {
+    // The server info field is three levels below the root.
+    for levels in [61, 62] {
+        let mut server = catalog_server("a", 1, 0);
+        server.server_info = (0..levels).fold(json!(0), |v, _| json!({"child":v}));
+        let valid = McpManifest {
+            servers: vec![server.clone()],
+        }
+        .validate()
+        .is_ok();
+        assert_eq!(valid, levels == 61);
+        assert_eq!(FrozenServer::new(server).is_ok(), valid);
+    }
 }
 
 #[test]

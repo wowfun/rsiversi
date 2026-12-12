@@ -287,14 +287,14 @@ fn complete_template_metadata_affects_manifest_identity_and_shares_resource_budg
     server.templates = TemplateCatalog::Available {
         templates: vec![template.clone()],
     };
-    let digest = server.sha256();
+    let original = digest(&server);
     let TemplateCatalog::Available { templates } = &mut server.templates else {
         unreachable!()
     };
     templates[0]
         .extensions
         .insert("title".into(), json!("new title"));
-    assert_ne!(server.sha256(), digest);
+    assert_ne!(digest(&server), original);
     server.resources = (0..(MAXIMUM_RESOURCES - 1))
         .map(|i| {
             serde_json::from_value(json!({
