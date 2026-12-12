@@ -7,6 +7,10 @@ isolated temporary Service Host homes in Chromium.
 
 ## Architecture & Invariants
 
+- Fixture teardown lets `rsi host stop` govern its own graceful drain and
+  process exit within the common subprocess deadline. An unsuccessful stop
+  still fails verification even when forced cleanup succeeds.
+
 - **Paired Publication Admission (`pairing.mjs`, `paired-bundle.mjs`, `generation-lease.mjs`)**:
   Verifies that `rsi web` and `rsi serve --assets` admit verified launcher and
   open `/document/` workbench assets (`document/` directory or package

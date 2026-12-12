@@ -236,15 +236,15 @@ export async function startService({ binary, assets, report, configure, registra
       hostStarted = false;
     }
     if (hostStarted) {
-      const stopHost = force => boundedRun(binary, ["host", "stop", ...(force ? ["--force"] : [])],
-        {cwd:workspace,env,encoding:"utf8",timeout:45_000});
       try {
-        if (run(["host", "status"]).stdout.trim() !== "stopped") stopHost(false);
+        if (run(["host", "status"]).stdout.trim() !== "stopped") {
+          boundedRun(binary, ["host", "stop"], {cwd:workspace,env,encoding:"utf8"});
+        }
         hostStarted = false;
       }
       catch (error) {
         failure = failure ? new AggregateError([failure,error], "Fixture and Host cleanup failed") : error;
-        try { stopHost(true); hostStarted = false; } catch { /* Retain its home authorities below. */ }
+        try { run(["host", "stop", "--force"]); hostStarted = false; } catch { /* Retain its home authorities below. */ }
       }
     }
     if (hostProcess) {

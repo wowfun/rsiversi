@@ -201,11 +201,13 @@ test("recovery and tasks retain leased binary identity without copying it when b
 test("startup preserves its bad readiness reply when child cleanup also fails", async t => {
   const directory = await mkdtemp(join(tmpdir(), "rsi-service-failure-"));
   const launch = cp.spawn;
+  const stops = [];
   try {
     const binary = join(directory, "fixture");
     t.mock.method(cp, 'spawnSync', (program, args, options) => {
       if (program === binary) {
-        assert.deepEqual(args, ['host', 'status']);
+        if (args[1] === 'status') return {status:0, stdout:'running\n', stderr:''};
+        stops.push({args, timeout: options.timeout});
         return {status:0, stdout:'stopped\n', stderr:''};
       }
       return certificateOrPrivateDirectory(program,args,options);
@@ -224,6 +226,8 @@ test("startup preserves its bad readiness reply when child cleanup also fails", 
       assert.match(String(error.errors[1].errors[0]), /Service cleanup failed.*SIGKILL/);
       return true;
     });
+    assert.deepEqual(stops.map(stop => stop.args), [['host', 'stop']]);
+    assert(stops[0].timeout > 75_000, 'the CLI owns its full graceful drain and exit deadline');
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
