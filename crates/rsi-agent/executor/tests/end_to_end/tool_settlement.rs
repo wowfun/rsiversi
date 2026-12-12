@@ -398,12 +398,15 @@ async fn retained_settlement(uncertain: bool) {
     let prepared = composition
         .tools()
         .prepare(
-            effect.as_str(),
-            rsi_tools_protocol::ToolCall {
-                id: "tool-call-1".into(),
-                name: "echo".into(),
-                arguments: json!({"value":42}),
-            },
+            rsi_tools_protocol::ToolInvocation::new(
+                effect.as_str(),
+                rsi_tools_protocol::ToolCall {
+                    id: "tool-call-1".into(),
+                    name: "echo".into(),
+                    arguments: json!({"value":42}),
+                },
+            )
+            .unwrap(),
         )
         .unwrap();
     let identity = prepared.identity().clone();

@@ -48,7 +48,7 @@ struct Application(Arc<Mutex<Vec<String>>>);
 impl rsi_tools_protocol::ToolMiddleware for Application {
     async fn prepare(
         self: Arc<Self>,
-        _: &rsi_tools_protocol::ToolCall,
+        _: &rsi_tools_protocol::ToolInvocation,
         _: Option<&rsi_tools_protocol::ToolOutputDeclaration>,
         _: &CancellationToken,
     ) -> ToolResultType<rsi_tools_protocol::ToolGate> {

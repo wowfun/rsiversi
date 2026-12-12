@@ -34,14 +34,14 @@ async fn native_body_is_not_entered_when_cancellation_overtakes_an_around_hook()
     registration.executor = Arc::new(Count(calls.clone()));
     let tools = seal(&provider, vec![registration]);
     let mut prepared = tools
-        .prepare(
+        .prepare(invoke(
             "cancel-in-wrapper",
             ToolCall {
                 id: "call".into(),
                 name: "echo".into(),
                 arguments: json!({"value":42}),
             },
-        )
+        ))
         .unwrap();
     let identity = prepared.identity().clone();
     let entered = Arc::new(Notify::new());

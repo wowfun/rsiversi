@@ -29,7 +29,7 @@ use rsi_session_protocol::{
     validate_session_input,
 };
 use rsi_tools_protocol::{
-    PreparedToolCall, RetainedToolResult, ToolCall, ToolError, ToolResultIdentity, ToolRuntime,
+    PreparedToolCall, RetainedToolResult, ToolError, ToolResultIdentity, ToolRuntime,
 };
 use rsi_workspace_protocol::{
     WorkspaceCursor, WorkspaceId, WorkspacePage, WorkspaceRecord, WorkspaceRegistry,
@@ -258,8 +258,7 @@ impl ToolRuntime for EmptyTools {
 
     fn prepare(
         &self,
-        _invocation_id: &str,
-        _call: ToolCall,
+        _: rsi_tools_protocol::ToolInvocation,
     ) -> Result<Box<dyn PreparedToolCall>, ToolError> {
         Err(ToolError::Sealed)
     }

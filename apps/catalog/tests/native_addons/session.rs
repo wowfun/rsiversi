@@ -161,12 +161,15 @@ async fn invoke(pin: AgentCompositionPin, id: &str, name: &str, sandbox: Arc<Gat
     let tools = pin.tools();
     let prepared = tools
         .prepare(
-            id,
-            ToolCall {
-                id: id.into(),
-                name: name.into(),
-                arguments: serde_json::json!({}),
-            },
+            rsi_tools_protocol::ToolInvocation::new(
+                id,
+                ToolCall {
+                    id: id.into(),
+                    name: name.into(),
+                    arguments: serde_json::json!({}),
+                },
+            )
+            .unwrap(),
         )
         .unwrap();
     let identity = prepared.identity().clone();

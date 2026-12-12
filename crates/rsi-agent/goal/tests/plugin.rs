@@ -211,12 +211,12 @@ async fn linked_factory_contributes_typed_state_pure_callbacks_and_a_bounded_rep
     assert_eq!(projected["goal"]["allocated_rounds"], 0);
     assert_eq!(projected["goal"]["max_rounds"], 3);
     for (index, args) in [serde_json::json!({"goal_id":"goal-task","kind":"resume","evidence":"keep running"}), serde_json::json!({"goal_id":"goal-task","kind":"complete","evidence":"ok","max_rounds":999})].into_iter().enumerate() {
-        let prepared = tools.prepare(&format!("invalid-report-{index}"), rsi_tools_protocol::ToolCall { id: "call".into(), name: "report_goal".into(), arguments: args }).unwrap();
+        let prepared = tools.prepare(rsi_tools_protocol::ToolInvocation::new(&format!("invalid-report-{index}"), rsi_tools_protocol::ToolCall { id: "call".into(), name: "report_goal".into(), arguments: args }).unwrap()).unwrap();
         let identity = prepared.identity().clone();
         assert!(prepared.start(tool_start(&fixture)).await.is_err());
         tools.commit(&identity).unwrap();
     }
-    let prepared = tools.prepare("valid-report", rsi_tools_protocol::ToolCall { id: "call".into(), name: "report_goal".into(), arguments: serde_json::json!({"goal_id":"goal-task","kind":"complete","evidence":"All independent acceptance checks passed"}) }).unwrap();
+    let prepared = tools.prepare(rsi_tools_protocol::ToolInvocation::new("valid-report", rsi_tools_protocol::ToolCall { id: "call".into(), name: "report_goal".into(), arguments: serde_json::json!({"goal_id":"goal-task","kind":"complete","evidence":"All independent acceptance checks passed"}) }).unwrap()).unwrap();
     let identity = prepared.identity().clone();
     let result = prepared.start(tool_start(&fixture)).await.unwrap();
     assert_eq!(result.value["goal_report"]["version"], 1);

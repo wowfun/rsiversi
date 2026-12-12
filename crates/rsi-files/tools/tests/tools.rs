@@ -96,14 +96,14 @@ async fn call(
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed).to_string();
     tools
-        .prepare(
+        .prepare(rsi_tools_protocol::ToolInvocation::new(
             &id,
             ToolCall {
                 id: id.clone(),
                 name: name.into(),
                 arguments,
             },
-        )?
+        )?)?
         .start(start)
         .await
 }

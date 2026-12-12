@@ -1,8 +1,8 @@
 //! Claim-local discovery and preparation over an unchanged generation runtime.
 use async_trait::async_trait;
 use rsi_tools_protocol::{
-    PreparedToolCall, RetainedToolResult, ToolCall, ToolDefinition, ToolError, ToolResultIdentity,
-    ToolRuntime,
+    PreparedToolCall, RetainedToolResult, ToolDefinition, ToolError, ToolInvocation,
+    ToolResultIdentity, ToolRuntime,
 };
 use std::{collections::BTreeSet, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -81,13 +81,12 @@ impl ToolRuntime for ScopedTools {
     }
     fn prepare(
         &self,
-        invocation_id: &str,
-        call: ToolCall,
+        invocation: ToolInvocation,
     ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
-        if !self.allowed.contains(&call.name) {
-            return Err(ToolError::Unknown(call.name));
+        if !self.allowed.contains(&invocation.call().name) {
+            return Err(ToolError::Unknown(invocation.into_call().name));
         }
-        self.inner.prepare(invocation_id, call)
+        self.inner.prepare(invocation)
     }
     fn query(
         &self,

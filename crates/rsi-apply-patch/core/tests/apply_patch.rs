@@ -355,12 +355,15 @@ printf '%s\n' '{"status":"applied","delta_exact":true,"effects":[{"operation":0,
         let prepared = self
             .tools
             .prepare(
-                &format!("invocation-{number}"),
-                ToolCall {
-                    id: format!("call-{number}"),
-                    name: "apply_patch".into(),
-                    arguments,
-                },
+                rsi_tools_protocol::ToolInvocation::new(
+                    &format!("invocation-{number}"),
+                    ToolCall {
+                        id: format!("call-{number}"),
+                        name: "apply_patch".into(),
+                        arguments,
+                    },
+                )
+                .unwrap(),
             )
             .unwrap();
         let identity = prepared.identity().clone();

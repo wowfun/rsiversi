@@ -117,12 +117,15 @@ async fn generated_external_locked_workspace_loads_describes_and_executes() {
     let prepared = pin
         .tools()
         .prepare(
-            "scaffold-call",
-            rsi_tools_protocol::ToolCall {
-                id: "scaffold-call".into(),
-                name: "scaffold_probe_echo".into(),
-                arguments: json!({"answer":42}),
-            },
+            rsi_tools_protocol::ToolInvocation::new(
+                "scaffold-call",
+                rsi_tools_protocol::ToolCall {
+                    id: "scaffold-call".into(),
+                    name: "scaffold_probe_echo".into(),
+                    arguments: json!({"answer":42}),
+                },
+            )
+            .unwrap(),
         )
         .unwrap();
     let result = prepared

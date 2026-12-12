@@ -39,7 +39,7 @@ use rsi_meta::{
 };
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{
-    PreparedToolCall, RetainedToolResult, ToolCall, ToolDefinition, ToolError, ToolResultIdentity,
+    PreparedToolCall, RetainedToolResult, ToolDefinition, ToolError, ToolResultIdentity,
     ToolRuntime,
 };
 use serde_json::Value;
@@ -1642,8 +1642,7 @@ impl ToolRuntime for SourceOnlyTools {
 
     fn prepare(
         &self,
-        _invocation_id: &str,
-        _call: ToolCall,
+        _: rsi_tools_protocol::ToolInvocation,
     ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
         Err(ToolError::Execution("empty test Tool catalog".into()))
     }

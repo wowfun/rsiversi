@@ -16,7 +16,6 @@ use rsi_agent_turn_protocol::{MessageState, SubmitMessage};
 use rsi_tools_protocol::{
     AroundTool, ColdToolReceiptSink, PendingToolApproval, ToolBody, ToolContent, ToolDecision,
     ToolGate, ToolMiddleware, ToolOutputDeclaration, ToolResultIdentity,
-    canonical_tool_request_sha256,
 };
 
 #[derive(Debug)]
@@ -186,11 +185,11 @@ struct TwoPhaseMiddleware {
 impl ToolMiddleware for TwoPhaseMiddleware {
     async fn prepare(
         self: Arc<Self>,
-        call: &rsi_tools_protocol::ToolCall,
+        invocation: &rsi_tools_protocol::ToolInvocation,
         _output: Option<&ToolOutputDeclaration>,
         _stop: &CancellationToken,
     ) -> rsi_tools_protocol::Result<ToolGate> {
-        let digest = canonical_tool_request_sha256(call)?;
+        let digest = invocation.request_sha256().to_owned();
         match &self.behavior {
             MiddlewareBehavior::AskThenTamperDigest { trace, executions } => Ok(ToolGate::Ask {
                 reason: "review before tampered continuation".into(),
@@ -1080,11 +1079,9 @@ async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budge
         }
         fn prepare(
             &self,
-            invocation_id: &str,
-            call: rsi_tools_protocol::ToolCall,
+            invocation: rsi_tools_protocol::ToolInvocation,
         ) -> rsi_tools_protocol::Result<Box<dyn rsi_tools_protocol::PreparedToolCall>> {
-            let sha = canonical_tool_request_sha256(&call)?;
-            let identity = ToolResultIdentity::new("app-owner", invocation_id, &call.id, sha)?;
+            let (call, identity) = invocation.bind("app-owner")?;
             Ok(Box::new(NonNativeAppCall {
                 identity,
                 arguments: call.arguments,
@@ -1167,11 +1164,12 @@ async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budge
     impl ToolMiddleware for SelectiveMiddleware {
         async fn prepare(
             self: Arc<Self>,
-            call: &rsi_tools_protocol::ToolCall,
+            invocation: &rsi_tools_protocol::ToolInvocation,
             _output: Option<&ToolOutputDeclaration>,
             _stop: &CancellationToken,
         ) -> rsi_tools_protocol::Result<ToolGate> {
-            let sha = canonical_tool_request_sha256(call)?;
+            let call = invocation.call();
+            let sha = invocation.request_sha256().to_owned();
             if call.name == "app_echo" {
                 if self.deny_app {
                     return Ok(ToolGate::Decided(ToolDecision::Denied {

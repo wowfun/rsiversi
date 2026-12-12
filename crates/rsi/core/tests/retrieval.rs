@@ -37,12 +37,15 @@ async fn call(
 ) -> rsi_tools_protocol::ToolResult {
     pin.tools()
         .prepare(
-            id,
-            ToolCall {
-                id: id.into(),
-                name: name.into(),
-                arguments,
-            },
+            rsi_tools_protocol::ToolInvocation::new(
+                id,
+                ToolCall {
+                    id: id.into(),
+                    name: name.into(),
+                    arguments,
+                },
+            )
+            .unwrap(),
         )
         .unwrap()
         .start(ToolStart {

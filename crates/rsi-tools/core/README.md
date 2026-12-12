@@ -76,8 +76,8 @@ not settle within that interval remains recorded and retains its admission
 until its eventual settlement while unresolved cleanup is reported; safe Rust
 cannot forcibly stop arbitrary trusted Tool code.
 
-Preparation uses the [Tool protocol](../protocol/README.md) to admit the
-call and compute its canonical request identity together.
+Preparation binds the [admitted invocation](../protocol/README.md) to its
+registration owner. The catalog performs no additional argument encoding.
 
 `PortableToolsFactory` is an ordinary contributor configured with one explicit
 Portable service key. It imports the [Portable Tool protocol](../protocol/README.md#portable-contributions)

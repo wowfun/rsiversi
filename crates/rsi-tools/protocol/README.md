@@ -109,7 +109,13 @@ allowance supplied by the orchestrator. It bounds encoded evidence rather than
 the mandatory result ledger; zero permits only the tool's omission marker.
 It is not a model argument or a Portable capability.
 
-The caller supplies one bounded invocation identity when preparing a call.
+The caller admits a `ToolInvocation` with one bounded invocation ID and a
+validated call. This process-local value owns the immutable arguments and
+their canonical request digest. Catalogs forward it unchanged. The selected
+provider consumes it to bind the registration owner and obtain the call and
+retained identity. Middleware borrows the same admitted request, including
+when the provider has no native plan. The Portable `ToolCall` carries only
+the call fields.
 Durable orchestrators use their own effect identity; the Tool layer does not
 guess session or turn structure from a model-produced call ID. A `ToolResultIdentity`
 may also carry an optional `short_circuit_contribution` identifier when a
@@ -253,7 +259,7 @@ Fragment cursor selection measures a borrowed serializable envelope with a
 bounded counting writer. The caller can build its typed page once at the selected
 UTF-8 boundary; Tool-result callers also use this selector before final encoding.
 
-`canonical_tool_request_sha256` validates a call and streams the compact UTF-8
+Admission validates a call and streams the compact UTF-8
 object with `arguments` then `name` into SHA-256. Object keys sort lexically
 at each level. Arrays and scalar spellings retain their serde_json encoding.
 The argument byte bound applies to that same stream, excluding the envelope.

@@ -72,12 +72,15 @@ async fn call(
 ) -> rsi_tools_protocol::ToolResult {
     pin.tools()
         .prepare(
-            id,
-            ToolCall {
-                id: id.into(),
-                name: name.into(),
-                arguments: json!({"message":"from a sealed Agent catalog"}),
-            },
+            rsi_tools_protocol::ToolInvocation::new(
+                id,
+                ToolCall {
+                    id: id.into(),
+                    name: name.into(),
+                    arguments: json!({"message":"from a sealed Agent catalog"}),
+                },
+            )
+            .unwrap(),
         )
         .unwrap()
         .start(ToolStart {
@@ -784,12 +787,15 @@ async fn started_mcp_cancellation_is_retained_as_uncertain_without_model_error_t
     let prepared = pin
         .tools()
         .prepare(
-            "uncertain-mcp",
-            ToolCall {
-                id: "uncertain-mcp".into(),
-                name: rsi_mcp::public_tool_name("fixture", "echo"),
-                arguments: json!({"message":"once"}),
-            },
+            rsi_tools_protocol::ToolInvocation::new(
+                "uncertain-mcp",
+                ToolCall {
+                    id: "uncertain-mcp".into(),
+                    name: rsi_mcp::public_tool_name("fixture", "echo"),
+                    arguments: json!({"message":"once"}),
+                },
+            )
+            .unwrap(),
         )
         .unwrap();
     let identity = prepared.identity().clone();

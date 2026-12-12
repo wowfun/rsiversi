@@ -256,6 +256,10 @@ impl ToolExecutor for StubbornTool {
     }
 }
 
+fn invoke(id: &str, call: ToolCall) -> rsi_tools_protocol::ToolInvocation {
+    rsi_tools_protocol::ToolInvocation::new(id, call).unwrap()
+}
+
 async fn activated() -> (rsi_meta::FiberHandle, Arc<dyn ToolCatalogProvider>) {
     activated_with(Value::Null).await
 }
@@ -443,14 +447,14 @@ async fn retiring_a_registration_lease_after_seal_cannot_mutate_the_catalog() {
         ["published"]
     );
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "published-effect",
             ToolCall {
                 id: "published-call".into(),
                 name: "published".into(),
                 arguments: json!({"authority":"catalog"}),
             },
-        )
+        ))
         .unwrap();
     let identity = prepared.identity().clone();
     assert_eq!(
@@ -495,14 +499,12 @@ async fn retiring_a_registration_lease_withdraws_its_batch_while_the_stage_is_op
         ["withdrawn-a"]
     );
     assert!(matches!(
-        tools.prepare(
-            "withdrawn-effect",
+        tools.prepare(invoke("withdrawn-effect",
             ToolCall {
                 id: "withdrawn-call".into(),
                 name: "withdrawn-b".into(),
                 arguments: json!({}),
-            },
-        ),
+            })),
         Err(ToolError::Unknown(name)) if name == "withdrawn-b"
     ));
 
@@ -574,24 +576,24 @@ async fn independent_catalogs_can_reuse_names_without_schema_or_dispatch_drift()
     let old = seal(&provider, vec![echo_registration("echo")]);
     let new = seal(&provider, vec![echo_registration("echo")]);
     let old_call = old
-        .prepare(
+        .prepare(invoke(
             "old-effect",
             ToolCall {
                 id: "old-call".into(),
                 name: "echo".into(),
                 arguments: json!({"generation":"old"}),
             },
-        )
+        ))
         .unwrap();
     let new_call = new
-        .prepare(
+        .prepare(invoke(
             "new-effect",
             ToolCall {
                 id: "new-call".into(),
                 name: "echo".into(),
                 arguments: json!({"generation":"new"}),
             },
-        )
+        ))
         .unwrap();
     let old_identity = old_call.identity().clone();
     let new_identity = new_call.identity().clone();
@@ -639,14 +641,14 @@ async fn retained_result_capacity_is_shared_across_catalog_generations() {
     for index in 0..MAXIMUM_ADMITTED_TOOL_INVOCATIONS {
         let tools = if index % 2 == 0 { &old } else { &new };
         let prepared = tools
-            .prepare(
+            .prepare(invoke(
                 &format!("effect-{index}"),
                 ToolCall {
                     id: format!("call-{index}"),
                     name: "echo".into(),
                     arguments: json!({"index":index}),
                 },
-            )
+            ))
             .unwrap();
         let identity = prepared.identity().clone();
         prepared
@@ -657,14 +659,14 @@ async fn retained_result_capacity_is_shared_across_catalog_generations() {
     }
 
     let overflow = new
-        .prepare(
+        .prepare(invoke(
             "effect-overflow",
             ToolCall {
                 id: "call-overflow".into(),
                 name: "echo".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     assert!(matches!(
         overflow.start(tool_start(CancellationToken::new())).await,
@@ -676,14 +678,14 @@ async fn retained_result_capacity_is_shared_across_catalog_generations() {
         .commit(&identity)
         .unwrap();
     let replacement = new
-        .prepare(
+        .prepare(invoke(
             "effect-replacement",
             ToolCall {
                 id: "call-replacement".into(),
                 name: "echo".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     let replacement_identity = replacement.identity().clone();
     replacement
@@ -728,14 +730,14 @@ async fn catalog_withdrawal_cannot_recycle_admission_owned_by_active_bodies() {
             }],
         );
         let prepared = tools
-            .prepare(
+            .prepare(invoke(
                 &format!("held-effect-{index}"),
                 ToolCall {
                     id: format!("held-call-{index}"),
                     name: "hold".into(),
                     arguments: json!({"index":index}),
                 },
-            )
+            ))
             .unwrap();
         invocations.push(tokio::spawn(
             prepared.start(tool_start(CancellationToken::new())),
@@ -746,14 +748,14 @@ async fn catalog_withdrawal_cannot_recycle_admission_owned_by_active_bodies() {
 
     let overflow_tools = seal(&provider, vec![echo_registration("echo")]);
     let overflow = overflow_tools
-        .prepare(
+        .prepare(invoke(
             "overflow-effect",
             ToolCall {
                 id: "overflow-call".into(),
                 name: "echo".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     assert_eq!(
         overflow.start(tool_start(CancellationToken::new())).await,
@@ -768,14 +770,14 @@ async fn catalog_withdrawal_cannot_recycle_admission_owned_by_active_bodies() {
         .expect("body result remains authoritative after catalog withdrawal");
 
     let replacement = overflow_tools
-        .prepare(
+        .prepare(invoke(
             "replacement-effect",
             ToolCall {
                 id: "replacement-call".into(),
                 name: "echo".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     let replacement_identity = replacement.identity().clone();
     replacement
@@ -817,14 +819,14 @@ async fn retained_wait_observes_settlement_without_an_unrelated_notification() {
         }],
     );
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "effect-wait",
             ToolCall {
                 id: "call-wait".into(),
                 name: "stubborn".into(),
                 arguments: json!({"settled":true}),
             },
-        )
+        ))
         .unwrap();
     let identity = prepared.identity().clone();
     let caller = tokio::spawn(prepared.start(tool_start(CancellationToken::new())));
@@ -874,28 +876,28 @@ async fn dropping_a_catalog_reclaims_settled_and_late_retained_results() {
         ],
     );
     let settled = old
-        .prepare(
+        .prepare(invoke(
             "old-settled-effect",
             ToolCall {
                 id: "old-settled-call".into(),
                 name: "echo".into(),
                 arguments: json!({"generation":"old"}),
             },
-        )
+        ))
         .unwrap();
     settled
         .start(tool_start(CancellationToken::new()))
         .await
         .unwrap();
     let active = old
-        .prepare(
+        .prepare(invoke(
             "old-active-effect",
             ToolCall {
                 id: "old-active-call".into(),
                 name: "blocking".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     let active = tokio::spawn(active.start(tool_start(CancellationToken::new())));
     entered.notified().await;
@@ -907,14 +909,14 @@ async fn dropping_a_catalog_reclaims_settled_and_late_retained_results() {
     let mut identities = Vec::with_capacity(MAXIMUM_ADMITTED_TOOL_INVOCATIONS);
     for index in 0..MAXIMUM_ADMITTED_TOOL_INVOCATIONS {
         let prepared = current
-            .prepare(
+            .prepare(invoke(
                 &format!("current-effect-{index}"),
                 ToolCall {
                     id: format!("current-call-{index}"),
                     name: "echo".into(),
                     arguments: json!({"index":index}),
                 },
-            )
+            ))
             .unwrap();
         identities.push(prepared.identity().clone());
         prepared
@@ -946,14 +948,14 @@ async fn sandbox_rejection_remains_structured_across_tool_execution() {
         }],
     );
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "effect-1",
             ToolCall {
                 id: "call-1".into(),
                 name: "confine".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     let mut start = tool_start(CancellationToken::new());
     start.policy.mode = SandboxMode::ReadOnly;
@@ -975,14 +977,14 @@ async fn dropping_a_catalog_withdraws_prepared_calls_and_cancels_admitted_calls(
     let (fiber, provider) = activated().await;
     let prepared_tools = seal(&provider, vec![echo_registration("echo")]);
     let prepared = prepared_tools
-        .prepare(
+        .prepare(invoke(
             "prepared-effect",
             ToolCall {
                 id: "prepared-call".into(),
                 name: "echo".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     drop(prepared_tools);
     assert_eq!(
@@ -1005,14 +1007,14 @@ async fn dropping_a_catalog_withdraws_prepared_calls_and_cancels_admitted_calls(
         }],
     );
     let active = active_tools
-        .prepare(
+        .prepare(invoke(
             "active-effect",
             ToolCall {
                 id: "active-call".into(),
                 name: "wait".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     let invocation =
         tokio::spawn(async move { active.start(tool_start(CancellationToken::new())).await });
@@ -1082,14 +1084,14 @@ async fn timeout_is_retained_until_the_orchestrator_commits_it() {
         }],
     );
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "turn-1:effect-1",
             ToolCall {
                 id: "call-1".into(),
                 name: "wait".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     let identity = prepared.identity().clone();
     let invocation =
@@ -1135,14 +1137,14 @@ async fn automatic_tools_without_deadlines_and_long_deadlines_do_not_gain_a_600_
             }],
         );
         let prepared = tools
-            .prepare(
+            .prepare(invoke(
                 "effect",
                 ToolCall {
                     id: "call".into(),
                     name: "wait".into(),
                     arguments: json!({}),
                 },
-            )
+            ))
             .unwrap();
         let identity = prepared.identity().clone();
         let stop = CancellationToken::new();
@@ -1185,14 +1187,14 @@ async fn deadline_cancels_then_joins_and_preserves_a_non_cancelled_settled_resul
         }],
     );
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "effect",
             ToolCall {
                 id: "call".into(),
                 name: "settle".into(),
                 arguments: json!({"completed":true}),
             },
-        )
+        ))
         .unwrap();
     let identity = prepared.identity().clone();
     let invocation =
@@ -1246,14 +1248,14 @@ async fn human_interaction_waits_beyond_execution_timeout_and_cancels_quiescentl
         .unwrap();
     let tools = stage.seal().unwrap();
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "human-effect",
             ToolCall {
                 id: "human-call".into(),
                 name: "human".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     let identity = prepared.identity().clone();
     let cancellation = CancellationToken::new();
@@ -1290,14 +1292,14 @@ async fn recursive_panic_payload_destruction_cannot_abandon_settlement() {
         }],
     );
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "effect-recursive-panic",
             ToolCall {
                 id: "call-recursive-panic".into(),
                 name: "panic".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     let identity = prepared.identity().clone();
 
@@ -1322,24 +1324,24 @@ async fn canonical_identity_duplicate_start_and_retained_outcome_are_exact() {
     let (fiber, provider) = activated().await;
     let tools = seal(&provider, vec![echo_registration("echo")]);
     let left = tools
-        .prepare(
+        .prepare(invoke(
             "turn-a:effect-1",
             ToolCall {
                 id: "same-call".into(),
                 name: "echo".into(),
                 arguments: json!({"b":[{"z":9_007_199_254_740_993_u64,"a":1},2],"a":1}),
             },
-        )
+        ))
         .unwrap();
     let duplicate = tools
-        .prepare(
+        .prepare(invoke(
             "turn-a:effect-1",
             ToolCall {
                 id: "same-call".into(),
                 name: "echo".into(),
                 arguments: json!({"a":1,"b":[{"a":1,"z":9_007_199_254_740_993_u64},2]}),
             },
-        )
+        ))
         .unwrap();
     let canonical = br#"{"arguments":{"a":1,"b":[{"a":1,"z":9007199254740993},2]},"name":"echo"}"#;
     assert_eq!(
@@ -1348,14 +1350,14 @@ async fn canonical_identity_duplicate_start_and_retained_outcome_are_exact() {
     );
     assert_eq!(left.identity(), duplicate.identity());
     let independent = tools
-        .prepare(
+        .prepare(invoke(
             "turn-b:effect-1",
             ToolCall {
                 id: "same-call".into(),
                 name: "echo".into(),
                 arguments: json!({"a":1,"b":[{"a":1,"z":9_007_199_254_740_993_u64},2]}),
             },
-        )
+        ))
         .unwrap();
     assert_ne!(left.identity(), independent.identity());
     let identity = left.identity().clone();
@@ -1383,14 +1385,14 @@ async fn precancelled_invocation_never_polls_an_immediately_successful_tool() {
     let (fiber, provider) = activated().await;
     let tools = seal(&provider, vec![echo_registration("echo")]);
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "precancelled",
             ToolCall {
                 id: "precancelled".into(),
                 name: "echo".into(),
                 arguments: json!({"value":42}),
             },
-        )
+        ))
         .unwrap();
     let identity = prepared.identity().clone();
     let cancellation = CancellationToken::new();
@@ -1439,7 +1441,7 @@ async fn caller_drop_during_native_post_hook_retains_only_the_final_result() {
         name: "echo".into(),
         arguments: json!({"n":9_007_199_254_740_993_u64}),
     };
-    let mut prepared = tools.prepare("effect", call).unwrap();
+    let mut prepared = tools.prepare(invoke("effect", call)).unwrap();
     let identity = prepared.identity().clone();
     let hook = Render::default();
     let start = tool_start(CancellationToken::new());
@@ -1491,14 +1493,14 @@ async fn cancellation_and_dropped_waiters_do_not_abandon_tool_settlement() {
         }],
     );
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "effect-1",
             ToolCall {
                 id: "call-1".into(),
                 name: "stubborn".into(),
                 arguments: json!({"value":1}),
             },
-        )
+        ))
         .unwrap();
     let identity = prepared.identity().clone();
     let cancellation = CancellationToken::new();
@@ -1553,14 +1555,14 @@ async fn provider_cleanup_reports_unsettled_noncooperative_tools_within_its_boun
         }],
     );
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "effect-1",
             ToolCall {
                 id: "call-1".into(),
                 name: "stubborn".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     let invocation =
         tokio::spawn(async move { prepared.start(tool_start(CancellationToken::new())).await });
@@ -1733,14 +1735,14 @@ async fn plans_waiting_for_approval_share_the_provider_bound_and_transfer_start_
     for index in 0..MAXIMUM_ADMITTED_TOOL_INVOCATIONS {
         let id = format!("prepared-{index}");
         let mut prepared = tools
-            .prepare(
+            .prepare(invoke(
                 &id,
                 ToolCall {
                     id: id.clone(),
                     name: "echo".into(),
                     arguments: json!({}),
                 },
-            )
+            ))
             .unwrap();
         let start = tool_start(CancellationToken::new());
         assert!(
@@ -1753,14 +1755,14 @@ async fn plans_waiting_for_approval_share_the_provider_bound_and_transfer_start_
         held.push((prepared, start));
     }
     let mut overflow = tools
-        .prepare(
+        .prepare(invoke(
             "overflow",
             ToolCall {
                 id: "overflow".into(),
                 name: "echo".into(),
                 arguments: json!({}),
             },
-        )
+        ))
         .unwrap();
     assert_eq!(
         overflow
@@ -1838,14 +1840,14 @@ async fn preparation_timeout_waits_for_callback_settlement_without_holding_regis
             }],
         );
         let mut prepared = tools
-            .prepare(
+            .prepare(invoke(
                 "preparing",
                 ToolCall {
                     id: "preparing".into(),
                     name: "prepare".into(),
                     arguments: json!({}),
                 },
-            )
+            ))
             .unwrap();
         let work = tokio::spawn(async move {
             prepared
@@ -1884,14 +1886,14 @@ async fn shutdown_waits_for_explicit_preparation_and_caller_drop_releases_it() {
             }],
         );
         let mut prepared = tools
-            .prepare(
+            .prepare(invoke(
                 "preparing",
                 ToolCall {
                     id: "preparing".into(),
                     name: "prepare".into(),
                     arguments: json!({}),
                 },
-            )
+            ))
             .unwrap();
         let work = tokio::spawn(async move {
             prepared
@@ -1942,14 +1944,14 @@ async fn consumed_call_moves_its_large_argument_allocation_into_executor() {
         }],
     );
     let prepared = tools
-        .prepare(
+        .prepare(invoke(
             "move",
             ToolCall {
                 id: "move".into(),
                 name: "move".into(),
                 arguments: Value::Object([("large".into(), value)].into_iter().collect()),
             },
-        )
+        ))
         .unwrap();
     prepared
         .start(tool_start(CancellationToken::new()))

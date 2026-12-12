@@ -2,8 +2,7 @@ use rsi_tools_protocol::{
     FreeformFormat, FreeformToolDefinition, MAXIMUM_FREEFORM_GRAMMAR_BYTES,
     MAXIMUM_TOOL_DESCRIPTION_BYTES, MAXIMUM_TOOL_IDENTIFIER_BYTES, MAXIMUM_TOOL_JSON_BYTES,
     MAXIMUM_TOOL_JSON_DEPTH, MAXIMUM_TOOL_JSON_NODES, ToolCall, ToolDefinition,
-    ToolExecutionPolicy, ToolResult, ToolScheduling, canonical_tool_request_sha256,
-    parse_tool_arguments,
+    ToolExecutionPolicy, ToolInvocation, ToolResult, ToolScheduling, parse_tool_arguments,
 };
 use serde_json::json;
 
@@ -192,32 +191,80 @@ fn request_digest_matches_sorted_json_and_preserves_call_order() {
         let mut oracle = json!({"arguments": &call.arguments, "name": &call.name});
         oracle.sort_all_objects();
         let digest = Sha256::digest(serde_json::to_vec(&oracle).unwrap());
-        assert_eq!(
-            canonical_tool_request_sha256(&call).unwrap(),
-            format!("{digest:x}")
-        );
-        assert_eq!(call.arguments.to_string(), original);
+        let invocation = ToolInvocation::new("invoke", call).unwrap();
+        assert_eq!(invocation.request_sha256(), format!("{digest:x}"));
+        assert_eq!(invocation.call().arguments.to_string(), original);
     }
 }
 
 #[test]
 fn request_identity_enforces_call_and_argument_bounds_excluding_the_envelope() {
-    let mut call = ToolCall {
-        id: "call".into(),
-        name: "tool".into(),
-        arguments: json!("x".repeat(MAXIMUM_TOOL_JSON_BYTES - 2)),
+    let invoke = |id: &str, name: &str, arguments| {
+        ToolInvocation::new(
+            "invoke",
+            ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments,
+            },
+        )
     };
-    assert!(canonical_tool_request_sha256(&call).is_ok());
-    call.arguments = json!("x".repeat(MAXIMUM_TOOL_JSON_BYTES - 1));
-    assert!(canonical_tool_request_sha256(&call).is_err());
-    call.arguments = serde_json::from_str("1.0000000000000001").unwrap();
-    assert!(canonical_tool_request_sha256(&call).is_err());
-    call.arguments = json!(null);
-    call.name = "invalid\"".into();
-    assert!(canonical_tool_request_sha256(&call).is_err());
-    call.name = "tool".into();
-    call.id.clear();
-    assert!(canonical_tool_request_sha256(&call).is_err());
+    assert!(
+        invoke(
+            "call",
+            "tool",
+            json!("x".repeat(MAXIMUM_TOOL_JSON_BYTES - 2))
+        )
+        .is_ok()
+    );
+    assert!(
+        invoke(
+            "call",
+            "tool",
+            json!("x".repeat(MAXIMUM_TOOL_JSON_BYTES - 1))
+        )
+        .is_err()
+    );
+    assert!(
+        invoke(
+            "call",
+            "tool",
+            serde_json::from_str("1.0000000000000001").unwrap()
+        )
+        .is_err()
+    );
+    assert!(invoke("call", "invalid\"", json!(null)).is_err());
+    assert!(invoke("", "tool", json!(null)).is_err());
+}
+
+#[test]
+fn invocation_binds_the_reviewed_call_and_detects_another_preparation() {
+    let invoke = |id: &str, call: &str, text: &str| {
+        ToolInvocation::from_json(id, call.into(), "echo".into(), text)
+    };
+    let wire = r#"{"b":1.25,"a":2}"#;
+    let admitted = invoke("job", "call", wire).unwrap();
+    assert!(invoke("", "call", wire).is_err());
+    assert!(invoke("job", "call", r#"{"a":1,"a":2}"#).is_err());
+    assert!(invoke("job", "call", "1.0000000000000001").is_err());
+    assert!(admitted.clone().bind("invalid owner").is_err());
+    let (call, identity) = admitted.clone().bind("owner").unwrap();
+    assert_eq!(call.arguments.to_string(), wire);
+    assert_eq!(identity.owner_id(), "owner");
+    assert!(admitted.matches(&identity));
+    assert!(
+        invoke("job", "call", r#"{"a":2,"b":1.25}"#)
+            .unwrap()
+            .matches(&identity)
+    );
+    for changed in [
+        invoke("other", "call", wire),
+        invoke("job", "other", wire),
+        invoke("job", "call", r#"{"b":1.25,"a":1}"#),
+        ToolInvocation::from_json("job", "call".into(), "other".into(), wire),
+    ] {
+        assert!(!changed.unwrap().matches(&identity));
+    }
 }
 
 #[test]

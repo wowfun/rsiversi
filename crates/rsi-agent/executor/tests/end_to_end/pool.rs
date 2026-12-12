@@ -1026,10 +1026,9 @@ impl ToolRuntime for PanicCommitTools {
     }
     fn prepare(
         &self,
-        invocation_id: &str,
-        call: rsi_tools_protocol::ToolCall,
+        invocation: rsi_tools_protocol::ToolInvocation,
     ) -> ToolResultType<Box<dyn rsi_tools_protocol::PreparedToolCall>> {
-        self.inner.prepare(invocation_id, call)
+        self.inner.prepare(invocation)
     }
     fn query(
         &self,

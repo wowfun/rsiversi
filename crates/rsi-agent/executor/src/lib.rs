@@ -40,8 +40,8 @@ use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedAc
 use rsi_sandbox::{Sandbox, SandboxContract, SandboxMode};
 use rsi_tools_protocol::{
     PreparedToolCall, RetainedToolFailureKind, RetainedToolResult, ToolCall, ToolError,
-    ToolExecutionPolicy, ToolLaneParkingAuthority, ToolLaneParkingService, ToolResult,
-    ToolResultIdentity, ToolScheduling, ToolStart, parse_tool_arguments,
+    ToolExecutionPolicy, ToolInvocation, ToolLaneParkingAuthority, ToolLaneParkingService,
+    ToolResult, ToolResultIdentity, ToolScheduling, ToolStart,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -398,8 +398,8 @@ use execution_support::{
     CombinedCancellation, DriveFailure, admit_claim_execution, ai_failure,
     apply_finalization_failure, bounded, combine_cancellation, context_failure, failed,
     failure_outcome, fatal, image_ai_failure, image_operation_failure, next_effect_id,
-    next_effect_id_with_sample, prepare_tool_effect, publish_nonterminal_with_capacity_retry,
-    publish_terminal, retry_delay_ms, run_executor_pool, should_retry, tool_failure,
+    next_effect_id_with_sample, publish_nonterminal_with_capacity_retry, publish_terminal,
+    retry_delay_ms, run_executor_pool, should_retry, tool_failure,
 };
 
 #[derive(Debug)]

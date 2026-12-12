@@ -229,7 +229,11 @@ another request only if input is pending. An output limit remains the final
 outcome if the continued Turn otherwise completes. Cold recovery does not
 replay process callbacks. Structured output still requires the frozen
 contract's own result.
-Tool policy stages inspect the exact prepared identity before approval:
+The Executor admits a [Tool invocation](../../rsi-tools/protocol/README.md)
+once. It checks the prepared invocation ID, call ID and digest against that
+admission before presenting a review. A policy that supplies a digest after
+review must match the admitted request before intent publication.
+Tool policy stages inspect the exact prepared identity before approval.
 Abstain preserves constraints, RequireApproval adds one, and Deny wins before
 any Tool intent/start and persists a charged ToolRejected.
 

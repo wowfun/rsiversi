@@ -144,12 +144,15 @@ async fn verify_echo(
     let tools = pin.tools();
     let prepared = tools
         .prepare(
-            "native-call",
-            ToolCall {
-                id: "native-call".into(),
-                name: "native_echo".into(),
-                arguments: json!({"answer":42}),
-            },
+            rsi_tools_protocol::ToolInvocation::new(
+                "native-call",
+                ToolCall {
+                    id: "native-call".into(),
+                    name: "native_echo".into(),
+                    arguments: json!({"answer":42}),
+                },
+            )
+            .unwrap(),
         )
         .unwrap();
     let identity = prepared.identity().clone();

@@ -994,7 +994,7 @@ pub trait ToolMiddleware: fmt::Debug + Send + Sync + 'static {
     /// Runs the invocation's policy once, stopping at a decision or user review.
     async fn prepare(
         self: Arc<Self>,
-        call: &ToolCall,
+        invocation: &ToolInvocation,
         output: Option<&ToolOutputDeclaration>,
         stop: &CancellationToken,
     ) -> Result<ToolGate>;
@@ -1182,26 +1182,92 @@ impl ToolCall {
     }
 }
 
-/// Validates a call and hashes its canonical request without changing the argument order.
-pub fn canonical_tool_request_sha256(call: &ToolCall) -> Result<String> {
-    use sha2::{Digest as _, Sha256};
-    validate_identifier("tool call id", &call.id)?;
-    validate_model_tool_name(&call.name)?;
-    validate_json_structure("tool arguments", &call.arguments)?;
+/// A bounded process-local call admitted for one invocation.
+#[derive(Debug, Clone)]
+pub struct ToolInvocation {
+    invocation_id: String,
+    call: ToolCall,
+    request_sha256: String,
+}
 
-    let mut hash = Sha256::new();
-    hash.update(br#"{"arguments":"#);
-    output::write_bounded_json(
-        &mut hash,
-        &Canonical(&call.arguments),
-        MAXIMUM_TOOL_JSON_BYTES,
-        "tool arguments",
-    )?;
-    // Validated tool names contain only unescaped ASCII.
-    hash.update(br#","name":""#);
-    hash.update(call.name.as_bytes());
-    hash.update(br#""}"#);
-    Ok(format!("{:x}", hash.finalize()))
+impl ToolInvocation {
+    /// Admits an owned call and freezes its canonical request digest.
+    pub fn new(invocation_id: &str, call: ToolCall) -> Result<Self> {
+        validate_json_structure("tool arguments", &call.arguments)?;
+        Self::admit(invocation_id, call)
+    }
+
+    /// Admits strict JSON arguments directly from their source text.
+    pub fn from_json(invocation_id: &str, id: String, name: String, text: &str) -> Result<Self> {
+        let arguments = decode_tool_arguments(text)?;
+        Self::admit(
+            invocation_id,
+            ToolCall {
+                id,
+                name,
+                arguments,
+            },
+        )
+    }
+
+    fn admit(invocation_id: &str, call: ToolCall) -> Result<Self> {
+        use sha2::{Digest as _, Sha256};
+        validate_identifier("tool invocation", invocation_id)?;
+        validate_identifier("tool call id", &call.id)?;
+        validate_model_tool_name(&call.name)?;
+        let mut hash = Sha256::new();
+        hash.update(br#"{"arguments":"#);
+        output::write_bounded_json(
+            &mut hash,
+            &Canonical(&call.arguments),
+            MAXIMUM_TOOL_JSON_BYTES,
+            "tool arguments",
+        )?;
+        // Validated tool names contain only unescaped ASCII.
+        hash.update(br#","name":""#);
+        hash.update(call.name.as_bytes());
+        hash.update(br#""}"#);
+        Ok(Self {
+            invocation_id: invocation_id.to_owned(),
+            call,
+            request_sha256: format!("{:x}", hash.finalize()),
+        })
+    }
+
+    /// Original call, with its argument order intact.
+    pub fn call(&self) -> &ToolCall {
+        &self.call
+    }
+
+    /// Consumes the invocation for publication of its call fields.
+    pub fn into_call(self) -> ToolCall {
+        self.call
+    }
+
+    /// Exact canonical request digest for policy and approval.
+    pub fn request_sha256(&self) -> &str {
+        &self.request_sha256
+    }
+
+    /// Checks whether the provider prepared this invocation.
+    pub fn matches(&self, identity: &ToolResultIdentity) -> bool {
+        self.invocation_id == identity.invocation_id
+            && self.call.id == identity.call_id
+            && self.request_sha256 == identity.request_sha256
+    }
+
+    /// Binds the selected registration owner to the admitted call.
+    pub fn bind(self, owner_id: &str) -> Result<(ToolCall, ToolResultIdentity)> {
+        validate_identifier("tool result owner", owner_id)?;
+        let identity = ToolResultIdentity {
+            owner_id: owner_id.to_owned(),
+            invocation_id: self.invocation_id,
+            call_id: self.call.id.clone(),
+            request_sha256: self.request_sha256,
+            short_circuit_contribution: None,
+        };
+        Ok((self.call, identity))
+    }
 }
 
 struct Canonical<'a>(&'a Value);
@@ -1489,7 +1555,7 @@ pub trait ToolRuntime: fmt::Debug + Send + Sync + 'static {
         std::collections::BTreeMap::new()
     }
     /// Resolves and pins one call without starting external Tool code.
-    fn prepare(&self, invocation_id: &str, call: ToolCall) -> Result<Box<dyn PreparedToolCall>>;
+    fn prepare(&self, invocation: ToolInvocation) -> Result<Box<dyn PreparedToolCall>>;
     /// Queries one exact invocation retained by this runtime generation.
     fn query(&self, identity: &ToolResultIdentity) -> Result<RetainedToolResult>;
     /// Waits until one exact invocation is absent or settled, or cancellation fires.
@@ -1697,6 +1763,16 @@ fn validate_json_node(
 
 /// Parses one exact JSON value while preserving duplicate-key evidence.
 pub fn parse_tool_arguments(text: &str) -> Result<Value> {
+    let value = decode_tool_arguments(text)?;
+    // Compact encoding can grow only by an inserted '+' per unsigned
+    // exponent. Even if every node were such a number, most inputs fit.
+    if text.len() > MAXIMUM_TOOL_JSON_BYTES - MAXIMUM_TOOL_JSON_NODES {
+        output::bounded_json_len(&value, MAXIMUM_TOOL_JSON_BYTES, "tool arguments")?;
+    }
+    Ok(value)
+}
+
+fn decode_tool_arguments(text: &str) -> Result<Value> {
     if text.is_empty() || text.len() > MAXIMUM_TOOL_JSON_BYTES {
         return Err(ToolError::InvalidInput(format!(
             "tool arguments must contain 1..={MAXIMUM_TOOL_JSON_BYTES} JSON bytes"
@@ -1704,19 +1780,13 @@ pub fn parse_tool_arguments(text: &str) -> Result<Value> {
     }
     let mut deserializer = serde_json::Deserializer::from_str(text);
     let mut remaining = MAXIMUM_TOOL_JSON_NODES;
-    let value = StrictValueSeed {
+    StrictValueSeed {
         depth: 0,
         remaining: &mut remaining,
     }
     .deserialize(&mut deserializer)
     .and_then(|value| deserializer.end().map(|()| value))
-    .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
-    // Compact encoding can grow only by an inserted '+' per unsigned
-    // exponent. Even if every node were such a number, most inputs fit.
-    if text.len() > MAXIMUM_TOOL_JSON_BYTES - MAXIMUM_TOOL_JSON_NODES {
-        output::bounded_json_len(&value, MAXIMUM_TOOL_JSON_BYTES, "tool arguments")?;
-    }
-    Ok(value)
+    .map_err(|error| ToolError::InvalidInput(error.to_string()))
 }
 
 fn validate_json_number(kind: &str, number: &Number) -> Result<()> {

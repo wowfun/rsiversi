@@ -90,12 +90,15 @@ async fn invoke(
     let id = format!("call-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     tools
         .prepare(
-            &id,
-            ToolCall {
-                id: id.clone(),
-                name: name.into(),
-                arguments,
-            },
+            rsi_tools_protocol::ToolInvocation::new(
+                &id,
+                ToolCall {
+                    id: id.clone(),
+                    name: name.into(),
+                    arguments,
+                },
+            )
+            .unwrap(),
         )
         .unwrap()
         .start(start)

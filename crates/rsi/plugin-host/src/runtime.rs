@@ -25,10 +25,9 @@ use rsi_packages::{ExportKind, PackageLease, PackageStore};
 use rsi_process::{DuplexProcess, DuplexProcessSpec};
 use rsi_sandbox::{ProcessRequest, ProcessStdio, Sandbox, SandboxMode};
 use rsi_tools_protocol::{
-    ColdToolReceiptSink, PendingToolApproval, ToolCall, ToolCatalogProvider, ToolContent,
-    ToolContextMessage, ToolDecision, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
-    ToolGate, ToolMiddleware, ToolOutputDeclaration, ToolRegistration, ToolResult, ToolRunPolicy,
-    canonical_tool_request_sha256,
+    ColdToolReceiptSink, PendingToolApproval, ToolCatalogProvider, ToolContent, ToolContextMessage,
+    ToolDecision, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolGate, ToolInvocation,
+    ToolMiddleware, ToolOutputDeclaration, ToolRegistration, ToolResult, ToolRunPolicy,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -789,11 +788,11 @@ impl PendingToolApproval for PluginPendingApproval {
 impl ToolMiddleware for PluginHostMiddleware {
     async fn prepare(
         self: Arc<Self>,
-        call: &ToolCall,
+        invocation: &ToolInvocation,
         _output: Option<&ToolOutputDeclaration>,
         stop: &CancellationToken,
     ) -> rsi_tools_protocol::Result<ToolGate> {
-        let canonical_sha = canonical_tool_request_sha256(call)?;
+        let call = invocation.call();
         let mut sorted_args = call.arguments.clone();
         sorted_args.sort_all_objects();
         let raw_args = serde_json::to_string(&sorted_args)
@@ -831,7 +830,7 @@ impl ToolMiddleware for PluginHostMiddleware {
             serde_json::from_value(raw).map_err(|e| ToolError::Execution(e.to_string()))?;
         match parsed {
             WirePolicyReply::Proceed => Ok(ToolGate::Decided(ToolDecision::Proceed {
-                verified_request_sha256: Some(canonical_sha),
+                verified_request_sha256: Some(invocation.request_sha256().to_owned()),
             })),
             WirePolicyReply::Deny {
                 reason,
@@ -843,20 +842,15 @@ impl ToolMiddleware for PluginHostMiddleware {
             WirePolicyReply::RequireApproval { reason } => Ok(ToolGate::Ask {
                 reason,
                 pending: Box::new(PluginPendingApproval {
-                    expected_sha256: canonical_sha,
+                    expected_sha256: invocation.request_sha256().to_owned(),
                 }),
             }),
             WirePolicyReply::ShortCircuit {
                 contribution_id,
                 result,
             } => {
-                let tool_result = ToolResult::new(
-                    result.clone(),
-                    vec![ToolContent::Text {
-                        text: result.to_string(),
-                    }],
-                    false,
-                )?;
+                let text = result.to_string();
+                let tool_result = ToolResult::new(result, vec![ToolContent::Text { text }], false)?;
                 let sink = match self.registrations.get(&call.name) {
                     Some(reg) => self.cold_store.registration_sink(reg)?,
                     None => self.cold_store.unregistered_sink(),

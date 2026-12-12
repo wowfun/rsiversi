@@ -11,8 +11,8 @@ use rsi_tools_protocol::{
     MAXIMUM_ADMITTED_TOOL_INVOCATIONS, MAXIMUM_REGISTERED_TOOLS, MAXIMUM_TOOL_CATALOGS,
     PreparedToolCall, Result, RetainedToolFailure, RetainedToolFailureKind, RetainedToolResult,
     ToolBatchLease, ToolCall, ToolCatalogProvider, ToolCatalogProviderContract, ToolCatalogStage,
-    ToolEnforcement, ToolError, ToolExecution, ToolLease, ToolRegistrar, ToolRegistration,
-    ToolResult, ToolResultIdentity, ToolRuntime, ToolStart,
+    ToolEnforcement, ToolError, ToolExecution, ToolInvocation, ToolLease, ToolRegistrar,
+    ToolRegistration, ToolResult, ToolResultIdentity, ToolRuntime, ToolStart,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -499,20 +499,13 @@ impl ToolRuntime for Registry {
             .collect()
     }
 
-    fn prepare(&self, invocation_id: &str, call: ToolCall) -> Result<Box<dyn PreparedToolCall>> {
-        rsi_tools_protocol::validate_identifier("tool invocation", invocation_id)?;
-        let request_sha256 = rsi_tools_protocol::canonical_tool_request_sha256(&call)?;
+    fn prepare(&self, invocation: ToolInvocation) -> Result<Box<dyn PreparedToolCall>> {
         let entry = self
             .definitions
-            .get(&call.name)
+            .get(&invocation.call().name)
             .cloned()
-            .ok_or_else(|| ToolError::Unknown(call.name.clone()))?;
-        let identity = ToolResultIdentity::new(
-            entry.owner_id.clone(),
-            invocation_id,
-            &call.id,
-            request_sha256,
-        )?;
+            .ok_or_else(|| ToolError::Unknown(invocation.call().name.clone()))?;
+        let (call, identity) = invocation.bind(&entry.owner_id)?;
         Ok(Box::new(Prepared {
             middleware: None,
             preparation_admission: None,

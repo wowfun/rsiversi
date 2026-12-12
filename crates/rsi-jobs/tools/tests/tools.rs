@@ -323,16 +323,7 @@ impl Fixture {
         arguments: Value,
         with_scope: bool,
     ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
-        let number = NEXT_CALL.fetch_add(1, Ordering::AcqRel) + 1;
-        self.tools
-            .prepare(
-                &format!("invocation-{number}"),
-                ToolCall {
-                    id: format!("call-{number}"),
-                    name: name.into(),
-                    arguments,
-                },
-            )?
+        self.prepare(name, arguments)?
             .start(ToolStart {
                 cancellation: CancellationToken::new(),
                 policy: ToolExecutionPolicy {
@@ -353,14 +344,14 @@ impl Fixture {
         arguments: Value,
     ) -> rsi_tools_protocol::Result<Box<dyn rsi_tools_protocol::PreparedToolCall>> {
         let number = NEXT_CALL.fetch_add(1, Ordering::AcqRel) + 1;
-        self.tools.prepare(
+        self.tools.prepare(rsi_tools_protocol::ToolInvocation::new(
             &format!("invocation-{number}"),
             ToolCall {
                 id: format!("call-{number}"),
                 name: name.into(),
                 arguments,
             },
-        )
+        )?)
     }
 
     fn start(&self, cancellation: CancellationToken) -> ToolStart {

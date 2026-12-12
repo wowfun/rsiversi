@@ -54,10 +54,9 @@ impl ToolRuntime for ProgramTools {
     }
     fn prepare(
         &self,
-        id: &str,
-        call: ToolCall,
+        invocation: rsi_tools_protocol::ToolInvocation,
     ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
-        SourceOnlyTools.prepare(id, call)
+        SourceOnlyTools.prepare(invocation)
     }
     fn query(
         &self,

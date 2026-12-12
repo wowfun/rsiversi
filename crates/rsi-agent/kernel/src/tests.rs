@@ -24,8 +24,7 @@ impl rsi_tools_protocol::ToolRuntime for ClaimFixture {
     }
     fn prepare(
         &self,
-        _: &str,
-        _: rsi_tools_protocol::ToolCall,
+        _: rsi_tools_protocol::ToolInvocation,
     ) -> rsi_tools_protocol::Result<Box<dyn rsi_tools_protocol::PreparedToolCall>> {
         unreachable!()
     }

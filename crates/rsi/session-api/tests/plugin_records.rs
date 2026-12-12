@@ -42,7 +42,7 @@ use rsi_session_protocol::{
     SessionService as _, SubmitInput, ValidatedSessionInput,
 };
 use rsi_tools_protocol::{
-    PreparedToolCall, RetainedToolResult, ToolCall, ToolError, ToolResultIdentity, ToolRuntime,
+    PreparedToolCall, RetainedToolResult, ToolError, ToolResultIdentity, ToolRuntime,
 };
 use rsi_workspace_protocol::{
     WorkspaceCursor, WorkspaceId, WorkspacePage, WorkspaceRecord, WorkspaceRegistry,
@@ -120,7 +120,10 @@ impl ToolRuntime for EmptyTools {
     fn definition(&self, _: &str) -> Option<rsi_tools_protocol::ToolDefinition> {
         None
     }
-    fn prepare(&self, _: &str, _: ToolCall) -> Result<Box<dyn PreparedToolCall>, ToolError> {
+    fn prepare(
+        &self,
+        _: rsi_tools_protocol::ToolInvocation,
+    ) -> Result<Box<dyn PreparedToolCall>, ToolError> {
         Err(ToolError::Sealed)
     }
     fn query(&self, _: &ToolResultIdentity) -> Result<RetainedToolResult, ToolError> {

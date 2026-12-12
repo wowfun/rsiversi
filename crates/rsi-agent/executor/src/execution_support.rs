@@ -198,20 +198,6 @@ pub(super) async fn flush_execution_prefix(
         })?
 }
 
-pub(super) fn prepare_tool_effect(
-    call: &ModelToolCall,
-) -> std::result::Result<(EffectId, Value), Box<DriveFailure>> {
-    let arguments = match call.kind {
-        ToolCallKind::Function => parse_tool_arguments(&call.arguments)
-            .map_err(|error| Box::new(failed("tool.invalid_arguments", error.to_string())))?,
-        ToolCallKind::Freeform => Value::String(call.arguments.clone()),
-    };
-    Ok((
-        next_effect_id().map_err(|error| Box::new(fatal(error)))?,
-        arguments,
-    ))
-}
-
 static EFFECT_SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static EFFECT_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 

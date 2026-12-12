@@ -214,14 +214,14 @@ impl Fixture {
     ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolResult> {
         let number = NEXT_CALL.fetch_add(1, Ordering::AcqRel) + 1;
         self.tools
-            .prepare(
+            .prepare(rsi_tools_protocol::ToolInvocation::new(
                 &format!("invocation-{number}"),
                 ToolCall {
                     id: format!("call-{number}"),
                     name: self.kind.name().into(),
                     arguments,
                 },
-            )?
+            )?)?
             .start(ToolStart {
                 cancellation: CancellationToken::new(),
                 policy: ToolExecutionPolicy {

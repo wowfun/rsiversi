@@ -4,7 +4,8 @@ use rsi_agent_session_protocol::{
     AgentPresetId, ApplicationToolBinding, ApplicationToolView, ModelSelection, SessionHeader,
 };
 use rsi_tools_protocol::{
-    PreparedToolCall, RetainedToolResult, ToolCall, ToolDefinition, ToolResultIdentity, ToolRuntime,
+    PreparedToolCall, RetainedToolResult, ToolDefinition, ToolInvocation, ToolResultIdentity,
+    ToolRuntime,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -80,10 +81,11 @@ impl ToolRuntime for EmptyToolRuntime {
 
     fn prepare(
         &self,
-        _id: &str,
-        call: ToolCall,
+        invocation: ToolInvocation,
     ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
-        Err(rsi_tools_protocol::ToolError::Unknown(call.name))
+        Err(rsi_tools_protocol::ToolError::Unknown(
+            invocation.into_call().name,
+        ))
     }
 
     fn query(&self, _id: &ToolResultIdentity) -> rsi_tools_protocol::Result<RetainedToolResult> {
@@ -504,10 +506,9 @@ impl ToolRuntime for RequestTools {
     }
     fn prepare(
         &self,
-        id: &str,
-        call: ToolCall,
+        invocation: ToolInvocation,
     ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
-        self.by_name(&call.name).prepare(id, call)
+        self.by_name(&invocation.call().name).prepare(invocation)
     }
     fn query(&self, id: &ToolResultIdentity) -> rsi_tools_protocol::Result<RetainedToolResult> {
         self.by_owner(id).query(id)

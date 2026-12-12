@@ -2,7 +2,7 @@
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{OutputContract, REPORT_RESULT_TOOL};
 use rsi_tools_protocol::{
-    PreparedToolCall, RetainedToolResult, ToolCall, ToolDefinition, ToolError, ToolResult,
+    PreparedToolCall, RetainedToolResult, ToolDefinition, ToolError, ToolInvocation, ToolResult,
     ToolResultIdentity, ToolRuntime, ToolStart,
 };
 use sha2::{Digest, Sha256};
@@ -159,15 +159,12 @@ impl ToolRuntime for ReportTools {
     }
     fn prepare(
         &self,
-        invocation_id: &str,
-        call: ToolCall,
+        invocation: ToolInvocation,
     ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
-        if call.name != REPORT_RESULT_TOOL {
-            return self.inner.prepare(invocation_id, call);
+        if invocation.call().name != REPORT_RESULT_TOOL {
+            return self.inner.prepare(invocation);
         }
-        let request_sha256 = rsi_tools_protocol::canonical_tool_request_sha256(&call)?;
-        let identity =
-            ToolResultIdentity::new(&self.report.owner, invocation_id, &call.id, request_sha256)?;
+        let (call, identity) = invocation.bind(&self.report.owner)?;
         Ok(Box::new(PreparedReport {
             execution: None,
             report: Arc::clone(&self.report),

@@ -41,7 +41,6 @@ use rsi_plugin_host::{
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{
     ToolCall, ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity, ToolRuntime,
-    canonical_tool_request_sha256,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -420,10 +419,11 @@ impl ToolRuntime for EmptyTools {
     }
     fn prepare(
         &self,
-        _: &str,
-        call: ToolCall,
+        invocation: rsi_tools_protocol::ToolInvocation,
     ) -> rsi_tools_protocol::Result<Box<dyn rsi_tools_protocol::PreparedToolCall>> {
-        Err(rsi_tools_protocol::ToolError::Unknown(call.name))
+        Err(rsi_tools_protocol::ToolError::Unknown(
+            invocation.into_call().name,
+        ))
     }
     fn query(
         &self,
@@ -565,14 +565,10 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
         name: "ext_echo".into(),
         arguments: json!({"query": "hello"}),
     };
-    let request_sha256 = canonical_tool_request_sha256(&call).unwrap();
-    let identity = ToolResultIdentity::new(
-        "tool-c1-r1",
-        tool_effect_id.as_str(),
-        &call.id,
-        request_sha256,
-    )
-    .unwrap();
+    let (call, identity) = rsi_tools_protocol::ToolInvocation::new(tool_effect_id.as_str(), call)
+        .unwrap()
+        .bind("tool-c1-r1")
+        .unwrap();
 
     let profile = LanguageProfile::new(
         64_000,
@@ -1756,10 +1752,9 @@ async fn captured_plugin_tools_retain_leases_across_stage_seal() {
         }
         fn prepare(
             &self,
-            _invocation_id: &str,
-            call: ToolCall,
+            invocation: rsi_tools_protocol::ToolInvocation,
         ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
-            Err(ToolError::Unknown(call.name))
+            Err(ToolError::Unknown(invocation.into_call().name))
         }
         fn query(
             &self,

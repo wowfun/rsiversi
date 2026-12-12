@@ -76,12 +76,15 @@ async fn reviewed_target_plan_is_consumed_once_by_foreground_and_jobs() {
         let mut prepared = fixture
             .tools
             .prepare(
-                &id,
-                ToolCall {
-                    id: id.clone(),
-                    name: "bash".into(),
-                    arguments: json!({"command":"printf %s \"$VISIBLE\""}),
-                },
+                rsi_tools_protocol::ToolInvocation::new(
+                    &id,
+                    ToolCall {
+                        id: id.clone(),
+                        name: "bash".into(),
+                        arguments: json!({"command":"printf %s \"$VISIBLE\""}),
+                    },
+                )
+                .unwrap(),
             )
             .unwrap();
         let review = prepared.prepare_execution(start()).await.unwrap().unwrap();
@@ -117,12 +120,15 @@ async fn reviewed_target_plan_is_consumed_once_by_foreground_and_jobs() {
         let mut prepared = fixture
             .tools
             .prepare(
-                changed,
-                ToolCall {
-                    id: changed.into(),
-                    name: "bash".into(),
-                    arguments: json!({"command":"printf should-not-run"}),
-                },
+                rsi_tools_protocol::ToolInvocation::new(
+                    changed,
+                    ToolCall {
+                        id: changed.into(),
+                        name: "bash".into(),
+                        arguments: json!({"command":"printf should-not-run"}),
+                    },
+                )
+                .unwrap(),
             )
             .unwrap();
         prepared.prepare_execution(start()).await.unwrap();

@@ -1289,27 +1289,40 @@ impl Driver {
         if cancellation.is_cancelled() {
             return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
         }
-        let (effect_id, arguments) = prepare_tool_effect(&call).map_err(|failure| *failure)?;
-        let name = call.name;
-        let program_role = composition
-            .tools()
-            .program_role(&name)
-            .unwrap_or(rsi_tools_protocol::ToolProgramRole::Unavailable);
-        let mut prepared = composition
-            .tools()
-            .prepare(
+        let effect_id = next_effect_id().map_err(fatal)?;
+        let invocation = match call.kind {
+            ToolCallKind::Function => {
+                ToolInvocation::from_json(effect_id.as_str(), call.id, call.name, &call.arguments)
+                    .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?
+            }
+            ToolCallKind::Freeform => ToolInvocation::new(
                 effect_id.as_str(),
                 ToolCall {
                     id: call.id,
-                    name: name.clone(),
-                    arguments: arguments.clone(),
+                    name: call.name,
+                    arguments: Value::String(call.arguments),
                 },
             )
+            .map_err(|error| tool_failure(&error))?,
+        };
+        let name = &invocation.call().name;
+        let program_role = composition
+            .tools()
+            .program_role(name)
+            .unwrap_or(rsi_tools_protocol::ToolProgramRole::Unavailable);
+        let mut prepared = composition
+            .tools()
+            .prepare(invocation.clone())
             .map_err(|error| tool_failure(&error))?;
+        if !invocation.matches(prepared.identity()) {
+            return Err(fatal(
+                "prepared Tool call diverged from the admitted invocation",
+            ));
+        }
         let identity = prepared.identity().clone();
         // The application worker runs as the operator, independently of the
         // sandbox chosen for native processes in this Turn.
-        let (execution_mode, middleware) = match composition.request_tool_route(&name) {
+        let (execution_mode, middleware) = match composition.request_tool_route(name) {
             rsi_agent_composition_protocol::RequestToolRoute::Application(middleware) => {
                 (SandboxMode::DangerFullAccess, middleware)
             }
@@ -1323,8 +1336,8 @@ impl Driver {
                 composition,
                 rsi_agent_composition_protocol::ToolPolicyRequest {
                     identity: &identity,
-                    name: &name,
-                    arguments: &arguments,
+                    name,
+                    arguments: &invocation.call().arguments,
                     sandbox: execution_mode,
                     require_approval: turn_policy.require_approval
                         || (prepared.requires_full_access()
@@ -1336,6 +1349,9 @@ impl Driver {
             )
             .await?;
         if let Some(rejection) = rejection {
+            let ToolCall {
+                name, arguments, ..
+            } = invocation.into_call();
             return Ok(ToolPreparation::Rejected(Box::new(
                 SessionFactBody::ToolRejected {
                     additional_contexts: Vec::new(),
@@ -1380,22 +1396,15 @@ impl Driver {
         };
         let token = combined.token();
         let plan = prepared.native_plan();
-        let fallback_call;
-        let (call_ref, output_ref) = if let Some(plan) = plan.as_ref() {
-            (plan.call, plan.output)
-        } else {
-            fallback_call = ToolCall {
-                id: identity.call_id().to_owned(),
-                name: name.clone(),
-                arguments: arguments.clone(),
-            };
-            (&fallback_call, None)
-        };
         let mut gate = if let Some(source) = middleware {
-            Some(policy_stage(Arc::clone(source).prepare(call_ref, output_ref, &token)).await?)
+            let output = plan.as_ref().and_then(|plan| plan.output);
+            Some(policy_stage(Arc::clone(source).prepare(&invocation, output, &token)).await?)
         } else {
             None
         };
+        let ToolCall {
+            name, arguments, ..
+        } = invocation.into_call();
         let reason = match &gate {
             Some(ToolGate::Ask { reason, .. }) => Some(bounded(reason)),
             Some(ToolGate::Decided(ToolDecision::Denied { .. })) => None,
@@ -1452,15 +1461,6 @@ impl Driver {
             Some(ToolGate::Decided(decision)) => Some(decision),
             None => None,
         };
-        let canonical_digest = rsi_tools_protocol::canonical_tool_request_sha256(&ToolCall {
-            id: identity.call_id().to_owned(),
-            name: name.clone(),
-            arguments: arguments.clone(),
-        })
-        .map_err(|error| tool_failure(&error))?;
-        if canonical_digest != identity.request_sha256() {
-            return Err(fatal("prepared Tool call arguments diverged from identity"));
-        }
         let (rejection, additional_contexts) = match (approval, decision) {
             (Some(outcome), decision) if outcome.decision == ApprovalDecision::Deny => {
                 let messages = match decision {

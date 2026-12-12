@@ -1509,10 +1509,11 @@ impl rsi_tools_protocol::ToolRuntime for EmptyTools {
 
     fn prepare(
         &self,
-        _invocation_id: &str,
-        call: ToolCall,
+        invocation: rsi_tools_protocol::ToolInvocation,
     ) -> rsi_tools_protocol::Result<Box<dyn PreparedToolCall>> {
-        Err(rsi_tools_protocol::ToolError::Unknown(call.name))
+        Err(rsi_tools_protocol::ToolError::Unknown(
+            invocation.into_call().name,
+        ))
     }
 
     fn query(

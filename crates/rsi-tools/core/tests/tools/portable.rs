@@ -257,7 +257,7 @@ async fn portable_rejects_invalid_success_but_preserves_tool_owned_errors() {
     for behavior in [Behavior::InvalidOutput, Behavior::ErrorOutput] {
         let Harness { runtime, stage, .. } = harness(behavior).await;
         let tools = stage.seal().unwrap();
-        let prepared = tools.prepare("output-check", call()).unwrap();
+        let prepared = tools.prepare(invoke("output-check", call())).unwrap();
         let identity = prepared.identity().clone();
         let result = prepared.start(tool_start(CancellationToken::new())).await;
         if matches!(behavior, Behavior::InvalidOutput) {
@@ -296,7 +296,7 @@ async fn portable_registration_and_execution_use_the_existing_atomic_stage() {
             tools.definitions()[0].scheduling(),
             ToolScheduling::ParallelSafe
         );
-        let prepared = tools.prepare("invocation-1", call()).unwrap();
+        let prepared = tools.prepare(invoke("invocation-1", call())).unwrap();
         assert!(prepared.requires_full_access());
         let identity = prepared.identity().clone();
         prepared
@@ -357,7 +357,7 @@ async fn portable_extra_or_missing_result_cannot_be_committed_as_success() {
     ] {
         let Harness { runtime, stage, .. } = harness(behavior).await;
         let tools = stage.seal().unwrap();
-        let prepared = tools.prepare("invocation-1", call()).unwrap();
+        let prepared = tools.prepare(invoke("invocation-1", call())).unwrap();
         let identity = prepared.identity().clone();
         assert!(
             prepared
@@ -387,7 +387,7 @@ async fn portable_cancellation_fences_pre_cancelled_calls_and_settles_active_cal
             ..
         } = harness(Behavior::Cancel).await;
         let tools = stage.seal().unwrap();
-        let prepared = tools.prepare("invocation-1", call()).unwrap();
+        let prepared = tools.prepare(invoke("invocation-1", call())).unwrap();
         let identity = prepared.identity().clone();
         let cancellation = CancellationToken::new();
         if pre_cancelled {
@@ -521,7 +521,7 @@ async fn verify_native_calls(tools: &Arc<dyn ToolRuntime>) {
     for name in ["native_echo", "native_confine"] {
         let mut call = call();
         call.name = name.into();
-        let prepared = tools.prepare(name, call).unwrap();
+        let prepared = tools.prepare(invoke(name, call)).unwrap();
         let identity = prepared.identity().clone();
         let result = prepared
             .start(tool_start(CancellationToken::new()))
@@ -565,7 +565,7 @@ async fn sealed_portable_catalog_keeps_definitions_but_retirement_fences_new_cal
     } = harness(Behavior::Echo).await;
     let tools = stage.seal().unwrap();
     let definitions = tools.definitions();
-    let prepared = tools.prepare("before-retirement", call()).unwrap();
+    let prepared = tools.prepare(invoke("before-retirement", call())).unwrap();
     let identity = prepared.identity().clone();
     bridge.dispose().await;
     assert_eq!(tools.definitions(), definitions);

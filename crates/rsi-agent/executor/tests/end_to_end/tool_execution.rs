@@ -163,11 +163,11 @@ impl Approval for Review {
 impl rsi_tools_protocol::ToolMiddleware for Review {
     async fn prepare(
         self: Arc<Self>,
-        call: &rsi_tools_protocol::ToolCall,
+        invocation: &rsi_tools_protocol::ToolInvocation,
         _: Option<&rsi_tools_protocol::ToolOutputDeclaration>,
         _: &CancellationToken,
     ) -> ToolResultType<rsi_tools_protocol::ToolGate> {
-        assert_eq!(call.name, "echo");
+        assert_eq!(invocation.call().name, "echo");
         Ok(rsi_tools_protocol::ToolGate::Ask {
             reason: "Review native echo".into(),
             pending: Box::new(ReviewCall(self)),

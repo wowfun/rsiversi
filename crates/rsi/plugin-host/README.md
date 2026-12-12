@@ -60,6 +60,10 @@ child termination) does the host close its `ExtensionConnection` and drop its
 
 ## Cold Tool Receipts & DeepSeek Request Fields
 
+Tool policy uses the admitted [invocation](../../rsi-tools/protocol/README.md)
+digest for local approval. The worker independently receives the digest of
+the canonical argument text alone, excluding the Tool name.
+
 - Settled external plugin tool invocations and pre-intent `ShortCircuit`
   outcomes write bounded JSON receipts under
   `{state}/plugin-receipts/<host_id>/<sha256([session_id, effect_id])>.json`
