@@ -207,11 +207,7 @@ impl HttpServer {
         mut self,
         bootstrap: Arc<dyn crate::BrowserBootstrap>,
     ) -> Result<Self> {
-        if !self.local_addr()?.ip().is_loopback() || self.tls.is_some() {
-            return Err(ApiError::Invalid(
-                "browser bootstrap requires loopback HTTP".into(),
-            ));
-        }
+        validate_bootstrap(self.local_addr()?, self.tls.is_some())?;
         self.state.bootstrap = Some(bootstrap);
         Ok(self)
     }
@@ -924,73 +920,36 @@ pub(crate) fn failure(error: ApiError) -> Response<Body> {
     response
 }
 
-#[cfg(test)]
-mod bootstrap_tests {
-    use super::*;
-    #[derive(Debug)]
-    struct Unavailable;
-    impl DeviceAuthentication for Unavailable {
-        fn authenticate(
-            &self,
-            _: &rsi_credentials_protocol::SecretValue,
-        ) -> Result<rsi_api_protocol::AuthenticatedDevice> {
-            Err(ApiError::Unauthorized)
-        }
+fn validate_bootstrap(address: SocketAddr, tls: bool) -> Result<()> {
+    if !address.ip().is_loopback() || tls {
+        return Err(ApiError::Invalid(
+            "browser bootstrap requires loopback HTTP".into(),
+        ));
     }
-    impl crate::BrowserBootstrap for Unavailable {
-        fn redeem(
-            &self,
-            _: &rsi_credentials_protocol::SecretValue,
-        ) -> Result<rsi_credentials_protocol::SecretValue> {
-            Err(ApiError::Unauthorized)
-        }
+    Ok(())
+}
+
+#[test]
+fn bootstrap_rejects_nonloopback_and_tls_independently() {
+    for address in ["127.0.0.1:0", "[::1]:0"] {
+        let local = address.parse().unwrap();
+        assert!(validate_bootstrap(local, false).is_ok());
+        assert!(matches!(
+            validate_bootstrap(local, true),
+            Err(ApiError::Invalid(_))
+        ));
     }
-    #[tokio::test]
-    async fn bootstrap_rejects_nonloopback_and_tls_independently() {
-        for (loopback, tls) in [(true, false), (false, false), (true, true), (false, true)] {
-            let execution = Execution::native(tokio::runtime::Handle::current());
-            let registry = Arc::new(rsi_api::ApiRegistry::new(execution.clone()));
-            let listener = TcpListener::bind(if loopback { "127.0.0.1:0" } else { "0.0.0.0:0" })
-                .await
-                .unwrap();
-            let tls = if tls {
-                let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../../fixtures/rsi-api/tls");
-                Some(
-                    crate::tls::acceptor(&crate::TlsFiles {
-                        certificate: directory.join("server-cert.pem"),
-                        key: directory.join("server-key.pem"),
-                    })
-                    .await
-                    .unwrap(),
-                )
-            } else {
-                None
-            };
-            let permitted = loopback && tls.is_none();
-            // Isolate this guard from HttpConfig's independent rejection of nonloopback HTTP.
-            let server = HttpServer::new(
-                execution,
-                listener,
-                Policy::new("127.0.0.1", tls.is_some()),
-                tls,
-                HttpServices {
-                    dispatch: registry.clone(),
-                    authentication: Arc::new(Unavailable),
-                    endpoint: EndpointId::from_bytes([1; 16]),
-                    epoch: HostEpoch::from_bytes([2; 16]),
-                },
-            );
-            let result = server.with_browser_bootstrap(Arc::new(Unavailable));
-            if permitted {
-                assert!(result.is_ok());
-            } else {
-                assert!(
-                    matches!(result, Err(ApiError::Invalid(ref message)) if message == "browser bootstrap requires loopback HTTP")
-                );
-            }
-            drop(result);
-            registry.close().await;
+    for address in [
+        "0.0.0.0:0",
+        "[::]:0",
+        "192.0.2.1:8080",
+        "[2001:db8::1]:8080",
+    ] {
+        for tls in [false, true] {
+            assert!(matches!(
+                validate_bootstrap(address.parse().unwrap(), tls),
+                Err(ApiError::Invalid(_))
+            ));
         }
     }
 }

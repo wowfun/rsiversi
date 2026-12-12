@@ -271,6 +271,8 @@ adapters transfer retained byte owners without concatenating whole responses;
 transport headers and TLS buffers have separate fixed bounds.
 
 Run the native HTTP tests with isolated loopback listeners and fixture credentials.
+Exercise non-loopback bootstrap refusals with address values only. No test
+needs to listen on a wildcard or a LAN interface.
 They cover front-door rejection, real disconnect, admission, revocation, binary/SSE
 framing and TLS. Accepted TCP sockets enable `TCP_NODELAY`. HTTP/1.1 connections support persistent
 keep-alive reuse with bounded idle header timeouts, acquiring unclassified admission
