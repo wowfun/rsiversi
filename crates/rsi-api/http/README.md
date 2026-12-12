@@ -240,9 +240,12 @@ exceeding 64 KiB into bounded `<= 64 KiB` Text (`0x90`/`0x91`/`0x92`) and Binary
 (`0x8a`) chunks, coalescing consecutive chunks up to the 256 KiB socket scratch
 budget per flush while no high-priority Control or Pong frame is pending and
 immediately flushing and draining high-priority Control or Pong frames at the next
-64 KiB chunk boundary whenever pending, flushes ready Data/Subscription frames `<= 64 KiB` (including
-single-chunk binary attachments) in coalesced `<= 64 KiB` batches without
-intermediate per-part flushes or artificial timer delays, cancels all active
+64 KiB chunk boundary whenever pending. One writer consumes the protocol's
+ordered parts for every lane. It coalesces immediately ready small Data and
+Subscription replies up to 64 KiB. A reply with a single text part and a
+single binary attachment stays together even when it needs a batch of its
+own. Each completed flush releases the corresponding admissions, including
+Control replies interleaved with a large transfer. The transport cancels all active
 calls and subscriptions immediately if the
 writer exits, cancels incomplete pre-dispatch calls on `AbortPending` while
 reporting post-dispatch lost mutations as `OutcomeUnknown`, and carries raw UTF-8

@@ -2,6 +2,7 @@
 
 use crate::{ApiError, DeviceId, HostEpoch, Result};
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 
 /// Fixed binary frame header length for legacy/binary client frames: `[1B kind][4B mux_id][4B json_len][4B bin_len]`.
 pub const MUX_HEADER_BYTES: usize = 13;
@@ -364,70 +365,53 @@ pub fn decode_mux_client_text_frame(text: &str) -> Result<MuxClientTextFrame<'_>
     }
 }
 
-/// Encodes one unchunked server-to-client WebSocket Text frame (`<= 64 KiB` JSON payload).
-pub fn encode_mux_text_frame(
+/// One transport-ready WebSocket message from a server envelope.
+#[derive(Debug, Eq, PartialEq)]
+pub enum MuxServerFrame {
+    /// Complete JSON envelope or one UTF-8 portion of a large envelope.
+    Text(String),
+    /// Binary attachment chunk including its mux header.
+    Binary(Vec<u8>),
+}
+
+/// Encodes one envelope lazily, preserving the original JSON and attachment bytes.
+pub fn encode_mux_server_frames<'a>(
     kind: MuxFrameKind,
     mux_id: u32,
-    json: &str,
-    binary_len: u32,
-) -> Result<String> {
+    json: &'a str,
+    binary: &'a [u8],
+) -> Result<impl Iterator<Item = MuxServerFrame> + 'a> {
     if mux_id == 0 {
         return Err(ApiError::Invalid("mux_id must be non-zero".into()));
     }
-    let mut out = String::with_capacity(json.len().saturating_add(32));
-    use std::fmt::Write as _;
-    if binary_len == 0 {
-        let _ = write!(&mut out, "{:02x}:{mux_id}\n", kind as u8);
-    } else {
-        let _ = write!(&mut out, "{:02x}:{mux_id}:{binary_len}\n", kind as u8);
-    }
-    out.push_str(json);
-    Ok(out)
-}
-
-/// Encodes the first chunk of a multi-chunk server Text envelope (`0x90`).
-pub fn encode_mux_text_begin(
-    orig_kind: MuxFrameKind,
-    mux_id: u32,
-    binary_len: u32,
-    chunk: &str,
-) -> Result<String> {
-    if mux_id == 0 {
-        return Err(ApiError::Invalid("mux_id must be non-zero".into()));
-    }
-    let mut out = String::with_capacity(chunk.len().saturating_add(40));
-    use std::fmt::Write as _;
-    let _ = write!(
-        &mut out,
-        "90:{:02x}:{mux_id}:{binary_len}\n",
-        orig_kind as u8
-    );
-    out.push_str(chunk);
-    Ok(out)
-}
-
-/// Encodes an intermediate chunk of a multi-chunk server Text envelope (`0x91`).
-pub fn encode_mux_text_more(mux_id: u32, chunk: &str) -> Result<String> {
-    if mux_id == 0 {
-        return Err(ApiError::Invalid("mux_id must be non-zero".into()));
-    }
-    let mut out = String::with_capacity(chunk.len().saturating_add(20));
-    use std::fmt::Write as _;
-    let _ = write!(&mut out, "91:{mux_id}\n");
-    out.push_str(chunk);
-    Ok(out)
-}
-
-/// Encodes the final chunk of a multi-chunk server Text envelope (`0x92`).
-pub fn encode_mux_text_end(mux_id: u32, chunk: &str) -> Result<String> {
-    if mux_id == 0 {
-        return Err(ApiError::Invalid("mux_id must be non-zero".into()));
-    }
-    let mut out = String::with_capacity(chunk.len().saturating_add(20));
-    use std::fmt::Write as _;
-    let _ = write!(&mut out, "92:{mux_id}\n");
-    out.push_str(chunk);
-    Ok(out)
+    let binary_len = u32::try_from(binary.len())
+        .map_err(|_| ApiError::Invalid("mux binary exceeds u32".into()))?;
+    let kind = kind as u8;
+    let mut remaining = Some(json);
+    let text = std::iter::from_fn(move || {
+        let rest = remaining?;
+        let (chunk, tail) = rest.split_at(rest.floor_char_boundary(MUX_CHUNK_BYTES));
+        remaining = (!tail.is_empty()).then_some(tail);
+        // Longest header: 90:ff:4294967295:4294967295 plus the newline.
+        let mut out = String::with_capacity(chunk.len() + 28);
+        let _ = match (rest.len() == json.len(), tail.is_empty()) {
+            (true, true) if binary_len == 0 => writeln!(out, "{kind:02x}:{mux_id}"),
+            (true, true) => writeln!(out, "{kind:02x}:{mux_id}:{binary_len}"),
+            (true, false) => writeln!(out, "90:{kind:02x}:{mux_id}:{binary_len}"),
+            (false, false) => writeln!(out, "91:{mux_id}"),
+            (false, true) => writeln!(out, "92:{mux_id}"),
+        };
+        out.push_str(chunk);
+        Some(MuxServerFrame::Text(out))
+    });
+    let attachment = binary.chunks(MUX_CHUNK_BYTES).map(move |chunk| {
+        let mut out = Vec::with_capacity(MUX_BINARY_CHUNK_HEADER_BYTES + chunk.len());
+        out.push(MuxFrameKind::BinaryChunk as u8);
+        out.extend_from_slice(&mux_id.to_be_bytes());
+        out.extend_from_slice(chunk);
+        MuxServerFrame::Binary(out)
+    });
+    Ok(text.chain(attachment))
 }
 
 /// Parses one `rsi-mux-v2` server-to-client WebSocket Text frame without copying payloads.
@@ -503,21 +487,6 @@ pub fn decode_mux_server_text_frame(text: &str) -> Result<MuxServerTextFrame<'_>
     }
 }
 
-/// Encodes one `rsi-mux-v2` outbound raw binary attachment chunk (`[0x8a][4B mux_id BE][chunk]`).
-pub fn encode_mux_binary_chunk(mux_id: u32, chunk: &[u8]) -> Result<Vec<u8>> {
-    if mux_id == 0 {
-        return Err(ApiError::Invalid("mux_id must be non-zero".into()));
-    }
-    let total = MUX_BINARY_CHUNK_HEADER_BYTES
-        .checked_add(chunk.len())
-        .ok_or_else(|| ApiError::Invalid("mux binary chunk overflow".into()))?;
-    let mut out = Vec::with_capacity(total);
-    out.push(MuxFrameKind::BinaryChunk as u8);
-    out.extend_from_slice(&mux_id.to_be_bytes());
-    out.extend_from_slice(chunk);
-    Ok(out)
-}
-
 /// Decodes one `rsi-mux-v2` outbound raw binary attachment chunk without copying.
 pub fn decode_mux_binary_chunk(bytes: &[u8]) -> Result<(u32, &[u8])> {
     if bytes.len() < MUX_BINARY_CHUNK_HEADER_BYTES {
@@ -531,26 +500,6 @@ pub fn decode_mux_binary_chunk(bytes: &[u8]) -> Result<(u32, &[u8])> {
         return Err(ApiError::Invalid("mux_id must be non-zero".into()));
     }
     Ok((mux_id, &bytes[MUX_BINARY_CHUNK_HEADER_BYTES..]))
-}
-
-/// Splits a UTF-8 string into valid UTF-8 slices each at most `max_bytes` bytes long.
-#[must_use]
-pub fn split_utf8_chunks(input: &str, max_bytes: usize) -> Vec<&str> {
-    assert!(max_bytes >= 4, "UTF-8 chunk ceiling must fit any scalar");
-    if input.len() <= max_bytes {
-        return vec![input];
-    }
-    let mut chunks = Vec::with_capacity(input.len().div_ceil(max_bytes));
-    let mut start = 0;
-    while start < input.len() {
-        let mut end = (start + max_bytes).min(input.len());
-        while end > start && !input.is_char_boundary(end) {
-            end -= 1;
-        }
-        chunks.push(&input[start..end]);
-        start = end;
-    }
-    chunks
 }
 
 /// Encodes one `/api/v2/mux` 13-byte binary frame with big-endian length fields.
@@ -623,6 +572,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn server_encoder_yields_one_empty_header_and_refuses_zero_id() {
+        assert!(encode_mux_server_frames(MuxFrameKind::StreamEnd, 0, "", &[]).is_err());
+        let mut frames = encode_mux_server_frames(MuxFrameKind::StreamEnd, 7, "", &[]).unwrap();
+        let Some(MuxServerFrame::Text(text)) = frames.next() else {
+            panic!("expected text")
+        };
+        assert_eq!(text, format!("{:02x}:7\n", MuxFrameKind::StreamEnd as u8));
+        assert!(frames.next().is_none());
+    }
+
+    #[test]
+    fn server_chunks_split_at_scalars_then_deliver_the_attachment() {
+        let prefix = "a".repeat(MUX_CHUNK_BYTES - 1);
+        let middle = format!("🦀{}", "界".repeat((MUX_CHUNK_BYTES - 4) / 3));
+        let json = format!("{prefix}{middle}尾");
+        let binary = vec![0xff; MUX_CHUNK_BYTES + 1];
+        let mut frames =
+            encode_mux_server_frames(MuxFrameKind::ReplyOk, 7, &json, &binary).unwrap();
+        for expected in [
+            MuxServerTextFrame::TextBegin {
+                orig_kind: MuxFrameKind::ReplyOk,
+                mux_id: 7,
+                binary_len: 65_537,
+                chunk: &prefix,
+            },
+            MuxServerTextFrame::TextMore {
+                mux_id: 7,
+                chunk: &middle,
+            },
+            MuxServerTextFrame::TextEnd {
+                mux_id: 7,
+                chunk: "尾",
+            },
+        ] {
+            let Some(MuxServerFrame::Text(text)) = frames.next() else {
+                panic!("expected text")
+            };
+            assert_eq!(decode_mux_server_text_frame(&text).unwrap(), expected);
+        }
+        for expected in binary.chunks(MUX_CHUNK_BYTES) {
+            let Some(MuxServerFrame::Binary(chunk)) = frames.next() else {
+                panic!("expected binary")
+            };
+            assert_eq!(decode_mux_binary_chunk(&chunk).unwrap(), (7, expected));
+        }
+        assert!(frames.next().is_none());
+    }
+
+    #[test]
     fn mux_preface_rejects_v1_and_round_trips_v2_and_text_frames() {
         let preface = MuxPreface {
             device: DeviceId::from_bytes([3; 16]),
@@ -641,7 +639,12 @@ mod tests {
         ));
 
         let raw_json = r#"{"u64_max":18446744073709551615,"decimal":0.10000000000000000001}"#;
-        let text_frame = encode_mux_text_frame(MuxFrameKind::ReplyOk, 42, raw_json, 4).unwrap();
+        let raw_bin = b"\x00\x01\xfe\xff";
+        let mut frames =
+            encode_mux_server_frames(MuxFrameKind::ReplyOk, 42, raw_json, raw_bin).unwrap();
+        let Some(MuxServerFrame::Text(text_frame)) = frames.next() else {
+            panic!("expected text")
+        };
         assert_eq!(
             decode_mux_server_text_frame(&text_frame).unwrap(),
             MuxServerTextFrame::Complete {
@@ -652,34 +655,14 @@ mod tests {
             }
         );
 
-        let chunked = encode_mux_text_begin(MuxFrameKind::ReplyOk, 7, 12, "abc").unwrap();
+        let Some(MuxServerFrame::Binary(bin_chunk)) = frames.next() else {
+            panic!("expected binary")
+        };
+        assert!(frames.next().is_none());
         assert_eq!(
-            decode_mux_server_text_frame(&chunked).unwrap(),
-            MuxServerTextFrame::TextBegin {
-                orig_kind: MuxFrameKind::ReplyOk,
-                mux_id: 7,
-                binary_len: 12,
-                chunk: "abc",
-            }
+            decode_mux_binary_chunk(&bin_chunk).unwrap(),
+            (42, raw_bin.as_slice())
         );
-        assert_eq!(
-            decode_mux_server_text_frame(&encode_mux_text_more(7, "def").unwrap()).unwrap(),
-            MuxServerTextFrame::TextMore {
-                mux_id: 7,
-                chunk: "def",
-            }
-        );
-        assert_eq!(
-            decode_mux_server_text_frame(&encode_mux_text_end(7, "ghi").unwrap()).unwrap(),
-            MuxServerTextFrame::TextEnd {
-                mux_id: 7,
-                chunk: "ghi",
-            }
-        );
-
-        let raw_bin = b"\x00\x01\xfe\xff";
-        let bin_chunk = encode_mux_binary_chunk(42, raw_bin).unwrap();
-        assert_eq!(decode_mux_binary_chunk(&bin_chunk).unwrap(), (42, raw_bin.as_slice()));
 
         assert_eq!(
             decode_mux_client_text_frame("01:12:/api/v2/p/1/d/op/1/read\n{\"a\":1}").unwrap(),
@@ -696,12 +679,6 @@ mod tests {
                 json: "{\"credits\":32}",
             }
         );
-
-        // Multi-byte UTF-8 boundary splitting never breaks a character.
-        let cjk = "界面🦀测试".repeat(5);
-        let pieces = split_utf8_chunks(&cjk, 7);
-        assert!(pieces.iter().all(|p| p.len() <= 7 && !p.is_empty()));
-        assert_eq!(pieces.concat(), cjk);
 
         let encoded_bin =
             encode_mux_frame(MuxFrameKind::ReplyOk, 42, raw_json.as_bytes(), raw_bin).unwrap();

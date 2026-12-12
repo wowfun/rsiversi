@@ -54,7 +54,10 @@ and raw binary attachment (`BinaryChunk` `0x8a`) delivery, the 13-byte binary
 client frame header (`[1B kind][4B mux_id][4B json_len][4B bin_len][json][bin]`)
 for raw binary request payloads, pre-dispatch `AbortPending`, `CloseStream`, and
 pull-credit frames (`64`-item initial window, `128`-item ceiling), preserving
-exact raw UTF-8 JSON bytes without intermediate re-encoding. `StreamingUploadContract`
+exact raw UTF-8 JSON bytes without intermediate re-encoding. The server encoder
+validates the envelope once and yields Text then Binary parts on demand. Even
+an empty payload has one Text header. Chunk boundaries preserve UTF-8 scalars.
+`StreamingUploadContract`
 defines the domain-neutral chunked upload seam consumed by
 `POST /api/v2/media/publish-file`.
 Transport admission, authentication and pull-credit semantics belong to the
