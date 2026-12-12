@@ -15,8 +15,9 @@ async fn complete_discovery_preserves_metadata_and_credentials_are_resolved_for_
         let credentials = Arc::new(Credentials::default());
         let service = fixture.service(credentials.clone());
         let mut config = fixture.config();
-        if let TransportConfig::StreamableHttp { credential, url } =
-            &mut config.servers[0].transport
+        if let TransportConfig::StreamableHttp {
+            credential, url, ..
+        } = &mut config.servers[0].transport
         {
             if sse {
                 *url = url.replace("127.0.0.1", "localhost");

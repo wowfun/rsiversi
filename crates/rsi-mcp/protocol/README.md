@@ -7,6 +7,13 @@ owner-local `rsi.mcp` references. Stdio programs and working directories are abs
 with explicit argv and non-ambient environment. Configuration and request values
 are bounded before execution; no annotation changes authorization.
 
+An HTTP transport can name a public OAuth client through `oauth` with
+`authorization_endpoint`, `token_endpoint`, `client_id` and optional `scope`.
+The operator selects these endpoints and a dedicated MCP credential slot.
+Authorization and token endpoints use HTTPS or loopback IP HTTP without
+credentials, query or fragment. Settings never contain token values,
+authorization codes, client secrets or pending requests.
+
 `ssh_stdio` is distinct from Local stdio. It selects an exact Execution target,
 an absolute target cwd and a bounded command (absolute or target-PATH basename).
 Arguments and environment use the same finite limits as Local stdio. Execution's

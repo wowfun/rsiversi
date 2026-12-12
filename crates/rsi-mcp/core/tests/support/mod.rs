@@ -178,6 +178,7 @@ impl HttpFixture {
                 enabled: true,
                 tools: vec!["echo".into()],
                 transport: TransportConfig::StreamableHttp {
+                    oauth: None,
                     url: self.url.clone(),
                     credential: None,
                 },

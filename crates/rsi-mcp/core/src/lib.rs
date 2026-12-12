@@ -34,5 +34,6 @@ pub use owner::{McpFactory, McpOwner, McpOwnerContract, SETTINGS_NAMESPACE};
 pub use private::PrivateMcp;
 mod content;
 mod contribution;
+pub mod oauth;
 pub use contribution::McpToolsFactory;
 pub use service::{McpContract, McpService};

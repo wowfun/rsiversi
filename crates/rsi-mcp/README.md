@@ -27,6 +27,10 @@ Credentialed endpoints require HTTPS except loopback IP literals and the exact
 `localhost` name, which the transport pins to loopback addresses. Redirects and
 ambient proxies are disabled. MCP endpoints are operator-selected authorities,
 including private services; they do not use Retrieval's public-web DNS policy.
+The [HTTP configuration](protocol/README.md) can also declare a public
+OAuth client for [Connectors](../rsi/configuration-api/README.md#connector-authorization).
+The MCP transport resolves its bearer token through the same reference on
+each request, including after a successful browser authorization.
 Stdio uses the sibling duplex Process contract, an absolute command/cwd, explicit
 argv and environment, and a Sandbox-produced plan. It never resolves an executable
 from ambient PATH. Only Local configuration may change stdio commands or launch

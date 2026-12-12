@@ -135,6 +135,7 @@ fn endpoints_and_credentials_have_explicit_owners_and_no_ambient_resolution() {
                 enabled: true,
                 tools: vec![],
                 transport: TransportConfig::StreamableHttp {
+                    oauth: None,
                     url: endpoint.into(),
                     credential: None,
                 },
@@ -325,4 +326,40 @@ fn complete_template_metadata_affects_manifest_identity_and_shares_resource_budg
         .snapshot()
         .is_err()
     );
+}
+
+#[test]
+fn oauth_uses_dedicated_credentials_and_explicit_safe_endpoints() {
+    let mut value = json!({"servers":[{"id":"docs","transport":{
+        "kind":"streamable_http", "url":"https://example.invalid/mcp",
+        "credential":{"owner":"rsi.mcp","slot":"docs"},
+        "oauth":{"client_id":"public", "authorization_endpoint":"https://example.invalid/authorize",
+            "token_endpoint":"http://127.0.0.1:5151/token", "scope":"read write"}
+    }}]});
+    let valid = |value: &serde_json::Value| {
+        serde_json::from_value::<McpConfig>(value.clone())
+            .is_ok_and(|config| config.validate().is_ok())
+    };
+    assert!(valid(&value));
+    for url in [
+        "http://example.invalid/token",
+        "https://name@example.invalid/",
+        "https://example.invalid/?code=x",
+        "https://example.invalid/#state",
+    ] {
+        let mut bad = value.clone();
+        bad["servers"][0]["transport"]["oauth"]["token_endpoint"] = json!(url);
+        assert!(!valid(&bad));
+    }
+    let mut second = value["servers"][0].clone();
+    second["id"] = json!("calendar");
+    value["servers"].as_array_mut().unwrap().push(second);
+    assert!(!valid(&value));
+    value["servers"][1]["transport"]["credential"]["slot"] = json!("calendar");
+    assert!(valid(&value));
+    value["servers"][0]["transport"]
+        .as_object_mut()
+        .unwrap()
+        .remove("credential");
+    assert!(!valid(&value));
 }

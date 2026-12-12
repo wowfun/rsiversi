@@ -25,6 +25,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 
 mod credentials;
@@ -54,33 +55,37 @@ fn deserialize_grants<'de, D: serde::Deserializer<'de>>(
 }
 #[derive(Debug, Default)]
 struct Gate {
-    state: Mutex<(bool, TaskTracker)>,
+    operations: TaskTracker,
+    observers: std::sync::OnceLock<CancellationToken>,
 }
 impl Gate {
-    fn open() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new((true, TaskTracker::new())),
-        })
-    }
-    fn admit(&self) -> Result<TaskTrackerToken> {
-        let state = self.state.lock().expect("configuration gate poisoned");
-        if !state.0 {
-            return Err(ApiError::Unauthorized);
-        }
-        Ok(state.1.token())
-    }
+    // Closing and acquiring operation tokens both run under the admission lock.
     fn close(&self) -> TaskTracker {
-        let mut state = self.state.lock().expect("configuration gate poisoned");
-        state.0 = false;
-        state.1.close();
-        state.1.clone()
+        self.operations.close();
+        if let Some(observers) = self.observers.get() {
+            observers.cancel();
+        }
+        self.operations.clone()
     }
 }
 #[derive(Debug)]
 struct Admission {
     closed: bool,
-    local: Arc<Gate>,
-    devices: BTreeMap<DeviceId, Arc<Gate>>,
+    local: Gate,
+    devices: BTreeMap<DeviceId, Gate>,
+}
+
+impl Admission {
+    fn active(&self, origin: &CallOrigin) -> Option<&Gate> {
+        let gate = match origin {
+            CallOrigin::Local => &self.local,
+            CallOrigin::Device(device) if !device.revoked.is_cancelled() => {
+                self.devices.get(&device.id)?
+            }
+            CallOrigin::Device(_) => return None,
+        };
+        (!gate.operations.is_closed()).then_some(gate)
+    }
 }
 
 /// Authority retained until an admitted configuration operation has completed.
@@ -115,7 +120,7 @@ impl ConfigurationAccess {
             settings,
             admission: Mutex::new(Admission {
                 closed: false,
-                local: Gate::open(),
+                local: Gate::default(),
                 devices: BTreeMap::new(),
             }),
             slots: Arc::new(Semaphore::new(8)),
@@ -132,16 +137,16 @@ impl ConfigurationAccess {
             .devices
             .iter()
             .cloned()
-            .map(|id| (id, Gate::open()))
+            .map(|id| (id, Gate::default()))
             .collect();
         Ok(owner)
     }
 
-    /// Admits one bounded mutation using trusted connection identity.
-    ///
-    /// # Panics
-    /// Panics if an earlier owner panic poisoned admission state.
-    pub fn admit(&self, origin: &CallOrigin) -> Result<ConfigurationLease> {
+    fn with_grant<T>(
+        &self,
+        origin: &CallOrigin,
+        use_gate: impl FnOnce(&Gate) -> Result<T>,
+    ) -> Result<T> {
         let admission = self
             .admission
             .lock()
@@ -150,26 +155,38 @@ impl ConfigurationAccess {
             return Err(ApiError::ShuttingDown);
         }
         self.domain.ensure_available().map_err(storage_error)?;
-        let gate = match origin {
-            CallOrigin::Local => &admission.local,
-            CallOrigin::Device(device) => {
-                if device.revoked.is_cancelled() {
-                    return Err(ApiError::Unauthorized);
-                }
-                admission
-                    .devices
-                    .get(&device.id)
-                    .ok_or(ApiError::Unauthorized)?
-            }
-        };
-        let permit = self
-            .slots
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ApiError::Capacity)?;
-        Ok(ConfigurationLease {
-            _token: gate.admit()?,
-            _capacity: permit,
+        use_gate(admission.active(origin).ok_or(ApiError::Unauthorized)?)
+    }
+
+    /// Observes this grant until it closes, without consuming a mutation slot.
+    /// The caller also observes its device's own revocation token.
+    ///
+    /// # Panics
+    /// Panics if admission state was poisoned.
+    pub fn until_revoked(&self, origin: &CallOrigin) -> Result<CancellationToken> {
+        self.with_grant(origin, |gate| {
+            Ok(gate
+                .observers
+                .get_or_init(CancellationToken::new)
+                .child_token())
+        })
+    }
+
+    /// Admits one bounded mutation using trusted connection identity.
+    ///
+    /// # Panics
+    /// Panics if an earlier owner panic poisoned admission state.
+    pub fn admit(&self, origin: &CallOrigin) -> Result<ConfigurationLease> {
+        self.with_grant(origin, |gate| {
+            let permit = self
+                .slots
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| ApiError::Capacity)?;
+            Ok(ConfigurationLease {
+                _token: gate.operations.token(),
+                _capacity: permit,
+            })
         })
     }
 
@@ -203,15 +220,7 @@ impl ConfigurationAccess {
             return Ok(false);
         }
         self.domain.ensure_available().map_err(storage_error)?;
-        Ok(match origin {
-            CallOrigin::Local => true,
-            CallOrigin::Device(device) => {
-                !device.revoked.is_cancelled()
-                    && admission.devices.get(&device.id).is_some_and(|gate| {
-                        gate.state.lock().expect("configuration gate poisoned").0
-                    })
-            }
-        })
+        Ok(admission.active(origin).is_some())
     }
 
     /// Reads the durable grant state; callers reconcile this after an uncertain write.
@@ -310,9 +319,9 @@ impl ConfigurationAccess {
                 .expect("configuration admission poisoned")
                 .devices
                 .get(&device)
-                .cloned();
-            if let Some(gate) = gate {
-                gate.close().wait().await;
+                .map(Gate::close);
+            if let Some(draining) = gate {
+                draining.wait().await;
             }
             document.devices.remove(&device);
         }
@@ -338,12 +347,11 @@ impl ConfigurationAccess {
                 .devices
                 .entry(device)
                 .and_modify(|gate| {
-                    let closed = !gate.state.lock().expect("configuration gate poisoned").0;
-                    if closed {
-                        *gate = Gate::open();
+                    if gate.operations.is_closed() {
+                        *gate = Gate::default();
                     }
                 })
-                .or_insert_with(Gate::open);
+                .or_default();
         } else {
             admission.devices.remove(&device);
         }
@@ -364,7 +372,7 @@ impl ConfigurationAccess {
             self.slots.close();
             self.tasks.close();
             std::iter::once(admission.local.close())
-                .chain(admission.devices.values().map(|gate| gate.close()))
+                .chain(admission.devices.values().map(Gate::close))
                 .collect::<Vec<_>>()
         };
         futures_util::future::join_all(gates.iter().map(TaskTracker::wait)).await;

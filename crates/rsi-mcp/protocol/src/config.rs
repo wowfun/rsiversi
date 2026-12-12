@@ -33,6 +33,50 @@ pub struct ServerConfig {
     /// Explicit transport and credential references.
     pub transport: TransportConfig,
 }
+/// Operator-selected endpoints of a public OAuth client.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthClient {
+    /// Browser authorization endpoint.
+    pub authorization_endpoint: String,
+    /// Endpoint accepting a PKCE authorization code.
+    pub token_endpoint: String,
+    /// Registered public client identity.
+    pub client_id: String,
+    /// Space-separated scope names, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+impl OAuthClient {
+    fn validate(&self) -> Result<()> {
+        if !name(&self.client_id, 512)
+            || self.scope.as_ref().is_some_and(|scope| !name(scope, 1024))
+        {
+            return Err("Invalid OAuth client or scope".into());
+        }
+        for endpoint in [&self.authorization_endpoint, &self.token_endpoint] {
+            if endpoint.len() > 4096 {
+                return Err("OAuth endpoint exceeds 4096 bytes".into());
+            }
+            let url = url::Url::parse(endpoint).map_err(|_| "Invalid OAuth endpoint")?;
+            let local = match url.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                _ => false,
+            };
+            if !(url.scheme() == "https" || (local && url.scheme() == "http"))
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err("OAuth requires HTTPS or loopback IP HTTP without credentials, query or fragment".into());
+            }
+        }
+        Ok(())
+    }
+}
 /// Non-secret configuration for an exact transport target.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -45,6 +89,9 @@ pub enum TransportConfig {
         /// Optional owner-local bearer token reference.
         #[serde(default)]
         credential: Option<CredentialRef>,
+        /// Public browser authorization configuration for this credential.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oauth: Option<Box<OAuthClient>>,
     },
     /// Local-only managed stdio process. No ambient executable search or environment.
     Stdio {
@@ -107,10 +154,21 @@ impl McpConfig {
             return Err("MCP configuration exceeds 64 servers".into());
         }
         let mut ids = BTreeSet::new();
+        let mut slots = BTreeMap::new();
         for server in &self.servers {
             server.validate()?;
             if !ids.insert(&server.id) {
                 return Err("Duplicate MCP server identity".into());
+            }
+            if let TransportConfig::StreamableHttp {
+                credential: Some(reference),
+                oauth,
+                ..
+            } = &server.transport
+                && let Some(dedicated) = slots.insert(&reference.slot, oauth.is_some())
+                && (dedicated || oauth.is_some())
+            {
+                return Err("An OAuth connector needs its own credential slot".into());
             }
         }
         if rsi_agent_session_protocol::DomainStateValue::encode(self).is_err() {
@@ -133,7 +191,14 @@ impl ServerConfig {
             TransportConfig::StreamableHttp {
                 url,
                 credential: reference,
+                oauth,
             } => {
+                if let Some(client) = oauth {
+                    if reference.is_none() {
+                        return Err("OAuth requires an MCP credential reference".into());
+                    }
+                    client.validate()?;
+                }
                 if url.len() > 4096 {
                     return Err("MCP endpoint exceeds 4096 bytes".into());
                 }

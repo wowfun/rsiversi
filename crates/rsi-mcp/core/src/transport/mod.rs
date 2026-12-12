@@ -118,9 +118,14 @@ impl Connection {
     ) -> Result<Arc<Self>> {
         let state = State::new();
         let transport = match &config.transport {
-            TransportConfig::StreamableHttp { url, credential } => Transport::Http(
-                http::Http::new(url, credential.clone(), credentials, state.clone())?,
-            ),
+            TransportConfig::StreamableHttp {
+                url, credential, ..
+            } => Transport::Http(http::Http::new(
+                url,
+                credential.clone(),
+                credentials,
+                state.clone(),
+            )?),
             TransportConfig::Stdio {
                 program,
                 arguments,

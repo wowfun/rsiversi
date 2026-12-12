@@ -82,6 +82,13 @@ containing only empty data still fails the JSON-RPC payload check; empty data
 lines surrounding a valid JSON value contribute ordinary JSON whitespace.
 
 The Host owner registers HTTP endpoints in the `rsi.mcp` Settings namespace.
+The namespace validates target configuration on entry. Reading a typed
+projection from this snapshot does not re-encode or clone its JSON tree.
+The OAuth transport opens an IPv4 loopback port only for an explicit
+authorization. It uses [PKCE](https://www.rfc-editor.org/rfc/rfc7636#section-4.2),
+binds a random state to the selected server's callback and exchanges the code
+once for a bearer token. The [product](../../rsi/core/README.md) owns device
+and configuration authority, lifetime, cancellation and publication.
 Local stdio entries are supplied by the owning plugin's Local Profile configuration;
 they are not exported through the remotely readable Settings document. Endpoint
 credentials remain owner-local Credentials references. Saving HTTP settings marks

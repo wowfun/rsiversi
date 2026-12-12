@@ -12,6 +12,7 @@ use rsi_settings_protocol::{
     SettingsApply, SettingsContract, SettingsError, SettingsMetadata, SettingsScope, SettingsSpec,
     ValidateWith,
 };
+use serde::Deserialize as _;
 use serde_json::{Value, json};
 use std::sync::{
     Arc, Mutex,
@@ -24,9 +25,11 @@ pub const SETTINGS_NAMESPACE: &str = "rsi.mcp";
 fn meta(error: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(error.to_string())
 }
-fn http(value: &Value) -> std::result::Result<McpConfig, String> {
-    let config: McpConfig = serde_json::from_value(value.clone())
-        .map_err(|_| "Invalid HTTP MCP settings".to_owned())?;
+fn http(value: &Value) -> std::result::Result<McpConfig, McpError> {
+    McpConfig::deserialize(value).map_err(|_| McpError::Protocol)
+}
+fn validate_http(value: &Value) -> std::result::Result<(), String> {
+    let config = http(value).map_err(|_| "Invalid HTTP MCP settings".to_owned())?;
     config.validate()?;
     if config
         .servers
@@ -38,7 +41,7 @@ fn http(value: &Value) -> std::result::Result<McpConfig, String> {
                 .into(),
         );
     }
-    Ok(config)
+    Ok(())
 }
 /// Settings-aware owner. Current input capture is synchronous and performs no discovery.
 #[derive(Debug)]
@@ -94,7 +97,6 @@ impl McpOwner {
     /// Reads saved HTTP endpoint configuration for an explicitly granted configuration flow.
     pub fn http_config(&self) -> std::result::Result<McpConfig, McpError> {
         http(&self.settings.get().map_err(|_| McpError::Protocol)?.value)
-            .map_err(|_| McpError::Protocol)
     }
     /// Whether this exact configured endpoint is Local stdio.
     pub fn is_stdio(&self, id: &str) -> bool {
@@ -121,7 +123,7 @@ impl McpOwner {
         {
             return Err(McpError::Protocol);
         }
-        let mut config = self::http(http).map_err(|_| McpError::Protocol)?;
+        let mut config = self::http(http)?;
         config.servers.extend(self.stdio.clone());
         config.servers.extend(remote.servers.clone());
         config.servers.sort_by(|a, b| a.id.cmp(&b.id));
@@ -292,8 +294,8 @@ impl PluginFactory for McpFactory {
             serde_json::from_value(plan.config().as_ref().clone()).map_err(meta)?;
         let registration = plan.local::<SettingsContract>()?.register(SettingsSpec {
             namespace: SETTINGS_NAMESPACE.into(), defaults: json!({"servers":[]}), base: json!({}),
-            metadata: SettingsMetadata { applies: SettingsApply::Live, description: "Save HTTP endpoints, then refresh their connections in Plugins. New Sessions capture verified catalogs; existing Sessions retain their original schemas. Configure stdio only in the Local Host Profile. Store secrets through Credentials, never in URL or settings text.".into(), schema: json!({"type":"object","properties":{"servers":{"type":"array","maxItems":rsi_mcp_protocol::MAXIMUM_SERVERS,"items":{"type":"object","required":["id","transport"],"properties":{"id":{"type":"string","maxLength":64},"enabled":{"type":"boolean","default":false},"tools":{"type":"array","maxItems":rsi_mcp_protocol::MAXIMUM_TOOLS,"items":{"type":"string"}},"transport":{"type":"object","required":["kind","url"],"properties":{"kind":{"const":"streamable_http"},"url":{"type":"string"},"credential":{"type":"object","required":["owner","slot"],"properties":{"owner":{"const":"rsi.mcp"},"slot":{"type":"string"}},"additionalProperties":false}},"additionalProperties":false}},"additionalProperties":false}}},"additionalProperties":false}), sensitive_fields: vec![] },
-            validator: Arc::new(ValidateWith(|value: &Value| http(value).map(|_| ()).map_err(SettingsError::InvalidInput))),
+            metadata: SettingsMetadata { applies: SettingsApply::Live, description: "Save HTTP endpoints, then refresh their connections in Plugins. New Sessions capture verified catalogs; existing Sessions retain their original schemas. Configure stdio only in the Local Host Profile. Store secrets through Credentials, never in URL or settings text.".into(), schema: json!({"type":"object","properties":{"servers":{"type":"array","maxItems":rsi_mcp_protocol::MAXIMUM_SERVERS,"items":{"type":"object","required":["id","transport"],"properties":{"id":{"type":"string","maxLength":64},"enabled":{"type":"boolean","default":false},"resource_templates":{"type":"boolean","default":false},"tools":{"type":"array","maxItems":rsi_mcp_protocol::MAXIMUM_TOOLS,"items":{"type":"string"}},"transport":{"type":"object","required":["kind","url"],"properties":{"kind":{"const":"streamable_http"},"url":{"type":"string"},"oauth":{"type":"object","required":["authorization_endpoint","token_endpoint","client_id"],"properties":{"authorization_endpoint":{"type":"string"},"token_endpoint":{"type":"string"},"client_id":{"type":"string"},"scope":{"type":"string"}},"additionalProperties":false},"credential":{"type":"object","required":["owner","slot"],"properties":{"owner":{"const":"rsi.mcp"},"slot":{"type":"string"}},"additionalProperties":false}},"additionalProperties":false}},"additionalProperties":false}}},"additionalProperties":false}), sensitive_fields: vec![] },
+            validator: Arc::new(ValidateWith(|value: &Value| validate_http(value).map_err(SettingsError::InvalidInput))),
         }).map_err(meta)?;
         let service = Arc::new(McpService::new(
             plan.local::<CredentialsResolveContract>()?,

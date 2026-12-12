@@ -15,6 +15,11 @@ serializer bytes. Older Domain versions require explicit reset or fresh state.
 The Local-only grant/revoke APIs verify actual registered devices and persist
 before publishing a grant. Revocation first closes admission, then drains all
 admitted configuration mutations and durably removes the grant before replying.
+A browser authorization can observe the lifetime of its current grant without
+holding a configuration slot open while the user decides. Closing admission
+signals those observers immediately. A new grant never reopens an old observer.
+Only a fresh admission can publish the resulting credential.
+
 A failed revocation stays closed in this generation and reports the failure;
 restart reads the durable state. Admitted writes are retained by the plugin
 when their response waiter is dropped. Unknown outcomes must be reconciled with

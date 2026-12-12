@@ -123,8 +123,18 @@ therefore reports the actionable owner-conflict diagnostic before child bootstra
 it does not wait for a daemon discovery endpoint.
 
 The MCP status read holds a configuration grant while observing the current owner.
-Connection refresh, credential changes and SSH stdio configuration are published
-only by a host with the Unix Profile-management authority.
+HTTP refresh, credential management and
+[connector authorization](../configuration-api/README.md#connector-authorization)
+use that same HTTP configuration on Linux and Windows. Only SSH stdio
+configuration requires the Unix Profile-management authority.
+
+An explicit connector attempt uses a [loopback redirect](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)
+on an ephemeral IPv4 port, a server-specific path, one random state and
+[PKCE S256](https://www.rfc-editor.org/rfc/rfc7636#section-4.2). Authorization
+and code exchange name the selected MCP resource. Only a single matching
+GET callback may trigger exchange. Token requests never follow redirects
+or use ambient proxies. Responses are bounded to 64 KiB. The runtime
+accepts public clients with preconfigured endpoints and bearer access tokens.
 
 The Linux Base supplies one lazy `rsi.browser.runtime-pool`. Automation and the
 opt-in `rsi.browser.session` owner must select the same pinned runtime; its two

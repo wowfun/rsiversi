@@ -193,6 +193,7 @@ async fn configuration_wait_is_bounded_but_retirement_keeps_admission_until_sett
             enabled: true,
             tools: vec![],
             transport: TransportConfig::StreamableHttp {
+                oauth: None,
                 url: "http://127.0.0.1/".into(),
                 credential: None,
             },

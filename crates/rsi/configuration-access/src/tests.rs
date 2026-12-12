@@ -155,18 +155,19 @@ async fn revocation_fences_admission_drains_existing_leases_and_survives_restart
         .await
         .unwrap();
     assert_eq!(first.revision, "1");
+    let waiting = owner.until_revoked(&origin).unwrap();
     let lease = owner.admit(&origin).unwrap();
     let waiter = owner
         .set_grant(&CallOrigin::Local, registered.record.id.clone(), "1", false)
         .unwrap();
-    // Yield through the actual owner task until its gate has closed, without timing assumptions.
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while owner.allowed(&origin).unwrap() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), waiting.cancelled())
+        .await
+        .unwrap();
+    assert!(!owner.allowed(&origin).unwrap());
+    assert!(matches!(
+        owner.until_revoked(&origin),
+        Err(ApiError::Unauthorized)
+    ));
     assert!(matches!(owner.admit(&origin), Err(ApiError::Unauthorized)));
     assert_eq!(
         owner.snapshot().unwrap().revision,
@@ -188,7 +189,16 @@ async fn revocation_fences_admission_drains_existing_leases_and_survives_restart
     .unwrap();
     assert!(!reopened.allowed(&origin).unwrap());
     assert_eq!(reopened.snapshot().unwrap().revision, "2");
+    reopened
+        .set_grant(&CallOrigin::Local, registered.record.id, "2", true)
+        .unwrap()
+        .await
+        .unwrap();
+    assert!(waiting.is_cancelled());
+    let next = reopened.until_revoked(&origin).unwrap();
+    assert!(!next.is_cancelled());
     reopened.close().await;
+    assert!(next.is_cancelled());
     devices.close().await;
     assert!(runtime.shutdown().await.is_clean());
 }
