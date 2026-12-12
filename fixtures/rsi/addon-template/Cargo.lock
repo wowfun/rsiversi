@@ -801,6 +801,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "tokio-util",
 ]
 
@@ -844,6 +845,7 @@ dependencies = [
  "rsi-spill",
  "serde",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

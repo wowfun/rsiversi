@@ -1737,7 +1737,6 @@ dependencies = [
 name = "rsi-agent-session-protocol"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
  "hex",
  "jsonschema",
  "rsi-ai-protocol",
@@ -2110,6 +2109,7 @@ dependencies = [
 name = "rsi-ui-protocol"
 version = "0.0.1"
 dependencies = [
+ "rsi-api-protocol",
  "serde",
  "serde_json",
  "thiserror 2.0.20",

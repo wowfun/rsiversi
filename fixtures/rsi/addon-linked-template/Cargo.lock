@@ -2429,6 +2429,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hex",
  "libc",
+ "reqwest",
  "rsi-acp",
  "rsi-acp-agent",
  "rsi-acp-api",
@@ -2454,6 +2455,7 @@ dependencies = [
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
  "rsi-agent-store-sqlite",
+ "rsi-agent-team",
  "rsi-agent-time-context",
  "rsi-agent-todo",
  "rsi-agent-tools",
@@ -2870,6 +2872,7 @@ dependencies = [
  "rsi-meta",
  "rsi-process",
  "rsi-sandbox",
+ "rsi-settings-protocol",
  "rsi-tools-protocol",
  "rsi-workspace-path",
  "serde",
@@ -3024,6 +3027,7 @@ name = "rsi-agent-schedule"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "jiff",
  "rsi-agent-composition-protocol",
  "rsi-agent-session-protocol",
  "rsi-agent-turn-protocol",
@@ -3040,7 +3044,6 @@ dependencies = [
 name = "rsi-agent-session-protocol"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
  "hex",
  "jsonschema",
  "rsi-ai-protocol",
@@ -3086,6 +3089,7 @@ dependencies = [
  "rsi-api-protocol",
  "rsi-files-native-fs",
  "rsi-meta",
+ "rsi-storage",
  "rusqlite",
  "same-file",
  "serde",
@@ -3095,6 +3099,21 @@ dependencies = [
  "tokio",
  "tokio-util",
  "zstd",
+]
+
+[[package]]
+name = "rsi-agent-team"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "rsi-agent-composition-protocol",
+ "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
+ "rsi-meta",
+ "rsi-tools-protocol",
+ "serde",
+ "serde_json",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3225,6 +3244,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "hex",
+ "http",
  "rsi-ai-openai",
  "rsi-ai-openai-compatible",
  "rsi-ai-protocol",
@@ -3455,12 +3475,14 @@ name = "rsi-api-device-api"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "getrandom 0.3.4",
  "rsi-api-contract-build",
  "rsi-api-protocol",
  "rsi-credentials-protocol",
  "rsi-meta",
  "serde",
  "serde_json",
+ "subtle",
 ]
 
 [[package]]
@@ -3478,6 +3500,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "rsi-api-device-api",
  "rsi-api-local-transport",
  "rsi-api-protocol",
  "rsi-credentials-protocol",
@@ -3845,6 +3868,7 @@ dependencies = [
  "rsi-execution-protocol",
  "rsi-mcp-protocol",
  "rsi-session-protocol",
+ "rsi-settings-protocol",
  "rsi-ssh-protocol",
  "schemars 1.2.2",
  "serde",
@@ -4026,6 +4050,7 @@ name = "rsi-files-native-fs"
 version = "0.0.1"
 dependencies = [
  "cap-std",
+ "hex",
  "libc",
  "rustix",
 ]
@@ -4298,6 +4323,10 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-util",
+ "getrandom 0.3.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest",
  "rsi-agent-composition-protocol",
  "rsi-agent-session-protocol",
@@ -4313,6 +4342,8 @@ dependencies = [
  "rsi-tools-protocol",
  "serde",
  "serde_json",
+ "sha2",
+ "subtle",
  "tokio",
  "tokio-util",
  "url",
@@ -4325,6 +4356,7 @@ dependencies = [
  "base64 0.22.1",
  "iri-string",
  "rsi-agent-session-protocol",
+ "rsi-ai-protocol",
  "rsi-credentials-protocol",
  "rsi-execution",
  "rsi-tools-protocol",
@@ -4889,7 +4921,9 @@ dependencies = [
 name = "rsi-session-files"
 version = "0.0.1"
 dependencies = [
+ "async-stream",
  "async-trait",
+ "base64 0.22.1",
  "futures-util",
  "getrandom 0.3.4",
  "hex",
@@ -4899,10 +4933,12 @@ dependencies = [
  "rsi-api-contract-build",
  "rsi-api-protocol",
  "rsi-execution",
+ "rsi-files-native-fs",
  "rsi-files-protocol",
  "rsi-meta",
  "rsi-process",
  "rsi-session-protocol",
+ "rsi-workspace-path",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4934,6 +4970,7 @@ dependencies = [
  "rsi-meta-contract",
  "rsi-pty-protocol",
  "rsi-sandbox",
+ "rsi-tools-protocol",
  "rsi-user-questions-protocol",
  "rsi-workspace-protocol",
  "serde",
@@ -5097,6 +5134,7 @@ dependencies = [
  "rsi-jobs",
  "rsi-meta",
  "rsi-process",
+ "rsi-settings-protocol",
  "rsi-spill",
  "rsi-tools-protocol",
  "serde",

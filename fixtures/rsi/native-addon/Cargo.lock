@@ -1132,6 +1132,7 @@ name = "rsi-agent-schedule"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "jiff",
  "rsi-agent-composition-protocol",
  "rsi-agent-session-protocol",
  "rsi-agent-turn-protocol",
@@ -1148,7 +1149,6 @@ dependencies = [
 name = "rsi-agent-session-protocol"
 version = "0.0.1"
 dependencies = [
- "base64 0.22.1",
  "hex",
  "jsonschema",
  "rsi-ai-protocol",
@@ -1542,6 +1542,7 @@ dependencies = [
  "rsi-meta-contract",
  "rsi-pty-protocol",
  "rsi-sandbox",
+ "rsi-tools-protocol",
  "rsi-user-questions-protocol",
  "rsi-workspace-protocol",
  "serde",
@@ -1594,6 +1595,7 @@ dependencies = [
 name = "rsi-ui-protocol"
 version = "0.0.1"
 dependencies = [
+ "rsi-api-protocol",
  "serde",
  "serde_json",
  "thiserror",
