@@ -154,8 +154,11 @@ workspace switches. The default choice lets the Host resolve its current
 default at creation. Broken entries show the Host diagnostic. A staged choice
 can be cleared if catalog access changes. A fork inherits its source preset.
 Devices with configuration access can also browse Agent presets in Settings.
-Opening that section reads the current Host roster, including its default and
-diagnostics. View configuration reads only the selected preset and opens its
+Opening that section reads the current Host roster and default selection. A
+granted device can choose a working preset for future conversations. The write
+updates only the default field against the Settings version shown. A conflicting
+or unconfirmed write refreshes the selection for review. Explicit draft choices
+and existing conversations keep their presets. View configuration reads only the selected preset and opens its
 native TOML as selectable text, including a readable source with a catalog
 diagnostic. The source scrolls beneath its title and
 Close button. Escape returns to the card. Leaving the

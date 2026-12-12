@@ -63,6 +63,7 @@ const scheduleGroup = {position:{session_id:"sess_a"}, archived:false, exhausted
 let composerSettings = {scope_id:"c".repeat(32), revision:0,
   value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}};
 let graduateCollision = true;
+let presetSettings = {scope_id:"a".repeat(32), revision:1, value:{default:"standard"}};
 let exportMode = "valid_33mib";
 
 const existingDeployment = {
@@ -441,6 +442,7 @@ const mockMux = {
       };
     }
     if (path.includes("settings/read/1")) {
+      if (req.namespace === "rsi.agent-presets") return presetSettings;
       return {
         scope_id: "f".repeat(32),
         revision: 3,
@@ -451,6 +453,12 @@ const mockMux = {
       };
     }
     if (path.includes("settings/set_fields/2")) {
+      if (req.namespace === "rsi.agent-presets") {
+        if (req.expected.revision !== presetSettings.revision || req.expected.scope_id !== presetSettings.scope_id)
+          throw new MuxCallError("domain", "conflict", {code:"conflict"});
+        presetSettings = {...presetSettings, revision:presetSettings.revision + 1, value:req.fields};
+        return presetSettings;
+      }
       if (req.namespace === "rsi.client") {
         const value = composerSettings.value;
         const patch = req.parent ? {[req.parent]:{...value[req.parent],...req.fields}} : req.fields;
@@ -2833,6 +2841,13 @@ async function checkSettingsSections(page, name) {
   await presetTab.click();
   const cards = dialog.locator('.rsi-preset-roster li');
   assert.equal(await cards.count(), 3);
+  const choice = dialog.getByRole('combobox', {name:/Default preset for new conversations|新会话的默认预设/});
+  assert.equal(await choice.inputValue(), 'standard');
+  assert(await choice.locator('option[value="broken"]').evaluate(option => option.matches(':disabled')));
+  await choice.selectOption('notes');
+  assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
+    c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent-presets').req),
+    {namespace:'rsi.agent-presets', expected:{scope_id:'a'.repeat(32), revision:1}, fields:{default:'notes'}});
   assert.match(await cards.last().innerText(), /Invalid preset source/);
   const reader = page.locator('.rsi-preset-document[open]');
   const broken = cards.last().getByRole('button');

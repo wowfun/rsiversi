@@ -111,6 +111,8 @@ export interface SettingsVersionWire {
   revision: number;
 }
 
+type PresetSettings = SettingsVersionWire & { value: { default: string } };
+
 type SetupMessage = string | [string, Record<string, string | number>?];
 
 export function setupMessage(message: SetupMessage): string {
@@ -450,6 +452,16 @@ export class SetupController {
     return this.mux.call<{content: string}>(
       `/api/v2/${CONFIG_API}/agent-presets/document/1/read`, {id}, signal,
     );
+  }
+
+  readPresetSettings(signal: AbortSignal) {
+    return this.mux.call<PresetSettings>(`/api/v2/${SETTINGS_API}/settings/read/1/read`,
+      {namespace: "rsi.agent-presets"}, signal);
+  }
+
+  setDefaultPreset(id: string, {scope_id, revision}: SettingsVersionWire, signal: AbortSignal) {
+    return this.mux.call<PresetSettings>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
+      {namespace: "rsi.agent-presets", expected: {scope_id, revision}, fields: {default: id}}, signal);
   }
 
   readProfilePage(profile: string | null, after: string | null, signal: AbortSignal) {
