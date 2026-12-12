@@ -95,6 +95,17 @@ class SuiteTest(unittest.TestCase):
         self.assertEqual(report["ceremony"]["lifecycle_3"]["hashing"]["native"], "unknown")
         self.assertEqual(report["status"], "failed")
 
+    def test_preset_selection_and_source_are_separate_required_surfaces(self):
+        def measure(name, output):
+            if name == "visual-preset-source":
+                raise ValueError("Missing capture configurations: zh-CN-390x844-2x-dark")
+            return complete_case(name, output)
+        report = run_all(measure, None)
+        self.assertEqual(report["results"]["visual-agent-presets"]["status"], "passed")
+        self.assertEqual(report["results"]["visual-preset-source"]["status"], "failed")
+        self.assertIn("preset-source", report["missing_surfaces"])
+        self.assertFalse(report["passed"])
+
     def test_failed_child_does_not_discard_other_results(self):
         def slow(_name, _captures):
             return paired_timing({"native": [1] * 7, "reference": [9] * 7}, 7, 10)

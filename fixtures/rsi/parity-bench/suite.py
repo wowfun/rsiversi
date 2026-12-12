@@ -6,7 +6,7 @@ from paired_evidence import evaluate_lifecycle
 from process_family import family_comparison
 
 
-SHELL_SURFACES = ("blank", "shortcuts", "settings", "sidebar-more", "schedule")
+SHELL_SURFACES = ("blank", "shortcuts", "settings", "agent-presets", "preset-source", "sidebar-more", "schedule")
 REQUIRED_SURFACES = (*SHELL_SURFACES, "conversation", "session-panel", "terminal", "file-preview",
                      "agent-team", "deliverables", "remote-pairing", "plugins", "connectors")
 WORKLOADS = ("credential-matching", "shell", "session-storage", "conversation-open", "trajectory-switch",

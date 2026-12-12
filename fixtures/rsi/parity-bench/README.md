@@ -110,6 +110,14 @@ Use `--shell-visual settings` to open Settings from the sidebar, including
 from the drawer on phones. It compares the initially selected section and
 its surrounding dialog across the same matrix.
 
+Use `--shell-visual agent-presets` for the populated preset roster and
+`--shell-visual preset-source` for the built-in Standard declaration.
+Both paths use Settings navigation in each product. Source captures require
+nonempty text and a keyboard-accessible return to the opening control.
+The comparison includes each product's own declaration syntax and labels.
+Writable copies and edits have independent product checks because the
+reference viewer is read-only.
+
 Use `--shell-visual sidebar-more` to unpin the scheduling panel and open More
 in each product. Phone captures include the open drawer. The comparison
 includes the entire popup and checks that it contains the hidden panel.

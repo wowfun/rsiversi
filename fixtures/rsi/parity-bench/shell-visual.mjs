@@ -9,6 +9,7 @@ import { openIdleWorkbench } from './idle-workbench.mjs';
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, output, surface = 'blank'] = process.argv.slice(2);
 const native = product === 'native';
+const preset = surface === 'agent-presets' || surface === 'preset-source';
 if (!native) await configureReferenceWorkspace(home);
 const shell = launchShell({ product, home, reference, binary, assets });
 
@@ -69,7 +70,8 @@ try {
             assert.ok(distinctGlyphs, 'Chinese glyphs look identical in the composer font. Install a Simplified Chinese font.');
           }
           let overlay;
-          if (compact && ['settings', 'sidebar-more', 'schedule'].includes(surface)) {
+          let sourceTrigger;
+          if (compact && (preset || ['settings', 'sidebar-more', 'schedule'].includes(surface))) {
             const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
               : page.getByRole('button', {name: locale === 'en' ? 'Open sidebar' : '打开侧边栏', exact:true});
             await toggle.click();
@@ -78,7 +80,7 @@ try {
             await page.keyboard.press('Control+/');
             overlay = page.getByRole('dialog', { name: /shortcuts|快捷键/i });
             await overlay.waitFor();
-          } else if (surface === 'settings') {
+          } else if (surface === 'settings' || preset) {
             if (native) {
               await page.locator('[data-action="open-settings"]').click();
             } else {
@@ -87,6 +89,19 @@ try {
             }
             overlay = page.getByRole('dialog', {name:/^(Settings|设置中心|设置)$/});
             await overlay.getByRole('button', {name:/^(Close|关闭)$/}).waitFor();
+            if (preset) {
+              await overlay.getByText(locale === 'en' ? 'Agent presets' : 'Agent 预设', {exact:true}).click();
+              const standard = overlay.getByRole('button', {name:/^(View configuration|查看配置).*?(standard|标准模式)/i});
+              await standard.waitFor();
+              if (surface === 'preset-source') {
+                sourceTrigger = standard;
+                await sourceTrigger.press('Enter');
+                overlay = page.getByRole('dialog').filter({has:page.locator('pre')}).last();
+                const text = overlay.locator('pre');
+                await text.waitFor();
+                assert.ok((await text.innerText()).trim().length);
+              }
+            }
           } else if (surface === 'schedule') {
             if (native) await page.locator('[data-action="open-schedules"]').click();
             else await page.getByRole('button', {name: locale === 'en' ? 'Automation tasks' : '自动化任务', exact:true}).click();
@@ -123,6 +138,13 @@ try {
             const id = `${name}-${theme}`;
             await page.screenshot({ path: join(output, id + '.png'), animations: 'disabled' });
             views.push({ id, locale, language, viewport, density, theme, masks, dialogs, workspace });
+          }
+          if (sourceTrigger) {
+            await page.keyboard.press('Escape');
+            await overlay.waitFor({state:'hidden'});
+            await sourceTrigger.evaluate(button => {
+              if (document.activeElement !== button) throw new Error('Source viewer lost keyboard focus');
+            });
           }
           await context.close();
         } catch (error) {
