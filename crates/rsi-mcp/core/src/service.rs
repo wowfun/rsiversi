@@ -328,11 +328,11 @@ impl McpService {
                     transport: match entry.config.transport {
                         TransportConfig::StreamableHttp { .. } => McpTransportKind::Http,
                         TransportConfig::Stdio { .. } => McpTransportKind::Stdio,
-                        TransportConfig::SshStdio { .. } => McpTransportKind::SshStdio,
+                        TransportConfig::SshStdio(_) => McpTransportKind::SshStdio,
                     },
                     credential: match &entry.config.transport {
                         TransportConfig::StreamableHttp { credential, .. } => credential.clone(),
-                        TransportConfig::Stdio { .. } | TransportConfig::SshStdio { .. } => None,
+                        TransportConfig::Stdio { .. } | TransportConfig::SshStdio(_) => None,
                     },
                     tools: last.as_ref().map_or_else(Vec::new, |manifest| {
                         manifest
@@ -363,11 +363,11 @@ impl McpService {
         cancellation: CancellationToken,
     ) -> Result<Arc<FrozenServer>> {
         let entry = self.entry(id)?;
-        if let TransportConfig::SshStdio { target, .. } = &entry.config.transport {
+        if let TransportConfig::SshStdio(ssh) = &entry.config.transport {
             let lease = execution.as_ref().ok_or(McpError::ProcessUnavailable)?;
             if lease.binding().location()
                 != &(rsi_execution::ExecutionLocation::Ssh {
-                    target: target.clone(),
+                    target: ssh.target.clone(),
                 })
             {
                 return Err(McpError::ProcessUnavailable);
@@ -610,7 +610,7 @@ async fn refresh_owned(
             && matches!(
                 entry.config.transport,
                 rsi_mcp_protocol::TransportConfig::Stdio { .. }
-                    | rsi_mcp_protocol::TransportConfig::SshStdio { .. }
+                    | rsi_mcp_protocol::TransportConfig::SshStdio(_)
             )
         {
             // Only a silent discovery probe permits one legacy restart. It has

@@ -1,6 +1,6 @@
 use rsi_api_protocol::{ApiError, HostEpoch};
 use rsi_configuration_api::mcp_ssh::{Change, State, Target};
-use rsi_mcp_protocol::{EnvironmentValue, ServerConfig, TransportConfig};
+use rsi_mcp_protocol::{EnvironmentValue, SshServer, SshStdio};
 #[test]
 fn target_stdio_rejects_foreign_replies_local_transport_and_account_environment_overrides() {
     let epoch = HostEpoch::from_bytes([1; 16]);
@@ -9,12 +9,12 @@ fn target_stdio_rejects_foreign_replies_local_transport_and_account_environment_
         target: rsi_execution_protocol::ExecutionTargetId::parse("a".repeat(32)).unwrap(),
         server: "fixture".into(),
     };
-    let config = ServerConfig {
+    let config = SshServer {
         id: "fixture".into(),
         enabled: true,
         tools: vec![],
         resource_templates: false,
-        transport: TransportConfig::SshStdio {
+        transport: SshStdio {
             target: target.target.clone(),
             command: "python3".into(),
             arguments: vec![],
@@ -44,18 +44,19 @@ fn target_stdio_rejects_foreign_replies_local_transport_and_account_environment_
         "DBUS_SESSION_BUS_ADDRESS",
     ] {
         let mut malicious = input.clone();
-        let TransportConfig::SshStdio { environment, .. } =
-            &mut malicious.config.as_mut().unwrap().transport
-        else {
-            panic!()
-        };
-        environment.insert(
-            key.into(),
-            EnvironmentValue::Credential {
-                reference: rsi_credentials_protocol::CredentialRef::new("rsi.mcp", "allowed")
-                    .unwrap(),
-            },
-        );
+        malicious
+            .config
+            .as_mut()
+            .unwrap()
+            .transport
+            .environment
+            .insert(
+                key.into(),
+                EnvironmentValue::Credential {
+                    reference: rsi_credentials_protocol::CredentialRef::new("rsi.mcp", "allowed")
+                        .unwrap(),
+                },
+            );
         assert!(matches!(
             malicious.validate(&epoch, true),
             Err(ApiError::Invalid(_))
@@ -71,11 +72,17 @@ fn target_stdio_rejects_foreign_replies_local_transport_and_account_environment_
     reply.target.target = rsi_execution_protocol::ExecutionTargetId::parse("b".repeat(32)).unwrap();
     assert!(reply.validate(&target).is_err());
     reply.target = target.clone();
-    reply.config.as_mut().unwrap().transport = TransportConfig::Stdio {
-        program: "/Service/program".into(),
-        arguments: vec![],
-        cwd: "/Service/workspace".into(),
-        environment: std::collections::BTreeMap::new(),
-    };
+    reply.config.as_mut().unwrap().transport.target =
+        rsi_execution_protocol::ExecutionTargetId::parse("b".repeat(32)).unwrap();
     assert!(reply.validate(&target).is_err());
+    let mut body = serde_json::to_value(&input).unwrap();
+    for field in ["kind", "program", "url", "oauth"] {
+        body["config"]["transport"][field] = "foreign".into();
+        assert!(serde_json::from_value::<Change>(body.clone()).is_err());
+        body["config"]["transport"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+    }
+    assert!(serde_json::from_value::<Change>(body).is_ok());
 }

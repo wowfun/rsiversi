@@ -126,7 +126,7 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     let owner = runtime.root().lookup_local::<McpOwnerContract>().unwrap();
     assert!(owner.seed().is_ok());
     assert!(owner.is_stdio("private-local"));
-    check_unchanged_remote_keeps_seed(&owner, rsi_mcp::McpConfig::default()).await;
+    check_unchanged_remote_keeps_seed(&owner, Vec::new()).await;
     check_remote_rejection_and_abandonment(&runtime, &owner, stdio.clone()).await;
     let access = runtime
         .root()
@@ -177,7 +177,10 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     fixture.shutdown().await;
 }
 
-async fn check_unchanged_remote_keeps_seed(owner: &rsi_mcp::McpOwner, config: rsi_mcp::McpConfig) {
+async fn check_unchanged_remote_keeps_seed(
+    owner: &rsi_mcp::McpOwner,
+    config: Vec<rsi_mcp::SshServer>,
+) {
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
@@ -201,10 +204,10 @@ async fn check_remote_rejection_and_abandonment(
     stdio: ConfigValue,
 ) {
     let remote = |id: &str| {
-        serde_json::from_value(json!({"servers":[{
-            "id":id,"enabled":false,"transport":{"kind":"ssh_stdio",
+        serde_json::from_value::<Vec<rsi_mcp::SshServer>>(json!([{
+            "id":id,"enabled":false,"transport":{
             "target":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","command":"fixture","cwd":"/tmp"}
-        }]}))
+        }]))
         .unwrap()
     };
     owner.set_remote_stdio(remote("remote-good")).await.unwrap();
@@ -228,7 +231,11 @@ async fn check_remote_rejection_and_abandonment(
             .lookup_local::<rsi_mcp::McpContract>()
             .unwrap();
         let mut busy: rsi_mcp::McpConfig = serde_json::from_value(stdio).unwrap();
-        busy.servers.extend(remote("remote-good").servers);
+        busy.servers.extend(
+            remote("remote-good")
+                .into_iter()
+                .map(rsi_mcp::ServerConfig::from),
+        );
         let mut configure = Box::pin(service.configure(busy));
         assert!(matches!(
             configure

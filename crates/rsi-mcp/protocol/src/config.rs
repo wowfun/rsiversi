@@ -18,7 +18,7 @@ pub struct McpConfig {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
-pub struct ServerConfig {
+pub struct ServerConfig<T = TransportConfig> {
     /// Stable local namespace, independent of the server-reported name.
     pub id: String,
     /// Human configuration must explicitly opt in.
@@ -31,7 +31,7 @@ pub struct ServerConfig {
     #[serde(default)]
     pub resource_templates: bool,
     /// Explicit transport and credential references.
-    pub transport: TransportConfig,
+    pub transport: T,
 }
 /// Operator-selected endpoints of a public OAuth client.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -107,20 +107,27 @@ pub enum TransportConfig {
         environment: BTreeMap<String, EnvironmentValue>,
     },
     /// Explicit target process; configuration grants do not imply execution authority.
-    SshStdio {
-        /// Exact target identity, never a hostname alias.
-        target: rsi_execution::ExecutionTargetId,
-        /// Absolute target executable or target-PATH basename.
-        command: String,
-        /// Explicit target argv.
-        #[serde(default)]
-        arguments: Vec<String>,
-        /// Absolute target working directory.
-        cwd: String,
-        /// Explicit extra environment, with separately authorized secret references.
-        #[serde(default)]
-        environment: BTreeMap<String, EnvironmentValue>,
-    },
+    SshStdio(SshStdio),
+}
+/// Target-only server inputs used by SSH management and storage.
+pub type SshServer = ServerConfig<SshStdio>;
+
+/// Target program, arguments and environment with no local executable fallback.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SshStdio {
+    /// Exact target identity, never a hostname alias.
+    pub target: rsi_execution::ExecutionTargetId,
+    /// Absolute target executable or target-PATH basename.
+    pub command: String,
+    /// Explicit target argv.
+    #[serde(default)]
+    pub arguments: Vec<String>,
+    /// Absolute target working directory.
+    pub cwd: String,
+    /// Explicit extra environment, with separately authorized secret references.
+    #[serde(default)]
+    pub environment: BTreeMap<String, EnvironmentValue>,
 }
 /// Explicit literal value or owner-local secret reference for child environment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -177,9 +184,8 @@ impl McpConfig {
         Ok(())
     }
 }
-impl ServerConfig {
-    /// Validates complete explicit target configuration without acquiring authority.
-    pub fn validate(&self) -> Result<()> {
+impl<T> ServerConfig<T> {
+    fn validate_selection(&self) -> Result<()> {
         super::validate_server_id(&self.id)?;
         if self.tools.len() > MAXIMUM_TOOLS
             || self.tools.iter().any(|tool| !name(tool, 256))
@@ -187,6 +193,14 @@ impl ServerConfig {
         {
             return Err("Invalid or duplicate MCP Tool selection".into());
         }
+        Ok(())
+    }
+}
+
+impl ServerConfig {
+    /// Validates complete explicit target configuration without acquiring authority.
+    pub fn validate(&self) -> Result<()> {
+        self.validate_selection()?;
         match &self.transport {
             TransportConfig::StreamableHttp {
                 url,
@@ -245,39 +259,7 @@ impl ServerConfig {
                 }
                 validate_process_inputs(arguments, environment)?;
             }
-            TransportConfig::SshStdio {
-                target,
-                command,
-                arguments,
-                cwd,
-                environment,
-            } => {
-                rsi_execution::ExecutionCoordinates::new(
-                    rsi_execution::ExecutionLocation::Ssh {
-                        target: target.clone(),
-                    },
-                    cwd,
-                )
-                .map_err(|_| "Invalid MCP target working directory")?;
-                validate_process_inputs(arguments, environment)?;
-                rsi_execution::TargetProgram {
-                    command: command.clone(),
-                    environment: environment
-                        .iter()
-                        .map(|(key, value)| {
-                            (
-                                key.clone(),
-                                match value {
-                                    EnvironmentValue::Literal { value } => value.clone(),
-                                    EnvironmentValue::Credential { .. } => String::new(),
-                                },
-                            )
-                        })
-                        .collect(),
-                }
-                .validate()
-                .map_err(|_| "Invalid MCP target program policy")?;
-            }
+            TransportConfig::SshStdio(transport) => transport.validate()?,
         }
         Ok(())
     }
@@ -285,20 +267,78 @@ impl ServerConfig {
     pub fn target_sha256(&self) -> String {
         digest(self)
     }
-    /// Exact references which the product must authorize before target export.
-    pub fn ssh_credentials(&self) -> BTreeSet<CredentialRef> {
-        match &self.transport {
-            TransportConfig::SshStdio { environment, .. } => environment
-                .values()
-                .filter_map(|value| match value {
-                    EnvironmentValue::Credential { reference } => Some(reference.clone()),
-                    EnvironmentValue::Literal { .. } => None,
+}
+
+impl SshStdio {
+    fn validate(&self) -> Result<()> {
+        let Self {
+            target,
+            command,
+            arguments,
+            cwd,
+            environment,
+        } = self;
+        rsi_execution::ExecutionCoordinates::new(
+            rsi_execution::ExecutionLocation::Ssh {
+                target: target.clone(),
+            },
+            cwd,
+        )
+        .map_err(|_| "Invalid MCP target working directory")?;
+        validate_process_inputs(arguments, environment)?;
+        rsi_execution::TargetProgram {
+            command: command.clone(),
+            environment: environment
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        key.clone(),
+                        match value {
+                            EnvironmentValue::Literal { value } => value.clone(),
+                            EnvironmentValue::Credential { .. } => String::new(),
+                        },
+                    )
                 })
                 .collect(),
-            _ => BTreeSet::new(),
+        }
+        .validate()
+        .map_err(|_| "Invalid MCP target program policy")?;
+        Ok(())
+    }
+}
+
+impl SshServer {
+    /// Checks an individual target configuration before authorization.
+    pub fn validate_ssh(&self) -> Result<()> {
+        self.validate_selection()?;
+        self.transport.validate()
+    }
+
+    /// Exact references which the product must authorize before target export.
+    pub fn ssh_credentials(&self) -> BTreeSet<CredentialRef> {
+        self.transport
+            .environment
+            .values()
+            .filter_map(|value| match value {
+                EnvironmentValue::Credential { reference } => Some(reference.clone()),
+                EnvironmentValue::Literal { .. } => None,
+            })
+            .collect()
+    }
+}
+
+impl From<SshServer> for ServerConfig {
+    fn from(server: SshServer) -> Self {
+        Self {
+            id: server.id,
+            enabled: server.enabled,
+            tools: server.tools,
+            resource_templates: server.resource_templates,
+            transport: TransportConfig::SshStdio(server.transport),
         }
     }
 }
+
 fn validate_process_inputs(
     arguments: &[String],
     environment: &BTreeMap<String, EnvironmentValue>,

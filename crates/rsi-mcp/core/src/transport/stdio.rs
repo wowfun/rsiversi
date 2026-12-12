@@ -166,13 +166,13 @@ impl Stdio {
         credentials: &dyn CredentialsResolve,
         state: Arc<State>,
     ) -> Result<Self> {
-        let rsi_mcp_protocol::TransportConfig::SshStdio {
+        let rsi_mcp_protocol::TransportConfig::SshStdio(rsi_mcp_protocol::SshStdio {
             target,
             command,
             arguments,
             cwd,
             environment,
-        } = &config.transport
+        }) = &config.transport
         else {
             return Err(McpError::Protocol);
         };

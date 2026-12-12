@@ -5,7 +5,7 @@ use crate::{
 };
 use rsi_api_protocol::HostEpoch;
 use rsi_execution_protocol::ExecutionTargetId;
-use rsi_mcp_protocol::{McpError, ServerConfig, TransportConfig};
+use rsi_mcp_protocol::{McpError, SshServer};
 use serde::{Deserialize, Serialize};
 
 /// Exact server selected in the negotiated Host lifetime.
@@ -38,7 +38,7 @@ pub struct Change {
     /// Canonical document revision, also fencing deletion and recreation.
     pub expected: String,
     /// Present only for Put; launch policy remains explicit.
-    pub config: Option<ServerConfig>,
+    pub config: Option<SshServer>,
 }
 impl Change {
     /// Checks shape and target identity before authorizing references.
@@ -48,22 +48,20 @@ impl Change {
         if put != self.config.is_some() {
             return Err(ApiError::Invalid("Invalid SSH stdio operation".into()));
         }
-        if let Some(config) = &self.config {
-            rsi_mcp_protocol::McpConfig {
-                servers: vec![config.clone()],
-            }
-            .validate()
-            .map_err(ApiError::Invalid)?;
-            if config.id != self.target.server
-                || !matches!(&config.transport, TransportConfig::SshStdio { target, .. } if target == &self.target.target)
-            {
-                return Err(ApiError::Invalid(
-                    "MCP target does not match its selection".into(),
-                ));
-            }
-        }
-        Ok(())
+        validate_server(&self.target, self.config.as_ref())
     }
+}
+
+fn validate_server(target: &Target, config: Option<&SshServer>) -> Result<()> {
+    if let Some(config) = config {
+        if config.id != target.server || config.transport.target != target.target {
+            return Err(ApiError::Invalid(
+                "MCP target does not match its selection".into(),
+            ));
+        }
+        config.validate_ssh().map_err(ApiError::Invalid)?;
+    }
+    Ok(())
 }
 /// Authorized configuration observation or committed mutation receipt.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -74,7 +72,7 @@ pub struct State {
     /// Current document revision.
     pub revision: String,
     /// This exact server only; literals are visible solely to its administrator.
-    pub config: Option<ServerConfig>,
+    pub config: Option<SshServer>,
     /// Durable mutation is committed even when connection application fails.
     pub apply_error: Option<McpError>,
 }
@@ -84,12 +82,8 @@ impl State {
         if &self.target != expected {
             return Err(ApiError::Invalid("MCP reply changed its target".into()));
         }
-        Change {
-            target: self.target.clone(),
-            expected: self.revision.clone(),
-            config: self.config.clone(),
-        }
-        .validate(&expected.host_epoch, self.config.is_some())
+        crate::revision(&self.revision)?;
+        validate_server(expected, self.config.as_ref())
     }
 }
 /// Closed management outcomes independent of transport errors.
@@ -129,7 +123,7 @@ impl Operation {
                     Self::Remove => "ssh-remove",
                     Self::Refresh => "ssh-refresh",
                 },
-                1,
+                2,
             )
             .expect("static MCP SSH operation"),
             access: OperationAccess::Credential,

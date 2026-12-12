@@ -6,7 +6,7 @@ use rsi_configuration_api::{
     mcp_ssh as wire,
 };
 use rsi_credentials_protocol::CredentialRef;
-use rsi_mcp::{EnvironmentValue, ServerConfig, TransportConfig};
+use rsi_mcp::{EnvironmentValue, SshServer, SshStdio};
 use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -42,12 +42,12 @@ async fn ssh_stdio_management_requires_one_exact_credential_grant_and_live_use_t
         CredentialRef::new("rsi.mcp", "allowed-a").unwrap(),
         CredentialRef::new("rsi.mcp", "allowed-b").unwrap(),
     ];
-    let config = ServerConfig {
+    let config = SshServer {
         id: target.server.clone(),
         enabled: true,
         tools: vec!["echo".into()],
         resource_templates: false,
-        transport: TransportConfig::SshStdio {
+        transport: SshStdio {
             target: target.target.clone(),
             command: "python3".into(),
             arguments: vec![],
@@ -155,16 +155,18 @@ async fn ssh_stdio_management_requires_one_exact_credential_grant_and_live_use_t
     );
     let mut malicious = put.clone();
     malicious.expected = "1".into();
-    if let TransportConfig::SshStdio { environment, .. } =
-        &mut malicious.config.as_mut().unwrap().transport
-    {
-        environment.insert(
+    malicious
+        .config
+        .as_mut()
+        .unwrap()
+        .transport
+        .environment
+        .insert(
             "EXTRA".into(),
             EnvironmentValue::Credential {
                 reference: CredentialRef::new("rsi.mcp", "unrelated").unwrap(),
             },
         );
-    }
     assert!(matches!(
         raw(
             &running,

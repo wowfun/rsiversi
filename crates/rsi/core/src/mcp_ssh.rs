@@ -1,7 +1,7 @@
 //! Durable SSH stdio inputs and exact grant-held management operations.
 use rsi_api_protocol::{ApiError, CallOrigin, Result, json_handler};
 use rsi_configuration_api::mcp_ssh as wire;
-use rsi_mcp::{McpConfig, McpOwner, ServerConfig, TransportConfig};
+use rsi_mcp::{McpOwner, SshServer};
 use rsi_storage_domain::{Domain, DomainSpec, Schema};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
@@ -13,7 +13,7 @@ type Reply = Result<std::result::Result<wire::State, wire::Failure>>;
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 struct Document {
     revision: u64,
-    config: McpConfig,
+    servers: Vec<SshServer>,
 }
 struct State {
     closed: bool,
@@ -45,22 +45,23 @@ impl Owner {
         &self,
         origin: &CallOrigin,
         target: &wire::Target,
-        config: Option<&ServerConfig>,
+        config: Option<&SshServer>,
     ) -> Result<tokio_util::task::task_tracker::TaskTrackerToken> {
-        target.validate(&self.epoch)?;
-        if config.is_some_and(|config| !matches!(&config.transport, TransportConfig::SshStdio { target: actual, .. } if actual == &target.target)) { return Err(ApiError::Unauthorized); }
+        if config.is_some_and(|server| server.transport.target != target.target) {
+            return Err(ApiError::Unauthorized);
+        }
         self.grants.admit_ssh_stdio(
             origin,
             &target.target,
             &target.server,
-            &config.map_or_else(Default::default, ServerConfig::ssh_credentials),
+            &config.map_or_else(Default::default, SshServer::ssh_credentials),
         )
     }
     fn get(&self, origin: &CallOrigin, target: wire::Target) -> Reply {
+        target.validate(&self.epoch)?;
         let _access = self.authorize(origin, &target, None)?;
         let document = self.snapshot()?;
         let config = document
-            .config
             .servers
             .iter()
             .find(|config| config.id == target.server)
@@ -87,12 +88,10 @@ impl Owner {
             return Ok(Err(wire::Failure::Conflict));
         }
         let previous = document
-            .config
             .servers
             .iter()
-            .find(|config| config.id == input.target.server)
-            .cloned();
-        let _previous = self.authorize(&origin, &input.target, previous.as_ref())?;
+            .find(|config| config.id == input.target.server);
+        let _previous = self.authorize(&origin, &input.target, previous)?;
         if operation != wire::Operation::Put && previous.is_none() {
             return Ok(Err(wire::Failure::NotFound));
         }
@@ -103,7 +102,7 @@ impl Owner {
                     target: input.target.target.clone(),
                 },
             )?;
-            match self.mcp.set_remote_stdio(document.config.clone()).await {
+            match self.mcp.set_remote_stdio(document.servers.clone()).await {
                 Err(error) => Some(error),
                 Ok(()) => self
                     .mcp
@@ -113,14 +112,13 @@ impl Owner {
             }
         } else {
             let next = Arc::make_mut(&mut document);
-            next.config
-                .servers
+            next.servers
                 .retain(|config| config.id != input.target.server);
             if let Some(config) = input.config {
-                next.config.servers.push(config);
+                next.servers.push(config);
             }
-            next.config.servers.sort_by(|a, b| a.id.cmp(&b.id));
-            if self.mcp.validate_remote_stdio(&next.config).is_err() {
+            next.servers.sort_by(|a, b| a.id.cmp(&b.id));
+            if self.mcp.validate_remote_stdio(&next.servers).is_err() {
                 return Ok(Err(wire::Failure::Configuration));
             }
             next.revision = next.revision.checked_add(1).ok_or(ApiError::Capacity)?;
@@ -133,12 +131,11 @@ impl Owner {
                 .map_err(rsi_storage_domain::storage_error)?;
             self.state.lock().expect("MCP SSH publication").document = document.clone();
             self.mcp
-                .set_remote_stdio(document.config.clone())
+                .set_remote_stdio(document.servers.clone())
                 .await
                 .err()
         };
         let config = document
-            .config
             .servers
             .iter()
             .find(|config| config.id == input.target.server)
@@ -213,8 +210,7 @@ pub(crate) async fn register(
         .and_then(|global| global.get())
         .map_err(meta)?
         .unwrap_or_default();
-    mcp.validate_remote_stdio(&document.config).map_err(meta)?;
-    mcp.set_remote_stdio(document.config.clone())
+    mcp.set_remote_stdio(document.servers.clone())
         .await
         .map_err(meta)?;
     let owner = Arc::new(Owner {
@@ -281,7 +277,7 @@ fn meta(error: impl std::fmt::Display) -> rsi_meta::MetaError {
     rsi_meta::MetaError::Activation(error.to_string())
 }
 
-const STORAGE_VERSION: u32 = 2;
+const STORAGE_VERSION: u32 = 3;
 
 #[cfg(test)]
 rsi_persistence_testkit::payload_contract!(
@@ -297,44 +293,50 @@ rsi_persistence_testkit::payload_contract!(
             Document::default(),
             Document {
                 revision: 7,
-                config: McpConfig {
-                    servers: vec![ServerConfig {
-                        id: "fixture".into(),
-                        enabled: false,
-                        tools: vec!["lookup".into()],
-                        resource_templates: true,
-                        transport: TransportConfig::SshStdio {
-                            target: rsi_execution::ExecutionTargetId::parse("a".repeat(32))
-                                .unwrap(),
-                            command: "node".into(),
-                            arguments: vec!["server.js".into()],
-                            cwd: "/fixture".into(),
-                            environment: [
-                                (
-                                    "TEXT".into(),
-                                    rsi_mcp::EnvironmentValue::Literal {
-                                        value: "中🦀".into(),
-                                    },
-                                ),
-                                (
-                                    "TOKEN".into(),
-                                    rsi_mcp::EnvironmentValue::Credential {
-                                        reference: rsi_credentials_protocol::CredentialRef::new(
-                                            "rsi.mcp", "fixture",
-                                        )
-                                        .unwrap(),
-                                    },
-                                ),
-                            ]
-                            .into(),
-                        },
-                    }],
-                },
+                servers: vec![SshServer {
+                    id: "fixture".into(),
+                    enabled: false,
+                    tools: vec!["lookup".into()],
+                    resource_templates: true,
+                    transport: rsi_mcp::SshStdio {
+                        target: rsi_execution::ExecutionTargetId::parse("a".repeat(32)).unwrap(),
+                        command: "node".into(),
+                        arguments: vec!["server.js".into()],
+                        cwd: "/fixture".into(),
+                        environment: [
+                            (
+                                "TEXT".into(),
+                                rsi_mcp::EnvironmentValue::Literal {
+                                    value: "中🦀".into(),
+                                },
+                            ),
+                            (
+                                "TOKEN".into(),
+                                rsi_mcp::EnvironmentValue::Credential {
+                                    reference: rsi_credentials_protocol::CredentialRef::new(
+                                        "rsi.mcp", "fixture",
+                                    )
+                                    .unwrap(),
+                                },
+                            ),
+                        ]
+                        .into(),
+                    },
+                }],
             },
         ];
         for sample in &samples {
-            sample.config.validate().unwrap();
+            for server in &sample.servers {
+                server.validate_ssh().unwrap();
+            }
         }
         samples
+    },
+    |path, _| {
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for sample in fixture["payload"]["samples"].as_array().unwrap() {
+            assert!(serde_json::from_str::<Document>(sample.as_str().unwrap()).is_err());
+        }
     }
 );

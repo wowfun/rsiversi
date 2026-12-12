@@ -1,0 +1,174 @@
+{
+  "payload": {
+    "version": 3,
+    "schema": {
+      "root": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "servers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/0"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "revision",
+          "servers"
+        ]
+      },
+      "definitions": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean",
+              "default": false
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "resource_templates": {
+              "type": "boolean",
+              "default": false
+            },
+            "transport": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/1"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "enabled",
+            "tools",
+            "resource_templates",
+            "transport"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target": {
+              "allOf": [
+                {
+                  "$ref": "#/definitions/2"
+                }
+              ]
+            },
+            "command": {
+              "type": "string"
+            },
+            "arguments": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "environment": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/definitions/3"
+              },
+              "default": {}
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "target",
+            "command",
+            "arguments",
+            "cwd",
+            "environment"
+          ]
+        },
+        {
+          "type": "string"
+        },
+        {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "literal"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "value"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "reference": {
+                  "allOf": [
+                    {
+                      "$ref": "#/definitions/4"
+                    }
+                  ]
+                },
+                "kind": {
+                  "type": "string",
+                  "const": "credential"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "reference"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string"
+            },
+            "slot": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "owner",
+            "slot"
+          ]
+        }
+      ]
+    },
+    "samples": [
+      "{\"revision\":0,\"servers\":[]}",
+      "{\"revision\":7,\"servers\":[{\"id\":\"fixture\",\"enabled\":false,\"tools\":[\"lookup\"],\"resource_templates\":true,\"transport\":{\"target\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"command\":\"node\",\"arguments\":[\"server.js\"],\"cwd\":\"/fixture\",\"environment\":{\"TEXT\":{\"kind\":\"literal\",\"value\":\"中🦀\"},\"TOKEN\":{\"kind\":\"credential\",\"reference\":{\"owner\":\"rsi.mcp\",\"slot\":\"fixture\"}}}}}]}"
+    ]
+  },
+  "sha256": "3221e791d68e4352c19c398ae2ab803dda44800a3183ad252ab1a3ecac412248"
+}

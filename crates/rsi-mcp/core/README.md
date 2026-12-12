@@ -114,7 +114,8 @@ reconnection or Last-Event-ID replay. Event names reset at every blank line.
 Failed process settlement remains a service shutdown error. Configuration reports
 settlement failure for entries retired by that operation; historical failure in a
 different entry does not reject later unrelated configuration changes.
-The Settings owner validates the complete HTTP/Local/SSH candidate and acquires
+The Settings owner retains only [SSH server inputs](../protocol/README.md)
+for the remote catalog. It validates the complete HTTP/Local/SSH candidate and acquires
 service configuration admission before publishing SSH inputs. Rejection preserves
 the previous inputs and pending state. Once endpoint replacement is accepted,
 the owner retains those exact inputs even if its waiter disappears or retirement

@@ -1,6 +1,6 @@
 # rsi-configuration-api
 
-Interface version 11 uses stateless Host Profile previews and direct commit results.
+Interface version 12 uses stateless Host Profile previews and direct commit results.
 
 Browser configuration calls use the authenticated cookie device for grant,
 owner and revocation checks, including status and credential reads. A shared
@@ -177,8 +177,11 @@ callback codes and refresh tokens are never persisted.
 
 ### SSH stdio
 
-The `ssh-get`, `ssh-put`, `ssh-remove` and `ssh-refresh` operations use exact
+The version 2 `ssh-get`, `ssh-put`, `ssh-remove` and `ssh-refresh` operations use exact
 target/server stdio grants, independently of ordinary configuration permission.
+Requests and replies carry the [SSH server](../../rsi-mcp/protocol/README.md)
+directly. Its transport requires a target, command and working directory. An
+explicit transport discriminator or fields for other transports are invalid.
 One grant must include every referenced credential; permissions from separate
 grants are never combined. Refresh also obtains the caller's target Use lease.
 Checks precede credential resolution and remote process work. Local stdio entries

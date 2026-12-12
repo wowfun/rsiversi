@@ -2,7 +2,7 @@ use crate::{McpContract, McpError, McpService, ServerStatus};
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::AgentGenerationSeed;
 use rsi_credentials_protocol::CredentialsResolveContract;
-use rsi_mcp_protocol::{McpConfig, ServerConfig, TransportConfig};
+use rsi_mcp_protocol::{McpConfig, ServerConfig, SshServer, TransportConfig};
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
@@ -49,7 +49,7 @@ pub struct McpOwner {
     service: Arc<McpService>,
     settings: Arc<dyn SettingsScope>,
     stdio: Vec<ServerConfig>,
-    remote: Mutex<McpConfig>,
+    remote: Mutex<Vec<SshServer>>,
     remote_pending: AtomicBool,
     applied: Mutex<Option<Value>>,
     refresh: Semaphore,
@@ -110,40 +110,40 @@ impl McpOwner {
         self.remote
             .lock()
             .expect("MCP SSH configuration")
-            .servers
             .iter()
             .any(|server| server.id == id)
     }
-    fn merged(&self, http: &Value, remote: &McpConfig) -> std::result::Result<McpConfig, McpError> {
-        remote.validate().map_err(|_| McpError::Protocol)?;
-        if remote
-            .servers
-            .iter()
-            .any(|server| !matches!(server.transport, TransportConfig::SshStdio { .. }))
-        {
-            return Err(McpError::Protocol);
-        }
+    fn merged(
+        &self,
+        http: &Value,
+        remote: &[SshServer],
+    ) -> std::result::Result<McpConfig, McpError> {
         let mut config = self::http(http)?;
-        config.servers.extend(self.stdio.clone());
-        config.servers.extend(remote.servers.clone());
+        config.servers.extend_from_slice(&self.stdio);
+        config
+            .servers
+            .extend(remote.iter().cloned().map(ServerConfig::from));
         config.servers.sort_by(|a, b| a.id.cmp(&b.id));
-        config.validate().map_err(|_| McpError::Protocol)?;
         Ok(config)
     }
     /// Preflights the complete configuration before its product owner commits a document.
-    pub fn validate_remote_stdio(&self, config: &McpConfig) -> std::result::Result<(), McpError> {
+    pub fn validate_remote_stdio(&self, config: &[SshServer]) -> std::result::Result<(), McpError> {
         self.merged(
             &self.settings.get().map_err(|_| McpError::Protocol)?.value,
             config,
-        )
-        .map(|_| ())
+        )?
+        .validate()
+        .map_err(|_| McpError::Protocol)
     }
     /// Applies already authorized durable SSH configuration without launching processes.
     /// The product retains admission and reports durable success separately from apply failure.
     ///
     /// # Panics
     /// Panics if an earlier panic poisoned configuration ownership.
-    pub async fn set_remote_stdio(&self, remote: McpConfig) -> std::result::Result<(), McpError> {
+    pub async fn set_remote_stdio(
+        &self,
+        remote: Vec<SshServer>,
+    ) -> std::result::Result<(), McpError> {
         let _permit = self
             .refresh
             .acquire()
@@ -306,7 +306,7 @@ impl PluginFactory for McpFactory {
             service: service.clone(),
             settings: registration.scope.clone(),
             stdio: stdio.servers,
-            remote: Mutex::new(McpConfig::default()),
+            remote: Mutex::default(),
             remote_pending: AtomicBool::new(false),
             applied: Mutex::new(None),
             refresh: Semaphore::new(1),

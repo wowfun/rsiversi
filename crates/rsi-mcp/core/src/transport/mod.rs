@@ -144,7 +144,7 @@ impl Connection {
                 )
                 .await?,
             ),
-            TransportConfig::SshStdio { .. } => Transport::Stdio(
+            TransportConfig::SshStdio(_) => Transport::Stdio(
                 stdio::Stdio::spawn_target(
                     config,
                     execution.ok_or(McpError::ProcessUnavailable)?,
