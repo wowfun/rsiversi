@@ -12,14 +12,18 @@ export async function fillReferenceSeed(editor, send, text) {
   }, 'reference seed ready to send');
 }
 
-/** Open the first-use workbench with its workspace restored in the current browser context. */
-export async function openIdleWorkbench(page, url, native, firstVisit) {
+export async function navigateShell(page, url) {
   await page.goto(url, {waitUntil:'domcontentloaded'})
     .catch(error => {
       const reason = page.isClosed() ? 'page closed' : error.name === 'TimeoutError'
         ? 'timeout' : /net::ERR_[A-Z0-9_]+/.exec(error.message)?.[0] ?? 'request failed';
       throw Error(`Shell navigation failed (${reason})`);
     });
+}
+
+/** Open the first-use workbench with its workspace restored in the current browser context. */
+export async function openIdleWorkbench(page, url, native, firstVisit) {
+  await navigateShell(page, url);
   if (!native) {
     if (firstVisit) await page.getByRole('button', {name:/^(Continue|继续)$/}).click();
     await page.getByRole('heading', {name:/^(Get started|开始使用|开始设置)$/}).waitFor();

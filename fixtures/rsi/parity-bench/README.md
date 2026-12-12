@@ -12,8 +12,8 @@ Use `--reference PATH` for a native-filesystem build. When the repository's
 reference checkout is present, the alternate build must use the same commit.
 Shell navigation failures report the timeout or network error without the launch
 URL. The visual runner keeps the product and view on capture errors, including
-when the browser exits during that view. With `--screenshots`, it also tries
-to capture the failing view.
+when the browser exits during that view. Failure reports omit page content and
+launch details. Only completed views are captured.
 
 The runner owns the reference checkout location. The process launcher owns
 the external process's home override and launch announcement. Those two
@@ -27,6 +27,15 @@ the missing visual surfaces and the nine rows of lifecycle counts. A failed
 measurement, unavailable dependency, missing surface or unknown count makes the
 suite exit unsuccessfully. Browser API diagnostics have a separate result and
 provide no totals for contexts they cannot observe.
+
+`--shell-visual conversation` sends one deterministic fixture turn and reopens
+that same saved session in each fresh browser context. The completed reply
+must be visible before opening `session-panel`, `terminal` or `file-preview`.
+Panel captures require the environment section. Terminal captures require a
+visible output line from a real shell. Preview captures require the exact text
+of the shared workspace fixture. A missing action or a different saved reply
+fails the measurement. These are product UI checks against isolated local
+providers. Live provider acceptance runs separately.
 
 The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each

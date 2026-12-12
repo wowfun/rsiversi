@@ -5,6 +5,7 @@ import { launchBrowserOptions } from '../web-product/workbench-browser.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
 import { openIdleWorkbench } from './idle-workbench.mjs';
+import { startConversation } from './conversation-visual.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, output, surface = 'blank'] = process.argv.slice(2);
@@ -13,8 +14,7 @@ const preset = surface === 'agent-presets' || surface === 'preset-source';
 const pairing = surface === 'remote-pairing';
 const settings = surface === 'settings' || preset || pairing;
 const plugins = ['plugins', 'discover', 'connectors'].includes(surface);
-if (!native) await configureReferenceWorkspace(home);
-const shell = launchShell({ product, home, reference, binary, assets });
+const conversation = ['conversation', 'session-panel', 'terminal', 'file-preview'].includes(surface);
 
 function pixelRects(locator) {
   return locator.evaluateAll(nodes => nodes.flatMap(node => {
@@ -54,8 +54,15 @@ async function openPlugins(page) {
 }
 
 let browser;
+let shell;
 let failure;
 try {
+  if (conversation) {
+    shell = await startConversation({ product, home, reference, binary, assets });
+  } else {
+    if (!native) await configureReferenceWorkspace(home);
+    shell = launchShell({ product, home, reference, binary, assets });
+  }
   const ticket = await shell.ticket;
   browser = await chromium.launch(launchBrowserOptions());
   const views = [];
@@ -73,7 +80,9 @@ try {
             colorScheme: 'light', reducedMotion: 'reduce', storageState,
           });
           page = await context.newPage();
-          const {composer, workspace} = await openIdleWorkbench(page, workbench ?? ticket, native, !views.length);
+          const {composer, workspace} = conversation
+            ? await shell.enter(page, workbench ?? ticket)
+            : await openIdleWorkbench(page, workbench ?? ticket, native, !views.length);
           const language = await page.locator('html').getAttribute('lang');
           assert.equal(language.split('-')[0], locale.split('-')[0]);
           if (locale === 'zh-CN' && !views.some(view => view.locale === locale)) {
@@ -100,7 +109,9 @@ try {
               : page.getByRole('button', {name: locale === 'en' ? 'Open sidebar' : '打开侧边栏', exact:true});
             await toggle.click();
           }
-          if (surface === 'shortcuts') {
+          if (conversation) {
+            await shell.open(page, surface, compact);
+          } else if (surface === 'shortcuts') {
             await page.keyboard.press('Control+/');
             overlay = page.getByRole('dialog', { name: /shortcuts|快捷键/i });
             await overlay.waitFor();
@@ -176,6 +187,7 @@ try {
             await page.screenshot({path:join(output, id + '.png'), animations:'disabled', mask:link ? [link] : []});
             views.push({ id, locale, language, viewport, density, theme, masks, dialogs, redactions, workspace });
           }
+          if (conversation) await shell.leave(page, surface);
           if (sourceTrigger) {
             await page.keyboard.press('Escape');
             await overlay.waitFor({state:'hidden'});
@@ -192,14 +204,8 @@ try {
           }
           await context.close();
         } catch (error) {
-          if (pairing) {
-            const line = error.stack?.match(/shell-visual.mjs:(\d+)/)?.[1];
-            throw Error(`${product} ${name} pairing capture failed at ${line} (${error.name})`);
-          }
-          if (page && !page.isClosed()) {
-            await page.screenshot({path:join(output, name + '-failure.png'), timeout:5000}).catch(() => {});
-          }
-          throw Error(`${product} ${name} (Host: ${shell.child.exitCode ?? shell.child.signalCode ?? 'running'}): ${error.message}`);
+          const line = error.stack?.match(/[\w-]+\.mjs:\d+/)?.[0];
+          throw Error([product, surface, name, 'capture failed at', line, error.name].join(' '));
         }
       }
     }
@@ -209,5 +215,5 @@ try {
   failure = error;
   throw error;
 } finally {
-  await finishFixture(failure, () => browser?.close(), () => shell.close());
+  await finishFixture(failure, () => browser?.close(), () => shell?.close());
 }

@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import {readFile, writeFile} from 'node:fs/promises';
+import {basename, join} from 'node:path';
+import {cleanupAll} from '../web-product/cleanup.mjs';
+import {startService} from '../web-product/service.mjs';
+import {chooseConversationAction, registerWorkspace, waitForWorkbench} from '../web-product/workbench-browser.mjs';
+import {configureReferenceWorkspace, launchShell} from './shell-process.mjs';
+import {fillReferenceSeed, navigateShell} from './idle-workbench.mjs';
+import {messagesProvider} from './messages-provider.mjs';
+
+const {seed, answer, file, contents} = JSON.parse(await readFile(new URL('../active-workspace.json', import.meta.url)));
+
+async function publish(page, native, workspace) {
+  await writeFile(join(workspace, file), contents, {flag: 'wx'});
+  if (native) {
+    const target = await registerWorkspace(page, workspace);
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.locator('[data-action="select-workspace"][data-workspace-id="' + target.id + '"]').click();
+    await page.locator('textarea[name="prompt"]').fill(seed);
+    await page.locator('[data-action="send-prompt"]').click();
+  } else {
+    const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
+    await selected.getByText('New Session', {exact:true}).waitFor();
+    const send = page.getByRole('button', {name: 'Send message', exact: true});
+    const editor = page.locator('[data-composer-input][contenteditable="true"]');
+    await editor.click();
+    await fillReferenceSeed(editor, send, seed);
+    await send.click();
+  }
+  await page.getByText(answer, {exact:true}).last().waitFor();
+  const stop = native ? page.locator('[data-action="stop-turn"]')
+    : page.getByRole('button', {name: 'Stop generating', exact: true});
+  await stop.waitFor({state:'hidden'});
+  const attribute = native ? 'data-session-id' : 'data-row-key';
+  const row = page.locator(native ? '[data-session-id][aria-current="page"]' : '[data-row-key^="session:"][aria-selected="true"]');
+  const identity = await row.getAttribute(attribute);
+  assert(identity);
+  return '[' + attribute + '=' + JSON.stringify(identity) + ']';
+}
+
+async function showPanel(page, native) {
+  const panel = native ? page.locator('[data-session-panel] [data-panel-section="environment"]')
+    : page.locator('[data-session-panel]').getByText(/^(Environment|环境)$/);
+  if (!await panel.isVisible()) {
+    const toggle = native ? page.locator('[data-action="toggle-session-panel"]')
+      : page.locator('[data-session-panel-toggle]');
+    await toggle.click();
+  }
+  await panel.waitFor();
+}
+
+async function showFile(page, native) {
+  if (native) {
+    await chooseConversationAction(page, '[data-dock-tab="files"]');
+    await page.getByRole('button', {name:file, exact:true}).click();
+    const preview = page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre');
+    await preview.waitFor();
+    assert.equal(await preview.textContent(), contents);
+  } else {
+    await page.getByText(/^(Workspace files|工作区文件)$/).click();
+    await page.getByText(file, {exact:true}).first().click();
+    await page.getByText(contents.trim(), {exact:true}).last().waitFor();
+  }
+}
+
+async function openTerminal(page, native) {
+  const command = 'echo WORKBENCH_READY';
+  if (native) {
+    await chooseConversationAction(page, '[data-dock-tab="terminal"]');
+    await page.locator('[data-action="close-terminal"]').waitFor();
+    await page.locator('input[name="terminal-command"]').fill(command);
+    await page.locator('.rsi-terminal-form button[type="submit"]').click();
+  } else {
+    await page.locator('[data-sidebar-right-guide-entry="terminal"] button').first().click();
+    await page.locator('[data-sidebar-terminal] .xterm-rows').waitFor();
+    const editor = page.locator('[data-sidebar-terminal] textarea').first();
+    await editor.focus();
+    await editor.pressSequentially(command);
+    await page.keyboard.press('Enter');
+  }
+  const rows = page.locator(native ? '.rsi-terminal-view .rsi-term-row' : '[data-sidebar-terminal] .xterm-rows > div');
+  await rows.filter({hasText:/^\s*WORKBENCH_READY\s*$/}).last().waitFor();
+}
+
+export async function startConversation(options) {
+  const {home, product, binary, assets} = options;
+  const native = product === 'native';
+  const service = native ? await startService({binary, assets, report:home, localWeb:true, foregroundHost:process.platform === 'win32'}) : null;
+  const workspace = native ? service.workspace : await configureReferenceWorkspace(home, {disableTitleLlm:true});
+  const provider = native ? service.provider : await messagesProvider();
+  let shell;
+  let sessionRow;
+  const close = native ? () => service.close() : () => cleanupAll(() => shell?.close(), () => provider.close());
+  try {
+    if (!native) shell = launchShell({...options, environment: {DEEPSEEK_API_KEY:'isolated-fixture-secret', DEEPSEEK_BASE_URL:provider.origin}});
+    return {
+      ticket: native ? service.launchUrl : shell.ticket,
+      async enter(page, url) {
+        await navigateShell(page, url);
+        if (!native && !sessionRow) {
+          // With a configured provider the welcome notice can mount after
+          // the editor. Handle it when it actually intercepts an action.
+          const consent = page.getByRole('button', {name:'Continue', exact:true});
+          await page.addLocatorHandler(consent, button => button.click(), {times:1});
+        }
+        const composer = page.locator(native ? '.rsi-composer-input' : '[data-composer-input][contenteditable="true"]');
+        await composer.waitFor();
+        return {composer, workspace:basename(workspace)};
+      },
+      async open(page, surface, compact) {
+        if (!sessionRow) {
+          sessionRow = await publish(page, native, workspace);
+        } else {
+          if (compact) {
+            const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
+              : page.getByRole('button', {name:/^(Open sidebar|打开侧边栏)$/});
+            await toggle.click();
+          }
+          await page.locator(sessionRow).click();
+        }
+        await page.getByText(answer, {exact:true}).last().waitFor();
+        assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed).length, 1);
+        if (surface === 'conversation') return;
+        if (surface === 'session-panel') return showPanel(page, native);
+        if (!native) await page.getByRole('button', {name:/^(Open right sidebar|打开右侧边栏)$/}).click();
+        if (surface === 'file-preview') return showFile(page, native);
+        return openTerminal(page, native);
+      },
+      async leave(page, surface) {
+        if (native && surface === 'terminal') await page.locator('[data-action="close-terminal"]').click();
+      },
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
