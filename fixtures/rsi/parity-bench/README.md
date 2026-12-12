@@ -265,7 +265,8 @@ full matching assistant reply before measuring. The search seeder settles the
 last five sessions sequentially to fix their recency order. Neither product activates
 the flat list or pre-mounts rows `6..3000` during preparation.
 `list_3000_first_screen`
-times flat-view activation through newest-row (`conv-03000`) visibility and
+times flat-view activation from the open View options menu on both products
+through newest-row (`conv-03000`) visibility and
 hit-test, and `list_3000_scroll_bottom` times flat-view activation plus 24-step
 progressive scrolling from top to bottom (unlocking nested outer scrollports
 where `@container scroll-state` applies) through oldest-row (`conv-00001`)
@@ -273,8 +274,11 @@ visibility and row-action hit-testability. Outside timing, both products must
 render all 3,000 session identities and their exact visible titles in descending recency order (verifying
 virtualized DOM bounds `<= 48` rows in the native workbench and reload
 persistence of the flat-list view). The FTS5 workload seeds 1,000 sessions with
-body-only search tokens absent from session titles, measures cold index build
-and warm cached queries. Each query must return exactly one row with the target
+body-only search tokens absent from session titles and measures cold index build
+and warm cached queries. Both timers start on the populated field's input event.
+Native search includes pressing Enter to request message indexing. Reference
+search includes the automatic debounce. Both finish on a visible, actionable
+result with the expected identity and body token. Each query must return exactly one row with the target
 session identity and the body-only token. The fixture also verifies
 post-revocation invisibility, external source invalidation, and unfinished index
 resumption. A separate instrumented run covers Lifecycle 8 (session directory

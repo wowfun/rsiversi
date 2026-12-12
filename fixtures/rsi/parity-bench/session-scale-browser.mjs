@@ -17,7 +17,7 @@ export async function openNewestSession(page, mode, sessions, reply) {
 
 // Load summaries without warming the measured flat list or moving focus into new rows.
 export async function hydrateNativeDirectory(page) {
-  const toggle = page.locator('[data-action="toggle-session-grouping"]');
+  const toggle = page.locator('[data-action="session-view-options"]');
   await toggle.focus();
   await page.locator('.rsi-session-scroll > [data-action="page-sessions"]').waitFor({state:'attached'});
   await page.waitForFunction(() => {
@@ -66,4 +66,58 @@ export async function verifyFlatListOrder(page, mode, count) {
       top = Math.min(port.scrollHeight - port.clientHeight, port.scrollTop + Math.max(1, Math.floor(port.clientHeight / 2)));
     }
   }, { mode, count });
+}
+
+const results = {
+  native: 'search.rsi-history-search [data-history="messages"] > div',
+  reference: '[data-sidebar-list-area] [role="tree"][aria-label="Search results"] [role="treeitem"]',
+};
+
+// Start on input in both clients, including any debounce and explicit submission.
+export async function measureSearch(page, input, mode, {id, title}, token) {
+  const native = mode === 'native';
+  const selector = results[mode];
+  await page.evaluate(({native, selector, id, title, token}) => {
+    window.__searchReady = new Promise((resolve, reject) => {
+      document.addEventListener('input', () => {
+        const start = performance.now();
+        const pending = native ? '.rsi-history-search form[aria-busy="true"]'
+          : '[data-sidebar-list-area] [role="status"][aria-label="Searching session history…"]';
+        const ready = () => {
+          if (document.querySelector(pending)) return;
+          const row = document.querySelector(selector);
+          const target = native ? row?.querySelector('button[data-session-id]') : row;
+          if (!target || !row.textContent.includes(token)) return;
+          if (native ? target.dataset.sessionId !== id : !row.textContent.includes(title)) return;
+          const rect = target.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          if (!target.contains(hit) || target.matches(':disabled, [aria-disabled="true"]')) return;
+          const ms = performance.now() - start;
+          observer.disconnect();
+          clearTimeout(deadline);
+          resolve(ms);
+        };
+        const observer = new MutationObserver(ready);
+        observer.observe(document.body, {subtree:true, childList:true, characterData:true, attributes:true});
+        const deadline = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error('No actionable message match for ' + id));
+        }, 120_000);
+      }, {capture:true, once:true});
+    });
+  }, {native, selector, id, title, token});
+  await input.fill(token);
+  if (native) await input.press('Enter');
+  const ms = await page.evaluate(() => window.__searchReady);
+  const rows = page.locator(selector);
+  return {ms, complete: await rows.count() === 1 && (await rows.first().innerText()).includes(token)};
+}
+
+// Selection and transcript loading are checked outside the timed response.
+export async function openSearchMatch(page, mode, {id, reply}) {
+  const native = mode === 'native';
+  const row = page.locator(results[mode]);
+  await (native ? row.locator('button[data-session-id]') : row).click();
+  await page.locator('[data-row-key="session:' + id + '"]' + (native ? '[aria-current="page"]' : '[aria-selected="true"]')).waitFor();
+  await page.getByText(reply, {exact:true}).waitFor();
 }

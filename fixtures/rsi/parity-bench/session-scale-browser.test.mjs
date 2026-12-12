@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
-import {hydrateNativeDirectory, openNewestSession, verifyFlatListOrder} from './flat-list-order.mjs';
+import {hydrateNativeDirectory, measureSearch, openNewestSession, openSearchMatch, verifyFlatListOrder} from './session-scale-browser.mjs';
 
 const {chromium} = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 
@@ -32,10 +32,10 @@ test('directory preparation waits for public pages in grouped mode and rejects a
   const browser = await chromium.launch(launchBrowserOptions());
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.setContent('<button data-action="toggle-session-grouping" data-group-mode="workspace"></button><div class="rsi-session-scroll"></div>');
+  await page.setContent('<button data-action="session-view-options"></button><button data-action="toggle-session-grouping" data-group-mode="workspace"></button><div class="rsi-session-scroll"></div>');
   await page.evaluate(() => {
     const root = document.querySelector('.rsi-session-scroll');
-    const toggle = document.querySelector('[data-action="toggle-session-grouping"]');
+    const toggle = document.querySelector('[data-action="session-view-options"]');
     toggle.onclick = () => toggle.dataset.groupMode = 'flat';
     window.requests = [];
     const appendPage = page => {
@@ -108,5 +108,43 @@ test('flat-list order covers every identity and title across overlapping viewpor
     }
     await page.evaluate(() => window.swapInterior());
     assert.equal(await verifyFlatListOrder(page, mode, count), false, mode);
+  }
+});
+
+test('search timing requires the right identity, a body match and an actionable row on both clients', async t => {
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const item = {id:'one', title:'First', reply:'Full match in body'};
+  for (const mode of ['native', 'reference']) {
+    await page.setContent('<input><search class="rsi-history-search"><div data-history="messages"></div></search><div data-sidebar-list-area><div role="tree" aria-label="Search results"></div></div>');
+    await page.evaluate(mode => {
+      const input = document.querySelector('input');
+      const native = mode === 'native';
+      const list = document.querySelector(native ? '[data-history="messages"]' : '[role="tree"]');
+      function show() {
+        list.innerHTML = native ? '<div><button disabled data-session-id="other">First</button><p>match</p></div>'
+          : '<div role="treeitem" aria-disabled="true">First</div>';
+        const target = list.querySelector(native ? 'button' : '[role="treeitem"]');
+        target.onclick = () => {
+          document.body.innerHTML = '<button data-row-key="session:one" aria-current="page" aria-selected="true">First</button><p>Full match in body</p>';
+        };
+        requestAnimationFrame(() => {
+          target.dataset.sessionId = 'one';
+          target.textContent = 'First match';
+          requestAnimationFrame(() => {
+            target.removeAttribute('disabled');
+            target.removeAttribute('aria-disabled');
+            list.append(document.createElement(native ? 'div' : 'p'));
+          });
+        });
+      }
+      if (native) input.onkeydown = event => { if (event.key === 'Enter') show(); };
+      else input.oninput = show;
+    }, mode);
+    const result = await measureSearch(page, page.locator('input'), mode, item, 'match');
+    assert.equal(result.complete, mode === 'reference', 'duplicate native rows must fail equivalence');
+    await page.locator('[data-history="messages"] > div:empty').evaluateAll(rows => rows.forEach(row => row.remove()));
+    await openSearchMatch(page, mode, item);
   }
 });

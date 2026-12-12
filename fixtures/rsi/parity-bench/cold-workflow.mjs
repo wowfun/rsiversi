@@ -192,9 +192,9 @@ try {
     await editor().focus();
     await page.keyboard.press('Control+Alt+k');
   }
-  const search = native ? page.locator('dialog.rsi-history-search').getByRole('searchbox') : page.getByPlaceholder('Search session names');
+  const search = native ? page.locator('search.rsi-history-search').getByRole('searchbox') : page.getByPlaceholder('Search session names');
   await search.fill(seed);
-  const result = native ? page.locator('dialog.rsi-history-search [data-session-id='+JSON.stringify(session)+']')
+  const result = native ? page.locator('search.rsi-history-search [data-session-id='+JSON.stringify(session)+']')
     : page.getByRole('treeitem').filter({hasText:seed});
   await result.click();
   await page.getByText(savedAnswer,{exact:true}).last().waitFor();

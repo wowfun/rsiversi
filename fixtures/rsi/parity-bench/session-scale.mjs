@@ -22,7 +22,7 @@ import {
   launchShell,
   seedReferenceCorpus,
 } from './shell-process.mjs';
-import { hydrateNativeDirectory, openNewestSession, verifyFlatListOrder } from './flat-list-order.mjs';
+import { hydrateNativeDirectory, measureSearch, openNewestSession, verifyFlatListOrder, openSearchMatch } from './session-scale-browser.mjs';
 import { instrumentBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -283,144 +283,6 @@ async function armFlatListTimer(page, mode, newestKey, oldestKey) {
   }, {mode, newestKey, oldestKey, steps: SCROLL_STEPS});
 }
 
-async function armNativeSearchTimer(page, expectedId, expectedTitle, expectedToken) {
-  await page.evaluate(
-    ({ expectedId, expectedTitle, expectedToken }) => {
-      window.__scaleSampleMs = new Promise((resolve, reject) => {
-        const onSubmitOrClick = () => {
-          const start = performance.now();
-          const deadline = start + 60_000;
-          let observer;
-          let rafId = 0;
-          let done = false;
-
-          const finish = () => {
-            if (done) return;
-            done = true;
-            if (observer) observer.disconnect();
-            if (rafId) cancelAnimationFrame(rafId);
-            resolve(performance.now() - start);
-          };
-
-          const checkReady = () => {
-            if (done) return true;
-            const dialog = document.querySelector('dialog.rsi-history-search');
-            const form = dialog?.querySelector('form');
-            const busy = form?.getAttribute('aria-busy') === 'true';
-            if (dialog && !busy) {
-              const rows = Array.from(dialog.querySelectorAll('[data-history="messages"] > div'));
-              const hit = rows.find(row => {
-                const txt = row.textContent || '';
-                return (txt.includes(expectedId) || txt.includes(expectedTitle)) && txt.includes(expectedToken);
-              });
-              if (hit) {
-                const rect = hit.getBoundingClientRect();
-                if (rect.width > 0 && rect.height > 0) {
-                  finish();
-                  return true;
-                }
-              }
-            }
-            if (performance.now() >= deadline) {
-              done = true;
-              if (observer) observer.disconnect();
-              if (rafId) cancelAnimationFrame(rafId);
-              reject(new Error(`Native FTS5 search timed out for ${expectedToken}`));
-              return true;
-            }
-            return false;
-          };
-
-          const poll = () => {
-            if (checkReady()) return;
-            rafId = requestAnimationFrame(poll);
-          };
-
-          observer = new MutationObserver(() => {
-            if (!done) queueMicrotask(checkReady);
-          });
-          observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
-          queueMicrotask(() => {
-            if (!checkReady()) rafId = requestAnimationFrame(poll);
-          });
-        };
-        document.addEventListener('click', onSubmitOrClick, { capture: true, once: true });
-      });
-    },
-    { expectedId, expectedTitle, expectedToken },
-  );
-}
-
-async function armReferenceSearchTimer(page, expectedTitle, expectedToken) {
-  await page.evaluate(
-    ({ expectedTitle, expectedToken }) => {
-      window.__scaleSampleMs = new Promise((resolve, reject) => {
-        const onInput = () => {
-          const start = performance.now();
-          const deadline = start + 120_000;
-          let observer;
-          let rafId = 0;
-          let done = false;
-
-          const finish = () => {
-            if (done) return;
-            done = true;
-            if (observer) observer.disconnect();
-            if (rafId) cancelAnimationFrame(rafId);
-            resolve(performance.now() - start);
-          };
-
-          const checkReady = () => {
-            if (done) return true;
-            const loading = document.querySelector('[data-sidebar-list-area] [role="status"][aria-label="Searching session history…"]');
-            if (!loading) {
-              const items = Array.from(
-                document.querySelectorAll('[data-sidebar-list-area] [role="tree"][aria-label="Search results"] [role="treeitem"]'),
-              );
-              const hit = items.find(el => {
-                const txt = el.textContent || '';
-                return txt.includes(expectedTitle);
-              });
-              if (hit) {
-                const rect = hit.getBoundingClientRect();
-                if (rect.width > 0 && rect.height > 0) {
-                  finish();
-                  return true;
-                }
-              }
-            }
-            if (performance.now() >= deadline) {
-              done = true;
-              if (observer) observer.disconnect();
-              if (rafId) cancelAnimationFrame(rafId);
-              reject(new Error(`Reference FTS5 search timed out for ${expectedToken}`));
-              return true;
-            }
-            return false;
-          };
-
-          const poll = () => {
-            if (checkReady()) return;
-            rafId = requestAnimationFrame(poll);
-          };
-
-          observer = new MutationObserver(() => {
-            if (!done) queueMicrotask(checkReady);
-          });
-          observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
-          queueMicrotask(() => {
-            if (!checkReady()) rafId = requestAnimationFrame(poll);
-          });
-        };
-        document.addEventListener('input', onInput, { capture: true, once: true });
-      });
-    },
-    { expectedTitle, expectedToken },
-  );
-}
-
-/* ---------- Fast In-Page Native Wave-Pipelined Seeder (96-Session Waves, <= 6 In-Flight HTTP) ---------- */
-
 async function seedNativeSessionsInPage(page, workspaceId, specs, concurrency = 6) {
   if (!specs.length) return;
   await page.evaluate(
@@ -611,7 +473,11 @@ max_output_reserve_tokens = 16384
 
     const oldestKey = `session:conv-${pad5(1)}`;
     const toggleBtn = page.locator('[data-action="toggle-session-grouping"]');
-    await toggleBtn.waitFor({ state: 'visible' });
+    const viewBtn = page.locator('[data-action="session-view-options"]');
+    const viewOptions = async () => {
+      await viewBtn.click();
+      await toggleBtn.waitFor({state: 'visible'});
+    };
 
     const firstScreenSamples = [];
     const scrollBottomSamples = [];
@@ -623,6 +489,7 @@ max_output_reserve_tokens = 16384
     const newestKey = await openNewestSession(page, product, specs, listReply);
 
     if (ceremonyOnly) {
+      await viewOptions();
       await readBrowserCalls(page);
       await armFlatListTimer(page, 'native', newestKey, oldestKey);
       await toggleBtn.click();
@@ -632,6 +499,7 @@ max_output_reserve_tokens = 16384
       const ensureWorkspaceMode = async () => {
         const mode = await toggleBtn.getAttribute('data-group-mode');
         if (mode === 'flat') {
+          await viewOptions();
           await toggleBtn.click();
           await page.waitForFunction(
             () =>
@@ -648,6 +516,7 @@ max_output_reserve_tokens = 16384
       // Measure list_3000_first_screen (grouped workspace -> flat view switch through newest row visible).
       for (let r = 0; r < ROUNDS; r++) {
         await ensureWorkspaceMode();
+        await viewOptions();
         await armFlatListTimer(page, 'native', newestKey);
         await toggleBtn.click();
         const {ms} = await page.evaluate(() => window.__flatListSample);
@@ -660,6 +529,7 @@ max_output_reserve_tokens = 16384
       // Measure list_3000_scroll_bottom (grouped workspace -> flat view switch + 24-step progressive scroll to oldest).
       for (let r = 0; r < ROUNDS; r++) {
         await ensureWorkspaceMode();
+        await viewOptions();
         await armFlatListTimer(page, 'native', newestKey, oldestKey);
         await toggleBtn.click();
         const stepRes = await page.evaluate(() => window.__flatListSample);
@@ -799,70 +669,45 @@ ${winAcpEnv}`,
       const coldTarget = COLD_TARGETS[0];
       const warmTarget = WARM_TARGETS[0];
       await page.locator('[data-action="search-history"]').click();
-      const dialog = page.locator('dialog.rsi-history-search');
-      const input = dialog.locator('input[role="searchbox"]');
-      const submitBtn = dialog.locator('form button');
+      const search = page.locator('search.rsi-history-search');
+      const input = search.getByRole('searchbox');
       await input.waitFor({ state: 'visible' });
 
       await readBrowserCalls(page);
-      await input.fill(coldTarget.token);
-      await armNativeSearchTimer(page, `fts-${pad4(coldTarget.sessionNum)}`, `History Session ${pad4(coldTarget.sessionNum)}`, coldTarget.token);
-      await submitBtn.click();
-      await page.evaluate(() => window.__scaleSampleMs);
-
-      await input.fill(warmTarget.token);
-      await armNativeSearchTimer(page, `fts-${pad4(warmTarget.sessionNum)}`, `History Session ${pad4(warmTarget.sessionNum)}`, warmTarget.token);
-      await submitBtn.click();
-      await page.evaluate(() => window.__scaleSampleMs);
+      await measureSearch(page, input, product, ftsRows[coldTarget.sessionNum - 1], coldTarget.token);
+      await measureSearch(page, input, product, ftsRows[warmTarget.sessionNum - 1], warmTarget.token);
       ceremony = await readBrowserCalls(page);
     } else {
       // Measure search_1000_cold (each round resets the FTS5 index outside timing and indexes all 1,000 sessions fresh).
       for (let r = 0; r < ROUNDS; r++) {
         if (r > 0) await resetNativeHistoryIndex(page, workspace.workspaceKey);
         const target = COLD_TARGETS[r];
-        const expectedId = `fts-${pad4(target.sessionNum)}`;
-        const expectedTitle = `History Session ${pad4(target.sessionNum)}`;
         await page.locator('[data-action="search-history"]').click();
-        const dialog = page.locator('dialog.rsi-history-search');
-        const input = dialog.locator('input[role="searchbox"]');
-        const submitBtn = dialog.locator('form button');
+        const search = page.locator('search.rsi-history-search');
+        const input = search.getByRole('searchbox');
         await input.waitFor({ state: 'visible' });
-        await input.fill(target.token);
-        await armNativeSearchTimer(page, expectedId, expectedTitle, target.token);
-        await submitBtn.click();
-        const ms = await page.evaluate(() => window.__scaleSampleMs);
-        const hitCount = await dialog.locator('[data-history="messages"] > div').count();
-        const hitText = await dialog.locator('[data-history="messages"]').innerText();
-        coldOk &&= hitCount === 1 && (hitText.includes(expectedId) || hitText.includes(expectedTitle)) && hitText.includes(target.token);
+        const {ms, complete} = await measureSearch(page, input, product, ftsRows[target.sessionNum - 1], target.token);
+        coldOk &&= complete;
         if (r >= WARMUP) coldSamples.push(ms);
         if (r < ROUNDS - 1) {
           await page.keyboard.press('Escape');
-          await dialog.waitFor({ state: 'hidden' });
+          await search.waitFor({ state: 'hidden' });
         }
       }
 
       // Measure search_1000_warm (inside the populated 1,000-session FTS5 cache).
-      const dialog = page.locator('dialog.rsi-history-search');
-      const input = dialog.locator('input[role="searchbox"]');
-      const submitBtn = dialog.locator('form button');
+      const search = page.locator('search.rsi-history-search');
+      const input = search.getByRole('searchbox');
       for (let r = 0; r < ROUNDS; r++) {
         const target = WARM_TARGETS[r];
-        const expectedId = `fts-${pad4(target.sessionNum)}`;
-        const expectedTitle = `History Session ${pad4(target.sessionNum)}`;
-        await input.fill(target.token);
-        await armNativeSearchTimer(page, expectedId, expectedTitle, target.token);
-        await submitBtn.click();
-        const ms = await page.evaluate(() => window.__scaleSampleMs);
-        const hitCount = await dialog.locator('[data-history="messages"] > div').count();
-        const hitText = await dialog.locator('[data-history="messages"]').innerText();
-        warmOk &&= hitCount === 1 && (hitText.includes(expectedId) || hitText.includes(expectedTitle)) && hitText.includes(target.token);
+        const {ms, complete} = await measureSearch(page, input, product, ftsRows[target.sessionNum - 1], target.token);
+        warmOk &&= complete;
         if (r >= WARMUP) warmSamples.push(ms);
       }
       if (captureScreenshots) {
         await page.screenshot({ path: join(report, 'search-1000.png') });
       }
-      await page.keyboard.press('Escape');
-      await dialog.waitFor({ state: 'hidden' });
+      await openSearchMatch(page, product, ftsRows[WARM_TARGETS.at(-1).sessionNum - 1]);
 
       // Invariant 1: unfinished_index_resumption
       await resetNativeHistoryIndex(page, workspace.workspaceKey);
@@ -1253,13 +1098,8 @@ async function runReferenceFts1000(ftsRows) {
       const coldTarget = COLD_TARGETS[0];
       const warmTarget = WARM_TARGETS[0];
       await readBrowserCalls(page);
-      await armReferenceSearchTimer(page, `History Session ${pad4(coldTarget.sessionNum)}`, coldTarget.token);
-      await input.fill(coldTarget.token);
-      await page.evaluate(() => window.__scaleSampleMs);
-
-      await armReferenceSearchTimer(page, `History Session ${pad4(warmTarget.sessionNum)}`, warmTarget.token);
-      await input.fill(warmTarget.token);
-      await page.evaluate(() => window.__scaleSampleMs);
+      await measureSearch(page, input, product, ftsRows[coldTarget.sessionNum - 1], coldTarget.token);
+      await measureSearch(page, input, product, ftsRows[warmTarget.sessionNum - 1], warmTarget.token);
       ceremony = await readBrowserCalls(page);
       await context.close();
     } else {
@@ -1273,35 +1113,22 @@ async function runReferenceFts1000(ftsRows) {
         lastPage = page;
         lastInput = input;
         const target = COLD_TARGETS[r];
-        const expectedTitle = `History Session ${pad4(target.sessionNum)}`;
-        await armReferenceSearchTimer(page, expectedTitle, target.token);
-        await input.fill(target.token);
-        const ms = await page.evaluate(() => window.__scaleSampleMs);
-        const items = page.locator('[data-sidebar-list-area] [role="tree"][aria-label="Search results"] [role="treeitem"]');
-        const hitCount = await items.count();
-        const hitText = hitCount ? await items.first().innerText() : '';
-        coldOk &&= hitCount === 1 && hitText.includes(expectedTitle) && hitText.includes(target.token);
+        const {ms, complete} = await measureSearch(page, input, product, ftsRows[target.sessionNum - 1], target.token);
+        coldOk &&= complete;
         if (r >= WARMUP) coldSamples.push(ms);
       }
 
       // Warm FTS5 searches on the already-indexed session-query.sqlite DB.
       for (let r = 0; r < ROUNDS; r++) {
         const target = WARM_TARGETS[r];
-        const expectedTitle = `History Session ${pad4(target.sessionNum)}`;
-        await lastInput.fill('');
-        await lastPage.waitForTimeout(30);
-        await armReferenceSearchTimer(lastPage, expectedTitle, target.token);
-        await lastInput.fill(target.token);
-        const ms = await lastPage.evaluate(() => window.__scaleSampleMs);
-        const items = lastPage.locator('[data-sidebar-list-area] [role="tree"][aria-label="Search results"] [role="treeitem"]');
-        const hitCount = await items.count();
-        const hitText = hitCount ? await items.first().innerText() : '';
-        warmOk &&= hitCount === 1 && hitText.includes(expectedTitle) && hitText.includes(target.token);
+        const {ms, complete} = await measureSearch(lastPage, lastInput, product, ftsRows[target.sessionNum - 1], target.token);
+        warmOk &&= complete;
         if (r >= WARMUP) warmSamples.push(ms);
       }
       if (captureScreenshots) {
         await lastPage.screenshot({ path: join(report, 'search-1000.png') });
       }
+      await openSearchMatch(lastPage, product, ftsRows[WARM_TARGETS.at(-1).sessionNum - 1]);
       await lastContext.close();
     }
 
