@@ -1,3 +1,5 @@
+import type { TeamSummary } from "../../models/session-observations.ts";
+import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type SubagentCatalog, type ActivitySlots } from "./session-activity.ts";
 import { sandboxLabels, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
@@ -135,6 +137,7 @@ export interface SessionPanelController {
   isOpen(): boolean;
   getLayoutMode(): "closed" | "docked" | "overlay";
   setFoldMode(mode: TranscriptViewMode): void;
+  setTeam(target: string | undefined, board?: TeamSummary): void;
   update(data: SessionPanelViewData, stageWidth: number, readingWidth: number): void;
   dispose(): void;
 }
@@ -193,6 +196,13 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   panel.dataset.sessionPanel = "true";
   panel.hidden = true;
 
+  const sharedTasks = createSharedTasks(doc);
+  let teamSession: string | undefined;
+  let board: TeamSummary | undefined;
+  function showSharedTasks() {
+    if (layoutMode !== "closed") sharedTasks.update(panel, lastData.sessionId,
+      teamSession === lastData.sessionId ? board : undefined, lastData.telemetry?.subagents);
+  }
   let activity: ReturnType<typeof createSessionActivity> | undefined;
   const releaseActivity = () => {
     activity?.clear();
@@ -476,8 +486,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     }
     foldSection.append(foldTitle, foldGroup);
     panel.insertBefore(foldSection, activity?.element ?? null);
-
-
+    showSharedTasks();
   }
 
   function setFoldMode(mode: TranscriptViewMode): void {
@@ -540,6 +549,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     isOpen: () => layoutMode !== "closed",
     getLayoutMode: () => layoutMode,
     setFoldMode,
+    setTeam(target, next) {
+      if (teamSession === target && board === next) return;
+      teamSession = target;
+      board = next;
+      showSharedTasks();
+    },
     update(data, stageWidth, readingWidth) {
       const previousSession = lastData.sessionId;
       lastData = data;

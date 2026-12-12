@@ -82,12 +82,13 @@ try {
   await second.getByRole('tab',{name:'Models',exact:true}).click();
   assert.equal(await second.locator('.rsi-receipt-list > :first-child').innerText(),'Default conversation model saved.');
   await second.locator('[data-action="close-settings"]').click();
-  const modelPicker = second.locator('[data-action="select-model"]');
-  assert.equal(await modelPicker.locator('option').count(),0);
+  const candidates = second.locator('.rsi-model-candidate');
+  assert.equal(await candidates.count(),0);
   await second.locator('[data-action="model-options"]').click();
-  assert.equal(await modelPicker.locator('option:checked').innerText(),'collaboration / '+modelId);
+  const chosen = second.locator('.rsi-model-candidate[aria-selected=true]');
+  assert.deepEqual(await chosen.evaluate(el => [el.dataset.deployment,el.dataset.model]),['collaboration',modelId]);
   await second.keyboard.press('Escape');
-  await modelPicker.locator('option').first().waitFor({state:'detached'});
+  await candidates.first().waitFor({state:'detached'});
   await first.locator('[data-action="remove-provider-collaboration"]').click();
   const confirmation = first.locator('[data-action="confirm-remove-collaboration"]');
   assert(await confirmation.isVisible());

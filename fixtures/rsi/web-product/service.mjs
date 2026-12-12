@@ -102,6 +102,25 @@ async function startProvider(onRequest) {
       if (messages.some(message => message.role === "system" && text(message.content).includes("MARKDOWN-REVIEWER-V"))) {
         response.end(sse({content:"Custom reviewer completed its isolated task."})); return;
       }
+      if (prompt.includes("Review the shared task board")) {
+        const count = messages.slice(input + 1).filter(item => item.role === "tool").length;
+        const updates = [
+          ["claim", 1, 1], ["claim", 2, 1], ["complete", 2, 2],
+        ];
+        const calls = count === 0
+          ? Array.from({length:11}, (_,i) => ["team_task_create", {
+            subject:["Verify the release checklist", "Check translations", "Review keyboard navigation"][i] ?? "Review sample " + (i+1),
+            description:"Report the observed result.",
+          }])
+          : count === 11 ? updates.map(([action,task_id,expected_revision]) =>
+            ["team_task_update", {action, task_id, expected_revision}]) : [];
+        if (calls.length) {
+          response.end(sse({tool_calls:calls.map(([name,args],index) => ({
+            index, id:`board-${count}-${index}`, type:"function", function:{name, arguments:JSON.stringify(args)},
+          }))}, "tool_calls"));
+          return;
+        }
+      }
       let name; let argumentsValue;
       // Forked child prompts retain the parent marker; match their exact task first.
       if (!completedTool && prompt.includes("WORKFLOW_CHILD_")) {

@@ -769,7 +769,7 @@ class ComposerDraft {
   submitting = 0;
   creating: Promise<string | null> | null = null;
   retry: UncertainSubmission | null = null;
-  uncertainCommand?: {target:string; command:string; text:string; files:readonly PublishedFileRef[];
+  uncertainCommand?: {target:string; command:string; argument:string | boolean; files:readonly PublishedFileRef[];
     revision:CommandRevisionWire | null; requestId:string};
   error: string | null = null;
 
@@ -2777,7 +2777,7 @@ export class WorkbenchController {
 
   async executeSessionCommand(
     command: string,
-    text: string,
+    argument: string | boolean,
     expectedRevision: CommandRevisionWire | null,
     files: readonly PublishedFileRef[] = [],
   ): Promise<boolean> {
@@ -2786,19 +2786,19 @@ export class WorkbenchController {
     if (!target || this.store.getSnapshot().activeSessionId !== target) return false;
     const revision = expectedRevision ?? this.#commandRevision;
     const retry = draft.uncertainCommand;
-    const requestId = retry?.target === target && retry.command === command && retry.text === text
+    const requestId = retry?.target === target && retry.command === command && retry.argument === argument
       && sameCommandRevision(retry.revision, revision)
       && retry.files.length === files.length && files.every((file, i) => file === retry.files[i])
       ? retry.requestId : `cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`;
     try {
       await this.mux.call(`/api/v2/${SESSION_API}/session/execute-command/3/mutation`, {
         target, input:{command, request_id:requestId, expected_revision:revision,
-          arguments:files.length ? {text, attachments:files.map(file => ({type:"file", file}))} : text},
+          arguments:files.length ? {text:argument, attachments:files.map(file => ({type:"file", file}))} : argument},
       });
     } catch (error) {
       let accepted = false;
       if (uncertainCommandOutcome(error)) {
-        draft.uncertainCommand = {target, command, text, files, revision, requestId};
+        draft.uncertainCommand = {target, command, argument, files, revision, requestId};
         try {
           const status = await this.mux.call<{body:{request_id:string; command:string} | null}>(
             `/api/v2/${SESSION_API}/session/command-status/1/read`, {target, input:requestId});

@@ -2219,17 +2219,26 @@ window.__E2E__ = {
     await page.locator('[data-action="model-options"]').click();
     assert.equal(await page.locator('.rsi-model-menu [role=status]').innerText(), 'offline');
     assert.equal(await page.locator('select[data-action="select-effort"]').isHidden(), true);
-    assert.equal(await page.locator('select[data-action="select-model"]').inputValue(), '');
+    const candidates = page.locator('.rsi-model-candidate');
+    assert.equal(await page.locator('select[data-action="select-model"]').count(), 0);
+    assert.equal(await candidates.and(page.locator('[aria-selected="true"]')).count(), 0);
+    const modelSearch = page.locator('[data-action="search-models"]');
+    await modelSearch.fill('vendor chat:v1');
+    assert.equal(await candidates.count(), 2);
+    await modelSearch.press('ArrowDown');
+    assert.equal(await modelSearch.getAttribute('aria-activedescendant'), await candidates.last().getAttribute('id'));
+    await modelSearch.press('ArrowUp');
     assert.equal(await page.evaluate(() =>
       window.__E2E__.rpcLog.filter(c => c.path.includes('models/describe/1')).length), previousDescriptionCount);
     await page.locator('select[data-action="select-model-scope"]').selectOption('turn');
-    await page.locator('select[data-action="select-model"]').selectOption({label:'lab / vendor/chat:v1'});
+    await modelSearch.press('Enter');
+    assert.equal(await candidates.first().getAttribute('aria-selected'), 'true');
     assert.equal(await page.locator('[data-action="model-options"]').textContent(), 'vendor/chat:v1');
     assert.equal(await page.locator('.rsi-model-menu [role=status]').isHidden(), true);
     await page.locator('select[data-action="select-effort"]').waitFor({state:'visible'});
     await page.locator('select[data-action="select-model-scope"]').selectOption('session');
     assert.equal(await page.locator('.rsi-model-menu [role=status]').innerText(), 'offline');
-    await page.locator('select[data-action="select-model"]').selectOption({label:'lab / vendor/chat:v1'});
+    await page.locator('.rsi-model-candidate[data-deployment="lab"][data-model="vendor/chat:v1"]').click();
     await page.waitForFunction(() =>
       window.__E2E__.rpcLog.some(c => c.path.includes('session/select-model/1')),
     );
@@ -2244,7 +2253,7 @@ window.__E2E__ = {
     );
 
     await page.locator('select[data-action="select-model-scope"]').selectOption('default');
-    await page.locator('select[data-action="select-model"]').selectOption({label:'lab/vendor / chat:v1'});
+    await page.locator('.rsi-model-candidate[data-deployment="lab/vendor"][data-model="chat:v1"]').click();
     await page.waitForFunction(() =>
       window.__E2E__.rpcLog.some(c => c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent'),
     );
@@ -2252,7 +2261,7 @@ window.__E2E__ = {
       c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent').req.fields.default_model), {deployment:'lab/vendor',model:'chat:v1'});
 
     await page.keyboard.press('Escape');
-    assert.equal(await page.locator('select[data-action="select-model"]').isVisible(), false);
+    assert.equal(await candidates.count(), 0);
 
     const catalog = await page.evaluate(() => window.__E2E__.controller.setup.store.getSnapshot().configuredModels);
     await page.evaluate(() => {

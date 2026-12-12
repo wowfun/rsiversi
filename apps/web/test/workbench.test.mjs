@@ -1,3 +1,4 @@
+import { observeSession } from "../src/models/session-observations.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { getEventListeners } from "node:events";
@@ -80,6 +81,38 @@ test("session commands reconcile lost receipts and keep the exact invocation whe
   assert.deepEqual(calls[0], calls[1]);
   assert.deepEqual(calls[0].arguments, {text:"Read",attachments:[{type:"file",file}]});
   controller.dispose();
+});
+
+test("Team mode follows the shared projection stream, ignores fact-only updates and clears on disconnect", () => {
+  let stream;
+  let subscriptions = 0;
+  const observed = observeSession({
+    subscribe(path, {target}, callbacks) {
+      assert.match(path, /surface-observe/);
+      assert.equal(target, "root");
+      stream = callbacks;
+      subscriptions++;
+      return () => {};
+    },
+  }, "root");
+  observed.setScope("published");
+  const emit = (control_seq, fact_seq, value) => stream.onItem({source:"projections",body:{
+    cursor:{kind:"durable",control_seq,fact_seq},
+    entries:[{producer:"rsi.team.view",content:{kind:"value",value}}],
+  }});
+  const value = {enabled:true,total:1,completed:0,tasks:[{id:1,subject:"Ship",status:"pending"}]};
+  emit(8, 8, value);
+  const initial = observed.team.getSnapshot();
+  assert.deepEqual(initial,{revision:{kind:"durable",control_seq:8},value});
+  emit(8, 9, structuredClone(value));
+  assert.equal(observed.team.getSnapshot(),initial);
+  emit(9, 9, null);
+  assert.equal(observed.team.getSnapshot(),null);
+  emit(10, 10, value);
+  stream.onItem({source:"projections",stopped:true});
+  assert.equal(observed.team.getSnapshot(),null);
+  assert.equal(subscriptions,1);
+  observed.dispose();
 });
 
 test("rapid composer preference edits use the preceding accepted revision", async () => {

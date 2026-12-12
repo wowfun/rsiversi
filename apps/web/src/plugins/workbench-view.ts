@@ -29,6 +29,7 @@ import { createWorkspaceBrowser, displayWorkspaceName, findSidebarControl } from
 import { sidebarPanels } from "./sidebar-panels.ts";
 import { slotList } from "./slot-list.ts";
 import { openWorkspacePicker } from "./workspace-picker.ts";
+import { createTeamMode } from "../features/composer/team-mode.ts";
 import { createGoalBar } from "./goal-bar.ts";
 import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { mountTasks } from "./tasks.ts";
@@ -89,7 +90,6 @@ import {
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { submitDelivery } from "../models/client-preferences.ts";
 import type { PublishedFileRef } from "../kernel/streaming-upload.ts";
-import { modelOption, selectedModel } from "./model-option.ts";
 import { toggleKeyboardShortcuts } from "./keyboard-shortcuts.ts";
 import { renderedMarkdownPrefix, renderSafeMarkdown, streamMarkdown } from "./markdown.ts";
 import { openMessageFeedback } from "./message-feedback.ts";
@@ -346,10 +346,7 @@ export function mountWorkbenchApp(
     controller.store.setState(s => ({ ...s, sandboxMode: val }));
   });
 
-  const modelSelect = doc.createElement("select");
-  modelSelect.className = "rsi-select";
-  modelSelect.dataset.action = "select-model";
-
+  let effortModel: ModelRefWire | undefined;
   const effortSelect = doc.createElement("select");
   effortSelect.className = "rsi-select";
   effortSelect.dataset.action = "select-effort";
@@ -368,10 +365,7 @@ export function mountWorkbenchApp(
   const searchableModelPicker = createSearchableModelPicker({
     doc,
     onSelect: ref => {
-      modelSelect.value = modelRouteKey(ref);
-      effortSelect.value = "";
-      applyComposerModelChange();
-      renderModelOptions(true);
+      applyComposerModelChange(ref, null);
     },
   });
   modelMenu.append(searchableModelPicker.container);
@@ -380,7 +374,7 @@ export function mountWorkbenchApp(
   modelButton.className = "rsi-btn-ghost rsi-model-trigger";
   modelButton.dataset.action = "model-options";
   modelButton.popoverTargetElement = modelMenu;
-  const modelFields = [modelSelect, effortSelect, scopeSelect].map(select => {
+  const modelFields = [effortSelect, scopeSelect].map(select => {
     const label = doc.createElement("label");
     const name = doc.createElement("span");
     label.append(name, select);
@@ -393,10 +387,7 @@ export function mountWorkbenchApp(
   configureModelBtn.className = "rsi-btn-ghost";
   modelMenu.append(configureModelBtn);
 
-  const applyComposerModelChange = () => {
-    const model = selectedModel(modelSelect);
-    if (!model) return;
-    const effort = effortSelect.value || null;
+  const applyComposerModelChange = (model: ModelRefWire, effort: string | null) => {
     const activeSessionId = controller.store.getSnapshot().activeSessionId;
     const effectiveScope = !activeSessionId ? "default" : modelScope;
     if (effectiveScope === "turn") {
@@ -417,12 +408,8 @@ export function mountWorkbenchApp(
     }
   };
 
-  modelSelect.addEventListener("change", () => {
-    effortSelect.value = "";
-    applyComposerModelChange();
-  });
   effortSelect.addEventListener("change", () => {
-    applyComposerModelChange();
+    if (effortModel) applyComposerModelChange(effortModel, effortSelect.value || null);
   });
   scopeSelect.addEventListener("change", () => {
     const val = scopeSelect.value;
@@ -1433,7 +1420,18 @@ export function mountWorkbenchApp(
     dock.selectRightTab({kind:"builtin", tab:"tasks"});
     rightAside.querySelector<HTMLElement>('[data-section="background-jobs"]')?.focus();
   };
+  const teamMode = createTeamMode(doc, modelButton, () => {
+    const state = controller.store.getSnapshot();
+    return state.activeSessionRunning || (activeTelemetry?.sessionId === state.activeSessionId
+      ? (activeTelemetry.attempts ?? 0) > 0 : Boolean(state.lastTerminalTurn));
+  }, (enabled, revision) => controller.executeSessionCommand("rsi.team.mode", enabled, revision));
+  modelMenu.append(teamMode.element);
   let observations: SessionObservations | undefined;
+  function updateTeam() {
+    teamMode.bind(observations);
+    const board = observations?.team.getSnapshot()?.value;
+    sessionPanel.setTeam(observations?.target, board?.enabled && board.total ? board : undefined);
+  }
   let unsubscribeObservations: (() => void) | undefined;
   let leaving: SessionObservations | undefined;
   function updatePlanMode() {
@@ -1487,10 +1485,12 @@ export function mountWorkbenchApp(
       if (observations) {
         const stopJobs = observations.jobs.subscribe(updateJobCount);
         const stopPlan = observations.plan.subscribe(updatePlanMode);
-        const stopOwner = observations.owner.subscribe(updatePlanMode);
-        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopOwner(); };
+        const stopTeam = observations.team.subscribe(updateTeam);
+        const stopOwner = observations.owner.subscribe(() => { updatePlanMode(); teamMode.bind(observations); });
+        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopTeam(); stopOwner(); };
       } else unsubscribeObservations = undefined;
       updatePlanMode();
+      updateTeam();
     }
     return observations;
   }
@@ -1742,8 +1742,6 @@ export function mountWorkbenchApp(
     }
   };
 
-  let menuRoutes: readonly ModelRefWire[] | undefined;
-  let extraModelOption: HTMLOptionElement | undefined;
   const renderModelOptions = (open = modelMenu.matches(":popover-open")) => {
     const state = controller.store.getSnapshot();
     const setupSnap = controller.setup.store.getSnapshot();
@@ -1773,39 +1771,20 @@ export function mountWorkbenchApp(
       if (!open) return;
       modelStatus.textContent = unavailable ?? (empty ? t("composer.model.empty") : "");
       modelStatus.hidden = !modelStatus.textContent;
+      const selected = unavailable === null ? effectiveSelection?.model : null;
+      effortModel = selected ? configuredModels.find(route =>
+        route.deployment === selected.deployment && route.model === selected.model) : undefined;
       searchableModelPicker.update(
         configuredModels,
-        unavailable === null ? (effectiveSelection?.model ?? null) : null,
+        effortModel ?? null,
         ref => controller.setup.cachedDescription(modelRouteKey(ref)),
       );
       configureModelBtn.hidden = !empty || !setupSnap.allowed;
       configureModelBtn.textContent = t("composer.model.configure");
-      modelSelect.hidden = empty;
-      modelFields[0]!.textContent = t("composer.model.label");
-      modelFields[1]!.textContent = t("composer.effort.label");
-      modelFields[2]!.textContent = t("composer.scope.label");
-      if (menuRoutes !== configuredModels) {
-        menuRoutes = configuredModels;
-        modelSelect.replaceChildren();
-        for (const route of configuredModels) modelSelect.append(modelOption(doc, route));
-      }
-      extraModelOption?.remove();
-      extraModelOption = undefined;
-      if (modelSelect.value !== activeRouteKey) modelSelect.value = activeRouteKey;
-      if (!empty && modelSelect.selectedIndex < 0) {
-        extraModelOption = doc.createElement("option");
-        extraModelOption.value = "";
-        extraModelOption.disabled = true;
-        extraModelOption.textContent = t("composer.model.choose");
-        modelSelect.prepend(extraModelOption);
-        extraModelOption.selected = true;
-      }
-
-      const route = selectedModel(modelSelect);
-      const desc = route ? controller.setup.cachedDescription(activeRouteKey) : null;
-      if (route && !desc) {
-        void controller.setup.describeModel(route);
-      }
+      modelFields[0]!.textContent = t("composer.effort.label");
+      modelFields[1]!.textContent = t("composer.scope.label");
+      const desc = effortModel ? controller.setup.cachedDescription(activeRouteKey) : null;
+      if (effortModel && !desc) void controller.setup.describeModel(effortModel);
       const supportedEfforts = desc?.profile?.reasoning_efforts?.supported ?? [];
 
       effortSelect.replaceChildren();
@@ -1857,10 +1836,9 @@ export function mountWorkbenchApp(
     if (event.newState === "open") {
       renderModelOptions(true);
     } else {
-      menuRoutes = undefined;
-      extraModelOption = undefined;
+      teamMode.element.open = false;
+      effortModel = undefined;
       searchableModelPicker.close();
-      modelSelect.replaceChildren();
       effortSelect.replaceChildren();
       scopeSelect.replaceChildren();
     }
@@ -3664,6 +3642,7 @@ export function mountWorkbenchApp(
     renderComposerLabels();
     updatePlanMode();
     goalBar.localize();
+    teamMode.render();
     renderModelOptions();
     renderAttachments();
     renderErrorBanner();
@@ -4040,6 +4019,7 @@ export function mountWorkbenchApp(
       observations?.dispose();
       planSlot?.dispose();
       goalBar.dispose();
+      teamMode.dispose();
       showInputDock(undefined);
       sessionOpenInApp.dispose();
       readPane?.dispose();

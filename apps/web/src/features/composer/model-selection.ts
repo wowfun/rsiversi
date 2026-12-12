@@ -34,10 +34,10 @@ export function deriveModelCapabilityBadges(
 export function filterModelCandidates(
   models: readonly ModelRefWire[],
   query: string,
-): ModelRefWire[] {
+): readonly ModelRefWire[] {
   const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return [...models];
-  const terms = trimmed.split(/\s+/).filter(Boolean);
+  if (!trimmed) return models;
+  const terms = trimmed.split(/\s+/);
   return models.filter(entry => {
     const haystack = `${entry.deployment} ${entry.model}`.toLowerCase();
     return terms.every(term => haystack.includes(term));
@@ -53,7 +53,6 @@ export interface SearchableModelPicker {
     selected: ModelRefWire | null,
     describeCached: (ref: ModelRefWire) => LanguageModelDescriptionWire | undefined,
   ): void;
-  clearSearch(): void;
   close(): void;
   dispose(): void;
 }
@@ -83,7 +82,12 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
 
   const listbox = doc.createElement("div");
   listbox.className = "rsi-model-candidates";
+  listbox.id = "rsi-model-options";
   listbox.setAttribute("role", "listbox");
+  searchInput.setAttribute("role", "combobox");
+  searchInput.setAttribute("aria-controls", listbox.id);
+  searchInput.setAttribute("aria-autocomplete", "list");
+  searchInput.setAttribute("aria-expanded", "true");
 
   let allModels: readonly ModelRefWire[] = [];
   let selectedRef: ModelRefWire | null = null;
@@ -91,14 +95,19 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
   let highlighted = 0;
   let visibleButtons: HTMLButtonElement[] = [];
 
-  function sameRef(a: ModelRefWire | null, b: ModelRefWire): boolean {
-    return Boolean(a && a.deployment === b.deployment && a.model === b.model);
+  function highlight(index: number) {
+    visibleButtons[highlighted]?.removeAttribute("data-highlighted");
+    highlighted = index;
+    const button = visibleButtons[index]!;
+    button.dataset.highlighted = "true";
+    searchInput.setAttribute("aria-activedescendant", button.id);
   }
 
   function renderList(): void {
     searchInput.placeholder = t("composer.model.search");
     searchInput.setAttribute("aria-label", t("composer.model.search"));
     listbox.setAttribute("aria-label", t("composer.model.label"));
+    searchInput.removeAttribute("aria-activedescendant");
     container.hidden = allModels.length === 0;
     if (container.hidden) {
       listbox.replaceChildren();
@@ -125,10 +134,13 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       btn.type = "button";
       btn.className = "rsi-model-candidate";
       btn.setAttribute("role", "option");
-      const active = sameRef(selectedRef, entry);
+      btn.id = `rsi-model-option-${index}`;
+      btn.tabIndex = -1;
+      const active = selectedRef?.deployment === entry.deployment && selectedRef.model === entry.model;
       btn.setAttribute("aria-selected", String(active));
       btn.classList.toggle("is-active", active);
-      btn.dataset.modelKey = `${entry.deployment}/${entry.model}`;
+      btn.dataset.deployment = entry.deployment;
+      btn.dataset.model = entry.model;
 
       const topRow = doc.createElement("span");
       topRow.className = "rsi-model-candidate-title";
@@ -154,16 +166,11 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
         btn.append(badgeRow);
       }
 
-      btn.addEventListener("click", () => {
-        selectedRef = entry;
-        onSelect(entry);
-      });
+      btn.addEventListener("click", () => onSelect(entry));
       listbox.append(btn);
       visibleButtons.push(btn);
-      if (index === highlighted) {
-        btn.dataset.highlighted = "true";
-      }
     });
+    highlight(highlighted);
   }
 
   searchInput.addEventListener("input", () => {
@@ -176,14 +183,9 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
     if (!visibleButtons.length) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      visibleButtons[highlighted]?.removeAttribute("data-highlighted");
       const count = visibleButtons.length;
-      highlighted = (highlighted + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
-      const target = visibleButtons[highlighted];
-      if (target) {
-        target.dataset.highlighted = "true";
-        target.scrollIntoView?.({ block: "nearest" });
-      }
+      highlight((highlighted + (event.key === "ArrowDown" ? 1 : count - 1)) % count);
+      visibleButtons[highlighted]!.scrollIntoView({block:"nearest"});
     } else if (event.key === "Enter") {
       event.preventDefault();
       visibleButtons[highlighted]?.click();
@@ -200,15 +202,12 @@ export function createSearchableModelPicker(options: SearchableModelPickerOption
       describeFn = describeCached;
       renderList();
     },
-    clearSearch() {
-      if (!searchInput.value) return;
-      searchInput.value = "";
-      highlighted = 0;
-      renderList();
-    },
     close() {
       searchInput.value = "";
+      searchInput.removeAttribute("aria-activedescendant");
       highlighted = 0;
+      allModels = [];
+      selectedRef = null;
       visibleButtons = [];
       listbox.replaceChildren();
       container.replaceChildren();

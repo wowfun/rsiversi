@@ -832,6 +832,35 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   Object.values(handles).forEach(handle => handle.dispose());
 });
 
+test("shared tasks show owner names, disclose a partial view and reset on a Session change", () => {
+  setLocale("en");
+  const {doc} = createFakeDoc();
+  const panel = createSessionPanel({doc, storage:null, onSelectSubagent() {}, onSelectFoldMode() {}});
+  const agents = {activeCount:1, byParent:new Map([
+    ["parent", [{sessionId:"agent",taskName:"Reviewer",status:"running"}]],
+  ])};
+  const data = {sessionId:"parent", viewMode:"chat", foldMode:"standard", activeSessionRunning:false,
+    location:{kind:"local"}, cwd:"/", sandboxMode:"", workspacePluginCount:0, telemetry:{sessionId:"parent",subagents:agents}};
+  const tasks = Array.from({length:16}, (_,i) => ({id:i+1,subject:"Inspect " + i,
+    status:i ? "pending" : "in_progress",owner:i ? undefined : "agent"}));
+  panel.update(data,1600,700);
+  panel.setTeam("parent",{total:33,completed:10,tasks,enabled:true});
+  const section = panel.panel.querySelector('[data-panel-section="shared-tasks"]');
+  assert.match(section.textContent, /10 of 33 complete/);
+  assert.match(section.textContent, /17 more/);
+  assert.match(section.querySelector("li").textContent, /In progress · Reviewer/);
+  assert.equal(section.querySelectorAll("li").length, 5);
+  section.querySelector("button").onclick();
+  assert.equal(section.querySelectorAll("li").length, 16);
+  panel.update({...data,sessionId:"child",telemetry:null},1600,700);
+  assert.equal(panel.panel.querySelector('[data-panel-section="shared-tasks"]'),null);
+  panel.setTeam("child",{total:16,completed:0,tasks,enabled:true});
+  assert.equal(section.querySelectorAll("li").length, 5);
+  panel.setTeam("child",undefined);
+  assert.equal(panel.panel.querySelector('[data-panel-section="shared-tasks"]'),null);
+  panel.dispose();
+});
+
 test("a collapsed subagent branch retains inactive parents and mounts only visible descendants", () => {
   setLocale("en");
   const {doc} = createFakeDoc();

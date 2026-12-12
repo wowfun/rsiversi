@@ -544,6 +544,22 @@ child page uses the revision displayed by the current page and places keyboard
 focus on the first new child's button. A stale page
 can be refreshed from the start. A collapsed row sends no detail request.
 Closing the inspector or switching Sessions releases its reads and rows.
+When the root projects [Team](../../../crates/rsi-agent/team/README.md), the
+model menu shows the saved Agent teamwork mode and an expandable setting.
+Only the owner can change it. A disable action after a model request explains
+the change to available tools and the potential cache cost before confirming.
+The confirmation opens with Cancel focused. Escape cancels and focus returns
+to the model button. Cancelling or switching Sessions preserves the saved mode.
+A draft model selection alone needs no confirmation. The switch uses the displayed revision
+and reflects the saved projection. It never clears tasks or interrupts Agents.
+
+Session activity shows Shared tasks below Subagents when the board is enabled
+and nonempty. Labels identify state and owner in text, with an explicit
+remaining count for a partial projection. Large groups fold after five rows.
+Closing the panel keeps the current Session's expansion choice in memory.
+The model menu and activity section share the existing projection stream.
+Neither task state nor open controls go to browser storage.
+
 An admitted workflow child or a subagent in Session activity can open its
 conversation beside the parent. The right pane shows the child's own recorded
 messages, including masked user text and disclosed tool results. It offers
@@ -869,14 +885,21 @@ pills), `@file`/`@dir` (with `Tab` folder drilling and breadcrumb header),
 `{ kind: "reference", reference }`), and `$skill` triggers (with IME
 composition guards and `Escape` dismissal memory), plus transcript
 text-selection **`QuotePreview`** chips (`> ` Markdown blockquote
-serialization), searchable **`ModelSelection`** inside `.rsi-model-menu` with
-capability badges (`Vision`, `Reasoning`, `Tools`, context window),
+serialization), a single searchable **`ModelSelection`** list inside
+`.rsi-model-menu` with capability badges (`Vision`, `Reasoning`, `Tools`,
+context window),
 **`PermissionPresets`** (`Read Only`, `Workspace Write`, and risk-confirmed
 `Full access` via native modal `<dialog>`), and an accessible native
 `<dialog closedby="any">` **`ImageLightbox`** (`showModal()`,
 `overscroll-behavior: contain`, coordinate backdrop light-dismiss fallback, and
 `25%–400%` zoom controls) wired to composer image thumbnails, sent message
 images, and standalone Markdown images.
+
+The model picker retains each route's deployment and model as separate values
+for mouse and keyboard selection. The search field announces the active
+option on arrow navigation. Enter applies it in the chosen scope. An unavailable
+route has no selected option. Search uses cached descriptions and leaves the
+network idle. The picker releases its rows on close.
 
 
 The composer lists commands declaring composer input. When the catalog exposes

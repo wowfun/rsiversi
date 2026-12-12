@@ -1799,7 +1799,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-send { background: light-dark(rgb(65, 118, 230), rgb(122, 170, 255)); color: #fff; }
 .rsi-send:disabled { opacity: 0.4; cursor: default; }
-.rsi-composer-bar .rsi-select {
+.rsi-composer-group > .rsi-select {
   border: 0;
   padding: 4px;
   font-size: 13px;
@@ -1828,9 +1828,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-model-menu {
   position: fixed;
-  inset: auto auto 20vh max(12px, calc(50vw - 150px));
+  inset: auto auto 20vh max(12px, calc(50vw - 160px));
   margin: 0;
-  width: min(300px, calc(100vw - 24px));
+  width: min(320px, calc(100vw - 24px));
+  max-height: min(76dvh, 100%);
+  overflow-y: auto;
   color: var(--rsi-text);
   background: var(--rsi-surface);
   border: 1px solid var(--rsi-border);
@@ -1853,6 +1855,71 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-model-menu label:has([hidden]) { display: none; }
 .rsi-model-menu select { width: 100%; }
 .rsi-model-menu [role="status"] { overflow-wrap: anywhere; }
+.rsi-team-mode {
+  border-top: 1px solid var(--rsi-border);
+  margin-top: 10px;
+  padding-top: 6px;
+}
+.rsi-team-mode summary,
+.rsi-model-menu .rsi-team-mode label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px;
+  margin-inline: -6px;
+  border-radius: 7px;
+  min-height: 34px;
+  cursor: pointer;
+}
+.rsi-team-mode summary::-webkit-details-marker { display: none; }
+.rsi-team-mode summary:hover,
+.rsi-team-mode label:has(:enabled):hover { background: var(--rsi-hover-bg); }
+.rsi-team-mode summary span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--rsi-text-muted);
+}
+.rsi-team-mode summary span:last-child::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.rsi-team-mode[open] summary span:last-child::after { transform: rotate(45deg); }
+.rsi-team-mode p { margin-block: 2px 0; line-height: 1.5; }
+.rsi-team-mode input {
+  appearance: none;
+  flex: none;
+  margin: 0;
+  width: 34px;
+  height: 20px;
+  border: 1px solid transparent;
+  background: var(--rsi-text-muted);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.rsi-team-mode input::after {
+  display: block;
+  content: "";
+  background: var(--rsi-surface);
+  border-radius: 50%;
+  margin: 1px;
+  width: 16px;
+  height: 16px;
+}
+.rsi-team-mode input:checked { background: var(--rsi-accent); }
+.rsi-team-mode input:checked::after { margin-inline-start: 15px; }
+.rsi-team-mode label:has(:disabled) { opacity: .65; cursor: default; }
+.rsi-team-mode :focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .rsi-team-mode input { appearance: auto; }
+  .rsi-team-mode input::after { display: none; }
+}
 
 .rsi-input:focus-visible,
 .rsi-composer-icon:focus-visible,
@@ -1883,7 +1950,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 @container (max-width: 30rem) {
-  .rsi-composer-bar .rsi-select {
+  .rsi-composer-group > .rsi-select {
     font-size: 13px;
     max-width: 34cqw;
   }
@@ -2892,7 +2959,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 @media (pointer: coarse) {
-  .rsi-composer-input, .rsi-input, .rsi-select:not(.rsi-composer-bar .rsi-select, .rsi-preferences .rsi-select) { font-size: max(16px, 1em); }
+  .rsi-composer-input, .rsi-input, .rsi-select:not(.rsi-composer-group > .rsi-select, .rsi-preferences .rsi-select) { font-size: max(16px, 1em); }
 }
 
 @media (forced-colors: active) {
@@ -3727,6 +3794,34 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   margin: 0;
   font-size: inherit;
 }
+.rsi-shared-tasks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+.rsi-shared-tasks li {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: baseline;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.rsi-shared-tasks li::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--rsi-text-muted);
+}
+.rsi-shared-tasks [data-status="in_progress"]::before {
+  border-color: var(--rsi-accent);
+  background: var(--rsi-accent);
+}
+.rsi-shared-tasks [data-status="completed"]::before { background: var(--rsi-text-muted); }
+.rsi-shared-tasks small { grid-column: 2; color: var(--rsi-text-muted); }
 .rsi-panel-subagents {
   list-style: none;
   margin: 0;
@@ -4170,6 +4265,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   background: var(--rsi-surface-muted);
 }
 .rsi-model-candidate-title {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4228,15 +4324,12 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-permission-label { font-weight: 600; font-size: 0.88rem; }
 .rsi-permission-desc { font-size: 0.78rem; color: var(--rsi-text-muted); }
-.rsi-risk-dialog {
-  max-width: min(420px, calc(100vw - 32px));
-  padding: 20px;
-}
-.rsi-risk-dialog .rsi-dialog-actions {
+.rsi-risk-dialog h2 { margin: 0; font-size: 1.125rem; }
+.rsi-risk-dialog form {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-top: 16px;
 }
 
 dialog.rsi-image-lightbox {

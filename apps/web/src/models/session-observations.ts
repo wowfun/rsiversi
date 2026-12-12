@@ -30,9 +30,17 @@ export interface SessionGoal {
 }
 export interface ProjectedGoal { value: SessionGoal; revision: CommandRevisionWire }
 
+export interface TeamSummary {
+  enabled: boolean;
+  total: number;
+  completed: number;
+  tasks: {id:number; subject:string; status:"pending" | "in_progress" | "completed"; owner?:string}[];
+}
+export interface ProjectedTeam {value: TeamSummary; revision: CommandRevisionWire}
+
 type ProjectionFrame = {
   cursor: {kind:"draft"; revision:number} | {kind:"durable"; control_seq:number; fact_seq:number};
-  entries: {producer: string; content: {kind: string; value?: {enabled?: boolean; goal?: SessionGoal | null}}}[];
+  entries: {producer: string; content: {kind: string; value?: {enabled?: boolean; goal?: SessionGoal | null} & Partial<TeamSummary>}}[];
 };
 type Frame = {source:"projections";body:ProjectionFrame;stopped?:false}
   | {source:"background_jobs";body:Job[];stopped?:false}
@@ -42,17 +50,22 @@ export function observeSession(mux: MuxClient, target: string) {
   const jobs = createStore<Roster | null>(null);
   const plan = createStore<CommandRevisionWire | null>(null);
   const goal = createStore<ProjectedGoal | null>(null);
+  const team = createStore<ProjectedTeam | null>(null);
   const owner = createStore<boolean | null>(null);
   let ownerRead: AbortController | undefined;
   let scope: Scope = null;
   let unsubscribe: (() => void) | undefined;
   const failJobs = (error: string) => jobs.setState({active:[], finished:[], error});
+  function clearProjections() {
+    plan.setState(null);
+    goal.setState(null);
+    team.setState(null);
+  }
   function disconnect() {
     unsubscribe?.();
     unsubscribe = undefined;
     jobs.setState(null);
-    plan.setState(null);
-    goal.setState(null);
+    clearProjections();
     ownerRead?.abort();
     ownerRead = undefined;
     owner.setState(null);
@@ -72,8 +85,7 @@ export function observeSession(mux: MuxClient, target: string) {
     // SurfaceSource::Projections (3) and SurfaceSource::BackgroundJobs (5).
     const sources = (1 << 3) | (scope === "published" ? 1 << 5 : 0);
     function failed(error: string) {
-      plan.setState(null);
-      goal.setState(null);
+      clearProjections();
       if (scope === "published") failJobs(error);
     }
     try {
@@ -84,8 +96,7 @@ export function observeSession(mux: MuxClient, target: string) {
           onItem: frame => {
             if (frame.source === "projections") {
               if (frame.stopped) {
-                plan.setState(null);
-                goal.setState(null);
+                clearProjections();
                 return;
               }
               const {cursor, entries} = frame.body;
@@ -93,6 +104,11 @@ export function observeSession(mux: MuxClient, target: string) {
               const planEntry = entries.find(item => item.producer === "rsi.plan-policy.view");
               const nextPlan = planEntry?.content.kind === "value" && planEntry.content.value?.enabled ? revision : null;
               if (!sameCommandRevision(plan.getSnapshot(), nextPlan)) plan.setState(nextPlan);
+              const board = entries.find(item => item.producer === "rsi.team.view")?.content;
+              if (board?.kind !== "value" || !board.value) team.setState(null);
+              else if (!sameCommandRevision(team.getSnapshot()?.revision ?? null, revision)) {
+                team.setState({value:board.value as TeamSummary, revision});
+              }
               const goalEntry = entries.find(item => item.producer === "rsi.goal.view");
               const value = goalEntry?.content.kind === "value" ? goalEntry.content.value?.goal : null;
               if (!value || value.phase === "completed") goal.setState(null);
@@ -113,7 +129,7 @@ export function observeSession(mux: MuxClient, target: string) {
       );
     } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
   }
-  return {target, jobs, plan, goal, owner, requestOwner, retry: connect, dispose: disconnect,
+  return {target, jobs, plan, goal, team, owner, requestOwner, retry: connect, dispose: disconnect,
     setScope(next: Scope) {
       if (next === scope) return;
       scope = next;
