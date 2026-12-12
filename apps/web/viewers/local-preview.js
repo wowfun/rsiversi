@@ -1,3 +1,4 @@
+import DOMPurify from "dompurify";
 import { readOpenXml } from "./openxml-sheet.js";
 import { readDocx, readPptx } from "./openxml-doc.js";
 import { readPdf } from "./pdf-parser.js";
@@ -686,20 +687,14 @@ function mountMarkdown(text, strings) {
 }
 
 /* ---------- Sandboxed HTML Preview ---------- */
-function sanitizeHtmlDocument(html) {
-  const parsed = new DOMParser().parseFromString(html, "text/html");
-  for (const el of parsed.querySelectorAll("script, iframe, object, embed, meta[http-equiv='refresh'], base")) {
-    el.remove();
-  }
-  for (const el of parsed.querySelectorAll("*")) {
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith("on") || (/^(?:href|src|xlink:href)$/.test(name) && /^\s*javascript:/i.test(attr.value))) {
-        el.removeAttribute(attr.name);
-      }
-    }
-  }
-  return parsed.body ? parsed.body.innerHTML : "";
+function staticHtml(text) {
+  return DOMPurify.sanitize(text, {
+    RETURN_DOM_FRAGMENT: true,
+    FORCE_BODY: true,
+    FORBID_TAGS: ["noscript", "base", "link", "meta", "iframe", "frame", "object", "embed",
+      "set", "animate", "animateMotion", "animateTransform", "template"],
+    FORBID_ATTR: ["href", "xlink:href"],
+  });
 }
 
 function mountHtml(text, strings) {
@@ -717,9 +712,9 @@ function mountHtml(text, strings) {
       return;
     }
     const host = node("div", "html-sandbox-host");
-    const shadow = host.attachShadow({ mode: "closed" });
+    const shadow = host.attachShadow({ mode: "open" });
     if (mode === "static") {
-      shadow.innerHTML = sanitizeHtmlDocument(text);
+      shadow.append(staticHtml(text));
     } else {
       const parsed = new DOMParser().parseFromString(text, "text/html");
       const styles = Array.from(parsed.querySelectorAll("style")).map(s => s.outerHTML).join("");
@@ -728,25 +723,16 @@ function mountHtml(text, strings) {
     stage.replaceChildren(host);
   }
 
-  const staticBtn = makeButton(strings.staticSafe, () => {
-    mode = "static";
-    sync();
-  }, true);
-  const prevBtn = makeButton(strings.preview, () => {
-    mode = "preview";
-    sync();
-  }, false);
-  const srcBtn = makeButton(strings.source, () => {
-    mode = "source";
-    sync();
-  }, false);
-  function sync() {
-    staticBtn.setAttribute("aria-pressed", String(mode === "static"));
-    prevBtn.setAttribute("aria-pressed", String(mode === "preview"));
-    srcBtn.setAttribute("aria-pressed", String(mode === "source"));
-    render();
+  for (const [value, label] of [["static", strings.staticSafe], ["preview", strings.preview], ["source", strings.source]]) {
+    const button = makeButton(label, () => {
+      if (value === mode) return;
+      mode = value;
+      bar.querySelector('[aria-pressed="true"]').setAttribute("aria-pressed", "false");
+      button.setAttribute("aria-pressed", "true");
+      render();
+    }, mode === value);
+    bar.append(button);
   }
-  bar.append(staticBtn, prevBtn, srcBtn);
   shell.append(bar, stage);
   document.body.replaceChildren(shell);
   render();

@@ -7,7 +7,7 @@ import {
 import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
-import { icon } from "../primitives/icon.ts";
+import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { createVirtualList } from "../primitives/virtual-list.ts";
 import {
   copyImageBytes,
@@ -98,10 +98,8 @@ export function mountWorkspaceFiles(
 
   navTop.append(search);
   const createButtons = (["file", "directory"] as const).map(kind => {
-    const action = button("");
+    const action = kind === "file" ? button(t("files.newFile"), "file-plus") : button(t("files.newFolder"), "folder-plus");
     action.dataset.fileToolbarAction = kind === "file" ? "new-file" : "new-folder";
-    action.setAttribute("aria-label", t(kind === "file" ? "files.newFile" : "files.newFolder"));
-    action.append(icon(doc, kind === "file" ? "file-plus" : "folder-plus"));
     action.addEventListener("click", () => promptCreate(kind));
     navTop.append(action);
     return action;
@@ -273,22 +271,26 @@ export function mountWorkspaceFiles(
     }
   }
 
-  function button(label: string) {
+  function button(label: string, glyph?: WorkbenchIcon) {
     const node = doc.createElement("button");
     node.type = "button";
     node.className = "rsi-btn-ghost";
-    node.textContent = label;
+    if (glyph) {
+      node.setAttribute("aria-label", label);
+      node.title = label;
+      node.append(icon(doc, glyph));
+    } else {
+      node.textContent = label;
+    }
     return node;
   }
 
   const toolbar = doc.createElement("header");
   const heading = doc.createElement("strong");
-  const previewActionsBtn = button("⋯");
-  previewActionsBtn.title = t("files.actions");
-  previewActionsBtn.setAttribute("aria-label", t("files.actions"));
+  const previewActionsBtn = button(t("files.actions"), "more");
   previewActionsBtn.dataset.fileActionTrigger = "preview";
-  const back = button(t("files.close"));
-  const toggle = button(t("files.navigator"));
+  const back = button(t("files.close"), "close");
+  const toggle = button(t("files.navigator"), "folder");
   toggle.setAttribute("aria-controls", tree.id);
   toggle.setAttribute("aria-expanded", "false");
   const notice = doc.createElement("p");

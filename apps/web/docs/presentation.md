@@ -73,6 +73,12 @@ Sandboxed HTML (`Preview | Static Safe | Source`), Image/SVG (`<img>` Blob URL +
 `Unified | Split` Diff with non-copied line numbers (also available in the Review
 pane).
 
+The active file name, file actions, any available local launcher, navigator
+toggle and close action share a single toolbar. A long name shortens before
+the controls wrap. Icon buttons keep a localized name and tooltip. File
+controls and preview mode buttons keep 44 pixel touch targets. The
+preview's [HTML modes](renderers.md) open with Static Safe selected.
+
 The right-dock `Browser` is independent of restricted Agent browser automation
 (`crates/rsi/browser`): it is disabled by default on Web (explicitly enableable via a
 local client preference toggle without Host SQLite schema changes) and enabled by

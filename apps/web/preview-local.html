@@ -28,7 +28,10 @@
     border: 1px solid var(--line); background: var(--bg); color: var(--text);
     border-radius: 5px; padding: 3px 8px; font: inherit; cursor: pointer;
   }
-  .preview-bar button[aria-pressed="true"] { background: var(--active); color: #fff; border-color: var(--active); }
+  .preview-bar button[aria-pressed="true"] { background: var(--active); color: var(--bg); border-color: var(--active); }
+  @media (pointer: coarse) {
+    .preview-bar button { min-width: 44px; min-height: 44px; }
+  }
   .preview-bar button:disabled { opacity: 0.45; cursor: default; }
   .preview-bar .meta-pill { color: var(--muted); font-variant-numeric: tabular-nums; }
   .preview-stage { flex: 1 1 auto; min-height: 0; overflow: auto; position: relative; }

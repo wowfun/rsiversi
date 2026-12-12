@@ -862,7 +862,8 @@ pre,
 }
 .rsi-file-nav-header { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
 .rsi-file-nav-header input[type="search"] { flex: 1 1 auto; min-width: 0; margin: 0; }
-.rsi-file-nav-header button:not([hidden]) {
+.rsi-file-nav-header button:not([hidden]),
+.rsi-file-preview > header > button:not([hidden]) {
   display: grid;
   place-items: center;
   flex: 0 0 32px;
@@ -878,6 +879,8 @@ pre,
 .rsi-file-row-menu:hover, .rsi-file-row-menu:focus-visible { opacity: 1; }
 @media (pointer: coarse) {
   .rsi-file-nav-header button:not([hidden]),
+  .rsi-file-preview > header > button:not([hidden]),
+  .rsi-file-preview .rsi-open-in-split > button,
   .rsi-file-row-menu { min-width: 44px; min-height: 44px; }
   .rsi-file-row > .rsi-file-entry-btn, .rsi-file-dir-summary { min-height: 44px; }
 }
@@ -929,8 +932,14 @@ pre,
 .rsi-dock-body p:empty { display: none; }
 .rsi-dock-body:has(> .rsi-file-preview) { min-height: 0; overflow: hidden; }
 .rsi-file-preview { display: flex; flex-direction: column; height: 100%; container-type: inline-size; }
-.rsi-file-preview header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 8px; }
-.rsi-file-preview strong { flex: 1 1 9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rsi-file-preview > header { display: flex; align-items: center; gap: 2px; margin-bottom: 6px; }
+.rsi-file-preview > header > strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rsi-file-preview > header > .rsi-open-in-split { flex: none; }
+.rsi-file-preview > header > button:is(:hover, [aria-expanded="true"]) { background: var(--rsi-surface-muted); }
+@container (width < 264px) {
+  .rsi-file-preview > header { flex-wrap: wrap; }
+  .rsi-file-preview > header > strong { flex-basis: 100%; }
+}
 .rsi-file-layout { position: relative; display: flex; min-height: 0; flex: 1; }
 .rsi-file-layout > nav { flex: 1; min-width: 0; overflow: auto; }
 .rsi-file-layout input[type="search"] { width: 100%; margin-block-end: 6px; box-sizing: border-box; }

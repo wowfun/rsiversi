@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium, firefox } from 'playwright';
 import { cleanupAll } from './cleanup.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
-import { recordTaskFailure } from './task-checks.mjs';
+import { browserNames, recordTaskFailure } from './task-checks.mjs';
 import { chooseConversationAction, connectWithLocalLaunch, createWorkspaceSession,
   isSessionSettled, launchBrowserOptions, submitSessionPrompt, waitForWorkbench } from './workbench-browser.mjs';
 
@@ -20,10 +20,17 @@ try {
   const original = folder + '/' + filename;
   const renamed = folder + '/Notes 2.txt';
   const created = folder + '/New notes.txt';
+  const htmlName = 'Quarterly summary with a long title.html';
+  const html = `<!doctype html><html><head><style>h1{color:rgb(11, 93, 83)}</style></head>
+    <body><h1>Review complete</h1><p>Text with an <a href="#link">inline link</a>.</p>
+    <img alt="diagram" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle fill='teal' cx='6' cy='6' r='6'/%3E%3C/svg%3E">
+    <script>window.fixtureScript = true</script><iframe></iframe></body></html>`;
   await mkdir(join(service.workspace, folder));
   await writeFile(join(service.workspace, original), 'Recorded notes.');
-  browser = await chromium.launch(launchBrowserOptions());
-  page = await browser.newPage({ locale: 'en-US', viewport: {width: 1440, height: 900} });
+  await writeFile(join(service.workspace, htmlName), html);
+  const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
+  browser = await {chromium, firefox}[engine].launch(launchBrowserOptions());
+  page = await browser.newPage({ locale: 'en-US', hasTouch:true, viewport: {width: 1440, height: 900} });
   page.setDefaultTimeout(20_000);
   await connectWithLocalLaunch(page, service.launchUrl);
   const { sessionId, workspace } = await createWorkspaceSession(page, service.workspace);
@@ -41,7 +48,7 @@ try {
     const action = nav.getByRole('button', {name, exact:true});
     await action.waitFor();
     const {width, height, y} = await action.boundingBox();
-    assert(width >= 24 && height >= 24);
+    assert(width >= 44 && height >= 44);
     toolbar.push({name, width, height, y});
   }
   assert.equal(toolbar[1].height, toolbar[0].height, 'folder creation must fit a single line');
@@ -77,7 +84,40 @@ try {
   await confirm.click();
   await waitUntil(() => access(join(service.workspace, created)).then(() => false, err => err.code === 'ENOENT'), 'removed created file');
   assert.equal(await readFile(join(service.workspace, renamed), 'utf8'), 'Updated notes.');
-  await writeFile(join(report, 'result.json'), JSON.stringify({ok:true, browser:browser.version(), toolbar, original, renamed, created, watchedPreview:true, sha256:await paired.sha256()}, null, 2));
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#rsi-inspector').waitFor({state:'hidden'});
+  await chooseConversationAction(page, '[data-dock-tab="files"]');
+  await nav.getByRole('button', {name:htmlName, exact:true}).click();
+  const title = viewer.getByRole('heading',{name:'Review complete'});
+  await title.waitFor();
+  assert.equal(await viewer.getByRole('button', {name:'Static safe'}).getAttribute('aria-pressed'),'true');
+  assert.equal(await title.evaluate(el => getComputedStyle(el).color),'rgb(11, 93, 83)');
+  assert.equal(await viewer.locator('.html-sandbox-host :is(script, iframe, [href])').count(),0);
+  assert.equal(await title.evaluate(() => window.origin === 'null' && !window.fixtureScript),true);
+  assert.equal(await viewer.getByRole('img',{name:'diagram'}).evaluate(img => img.decode().then(() => img.naturalWidth)),12);
+  const modeSizes = await viewer.locator('.preview-bar button').evaluateAll(buttons =>
+    buttons.map(el => Math.min(el.offsetWidth, el.offsetHeight)));
+  assert.equal(modeSizes.length,3);
+  assert.ok(Math.min(...modeSizes) >= 44,JSON.stringify(modeSizes));
+  const bounds = await page.locator('.rsi-file-preview > header button:visible').evaluateAll(buttons =>
+    buttons.map(el => {
+      const {x,y,width,height}=el.getBoundingClientRect();
+      return {x,y,width,height};
+    }));
+  assert.ok(bounds.length >= 3 && bounds.every(b => b.width >= 44 && b.height >= 44 &&
+    b.x + b.width <= 390 && b.y === bounds[0].y),JSON.stringify(bounds));
+  await page.screenshot({path:join(report,'html-static.png')});
+  await viewer.getByRole('button',{name:'Source'}).click();
+  assert.equal(await viewer.locator('pre').textContent(),html);
+  await viewer.getByRole('button',{name:'Static safe'}).click();
+  await title.waitFor();
+  const previous = await page.locator('.rsi-file-viewer iframe').elementHandle();
+  await page.getByRole('button', {name:'Close file preview', exact:true}).click();
+  assert.equal(await previous.evaluate(el => el.isConnected),false);
+  await writeFile(join(report, 'result.json'), JSON.stringify({
+    ok:true, engine, browser:browser.version(), toolbar, original, renamed, created, watchedPreview:true,
+    staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
+  }, null, 2));
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error), errors:[]});
   throw error;

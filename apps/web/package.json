@@ -9,6 +9,7 @@
     "typecheck": "node scripts/typecheck.mjs"
   },
   "devDependencies": {
+    "dompurify": "3.4.16",
     "esbuild": "0.28.2",
     "fflate": "0.8.3",
     "papaparse": "5.7.0",

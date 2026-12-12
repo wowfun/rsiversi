@@ -34,6 +34,9 @@ Embedded file-type glyphs adapt artwork from Devicon (MIT License) and Simple
 Icons (CC0-1.0), and embedded external-link site marks use path geometry from
 Simple Icons (CC0-1.0).
 
+The static HTML viewer includes DOMPurify by Cure53 and contributors under
+Apache License 2.0. Its license is included in the viewer license bundle.
+
 The on-demand spreadsheet parser includes Papa Parse, fflate and xmlchars
 under MIT, SheetJS Community Edition under Apache License 2.0, and saxes
 under ISC with its inherited notices. The package includes their license

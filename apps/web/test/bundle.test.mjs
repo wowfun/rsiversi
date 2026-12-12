@@ -51,7 +51,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.doesNotMatch(files.get("index.html").toString(), /preview-sheet/);
   assert.equal(JSON.parse(files.get("assets/preview-sheet.js.map")).version, 3);
   const licenses = files.get("assets/preview-sheet-LICENSE.txt").toString();
-  for (const name of ["papaparse", "fflate", "xlsx", "saxes", "xmlchars"]) assert.ok(licenses.includes(name));
+  for (const name of ["dompurify", "papaparse", "fflate", "xlsx", "saxes", "xmlchars"]) assert.ok(licenses.includes(name));
   for (const path of ["assets/workbench.js", "assets/workbench.css"]) {
     assert.ok(files.get("index.html").toString().includes(`/document/${path}`));
     assert.equal(JSON.parse(files.get(`${path}.map`).toString()).version, 3);
