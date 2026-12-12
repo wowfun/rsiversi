@@ -9,13 +9,13 @@ use std::{
 };
 
 #[test]
-fn direct_file_open_uses_one_available_descriptor() {
+fn direct_child_opens_use_one_available_descriptor() {
     const CHILD: &str = "RSI_NATIVE_FS_DESCRIPTOR_BUDGET_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "direct_file_open_uses_one_available_descriptor",
+                "direct_child_opens_use_one_available_descriptor",
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -34,6 +34,7 @@ fn direct_file_open_uses_one_available_descriptor() {
     let temporary = tempfile::tempdir().unwrap();
     let base = temporary.path().canonicalize().unwrap();
     fs::write(base.join("value"), "inside").unwrap();
+    fs::create_dir(base.join("folder")).unwrap();
     let root = open_absolute_directory_no_follow(&base).unwrap();
     let limits = rustix::process::getrlimit(rustix::process::Resource::Nofile);
     rustix::process::setrlimit(
@@ -55,9 +56,11 @@ fn direct_file_open_uses_one_available_descriptor() {
         }
     }
     drop(occupied.pop().unwrap());
+    let directory = open_relative_directory_no_follow(&root, Path::new("folder")).map(drop);
     let opened = open_relative_file_no_follow(&root, Path::new("value"));
     drop(occupied);
     rustix::process::setrlimit(rustix::process::Resource::Nofile, limits).unwrap();
+    directory.unwrap();
     let mut value = String::new();
     opened.unwrap().read_to_string(&mut value).unwrap();
     assert_eq!(value, "inside");

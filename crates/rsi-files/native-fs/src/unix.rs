@@ -266,7 +266,7 @@ pub fn open_relative_directory_no_follow(
     use std::os::fd::AsFd as _;
     use std::path::Component;
 
-    let mut current = directory.try_clone()?;
+    let mut current = None;
     for component in path.components() {
         let Component::Normal(component) = component else {
             return Err(std::io::Error::new(
@@ -275,14 +275,14 @@ pub fn open_relative_directory_no_follow(
             ));
         };
         let next = openat(
-            current.as_fd(),
+            current.as_ref().unwrap_or(directory).as_fd(),
             Path::new(component),
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::empty(),
         )?;
-        current = Directory(next.into());
+        current = Some(Directory(next.into()));
     }
-    Ok(current)
+    current.map_or_else(|| directory.try_clone(), Ok)
 }
 
 /// Open a relative path read-only and nonblocking; the caller checks its file type.

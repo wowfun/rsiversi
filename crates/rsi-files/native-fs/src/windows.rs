@@ -388,40 +388,42 @@ pub fn open_absolute_directory_no_follow(path: &Path) -> io::Result<Directory> {
     Ok(directory)
 }
 
+fn descend(parent: &File, directories: &[Vec<u16>]) -> io::Result<Option<File>> {
+    let mut opened = None;
+    for name in directories {
+        opened = Some(native::relative(
+            opened.as_ref().unwrap_or(parent),
+            name,
+            true,
+        )?);
+    }
+    Ok(opened)
+}
+
 /// Descend from an owned directory; an empty path clones the native handle.
 pub fn open_relative_directory_no_follow(parent: &Directory, path: &Path) -> io::Result<Directory> {
-    let components = names::relative(path)?;
-    let mut directory = parent.try_clone()?;
-    for name in components {
-        directory = Directory(native::relative(&directory.0, &name, true)?);
+    match descend(&parent.0, &names::relative(path)?)? {
+        Some(opened) => Ok(Directory(opened)),
+        None => parent.try_clone(),
     }
-    Ok(directory)
+}
+
+fn with_file_parent(
+    parent: &Directory,
+    path: &Path,
+    open: impl FnOnce(&File, &[u16]) -> io::Result<File>,
+) -> io::Result<File> {
+    let components = names::relative(path)?;
+    let (name, parents) = components
+        .split_last()
+        .ok_or_else(|| names::invalid("file path has no name"))?;
+    let opened = descend(&parent.0, parents)?;
+    open(opened.as_ref().unwrap_or(&parent.0), name)
 }
 
 /// Open an exact relative regular-file name read-only, without reparse traversal.
 pub fn open_relative_file_no_follow(parent: &Directory, path: &Path) -> io::Result<File> {
-    let mut components = names::relative(path)?;
-    let name = components
-        .pop()
-        .ok_or_else(|| names::invalid("file path has no name"))?;
-    let mut directory: Option<Directory> = None;
-    for component in components {
-        let current = directory.as_ref().unwrap_or(parent);
-        directory = Some(Directory(native::relative(&current.0, &component, true)?));
-    }
-    native::relative(&directory.as_ref().unwrap_or(parent).0, &name, false)
-}
-
-fn file_parent(parent: &Directory, path: &Path) -> io::Result<(Directory, Vec<u16>)> {
-    let mut components = names::relative(path)?;
-    let name = components
-        .pop()
-        .ok_or_else(|| names::invalid("file path has no name"))?;
-    let mut directory = parent.try_clone()?;
-    for component in components {
-        directory = Directory(native::relative(&directory.0, &component, true)?);
-    }
-    Ok((directory, name))
+    with_file_parent(parent, path, |dir, name| native::relative(dir, name, false))
 }
 
 /// Open a relative file read/write without following any reparse component.
@@ -429,14 +431,16 @@ pub fn open_relative_file_read_write_no_follow(
     parent: &Directory,
     path: &Path,
 ) -> io::Result<File> {
-    let (parent, name) = file_parent(parent, path)?;
-    native::writable_relative(&parent.0, &name, false)
+    with_file_parent(parent, path, |dir, name| {
+        native::writable_relative(dir, name, false)
+    })
 }
 
 /// Create one private file atomically; failure may leave a created but unverified name.
 pub fn create_relative_private_file_no_follow(parent: &Directory, path: &Path) -> io::Result<File> {
-    let (parent, name) = file_parent(parent, path)?;
-    native::private_file(&parent.0, &name, true)
+    with_file_parent(parent, path, |dir, name| {
+        native::private_file(dir, name, true)
+    })
 }
 
 /// Create one single-component workspace regular file exclusively without following links,
@@ -451,8 +455,9 @@ pub fn create_relative_workspace_file_no_follow(
 
 /// Open an existing read/write file only when its exact protected private policy matches.
 pub fn open_relative_private_file_no_follow(parent: &Directory, path: &Path) -> io::Result<File> {
-    let (parent, name) = file_parent(parent, path)?;
-    native::private_file(&parent.0, &name, false)
+    with_file_parent(parent, path, |dir, name| {
+        native::private_file(dir, name, false)
+    })
 }
 
 /// Validate the private owner/DACL on an already opened file with `READ_CONTROL`.
@@ -465,8 +470,7 @@ pub fn set_relative_private_file_permissions_no_follow(
     parent: &Directory,
     path: &Path,
 ) -> io::Result<File> {
-    let (parent, name) = file_parent(parent, path)?;
-    native::privatize_file(&parent.0, &name)
+    with_file_parent(parent, path, native::privatize_file)
 }
 
 /// Privatize only the selected TokenUser-owned directory, through retained parents.
