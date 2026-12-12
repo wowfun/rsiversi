@@ -163,6 +163,36 @@ pub struct OutputPage {
     /// Complete bounded valid UTF-8; ANSI parsing may span pages.
     pub text: String,
 }
+
+impl OutputPage {
+    /// Checks the decoded page and its exact UTF-8 byte extent.
+    pub fn validate(&self) -> Result<()> {
+        self.terminal.validate()?;
+        identifier(&self.attachment)?;
+        positive(self.stream_epoch)?;
+        if self.text.len() > MAXIMUM_OUTPUT_PAGE_BYTES
+            || self.cursor.checked_add(self.text.len() as u64) != Some(self.next_cursor)
+        {
+            return Err(PtyError::Invalid(
+                "output cursor or byte bound disagrees".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether this page continues the requested read or starts a new snapshot.
+    #[must_use]
+    pub fn follows(&self, terminal: &str, attachment: &str, epoch: u64, cursor: u64) -> bool {
+        self.terminal.id == terminal
+            && self.attachment == attachment
+            && if self.reset {
+                self.stream_epoch > epoch && self.cursor == 0
+            } else {
+                self.stream_epoch == epoch && self.cursor == cursor
+            }
+    }
+}
+
 /// Bounded operations over an existing trusted scope.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -323,18 +353,7 @@ impl Reply {
                 identifier(&value.id)?;
                 positive(value.stream_epoch)?;
             }
-            Self::Output(value) => {
-                value.terminal.validate()?;
-                identifier(&value.attachment)?;
-                positive(value.stream_epoch)?;
-                if value.text.len() > MAXIMUM_OUTPUT_PAGE_BYTES
-                    || value.cursor.checked_add(value.text.len() as u64) != Some(value.next_cursor)
-                {
-                    return Err(PtyError::Invalid(
-                        "output cursor or byte bound disagrees".into(),
-                    ));
-                }
-            }
+            Self::Output(value) => value.validate()?,
             Self::Input(value) => {
                 positive(value.epoch)?;
                 positive(value.sequence)?;

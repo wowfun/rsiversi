@@ -2069,7 +2069,7 @@ window.__E2E__ = {
       input.setSelectionRange(3, 8);
       const {streams,controller:{store}} = window.__E2E__;
       const stream = [...streams.values()].find(s => s.path.includes("session/terminal-output/"));
-      const {terminal,attachment,stream_epoch} = stream.req.input.operation;
+      const {terminal,attachment,stream_epoch} = stream.req.input;
       const bytes = new TextEncoder().encode("\x1b[1mactual terminal output\x1b[0m\r\n");
       stream.handlers.onItem({target:stream.req.target,body:{terminal:{id:terminal}, attachment,stream_epoch,
         cursor:0,next_cursor:bytes.length,reset:false}},new Uint8Array(),bytes);

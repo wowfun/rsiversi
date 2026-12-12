@@ -63,7 +63,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
           muxId = frame.muxId;
           path = JSON.parse(Buffer.from(frame.jsonBytes).toString()).path;
         }
-        if (path?.endsWith('/session/terminal-output/4/stream')) {
+        if (path?.endsWith('/session/terminal-output/5/stream')) {
           outputId = muxId;
           terminal.subscriptions++;
         }

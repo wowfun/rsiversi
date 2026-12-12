@@ -445,7 +445,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/62";
+export const SESSION_API = "rsi-session-api/63";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -3402,19 +3402,16 @@ export class WorkbenchController {
       };
     };
     binding.stopObserving = this.mux.subscribe<Page>(
-      `/api/v2/${SESSION_API}/session/terminal-output/4/stream`,
+      `/api/v2/${SESSION_API}/session/terminal-output/5/stream`,
       {
         target,
         input: {
-          type: "operate",
-          operation: {
-            type: "read",
-            terminal: binding.terminalId,
-            attachment: binding.attachmentId,
-            stream_epoch: binding.streamEpoch,
-            cursor: binding.cursor,
-            wait_for_output: true,
-          },
+          format: "binary",
+          terminal: binding.terminalId,
+          attachment: binding.attachmentId,
+          stream_epoch: binding.streamEpoch,
+          cursor: binding.cursor,
+          wait_for_output: true,
         },
       },
       {

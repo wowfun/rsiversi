@@ -48,7 +48,7 @@ fn decode<T: DeserializeOwned>(
     operation: Operation,
     message: &ApiMessage,
 ) -> rsi_session_protocol::Result<T> {
-    if message.binary.is_some() && operation != Operation::TerminalOutput {
+    if message.binary.is_some() {
         return Err(client::malformed(operation));
     }
     let reply: HandleReply<T> = serde_json::from_slice(message.json.as_bytes())
@@ -115,70 +115,57 @@ pub(super) async fn scheduled_tasks(
     }))
 }
 
-fn decode_terminal_page(
-    target: &SessionId,
-    operation: Operation,
-    message: &ApiMessage,
-) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::OutputPage> {
-    let page: wire::TerminalPage = decode(target, operation, message)?;
-    let bytes = message
-        .binary
-        .as_ref()
-        .map_or(&[][..], |data| data.as_bytes());
-    if bytes.len() > rsi_session_protocol::terminal::MAXIMUM_OUTPUT_PAGE_BYTES
-        || page.next_cursor.checked_sub(page.cursor) != Some(bytes.len() as u64)
-    {
-        return Err(client::malformed(operation));
-    }
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| client::malformed(operation))?
-        .to_owned();
-    let page = rsi_session_protocol::terminal::OutputPage {
-        terminal: page.terminal,
-        attachment: page.attachment,
-        stream_epoch: page.stream_epoch,
-        reset: page.reset,
-        cursor: page.cursor,
-        next_cursor: page.next_cursor,
-        text,
-    };
-    let reply = rsi_session_protocol::terminal::Reply::Output(page);
-    reply.validate().map_err(|_| client::malformed(operation))?;
-    let rsi_session_protocol::terminal::Reply::Output(page) = reply else {
-        unreachable!();
-    };
-    Ok(page)
-}
-
 pub(super) async fn terminal_output(
     handle: &Handle,
-    request: &rsi_session_protocol::terminal::Request,
-) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::Reply> {
-    let operation = Operation::TerminalOutput;
-    let (session, mut source) = open(handle, operation, request).await?;
-    let message = source
-        .next()
-        .await
-        .ok_or_else(|| client::malformed(operation))?
-        .map_err(|error| stream_error(operation, error))?;
-    let page = decode_terminal_page(&session.target, operation, &message)?;
-    Ok(rsi_session_protocol::terminal::Reply::Output(page))
-}
-
-pub(super) async fn observe_terminal_output(
-    handle: &Handle,
-    request: &rsi_session_protocol::terminal::Request,
-) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::TerminalOutputStream> {
-    let operation = Operation::TerminalOutput;
-    let (session, mut source) = open(handle, operation, request).await?;
-    Ok(Box::pin(async_stream::try_stream! {
+    request: rsi_session_protocol::terminal::Request,
+) -> rsi_session_protocol::Result<
+    impl futures_util::Stream<
+        Item = rsi_session_protocol::Result<rsi_session_protocol::terminal::OutputPage>,
+    > + use<>,
+> {
+    use rsi_session_protocol::terminal::{
+        Operation as PtyOperation, OutputPage, PtyError, Request,
+    };
+    let Request::Operate {
+        operation:
+            PtyOperation::Read {
+                terminal,
+                attachment,
+                stream_epoch,
+                cursor,
+                wait_for_output,
+            },
+    } = request
+    else {
+        return Err(PtyError::Invalid(
+            "terminal output observation accepts only read operations".into(),
+        )
+        .into());
+    };
+    let mut read = wire::TerminalRead {
+        format: wire::TerminalFormat::Text,
+        terminal,
+        attachment,
+        stream_epoch,
+        cursor,
+        wait_for_output,
+    };
+    let op = Operation::TerminalOutput;
+    let (session, mut source) = open(handle, op, &read).await?;
+    Ok(async_stream::try_stream! {
         while let Some(message) = source.next().await {
-            let message = message.map_err(|error| stream_error(operation, error))?;
-            let page = decode_terminal_page(&session.target, operation, &message)?;
+            let message = message.map_err(|error| stream_error(op, error))?;
+            let page: OutputPage = decode(&session.target, op, &message)?;
             drop(message);
+            page.validate().map_err(|_| client::malformed(op))?;
+            if !page.follows(&read.terminal, &read.attachment, read.stream_epoch, read.cursor) {
+                Err(client::malformed(op))?;
+            }
+            read.stream_epoch = page.stream_epoch;
+            read.cursor = page.next_cursor;
             yield page;
         }
-    }))
+    })
 }
 
 pub(super) async fn background_output(

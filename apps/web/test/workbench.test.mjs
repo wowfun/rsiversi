@@ -343,7 +343,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/62/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/63/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -385,7 +385,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     assert.equal(client.diagnostics, undefined);
     client.diagnostics = new LocalDiagnostics();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/62/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/63/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -756,7 +756,8 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   assert.equal(opened, true);
   assert.equal(controller.getActiveTerminalScreen().readVisibleText(), "isolated-pty-ok");
   const subscription = subRequests.find(s => s.path.includes("terminal-output"));
-  assert.equal(subscription.payload.input.operation.stream_epoch, 2);
+  assert.equal(subscription.payload.input.format, "binary");
+  assert.equal(subscription.payload.input.stream_epoch, 2);
   await controller.sendTerminalCommand("echo ready\r\n");
   const sent = calls.find(call => call.path.includes("terminal-input")).payload.input.operation;
   assert.equal(new TextDecoder().decode(Uint8Array.from(sent.bytes)), "echo ready\r");

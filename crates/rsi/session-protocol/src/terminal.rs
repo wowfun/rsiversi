@@ -243,15 +243,7 @@ impl Request {
                         },
                 },
                 Reply::Output(value),
-            ) => {
-                value.terminal.id == *terminal
-                    && value.attachment == *attachment
-                    && if value.reset {
-                        value.stream_epoch > *stream_epoch && value.cursor == 0
-                    } else {
-                        value.stream_epoch == *stream_epoch && value.cursor == *cursor
-                    }
-            }
+            ) => value.follows(terminal, attachment, *stream_epoch, *cursor),
             (
                 Self::Operate {
                     operation:

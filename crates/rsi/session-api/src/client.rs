@@ -596,18 +596,20 @@ impl SessionHandle for Handle {
         request: rsi_session_protocol::terminal::Request,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::Reply> {
         request.validate()?;
-        let operation = if request.is_output() {
-            Operation::TerminalOutput
-        } else if request.is_input() {
+        if request.is_output() {
+            let mut stream =
+                std::pin::pin!(crate::client_stream::terminal_output(self, request).await?);
+            return futures_util::StreamExt::next(&mut stream)
+                .await
+                .ok_or_else(|| malformed(Operation::TerminalOutput))?
+                .map(rsi_session_protocol::terminal::Reply::Output);
+        }
+        let operation = if request.is_input() {
             Operation::TerminalInput
         } else {
             Operation::Terminal
         };
-        let reply = if request.is_output() {
-            crate::client_stream::terminal_output(self, &request).await?
-        } else {
-            self.call(operation, &request).await?
-        };
+        let reply = self.call(operation, &request).await?;
         request
             .validate_reply(&reply)
             .map_err(|_| malformed(operation))?;
@@ -619,13 +621,9 @@ impl SessionHandle for Handle {
         request: rsi_session_protocol::terminal::Request,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::terminal::TerminalOutputStream> {
         request.validate()?;
-        if !request.is_output() {
-            return Err(rsi_session_protocol::terminal::PtyError::Invalid(
-                "terminal output observation accepts only read operations".into(),
-            )
-            .into());
-        }
-        crate::client_stream::observe_terminal_output(self, &request).await
+        Ok(Box::pin(
+            crate::client_stream::terminal_output(self, request).await?,
+        ))
     }
 
     async fn capture_reference(

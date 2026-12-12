@@ -231,7 +231,7 @@ impl Operation {
             Self::Terminal => ("terminal", Control, Mutation, 8192, 128 * 1024),
             Self::TerminalShells => ("terminal-shells", Data, Read, 8192, 64 * 1024),
             Self::TerminalInput => ("terminal-input", Data, Mutation, 512 * 1024, 8192),
-            Self::TerminalOutput => ("terminal-output", Subscription, Read, 8192, 128 * 1024),
+            Self::TerminalOutput => ("terminal-output", Subscription, Read, 8192, 512 * 1024),
             Self::Create => ("create", Data, Mutation, 8192, DRAFT_REPLY + 8192),
             Self::WorkspaceConversation => {
                 ("workspace-conversation", Data, Mutation, 8192, HEADER_REPLY)
@@ -379,8 +379,8 @@ impl Operation {
     #[allow(clippy::match_same_arms)]
     const fn version(self) -> u16 {
         match self {
-            Self::Cancel | Self::ModelObserve | Self::SurfaceObserve => 5,
-            Self::Terminal | Self::TerminalOutput | Self::MessageStatus => 4,
+            Self::Cancel | Self::ModelObserve | Self::SurfaceObserve | Self::TerminalOutput => 5,
+            Self::Terminal | Self::MessageStatus => 4,
             Self::Create => 12,
             Self::ScheduledTasks | Self::ScheduledTasksObserve | Self::ConversationHistory => 4,
             Self::Recent => 11,
@@ -421,7 +421,22 @@ pub(crate) struct HandleReply<T, Address = SessionId> {
     pub body: T,
 }
 #[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TerminalFormat {
+    Text,
+    Binary,
+}
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct TerminalRead {
+    pub format: TerminalFormat,
+    pub terminal: String,
+    pub attachment: String,
+    pub stream_epoch: u64,
+    pub cursor: u64,
+    pub wait_for_output: bool,
+}
+#[derive(Serialize)]
 pub(crate) struct TerminalPage {
     pub terminal: rsi_session_protocol::terminal::Terminal,
     pub attachment: String,
@@ -787,7 +802,7 @@ mod terminal_admission_tests {
         let spec = Operation::TerminalOutput.spec();
         assert_eq!(spec.class, OperationClass::Subscription);
         assert_eq!(spec.effect, OperationEffect::Read);
-        assert_eq!(spec.id.version(), 4);
+        assert_eq!(spec.id.version(), 5);
         assert_eq!(Operation::Terminal.spec().id.version(), 4);
         let shells = Operation::TerminalShells.spec();
         assert_eq!(shells.class, OperationClass::Data);

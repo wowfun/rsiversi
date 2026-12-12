@@ -212,7 +212,9 @@ Widening an open drawer keeps its displayed page and keyboard focus.
 
 Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal/4/mutation`, `session/terminal-input/1/mutation`, and
-`session/terminal-output/4/stream` under `rsi-session-api` v60. The first
+`session/terminal-output/5/stream` under `rsi-session-api` v63.
+The mux requests the [binary page format](../../../crates/rsi/session-api/README.md)
+and feeds the attachment directly to the VT100 screen. The first
 open uses the same catalog read for shell choices and live bindings.
 Concurrent requests to open the initial shell share the creation request.
 Explicit new tabs receive independent creation keys.

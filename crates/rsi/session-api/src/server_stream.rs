@@ -192,29 +192,26 @@ async fn terminal_output(
     budget: rsi_api_protocol::ByteBudget,
     maximum: usize,
 ) -> rsi_api_protocol::Result<ApiOutput> {
-    use rsi_session_protocol::terminal::{
-        MAXIMUM_OUTPUT_PAGE_BYTES, Operation as PtyOperation, Request,
-    };
-    let request: HandleRequest<Request> = serde_json::from_slice(input.as_bytes())
+    use rsi_session_protocol::terminal::{MAXIMUM_OUTPUT_PAGE_BYTES, Request};
+    let request: HandleRequest<wire::TerminalRead> = serde_json::from_slice(input.as_bytes())
         .map_err(|_| ApiError::Invalid("invalid terminal output request".into()))?;
-    if let Err(failure) = wire::domain(request.input.validate().map_err(Into::into))? {
+    let read = Request::Operate {
+        operation: rsi_session_protocol::terminal::Operation::Read {
+            terminal: request.input.terminal,
+            attachment: request.input.attachment,
+            stream_epoch: request.input.stream_epoch,
+            cursor: request.input.cursor,
+            wait_for_output: request.input.wait_for_output,
+        },
+    };
+    if let Err(failure) = wire::domain(read.validate().map_err(Into::into))? {
         return Err(ApiError::Domain(budget.encode(&failure, maximum)?));
-    }
-    if !matches!(
-        request.input,
-        Request::Operate {
-            operation: PtyOperation::Read { .. }
-        }
-    ) {
-        return Err(ApiError::Invalid(
-            "terminal output accepts only reads".into(),
-        ));
     }
     let result = async {
         service
             .attach(&request.target)
             .await?
-            .observe_terminal_output(request.input)
+            .observe_terminal_output(read)
             .await
     }
     .await;
@@ -228,6 +225,11 @@ async fn terminal_output(
                 Ok(page) => page,
                 Err(failure) => Err(ApiError::Domain(budget.encode(&failure, maximum)?))?,
             };
+            if matches!(request.input.format, wire::TerminalFormat::Text) {
+                let json = budget.encode(&HandleReply { target: &request.target, body: page }, maximum)?;
+                yield ApiMessage { json, binary: None };
+                continue;
+            }
             let binary = if page.text.is_empty() {
                 None
             } else {

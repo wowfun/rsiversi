@@ -284,7 +284,7 @@ function terminalSession({ catalog, attach, close }) {
     close() {},
     subscribe(path, payload) {
       if (!path.includes("session/terminal-output/")) return () => {};
-      const { attachment } = payload.input.operation;
+      const { attachment } = payload.input;
       streams.add(attachment);
       return () => streams.delete(attachment);
     },
@@ -448,12 +448,12 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
     onStatusChange: () => () => {},
     close: () => {},
     subscribe: (path, payload, handlers) => {
-      if (path.includes("terminal-output/4/stream")) {
-        streams.set(payload.input.operation.terminal, { payload, handlers });
+      if (path.includes("terminal-output/5/stream")) {
+        streams.set(payload.input.terminal, { payload, handlers });
       }
       return () => {
-        if (path.includes("terminal-output/4/stream")) {
-          streams.delete(payload.input.operation.terminal);
+        if (path.includes("terminal-output/5/stream")) {
+          streams.delete(payload.input.terminal);
         }
       };
     },

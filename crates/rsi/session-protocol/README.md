@@ -667,4 +667,5 @@ per page of visible nonempty groups. Identical visible content emits no frames.
 `terminal::Request::Operate { operation: Read { .. } }` attachment, advancing the
 stream cursor and epoch across consecutive `OutputPage` items until the terminal
 exits and drains empty. Remote and local-IPC API clients implement this over a
-single `terminal-output` subscription instead of opening one IPC subscription per page.
+single `terminal-output` subscription. Each received page must match the
+[PTY read coordinates](../../rsi-pty/protocol/README.md) left by its predecessor.

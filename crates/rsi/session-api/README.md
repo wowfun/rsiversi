@@ -334,12 +334,18 @@ The narrowed Session-target adapter exposes this operation only for its bound
 Session; discovery and previews neither submit a Turn nor authorize execution.
 
 Terminal output uses authenticated Subscription admission, leaving Data slots
-available for finite Session reads and submissions. Terminal-output v4 emits
+available for finite Session reads and submissions. Terminal-output v5 emits
 the requested page, then follows its attachment cursor until the final process
 output is drained or the reader disconnects. Idle followers wait for a change.
-Each page carries the target and output coordinates in JSON and its UTF-8 text
-in the mux binary payload. The finite Session client consumes the first page
-and drops the stream. Terminal
+The input supplies only the terminal, attachment, stream epoch, cursor,
+wait flag and page format. The Session client
+selects `text` for streams over JSON-only transports such as SSE. Each
+page carries the UTF-8 text directly in the typed output page. The browser
+mux selects `binary`, with the same target and output coordinates in JSON
+and the UTF-8 bytes in the frame attachment. Empty binary pages omit the
+attachment. Cursors count the original bytes in either format. The 512 KiB
+encoded page ceiling accommodates JSON escaping of a 64 KiB text page.
+The finite Session client consumes the first page and drops the stream. Terminal
 controls use Control mutations with an 8 KiB encoded request ceiling. Input uses
 a distinct Data mutation with a 512 KiB encoded request ceiling covering the
 64 KiB byte array. All retain the Session ID.
@@ -347,7 +353,7 @@ a distinct Data mutation with a 512 KiB encoded request ceiling covering the
 Clients validate operation-specific terminal, attachment, stream, controller and
 input receipt coordinates before exposing replies. Unsupported terminal policy
 and native failures retain the bounded typed terminal error taxonomy.
-Terminal control v3 supports closing by caller creation key and returns a
+Terminal control v4 supports closing by caller creation key and returns a
 Done receipt after cleanup. Terminal control and output carry the actual
 process sandbox mode in each terminal status. Earlier clients must negotiate a matching Session API rather
 than treating an unconfined manual terminal as the Agent's restricted sandbox.

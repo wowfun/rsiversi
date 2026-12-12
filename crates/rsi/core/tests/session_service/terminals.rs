@@ -23,38 +23,16 @@ async fn create(daemon: &DaemonFixture, fixture: &Fixture, id: &str) -> Arc<dyn 
         .await
         .unwrap()
 }
-async fn output(handle: &Arc<dyn SessionHandle>, attachment: &Attachment, needle: &str) -> String {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        let mut text = String::new();
-        let mut cursor = 0;
-        let mut epoch = attachment.stream_epoch;
-        loop {
-            let Reply::Output(page) = handle
-                .terminal(Request::Operate {
-                    operation: Operation::Read {
-                        terminal: attachment.terminal.id.clone(),
-                        attachment: attachment.id.clone(),
-                        stream_epoch: epoch,
-                        cursor,
-                        wait_for_output: false,
-                    },
-                })
-                .await
-                .unwrap()
-            else {
-                panic!()
-            };
-            epoch = page.stream_epoch;
-            cursor = page.next_cursor;
-            text.push_str(&page.text);
-            if text.contains(needle) {
-                return text;
-            }
-            assert!(text.len() < 256 * 1024);
-        }
-    })
-    .await
-    .unwrap()
+fn read_from_start(attachment: &Attachment) -> Request {
+    Request::Operate {
+        operation: Operation::Read {
+            terminal: attachment.terminal.id.clone(),
+            attachment: attachment.id.clone(),
+            stream_epoch: attachment.stream_epoch,
+            cursor: 0,
+            wait_for_output: false,
+        },
+    }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires native Linux Bubblewrap namespaces and a controlling PTY"]
@@ -159,6 +137,12 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
             .await,
         Err(SessionError::Terminal(PtyError::Unavailable(_)))
     ));
+    let mut output = handle
+        .observe_terminal_output(read_from_start(&writer))
+        .await
+        .unwrap();
+    let initial = output.next().await.unwrap().unwrap();
+    assert_eq!(initial.cursor, 0);
     let bytes =
         b"printf 'saved by PTY' > terminal-result.txt; printf '\\036RSI_NATIVE_READY\\037\\n'\n"
             .to_vec();
@@ -178,7 +162,16 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
         panic!()
     };
     assert_eq!(receipt.result, InputState::Accepted { bytes: bytes.len() });
-    output(&handle, &writer, "\x1eRSI_NATIVE_READY\x1f").await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut text = String::new();
+        while !text.contains("\x1eRSI_NATIVE_READY\x1f") {
+            text.push_str(&output.next().await.unwrap().unwrap().text);
+            assert!(text.len() < 256 * 1024);
+        }
+    })
+    .await
+    .unwrap();
+    drop(output);
     assert_eq!(
         std::fs::read(fixture.workspace.join("terminal-result.txt")).unwrap(),
         b"saved by PTY"
@@ -202,6 +195,10 @@ async fn uds_terminals_require_persistence_isolate_sessions_keep_facts_unchanged
         reader.terminal.controller.as_deref(),
         Some(reader.id.as_str())
     );
+    let Reply::Output(snapshot) = handle.terminal(read_from_start(&reader)).await.unwrap() else {
+        panic!()
+    };
+    assert!(snapshot.text.contains("RSI_NATIVE_READY"));
     let Reply::Terminal(taken) = handle
         .terminal(Request::Operate {
             operation: Operation::Takeover {

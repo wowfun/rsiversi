@@ -819,21 +819,51 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
         text: "界".into(),
     });
     let target = header().session_id().clone();
-    let mut metadata = json!(&reply)["value"].clone();
-    let text = metadata.as_object_mut().unwrap().remove("text").unwrap();
+    let metadata = &json!(&reply)["value"];
     let frame = json!(HandleReply {
         target: target.clone(),
-        body: &metadata
+        body: metadata
     });
-    stream_frames(
-        &remote,
-        vec![(frame.clone(), text.as_str().unwrap().as_bytes().to_vec())],
-    );
+    remote.stream(std::slice::from_ref(&frame));
     assert_eq!(handle.terminal(request.clone()).await.unwrap(), reply);
-    assert_eq!(
-        remote.requests.lock().unwrap().last().unwrap().0.class,
-        OperationClass::Subscription
+    {
+        let requests = remote.requests.lock().unwrap();
+        let (spec, read) = requests.last().unwrap();
+        assert_eq!(spec.class, OperationClass::Subscription);
+        assert_eq!(read["input"]["format"], "text");
+        assert_eq!(read["input"]["attachment"], "view");
+        assert_eq!(read["input"]["wait_for_output"], false);
+    }
+    let max = rsi_session_protocol::terminal::MAXIMUM_OUTPUT_PAGE_BYTES;
+    let mut escaped = frame.clone();
+    escaped["body"]["text"] = json!("\0".repeat(max));
+    escaped["body"]["next_cursor"] = json!(max);
+    let spec = Operation::TerminalOutput.spec();
+    assert!(
+        remote
+            .output
+            .encode(&escaped, spec.maximum_response_bytes)
+            .is_ok()
     );
+    remote.stream(&[escaped]);
+    let page = handle.terminal(request.clone()).await.unwrap();
+    assert!(matches!(page, Reply::Output(page) if page.text.as_bytes() == vec![0; max]));
+
+    let mut continuation = frame.clone();
+    continuation["body"]["cursor"] = json!(3);
+    continuation["body"]["next_cursor"] = json!(6);
+    let mut reset = frame.clone();
+    reset["body"]["reset"] = json!(true);
+    reset["body"]["stream_epoch"] = json!(2);
+    remote.stream(&[frame.clone(), continuation, reset.clone(), reset]);
+    let mut pages = handle
+        .observe_terminal_output(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(pages.next().await.unwrap().unwrap().text, "界");
+    assert_eq!(pages.next().await.unwrap().unwrap().next_cursor, 6);
+    assert!(pages.next().await.unwrap().unwrap().reset);
+    assert!(pages.next().await.unwrap().is_err(), "repeated reset");
     remote.domain(&Failure::Terminal {
         error: PtyError::Unavailable("closed".into()),
     });
@@ -843,7 +873,9 @@ async fn terminal_output_uses_a_bounded_subscription_and_preserves_typed_failure
     ));
     stream_frames(&remote, vec![(frame.clone(), vec![0xff; 3])]);
     assert!(handle.terminal(request.clone()).await.is_err());
-    stream_frames(&remote, vec![(frame, vec![b'x'])]);
+    let mut short = frame;
+    short["body"]["text"] = json!("x");
+    remote.stream(&[short]);
     assert!(handle.terminal(request.clone()).await.is_err());
     remote.stream(&[]);
     assert!(handle.terminal(request.clone()).await.is_err());
