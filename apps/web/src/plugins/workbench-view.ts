@@ -1566,13 +1566,24 @@ export function mountWorkbenchApp(
     syncObservations(state);
     updateJobCount();
     topbar.replaceChildren();
+    const dockToggles = doc.createElement("div");
+    dockToggles.className = "rsi-inspector-choices";
+    dockToggles.popover = "auto";
+
+    const tools = doc.createElement("button");
+    tools.type = "button";
+    tools.className = "rsi-btn-ghost rsi-tools-trigger";
+    tools.dataset.action = state.activeSessionId ? "conversation-actions" : "workspace-tools";
+    tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
+    tools.setAttribute("aria-label", tools.title);
+    tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
     const showNavigation = dockState.isCompactViewport && !dockState.leftOpen;
     if (state.activeSessionId) {
       const identity = doc.createElement("div");
       identity.className = "rsi-conversation-identity";
       if (showNavigation) identity.append(navigationToggle(false));
       renderConversationTitle();
-      identity.append(conversationHeading, jobsButton);
+      identity.append(conversationHeading, jobsButton, tools, sessionPanel.toggleButton);
       topbar.append(identity);
       mainArea.setAttribute("aria-labelledby", conversationHeading.id);
       const modeGroup = tabList(doc);
@@ -1592,21 +1603,19 @@ export function mountWorkbenchApp(
         });
         modeGroup.appendChild(btn);
       }
-      topbar.append(modeGroup);
+      sessionOpenInApp.refresh();
+      topbar.append(modeGroup, sessionOpenInApp.element);
       transcript.setAttribute("role", "tabpanel");
       transcript.tabIndex = 0;
       selectViewTab();
     } else {
       if (showNavigation) topbar.append(navigationToggle(false));
+      topbar.append(tools);
       mainArea.removeAttribute("aria-labelledby");
       transcript.removeAttribute("role");
       transcript.removeAttribute("aria-labelledby");
       transcript.tabIndex = -1;
     }
-
-    const dockToggles = doc.createElement("div");
-    dockToggles.className = "rsi-inspector-choices";
-    dockToggles.popover = "auto";
 
     if (state.activeSessionId) {
       for (const fmt of ["markdown", "json"] as const) {
@@ -1738,24 +1747,9 @@ export function mountWorkbenchApp(
       dockToggles.appendChild(btn);
     }
 
-    const tools = doc.createElement("button");
-    tools.type = "button";
-    tools.className = "rsi-btn-ghost rsi-tools-trigger";
-    tools.dataset.action = state.activeSessionId ? "conversation-actions" : "workspace-tools";
-    tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
-    tools.setAttribute("aria-label", tools.title);
-    tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
     dockToggles.firstElementChild?.setAttribute("autofocus", "");
     tools.popoverTargetElement = dockToggles;
-    if (state.activeSessionId) {
-      sessionOpenInApp.refresh();
-      const topbarActions = doc.createElement("div");
-      topbarActions.className = "rsi-topbar-actions";
-      topbarActions.append(sessionOpenInApp.element, sessionPanel.toggleButton, tools);
-      topbar.append(topbarActions, dockToggles);
-    } else {
-      topbar.append(tools, dockToggles);
-    }
+    topbar.append(dockToggles);
   };
 
   const renderSubmission = () => {

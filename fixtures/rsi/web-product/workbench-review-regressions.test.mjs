@@ -802,6 +802,13 @@ window.__E2E__ = {
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
       const toggle = touchPage.locator('[data-action=toggle-session-panel]');
+      assert.equal((await touchPage.locator(".rsi-topbar").boundingBox()).height, 76);
+      const titleActions = touchPage.locator('.rsi-conversation-identity button[data-action]:visible');
+      const hitAreas = await titleActions.evaluateAll(actions => actions.map(el => {
+        const {x, y, width, height} = el.getBoundingClientRect();
+        return width >= 44 && height >= 44 && el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }));
+      assert(hitAreas.length >= 3 && hitAreas.every(Boolean), JSON.stringify(hitAreas));
       await toggle.tap();
       const folder = touchPage.locator('[data-action=session-details]');
       await folder.tap();
@@ -1598,8 +1605,10 @@ window.__E2E__ = {
     }, rows);
     const runningJob = {id:'job-progress',origin:'effect-1',name:'Preparing the report',status:'running',started_ms:100,finished_ms:null,output_retained:false};
     const badge = page.locator('[data-action="open-session-jobs"]');
+    const heightBeforeJob = (await page.locator(".rsi-topbar").boundingBox()).height;
     await emitJobs([runningJob]);
     assert.equal(await badge.textContent(), locale === 'en' ? 'Jobs (1)' : '后台任务（1）');
+    assert.equal((await page.locator(".rsi-topbar").boundingBox()).height, heightBeforeJob);
     await badge.focus();
     await badge.press('Enter');
     assert.equal(await page.locator('[data-section="background-jobs"]').evaluate(el => el === document.activeElement), true);
@@ -3796,6 +3805,20 @@ async function checkWorkDetails(page, locale) {
     assert.match(await launch.getAttribute('aria-label'), /Explorer/);
     for (const width of [320,390]) {
       await page.setViewportSize({width,height:844});
+      const layout = await page.locator(".rsi-topbar").evaluate(header => {
+        const centers = [".rsi-conversation-identity h1", '[data-action="conversation-actions"]',
+          '[data-action="toggle-session-panel"]', '[role="tab"]', '[data-action="open-in-app"]'].map(selector => {
+          const el = header.querySelector(selector);
+          const {x, y, height, width} = el.getBoundingClientRect();
+          return {y:y + height / 2, hit:el.contains(document.elementFromPoint(x + width / 2, y + height / 2))};
+        });
+        return {centers, height:header.offsetHeight,
+          sameBackground:getComputedStyle(header).backgroundColor === getComputedStyle(document.querySelector(".rsi-pane-main")).backgroundColor};
+      });
+      const [title, actions, panelToggle, tab, openIn] = layout.centers;
+      assert(layout.centers.every(control => control.hit) && layout.height === 76 &&
+        layout.sameBackground && actions.y === title.y && panelToggle.y === title.y &&
+        Math.abs(tab.y - openIn.y) <= 1 && tab.y > title.y, JSON.stringify(layout));
       const hit = await launch.evaluate(primary => {
         const a = primary.getBoundingClientRect();
         const caret = primary.nextElementSibling;
@@ -3810,6 +3833,11 @@ async function checkWorkDetails(page, locale) {
       });
       assert.ok(hit, 'compact launch controls remain aligned, separate and clickable at '+width);
     }
+    await page.locator('[data-action="conversation-actions"]').focus();
+    await page.keyboard.press("Tab");
+    assert(await panel.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Tab");
+    assert(await page.locator('.rsi-topbar [role="tab"][aria-selected="true"]').evaluate(el => el === document.activeElement));
     const mcpReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
       path.endsWith('/mcp-configuration/status/1/read')).length);
     const before = await mcpReads();

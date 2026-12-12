@@ -196,7 +196,13 @@ navigation row when unnamed. The heading stays visible with the sidebar
 closed and follows renames without moving keyboard focus. Selecting a saved
 search result outside the loaded directory page supplies the title for both
 the heading and the current sidebar row.
-Chat and Trajectory remain directly accessible at every conversation width.
+The conversation header shares the conversation background. Navigation,
+the title, active Jobs, More conversation actions and the Session panel
+toggle share the first row. The title can shorten to keep those controls
+reachable. Chat and Trajectory remain directly accessible on the second
+row beside any local Open in control. The two rows normally occupy 76 pixels
+including the bottom rule. On touch screens the navigation, action and
+panel buttons retain 44 pixel targets. Keyboard order follows the visible rows.
 More conversation actions groups the export formats and available inspector
 tabs, including plugin tabs. Escape returns focus to the button. Opening
 an inspector moves focus inside it and closing it returns focus to the button.
