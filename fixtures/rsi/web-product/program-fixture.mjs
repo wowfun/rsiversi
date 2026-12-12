@@ -7,7 +7,12 @@ export async function configureProgram({config,node=process.env.RSI_TEST_NODE}) 
   assert(node && isAbsolute(node),'explicit absolute RSI_TEST_NODE required');
   const profile = join(config,'host-profiles/fixture/host.profile.toml');
   const source = (await readFile(profile,'utf8')).replace(/^steps\s*=\s*\[\]\s*$/m,'');
-  await writeFile(profile, source + `\n[[steps]]\nkind="patch"\ntarget="program-runtime"\nconfig_json=${JSON.stringify(JSON.stringify({node}))}\n[[steps]]\nkind="patch"\ntarget="program-runtime"\nenabled=true\n`);
+  const runtime = {node};
+  if (process.platform === 'win32') {
+    assert(process.env.SystemRoot, 'Windows Node requires SystemRoot');
+    runtime.environment = [['SystemRoot',process.env.SystemRoot]];
+  }
+  await writeFile(profile, source + `\n[[steps]]\nkind="patch"\ntarget="program-runtime"\nconfig_json=${JSON.stringify(JSON.stringify(runtime))}\n[[steps]]\nkind="patch"\ntarget="program-runtime"\nenabled=true\n`);
   const settings=JSON.parse(await readFile(join(config,'settings.json'),'utf8'));
   settings['rsi.agent-presets']={default:'workflow'};
   await writeFile(join(config,'settings.json'),JSON.stringify(settings));

@@ -17,6 +17,8 @@ rejecting `NODE_*`, `LD_*`, `DYLD_*`, `=`, `\0`, and duplicate keys) without
 executing Node during `prepare`. Activation canonicalizes the regular executable
 file and probes `process.versions.node >= 22.18.0` and matching `process.arch`
 under a clean environment before publishing `NodeRuntimeContract`.
+When configuring a Windows Node binary, include the host's `SystemRoot` in
+`environment` so Node can initialize its native crypto provider at startup.
 
 One shared engine serves foreground program Tools and detached workflow owners.
 Preparation freezes the script (64 KiB), RPC handler and exact confinement plan.

@@ -19,11 +19,13 @@ test('Program setup requires explicit Node and emits one valid Workflow Host pat
       assert.equal(await readFile(profile,'utf8'),source,'refusal leaves configuration untouched');
       const node = '/fixture/node"quoted';
       await configureProgram({config,node});
-      const parsed = spawnSync('python3',['-c','import tomllib,json,sys; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))',profile],{encoding:'utf8'});
+      const parsed = spawnSync(process.platform === 'win32' ? 'python' : 'python3',['-c','import tomllib,json,sys; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))',profile],{encoding:'utf8'});
       assert.equal(parsed.status,0,parsed.stderr);
       const steps = JSON.parse(parsed.stdout).steps;
       const patches = steps.filter(step=>step.kind==='patch');
-      assert.deepEqual(patches,[{kind:'patch',target:'program-runtime',config_json:JSON.stringify({node})},{kind:'patch',target:'program-runtime',enabled:true}]);
+      const runtime = process.platform === 'win32'
+        ? {node, environment:[['SystemRoot',process.env.SystemRoot]]} : {node};
+      assert.deepEqual(patches,[{kind:'patch',target:'program-runtime',config_json:JSON.stringify(runtime)},{kind:'patch',target:'program-runtime',enabled:true}]);
       const settings=JSON.parse(await readFile(join(config,'settings.json'),'utf8'));
       assert.equal(settings.fixture,true);
       assert.deepEqual(settings['rsi.agent-presets'],{default:'workflow'});

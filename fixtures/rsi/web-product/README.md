@@ -72,7 +72,9 @@ isolated temporary Service Host homes in Chromium.
   - `provider-edit-verify.mjs` opens one provider in two registered browsers, commits one editor's change, refreshes the other editor and verifies that its old draft cannot overwrite the committed configuration.
   - `export-verify.mjs`: Authenticated `session/export/2/stream` conversation export downloads.
   - `automation-verify.mjs` & `ssh-targets.mjs`: Local operator grants, SSH `sshd` + helper lifecycle, and revocation enforcement.
-- Workflow verification reads the selected conversation through `session/list-workflows`.
+- Workflow verification gives Node an explicit child environment. On Windows it
+  includes the operating system's `SystemRoot` so Node can initialize its crypto
+  provider. The fixture reads the selected conversation through `session/list-workflows`.
   It checks the completed run again after a Host restart, then checks the cancelled
   run's recorded outcome and the disappearance of its native Node process. Both
   outcomes must also appear in the conversation's Tasks panel. After restart,

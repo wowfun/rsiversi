@@ -61,7 +61,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       async () => {
         completed = await latestRun();
         if (!completed?.outcome) return false;
-        assert.equal(completed.outcome.status, 'completed');
+        assert.equal(completed.outcome.status, 'completed', JSON.stringify(completed.outcome));
         return true;
       },
       'canonical workflow completion',
