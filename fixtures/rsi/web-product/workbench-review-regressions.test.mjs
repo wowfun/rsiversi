@@ -3961,6 +3961,14 @@ async function checkStreamingMarkdown(page) {
       ]}));
       return document.querySelector('[data-entry-id="stream-markdown"] .rsi-entry-body');
     }
+    const divider = () => document.querySelector(".rsi-inherited-divider");
+    if (divider()) throw Error("A fresh transcript mounted inherited history");
+    store.setState(state => ({...state, inheritedEntries:[{id:"parent",role:"user",text:"Parent request"}]}));
+    const separator = divider();
+    if (!separator?.getAttribute("aria-label") ||
+        !separator.previousElementSibling.querySelector('[data-entry-id="parent"]')) {
+      throw Error("Inherited entries must precede their labelled separator");
+    }
     const initial = show(prefix);
     const controls = new MutationObserver(() => {});
     for (const element of document.querySelectorAll('[data-action="earlier-history"], .rsi-inherited-divider, .rsi-trajectory-filter')) {
@@ -4047,7 +4055,9 @@ async function checkStreamingMarkdown(page) {
     const endsAtQuote = quoted.querySelectorAll('tbody tr').length === 1 && quoted.lastElementChild.textContent === '> quote';
     const controlMutations = controls.takeRecords().length;
     controls.disconnect();
-    store.setState(state => ({...state, liveEntries:[]}));
+    if (divider() !== separator) throw Error("Streaming replaced the inherited history separator");
+    store.setState(state => ({...state, liveEntries:[], inheritedEntries:[]}));
+    if (divider() || document.querySelector('[data-entry-id="parent"]')) throw Error("Inherited rows outlived their session");
     return {replaced, focused, copied, sameAfterReasoning, mismatch, reset, fenceStable, tableResult, ended, invalid, endsAtQuote, controlMutations};
   });
   assert.deepEqual(observed,{replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true,

@@ -2188,7 +2188,6 @@ export function mountWorkbenchApp(
     const enableFolding = rowOptions.enableFolding === true;
     const root = doc.createElement("div");
     root.className = "rsi-transcript-rows";
-    transcript.append(root);
     const MAX_RETAINED_ROWS = 96;
     const reconciledEntries = new Map<string, TranscriptRow>();
     const clearRows = () => {
@@ -2452,6 +2451,7 @@ export function mountWorkbenchApp(
       },
     });
     return {
+      root,
       render(
         entries: ConversationEntry[],
         mode: "chat" | "trajectory",
@@ -2526,16 +2526,24 @@ export function mountWorkbenchApp(
       },
     };
   };
-  const inheritedRows = makeTranscriptRows({ enableFolding: true });
-  const inheritedDivider = doc.createElement("div");
-  inheritedDivider.className = "rsi-inherited-divider";
-  inheritedDivider.setAttribute("role", "separator");
-  const inheritedCaption = doc.createElement("span");
-  inheritedCaption.append(icon(doc, "fork"), doc.createElement("span"));
-  inheritedDivider.append(inheritedCaption);
-  transcript.append(inheritedDivider);
   const durableRows = makeTranscriptRows({ enableFolding: true, ownHistory: true });
   const liveRows = makeTranscriptRows({ enableFolding: false });
+  transcript.append(durableRows.root, liveRows.root);
+
+  function mountInheritedHistory() {
+    const rows = makeTranscriptRows({enableFolding:true});
+    const divider = doc.createElement("div");
+    divider.className = "rsi-inherited-divider";
+    divider.setAttribute("role", "separator");
+    const caption = doc.createElement("span");
+    const label = doc.createElement("span");
+    caption.append(icon(doc, "fork"), label);
+    divider.append(caption);
+    transcript.insertBefore(rows.root, durableRows.root);
+    transcript.insertBefore(divider, durableRows.root);
+    return {rows, divider, label};
+  }
+  let inheritedHistory: ReturnType<typeof mountInheritedHistory> | undefined;
   let previousTranscriptSessionId: string | null = null;
   let pendingSessionOpenAnchor = true;
 
@@ -2591,21 +2599,25 @@ export function mountWorkbenchApp(
     }
     previousTranscriptMode = state.viewMode;
     previousTranscriptLocale = locale;
-    const inherited = foldOnly && state.inheritedEntries.length === 0
-      ? 0
-      : inheritedRows.render(
-          state.inheritedEntries,
-          state.viewMode,
-          modeChanged,
-          localeChanged,
-          trajectoryQuery,
-          { resetMeasurements: sessionChanged },
-        );
-    const hideDivider = inherited === 0;
-    if (inheritedDivider.hidden !== hideDivider) inheritedDivider.hidden = hideDivider;
-    if (localeChanged) {
-      inheritedCaption.lastElementChild!.textContent = t("history.inherited");
-      inheritedDivider.setAttribute("aria-label", t("history.inherited"));
+    let inherited = 0;
+    if (state.inheritedEntries.length) {
+      const mounted = inheritedHistory ?? mountInheritedHistory();
+      if (!inheritedHistory || localeChanged) {
+        const label = t("history.inherited");
+        mounted.label.textContent = label;
+        mounted.divider.setAttribute("aria-label", label);
+      }
+      inheritedHistory = mounted;
+      inherited = mounted.rows.render(
+        state.inheritedEntries, state.viewMode, modeChanged, localeChanged, trajectoryQuery,
+        {resetMeasurements:sessionChanged},
+      );
+      if (mounted.divider.hidden !== (inherited === 0)) mounted.divider.hidden = inherited === 0;
+    } else if (inheritedHistory) {
+      inheritedHistory.rows.dispose();
+      inheritedHistory.rows.root.remove();
+      inheritedHistory.divider.remove();
+      inheritedHistory = undefined;
     }
     const durable = durableRows.render(
       state.entries,
@@ -3922,7 +3934,7 @@ export function mountWorkbenchApp(
       }
       telemetryAbort?.abort();
       clocks.dispose();
-      inheritedRows.dispose();
+      inheritedHistory?.rows.dispose();
       durableRows.dispose();
       liveRows.dispose();
       workspaceBrowser.dispose();
