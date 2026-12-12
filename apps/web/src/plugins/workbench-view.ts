@@ -563,6 +563,7 @@ export function mountWorkbenchApp(
     onOpenRequest: () => {
       void refreshPanelDetails();
     },
+    readMcpSummary: signal => controller.readMcpSummary(signal),
   });
 
   const jumpToTurn = (turn: AssembledTurn) => {
@@ -3500,7 +3501,10 @@ export function mountWorkbenchApp(
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
     if (next.activeSessionId && next.lastTerminalTurn && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn)) {
       void refreshActiveTelemetry(next.activeSessionId);
-      if (!sessionChanged && sessionPanel.isOpen()) void refreshPanelDetails();
+      if (!sessionChanged && sessionPanel.isOpen()) {
+        void refreshPanelDetails();
+        sessionPanel.refreshTools();
+      }
     }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||

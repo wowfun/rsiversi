@@ -1,5 +1,5 @@
 import type { SessionMetrics } from "../../models/usage.ts";
-import type { TeamSummary, SessionPanelDetails } from "../../models/session-observations.ts";
+import type { TeamSummary, SessionPanelDetails, McpSummary } from "../../models/session-observations.ts";
 import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type ActivitySlots } from "./session-activity.ts";
 import { localeStore, sandboxLabels, t } from "../../kernel/i18n.ts";
@@ -120,6 +120,7 @@ export interface SessionPanelController {
   readonly panel: HTMLElement;
   readonly contextMeterPill: HTMLButtonElement;
   isOpen(): boolean;
+  refreshTools(): void;
   getLayoutMode(): "closed" | "docked" | "overlay";
   setFoldMode(mode: TranscriptViewMode): void;
   setSandbox(mode: SandboxMode): void;
@@ -137,6 +138,7 @@ export interface SessionPanelOptions {
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
   onEndInsetChange?: (insetPx: number) => void;
   onOpenRequest?: () => void;
+  readMcpSummary?: (signal: AbortSignal) => Promise<McpSummary | null>;
 }
 
 export function createSessionPanel(options: SessionPanelOptions): SessionPanelController {
@@ -153,7 +155,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   let layoutMode: "closed" | "docked" | "overlay" = "closed";
   let lastStageWidth = 1200;
   let lastReadingWidth = 760;
-  let foldButtons: HTMLButtonElement[] = [];
+  const foldButtons: HTMLButtonElement[] = [];
+  let occupancy: ReturnType<typeof computeContextOccupancy> = null;
   let locale = localeStore.getSnapshot();
   let lastData: SessionPanelViewData = {
     sessionId: null,
@@ -205,6 +208,85 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   contextMeterPill.className = "rsi-context-meter-pill";
   contextMeterPill.dataset.contextMeter = "true";
   contextMeterPill.hidden = true;
+  contextMeterPill.setAttribute("aria-expanded", "false");
+
+  const environment = doc.createElement("section");
+  environment.dataset.panelSection = "environment";
+  const header = doc.createElement("div");
+  header.className = "rsi-session-panel-head";
+  const heading = doc.createElement("h2");
+  const close = doc.createElement("button");
+  close.type = "button";
+  close.className = "rsi-btn-ghost";
+  close.dataset.action = "close-session-panel";
+  close.append(icon(doc, "close"));
+  close.addEventListener("click", () => {
+    setOpen(false);
+    toggleButton.focus();
+  });
+  header.append(heading, close);
+
+  const folder = doc.createElement("button");
+  folder.type = "button";
+  folder.dataset.action = "session-details";
+  folder.className = "rsi-session-folder";
+  folder.setAttribute("aria-expanded", "false");
+  const name = doc.createElement("span");
+  const origin = doc.createElement("span");
+  folder.append(icon(doc, "folder"), name, origin, icon(doc, "chevron-down"));
+  folder.addEventListener("click", toggleDetails);
+  const details = doc.createElement("div");
+  details.className = "rsi-session-details";
+  details.hidden = true;
+  const info = doc.createElement("div");
+  info.className = "rsi-session-info";
+  environment.append(header, folder, details);
+
+  const mcpLine = doc.createElement("p");
+  mcpLine.className = "rsi-session-panel-note";
+  mcpLine.dataset.mcpSummary = "true";
+  let mcpRead: AbortController | undefined;
+  let mcp: McpSummary | null | undefined;
+
+  function renderMcp() {
+    mcpLine.textContent = mcp === undefined ? "" : mcp === null ? t("sessionPanel.mcpUnavailable")
+      : mcp.total === 0 ? t("sessionPanel.mcpNone") : t("sessionPanel.mcpReady", mcp);
+  }
+
+  async function refreshTools() {
+    if (details.hidden || !options.readMcpSummary) return;
+    mcpRead?.abort();
+    const read = mcpRead = new AbortController();
+    const summary = await options.readMcpSummary(read.signal);
+    if (read.signal.aborted) return;
+    mcpRead = undefined;
+    mcp = summary;
+    renderMcp();
+  }
+
+  function closeDetails() {
+    if (details.hidden) return;
+    mcpRead?.abort();
+    mcpRead = undefined;
+    mcp = undefined;
+    folder.setAttribute("aria-expanded", "false");
+    contextMeterPill.setAttribute("aria-expanded", "false");
+    details.hidden = true;
+    details.replaceChildren();
+    info.replaceChildren();
+    foldButtons.length = 0;
+  }
+
+  function toggleDetails() {
+    if (!details.hidden) return closeDetails();
+    if (layoutMode === "closed") setOpen(true);
+    details.hidden = false;
+    folder.setAttribute("aria-expanded", "true");
+    contextMeterPill.setAttribute("aria-expanded", "true");
+    renderDetails();
+    renderFoldControls();
+    void refreshTools();
+  }
 
   function applyLayout(previousSession = lastData.sessionId): void {
     const wasOpen = layoutMode !== "closed";
@@ -221,7 +303,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     toggleButton.hidden = lastData.sessionId === null;
     toggleButton.disabled = !canShow;
     toggleButton.setAttribute("aria-expanded", String(effectiveOpen));
-    contextMeterPill.setAttribute("aria-expanded", String(effectiveOpen));
+    if (!effectiveOpen || previousSession !== lastData.sessionId) closeDetails();
+    contextMeterPill.hidden = !canShow || !occupancy;
     const toggleLabel = !canShow
       ? t("sessionPanel.unavailable")
       : effectiveOpen
@@ -238,16 +321,12 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if (effectiveOpen && (!wasOpen || previousSession !== lastData.sessionId)) onOpenRequest?.();
   }
 
-  function updateIndicators(): {
-    occupancy: { used: number; window: number; percent: number } | null;
-    activeTurns: number;
-  } {
-    const occupancy = computeContextOccupancy(
+  function updateMeter() {
+    occupancy = computeContextOccupancy(
       lastData.telemetry?.contextUsedTokens,
       lastData.telemetry?.contextWindowTokens,
     );
     if (occupancy) {
-      contextMeterPill.hidden = !lastData.sessionId || lastData.viewMode !== "chat";
       contextMeterPill.replaceChildren(
         createContextRingSvg(doc, occupancy.percent),
         doc.createTextNode(`${occupancy.percent}%`),
@@ -256,9 +335,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       contextMeterPill.setAttribute("aria-label", aria);
       contextMeterPill.title = `~${formatTokenCount(occupancy.used)} / ${formatTokenCount(occupancy.window)} · ${aria}`;
     } else {
-      contextMeterPill.hidden = true;
       if (contextMeterPill.childNodes.length) contextMeterPill.replaceChildren();
     }
+  }
+
+  function updateIndicators(): number {
     const activeTurns = lastData.activeSessionRunning ? 1 : lastData.details?.runningTurns ?? 0;
     const subagents = lastData.details?.subagents?.activeCount ?? 0;
     const totalActive = activeTurns + subagents;
@@ -269,18 +350,26 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     } else {
       toggleBadge.remove();
     }
-    return { occupancy, activeTurns };
+    return activeTurns;
   }
 
   function renderPanelBody(): void {
-    const { occupancy, activeTurns } = updateIndicators();
+    const activeTurns = updateIndicators();
     if (layoutMode === "closed") {
       releaseActivity();
-      foldButtons = [];
       if (panel.childElementCount > 0) panel.replaceChildren();
       return;
     }
-    foldButtons = [];
+    if (environment.parentNode !== panel) panel.append(environment);
+    heading.textContent = t("sessionPanel.environment");
+    close.setAttribute("aria-label", t("sessionPanel.hide"));
+    const { leaf, parent } = splitCwd(lastData.cwd);
+    name.textContent = leaf;
+    origin.textContent = lastData.location.kind === "ssh"
+      ? t("sessionPanel.targetSsh", { target: lastData.location.target }) : parent;
+    folder.title = t("sessionPanel.workingFolder") + " · " + lastData.cwd;
+    folder.setAttribute("aria-label", t("sessionPanel.details", { folder: lastData.cwd }) +
+      (lastData.location.kind === "ssh" ? " · " + origin.textContent : ""));
     const agents = lastData.details?.subagents;
     if (activeTurns || agents?.byParent.size) {
       if (!activity) {
@@ -291,49 +380,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     } else {
       releaseActivity();
     }
-    if (activity) {
-      while (panel.firstChild && panel.firstChild !== activity.element) panel.firstChild.remove();
-    } else {
-      panel.replaceChildren();
-    }
+    showSharedTasks();
+  }
 
-    const header = doc.createElement("div");
-    header.className = "rsi-session-panel-head";
-    const heading = doc.createElement("h2");
-    heading.className = "rsi-session-panel-title";
-    heading.textContent = t("sessionPanel.title");
-    const closeBtn = doc.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "rsi-btn-ghost";
-    closeBtn.dataset.action = "close-session-panel";
-    closeBtn.setAttribute("aria-label", t("sessionPanel.hide"));
-    closeBtn.append(icon(doc, "close"));
-    closeBtn.addEventListener("click", () => {
-      setOpen(false);
-      toggleButton.focus();
-    });
-    header.append(heading, closeBtn);
-    panel.insertBefore(header, activity?.element ?? null);
-
-    // 1. Environment section
-    const envSection = doc.createElement("section");
-    envSection.className = "rsi-session-panel-section";
-    envSection.dataset.panelSection = "environment";
-    const envTitle = doc.createElement("h3");
-    envTitle.textContent = t("sessionPanel.environment");
-    envSection.append(envTitle);
-
-    const { leaf, parent } = splitCwd(lastData.cwd);
-    const cwdRow = doc.createElement("div");
-    cwdRow.className = "rsi-session-panel-row";
-    cwdRow.title = lastData.cwd;
-    const cwdLabel = doc.createElement("span");
-    cwdLabel.className = "rsi-session-panel-key";
-    cwdLabel.textContent = t("sessionPanel.workingFolder");
-    const cwdVal = doc.createElement("span");
-    cwdVal.className = "rsi-session-panel-val";
-    cwdVal.textContent = parent ? `${leaf} (${parent})` : leaf;
-    cwdRow.append(cwdLabel, cwdVal);
+  function renderDetails() {
+    info.replaceChildren();
 
     const targetRow = doc.createElement("div");
     targetRow.className = "rsi-session-panel-row";
@@ -356,10 +407,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     sandboxVal.textContent = t(sandboxLabels[sandboxMode]);
     sandboxRow.append(sandboxLabel, sandboxVal);
 
-    envSection.append(cwdRow, targetRow, sandboxRow);
-    panel.insertBefore(envSection, activity?.element ?? null);
+    info.append(targetRow, sandboxRow);
 
-    // 2. Context usage meter section
     const ctxSection = doc.createElement("section");
     ctxSection.className = "rsi-session-panel-section";
     ctxSection.dataset.panelSection = "context";
@@ -414,9 +463,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       empty.textContent = t(lastData.telemetry?.incomplete ? "stats.incomplete" : "sessionPanel.contextEmpty");
       ctxSection.append(empty);
     }
-    panel.insertBefore(ctxSection, activity?.element ?? null);
+    info.append(ctxSection);
 
-    // 3. Tools & MCP section
     const toolsSection = doc.createElement("section");
     toolsSection.className = "rsi-session-panel-section";
     toolsSection.dataset.panelSection = "tools";
@@ -429,24 +477,13 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     toolsLine.textContent = lastData.workspacePluginCount > 0
       ? `${t("sessionPanel.toolsActive")} · ${t("sessionPanel.pluginsCount", { count: lastData.workspacePluginCount })}`
       : t("sessionPanel.toolsActive");
-    toolsSection.append(toolsLine);
-    const totalMcp = lastData.details?.mcpServersTotal;
-    if (totalMcp !== undefined) {
-      const mcpLine = doc.createElement("p");
-      mcpLine.className = "rsi-session-panel-note";
-      mcpLine.dataset.mcpSummary = "true";
-      mcpLine.textContent = totalMcp > 0
-        ? t("sessionPanel.mcpReady", {
-          ready: lastData.details?.mcpServersReady ?? 0,
-          total: totalMcp,
-          tools: lastData.details?.mcpToolsCount ?? 0,
-        })
-        : t("sessionPanel.mcpNone");
-      toolsSection.append(mcpLine);
-    }
-    panel.insertBefore(toolsSection, activity?.element ?? null);
+    toolsSection.append(toolsLine, mcpLine);
+    info.append(toolsSection);
+    renderMcp();
+  }
 
-    // 4. Work Details (`Compact | Standard | Verbose`) quick switcher
+  function renderFoldControls() {
+    foldButtons.length = 0;
     const foldSection = doc.createElement("section");
     foldSection.className = "rsi-session-panel-section";
     foldSection.dataset.panelSection = "work-details";
@@ -462,23 +499,23 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       btn.type = "button";
       btn.className = "rsi-fold-mode-btn";
       btn.dataset.foldMode = mode;
-      const isSelected = lastData.foldMode === mode;
-      btn.classList.toggle("is-active", isSelected);
-      btn.setAttribute("aria-pressed", String(isSelected));
       btn.textContent = t(labelKey);
       btn.addEventListener("click", () => onSelectFoldMode(mode));
       foldButtons.push(btn);
       foldGroup.append(btn);
     }
     foldSection.append(foldTitle, foldGroup);
-    panel.insertBefore(foldSection, activity?.element ?? null);
-    showSharedTasks();
+    details.replaceChildren(info, foldSection);
+    selectFold(lastData.foldMode);
   }
 
   function setFoldMode(mode: TranscriptViewMode): void {
     if (lastData.foldMode === mode) return;
     lastData = { ...lastData, foldMode: mode };
-    if (layoutMode === "closed" || foldButtons.length === 0) return;
+    selectFold(mode);
+  }
+
+  function selectFold(mode: TranscriptViewMode) {
     for (const btn of foldButtons) {
       const isSelected = btn.dataset.foldMode === mode;
       btn.classList.toggle("is-active", isSelected);
@@ -504,7 +541,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
   const toggle = () => setOpen(layoutMode === "closed");
   toggleButton.addEventListener("click", toggle);
-  contextMeterPill.addEventListener("click", toggle);
+  contextMeterPill.addEventListener("click", toggleDetails);
 
   const onKeyDown = (event: Event) => {
     const keyEvent = event as KeyboardEvent;
@@ -532,6 +569,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     panel,
     contextMeterPill,
     isOpen: () => layoutMode !== "closed",
+    refreshTools,
     getLayoutMode: () => layoutMode,
     setFoldMode,
     setSandbox(mode) {
@@ -554,20 +592,27 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       lastData = data;
       lastStageWidth = stageWidth > 0 ? stageWidth : lastStageWidth;
       lastReadingWidth = readingWidth > 0 ? readingWidth : lastReadingWidth;
+      const meterChanged = previous.telemetry !== data.telemetry || changedLocale;
+      if (meterChanged) updateMeter();
       applyLayout(previous.sessionId);
+      const environmentChanged = previous.location.kind !== data.location.kind ||
+        (previous.location.kind === "ssh" && data.location.kind === "ssh" && previous.location.target !== data.location.target);
+      if (!details.hidden) {
+        if (meterChanged || environmentChanged || previous.workspacePluginCount !== data.workspacePluginCount) renderDetails();
+        if (changedLocale) renderFoldControls();
+        else if (previous.foldMode !== data.foldMode) selectFold(data.foldMode);
+      }
       if (previousMode !== layoutMode || changedLocale || previous.sessionId !== data.sessionId ||
           previous.viewMode !== data.viewMode || previous.cwd !== data.cwd ||
-          previous.location.kind !== data.location.kind ||
-          (previous.location.kind === "ssh" && data.location.kind === "ssh" && previous.location.target !== data.location.target) ||
-          previous.workspacePluginCount !== data.workspacePluginCount ||
+          environmentChanged ||
           previous.activeSessionRunning !== data.activeSessionRunning ||
-          previous.foldMode !== data.foldMode || previous.telemetry !== data.telemetry ||
           previous.details !== data.details) renderPanelBody();
     },
     dispose() {
       doc.removeEventListener("keydown", onKeyDown, true);
       doc.removeEventListener("pointerdown", onPointerDown, true);
       onEndInsetChange?.(0);
+      closeDetails();
       releaseActivity();
       panel.remove();
       toggleButton.remove();

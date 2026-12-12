@@ -840,6 +840,7 @@ test("SessionPanel.setFoldMode updates buttons in-place preserving element ident
     1440,
     760,
   );
+  panelCtrl.panel.querySelector('[data-action="session-details"]').click();
   const compactBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="compact"]');
   const standardBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="standard"]');
   const detailedBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="detailed"]');

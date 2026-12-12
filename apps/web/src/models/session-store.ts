@@ -28,7 +28,7 @@ import {
   type PermissionMode,
 } from "./setup-store.ts";
 import { Vt100Screen } from "../features/terminal/vt100.ts";
-import type { SubagentCatalog, SessionPanelDetails } from "./session-observations.ts";
+import type { McpSummary, SubagentCatalog, SessionPanelDetails } from "./session-observations.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
 type WorkspaceCoordinates = { path: string; location: WorkspaceLocation };
@@ -2718,21 +2718,16 @@ export class WorkbenchController {
 
   async readSessionPanelDetails(sessionId: string, signal?: AbortSignal): Promise<SessionPanelDetails> {
     const snapshot: SessionPanelDetails = {};
-    const [inspectRes, mcpRes] = await Promise.all([
-      this.mux.call<{
-        body?: {
-          active_turn_id: string | null;
-          tree: {descendants: Array<{task_name: string; parent_session_id: string; status: {
-            session_id: string;
-            has_open_turn: boolean; has_active_activation: boolean;
-            has_waking_message: boolean; has_active_program: boolean;
-          }}>};
-        };
-      }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal).catch(() => null),
-      this.mux.call<{
-        servers: Array<{ ready: boolean; tools: Array<{selected: boolean}> }>;
-      }>(`/api/v2/${CONFIG_API}/mcp-configuration/status/1/read`, {}, signal).catch(() => null),
-    ]);
+    const inspectRes = await this.mux.call<{
+      body?: {
+        active_turn_id: string | null;
+        tree: {descendants: Array<{task_name: string; parent_session_id: string; status: {
+          session_id: string;
+          has_open_turn: boolean; has_active_activation: boolean;
+          has_waking_message: boolean; has_active_program: boolean;
+        }}>};
+      };
+    }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal).catch(() => null);
 
     const inspect = inspectRes?.body;
     if (inspect) {
@@ -2751,17 +2746,21 @@ export class WorkbenchController {
       }
       snapshot.subagents = catalog;
     }
-    if (mcpRes) {
-      snapshot.mcpServersTotal = mcpRes.servers.length;
-      snapshot.mcpServersReady = 0;
-      snapshot.mcpToolsCount = 0;
-      for (const server of mcpRes.servers) {
-        if (!server.ready) continue;
-        snapshot.mcpServersReady++;
-        for (const tool of server.tools) if (tool.selected) snapshot.mcpToolsCount++;
-      }
-    }
     return snapshot;
+  }
+
+  async readMcpSummary(signal: AbortSignal): Promise<McpSummary | null> {
+    const status = await this.mux.call<{
+      servers: Array<{ ready: boolean; tools: Array<{selected: boolean}> }>;
+    }>(`/api/v2/${CONFIG_API}/mcp-configuration/status/1/read`, {}, signal).catch(() => null);
+    if (!status) return null;
+    const summary = { total: status.servers.length, ready: 0, tools: 0 };
+    for (const server of status.servers) {
+      if (!server.ready) continue;
+      summary.ready++;
+      for (const tool of server.tools) if (tool.selected) summary.tools++;
+    }
+    return summary;
   }
 
   async listSessionCommands(

@@ -82,6 +82,12 @@ try {
   const capacity = summary.last_context.description.profile.context_window_tokens;
   assert.ok(used > 0 && capacity >= used);
   const percent = Math.round(100 * used / capacity);
+  const details = page.locator('[data-action=session-details]');
+  assert.equal(await details.getAttribute('aria-expanded'), 'false');
+  assert.equal(await dock.locator('[data-mcp-summary]').count(), 0);
+  await page.screenshot({path:join(report, 'compact.png')});
+  await details.press('Enter');
+  assert.equal(await details.getAttribute('aria-expanded'), 'true');
   await dock.locator(`[data-context-percent="${percent}"]`).waitFor();
   const cacheRead = summary.tokens.cache_read_tokens;
   if (cacheRead > 0) await dock.getByText('Cached', { exact: true }).waitFor();
@@ -108,6 +114,11 @@ try {
   await toggle.click();
   await overlay.waitFor();
   assert.equal(await pinned(), '0');
+  assert.equal(await details.getAttribute('aria-expanded'), 'false');
+  const meter = page.getByRole('button', {name: `${percent}% of context used`, exact:true});
+  await meter.click();
+  await overlay.locator(`[data-context-percent="${percent}"]`).waitFor();
+  assert.equal(await details.getAttribute('aria-expanded'), 'true');
   const bounds = await overlay.boundingBox();
   const composer = await page.locator('.rsi-composer').boundingBox();
   assert.ok(bounds.y + bounds.height <= composer.y, 'overlay overlaps the composer');
@@ -139,7 +150,7 @@ try {
   assert.equal(service.provider.requests.length, 0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
     passed: true, model, platform: process.platform, browser: browser.version(), answer: '323',
-    context_percent: percent, cached_input_reported: cacheRead > 0, mcp_status_published: true, configured_mcp_servers: mcpServers,
+    keyboard_disclosure: true, overlay_meter_disclosure: true, context_percent: percent, cached_input_reported: cacheRead > 0, mcp_status_published: true, configured_mcp_servers: mcpServers,
     reopened_same_session: true, reopened_composer_meter: true, deterministic_provider_calls: service.provider.requests.length,
     exact_usage_before_and_after_restart: true, total_tokens: total, attempts: summary.attempts,
     speed_checked: timing.decode_ms > 0, cache_hit_checked: tokens.cache_read_tokens != null && tokens.input_tokens > 0,

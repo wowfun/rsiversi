@@ -18,10 +18,13 @@ export interface SubagentCatalog {
 export interface SessionPanelDetails {
   runningTurns?: number;
   subagents?: SubagentCatalog;
-  mcpServersTotal?: number;
-  mcpServersReady?: number;
-  mcpToolsCount?: number;
 }
+
+export type McpSummary = {
+  total: number;
+  ready: number;
+  tools: number;
+};
 
 export interface Job {
   id: string;

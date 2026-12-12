@@ -801,6 +801,20 @@ window.__E2E__ = {
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
+      const toggle = touchPage.locator('[data-action=toggle-session-panel]');
+      await toggle.tap();
+      const folder = touchPage.locator('[data-action=session-details]');
+      await folder.tap();
+      const disclosure = touchPage.locator('[data-session-panel][data-mode=overlay]');
+      const controls = disclosure.locator('button:is([data-action], [data-fold-mode])');
+      const targets = await controls.evaluateAll(buttons => buttons.map(el => {
+        const {width, height} = el.getBoundingClientRect();
+        return width >= 44 && height >= 44;
+      }));
+      assert.deepEqual(targets, Array(6).fill(true));
+      if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-details-touch-'+locale+'.png')});
+      await disclosure.locator('[data-action=close-session-panel]').tap();
+      await disclosure.waitFor({state:'hidden'});
       await checkAnswerActions(touchPage, locale, true);
       await checkPlugins(touchPage, locale, true);
       await touchPage.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
@@ -3777,7 +3791,16 @@ async function checkWorkDetails(page, locale) {
       });
       assert.ok(hit, 'compact launch controls remain aligned, separate and clickable at '+width);
     }
-    if (!initiallyOpen) await panel.click();
+    const mcpReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>
+      path.endsWith('/mcp-configuration/status/1/read')).length);
+    const before = await mcpReads();
+    if (await panel.getAttribute('aria-expanded') === 'false') await panel.click();
+    const details = page.locator('[data-action=session-details]');
+    assert.equal(await details.getAttribute('aria-expanded'), 'false');
+    assert.equal(await mcpReads(), before);
+    await details.press('Enter');
+    assert.equal(await details.getAttribute('aria-expanded'), 'true');
+    assert.equal(await mcpReads(), before + 1);
     const fold = page.locator('[data-action=toggle-turn-fold]');
     await button('detailed').waitFor();
     assert.equal(await button('detailed').getAttribute('aria-pressed'), 'true');

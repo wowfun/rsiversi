@@ -2007,6 +2007,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-input:focus-visible,
 .rsi-composer-icon:focus-visible,
 .rsi-permission-option:focus-visible,
+.rsi-session-folder:focus-visible,
 .rsi-fold-mode-btn:focus-visible,
 .rsi-select:focus-visible,
 .rsi-btn:focus-visible,
@@ -4231,25 +4232,26 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-session-panel {
   position: absolute;
   top: 12px;
-  right: 12px;
+  right: 8px;
   max-height: calc(100% - 24px);
   overscroll-behavior: contain;
-  width: 320px;
+  width: 300px;
   max-width: calc(100% - 24px);
   z-index: 12;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 14px;
+  padding: 6px 8px;
   overflow-y: auto;
   border: 1px solid var(--rsi-border);
   border-radius: 14px;
   background: var(--rsi-surface);
   color: var(--rsi-text);
-  box-shadow: 0 8px 24px #0002;
+  box-shadow: 0 2px 6px #0000000d;
 }
 .rsi-session-panel[hidden] { display: none; }
 .rsi-session-panel[data-mode="overlay"] {
+  right: 12px;
   width: 280px;
   z-index: 18;
   box-shadow: 0 12px 32px #0004;
@@ -4260,10 +4262,69 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   justify-content: space-between;
   gap: 8px;
 }
-.rsi-session-panel-title {
+.rsi-session-panel-head h2 {
   margin: 0;
-  font-size: 0.95rem;
-  font-weight: 600;
+  padding-inline: 6px;
+  color: var(--rsi-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.rsi-session-panel-head .rsi-btn-ghost {
+  padding: 0;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  color: var(--rsi-text-muted);
+}
+.rsi-session-folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  text-align: start;
+}
+.rsi-session-panel-head button:hover,
+.rsi-session-folder:hover { background: var(--rsi-surface-muted); }
+.rsi-session-folder span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rsi-session-folder span:first-of-type {
+  flex-shrink: 0;
+  max-width: 70%;
+}
+.rsi-session-folder span + span {
+  color: var(--rsi-text-muted);
+  font-size: 12px;
+}
+.rsi-session-folder .rsi-icon { flex: none; }
+.rsi-session-folder .rsi-icon:last-child {
+  margin-inline-start: auto;
+  color: var(--rsi-text-muted);
+}
+.rsi-session-folder[aria-expanded=true] .rsi-icon:last-child { transform: rotate(180deg); }
+.rsi-session-details:not([hidden]),
+.rsi-session-info {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rsi-session-details { padding: 8px 6px; }
+@media (pointer: coarse) {
+  .rsi-session-panel-head .rsi-btn-ghost { width: 44px; height: 44px; }
+  .rsi-session-folder,
+  .rsi-session-details .rsi-fold-mode-btn { min-height: 44px; }
 }
 .rsi-session-panel-section {
   display: flex;

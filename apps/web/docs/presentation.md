@@ -1008,18 +1008,21 @@ hit uses cache-read tokens as a fraction of inclusive input. Neither ratio
 appears with a zero denominator. Missing or partial usage never appears as
 zero or as an exact total. The context meter is independent of this setting.
 
-Active Chat sessions also expose a topbar `SessionPanel` toggle
-(`[data-action="toggle-session-panel"]`) that opens an aside panel displaying
-**Environment** (working directory, `Local machine` vs `SSH` target, and active
-sandbox/permission preset), **Tools & MCP** summary, **Context usage meter**
-(`14x14` SVG occupancy ring, token ratio, and breakdown, mirrored as a compact
-pill in the composer when metrics exist), quick **Work details** folding
-controls, and activity counts. The composer meter refreshes when the selected
+Active Chat sessions expose a topbar `SessionPanel` toggle
+(`[data-action="toggle-session-panel"]`). The panel initially shows the working
+folder, any SSH target, current activity and shared tasks. The folder button
+opens session details with the execution target, current permission preset,
+context usage, Tools & MCP and Work details controls. The composer context
+meter also opens these details. The disclosure closes with the panel or a
+change of session. Its state is local to the view.
+
+The composer meter refreshes when the selected
 session reports a completed turn, including one delivered in its initial
 history page. A partial metrics scan is marked as incomplete. It cannot
 replace a current reading with a partial total. Opening the panel reads
-descendant activity and MCP status independently. It never repeats or interrupts
-the meter read. These details refresh on completed turns while the panel is open.
+descendant activity. Only expanding details requests MCP status. Neither
+action repeats or interrupts the meter read. Completed turns refresh each
+visible section independently. Closing details cancels its status read.
 Streaming text and width changes within
 the same layout preserve mounted panel controls, scroll and keyboard focus.
 Cached input uses the model's reported cache-read count. A ready MCP server

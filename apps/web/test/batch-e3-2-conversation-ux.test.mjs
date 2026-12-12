@@ -681,7 +681,40 @@ test("reading-width #6: reopen persistence, blank/trajectory exclusion, and whee
 // 2. SessionPanel & Context Usage Meter
 // =========================================================================
 
-test("SessionPanel: docked vs overlay mode, environment/context/tools/fold controls, zero-write boot", () => {
+test("SessionPanel: details cancel pending MCP reads across sessions and dismissals", async () => {
+  setLocale("en");
+  const { doc } = createFakeDoc();
+  const requests = [];
+  const panel = createSessionPanel({
+    doc, storage:null,
+    readMcpSummary: signal => new Promise(resolve => requests.push({signal, resolve})),
+  });
+  const select = sessionId => panel.update({
+    sessionId, viewMode:"chat", cwd:"/repo", location:{kind:"local"}, activeSessionRunning:false,
+    foldMode:"standard", workspacePluginCount:0, telemetry:null,
+  }, 1400, 760);
+  const toggle = () => panel.panel.querySelector('[data-action="session-details"]').click();
+  select("first");
+  toggle();
+  select("next");
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(panel.panel.querySelector("[data-mcp-summary]"), null);
+  toggle();
+  requests[1].resolve(null);
+  await Promise.resolve();
+  requests[0].resolve({total:1, ready:1, tools:3});
+  await Promise.resolve();
+  assert.equal(panel.panel.querySelector("[data-mcp-summary]").textContent, "MCP status unavailable");
+  panel.refreshTools();
+  toggle();
+  assert.equal(requests[2].signal.aborted, true);
+  requests[2].resolve({total:0, ready:0, tools:0});
+  await Promise.resolve();
+  assert.equal(panel.panel.querySelector("[data-mcp-summary]"), null);
+  panel.dispose();
+});
+
+test("SessionPanel: docked vs overlay mode, environment/context/tools/fold controls, zero-write boot", async () => {
   setLocale("en");
   assert.equal(formatTokenCount(850), "850");
   assert.equal(formatTokenCount(12_400), "12.4K");
@@ -693,6 +726,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   const insets = [];
   const foldModes = [];
   let openedCount = 0;
+  const mcpReads = [];
 
   const panel = createSessionPanel({
     doc,
@@ -700,6 +734,10 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
     onSelectFoldMode: m => foldModes.push(m),
     onEndInsetChange: px => insets.push(px),
     onOpenRequest: () => { openedCount += 1; },
+    readMcpSummary: async signal => {
+      mcpReads.push(signal);
+      return mcpReads.length === 1 ? {total:0, ready:0, tools:0} : {total:2, ready:2, tools:7};
+    },
   });
   doc.body.append(panel.toggleButton, panel.panel, panel.contextMeterPill);
   assert.equal(storage.writes.length, 0);
@@ -719,16 +757,25 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
       tokens: {input_tokens: 50_000, output_tokens: 14_000},
     },
     details: {
-      mcpServersTotal: 2,
-      mcpServersReady: 2,
-      mcpToolsCount: 7,
       runningTurns: 1,
       subagents: {byParent: new Map([["sess_1", [{sessionId: "child", taskName: "Review", status: "running"}]]]), activeCount: 1},
     },
   };
   panel.update({...viewData, telemetry: null, details: undefined}, 1400, 760);
   assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]'), null);
-  panel.update({...viewData, details: {mcpServersTotal: 0}}, 1400, 760);
+  panel.update(viewData, 1400, 760);
+  const details = panel.panel.querySelector('[data-action="session-details"]');
+  assert.ok(details);
+  assert.equal(details.getAttribute('aria-expanded'), 'false');
+  assert.match(details.textContent, /rsiversi/);
+  assert.match(details.textContent, /SSH devbox/);
+  assert.equal(panel.panel.querySelector('[data-panel-section="context"]'), null);
+  panel.refreshTools();
+  assert.equal(mcpReads.length, 0);
+  details.click();
+  await Promise.resolve();
+  assert.equal(mcpReads.length, 1);
+  assert.equal(details.getAttribute('aria-expanded'), 'true');
   assert.equal(panel.panel.querySelector('[data-mcp-summary="true"]').textContent, "No MCP servers configured");
   panel.update(viewData, 1400, 760);
   assert.equal(panel.getLayoutMode(), "docked");
@@ -743,6 +790,12 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(panel.getLayoutMode(), "docked");
   assert.equal(storage.getItem(SESSION_PANEL_PINNED_KEY), null);
   assert.equal(insets.at(-1), 348);
+  assert.equal(panel.panel.querySelector('[data-panel-section="context"]'), null);
+  assert.equal(mcpReads.length, 1);
+  panel.contextMeterPill.click();
+  await Promise.resolve();
+  assert.equal(mcpReads.length, 2);
+  assert.equal(panel.contextMeterPill.getAttribute('aria-expanded'), 'true');
   assert.match(panel.panel.textContent, /SSH devbox/);
   assert.match(panel.panel.textContent, /~64K \/ 128K \(50%\)/);
   assert.match(panel.panel.textContent, /2\/2 MCP servers ready \(7 tools\)/);
@@ -763,6 +816,12 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.ok(verboseBtn);
   verboseBtn.click();
   assert.deepEqual(foldModes, ["verbose"]);
+  verboseBtn.focus();
+  panel.update({...viewData, foldMode:"verbose", telemetry:{ ...viewData.telemetry, contextUsedTokens:32_000 }}, 1350, 740);
+  assert.ok(verboseBtn.isConnected && doc.activeElement === verboseBtn);
+  assert.equal(verboseBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(panel.panel.querySelector("[data-context-percent]").dataset.contextPercent, "25");
+  assert.equal(mcpReads.length, 2);
 
   const writesBeforeOverlay = storage.writes.length;
   panel.update(viewData, 1000, 760);
@@ -1494,8 +1553,10 @@ test("session telemetry reads the host's model usage, descendant activity and re
     subagents: {byParent: new Map([
       ["c", [{sessionId: "a", taskName: "Build", status: "running"}]],
       ["selected", [{sessionId: "b", taskName: "Review", status: "waiting"}, {sessionId: "c", taskName: "Idle", status: "idle"}]],
-    ]), activeCount: 2}, mcpServersTotal: 2, mcpServersReady: 1, mcpToolsCount: 1,
+    ]), activeCount: 2},
   });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await controller.readMcpSummary(signal), {total:2, ready:1, tools:1});
   assert.equal(calls.length, 2);
   assert.ok(calls.every(path => !path.includes("/metrics/")));
 });

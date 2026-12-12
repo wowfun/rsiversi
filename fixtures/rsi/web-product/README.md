@@ -81,7 +81,7 @@ isolated temporary Service Host homes in Chromium.
 - The opt-in `live-session-panel.mjs` scenario sends one arithmetic question
   through the composer, checks the settled answer, and reopens that same
   conversation after restarting the Host. It checks docked and narrow overlay
-  presentation, keyboard dismissal and the stored docking preference, and
+  presentation, the folder and meter disclosures, keyboard dismissal and the stored docking preference, and
   saves both views. The meter, Turn and Session token details, output speed
   and cache ratio must agree with the public metrics after settlement and
   after restart. The standard Linux and Windows Hosts must publish MCP status and the summary
