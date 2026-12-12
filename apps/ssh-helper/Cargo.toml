@@ -26,8 +26,6 @@ rsi-lsp = { path = "../../crates/rsi-lsp/core" }
 rsi-meta = { path = "../../crates/rsi-meta/core" }
 rsi-files = { path = "../../crates/rsi-files/core" }
 rsi-files-protocol = { path = "../../crates/rsi-files/protocol" }
-rsi-agent-session-protocol = { path = "../../crates/rsi-agent/session-protocol" }
-rsi-ai-protocol = { path = "../../crates/rsi-ai/protocol" }
 rsi-execution = { path = "../../crates/rsi-execution/core" }
 tokio-util.workspace = true
 serde_json.workspace = true

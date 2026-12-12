@@ -7,7 +7,8 @@ slash paths and colon-connected locators are excluded from Agent mentions.
 Explicit skill discovery and body reads use the same precedence and
 identity validation as before-step snapshots. Human discovery and preview
 require user-invocable; the skill_read Tool requires model-invocable and derives
-its Header from AgentCallerAuthority. These independent flags apply equally to
+its execution coordinates from AgentCallerAuthority. Snapshots and previews
+take those coordinates and the selected execution lease. These independent flags apply equally to
 user and project roots. The read operation does not generate invocation Facts.
 All filesystem work shares the snapshot owner's admission and lifetime.
 

@@ -1,4 +1,3 @@
-use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings, SessionHeader, SessionId};
 use rsi_agent_workspace_context::{
     LocalWorkspaceContext, SkillAudience, TargetWorkspaceContext, WorkspaceContext,
     WorkspaceContextConfig, WorkspaceContextError, WorkspaceSkillRequests,
@@ -23,23 +22,6 @@ impl ExecutionAdmission for Gate {
         }
         Ok(ExecutionOperation::new(()))
     }
-}
-fn header(coordinates: ExecutionCoordinates) -> SessionHeader {
-    SessionHeader::new(
-        SessionId::new("context-fixture").unwrap(),
-        1,
-        coordinates,
-        AgentPresetId::new("fixture").unwrap(),
-        FrozenAgentSettings::new(
-            "fixture",
-            "system",
-            rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
-            rsi_sandbox::SandboxMode::ReadOnly,
-            false,
-        )
-        .unwrap(),
-    )
-    .unwrap()
 }
 fn skill(root: &Path, body: &str) {
     fs::create_dir_all(root).unwrap();
@@ -97,21 +79,16 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
     let gate = Arc::new(Gate::default());
     let execution = provider.lease(gate.clone()).unwrap();
     let canonical = client.canonicalize(cwd.to_str().unwrap()).await.unwrap();
-    let remote_header = header(
-        ExecutionCoordinates::new(ExecutionLocation::Ssh { target }, canonical.clone()).unwrap(),
-    );
-    let local_header =
-        header(ExecutionCoordinates::new(ExecutionLocation::Local, canonical).unwrap());
+    let remote =
+        ExecutionCoordinates::new(ExecutionLocation::Ssh { target }, canonical.clone()).unwrap();
+    let local = ExecutionCoordinates::new(ExecutionLocation::Local, canonical).unwrap();
     let native = LocalWorkspaceContext::new(config.clone()).unwrap();
     let source = TargetWorkspaceContext::new(config).unwrap();
     let mut requests = WorkspaceSkillRequests::default();
     requests.push_text("$guide").unwrap();
-    let expected = native
-        .snapshot(&local_header, None, &requests)
-        .await
-        .unwrap();
+    let expected = native.snapshot(&local, None, &requests).await.unwrap();
     let actual = source
-        .snapshot(&remote_header, Some(&execution), &requests)
+        .snapshot(&remote, Some(&execution), &requests)
         .await
         .unwrap();
     assert!(actual.complete, "{:?}", actual.diagnostic);
@@ -126,7 +103,7 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
     assert!(actual.invocations[0].text.contains("Target winning skill"));
     let preview = source
         .skills(
-            &remote_header,
+            &remote,
             Some(&execution),
             Some("guide"),
             SkillAudience::Human,
@@ -138,7 +115,7 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
         preview,
         native
             .skills(
-                &local_header,
+                &local,
                 None,
                 Some("guide"),
                 SkillAudience::Human,
@@ -149,7 +126,7 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
     );
     let agents = source
         .agents(
-            &remote_header,
+            &remote,
             Some(&execution),
             Some("review"),
             &BTreeSet::new(),
@@ -164,7 +141,7 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
     fs::write(cwd.join("AGENTS.md"), "Fresh target instructions").unwrap();
     assert!(
         source
-            .snapshot(&remote_header, Some(&execution), &requests)
+            .snapshot(&remote, Some(&execution), &requests)
             .await
             .unwrap()
             .instructions
@@ -174,7 +151,7 @@ pub async fn verify(client: &ProcessConnection, workspace: &Path) {
     gate.0.cancel();
     assert_eq!(
         source
-            .snapshot(&remote_header, Some(&execution), &requests)
+            .snapshot(&remote, Some(&execution), &requests)
             .await
             .unwrap_err(),
         WorkspaceContextError::Closed

@@ -223,7 +223,7 @@ for raw in sys.stdin.buffer:").replace("    if method is None:", "    if request
             enabled: true,
             tools: vec!["echo".into()],
             resource_templates: false,
-            transport: TransportConfig::SshStdio {
+            transport: TransportConfig::SshStdio(rsi_mcp::SshStdio {
                 target: target.clone(),
                 command: "python3".into(),
                 arguments: vec![
@@ -244,7 +244,7 @@ for raw in sys.stdin.buffer:").replace("    if method is None:", "    if request
                     },
                 )]
                 .into(),
-            },
+            }),
         }],
     }
 }

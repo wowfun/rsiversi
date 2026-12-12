@@ -129,7 +129,7 @@ pub trait WorkspaceContext: fmt::Debug + Send + Sync + 'static {
         audience: SkillAudience,
         cancellation: CancellationToken,
     ) -> Result<rsi_agent_session_protocol::SessionResourceValue, WorkspaceContextError>;
-    /// Reads one complete bounded snapshot for the exact Header and selected skill names.
+    /// Reads a bounded snapshot for these execution coordinates and selected skills.
     async fn snapshot(
         &self,
         coordinates: &ExecutionCoordinates,
