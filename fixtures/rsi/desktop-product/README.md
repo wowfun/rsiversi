@@ -4,6 +4,12 @@ The optional `--idle-memory` scenario samples the mounted, empty native workbenc
 with its workspace selected. It records the application and its descendant
 WebView processes together with the separate resident Host. The fixture records
 five Linux PSS or Windows private working set observations at 500 ms intervals.
+The optional `--active-memory` scenario uses an isolated workspace, one settled
+turn and a second reply held open by the fixture provider. The native window
+opens the text preview, verifies its contents and samples while the reply is
+still visible as streaming. It then releases the provider and observes settlement.
+The provider must observe the two corpus prompts in order exactly once.
+Ancillary requests such as generated titles do not count as conversation turns.
 
 The Python fixtures require Python 3.11 or newer.
 The complete helper suite needs `PYTHONUTF8=1`, an absolute `RSI_TEST_NODE`

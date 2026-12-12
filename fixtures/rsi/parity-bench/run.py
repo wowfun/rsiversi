@@ -54,8 +54,8 @@ def measure(name, directory, reference, binary, assets, captures):
         module, options["browser_operations"] = "cold_workflow", True
     elif name == "active-web-memory":
         module, options["active_memory"] = "cold_workflow", True
-    elif name == "idle-desktop-memory":
-        module = "desktop_memory"
+    elif name in ("idle-desktop-memory", "active-desktop-memory"):
+        module, options["active"] = "desktop_memory", name == "active-desktop-memory"
     elif name == "shell":
         module = "process_family"
     else:

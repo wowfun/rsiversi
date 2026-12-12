@@ -59,8 +59,7 @@ class SuiteTest(unittest.TestCase):
             self.assertEqual(output, Path("captures", name))
             captures.append(output)
             return complete_case(name, output)
-        with patch("suite.SHELL_SURFACES", REQUIRED_SURFACES), patch(
-                "suite.WORKLOADS", tuple(dict.fromkeys((*WORKLOADS, *MEMORY_CASES.values())))):
+        with patch("suite.SHELL_SURFACES", REQUIRED_SURFACES):
             report = run_all(measure, Path("captures"))
         self.assertEqual(len(set(captures)), len(captures))
         self.assertEqual(len(report["ceremony"]), 9)
@@ -69,7 +68,8 @@ class SuiteTest(unittest.TestCase):
         self.assertTrue(report["passed"])
 
     def test_unmeasured_desktop_or_partial_family_cannot_pass_from_a_child_status(self):
-        with patch("suite.SHELL_SURFACES", REQUIRED_SURFACES):
+        without_desktop = tuple(case for case in WORKLOADS if case != "active-desktop-memory")
+        with patch("suite.SHELL_SURFACES", REQUIRED_SURFACES), patch("suite.WORKLOADS", without_desktop):
             report = run_all(complete_case, None)
         self.assertEqual(report["process_families"]["desktop_active"]["status"], "untested")
         self.assertFalse(report["passed"])

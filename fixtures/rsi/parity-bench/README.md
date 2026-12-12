@@ -78,8 +78,14 @@ idle and active whole-family results for Web and Desktop.
 `--idle-desktop-memory` opens the native WebKitGTK or WebView2 desktop and the
 reference Electron development project with its prepared primary runtime. Both
 show the selected default workspace and an empty composer at the same viewport,
-language and display density. The sampler includes the resident Host in both
+language, resolved color scheme and display density. The reference starts with
+the matching appearance preference in its isolated Host configuration. The sampler includes the resident Host in both
 families. Supply sibling core and desktop executables from the same build.
+`--active-desktop-memory` measures those same families during the active Web
+workload. Both windows must display the seed answer, second streaming reply and
+identical file contents. Each provider must receive the seed and held prompts
+in order exactly once. The report keeps each viewport, locale, renderer and
+five samples. The fixture releases the reply after sampling and checks settlement.
 
 Use `--shell-visual --binary PATH --assets DIRECTORY` with Python Pillow to
 compare the idle workbench in both products. The runner captures English and

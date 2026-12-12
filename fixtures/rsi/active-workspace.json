@@ -1,0 +1,9 @@
+{
+  "seed": "Storage corpus turn 42",
+  "answer": "The workspace keeps this conversation separate from the other pane.",
+  "prompt": "UI Goal hold for workspace preview",
+  "waiting": "Waiting for fixture release.",
+  "released": "Fixture released the model stream.",
+  "file": "workflow-preview.txt",
+  "contents": "Paired workflow preview text.\n"
+}

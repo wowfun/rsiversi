@@ -12,6 +12,9 @@ export async function configureReferenceWorkspace(home, options = {}) {
     '  config:',
     '    documentsDirectory: ' + JSON.stringify(join(home, 'Documents')),
   ];
+  if (options.theme) {
+    lines.push('- id: ui-theme', '  config:', '    preference: ' + JSON.stringify(options.theme));
+  }
   if (options.disableTitleLlm || options.enableHistorySearch) {
     lines.push('- id: session-title-llm', '  disabled: true');
   }

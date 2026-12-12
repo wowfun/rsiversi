@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 
+from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
 from diagnostics import record_failure, redact_evidence, run_cleanup
 from tasks import ProviderControl
@@ -30,7 +31,9 @@ parser.add_argument('--live-env-file', type=Path)
 parser.add_argument('--live-model')
 parser.add_argument('--window-close', action='store_true')
 parser.add_argument('--restart', action='store_true')
-parser.add_argument('--idle-memory', action='store_true')
+memory_mode = parser.add_mutually_exclusive_group()
+memory_mode.add_argument('--idle-memory', action='store_true')
+memory_mode.add_argument('--active-memory', action='store_true')
 parser.add_argument('--host-loss', action='store_true')
 parser.add_argument('--reload', action='store_true')
 parser.add_argument('--automation-fixture', type=Path)
@@ -82,6 +85,7 @@ secret = read_deepseek_key(args.live_env_file) if args.live_env_file else None
 limits = live_limits() if args.live_env_file else None
 args.report.mkdir(parents=True, exist_ok=False)
 requests = []
+active_workspace = ActiveWorkspace() if args.active_memory else None
 task_provider = ProviderControl()
 
 
@@ -96,6 +100,9 @@ class Provider(BaseHTTPRequestHandler):
             return
         body = json.loads(self.rfile.read(size))
         requests.append({'model': body.get('model'), 'messages': len(body.get('messages', []))})
+        if active_workspace:
+            active_workspace.respond(self, body)
+            return
         if args.queue:
             from provider_input import current_input
             messages = body.get('messages', [])
@@ -166,7 +173,7 @@ for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_
     env[key] = str(path.resolve())
 runtime_directory = tempfile.TemporaryDirectory(prefix='rsi-desktop-', dir='/tmp')
 env['XDG_RUNTIME_DIR'] = runtime_directory.name
-if args.idle_memory:
+if args.idle_memory or active_workspace:
     (Path(env['HOME']) / 'Documents').mkdir()
     (Path(env['XDG_CONFIG_HOME']) / 'user-dirs.dirs').write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n')
 config = Path(env['XDG_CONFIG_HOME']) / 'rsiversi'
@@ -428,19 +435,55 @@ try:
         raise SystemExit(0)
 
     wait_workbench()
-    if args.idle_memory:
+    if args.idle_memory or active_workspace:
         from process_memory import find_child, sample_family
         selected = until(lambda: script("""
             const composer = document.querySelector('textarea[name="prompt"]');
             const option = document.querySelector('[data-action="select-blank-workspace"] option:checked');
             return composer?.checkVisibility() && option?.value ? option.textContent.trim() : null;
         """))
+        mode = 'active' if active_workspace else 'idle'
+        if active_workspace:
+            case = active_workspace.case
+            active_workspace.prepare(Path(env['HOME']) / 'Documents/RSIversi/default-workspace')
+
+            def send(text):
+                enter('textarea[name="prompt"]', text)
+                click('[data-action="send-prompt"]')
+
+            def shown(text):
+                return script("return [...document.querySelectorAll('.rsi-entry-assistant')].some(e => e.textContent.includes(arguments[0]))", [text])
+
+            def streaming():
+                return script("return !!document.querySelector('[data-action=stop-turn]')?.checkVisibility()")
+
+            send(case['seed'])
+            until(lambda: shown(case['answer']) and not streaming())
+            send(case['prompt'])
+            until(lambda: shown(case['waiting']) and streaming())
+            click('[data-action="conversation-actions"]')
+            click('.rsi-topbar :popover-open [data-dock-tab="files"]')
+            until(lambda: script("""const b = [...document.querySelectorAll('.rsi-file-preview button[value]')]
+                .find(el => el.textContent.trim() === arguments[0]); if (b) b.click(); return !!b;""", [case['file']]))
+            frame = until(lambda: script("return document.querySelector('.rsi-file-preview iframe')"))
+            call('POST', root + '/frame', {'id': frame})
+            try:
+                until(lambda: script("return document.querySelector('pre')?.textContent") == case['contents'])
+            finally:
+                call('POST', root + '/frame', {'id': None})
         desktop_pid = find_child(process.pid, str(args.binary.resolve()))
         samples = sample_family([desktop_pid, daemon.pid], desktop_pid)
-        view = script('return {width:innerWidth,height:innerHeight,density:devicePixelRatio,locale:document.documentElement.lang}')
-        screenshot('idle-desktop.png')
-        (args.report / 'idle-family.json').write_text(json.dumps({
+        view = script('return {width:innerWidth,height:innerHeight,density:devicePixelRatio,locale:document.documentElement.lang,theme:document.documentElement.dataset.theme}')
+        screenshot(f'{mode}-desktop.png')
+        if active_workspace:
+            assert streaming() and shown(case['waiting'])
+            assert script("return document.querySelectorAll('.rsi-session-item[data-session-id]').length") == 1
+            active_workspace.release.set()
+            until(lambda: shown(case['released']) and not streaming())
+            active_workspace.verify_turns()
+        (args.report / f'{mode}-family.json').write_text(json.dumps({
             'renderer': 'WebKitGTK', 'workspace': selected, 'view': view, 'memory_samples': samples,
+            **({'active_workspace': case} if active_workspace else {}),
         }, indent=2))
         request_document_close()
         raise SystemExit(0)
@@ -769,6 +812,8 @@ finally:
                 daemon.kill()
                 daemon.wait(timeout=10)
                 raise
+    if active_workspace:
+        active_workspace.release.set()
     run_cleanup(
         [
             ('task provider', task_provider.close),

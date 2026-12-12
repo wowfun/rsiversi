@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
@@ -18,11 +18,7 @@ import { browserPid, pageHeapBytes, workbenchPageOptions } from './browser-memor
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
 const native = product === 'native';
-const seed = 'Storage corpus turn 42';
-const savedAnswer = 'The workspace keeps this conversation separate from the other pane.';
-const prompt = 'UI Goal hold for workspace preview';
-const file = 'workflow-preview.txt';
-const contents = 'Paired workflow preview text.\n';
+const {seed, answer:savedAnswer, prompt, file, contents} = JSON.parse(await readFile(new URL('../active-workspace.json', import.meta.url)));
 const times = {};
 const operations = process.argv.includes('--browser-operations') ? {} : null;
 const measuringMemory = process.argv.includes('--active-web-memory');

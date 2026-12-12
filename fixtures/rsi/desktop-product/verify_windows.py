@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 
+from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
 from diagnostics import record_failure, redact_evidence, run_cleanup
 from native_bridge_v10 import seed_windows_clipboard_image, start_windows_folder_dialog_watcher
@@ -46,7 +47,9 @@ def main():
     parser.add_argument('--live-env-file', type=Path)
     parser.add_argument('--live-model')
     parser.add_argument('--restart', action='store_true')
-    parser.add_argument('--idle-memory', action='store_true')
+    memory_mode = parser.add_mutually_exclusive_group()
+    memory_mode.add_argument('--idle-memory', action='store_true')
+    memory_mode.add_argument('--active-memory', action='store_true')
     parser.add_argument('--sandbox-slice', action='store_true')
     args = parser.parse_args()
 
@@ -57,15 +60,24 @@ def main():
     limits = live_limits() if args.live_env_file else None
     args.report.mkdir(parents=True, exist_ok=False)
     requests = []
+    active_workspace = ActiveWorkspace() if args.active_memory else None
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass
 
         def do_POST(self):
+            if active_workspace and self.path == '/fixture/release':
+                active_workspace.release.set()
+                self.send_response(204)
+                self.end_headers()
+                return
             size = int(self.headers.get('Content-Length', '0'))
             body = json.loads(self.rfile.read(size))
             requests.append({'model': body.get('model'), 'messages': len(body.get('messages', []))})
+            if active_workspace:
+                active_workspace.respond(self, body)
+                return
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.end_headers()
@@ -87,6 +99,9 @@ def main():
         p = (args.report / name).resolve()
         p.mkdir(parents=True, exist_ok=True)
         dirs[name] = p
+
+    if active_workspace:
+        active_workspace.prepare(dirs['workspace'])
 
     config = dirs['config'] / 'rsiversi'
     config.mkdir(parents=True, exist_ok=True)
@@ -237,7 +252,9 @@ def main():
             spec_path.write_text(json.dumps({
                 'mode': mode,
                 **({'browserPid': desktop_proc.pid, 'hostPid': daemon.pid, 'python': sys.executable}
-                   if mode == 'idle' else {}),
+                   if mode in ('idle', 'active') else {}),
+                **({'activeCase': active_workspace.case, 'releaseUrl': f'http://127.0.0.1:{provider.server_port}/fixture/release'}
+                   if mode == 'active' else {}),
                 'cdp': f'http://127.0.0.1:{cdp_port}',
                 'report': str(args.report.resolve()),
                 'workspace': str(dirs['workspace'].resolve()),
@@ -266,9 +283,12 @@ def main():
             return parsed
 
         phase = 'first-session'
-        if args.idle_memory:
-            first = run_desktop_session('idle')
-            (args.report / 'idle-family.json').write_text(json.dumps(first, indent=2))
+        if args.idle_memory or active_workspace:
+            mode = 'active' if active_workspace else 'idle'
+            first = run_desktop_session(mode)
+            if active_workspace:
+                active_workspace.verify_turns()
+            (args.report / f'{mode}-family.json').write_text(json.dumps(first, indent=2))
             return
         first = run_desktop_session('first')
         reopened = None
@@ -318,6 +338,8 @@ def main():
                     daemon.kill()
                     daemon.wait(timeout=10)
 
+        if active_workspace:
+            active_workspace.release.set()
         run_cleanup(
             [
                 ('desktop stop', stop_desktop),

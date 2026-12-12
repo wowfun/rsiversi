@@ -11,7 +11,7 @@ REQUIRED_SURFACES = (*SHELL_SURFACES, "conversation", "session-panel", "terminal
                      "agent-team", "deliverables", "remote-pairing", "plugins", "connectors")
 WORKLOADS = ("credential-matching", "shell", "session-storage", "conversation-open", "trajectory-switch",
              "cold-workflow", "terminal-throughput", "file-preview", "conversation-scale", "session-scale",
-             "browser-operations", "active-web-memory", "idle-desktop-memory")
+             "browser-operations", "active-web-memory", "idle-desktop-memory", "active-desktop-memory")
 MEMORY_CASES = {"web_idle": "shell", "web_active": "active-web-memory",
                 "desktop_idle": "idle-desktop-memory", "desktop_active": "active-desktop-memory"}
 LIFECYCLE_OWNERS = ("browser-operations", "browser-operations", "conversation-scale", "conversation-scale",
