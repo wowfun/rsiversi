@@ -2,14 +2,15 @@ use super::*;
 use rsi_agent_composition_protocol::{
     ContextContributor, ContributionCatalog, ContributionContext, ContributionError,
     ContributionInput, ContributionKind, ContributionOutput, ContributionRegistration,
-    ContributionResult, PostToolContributor, ToolPolicy, ToolPolicyDecision, ToolPolicyRequest,
+    ContributionResult, PostToolContributor, StepToolFilter, ToolPolicy, ToolPolicyDecision,
+    ToolPolicyRequest,
 };
 use rsi_agent_session_protocol::{ContributionId, InputMessageSource};
 use std::time::Duration;
 
 #[derive(Debug)]
 struct ToolSubset {
-    names: Vec<String>,
+    names: Option<Vec<String>>,
     sampled: AtomicUsize,
 }
 #[async_trait]
@@ -28,7 +29,10 @@ impl rsi_agent_composition_protocol::BeforeStepContributor for ToolSubset {
                 inputs: vec![ContributionInput::context("selected Tools")],
                 domains: vec![],
             },
-            tools: Some(self.names.clone()),
+            tools: Some(match &self.names {
+                Some(names) => StepToolFilter::only(context.tools, names.clone())?,
+                None => StepToolFilter::except(&["echo"]),
+            }),
             publications: vec![],
         })
     }
@@ -36,19 +40,35 @@ impl rsi_agent_composition_protocol::BeforeStepContributor for ToolSubset {
 
 #[tokio::test]
 async fn before_step_subset_is_durable_and_excludes_provider_hallucinated_tools() {
-    for names in [vec![], vec!["unregistered".to_owned()]] {
+    for (names, valid) in [
+        (vec![], true),
+        (vec!["echo"], true),
+        (vec!["unregistered"], false),
+        (vec!["echo", "echo"], false),
+    ] {
         let stack = BaseStack::activate().await;
         let subset = Arc::new(ToolSubset {
-            names: names.clone(),
+            names: Some(names.into_iter().map(str::to_owned).collect()),
+            sampled: AtomicUsize::new(0),
+        });
+        let exclude = Arc::new(ToolSubset {
+            names: None,
             sampled: AtomicUsize::new(0),
         });
         let callbacks = install(
             &stack,
-            vec![ContributionRegistration::new(
-                ContributionId::new("fixture.subset").unwrap(),
-                0,
-                ContributionKind::BeforeStep(subset.clone()),
-            )],
+            vec![
+                ContributionRegistration::new(
+                    ContributionId::new("fixture.subset").unwrap(),
+                    0,
+                    ContributionKind::BeforeStep(subset.clone()),
+                ),
+                ContributionRegistration::new(
+                    ContributionId::new("fixture.exclude").unwrap(),
+                    1,
+                    ContributionKind::BeforeStep(exclude.clone()),
+                ),
+            ],
         )
         .await;
         let calls = Arc::new(AtomicUsize::new(0));
@@ -79,7 +99,7 @@ async fn before_step_subset_is_durable_and_excludes_provider_hallucinated_tools(
         let executor = stack.activate_executor("subset-executor").await;
         let (submitted, outcome) = stack.submit_and_wait("use only selected Tools").await;
         assert!(
-            matches!(outcome, TurnOutcome::Failed { code, .. } if code == if names.is_empty() {"tool.not_admitted"} else {"contribution.failed"})
+            matches!(outcome, TurnOutcome::Failed { code, .. } if code == if valid {"tool.not_admitted"} else {"contribution.failed"})
         );
         assert_eq!(calls.load(Ordering::Acquire), 0);
         assert_eq!(subset.sampled.load(Ordering::Acquire), 1);
@@ -99,13 +119,14 @@ async fn before_step_subset_is_durable_and_excludes_provider_hallucinated_tools(
                 .iter()
                 .filter(|fact| matches!(fact.body(), SessionFactBody::StepPrepared { .. }))
                 .count(),
-            usize::from(names.is_empty())
+            usize::from(valid)
         );
         assert!(!facts.iter().any(|fact| matches!(
             fact.body(),
             SessionFactBody::ToolIntent { .. } | SessionFactBody::ToolStarted { .. }
         )));
-        if names.is_empty() {
+        if valid {
+            assert_eq!(exclude.sampled.load(Ordering::Acquire), 1);
             assert!(language.requests.lock().unwrap()[0].tools().is_empty());
         } else {
             assert_eq!(language.starts.load(Ordering::Acquire), 0);

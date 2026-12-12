@@ -143,7 +143,7 @@ impl BeforeStepContributor for AgentAdapter {
             }
             invalid(failure)
         })?;
-        let mut staged = match serde_json::from_value::<StepReply>(response).map_err(invalid)? {
+        let staged = match serde_json::from_value::<StepReply>(response).map_err(invalid)? {
             StepReply::Staged(staged) => staged,
             StepReply::Rejected { diagnostic } => {
                 if diagnostic.is_empty() || diagnostic.len() > 4096 {
@@ -156,22 +156,15 @@ impl BeforeStepContributor for AgentAdapter {
                 return Err(invalid(diagnostic));
             }
         };
-        staged.tools.sort();
+        let tools =
+            rsi_agent_composition_protocol::StepToolFilter::only(context.tools, staged.tools)?;
         if staged.operation_id != effect.as_str()
             || staged.expected_revision != revision.get()
             || !super::valid_operation_token(&staged.token)
-            || staged.tools.len() > context.tools.len()
-            || staged.tools.windows(2).any(|pair| pair[0] == pair[1])
-            || staged
-                .tools
-                .iter()
-                .any(|name| !context.tools.contains(name))
             || staged.instructions.len()
                 > rsi_agent_session_protocol::MAXIMUM_STEP_INSTRUCTION_BYTES
         {
-            return Err(invalid(
-                "staged Step identity, instructions or Tool subset mismatch",
-            ));
+            return Err(invalid("staged Step identity or instructions mismatch"));
         }
         let reads = super::bodies::Reads::new(self, &cancellation);
         let events = staged
@@ -225,7 +218,7 @@ impl BeforeStepContributor for AgentAdapter {
                 producer: context.producer.clone(),
                 step: context.captured.step_id.clone(),
                 instructions: staged.instructions.clone(),
-                tools: staged.tools.clone(),
+                tools: tools.clone(),
             },
             state: AtomicU8::new(0),
         });
@@ -240,7 +233,7 @@ impl BeforeStepContributor for AgentAdapter {
         Ok(BeforeStepOutput {
             decision: Some(decision),
             instructions: staged.instructions,
-            tools: Some(staged.tools),
+            tools: Some(tools),
             contribution: ContributionOutput {
                 inputs: vec![],
                 domains: vec![operation.prepared.proposal().clone()],
@@ -254,7 +247,7 @@ pub(super) fn verify_facts(
     producer: &rsi_agent_session_protocol::ContributionId,
     step: &rsi_agent_session_protocol::StepId,
     instructions: &str,
-    tools: &[String],
+    tools: &rsi_agent_composition_protocol::StepToolFilter,
     facts: &[Arc<rsi_agent_session_protocol::SessionFact>],
 ) -> ContributionResult<()> {
     use rsi_agent_session_protocol::SessionFactBody;
@@ -267,7 +260,7 @@ pub(super) fn verify_facts(
             ..
         } = fact.body()
         {
-            if step_id != step || names.iter().any(|name| tools.binary_search(name).is_err()) {
+            if step_id != step || names.iter().any(|name| !tools.admits(name)) {
                 return Err(invalid("Step selection differs from staged authority"));
             }
             if let Some(prompt) = prompt {
@@ -308,6 +301,8 @@ mod tests {
         let producer = ContributionId::new("fixture.instructions").unwrap();
         let step = StepId::new("step").unwrap();
         let tools = vec!["echo".to_owned()];
+        let filter =
+            rsi_agent_composition_protocol::StepToolFilter::only(&tools, tools.clone()).unwrap();
         let make = |step_id, names, instructions: Option<Vec<StepInstruction>>| {
             vec![Arc::new(
                 SessionFact::new(
@@ -327,11 +322,11 @@ mod tests {
             )]
         };
         let facts = make(step.clone(), tools.clone(), None);
-        assert!(verify_facts(&producer, &step, "current guidance", &tools, &facts).is_ok());
+        assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_ok());
         let facts = make(StepId::new("other-step").unwrap(), tools.clone(), None);
-        assert!(verify_facts(&producer, &step, "current guidance", &tools, &facts).is_err());
+        assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_err());
         let facts = make(step.clone(), vec!["other-tool".into()], None);
-        assert!(verify_facts(&producer, &step, "current guidance", &tools, &facts).is_err());
+        assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_err());
         let facts = make(
             step.clone(),
             tools.clone(),
@@ -340,8 +335,8 @@ mod tests {
                 text: "changed guidance".into(),
             }]),
         );
-        assert!(verify_facts(&producer, &step, "current guidance", &tools, &facts).is_err());
-        assert!(verify_facts(&producer, &step, "changed guidance", &tools, &facts).is_ok());
+        assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_err());
+        assert!(verify_facts(&producer, &step, "changed guidance", &filter, &facts).is_ok());
         let assembled = [Arc::new(
             SessionFact::new(
                 3,
@@ -362,11 +357,11 @@ mod tests {
             .unwrap(),
         )];
         assert!(
-            verify_facts(&producer, &step, "changed guidance", &tools, &assembled).is_err(),
+            verify_facts(&producer, &step, "changed guidance", &filter, &assembled).is_err(),
             "an extension receipt cannot certify native complete-prompt ownership"
         );
         let facts = make(step.clone(), tools.clone(), Some(vec![]));
-        assert!(verify_facts(&producer, &step, "", &tools, &facts).is_ok());
-        assert!(verify_facts(&producer, &step, "current guidance", &tools, &facts).is_err());
+        assert!(verify_facts(&producer, &step, "", &filter, &facts).is_ok());
+        assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_err());
     }
 }

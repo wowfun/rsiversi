@@ -375,12 +375,12 @@ impl Driver {
             composition
                 .tools()
                 .visit_definitions(&mut |definition| offered.push(definition.name().to_owned()));
-            offered.sort();
+            offered.sort_unstable();
         }
         let mut mutation = None;
         let mut batch = ContributionBatch::default();
         let mut request_id = None;
-        let mut selected: Option<std::collections::BTreeSet<String>> = None;
+        let mut filters = Vec::new();
         let mut publications = Vec::new();
         let mut instructions = if stage == ContributionStage::BeforeStep {
             composition
@@ -471,34 +471,8 @@ impl Driver {
                                         )
                                     })?;
                                 }
-                                if let Some(names) = output.tools {
-                                    if names.len() > offered.len()
-                                        || names
-                                            .iter()
-                                            .any(|name| offered.binary_search(name).is_err())
-                                    {
-                                        return Err(
-                                        rsi_agent_composition_protocol::ContributionError::Invalid(
-                                            "Tool subset contains an unregistered name".into(),
-                                        ),
-                                    );
-                                    }
-                                    let count = names.len();
-                                    let names: std::collections::BTreeSet<_> =
-                                        names.into_iter().collect();
-                                    if names.len() != count {
-                                        return Err(
-                                        rsi_agent_composition_protocol::ContributionError::Invalid(
-                                            "duplicate Tool subset name".into(),
-                                        ),
-                                    );
-                                    }
-                                    selected = Some(match selected.take() {
-                                        Some(previous) => {
-                                            previous.intersection(&names).cloned().collect()
-                                        }
-                                        None => names,
-                                    });
+                                if let Some(filter) = output.tools {
+                                    filters.push(filter);
                                 }
                                 Ok(output.contribution)
                             }
@@ -543,9 +517,9 @@ impl Driver {
             }
             request_id = Some(id);
         }
-        let selected = selected
-            .map(|names| names.into_iter().collect::<Vec<_>>())
-            .or_else(|| record_tools.then(|| offered.clone()));
+        if !filters.is_empty() {
+            offered.retain(|name| filters.iter().all(|filter| filter.admits(name)));
+        }
         let mut prompt = rsi_agent_session_protocol::StepPrompt::AppendToHeader {
             sections: instructions,
         };
@@ -568,7 +542,7 @@ impl Driver {
                     header: claim.header(), model: selection.expect("BeforeStep selection"),
                     scope: Some(scope), instructions: prompt.sections(),
                     external_sections,
-                    tools: selected.as_deref().unwrap_or(&offered), known_tools: &known_tools,
+                    tools: &offered, known_tools: &known_tools,
                 }, run.token.clone()).await?;
                 let prompt = rsi_agent_session_protocol::StepPrompt::assembled_attributed(
                     prepared.sections,
@@ -577,7 +551,7 @@ impl Driver {
                 prompt.validate().map_err(|error| rsi_agent_composition_protocol::ContributionError::Invalid(error.to_string()))?;
                 let mut ordered_names: Vec<_> = prepared.tool_order.iter().map(String::as_str).collect();
                 ordered_names.sort_unstable();
-                if !ordered_names.into_iter().eq(selected.as_ref().expect("native preparation records Tool authority").iter().map(String::as_str)) {
+                if !ordered_names.into_iter().eq(offered.iter().map(String::as_str)) {
                     return Err(rsi_agent_composition_protocol::ContributionError::Invalid("prompt Tool order differs from admitted names".into()));
                 }
                 let text = if prepared.runtime_context.is_empty() && previous_runtime.is_some() {
@@ -631,6 +605,7 @@ impl Driver {
                 proposals,
             ));
         }
+        let selected = record_tools.then_some(offered);
         let mut reject_input = false;
         let mut empty = false;
         let decision = if stage == ContributionStage::BeforeStep {

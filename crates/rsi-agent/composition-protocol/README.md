@@ -519,8 +519,12 @@ publishes the captured messages before those additions in the same Step commit.
 The contributor returns ordinary durable context
 inputs, typed domain proposals, retained publication observers and an optional
 Tool subset. One durable Step may contain multiple provider retry series.
-Any contributor can reject entry for the entire request series. The framework records one rejection with the stage outputs and terminates the Turn as blocked before application input preparation or provider dispatch. Multiple subsets intersect; unknown names and duplicates fail the
-whole stage before publication. Retries reuse the admitted set.
+Any contributor can reject entry for the entire request series. The framework records one rejection with the stage outputs and terminates the Turn as blocked before application input preparation or provider dispatch. Every contributor sees the same sorted name list. A positive selection
+checks membership and uniqueness once when staged. A native contributor
+can also exclude its static Tool names, including any absent from this
+preset. Executor applies all filters to the original list by intersection.
+No filter can introduce an absent Tool. An empty positive selection
+disables every Tool. Retries reuse the admitted set.
 
 Executor commits the complete stage, including `StepPrepared`, atomically
 with domain proposals before acknowledging staged process state. Observers share

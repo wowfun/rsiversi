@@ -142,9 +142,56 @@ pub struct BeforeStepContext<'a> {
     pub previous: Option<&'a rsi_agent_session_protocol::StepInputDecision>,
     /// Framework identity allocated before any process callback begins.
     pub request_id: &'a rsi_agent_session_protocol::DomainRequestId,
-    /// Complete admitted catalog names; a producer can only narrow this set.
+    /// Complete sorted catalog names. A producer can only narrow this set.
     pub tools: &'a [String],
 }
+/// A restriction on the frozen Tool list. Only the executor applies it.
+#[derive(Debug, Clone)]
+pub struct StepToolFilter(FilterNames);
+
+#[derive(Debug, Clone)]
+enum FilterNames {
+    Only(Arc<[String]>),
+    Except(&'static [&'static str]),
+}
+
+impl StepToolFilter {
+    /// Selects a subset of the sorted names offered to this callback.
+    ///
+    /// # Errors
+    /// Unknown or repeated names reject the staged output.
+    pub fn only(offered: &[String], mut names: Vec<String>) -> ContributionResult<Self> {
+        if names
+            .iter()
+            .any(|name| offered.binary_search(name).is_err())
+        {
+            return Err(ContributionError::Invalid(
+                "Tool subset contains an unregistered name".into(),
+            ));
+        }
+        names.sort_unstable();
+        if names.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(ContributionError::Invalid(
+                "duplicate Tool subset name".into(),
+            ));
+        }
+        Ok(Self(FilterNames::Only(names.into())))
+    }
+
+    /// Hides linked Tool names without copying the whole offered catalog.
+    pub const fn except(names: &'static [&'static str]) -> Self {
+        Self(FilterNames::Except(names))
+    }
+
+    /// Tests one already offered Tool against this restriction.
+    pub fn admits(&self, name: &str) -> bool {
+        match &self.0 {
+            FilterNames::Only(names) => names.binary_search_by(|n| n.as_str().cmp(name)).is_ok(),
+            FilterNames::Except(names) => !names.contains(&name),
+        }
+    }
+}
+
 /// One staged contribution to the complete atomic `BeforeStep` publication.
 #[derive(Debug, Default)]
 pub struct BeforeStepOutput {
@@ -156,8 +203,8 @@ pub struct BeforeStepOutput {
     pub contribution: ContributionOutput,
     /// Retained external resources awaiting the exact canonical receipt.
     pub publications: Vec<Publication>,
-    /// Optional subset of the captured names; an empty set disables all Tools.
-    pub tools: Option<Vec<String>>,
+    /// Optional restriction on this Step's captured Tools.
+    pub tools: Option<StepToolFilter>,
 }
 /// Staged preparation without ownership of Step acceptance or effect execution.
 #[async_trait]
@@ -280,5 +327,24 @@ impl ContributionContext {
         self.working_directory
             .as_deref()
             .unwrap_or_else(|| self.header.coordinates())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StepToolFilter;
+
+    #[test]
+    fn step_tool_filters_only_narrow_the_original_offer() {
+        let offered = ["create", "list", "read"].map(str::to_owned);
+        let subset = StepToolFilter::only(&offered, vec!["read".into(), "create".into()]).unwrap();
+        assert!(subset.admits("create"));
+        assert!(subset.admits("read"));
+        assert!(!subset.admits("list"));
+        assert!(StepToolFilter::only(&offered, vec!["list".into(), "list".into()]).is_err());
+        assert!(StepToolFilter::only(&offered, vec!["absent".into()]).is_err());
+        let except = StepToolFilter::except(&["create", "absent"]);
+        assert!(!except.admits("create"));
+        assert!(except.admits("list"));
     }
 }

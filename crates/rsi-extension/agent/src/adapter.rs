@@ -187,7 +187,7 @@ enum Expected {
         producer: rsi_agent_session_protocol::ContributionId,
         step: rsi_agent_session_protocol::StepId,
         instructions: String,
-        tools: Vec<String>,
+        tools: rsi_agent_composition_protocol::StepToolFilter,
     },
 }
 impl Pending {

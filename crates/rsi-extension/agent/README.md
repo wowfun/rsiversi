@@ -108,6 +108,9 @@ withdraws admission and cancels pending questions.
 
 BeforeStep uses the same retained journal and receipt protocol as Tool settlement.
 Its framework-assigned operation identity exists before the external call begins.
+The adapter validates the returned Tool selection against the offered catalog
+before resolving staged bodies. Its publication observer and the executor
+share the same immutable selection.
 The committed receipt identifies the selected Step and a Tool subset within the
 proposed set. Explicit instruction updates contain the producer's staged text;
 an omitted update relies on the executor's equality check against that Step's
