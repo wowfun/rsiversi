@@ -3,7 +3,10 @@ use rsi_workspace_protocol::{
     ExecutionLocation, WorkspaceCursor, WorkspaceId, WorkspaceName, WorkspaceOrderSeed,
     WorkspacePage, WorkspaceStatus,
 };
-use std::{path::Path, sync::atomic::AtomicUsize};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 #[derive(Debug)]
 struct FaultyRead {
@@ -142,7 +145,7 @@ async fn registry_read_failure_is_known_and_retry_does_not_duplicate_initializat
             .await
             .unwrap();
         std::fs::create_dir(root.join("Documents")).unwrap();
-        let mut owner = Arc::new(Owner {
+        let owner = Arc::new(Owner {
             documents: Some(root.join("Documents")),
             domain: domain.clone(),
             workspace: Arc::new(FaultyRead {
@@ -153,15 +156,15 @@ async fn registry_read_failure_is_known_and_retry_does_not_duplicate_initializat
             ingress: host.lookup_local::<WorkspaceIngressContract>().unwrap(),
             store: host.lookup_local::<SessionStoreContract>().unwrap(),
             access: host.lookup_local::<ConfigurationAccessContract>().unwrap(),
-            receipt: Arc::new(Mutex::new(None)),
-            closed: AtomicBool::new(false),
-            execution: rsi_meta::Execution::native(tokio::runtime::Handle::current()),
+            receipt: Mutex::new(None),
         });
         let failure = owner
             .clone()
             .initialize(CallOrigin::Local)
             .await
             .unwrap_err();
+        #[cfg(windows)]
+        let mut owner = owner;
         if fail_at == 3 {
             assert_eq!(failure, ApiError::OutcomeUnknown);
             assert_eq!(registry.list(None, 10).await.unwrap().records.len(), 1);
@@ -187,7 +190,14 @@ async fn registry_read_failure_is_known_and_retry_does_not_duplicate_initializat
             .unwrap()
             .unwrap()
             .unwrap();
-        Arc::get_mut(&mut owner).unwrap().receipt = Arc::new(Mutex::new(None));
+        let (first, second) = tokio::join!(
+            owner.clone().initialize(CallOrigin::Local),
+            owner.clone().initialize(CallOrigin::Local)
+        );
+        for result in [first, second] {
+            assert_eq!(result.unwrap().unwrap().as_ref(), Some(&one));
+        }
+        *owner.receipt.lock().await = None;
         let two = owner
             .initialize(CallOrigin::Local)
             .await

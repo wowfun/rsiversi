@@ -9,13 +9,7 @@ use rsi_workspace_protocol::{
     WorkspaceError, WorkspaceId, WorkspaceIngress, WorkspaceIngressContract, WorkspaceRecord,
     WorkspaceRegistry, WorkspaceRegistryContract,
 };
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 
 #[cfg(test)]
@@ -70,119 +64,99 @@ struct Owner {
     ingress: Arc<dyn WorkspaceIngress>,
     store: Arc<dyn SessionStore>,
     access: Arc<ConfigurationAccess>,
-    receipt: Arc<Mutex<Option<Arc<WorkspaceId>>>>,
-    closed: AtomicBool,
-    execution: rsi_meta::Execution,
+    receipt: Mutex<Option<Arc<WorkspaceId>>>,
 }
+
 impl Owner {
+    async fn has_sessions(&self) -> rsi_api_protocol::Result<bool> {
+        Ok(!self
+            .store
+            .list_sessions(None, 1)
+            .await
+            .map_err(read_failure)?
+            .sessions
+            .is_empty())
+    }
+
     async fn initialize(
         self: Arc<Self>,
         origin: CallOrigin,
     ) -> rsi_api_protocol::Result<std::result::Result<Option<WorkspaceRecord>, String>> {
-        let grant = self.access.admit(&origin)?;
-        let guard = self.receipt.clone().lock_owned().await;
-        if self.closed.load(Ordering::Acquire) {
-            return Err(ApiError::ShuttingDown);
-        }
-        let execution = self.execution.clone();
-        execution
-            .spawn(async move {
-                let (_grant, mut receipt) = (grant, guard);
-                let selected = self.ingress.scoped(origin);
-                if let Some(saved) = receipt.as_ref() {
-                    return match selected.get(saved).await {
-                        Ok(record)
-                            if record.coordinates.location()
-                                == &rsi_workspace_protocol::ExecutionLocation::Local =>
-                        {
-                            Ok(Ok(Some(record)))
-                        }
-                        Ok(_) => Err(read_failure("Default workspace must be local")),
-                        Err(WorkspaceError::Unknown(_)) => Ok(Ok(None)),
-                        Err(error) => Ok(Err(error.to_string())),
-                    };
-                }
-                let Some(documents) = self.documents.as_ref() else {
-                    return Ok(Ok(None));
-                };
-                let path = documents.join("RSIversi/default-workspace");
-                let existing = self.workspace.list(None, 2).await.map_err(read_failure)?;
-                let canonical = tokio::fs::canonicalize(&path)
-                    .await
-                    .ok()
-                    .map(rsi_workspace_protocol::canonical_native_path);
-                // A prior registration whose receipt was interrupted is recoverable by identity.
-                let candidate = existing
-                    .records
-                    .iter()
-                    .find(|record| {
-                        record.coordinates.location()
-                            == &rsi_workspace_protocol::ExecutionLocation::Local
-                            && canonical.as_deref()
-                                == Some(std::path::Path::new(record.coordinates.path()))
-                    })
-                    .cloned();
-                if candidate.is_none()
-                    && (!existing.records.is_empty()
-                        || !self
-                            .store
-                            .list_sessions(None, 1)
-                            .await
-                            .map_err(read_failure)?
-                            .sessions
-                            .is_empty())
+        let _grant = self.access.admit(&origin)?;
+        let selected = self.ingress.scoped(origin);
+        let mut receipt = self.receipt.lock().await;
+        if let Some(saved) = receipt.clone() {
+            drop(receipt);
+            return match selected.get(&saved).await {
+                Ok(record)
+                    if record.coordinates.location()
+                        == &rsi_workspace_protocol::ExecutionLocation::Local =>
                 {
-                    return Ok(Ok(None));
+                    Ok(Ok(Some(record)))
                 }
-                let record = if let Some(record) = candidate {
-                    record
-                } else {
-                    let directory = documents.clone();
-                    let created =
-                        tokio::task::spawn_blocking(move || create_default_directory(&directory))
-                            .await
-                            .map_err(|_| ApiError::OutcomeUnknown)?;
-                    if let Err(error) = created {
-                        return Ok(Err(format!(
-                            "Default workspace directory could not be opened: {}",
-                            error.kind()
-                        )));
-                    }
-                    // Recheck registry and history after filesystem work, before registration.
-                    if !self
-                        .workspace
-                        .list(None, 1)
-                        .await
-                        .map_err(read_failure)?
-                        .records
-                        .is_empty()
-                        || !self
-                            .store
-                            .list_sessions(None, 1)
-                            .await
-                            .map_err(read_failure)?
-                            .sessions
-                            .is_empty()
-                    {
-                        return Ok(Ok(None));
-                    }
-                    match selected.get_or_create(&path).await {
-                        Ok(record) => record,
-                        Err(error) => return Ok(Err(error.to_string())),
-                    }
-                };
-                *receipt = Some(
-                    self.domain
-                        .global::<WorkspaceId>()
-                        .map_err(read_failure)?
-                        .set(record.id.clone())
-                        .await
-                        .map_err(|_| ApiError::OutcomeUnknown)?,
-                );
-                Ok(Ok(Some(record)))
-            })
-            .await
-            .map_err(|_| ApiError::OutcomeUnknown)?
+                Ok(_) => Err(read_failure("Default workspace must be local")),
+                Err(WorkspaceError::Unknown(_)) => Ok(Ok(None)),
+                Err(error) => Ok(Err(error.to_string())),
+            };
+        }
+        let Some(documents) = &self.documents else {
+            return Ok(Ok(None));
+        };
+        let path = documents.join("RSIversi/default-workspace");
+        let existing = self.workspace.list(None, 2).await.map_err(read_failure)?;
+        let record = if existing.records.is_empty() {
+            if self.has_sessions().await? {
+                return Ok(Ok(None));
+            }
+            let directory = documents.clone();
+            let created = tokio::task::spawn_blocking(move || create_default_directory(&directory))
+                .await
+                .map_err(|_| ApiError::OutcomeUnknown)?;
+            if let Err(error) = created {
+                return Ok(Err(format!(
+                    "Default workspace directory could not be opened: {}",
+                    error.kind()
+                )));
+            }
+            // Registration and history can change while the directory is created.
+            if !self
+                .workspace
+                .list(None, 1)
+                .await
+                .map_err(read_failure)?
+                .records
+                .is_empty()
+                || self.has_sessions().await?
+            {
+                return Ok(Ok(None));
+            }
+            match selected.get_or_create(&path).await {
+                Ok(record) => record,
+                Err(error) => return Ok(Err(error.to_string())),
+            }
+        } else {
+            // Recover a prior registration interrupted before receipt publication.
+            let Ok(canonical) = tokio::fs::canonicalize(&path).await else {
+                return Ok(Ok(None));
+            };
+            let canonical = rsi_workspace_protocol::canonical_native_path(canonical);
+            let Some(record) = existing.records.into_iter().find(|record| {
+                record.coordinates.location() == &rsi_workspace_protocol::ExecutionLocation::Local
+                    && canonical == std::path::Path::new(record.coordinates.path())
+            }) else {
+                return Ok(Ok(None));
+            };
+            record
+        };
+        *receipt = Some(
+            self.domain
+                .global::<WorkspaceId>()
+                .map_err(read_failure)?
+                .set(record.id.clone())
+                .await
+                .map_err(|_| ApiError::OutcomeUnknown)?,
+        );
+        Ok(Ok(Some(record)))
     }
 }
 #[async_trait]
@@ -230,9 +204,7 @@ impl PluginFactory for Factory {
             ingress: plan.local::<WorkspaceIngressContract>()?,
             store: plan.local::<SessionStoreContract>()?,
             access: plan.local::<ConfigurationAccessContract>()?,
-            receipt: Arc::new(Mutex::new(receipt)),
-            closed: AtomicBool::new(false),
-            execution: plan.context().runtime().execution().clone(),
+            receipt: Mutex::new(receipt),
         });
         let service = owner.clone();
         let registration = plan
@@ -248,9 +220,7 @@ impl PluginFactory for Factory {
             "drain default workspace initialization",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(registration);
-                    owner.closed.store(true, Ordering::Release);
-                    let _settled = owner.receipt.lock().await;
+                    registration.close().await;
                     owner.domain.close().await;
                     Ok(())
                 })

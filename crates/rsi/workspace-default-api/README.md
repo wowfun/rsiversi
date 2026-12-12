@@ -14,8 +14,11 @@ The version-3 response contains the current registration when available, with
 its opaque registration ID. The ordinary
 client validates its coordinates and identity before exposing it to GUI code.
 The Service owner stores the opaque default registration ID in domain schema 3.
-Resolving that ID reads the current Local registration under caller admission. It
-retains admitted work through settlement, and never deletes directory contents.
+Resolving that ID reads the current Local registration under caller admission.
+Only first-use creation and receipt publication serialize. The registered
+mutation owns admitted work through settlement. Retirement drains that
+registration before closing the receipt domain. Removing a registration
+never deletes directory contents.
 Directory failure leaves initialization retryable. If registration succeeded
 before its receipt failed, retry resolves the native canonical directory identity to recognize that registration and completes
 the receipt instead of creating another directory or workspace.
