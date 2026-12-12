@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import threading
 import time
 
 
@@ -26,6 +25,27 @@ sys.stdout.write('READY\n')
 sys.stdout.flush()
 Gtk.main()
 """
+
+
+def prepare_sandbox(workspace, protocol):
+    (workspace / 'preview-slice.txt').write_text('Lazy preview slice verified.\n', encoding='utf-8', newline='\n')
+    plugin_dir = workspace / '.rsi' / 'plugins' / 'sandbox-probe'
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / 'plugin.json').write_text(
+        json.dumps({
+            'format_version': 1,
+            'id': 'sandbox-probe',
+            'title': 'Sandbox Probe',
+            'slot': 'right_dock_tab',
+            'kind': 'sandbox_esm',
+            'capabilities': ['prefill_prompt'],
+        }),
+        encoding='utf-8',
+    )
+    probe = Path(__file__).with_name('sandbox-probe.mjs').read_text(encoding='utf-8')
+    (plugin_dir / 'index.js').write_text(
+        'const BRIDGE_PROTOCOL = ' + json.dumps(protocol) + ';\n' + probe, encoding='utf-8', newline='\n',
+    )
 
 
 def _assert_png_2x2(payload):
@@ -229,116 +249,88 @@ def seed_windows_clipboard_image():
     )
 
 
-def start_windows_folder_dialog_watcher(pid, target_dir, stop_event):
-    """Watch for Win32 'Select workspace folder' dialogs owned by `pid`: cancel 1st, pick `target_dir` on 2nd."""
-    if sys.platform != 'win32':
-        return None
-    user32 = C.windll.user32
-    WM_CLOSE = 0x0010
-    WM_SETTEXT = 0x000C
-    WM_COMMAND = 0x0111
-    BM_CLICK = 0x00F5
-    IDOK = 1
-    IDCANCEL = 2
-    EN_CHANGE = 0x0300
+def choose_windows_dialog(pid, kind, destination=None):
+    """Cancel or choose a path in one native dialog owned by the fixture window."""
+    title = {'folder': 'Select workspace folder', 'export': 'Export session'}[kind]
+    user = C.windll.user32
+    enum_callback = C.WINFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p)
+    WM_COMMAND, WM_SETTEXT, WM_GETTEXT = 0x0111, 0x000C, 0x000D
+    EN_CHANGE, BM_CLICK = 0x0300, 0x00F5
+    IDOK, IDCANCEL = 1, 2
 
-    EnumWindowsProc = C.WINFUNCTYPE(C.c_bool, C.c_void_p, C.c_void_p)
-    events = {'cancelled': False, 'selected': False, 'errors': []}
+    def owned(hwnd):
+        owner = C.c_ulong()
+        user.GetWindowThreadProcessId(hwnd, C.byref(owner))
+        return owner.value == pid and user.IsWindowVisible(hwnd)
 
-    def get_text(hwnd):
-        buf = C.create_unicode_buffer(512)
-        user32.GetWindowTextW(hwnd, buf, 512)
+    def class_name(hwnd):
+        buf = C.create_unicode_buffer(64)
+        user.GetClassNameW(hwnd, buf, len(buf))
         return buf.value
 
-    def get_class(hwnd):
-        buf = C.create_unicode_buffer(128)
-        user32.GetClassNameW(hwnd, buf, 128)
-        return buf.value
+    def matching_dialog():
+        matches = []
 
-    def find_dialog():
-        found = []
-
-        def cb(hwnd, _lp):
-            if not user32.IsWindowVisible(hwnd):
-                return True
-            win_pid = C.c_ulong(0)
-            user32.GetWindowThreadProcessId(hwnd, C.byref(win_pid))
-            if win_pid.value == pid and get_text(hwnd) == 'Select workspace folder':
-                found.append(hwnd)
-                return False
+        @enum_callback
+        def visit(hwnd, _):
+            if owned(hwnd) and class_name(hwnd) == '#32770':
+                label = C.create_unicode_buffer(128)
+                user.GetWindowTextW(hwnd, label, len(label))
+                if label.value == title:
+                    matches.append(hwnd)
             return True
 
-        user32.EnumWindows(EnumWindowsProc(cb), 0)
-        return found[0] if found else None
+        user.EnumWindows(visit, 0)
+        if len(matches) == 1:
+            return matches[0]
 
-    def find_children(dialog_hwnd):
+    def name_field():
         edits = []
-        ok_buttons = []
 
-        def cb(child, _lp):
-            cls = get_class(child)
-            ctrl_id = user32.GetDlgCtrlID(child)
-            if cls == 'Edit' and user32.IsWindowVisible(child):
-                parent = user32.GetParent(child)
-                parent_cls = get_class(parent) if parent else ''
-                edits.append((child, ctrl_id, parent, parent_cls))
-            elif cls == 'Button' and ctrl_id == IDOK and user32.IsWindowVisible(child):
-                ok_buttons.append(child)
+        @enum_callback
+        def visit(hwnd, _):
+            if owned(hwnd) and class_name(hwnd) == 'Edit':
+                parent = user.GetParent(hwnd)
+                if (kind == 'folder' and parent == dialog and user.GetDlgCtrlID(hwnd) == 1152
+                        or kind == 'export' and class_name(parent) == 'ComboBox'):
+                    edits.append(hwnd)
             return True
 
-        user32.EnumChildWindows(dialog_hwnd, EnumWindowsProc(cb), 0)
-        return edits, ok_buttons
+        user.EnumChildWindows(dialog, visit, 0)
+        if len(edits) == 1:
+            return edits[0]
 
-    def worker():
-        seen_hwnd = None
-        step = 0
-        while not stop_event.is_set() and step < 2:
-            hwnd = find_dialog()
-            if hwnd and hwnd != seen_hwnd:
-                seen_hwnd = hwnd
-                time.sleep(0.25)
-                if step == 0:
-                    user32.PostMessageW(hwnd, WM_COMMAND, IDCANCEL, 0)
-                    time.sleep(0.15)
-                    if user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd):
-                        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-                    events['cancelled'] = True
-                    step = 1
-                else:
-                    edits, ok_buttons = find_children(hwnd)
-                    # Prefer the folder-name Edit inside ComboBox (IFileOpenDialog).
-                    target_edit = None
-                    for item in edits:
-                        if item[3] in ('ComboBox', 'ComboBoxEx32'):
-                            target_edit = item
-                            break
-                    if target_edit is None and edits:
-                        target_edit = edits[-1]
-                    if target_edit is not None:
-                        edit_hwnd, edit_id, parent_hwnd, _ = target_edit
-                        user32.SendMessageW(edit_hwnd, WM_SETTEXT, 0, C.c_wchar_p(str(target_dir)))
-                        if parent_hwnd:
-                            user32.SendMessageW(parent_hwnd, WM_COMMAND, (EN_CHANGE << 16) | (edit_id & 0xFFFF), edit_hwnd)
-                        time.sleep(0.15)
-                        if ok_buttons:
-                            user32.SendMessageW(ok_buttons[0], BM_CLICK, 0, 0)
-                        else:
-                            user32.PostMessageW(hwnd, WM_COMMAND, IDOK, 0)
-                        time.sleep(0.35)
-                        if user32.IsWindow(hwnd) and user32.IsWindowVisible(hwnd):
-                            if ok_buttons:
-                                user32.SendMessageW(ok_buttons[0], BM_CLICK, 0, 0)
-                            else:
-                                user32.PostMessageW(hwnd, WM_COMMAND, IDOK, 0)
-                        events['selected'] = True
-                    else:
-                        events['errors'].append('Could not locate Edit control in folder dialog')
-                        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-                    step = 2
-            elif not hwnd:
-                seen_hwnd = None
-            time.sleep(0.08)
+    def wait(predicate, reason):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            result = predicate()
+            if result:
+                return result
+            time.sleep(0.05)
+        raise TimeoutError(reason)
 
-    thread = threading.Thread(target=worker, daemon=True)
-    thread.start()
-    return thread, events
+    dialog = wait(matching_dialog, 'Native dialog did not open')
+    if destination:
+        field = wait(name_field, 'No unique visible name field in the native dialog')
+        value = C.create_unicode_buffer(len(destination) + 2)
+        user.SendMessageW(field, WM_SETTEXT, 0, C.c_wchar_p(destination))
+        user.SendMessageW(field, WM_GETTEXT, len(value), value)
+        if value.value != destination:
+            raise AssertionError('Native dialog did not accept the fixture destination')
+    if not owned(dialog):
+        raise AssertionError('Native dialog lost before selection')
+    if kind == 'folder' and destination:
+        user.SendMessageW(dialog, WM_COMMAND, (EN_CHANGE << 16) | 1152, field)
+        ok = user.GetDlgItem(dialog, IDOK)
+        if not owned(ok):
+            raise AssertionError('Native folder confirmation missing')
+        user.PostMessageW(ok, BM_CLICK, 0, 0)
+    else:
+        user.PostMessageW(dialog, WM_COMMAND, IDOK if destination else IDCANCEL, 0)
+    wait(lambda: not owned(dialog), 'Native dialog did not close')
+    if destination and kind == 'export':
+        wait(Path(destination).is_file, 'Native Markdown export was not published')
+
+
+if __name__ == '__main__':
+    choose_windows_dialog(int(sys.argv[1]), *sys.argv[2:])

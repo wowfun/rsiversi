@@ -94,10 +94,6 @@ postMessage observer. Requests use a disjoint negative-ID namespace; replies and
 frame acknowledgements are real. Deliberately withholding an ACK verifies Worker
 failure, separately from the native close watchdog. Removed custom HTTP routes
 are not used as transport; negative probes require their authentication rejection.
-Native export opens the mounted Markdown export control, cancels a GTK chooser,
-then saves through the next chooser. The fixture reads the chosen destination
-and checks the submitted text. Restart reopens the selected conversation and
-checks its saved user message.
 The fixture streams each executable once for its receipt check and artifact
 report. The report identifies the resident core, the launched Desktop and the
 selected Web metadata. Chooser failures are recorded in the export phase.
@@ -162,6 +158,15 @@ low-level Tauri call can remain unanswered when the frame cannot receive
 IPC callbacks. Report that outcome separately from a rejection and fail on
 any accepted call. Failure to load or run a child probe does not establish
 refusal.
+
+The WebView2 driver receives one per-window configuration on standard
+input and returns its result to the parent for the scenario report. The
+driver does not persist a second copy of either message. Both platforms
+use the same workspace plugin probe for `--sandbox-slice`. It records
+the outcome of each low-level operation separately. Both verify the
+contents and isolation of the actual preview document before revoking
+the changed plugin.
+
 `--action-cards` adds a page proposal to the reply. The user creates it in
 the native WebView. With `--restart`, reopening must offer the saved page
 without recreating it, and undo must restore the proposal. Both drivers can
@@ -285,11 +290,17 @@ to a same-user Xvfb spawned by an ancestor of this fixture process. Bare invocat
 on an existing desktop display fail before sending events. Save-dialog input also
 checks X input focus after raising the selected visible chooser and before keys.
 
-`--export` drives the Rust-owned native Save dialog using XTest keys on the
-private Xvfb display, verifies JSON bytes, Escape dismissal, and API cancellation
-while the chooser is open. It checks retained admission, rejects a second chooser,
-discards a cancelled selection and reuses the slot after the callback. It asserts no
-additional model requests. It requires libXtst and does not automate host dialogs.
+`--export` opens Markdown export from the conversation menu, dismisses the
+first native Save dialog, saves through the second and checks the submitted
+text in the resulting file. The Linux driver uses libXtst on its private
+Xvfb display. The Windows driver targets only the launched Desktop process's
+named dialog, verifies the destination in its file name control before
+confirming and writes into the new fixture report directory.
+
+On Windows `--sandbox-slice` exercises workspace plugin isolation and native
+folder selection. Only `--clipboard` additionally replaces the Windows
+clipboard with a test bitmap and verifies the returned PNG. Use this option
+in an isolated Windows session.
 
 `--plan-review` adds an actual native WebKit closed-plan review using a
 deterministic provider. It checks literal plan text, three choices, native

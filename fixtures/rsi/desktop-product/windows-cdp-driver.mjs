@@ -1,17 +1,12 @@
 import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 import { chromium } from '../web-product/node_modules/playwright/index.mjs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { probe } from './sandbox-probe.mjs';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-
-function parseArgs(argv) {
-  const opts = {};
-  for (let i = 2; i < argv.length; i += 2) {
-    opts[argv[i].replace(/^--/, '')] = argv[i + 1];
-  }
-  return opts;
-}
 
 async function connectWithRetry(endpoint, timeoutMs = 45000) {
   const deadline = Date.now() + timeoutMs;
@@ -49,18 +44,10 @@ async function findWorkbenchPage(browser, timeoutMs = 45000) {
   throw new Error('Timed out waiting for WebView2 workbench mount');
 }
 
-const rawOpts = parseArgs(process.argv);
-const opts = rawOpts.spec ? JSON.parse(await readFile(rawOpts.spec, 'utf8')) : rawOpts;
-const mode = opts.mode || 'first';
-const cdpUrl = opts.cdp;
-const reportDir = opts.report;
-const workspace = opts.workspace;
-const pickedDir = opts.pickedDir || '';
-const promptText = opts.prompt || 'Desktop Windows conversation verified.';
-const expectedReply = opts.expected || 'Desktop conversation verified.';
-const sessionIdArg = opts.session || '';
-const expectedOrigin = opts.origin || '';
-const isLive = opts.live === true || opts.live === '1';
+const opts = JSON.parse(readFileSync(0, 'utf8'));
+const { mode, cdp, report: reportDir, workspace, pickedDir, protocol, prompt: promptText,
+  expected: expectedReply, session: sessionIdArg, origin: expectedOrigin } = opts;
+const helloProbe = { protocol, operations: ['hello'] };
 
 async function checkActionCard(page, reopened) {
   const action = reopened ? 'open-page' : 'create-page';
@@ -77,9 +64,6 @@ async function checkActionCard(page, reopened) {
     await page.screenshot({path:join(reportDir,'card-undone.png')});
   }
 }
-const runSandboxSlice = opts.sandboxSlice === true || opts.sandboxSlice === '1';
-const protocol = JSON.parse(await readFile(opts.protocol, 'utf8'));
-
 async function measureMemory(page) {
   const workspace = page.locator('[data-action="select-blank-workspace"] option:checked');
   await page.locator('textarea[name="prompt"]').waitFor();
@@ -138,18 +122,6 @@ async function measureMemory(page) {
     ...(corpus && {active_workspace:corpus})};
 }
 
-async function unauthorizedHello(protocol) {
-  if (typeof window.__TAURI_INTERNALS__?.invoke !== 'function') return 'unavailable';
-  const call = window.__TAURI_INTERNALS__.invoke('rsi_bridge', {
-    token: '0'.repeat(64), payload: JSON.stringify({ protocol, operation: { kind: 'hello' } }),
-  });
-  return Promise.race([
-    call.then(() => 'accepted', (error) => String(error).includes('restricted to the current main document')
-      ? 'restricted' : 'rejected'),
-    new Promise((resolve) => setTimeout(() => resolve('unanswered'), 1500)),
-  ]);
-}
-
 async function checkChildFrame(page, src) {
   const iframe = await page.evaluateHandle((src) => {
     const frame = document.createElement('iframe');
@@ -162,22 +134,22 @@ async function checkChildFrame(page, src) {
   try {
     const frame = await iframe.contentFrame();
     await frame.waitForURL(new URL(src, page.url()).href, { timeout: 10000 });
-    const result = await frame.evaluate(() => {
-      let parentBlocked = false;
-      try { void parent.__RSI_DESKTOP_INVOKE__; } catch (error) { parentBlocked = error.name === 'SecurityError'; }
-      const directInvoke = typeof window.__RSI_DESKTOP_INVOKE__ !== 'undefined';
-      const opaque = window.origin === 'null';
-      const refused = opaque && parentBlocked && !directInvoke && !window.__TAURI__;
-      return { src: location.pathname, opaque, parentBlocked, directInvoke, refused };
-    });
-    if (result.src !== src || !result.refused) throw new Error('Child iframe bridge refusal failed: ' + src);
-    const rawHello = await frame.evaluate(unauthorizedHello, protocol);
-    if (rawHello === 'accepted') throw new Error('Unauthorized child hello succeeded: ' + src);
-    return { ...result, rawHello };
+    const result = await frame.evaluate(probe, helloProbe);
+    if (result.src !== src || !result.refused || result.raw.hello === 'accepted') {
+      throw new Error('Child iframe bridge refusal failed: ' + src);
+    }
+    return result;
   } finally {
     await iframe.evaluate((frame) => frame.remove());
     await iframe.dispose();
   }
+}
+
+function dialog(kind, destination) {
+  const script = fileURLToPath(new URL('native_bridge_v10.py', import.meta.url));
+  const args = [script, String(opts.browserPid), kind];
+  if (destination) args.push(destination);
+  return promisify(execFile)(opts.python, args, { timeout: 25000, windowsHide: true });
 }
 
 async function verifySession(page) {
@@ -191,7 +163,7 @@ async function verifySession(page) {
   }, protocol);
   if (!hello.ok) throw new Error(`Desktop bridge hello failed: ${JSON.stringify(hello)}`);
 
-  const rawHello = await page.evaluate(unauthorizedHello, protocol);
+  const rawHello = (await page.evaluate(probe, helloProbe)).raw.hello;
   if (rawHello !== 'restricted') throw new Error('Expected native document capability refusal, got ' + rawHello);
   const iframeRefusal = await Promise.all(['/preview-local.html', '/plugin-sandbox.html'].map(
     (src) => checkChildFrame(page, src),
@@ -211,7 +183,7 @@ async function verifySession(page) {
   }
 
   const waitForReply = async () => {
-    const waitMs = isLive && mode === 'first' ? 360000 : 45000;
+    const waitMs = opts.live && mode === 'first' ? 360000 : 45000;
     await page.waitForFunction(
       (needle) => {
         const err = document.querySelector('.rsi-error-banner:not([hidden])');
@@ -226,6 +198,7 @@ async function verifySession(page) {
   };
   let sessionId = sessionIdArg;
   let sandboxSlice = null;
+  let clipboard = null;
   if (mode === 'first') {
     await page.locator('[data-action="add-workspace"]').click();
     await page.locator('.rsi-workspace-picker input[name="directory"]').fill(workspace);
@@ -240,8 +213,34 @@ async function verifySession(page) {
     await page.locator('[data-action="send-prompt"]').click();
     await waitForReply();
     await page.screenshot({ path: join(reportDir, 'conversation.png') });
+    if (opts.export) {
+      for (const target of [null, join(reportDir, 'native-export.md')]) {
+        await page.locator('[data-action="conversation-actions"]').click();
+        await page.locator('[data-action="export-markdown"]').click();
+        await dialog('export', target);
+      }
+      if (await page.locator('.rsi-error-banner:visible').count()) throw new Error('Native export failed');
+    }
+    if (opts.clipboard) {
+      const clipImg = await page.evaluate(async (proto) => {
+        try {
+          const value = await window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'read_clipboard_image' } }));
+          return { ok: true, value };
+        } catch (error) {
+          return { ok: false, error: String(error) };
+        }
+      }, protocol);
+      if (!clipImg.ok || !clipImg.value || clipImg.value.media_type !== 'image/png' || clipImg.value.width !== 2 || clipImg.value.height !== 2) {
+        throw new Error('Expected the seeded 2x2 clipboard PNG');
+      }
+      const pngBytes = Buffer.from(clipImg.value.base64, 'base64');
+      if (pngBytes.subarray(0, 8).compare(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) !== 0) {
+        throw new Error('read_clipboard_image did not return valid PNG magic bytes');
+      }
+      clipboard = { pngBytes: pngBytes.length, width: clipImg.value.width, height: clipImg.value.height };
+    }
     if (opts.actionCards) await checkActionCard(page,false);
-    if (runSandboxSlice) {
+    if (opts.sandboxSlice) {
       await page.locator('[data-action="open-plugins"]').click();
       await page.locator('[data-plugin-tab="workspace"]').click();
       await page.locator('[data-action="approve-workspace-plugin-sandbox-probe"]').waitFor({ timeout: 20000 });
@@ -263,10 +262,8 @@ async function verifySession(page) {
         (document.querySelector('textarea[name="prompt"]')?.value || '').slice('SANDBOX_PROBE:'.length),
       );
       const probeReport = JSON.parse(probeRaw);
-      for (const field of ['topInvokeUndefined', 'tauriGlobalUndefined', 'parentBlocked', 'opaqueOrigin', 'tauriInvokeRefused']) {
-        if (probeReport[field] !== true) {
-          throw new Error(`Sandbox bridge refusal check failed (${field}): ${JSON.stringify(probeReport)}`);
-        }
+      if (!probeReport.refused || Object.values(probeReport.raw).includes('accepted')) {
+        throw new Error('Workspace plugin gained native access');
       }
       await page.locator('[data-action="conversation-actions"]').click();
       await page.locator('.rsi-topbar :popover-open [data-dock-tab="files"]').click();
@@ -277,12 +274,11 @@ async function verifySession(page) {
       if (previewText !== 'Lazy preview slice verified.\n') {
         throw new Error(`Unexpected lazy preview content: ${JSON.stringify(previewText)}`);
       }
-      const previewRefused = await page.evaluate(() => {
-        const f = document.querySelector('.rsi-file-preview iframe');
-        if (!f) return false;
-        try { return !f.contentWindow.__RSI_DESKTOP_INVOKE__ && !f.contentWindow.__TAURI_INTERNALS__; } catch { return true; }
-      });
-      if (!previewRefused) throw new Error('Lazy preview iframe exposed native bridge');
+      const preview = await page.locator('.rsi-file-preview iframe').elementHandle();
+      const previewReport = await (await preview.contentFrame()).evaluate(probe, helloProbe);
+      if (!previewReport.refused || previewReport.raw.hello === 'accepted') {
+        throw new Error('Lazy preview iframe exposed native bridge');
+      }
       await writeFile(
         join(workspace, '.rsi', 'plugins', 'sandbox-probe', 'index.js'),
         'export async function render() { /* tampered */ }\n',
@@ -301,22 +297,25 @@ async function verifySession(page) {
       const focusConnected = await page.evaluate(() => Boolean(document.activeElement && document.activeElement.isConnected));
       if (!focusConnected) throw new Error('Focus left disconnected after sandbox revocation');
 
-      // Native Desktop bridge v10 top-frame proof (pick_directory cancel+select, read_clipboard_image, titlebar avoidance, file drop).
-      const pickCancel = await page.evaluate(async (proto) => {
+      // Native Desktop bridge v10 top-frame proof (pick_directory cancel+select, titlebar avoidance, file drop).
+      const [, pickCancel] = await Promise.all([dialog('folder'), page.evaluate(async (proto) => {
         try {
           const value = await window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'pick_directory' } }));
           return { ok: true, value };
         } catch (error) {
           return { ok: false, error: String(error) };
         }
-      }, protocol);
+      }, protocol)]);
       if (!pickCancel.ok || pickCancel.value?.path !== null) {
         throw new Error(`Expected pick_directory cancel to return {path:null}, got ${JSON.stringify(pickCancel)}`);
       }
 
       await page.locator('[data-action="add-workspace"]').click();
       await page.locator('[data-action="pick-native-directory"]').waitFor({ state: 'visible', timeout: 15000 });
-      await page.locator('[data-action="pick-native-directory"]').click();
+      await Promise.all([
+        dialog('folder', pickedDir),
+        page.locator('[data-action="pick-native-directory"]').click(),
+      ]);
       await page.waitForFunction(
         (expected) => {
           const val = document.querySelector('.rsi-workspace-picker input[name="directory"]')?.value || '';
@@ -328,22 +327,6 @@ async function verifySession(page) {
       const pickedActual = await page.locator('.rsi-workspace-picker input[name="directory"]').inputValue();
       await page.keyboard.press('Escape');
       await page.locator('.rsi-workspace-picker').waitFor({ state: 'detached', timeout: 10000 });
-
-      const clipImg = await page.evaluate(async (proto) => {
-        try {
-          const value = await window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'read_clipboard_image' } }));
-          return { ok: true, value };
-        } catch (error) {
-          return { ok: false, error: String(error) };
-        }
-      }, protocol);
-      if (!clipImg.ok || !clipImg.value || clipImg.value.media_type !== 'image/png' || clipImg.value.width !== 2 || clipImg.value.height !== 2) {
-        throw new Error(`read_clipboard_image failed: ${JSON.stringify(clipImg)}`);
-      }
-      const pngBytes = Buffer.from(clipImg.value.base64, 'base64');
-      if (pngBytes.subarray(0, 8).compare(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) !== 0) {
-        throw new Error('read_clipboard_image did not return valid PNG magic bytes');
-      }
 
       const dragAttr = await page.evaluate(() => document.querySelector('.rsi-topbar')?.getAttribute('data-rsi-drag-region'));
       if (dragAttr !== 'deep') throw new Error(`Expected .rsi-topbar[data-rsi-drag-region="deep"], got ${dragAttr}`);
@@ -374,15 +357,13 @@ async function verifySession(page) {
         sandboxMountedAndPrefilled: true,
         bridgeRefusedInSandbox: true,
         probeReport,
-        previewLazyMountedAndRefused: true,
+        previewReport,
         tamperRevokedApprovalAndUnmounted: true,
         focusConnectedAfterRevocation: focusConnected,
         nativeBridgeV10: {
           protocolVersion: protocol.version,
           pickDirectoryCancelled: true,
           pickDirectorySelected: pickedActual,
-          readClipboardImagePngBytes: pngBytes.length,
-          readClipboardImageSize: [clipImg.value.width, clipImg.value.height],
           titlebarDragRegionDeep: true,
           titlebarInteractiveAvoided: true,
           nativeFileDropMention: droppedMention.trim(),
@@ -459,7 +440,7 @@ async function verifySession(page) {
     return { status: res.status, body: res.ok ? await res.json() : await res.text() };
   });
 
-  const summary = {
+  return {
     ok: true,
     mode,
     origin,
@@ -471,13 +452,12 @@ async function verifySession(page) {
     geometry,
     negotiated,
     sandboxSlice,
+    clipboard,
     ...(mode === 'reopen' && { savedText: true, savedReply: true, searchShortcut: 'Mod+Alt+KeyY' }),
   };
-  await writeFile(join(reportDir, `cdp-${mode}.json`), JSON.stringify(summary, null, 2));
-  return summary;
 }
 
-const browser = await connectWithRetry(cdpUrl);
+const browser = await connectWithRetry(cdp);
 try {
   const page = await findWorkbenchPage(browser);
   const summary = ['idle', 'active'].includes(mode) ? await measureMemory(page) : await verifySession(page);

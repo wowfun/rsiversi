@@ -14,7 +14,7 @@ from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
 from provider_input import LIVE_MARKER, live_prompt, live_receipt
 from diagnostics import record_failure, redact_evidence, run_cleanup
-from native_bridge_v10 import seed_windows_clipboard_image, start_windows_folder_dialog_watcher
+from native_bridge_v10 import prepare_sandbox, seed_windows_clipboard_image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from live import live_limits, read_deepseek_key
@@ -53,6 +53,9 @@ def main():
     memory_mode.add_argument('--idle-memory', action='store_true')
     memory_mode.add_argument('--active-memory', action='store_true')
     parser.add_argument('--sandbox-slice', action='store_true')
+    parser.add_argument('--export', action='store_true')
+    parser.add_argument('--clipboard', action='store_true',
+                        help='Replace the system clipboard with a test image on an isolated Windows session')
     args = parser.parse_args()
 
     if bool(args.live_env_file) != bool(args.live_model):
@@ -146,60 +149,9 @@ def main():
     if secret:
         agent_settings['output_budgets'] = [{'model': agent_settings['default_model'], 'max_output_tokens': capacity['default_output_reserve_tokens']}]
     (config / 'settings.json').write_text(json.dumps({'rsi.agent': agent_settings}), encoding='utf-8')
+    protocol = json.loads(BRIDGE_CONTRACT.read_text(encoding='utf-8'))
     if args.sandbox_slice:
-        (dirs['workspace'] / 'preview-slice.txt').write_text('Lazy preview slice verified.\n', encoding='utf-8', newline='\n')
-        plugin_dir = dirs['workspace'] / '.rsi' / 'plugins' / 'sandbox-probe'
-        plugin_dir.mkdir(parents=True, exist_ok=True)
-        (plugin_dir / 'plugin.json').write_text(
-            json.dumps({
-                'format_version': 1,
-                'id': 'sandbox-probe',
-                'title': 'Sandbox Probe',
-                'slot': 'right_dock_tab',
-                'kind': 'sandbox_esm',
-                'capabilities': ['prefill_prompt'],
-            }),
-            encoding='utf-8',
-        )
-        (plugin_dir / 'index.js').write_text(
-            'export async function render(root, api) {\n'
-            '  let parentBlocked = false;\n'
-            '  try { void window.parent.__RSI_DESKTOP_INVOKE__; } catch { parentBlocked = true; }\n'
-            '  const v10Ops = [{ kind: "hello" }, { kind: "pick_directory" }, { kind: "read_clipboard_image" }, { kind: "start_window_drag" }];\n'
-            '  let tauriInvokeRefused = true;\n'
-            '  let tauriInvokeOutcome = "unavailable";\n'
-            '  if (typeof window.__TAURI_INTERNALS__?.invoke === "function") {\n'
-            '    for (const op of v10Ops) {\n'
-            '      try {\n'
-            '        const outcome = await Promise.race([\n'
-            '          window.__TAURI_INTERNALS__.invoke("rsi_bridge", {\n'
-            '            token: "0".repeat(64),\n'
-            '            payload: JSON.stringify({ protocol: { name: "rsi.desktop.bridge", version: 10 }, operation: op }),\n'
-            '          }).then(() => "resolved"),\n'
-            '          new Promise(resolve => setTimeout(() => resolve("dropped"), 1500)),\n'
-            '        ]);\n'
-            '        tauriInvokeOutcome = outcome;\n'
-            '        if (outcome === "resolved") { tauriInvokeRefused = false; break; }\n'
-            '      } catch {\n'
-            '        tauriInvokeOutcome = "rejected";\n'
-            '      }\n'
-            '    }\n'
-            '  }\n'
-            '  const report = {\n'
-            '    topInvokeUndefined: typeof window.__RSI_DESKTOP_INVOKE__ === "undefined",\n'
-            '    tauriGlobalUndefined: typeof window.__TAURI__ === "undefined",\n'
-            '    parentBlocked,\n'
-            '    opaqueOrigin: window.origin === "null",\n'
-            '    tauriInvokeRefused,\n'
-            '    tauriInvokeOutcome,\n'
-            '  };\n'
-            '  const btn = document.createElement("button");\n'
-            '  btn.textContent = "Sandbox Ready";\n'
-            '  root.appendChild(btn);\n'
-            '  await api.prefillPrompt("SANDBOX_PROBE:" + JSON.stringify(report));\n'
-            '}\n',
-            encoding='utf-8',
-        )
+        prepare_sandbox(dirs['workspace'], protocol)
 
     homes = [
         '--data-home', str((dirs['data'] / 'rsiversi').resolve()),
@@ -244,24 +196,24 @@ def main():
             prompt_text = live_prompt(args.action_cards) if secret else 'Windows桌面首次对话：请确认收到。'
             expected_reply = LIVE_MARKER if secret else 'Desktop conversation verified.'
             picked_dir = (dirs['workspace'] / 'picked-dir').resolve()
-            picked_dir.mkdir(exist_ok=True)
-            watcher_stop = threading.Event()
-            watcher_handle = None
-            if args.sandbox_slice and mode == 'first':
+            if mode == 'first' and args.sandbox_slice:
+                picked_dir.mkdir()
+            if mode == 'first' and args.clipboard:
                 seed_windows_clipboard_image()
-                watcher_handle = start_windows_folder_dialog_watcher(desktop_proc.pid, picked_dir, watcher_stop)
-            spec_path = (args.report / f'cdp-spec-{mode}.json').resolve()
-            spec_path.write_text(json.dumps({
+            spec = {
                 'mode': mode,
-                **({'browserPid': desktop_proc.pid, 'hostPid': daemon.pid, 'python': sys.executable}
-                   if mode in ('idle', 'active') else {}),
+                'browserPid': desktop_proc.pid,
+                'python': sys.executable,
+                'hostPid': daemon.pid,
+                'export': args.export and mode == 'first',
+                'clipboard': args.clipboard and mode == 'first',
                 **({'activeCase': active_workspace.case, 'releaseUrl': f'http://127.0.0.1:{provider.server_port}/fixture/release'}
                    if mode == 'active' else {}),
                 'cdp': f'http://127.0.0.1:{cdp_port}',
                 'report': str(args.report.resolve()),
                 'workspace': str(dirs['workspace'].resolve()),
                 'pickedDir': str(picked_dir),
-                'protocol': str(BRIDGE_CONTRACT.resolve()),
+                'protocol': protocol,
                 'prompt': prompt_text,
                 'expected': expected_reply,
                 'actionCards': args.action_cards,
@@ -270,21 +222,18 @@ def main():
                 'sandboxSlice': bool(args.sandbox_slice and mode == 'first'),
                 'session': session_id,
                 'origin': expected_origin,
-            }, ensure_ascii=False), encoding='utf-8')
-            cmd = ['node', str(CDP_DRIVER), '--spec', str(spec_path)]
-            try:
-                out = subprocess.check_output(cmd, text=True, encoding='utf-8', timeout=420 if secret else 120)
-            finally:
-                watcher_stop.set()
-                if watcher_handle is not None:
-                    watcher_handle[0].join(timeout=5)
+            }
+            out = subprocess.check_output(
+                ['node', str(CDP_DRIVER)], input=json.dumps(spec), text=True, encoding='utf-8',
+                timeout=420 if secret else 120,
+            )
             desktop_proc.wait(timeout=30)
             assert desktop_proc.returncode == 0, f'rsi-desktop exited with {desktop_proc.returncode}'
             desktop_proc = None
-            parsed = json.loads(out.strip().splitlines()[-1])
-            if watcher_handle is not None:
-                parsed['win32DialogWatcher'] = watcher_handle[1]
-            return parsed
+            if mode == 'first' and args.export:
+                from session_export import check_saved
+                check_saved(args.report, prompt_text)
+            return json.loads(out.strip().splitlines()[-1])
 
         phase = 'first-session'
         if args.idle_memory or active_workspace:

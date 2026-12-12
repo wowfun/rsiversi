@@ -1,4 +1,4 @@
-"""Native GTK save-dialog input on the fixture-owned X display."""
+"""Native Markdown export evidence and GTK input on the fixture-owned X display."""
 import ctypes as C
 import ctypes.util
 import json
@@ -111,13 +111,17 @@ def verify(click, until, report, submitted_text):
         keys.type(str(destination))
         keys.chord('Return')
         until(destination.is_file)
-        data = destination.read_bytes()
-        assert data, 'Native Markdown export is empty'
-        if submitted_text is not None:
-            assert submitted_text in data.decode('utf-8'), 'Native export omitted the submitted message'
-        (report / 'export.json').write_text(json.dumps({
-            'bytes': len(data), 'cancelled_first_chooser': True,
-            'saved_text_checked': submitted_text is not None,
-        }, indent=2))
+        check_saved(report, submitted_text)
     finally:
         keys.close()
+
+
+def check_saved(report, submitted_text):
+    data = (report / 'native-export.md').read_bytes()
+    assert data, 'Native Markdown export is empty'
+    if submitted_text is not None:
+        assert submitted_text in data.decode('utf-8'), 'Native export omitted the submitted message'
+    (report / 'export.json').write_text(json.dumps({
+        'bytes': len(data), 'cancelled_first_chooser': True,
+        'saved_text_checked': submitted_text is not None,
+    }, indent=2))
