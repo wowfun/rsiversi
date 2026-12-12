@@ -47,6 +47,13 @@ async fn native_source_rejects_remote_coordinates_before_reading_a_local_namesak
     )
     .unwrap();
     let local = header(temp.path());
+    let remote_cwd = local.canonical_cwd();
+    #[cfg(windows)]
+    let remote_cwd = {
+        let mut components = Path::new(remote_cwd).components();
+        components.next(); // Discard the local drive or UNC prefix.
+        components.as_path().to_str().unwrap().replace('\\', "/")
+    };
     let remote = SessionHeader::new(
         local.session_id().clone(),
         1,
@@ -54,7 +61,7 @@ async fn native_source_rejects_remote_coordinates_before_reading_a_local_namesak
             ExecutionLocation::Ssh {
                 target: ExecutionTargetId::parse("a".repeat(32)).unwrap(),
             },
-            local.canonical_cwd(),
+            remote_cwd,
         )
         .unwrap(),
         local.agent_preset_id().clone(),
@@ -838,8 +845,8 @@ async fn project_skill_invocation_exposes_only_a_project_relative_source() {
         .unwrap();
 
     assert_eq!(
-        snapshot.invocations[0].source,
-        ".agents/skills/relative/SKILL.md"
+        Path::new(&snapshot.invocations[0].source),
+        Path::new(".agents/skills/relative/SKILL.md")
     );
     assert!(
         !snapshot.invocations[0]
@@ -1202,11 +1209,7 @@ async fn agent_files_refresh_precedence_and_invalid_winners_are_shared() {
     fs::write(&selected, "---\ndescription: [invalid\n---\nbody").unwrap();
     let invalid = read().await.unwrap();
     assert!(invalid[0].seed.is_none());
-    assert!(
-        invalid[0]
-            .source
-            .ends_with("nested/.agents/agents/review.md")
-    );
+    assert!(Path::new(&invalid[0].source).ends_with("nested/.agents/agents/review.md"));
     fs::remove_file(&selected).unwrap();
     let entries = read().await.unwrap();
     let role = &entries[0].seed.as_ref().unwrap().role;

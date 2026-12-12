@@ -24,6 +24,7 @@ The native `LocalWorkspaceContext` source accepts only Local coordinates. It
 rejects a remote Header before filesystem discovery even if the same path exists
 on the Service. Target selection must supply a reader bound to the executing
 lease; a remote path spelling never authorizes this native source.
+SSH coordinates use a slash-rooted path even when the Service runs on Windows.
 Every source entry receives the current execution lease. Local-only embeddings may
 omit it. Native jobs retain its operation admission inside the blocking task, so a
 cancelled waiter cannot release admission while filesystem work is still running.
@@ -160,8 +161,9 @@ Body reads revalidate the selected metadata, and an unavailable or changed
 selected source makes the observation incomplete.
 
 Skills retain both their logical discovery path and resolved file identity.
-Displayed sources use the discovery path (project-relative for project skills);
-resolved identities deduplicate aliases, with the first valid discovery winning.
+Displayed sources use the discovery filesystem's path separators and are
+project-relative for project skills.
+Resolved identities deduplicate aliases, with the first valid discovery winning.
 Name precedence remains unchanged. Entries count toward the scan limit before
 deduplication, and retained paths, identities and directory handles share the
 snapshot budget. During discovery, missing paths, dangling links, directory-link
