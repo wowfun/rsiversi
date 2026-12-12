@@ -37,6 +37,13 @@ of the shared workspace fixture. A missing action or a different saved reply
 fails the measurement. These are product UI checks against isolated local
 providers. Live provider acceptance runs separately.
 
+`agent-team` enables collaboration through the model menu, requests one
+shared task and verifies its subject in the restored panel. `deliverables`
+uses the presentation tool for the seeded file and checks the restored card
+before opening its text preview. Both providers use the same tool arguments,
+completion text and reported token counts for each paired visual turn. Missing
+tools, repeated calls or absent task and file projections fail the capture.
+
 The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each
 product. The full 16-view matrix includes this surface.

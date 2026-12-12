@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fixtureUsage, reviewedToolReply } from '../web-product/service.mjs';
+import { messagesProvider } from './messages-provider.mjs';
+
+test('a visual turn completes only after its offered tool returns successfully', async t => {
+  const seed = 'send the notes';
+  const tool = {name:'present', input:{files:[{path:'notes.txt'}]}};
+  const provider = await messagesProvider(undefined, {seed, tool});
+  t.after(() => provider.close());
+  const send = (content, tools = []) => fetch(provider.origin + '/v1/messages', {
+    method:'POST', body:JSON.stringify({messages:[{role:'user', content}], tools}),
+  });
+  const events = async response => {
+    assert.equal(response.status, 200);
+    const frames = (await response.text()).split('\n').filter(line => line.startsWith('data: '));
+    const data = frames.map(line => JSON.parse(line.slice(6)));
+    assert.equal(data[0].message.usage.input_tokens, fixtureUsage.prompt_tokens);
+    assert.equal(data.at(-2).usage.output_tokens, fixtureUsage.completion_tokens);
+    return data;
+  };
+  assert.equal((await send(seed)).status, 400);
+  const first = await events(await send(seed, [{name:tool.name}]));
+  const call = first[1].content_block;
+  assert.equal(call.type, 'tool_use');
+  assert.equal(call.name, tool.name);
+  assert.deepEqual(JSON.parse(first[2].delta.partial_json), tool.input);
+  assert.equal(first.at(-2).delta.stop_reason, 'tool_use');
+  const result = {type:'tool_result', tool_use_id:call.id};
+  for (const invalid of [{...result, is_error:true}, {...result, tool_use_id:'other'}]) {
+    const reply = await events(await send([invalid]));
+    assert.notEqual(reply[2].delta.text, reviewedToolReply);
+  }
+  const last = await events(await send([result]));
+  assert.equal(last[2].delta.text, reviewedToolReply);
+  assert.equal(last.at(-2).delta.stop_reason, 'end_turn');
+  assert.deepEqual(provider.requests, [seed, 'auxiliary', 'auxiliary', 'tool-result']);
+});

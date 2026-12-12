@@ -41,10 +41,13 @@ function text(content) {
   if (Array.isArray(content)) return content.map(part => part.text ?? "").join("\n");
   return "";
 }
+export const fixtureUsage = { prompt_tokens: 20, completion_tokens: 30 };
+export const reviewedToolReply = "The tool result has been reviewed. The conversation can continue.";
+
 function sse(delta, finish = "stop") {
-  return `data: ${JSON.stringify({ choices: [{ delta: { role: "assistant", ...delta }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finish }], usage: { prompt_tokens: 20, completion_tokens: 30 } })}\n\ndata: [DONE]\n\n`;
+  return `data: ${JSON.stringify({ choices: [{ delta: { role: "assistant", ...delta }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finish }], usage: fixtureUsage })}\n\ndata: [DONE]\n\n`;
 }
-async function startProvider(onRequest) {
+async function startProvider(onRequest, scriptedTool) {
   const requests = [];
   const sockets = new Set();
   const imageRequests = [];
@@ -123,7 +126,11 @@ async function startProvider(onRequest) {
       }
       let name; let argumentsValue;
       // Forked child prompts retain the parent marker; match their exact task first.
-      if (!completedTool && prompt.includes("WORKFLOW_CHILD_")) {
+      if (!completedTool && scriptedTool) {
+        assert(body.tools.some(tool => tool.function.name === scriptedTool.name));
+        name = scriptedTool.name;
+        argumentsValue = scriptedTool.input;
+      } else if (!completedTool && prompt.includes("WORKFLOW_CHILD_")) {
         name="report_result"; argumentsValue={n:prompt.includes("LEFT")?19:23};
       } else if (!completedTool && prompt.includes("WORKFLOW_FIXTURE_")) {
         name="run_workflow";
@@ -169,7 +176,7 @@ async function startProvider(onRequest) {
       if (name) {
         response.end(sse({ tool_calls: [{ index: 0, id: `web-tool-${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(argumentsValue) } }] }, "tool_calls"));
       } else {
-        response.end(sse({ content: completedTool ? "The tool result has been reviewed. The conversation can continue." : fixtureReply(prompt) }));
+        response.end(sse({ content: completedTool ? reviewedToolReply : fixtureReply(prompt) }));
       }
     } catch { if (!response.headersSent) response.writeHead(400); response.end(); }
   });
@@ -186,11 +193,11 @@ async function startProvider(onRequest) {
     async close() { const closed = new Promise(resolve => server.close(resolve)); for (const socket of sockets) socket.destroy(); await closed; } };
 }
 
-export async function startService({ binary, assets, report, configure, registrationLabel, onRequest, deepseekKey, networkProxy, watchAssets = false, localWeb = false, developmentHttp = false, embedded = false, foregroundHost = false }) {
+export async function startService({ binary, assets, report, configure, registrationLabel, onRequest, scriptedTool, deepseekKey, networkProxy, watchAssets = false, localWeb = false, developmentHttp = false, embedded = false, foregroundHost = false }) {
   assert(!(embedded && watchAssets), "embedded fixture uses an explicit application Profile");
   const networkEnvironment = liveProxyEnvironment(networkProxy);
   const temporary = await mkdtemp(join(tmpdir(), "rsi-web-"));
-  const provider = await startProvider(onRequest);
+  const provider = await startProvider(onRequest, scriptedTool);
   let child; let stopped; let hostStarted = false;
   let hostProcess; let hostExit;
   let stderr = "";

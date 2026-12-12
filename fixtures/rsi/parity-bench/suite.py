@@ -6,10 +6,10 @@ from paired_evidence import evaluate_lifecycle
 from process_family import family_comparison
 
 
-SHELL_SURFACES = ("blank", "shortcuts", "settings", "agent-presets", "preset-source", "sidebar-more", "schedule",
+REQUIRED_SURFACES = ("blank", "shortcuts", "settings", "agent-presets", "preset-source", "sidebar-more", "schedule",
                   "remote-pairing", "plugins", "discover", "connectors",
-                  "conversation", "session-panel", "terminal", "file-preview")
-REQUIRED_SURFACES = (*SHELL_SURFACES, "agent-team", "deliverables")
+                  "conversation", "session-panel", "terminal", "file-preview",
+                  "agent-team", "deliverables")
 WORKLOADS = ("credential-matching", "shell", "session-storage", "conversation-open", "trajectory-switch",
              "cold-workflow", "terminal-throughput", "file-preview", "conversation-scale", "session-scale",
              "browser-operations", "active-web-memory", "idle-desktop-memory", "active-desktop-memory")
@@ -22,7 +22,7 @@ LIFECYCLE_OWNERS = ("browser-operations", "browser-operations", "conversation-sc
 def run_all(measure, screenshots):
     results = {}
     measured_surfaces = set()
-    for name in (*WORKLOADS, *("visual-" + surface for surface in SHELL_SURFACES)):
+    for name in (*WORKLOADS, *("visual-" + surface for surface in REQUIRED_SURFACES)):
         captures = screenshots / name if screenshots is not None else None
         try:
             report = measure(name, captures)

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile, writeFile} from 'node:fs/promises';
 import {basename, join} from 'node:path';
 import {cleanupAll} from '../web-product/cleanup.mjs';
-import {startService} from '../web-product/service.mjs';
+import {startService, reviewedToolReply, waitUntil} from '../web-product/service.mjs';
 import {chooseConversationAction, registerWorkspace, waitForWorkbench} from '../web-product/workbench-browser.mjs';
 import {configureReferenceWorkspace, launchShell} from './shell-process.mjs';
 import {fillReferenceSeed, navigateShell} from './idle-workbench.mjs';
@@ -10,25 +10,45 @@ import {messagesProvider} from './messages-provider.mjs';
 
 const {seed, answer, file, contents} = JSON.parse(await readFile(new URL('../active-workspace.json', import.meta.url)));
 
-async function publish(page, native, workspace) {
+const task = {subject:'Verify the release checklist', description:'Report the observed result.'};
+
+async function enableTeam(page, native) {
+  if (native) {
+    await page.locator('[data-action="new-session"]').click();
+    await page.locator('[data-action="model-options"]').click();
+    await page.locator('.rsi-team-mode summary:visible').click();
+  } else {
+    await page.getByRole('button', {name:/^Select model, current/}).click();
+    await page.locator('[data-model-menu-pane="agent-team"]').click();
+  }
+  const toggle = page.getByRole('switch', {name:'Enable agent teamwork'});
+  await waitUntil(() => toggle.isEnabled(), 'team collaboration available');
+  await toggle.press('Space');
+  await waitUntil(() => toggle.isChecked(), 'team collaboration enabled');
+  await page.keyboard.press('Escape');
+}
+
+async function publish(page, native, workspace, tool, reply) {
   await writeFile(join(workspace, file), contents, {flag: 'wx'});
   if (native) {
     const target = await registerWorkspace(page, workspace);
     await page.reload();
     await waitForWorkbench(page);
     await page.locator('[data-action="select-workspace"][data-workspace-id="' + target.id + '"]').click();
+    if (tool?.name === 'team_task_create') await enableTeam(page, true);
     await page.locator('textarea[name="prompt"]').fill(seed);
     await page.locator('[data-action="send-prompt"]').click();
   } else {
     const selected = page.locator('[data-row-key^="session:"][aria-selected="true"]');
     await selected.getByText('New Session', {exact:true}).waitFor();
+    if (tool?.name === 'team_task_create') await enableTeam(page, false);
     const send = page.getByRole('button', {name: 'Send message', exact: true});
     const editor = page.locator('[data-composer-input][contenteditable="true"]');
     await editor.click();
     await fillReferenceSeed(editor, send, seed);
     await send.click();
   }
-  await page.getByText(answer, {exact:true}).last().waitFor();
+  await page.getByText(reply, {exact:true}).last().waitFor();
   const stop = native ? page.locator('[data-action="stop-turn"]')
     : page.getByRole('button', {name: 'Stop generating', exact: true});
   await stop.waitFor({state:'hidden'});
@@ -50,18 +70,25 @@ async function showPanel(page, native) {
   await panel.waitFor();
 }
 
-async function showFile(page, native) {
+async function verifyPreview(page, native) {
   if (native) {
-    await chooseConversationAction(page, '[data-dock-tab="files"]');
-    await page.getByRole('button', {name:file, exact:true}).click();
     const preview = page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre');
     await preview.waitFor();
     assert.equal(await preview.textContent(), contents);
   } else {
-    await page.getByText(/^(Workspace files|工作区文件)$/).click();
-    await page.getByText(file, {exact:true}).first().click();
     await page.getByText(contents.trim(), {exact:true}).last().waitFor();
   }
+}
+
+async function showFile(page, native) {
+  if (native) {
+    await chooseConversationAction(page, '[data-dock-tab="files"]');
+    await page.getByRole('button', {name:file, exact:true}).click();
+  } else {
+    await page.getByText(/^(Workspace files|工作区文件)$/).click();
+    await page.getByText(file, {exact:true}).first().click();
+  }
+  await verifyPreview(page, native);
 }
 
 async function openTerminal(page, native) {
@@ -84,11 +111,16 @@ async function openTerminal(page, native) {
 }
 
 export async function startConversation(options) {
-  const {home, product, binary, assets} = options;
+  const {home, product, binary, assets, surface} = options;
   const native = product === 'native';
-  const service = native ? await startService({binary, assets, report:home, localWeb:true, foregroundHost:process.platform === 'win32'}) : null;
+  const tool = surface === 'agent-team' ? {name:'team_task_create', input:task}
+    : surface === 'deliverables' ? {name:'present', input:{files:[{path:file, description:'Handoff notes'}]}}
+    : null;
+  const reply = tool ? reviewedToolReply : answer;
+  const delivery = native ? '.rsi-delivery-card' : '[data-presented-file]';
+  const service = native ? await startService({binary, assets, report:home, localWeb:true, scriptedTool:tool, foregroundHost:process.platform === 'win32'}) : null;
   const workspace = native ? service.workspace : await configureReferenceWorkspace(home, {disableTitleLlm:true});
-  const provider = native ? service.provider : await messagesProvider();
+  const provider = native ? service.provider : await messagesProvider(undefined, {seed, tool});
   let shell;
   let sessionRow;
   const close = native ? () => service.close() : () => cleanupAll(() => shell?.close(), () => provider.close());
@@ -108,9 +140,9 @@ export async function startConversation(options) {
         await composer.waitFor();
         return {composer, workspace:basename(workspace)};
       },
-      async open(page, surface, compact) {
+      async open(page, compact) {
         if (!sessionRow) {
-          sessionRow = await publish(page, native, workspace);
+          sessionRow = await publish(page, native, workspace, tool, reply);
         } else {
           if (compact) {
             const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
@@ -119,15 +151,30 @@ export async function startConversation(options) {
           }
           await page.locator(sessionRow).click();
         }
-        await page.getByText(answer, {exact:true}).last().waitFor();
-        assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed).length, 1);
+        await page.getByText(reply, {exact:true}).last().waitFor();
+        assert.equal(provider.requests.filter(request => (request.prompt ?? request) === seed && !request.completedTool).length, 1);
+        if (tool) assert.equal(provider.requests.filter(request => request.completedTool || request === 'tool-result').length, 1);
         if (surface === 'conversation') return;
-        if (surface === 'session-panel') return showPanel(page, native);
+        if (surface === 'session-panel' || surface === 'agent-team') {
+          await showPanel(page, native);
+          if (tool) await page.locator('[data-session-panel]').getByText(task.subject, {exact:true}).waitFor();
+          return;
+        }
+        if (surface === 'deliverables') {
+          const card = page.locator(delivery);
+          await card.filter({hasText:file}).waitFor();
+          assert.equal(await card.count(), 1);
+          return;
+        }
         if (!native) await page.getByRole('button', {name:/^(Open right sidebar|打开右侧边栏)$/}).click();
         if (surface === 'file-preview') return showFile(page, native);
         return openTerminal(page, native);
       },
       async leave(page, surface) {
+        if (surface === 'deliverables') {
+          await page.locator(native ? delivery : delivery + ' > button:first-child').click();
+          await verifyPreview(page, native);
+        }
         if (native && surface === 'terminal') await page.locator('[data-action="close-terminal"]').click();
       },
       close,

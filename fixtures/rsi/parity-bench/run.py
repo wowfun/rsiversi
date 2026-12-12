@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from paired_evidence import paired_timing
-from suite import SHELL_SURFACES, WORKLOADS, run_all
+from suite import REQUIRED_SURFACES, WORKLOADS, run_all
 
 
 CLIENT_BUILD_RECORD = Path(".dsh-build/client-build-environment.json")
@@ -72,7 +72,7 @@ def main():
                            help="run every paired workload on the current platform")
     for workload in WORKLOADS:
         workloads.add_argument("--" + workload, dest="workload", action="store_const", const=workload)
-    workloads.add_argument("--shell-visual", nargs="?", const="blank", choices=SHELL_SURFACES,
+    workloads.add_argument("--shell-visual", nargs="?", const="blank", choices=REQUIRED_SURFACES,
                            help="compare a workbench surface across locales, sizes, densities and themes")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--assets", type=Path)

@@ -59,8 +59,7 @@ class SuiteTest(unittest.TestCase):
             self.assertEqual(output, Path("captures", name))
             captures.append(output)
             return complete_case(name, output)
-        with patch("suite.SHELL_SURFACES", REQUIRED_SURFACES):
-            report = run_all(measure, Path("captures"))
+        report = run_all(measure, Path("captures"))
         self.assertEqual(len(set(captures)), len(captures))
         self.assertEqual(len(report["ceremony"]), 9)
         self.assertTrue(all(len(row) == 8 for row in report["ceremony"].values()))
@@ -69,7 +68,7 @@ class SuiteTest(unittest.TestCase):
 
     def test_unmeasured_desktop_or_partial_family_cannot_pass_from_a_child_status(self):
         without_desktop = tuple(case for case in WORKLOADS if case != "active-desktop-memory")
-        with patch("suite.SHELL_SURFACES", REQUIRED_SURFACES), patch("suite.WORKLOADS", without_desktop):
+        with patch("suite.WORKLOADS", without_desktop):
             report = run_all(complete_case, None)
         self.assertEqual(report["process_families"]["desktop_active"]["status"], "untested")
         self.assertFalse(report["passed"])
@@ -82,9 +81,11 @@ class SuiteTest(unittest.TestCase):
         self.assertFalse(report["process_families"]["web_active"]["full_family_passed"])
 
     def test_missing_surface_or_instrumentation_cannot_pass(self):
-        available = tuple(name for name in REQUIRED_SURFACES if name != "session-panel")
-        with patch("suite.SHELL_SURFACES", available):
-            report = run_all(complete_case, None)
+        def unavailable(name, output):
+            if name == "visual-session-panel":
+                raise RuntimeError("panel unavailable")
+            return complete_case(name, output)
+        report = run_all(unavailable, None)
         self.assertIn("session-panel", report["missing_surfaces"])
         self.assertFalse(report["passed"])
         def incomplete(name, output):
@@ -92,14 +93,13 @@ class SuiteTest(unittest.TestCase):
             if name == "conversation-scale":
                 del result["ceremony_runs"]["native"]["lifecycle_totals"]["lifecycle_3"]["hashing"]
             return result
-        with patch("suite.SHELL_SURFACES", REQUIRED_SURFACES):
-            report = run_all(incomplete, None)
+        report = run_all(incomplete, None)
         self.assertEqual(report["ceremony"]["lifecycle_3"]["hashing"]["native"], "unknown")
         self.assertEqual(report["status"], "failed")
 
     def test_saved_workbench_surfaces_run_independently(self):
         report = run_all(complete_case, Path("captures"))
-        for surface in ("conversation", "session-panel", "terminal", "file-preview"):
+        for surface in ("conversation", "session-panel", "terminal", "file-preview", "agent-team", "deliverables"):
             self.assertIn("visual-" + surface, report["results"])
             self.assertNotIn(surface, report["missing_surfaces"])
 
@@ -134,7 +134,7 @@ class SuiteTest(unittest.TestCase):
                               ("visual-settings", missing_dependency), ("visual-blank", font_gate)):
             def measure(name, output):
                 return (failure if name == case else complete_case)(name, output)
-            with self.subTest(case=case), patch("suite.SHELL_SURFACES", REQUIRED_SURFACES):
+            with self.subTest(case=case):
                 report = run_all(measure, None)
                 self.assertFalse(report["passed"])
                 self.assertEqual(report["results"][case]["status"], "failed")

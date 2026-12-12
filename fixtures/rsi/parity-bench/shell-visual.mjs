@@ -14,7 +14,7 @@ const preset = surface === 'agent-presets' || surface === 'preset-source';
 const pairing = surface === 'remote-pairing';
 const settings = surface === 'settings' || preset || pairing;
 const plugins = ['plugins', 'discover', 'connectors'].includes(surface);
-const conversation = ['conversation', 'session-panel', 'terminal', 'file-preview'].includes(surface);
+const conversation = ['conversation', 'session-panel', 'terminal', 'file-preview', 'agent-team', 'deliverables'].includes(surface);
 
 function pixelRects(locator) {
   return locator.evaluateAll(nodes => nodes.flatMap(node => {
@@ -58,7 +58,7 @@ let shell;
 let failure;
 try {
   if (conversation) {
-    shell = await startConversation({ product, home, reference, binary, assets });
+    shell = await startConversation({ product, home, reference, binary, assets, surface });
   } else {
     if (!native) await configureReferenceWorkspace(home);
     shell = launchShell({ product, home, reference, binary, assets });
@@ -110,7 +110,7 @@ try {
             await toggle.click();
           }
           if (conversation) {
-            await shell.open(page, surface, compact);
+            await shell.open(page, compact);
           } else if (surface === 'shortcuts') {
             await page.keyboard.press('Control+/');
             overlay = page.getByRole('dialog', { name: /shortcuts|快捷键/i });

@@ -58,6 +58,10 @@ isolated temporary Service Host homes in Chromium.
   actionable `#session-recovery` / `#login-panel` guidance on `401` / `409` / `429`, and device-receipt
   fallback login (`POST /api/v2/login`). Login probes continue when the workbench
   document has committed and its root has mounted, including while images load.
+The isolated deterministic provider can request one specified tool and return
+the normal completion after receiving the result. This exercises the Host's
+tool and session paths in the [paired visual checks](../parity-bench/README.md).
+
 - **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `workbench-browser.mjs`)**:
   Exercises device-receipt login on a TLS listener, responsive desktop (`1440×900`)
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
