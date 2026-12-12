@@ -35,6 +35,107 @@ for (const locale of ['en', 'zh-CN']) {
   test(`Chromium workbench interactions (${locale})`, () => checkWorkbench(locale));
 }
 
+async function checkSidebarBrowser(browser, origin, locale) {
+  const page = await browser.newPage({ locale, hasTouch:true });
+  const failures = [];
+  page.on("pageerror", error => failures.push(error.message));
+  await page.setViewportSize({width:1440, height:900});
+  await page.addInitScript(() => {
+    window.checkpoints = [];
+    for (const key of ["setItem", "removeItem"]) {
+      const op = Storage.prototype[key];
+      Storage.prototype[key] = function(name, ...args) {
+        if (name === "rsi.sidebarBrowser.tabs.v1") window.checkpoints.push(key);
+        return op.call(this, name, ...args);
+      };
+    }
+  });
+  const requests = [];
+  await page.route("https://*.example/**", route => {
+    const host = new URL(route.request().url()).hostname;
+    requests.push(host);
+    return route.fulfill({contentType:"text/html",body:"<p>Local fixture</p>",
+      headers:host === "blocked.example" ? {"X-Frame-Options":"DENY"} : {}});
+  });
+  const action = name => page.locator(`[data-browser-action="${name}"]`);
+  const columns = page.locator('[data-dock-strip-tab^="browser:"]');
+  const address = page.locator(".rsi-browser-address");
+  const writes = () => page.evaluate(() => window.checkpoints);
+  const open = () => chooseConversationAction(page,'[data-action="new-browser-tab"]');
+  const toggle = () => chooseConversationAction(page,'[data-action="toggle-web-browser"]');
+  try {
+    await page.goto(origin + "/workbench");
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    assert.equal(await page.locator('[data-action="new-browser-tab"]').count(), 0);
+    await toggle();
+    await open();
+    assert.equal(await address.evaluate(el => el === document.activeElement), true);
+    for (const site of ["one.example","blocked.example"]) {
+      await address.fill(site);
+      await address.press("Enter");
+      await page.waitForSelector(`iframe[title="${site}"]`);
+      assert.equal(await page.locator(".rsi-dock-header strong").textContent(), site);
+    }
+    await page.locator(".rsi-browser-guidance").waitFor();
+    assert.ok(await page.locator(".rsi-browser-guidance").textContent());
+    for (const name of ["back","forward","reload","sandbox","sandbox"]) await action(name).click();
+    assert.equal(await address.inputValue(),"https://blocked.example/");
+    assert.deepEqual(await writes(),Array(4).fill("setItem"));
+    for (const site of ["two.example","three.example"]) {
+      await page.locator('[data-dock-action="new-browser"]').click();
+      await address.fill(site);
+      await address.press("Enter");
+    }
+    await page.locator("[data-close-browser-tab]").nth(1).click();
+    await page.setViewportSize({width:320, height:640});
+    await page.reload();
+    await page.waitForFunction(() => Boolean(window.__E2E__));
+    const before = requests.length;
+    await open();
+    assert.equal(await columns.count(),3);
+    assert.equal(await address.inputValue(),"");
+    await page.locator("[data-close-browser-tab]").last().click();
+    await action("restore").waitFor();
+    assert.equal(await page.locator(".rsi-browser-frame").count(),0);
+    assert.equal(requests.length,before);
+    assert.deepEqual(await writes(),[]);
+    const geometry = await page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect();
+      const strip = rect(".rsi-dock-tablist");
+      const active = rect('[data-dock-strip-tab][aria-selected="true"]');
+      return {
+        address:rect(".rsi-browser-address").width,
+        visible:active.right <= strip.right + 1 && active.right > strip.left,
+        small:[...document.querySelectorAll(".rsi-browser-toolbar button, .rsi-dock-tablist button")].filter(el => {
+          const box = el.getBoundingClientRect();
+          return box.width < 44 || box.height < 44;
+        }).map(el => el.className),
+        scroll:document.querySelector("#rsi-inspector").scrollWidth,
+      };
+    });
+    assert.ok(geometry.address >= 128 && geometry.visible && !geometry.small.length && geometry.scroll <= 320, JSON.stringify(geometry));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`browser-restore-${locale}.png`)});
+    await action("restore").click();
+    await page.frameLocator(".rsi-browser-frame").getByText("Local fixture").waitFor();
+    assert.deepEqual(requests.slice(before),["three.example"]);
+    assert.deepEqual(await writes(),[]);
+    await page.setViewportSize({width:1440, height:900});
+    await page.locator('[data-action="close-inspector"]').click();
+    await toggle();
+    assert.equal(await page.locator(".rsi-browser-frame").count(),0);
+    assert.equal(await columns.count(),0);
+    await toggle();
+    await open();
+    assert.equal(await columns.count(),3);
+    for (let i=0;i<3;i++) await page.locator("[data-close-browser-tab]").last().click();
+    assert.deepEqual(await writes(),["setItem","removeItem"]);
+    assert.deepEqual(failures,[]);
+    await toggle();
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkWorkbench(locale) {
   const buildDir = await mkdtemp(join(tmpdir(), 'rsi-wb-review-e2e-'));
   let serverOrigin = '';
@@ -752,6 +853,7 @@ window.__E2E__ = {
   try {
     const webWinUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
+    await checkSidebarBrowser(browser,serverOrigin,locale);
     await checkActionCards(context,serverOrigin,locale,false);
     const page = await context.newPage();
     page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));

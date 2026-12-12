@@ -241,9 +241,9 @@ the affected views. Closing the panel or switching Session stops all reads
 and streams.
 Cross-pane `file-drag` tokens bind strictly to the active drag gesture and revoke
 all temporary `Blob` URLs on drop, cancel, Session switch, tab close, or `pagehide`.
-Right-dock `Browser` tabs store only lightweight local `{ title, url }` checkpoints
-outside Host SQLite storage and require an explicit **Restore** or **Reload** action
-after restart before framing the saved target.
+The right-dock Browser validates [saved addresses](persistence.md) when
+enabled. Each saved page waits for **Restore** or **Reload** before framing
+its target. Opening a new tab always starts with an empty address.
 
 A child conversation opened in the right pane authenticates its selection
 against the current parent's finite Agent subtree. It then reads pages of the

@@ -1,5 +1,6 @@
 /** Application-known iframe navigation state machine and restart checkpoints. */
-import { parseBrowserAddress, type BrowserTarget } from "./url.ts";
+import type { BrowserDockTab, BrowserTarget } from "../../kernel/dockkit.ts";
+import { MAX_BROWSER_URL_LENGTH, parseBrowserAddress } from "./url.ts";
 
 export const MAX_BROWSER_HISTORY = 100;
 export const MAX_BROWSER_CHECKPOINTS = 24;
@@ -21,12 +22,6 @@ export interface BrowserNavigationState {
   readonly index: number;
   readonly request: BrowserNavigationRequest | undefined;
   readonly navigation: BrowserNavigationStatus;
-}
-
-export interface BrowserTabCheckpoint {
-  readonly id: string;
-  readonly title: string;
-  readonly url: string;
 }
 
 export class BrowserNavigation {
@@ -75,10 +70,9 @@ export class BrowserNavigation {
   }
 
   navigate(target: BrowserTarget): BrowserNavigationRequest {
-    const entries = [...this.#state.entries.slice(0, this.#state.index + 1), target];
-    if (entries.length > MAX_BROWSER_HISTORY) {
-      entries.splice(0, entries.length - MAX_BROWSER_HISTORY);
-    }
+    const end = this.#state.index + 1;
+    const entries = this.#state.entries.slice(Math.max(0, end + 1 - MAX_BROWSER_HISTORY), end);
+    entries.push(target);
     return this.#request(target, { ...this.#state, entries, index: entries.length - 1 });
   }
 
@@ -127,33 +121,22 @@ export class BrowserNavigation {
 
 export function loadBrowserCheckpoints(
   applicationOrigin?: string,
-  storage: Pick<Storage, "getItem"> | null | undefined =
-    typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null,
-): BrowserTabCheckpoint[] {
+  storage?: Pick<Storage, "getItem"> | null,
+): BrowserTarget[] {
   try {
+    if (storage === undefined) storage = globalThis.localStorage;
     const raw = storage?.getItem(BROWSER_CHECKPOINT_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    const valid: BrowserTabCheckpoint[] = [];
-    for (const item of parsed) {
-      if (valid.length >= MAX_BROWSER_CHECKPOINTS) break;
-      if (
-        !item ||
-        typeof item !== "object" ||
-        typeof item.id !== "string" ||
-        !item.id ||
-        typeof item.url !== "string"
-      ) {
-        continue;
-      }
+    const valid: BrowserTarget[] = [];
+    for (const item of parsed.slice(-MAX_BROWSER_CHECKPOINTS)) {
+      if (typeof item?.url !== "string") continue;
       const checked = parseBrowserAddress(item.url, applicationOrigin);
       if (!checked.ok) continue;
-      valid.push({
-        id: item.id,
-        title: typeof item.title === "string" && item.title.trim() ? item.title.trim() : checked.target.title,
-        url: checked.target.url,
-      });
+      const title = typeof item.title === "string" && item.title.length <= MAX_BROWSER_URL_LENGTH
+        ? item.title.trim() : "";
+      valid.push(title ? { ...checked.target, title } : checked.target);
     }
     return valid;
   } catch {
@@ -162,19 +145,20 @@ export function loadBrowserCheckpoints(
 }
 
 export function saveBrowserCheckpoints(
-  checkpoints: readonly BrowserTabCheckpoint[],
-  storage: Pick<Storage, "setItem" | "removeItem"> | null | undefined =
-    typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null,
+  tabs: readonly BrowserDockTab[],
+  storage?: Pick<Storage, "setItem" | "removeItem"> | null,
 ): void {
   try {
+    if (storage === undefined) storage = globalThis.localStorage;
     if (!storage) return;
-    const bounded = checkpoints.slice(-MAX_BROWSER_CHECKPOINTS);
-    if (bounded.length === 0) {
-      storage.removeItem(BROWSER_CHECKPOINT_STORAGE_KEY);
-    } else {
-      storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify(bounded));
+    const saved = [];
+    for (let i = tabs.length - 1; i >= 0 && saved.length < MAX_BROWSER_CHECKPOINTS; i--) {
+      const target = tabs[i]!.target;
+      if (target) saved.push({ title: target.title, url: target.url });
     }
+    if (saved.length) storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify(saved.reverse()));
+    else storage.removeItem(BROWSER_CHECKPOINT_STORAGE_KEY);
   } catch {
-    // Ignore storage quota / private mode failures.
+    // Storage may be unavailable or full. Open tabs stay usable.
   }
 }

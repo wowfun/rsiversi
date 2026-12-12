@@ -78,8 +78,12 @@ default to `https://`) and rejects `file:`, `javascript:`, `data:`, `blob:`,
 embedded credentials, and the application's own `location.origin`. Each tab provides
 Back, Forward, Reload, Go, Open in system browser, a temporary non-persisted per-tab
 sandbox toggle with a neutral amber warning, site-refused-embedding / unknown-address
-guidance, and a lightweight post-restart `{ title, url }` checkpoint requiring an
-explicit **Restore** or **Reload** action before loading. While plugin generations overlap, the first
+guidance, and [explicit restoration of saved pages](runtime.md). Narrow
+panes give the address its own row when navigation buttons leave too little
+typing space. Touch controls in the browser toolbar and tab strip have a
+44 px target. The tab strip reveals the selected tab after navigation.
+
+While plugin generations overlap, the first
 contribution in slot order for each plugin and tab ID supplies both the menu
 label and panel. Releasing that registration reveals the next one.
 

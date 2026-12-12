@@ -52,10 +52,15 @@ export function computeColumns(
 
 export type BuiltinRightDockTab = "files" | "review" | "terminal" | "tasks";
 
+export interface BrowserTarget {
+  readonly kind: "http" | "https";
+  readonly title: string;
+  readonly url: string;
+}
+
 export interface BrowserDockTab {
   readonly id: string;
-  readonly title: string;
-  readonly initialUrl?: string;
+  readonly target?: BrowserTarget;
 }
 
 export type RightDockTab =
@@ -165,14 +170,12 @@ function showInspector(state: DockLayoutState, tab: RightDockTab, autoOpened = f
   };
 }
 
-export function createDockStore(
-  initialViewportWidth = 1440,
-  initialBrowserTabs: readonly BrowserDockTab[] = [],
-) {
+export function createDockStore(initialViewportWidth = 1440) {
   const compact = initialViewportWidth < SIDEBAR_DRAWER_BREAKPOINT;
   const narrow = !compact && initialViewportWidth < SIDEBAR_AUTO_COLLAPSE;
   let wideLeftPref = true;
-  let nextBrowserSeq = initialBrowserTabs.length + 1;
+  let nextBrowserSeq = 1;
+  const browserId = () => 'browser-' + nextBrowserSeq++;
   const defaultFloat = clampFloatRect(
     { x: Math.max(16, initialViewportWidth - 620), y: 56, width: 580, height: 640 },
     Math.max(initialViewportWidth, 800),
@@ -183,7 +186,7 @@ export function createDockStore(
     rightOpen: false,
     rightTab: DEFAULT_RIGHT_DOCK_TAB,
     rightAutoOpenedByPlugin: false,
-    browserTabs: [...initialBrowserTabs],
+    browserTabs: [],
     secondaryTab: null,
     splitRatio: 0.5,
     floatMode: false,
@@ -226,26 +229,28 @@ export function createDockStore(
         ? { ...s, rightOpen: false, rightAutoOpenedByPlugin: false, fullscreen: false }
         : showInspector(s, tab ?? s.rightTab)),
     selectRightTab: (tab: RightDockTab) => store.setState(s => showInspector(s, tab)),
-    openBrowserTab: (initialUrl?: string, preset?: { id?: string; title?: string }) => {
-      const id = preset?.id || `browser-${nextBrowserSeq++}`;
-      store.setState(s => {
-        const next = showInspector(s, { kind: "browser", id });
-        if (!s.browserTabs.some(item => item.id === id)) {
-          next.browserTabs = [...s.browserTabs, { id, title: preset?.title ?? "Browser", initialUrl }];
-        }
-        return next;
-      });
+    resetBrowserTabs: (targets: readonly BrowserTarget[]) =>
+      store.setState(s => ({
+        ...s,
+        browserTabs: targets.map(target => ({ id: browserId(), target })),
+        rightTab: s.rightTab.kind === "browser" ? DEFAULT_RIGHT_DOCK_TAB : s.rightTab,
+        secondaryTab: s.secondaryTab?.kind === "browser" ? null : s.secondaryTab,
+      })),
+    openBrowserTab: () => {
+      const id = browserId();
+      store.setState(s => ({
+        ...showInspector(s, { kind: "browser", id }),
+        browserTabs: [...s.browserTabs, { id }],
+      }));
       return id;
     },
-    updateBrowserTabTitle: (id: string, title: string) =>
-      store.setState(s => {
-        const index = s.browserTabs.findIndex(item => item.id === id);
-        if (index < 0) return s;
-        const clean = title.trim() || "Browser";
-        const current = s.browserTabs[index]!;
-        if (current.title === clean) return s;
-        return { ...s, browserTabs: s.browserTabs.with(index, { ...current, title: clean }) };
-      }),
+    navigateBrowserTab: (id: string, target: BrowserTarget) => {
+      const state = store.getSnapshot();
+      const index = state.browserTabs.findIndex(tab => tab.id === id);
+      if (index < 0 || state.browserTabs[index]!.target?.url === target.url) return false;
+      store.setState({ ...state, browserTabs: state.browserTabs.with(index, { id, target }) });
+      return true;
+    },
     closeBrowserTab: (id: string) =>
       store.setState(s => {
         const browserTabs = s.browserTabs.filter(item => item.id !== id);

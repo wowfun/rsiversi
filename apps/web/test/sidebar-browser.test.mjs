@@ -7,6 +7,7 @@ import {
   writeWebSidebarBrowserEnabled,
 } from "../src/features/sidebar-browser/url.ts";
 import {
+  BROWSER_CHECKPOINT_STORAGE_KEY,
   BrowserNavigation,
   loadBrowserCheckpoints,
   MAX_BROWSER_HISTORY,
@@ -105,16 +106,30 @@ test("Sidebar Browser platform defaults, shortcut bindings, and restart checkpoi
   assert.equal(SIDEBAR_BROWSER_SHORTCUT_DEFAULTS["web:windows"], "Mod+Alt+KeyT");
   assert.equal(SIDEBAR_BROWSER_SHORTCUT_DEFAULTS["web:linux"], "");
 
-  saveBrowserCheckpoints(
-    [
-      { id: "b1", title: "Example Docs", url: "https://example.com/docs" },
-      { id: "bad", title: "Bad", url: "file:///etc/passwd" },
-      { id: "self", title: "Self", url: "http://127.0.0.1:8787/" },
-    ],
-    storage,
-  );
-  const restored = loadBrowserCheckpoints("http://127.0.0.1:8787", storage);
-  assert.deepEqual(restored, [
-    { id: "b1", title: "Example Docs", url: "https://example.com/docs" },
-  ]);
+  const target = { kind:"https", title:"Example Docs", url:"https://example.com/docs" };
+  const blank = {id:"blank"};
+  saveBrowserCheckpoints([{id:"first", target}, blank], storage);
+  const checkpoint = {title:target.title, url:target.url};
+  assert.deepEqual(JSON.parse(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY)), [checkpoint]);
+  storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, JSON.stringify([
+    checkpoint, {url:"file:///etc/passwd"}, {url:"http://127.0.0.1:8787/"}, null, {url:44},
+  ]));
+  assert.deepEqual(loadBrowserCheckpoints("http://127.0.0.1:8787", storage), [target]);
+  saveBrowserCheckpoints([blank], storage);
+  assert.equal(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY), null);
+});
+
+test("blocked Web storage leaves the optional browser usable without persistence", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {configurable:true, get() { throw new Error("blocked"); }});
+  try {
+    assert.equal(isSidebarBrowserEnabled(false), false);
+    assert.equal(isSidebarBrowserEnabled(true), true);
+    writeWebSidebarBrowserEnabled(true);
+    assert.deepEqual(loadBrowserCheckpoints(), []);
+    saveBrowserCheckpoints([]);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete globalThis.localStorage;
+  }
 });

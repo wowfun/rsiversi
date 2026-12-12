@@ -50,7 +50,6 @@ import {
 import {
   loadBrowserCheckpoints,
   saveBrowserCheckpoints,
-  type BrowserTabCheckpoint,
 } from "../features/sidebar-browser/navigation.ts";
 import {
   mountSidebarBrowserPane,
@@ -158,21 +157,12 @@ export function mountWorkbenchApp(
   controller.attachDesktopBridge(bridge);
   slots.setActiveSession(controller.store.getSnapshot().activeSessionId);
   const browserOrigin = typeof location !== "undefined" ? location.origin : undefined;
-  const restoredCheckpoints = loadBrowserCheckpoints(browserOrigin);
-  const browserCheckpoints = new Map<string, BrowserTabCheckpoint>(
-    restoredCheckpoints.map(cp => [cp.id, cp]),
-  );
   let browserFeatureEnabled = isSidebarBrowserEnabled(bridge.isDesktop);
-  const persistBrowserCheckpoints = () => {
-    saveBrowserCheckpoints(Array.from(browserCheckpoints.values()));
-  };
   const mountedBrowsers = new Map<string, { host: HTMLElement; handle: SidebarBrowserPaneHandle }>();
   const fileTransfers = createFileTransferManager();
 
-  const dock = createDockStore(
-    typeof window !== "undefined" ? window.innerWidth : 1440,
-    browserFeatureEnabled ? restoredCheckpoints.map(cp => ({ id: cp.id, title: cp.title })) : [],
-  );
+  const dock = createDockStore(typeof window !== "undefined" ? window.innerWidth : 1440);
+  if (browserFeatureEnabled) dock.resetBrowserTabs(loadBrowserCheckpoints(browserOrigin));
   const shortcuts = new ShortcutRegistry({ runtime: bridge.isDesktop ? "desktop" : "web" });
 
   let settingsOpener: "configure-models" | "model-options" | "open-settings" = "open-settings";
@@ -1685,8 +1675,8 @@ export function mountWorkbenchApp(
           dockState.rightOpen && rightDockTabEquals(dockState.rightTab, tab)
             ? "rsi-btn is-active"
             : "rsi-btn-ghost";
-        btn.title = bt.title;
-        btn.textContent = truncateDockTabTitle(bt.title, 24);
+        btn.title = bt.target?.title ?? t("dock.browser");
+        btn.textContent = truncateDockTabTitle(btn.title, 24);
         btn.addEventListener("click", () => {
           toggleInspector(tab);
         });
@@ -1717,14 +1707,10 @@ export function mountWorkbenchApp(
         browserFeatureEnabled = !browserFeatureEnabled;
         writeWebSidebarBrowserEnabled(browserFeatureEnabled);
         if (!browserFeatureEnabled) {
-          for (const [id, entry] of mountedBrowsers) {
-            entry.handle.dispose();
-            mountedBrowsers.delete(id);
-            dock.closeBrowserTab(id);
-          }
+          for (const entry of mountedBrowsers.values()) entry.handle.dispose();
+          mountedBrowsers.clear();
         }
-        renderTopbar();
-        refreshDockTabs(dock.store.getSnapshot());
+        dock.resetBrowserTabs(browserFeatureEnabled ? loadBrowserCheckpoints(browserOrigin) : []);
       });
       dockToggles.appendChild(toggleWebBrowser);
     }
@@ -2811,9 +2797,9 @@ export function mountWorkbenchApp(
       entry.handle.dispose();
       mountedBrowsers.delete(id);
     }
-    browserCheckpoints.delete(id);
-    persistBrowserCheckpoints();
+    const saved = dock.store.getSnapshot().browserTabs.find(tab => tab.id === id)?.target;
     dock.closeBrowserTab(id);
+    if (saved) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
   }
 
   function buildDockTabs(dockState: DockLayoutState) {
@@ -2878,7 +2864,8 @@ export function mountWorkbenchApp(
     }
     if (browserFeatureEnabled) {
       for (const bt of dockState.browserTabs) {
-        addTabButton({ kind: "browser", id: bt.id }, bt.title, bt.title, bt.id);
+        const label = bt.target?.title ?? t("dock.browser");
+        addTabButton({ kind: "browser", id: bt.id }, label, label, bt.id);
       }
       const addBrowser = doc.createElement("button");
       addBrowser.type = "button";
@@ -2903,7 +2890,13 @@ export function mountWorkbenchApp(
 
   function refreshDockTabs(dockState: DockLayoutState) {
     const strip = rightAside.querySelector(".rsi-dock-tablist");
-    if (strip) strip.replaceWith(buildDockTabs(dockState));
+    if (!strip) return;
+    strip.replaceWith(buildDockTabs(dockState));
+    revealSelectedTab();
+  }
+
+  function revealSelectedTab() {
+    rightAside.querySelector(".rsi-dock-tab.is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   function buildDockHeader(
@@ -3219,6 +3212,7 @@ export function mountWorkbenchApp(
     }
     renderPrimaryPane(dockState, controller.store.getSnapshot());
     showSecondary(dockState);
+    revealSelectedTab();
   }
 
   function renderPrimaryPane(dockState: DockLayoutState, state: WorkbenchModelState) {
@@ -3226,7 +3220,7 @@ export function mountWorkbenchApp(
       unmountRightPlugin();
       const tabId = dockState.rightTab.id;
       const meta = dockState.browserTabs.find(b => b.id === tabId);
-      const rawTitle = meta?.title ?? t("dock.browser");
+      const rawTitle = meta?.target?.title ?? t("dock.browser");
       const { header, dockBar } = buildDockHeader(dockState, rawTitle, rawTitle);
       const content = doc.createElement("div");
       content.className = "rsi-dock-body rsi-dock-body-browser";
@@ -3238,14 +3232,10 @@ export function mountWorkbenchApp(
         const handle = mountSidebarBrowserPane({
           container: host,
           tabId,
-          initialUrl: meta?.initialUrl,
-          restoreCheckpoint: browserCheckpoints.get(tabId),
+          restoreCheckpoint: meta?.target,
           applicationOrigin: browserOrigin,
-          onTitleChange: nextTitle => dock.updateBrowserTabTitle(tabId, nextTitle),
-          onCheckpointChange: cp => {
-            if (cp) browserCheckpoints.set(tabId, cp);
-            else browserCheckpoints.delete(tabId);
-            persistBrowserCheckpoints();
+          onNavigate: target => {
+            if (dock.navigateBrowserTab(tabId, target)) saveBrowserCheckpoints(dock.store.getSnapshot().browserTabs);
           },
         });
         mounted = { host, handle };
@@ -3598,7 +3588,7 @@ export function mountWorkbenchApp(
         refreshDockTabs(next);
         const tab = next.rightTab;
         if (tab.kind === "browser" && !rightAside.hidden) {
-          const title = next.browserTabs.find(item => item.id === tab.id)?.title ?? t("dock.browser");
+          const title = next.browserTabs.find(item => item.id === tab.id)?.target?.title ?? t("dock.browser");
           const heading = rightAside.querySelector<HTMLElement>(".rsi-dock-header strong")!;
           heading.textContent = truncateDockTabTitle(title, 24);
           heading.title = title;

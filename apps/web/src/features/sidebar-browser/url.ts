@@ -1,11 +1,9 @@
 /** Address parsing and platform policy for the right-dock HTTP(S) Browser. */
 
+import type { BrowserTarget } from "../../kernel/dockkit.ts";
+
 export const MAX_BROWSER_URL_LENGTH = 16 * 1024;
 export const WEB_BROWSER_ENABLED_STORAGE_KEY = "rsi.web.sidebarBrowserEnabled";
-
-export type BrowserTarget =
-  | { readonly kind: "https"; readonly url: string; readonly title: string }
-  | { readonly kind: "http"; readonly url: string; readonly title: string };
 
 export type BrowserAddressFailure =
   | "empty"
@@ -69,11 +67,10 @@ export function parseBrowserAddress(
 }
 
 export function readWebSidebarBrowserEnabled(
-  storage: Pick<Storage, "getItem"> | null | undefined =
-    typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null,
+  storage?: Pick<Storage, "getItem"> | null,
 ): boolean {
   try {
-    return storage?.getItem(WEB_BROWSER_ENABLED_STORAGE_KEY) === "1";
+    return (storage === undefined ? globalThis.localStorage : storage)?.getItem(WEB_BROWSER_ENABLED_STORAGE_KEY) === "1";
   } catch {
     return false;
   }
@@ -81,10 +78,10 @@ export function readWebSidebarBrowserEnabled(
 
 export function writeWebSidebarBrowserEnabled(
   enabled: boolean,
-  storage: Pick<Storage, "setItem" | "removeItem"> | null | undefined =
-    typeof globalThis.localStorage !== "undefined" ? globalThis.localStorage : null,
+  storage?: Pick<Storage, "setItem" | "removeItem"> | null,
 ): void {
   try {
+    if (storage === undefined) storage = globalThis.localStorage;
     if (!storage) return;
     if (enabled) storage.setItem(WEB_BROWSER_ENABLED_STORAGE_KEY, "1");
     else storage.removeItem(WEB_BROWSER_ENABLED_STORAGE_KEY);

@@ -64,13 +64,17 @@ test("selecting the secondary inspector tab never shows the same tab twice", () 
 
 test("dockkit supports multi-tab browser occurrences, bounded split, clamped float, and fullscreen", () => {
   const dock = createDockStore(1440);
-  const id1 = dock.openBrowserTab("https://one.example/");
-  const id2 = dock.openBrowserTab("https://two.example/");
+  const id1 = dock.openBrowserTab();
+  const id2 = dock.openBrowserTab();
   assert.equal(dock.store.getSnapshot().browserTabs.length, 2);
   assert.deepEqual(dock.store.getSnapshot().rightTab, { kind: "browser", id: id2 });
 
-  dock.updateBrowserTabTitle(id2, "Docs Portal");
-  assert.equal(dock.store.getSnapshot().browserTabs.find(t => t.id === id2)?.title, "Docs Portal");
+  const target = {kind:"https", title:"Docs Portal", url:"https://docs.example/"};
+  assert.equal(dock.navigateBrowserTab(id2, target), true);
+  const tabs = dock.store.getSnapshot().browserTabs;
+  assert.equal(tabs.find(t => t.id === id2)?.target, target);
+  assert.equal(dock.navigateBrowserTab(id2, {...target}), false);
+  assert.equal(dock.store.getSnapshot().browserTabs, tabs);
 
   // Room guard rejects split when width < DOCK_SPLIT_MIN_WIDTH.
   dock.toggleSplit({ kind: "builtin", tab: "review" }, DOCK_SPLIT_MIN_WIDTH - 10);

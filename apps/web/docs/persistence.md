@@ -65,3 +65,10 @@ Presentation-only layout and transcript view preferences live in browser-local
   operator switches the session list out of the default `"workspace"` grouping
   (`+0 B` Host disk, zero writes on boot or in `"workspace"` mode), and removed
   when switched back to `"workspace"`.
+- `rsi.web.sidebarBrowserEnabled` stores Web opt-in. Only enabled profiles
+  read `rsi.sidebarBrowser.tabs.v1`, an ordered list of up to 24 local
+  `{ title, url }` checkpoints. Restoring assigns fresh window-local tab IDs.
+  Address changes and closing a saved tab update the list. Closing the last
+  saved tab clears it. Reload, explicit restore, sandbox changes and blank
+  tabs cause no checkpoint writes. Disabling the feature releases all its
+  pages and keeps the saved addresses available for re-enabling.

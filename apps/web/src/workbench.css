@@ -729,6 +729,8 @@ pre,
   font-weight: 600;
 }
 .rsi-dock-tab-close {
+  min-width: 24px;
+  min-height: 24px;
   border: 0;
   background: transparent;
   color: var(--rsi-text-muted);
@@ -768,7 +770,7 @@ pre,
   z-index: 65;
   border-left: 0;
 }
-.rsi-dock-body-browser { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.rsi-dock-body.rsi-dock-body-browser { display: flex; flex-direction: column; padding: 0; overflow: hidden; container-type: inline-size; }
 .rsi-browser-host, .rsi-browser-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .rsi-browser-toolbar {
   display: flex;
@@ -776,6 +778,24 @@ pre,
   gap: 4px;
   padding: 6px 8px;
   border-bottom: 1px solid var(--rsi-border);
+}
+.rsi-browser-toolbar .rsi-browser-tool {
+  display: inline-flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  align-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 4px;
+}
+.rsi-browser-tool:disabled { opacity: .45; cursor: default; }
+.rsi-browser-tool.is-sandbox-off { background: color-mix(in srgb, #d97706 20%, var(--rsi-surface)); }
+[data-browser-action="forward"] .rsi-icon { transform: rotate(180deg); }
+.rsi-browser-toolbar .rsi-browser-address { height: 30px; }
+@container (width < 440px) {
+  .rsi-browser-toolbar { flex-wrap: wrap; }
+  .rsi-browser-toolbar .rsi-browser-address-box { order: 1; flex-basis: 100%; }
+  .rsi-browser-toolbar [data-browser-action="external"] { margin-inline-start: auto; }
 }
 .rsi-browser-address-box {
   display: flex;
@@ -817,7 +837,9 @@ pre,
   background: var(--rsi-surface);
 }
 .rsi-browser-restore {
-  max-width: 360px;
+  max-width: min(100%, 360px);
+  max-height: 100%;
+  overflow: auto;
   padding: 16px;
   border-radius: 10px;
   border: 1px solid var(--rsi-border);
@@ -825,17 +847,19 @@ pre,
   flex-direction: column;
   gap: 6px;
 }
-.rsi-browser-restore-title { font-weight: 600; margin: 0; }
 .rsi-browser-restore-url { font-size: 12px; color: var(--rsi-text-muted); margin: 0; overflow-wrap: anywhere; }
 .rsi-browser-guidance {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   padding: 4px 10px;
   font-size: 11px;
   color: var(--rsi-text-muted);
   border-top: 1px solid var(--rsi-border);
+}
+@media (pointer: coarse) {
+  .rsi-dock-bar button, .rsi-browser-pane .rsi-btn, .rsi-browser-toolbar :is(.rsi-browser-tool, .rsi-browser-address) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .rsi-browser-toolbar .rsi-browser-address { font-size: 16px; }
 }
 .rsi-file-nav-header { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
 .rsi-file-nav-header input[type="search"] { flex: 1 1 auto; min-width: 0; margin: 0; }

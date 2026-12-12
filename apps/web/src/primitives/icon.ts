@@ -36,6 +36,7 @@ export type WorkbenchIcon =
   | "dark"
   | "system"
   | "models"
+  | "shield"
   | "presets"
   | "remote"
   | "chevron-down"
@@ -94,6 +95,10 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["rect", 2.5, 4, 19, 13.5, 2],
       ["path", "M12 18v2.5m-4 0h8"],
     ],
+  },
+  shield: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M12 2 4 5v6c0 5.5 3.6 9 8 11 4.4-2 8-5.5 8-11V5Z"]],
   },
   models: {
     viewBox: "0 0 24 24",
