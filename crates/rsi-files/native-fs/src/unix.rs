@@ -8,7 +8,6 @@ use std::{
 
 /// Capture the regular-file metadata identity directly from an already opened handle.
 pub fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
-    use std::os::unix::fs::MetadataExt as _;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(std::io::Error::new(
@@ -16,15 +15,20 @@ pub fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
             "file stamp requires a regular file",
         ));
     }
+    Ok(metadata_stamp(&metadata))
+}
+
+fn metadata_stamp(metadata: &std::fs::Metadata) -> FileStamp {
+    use std::os::unix::fs::MetadataExt as _;
     let mut file_id = [0_u8; 24];
     file_id[..8].copy_from_slice(&metadata.dev().to_le_bytes());
     file_id[8..16].copy_from_slice(&metadata.ino().to_le_bytes());
-    Ok(FileStamp {
+    FileStamp {
         len: metadata.len(),
         modified: (metadata.mtime(), metadata.mtime_nsec()),
         changed: (metadata.ctime(), metadata.ctime_nsec()),
         file_id,
-    })
+    }
 }
 
 /// An owned no-follow directory capability, without path-based directory methods.
@@ -63,6 +67,11 @@ impl Directory {
     /// Inspect the retained directory, without looking up its absolute name.
     pub fn dir_metadata(&self) -> std::io::Result<std::fs::Metadata> {
         self.0.metadata()
+    }
+
+    /// Observe the retained directory without opening any children.
+    pub fn stamp(&self) -> std::io::Result<FileStamp> {
+        Ok(metadata_stamp(&self.dir_metadata()?))
     }
 
     /// Adopt an owned directory handle without reopening its name.

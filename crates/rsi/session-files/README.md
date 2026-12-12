@@ -124,7 +124,7 @@ Glob matching compares literal endings directly. Wildcards match the remaining
 prefix under the same slash, Unicode and anchoring rules.
 
 Workspace mutation and watch operations (`files/create/2`,
-`files/write/2`, `files/rename/2`, `files/delete/2`, and `files/watch/1`) are
+`files/write/2`, `files/rename/2`, `files/delete/2`, and `files/watch/2`) are
 registered on the authenticated endpoint only; the private embedded `LocalReads`
 adapter remains strictly read-only. Every operation verifies live `SessionReadLease`
 and `ExecutionLease` grants before filesystem I/O, returns `UnsupportedTarget`
@@ -162,12 +162,26 @@ the caller disconnects.
   file or directory (`remove_child` / `remove_empty_directory` /
   `remove_child_tree_no_follow` when `recursive = true`), rejecting
   `SandboxMode::ReadOnly`, workspace root deletion, and symlink targets.
-- `files/watch/1` (`Subscription` / `Stream`): emits an initial `Ready` frame
-  followed by coalesced `Changes` frames covering in-process mutations and
-  handle-confined external filesystem updates under the watched workspace path.
+- `files/watch/2` (`Subscription` / `Stream`) takes a workspace-relative text
+  `path` and a `scope`. `Ready` establishes the observation before a caller
+  reads the initial listing or preview. Coalesced `Changes` subsequently
+  invalidate the observed data.
+
+  The `entry` scope observes one file's version or one directory's namespace
+  through the opened identity and native modification and change times.
+  Replacing a directory with another of equal modification time invalidates
+  its listing. This scope never enumerates children. An invalidation
+  concerns the requested path, including disappearance and recreation.
+  A caller interested in the contents of a child opens its own observation.
+  A local publication wakes the entry for the target, its immediate
+  parent and any watched path beneath a replaced ancestor. Pending wakes
+  coalesce. Only subtree subscribers queue owned event paths and versions.
+  The `subtree` scope reports individual changes throughout a file or
+  directory tree. Both scopes observe Host publications and external
+  changes under the same Session authority and no-follow rules.
   Event delivery is bounded (`128` queued events, `2,048` scanned entries);
   overflow sets `rescan_required = true` so consumers refresh explicitly.
-  A scan bounds enumeration as it reads entries. It holds directory cursors
+  A subtree scan bounds enumeration as it reads entries. It holds directory cursors
   only for the current descent. A partial scan cannot establish removals.
   Descendants that disappear or are inaccessible during enumeration are
   skipped. Removing a watched file's parent invalidates the file, which

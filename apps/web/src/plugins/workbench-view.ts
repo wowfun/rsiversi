@@ -3378,7 +3378,10 @@ export function mountWorkbenchApp(
       slots.setActiveSession(next.activeSessionId);
       showComposerSlots(slots.activeSessionId);
     }
-    if (next.connected !== prevModel.connected) showConnection(next.connected);
+    if (next.connected !== prevModel.connected) {
+      showConnection(next.connected);
+      if (next.connected && !sessionChanged && readPane?.tab === "files") readPane.sync?.();
+    }
     if (
       next.workspaces !== prevModel.workspaces ||
       next.activeWorkspaceId !== prevModel.activeWorkspaceId ||

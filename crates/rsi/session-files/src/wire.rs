@@ -67,7 +67,7 @@ impl FilesOperation {
             Self::Write => ("write", 2),
             Self::Rename => ("rename", 2),
             Self::Delete => ("delete", 2),
-            Self::Watch => ("watch", 1),
+            Self::Watch => ("watch", 2),
         };
         let (class, effect) = match self {
             Self::Create | Self::Write | Self::Rename | Self::Delete => {

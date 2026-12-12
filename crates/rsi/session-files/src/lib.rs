@@ -40,7 +40,7 @@ pub use workspace_query::{
 };
 pub use workspace_watch::{
     MAXIMUM_WATCH_ENTRIES, MAXIMUM_WATCH_QUEUE_EVENTS, WatchEventKind, WatchFileEvent,
-    WatchFilesFrame, WatchFilesRequest,
+    WatchFilesFrame, WatchFilesRequest, WatchScope,
 };
 
 /// Read-domain failures preserve independent transport/authentication errors.

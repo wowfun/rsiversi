@@ -24,6 +24,10 @@ An opened regular file's `FileStamp` supplies one opaque version for conditional
 edits and watch notifications. It carries the file identity, byte length and
 both native timestamps at full precision. Consumers compare stamps directly
 in process and encode the version only where a text token is needed.
+`Directory::stamp` observes the same native identity and timestamps on a
+retained directory handle. A listing watch compares this value directly so
+that replacing a directory while preserving its last-write time invalidates
+the listing without opening children.
 
 Private staging creation, single-component hard-link publication and removal use
 retained directory handles. Publication never replaces an existing destination;

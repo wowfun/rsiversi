@@ -3,8 +3,8 @@ import test from "node:test";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { FILES_API, workspaceFiles } from "../src/models/workspace-files.ts";
 
-test("workspace mutations address rsi-session-files/12 and never replay delete on outcome_unknown", async () => {
-  assert.equal(FILES_API, "rsi-session-files/12");
+test("workspace mutations address rsi-session-files/13 and never replay delete on outcome_unknown", async () => {
+  assert.equal(FILES_API, "rsi-session-files/13");
 
   const calls = [];
   let watchHandlers = null;
@@ -67,27 +67,38 @@ test("workspace mutations address rsi-session-files/12 and never replay delete o
     1,
   );
 
-  // Watch forwards Ready and rescan_required Changes frames and cleans up on unsubscribe.
-  let readyVersion = null;
-  const received = [];
-  const stop = files.watch("", {
-    onReady: ver => { readyVersion = ver; },
-    onChanges: (events, rescan) => { received.push({ events, rescan }); },
-  });
-  assert.ok(watchHandlers);
-  watchHandlers.onItem({ type: "ready", path: "", version: "v2" });
-  watchHandlers.onItem({
-    type: "changes",
-    events: [{ path: "notes-2.txt", kind: "changed", version: "v3" }],
-    rescan_required: true,
-  });
-  assert.equal(readyVersion, "v2");
-  assert.deepEqual(received, [
-    { events: [{ path: "notes-2.txt", kind: "changed", version: "v3" }], rescan: true },
-  ]);
+  let changes = 0;
+  const observation = files.observeEntry("docs", () => changes++);
+  assert.equal(calls.at(-1).path, `/api/v2/${FILES_API}/files/watch/2/stream`);
+  assert.deepEqual(calls.at(-1).payload.input, {path:"docs", scope:"entry"});
+  watchHandlers.onItem({type:"ready", path:"docs", version:null});
+  await observation.ready;
+  assert.equal(observation.active, true);
+  assert.equal(changes, 0);
+  watchHandlers.onItem({type:"changes", events:[{path:"docs", kind:"changed", version:null}], rescan_required:false});
+  watchHandlers.onItem({type:"changes", events:[], rescan_required:true});
+  assert.equal(changes, 2);
   assert(calls.every(call => call.payload.target === "sess_files"));
-  stop();
+  observation.stop();
+  assert.equal(observation.active, false);
   assert.equal(unsubscribed, true);
+});
+
+test("an unsupported, ended or cancelled watch releases the initial read", async () => {
+  let handlers;
+  const files = workspaceFiles({
+    subscribe(_path, _input, h) {
+      handlers = h;
+      return () => {};
+    },
+  }, "sess_files");
+  for (const end of ["onError", "onEnd", "stop"]) {
+    const observation = files.observeEntry("", () => assert.fail("unexpected invalidation"));
+    if (end === "stop") observation.stop();
+    else handlers[end]();
+    await observation.ready;
+    assert.equal(observation.active, false);
+  }
 });
 
 test("workspace changes reject mismatched receipts without a second dispatch", async () => {

@@ -120,6 +120,13 @@ input can exhaust reply capacity after a successful filesystem change.
 Raising reply budgets or hashing the upload would charge every caller
 for correlating a request that already has a transport operation and
 specific target. Uncertain writes require reconciliation at the target.
+
+An expanded navigator directory needs a listing, while a preview needs
+one file's bytes. A recursive workspace scan makes an unrelated subtree
+part of the cost and overflow behavior of every visible directory.
+Entry observations keep those lifetimes independent. Consumers that
+need changed descendant paths can explicitly request a subtree.
+
 Duplex supervisor recovery retains the native child and unfinished pipe joins
 together. Waking waiters alone cannot justify releasing the confined plan: the
 resource receipt comes from actual reaping and joins. A failed recovery fences

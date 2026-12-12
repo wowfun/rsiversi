@@ -178,7 +178,7 @@ Multi-tab live terminals address `session/terminal-shells/1/read`,
 `Open in` queries `directory-picker/apps/1/read` and launches via
 `directory-picker/open-app/1/mutation` under `rsi-directory-picker-api` v6.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),
-and live change streams (`files/watch/1/stream`) address `rsi-session-files` v12.
+and live change streams (`files/watch/2/stream`) address `rsi-session-files` v13.
 Each Files pane binds its requests and subscriptions to the Session it
 mounted with. Each operation returns its receipt or rejects with the original
 failure. The pane presents that result locally, without an error handoff
@@ -186,15 +186,20 @@ through shared conversation state. File content is encoded directly from
 the byte array for upload. The client
 checks the returned Session and operation-specific file identities against
 the submitted change. A lost or mismatched receipt leaves the outcome unknown
-without an automatic retry. Live `files/watch/1/stream`
+without an automatic retry. Live `files/watch/2/stream`
 subscriptions return workspace-relative text paths. The tree, file body and preview
 use exact byte-path locators. Image selections in Files use the workspace-relative
 image read with the same content and size checks as transcript images. Rename, creation, deletion and native opening use
 the decoded UTF-8 path. Files with non-UTF-8 names retain byte-based browsing and
 preview. Actions whose native operation requires a text path are unavailable for
-such a selection. Watch notifications invalidate the corresponding byte-path cache
-entries. Changes coalesce and perform a full tree/preview refresh on
-`rescan_required`, aborting immediately on panel unmount or Session switch.
+such a selection. Each expanded directory and cached or active preview observes
+its own entry. Changes and `rescan_required` invalidate just that observation.
+Reads start after watch readiness, or directly for unwatchable paths and
+unavailable streams. An invalidation during a directory read schedules one
+follow-up. Collapsing or unmounting a directory releases its subtree.
+Reconnecting the same Session restores ended observations and refreshes
+the affected views. Closing the panel or switching Session stops all reads
+and streams.
 Cross-pane `file-drag` tokens bind strictly to the active drag gesture and revoke
 all temporary `Blob` URLs on drop, cancel, Session switch, tab close, or `pagehide`.
 Right-dock `Browser` tabs store only lightweight local `{ title, url }` checkpoints

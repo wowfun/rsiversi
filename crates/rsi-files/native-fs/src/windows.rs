@@ -103,13 +103,18 @@ pub fn file_stamp(file: &File) -> io::Result<FileStamp> {
             "file stamp requires a regular file",
         ));
     }
-    let version = native::version(file)?;
-    Ok(FileStamp {
-        len: version.length,
-        modified: (version.modified, 0),
-        changed: (version.changed, 0),
-        file_id: version.identity,
-    })
+    native::version(file).map(FileStamp::from)
+}
+
+impl From<FileVersion> for FileStamp {
+    fn from(version: FileVersion) -> Self {
+        Self {
+            len: version.length,
+            modified: (version.modified, 0),
+            changed: (version.changed, 0),
+            file_id: version.identity,
+        }
+    }
 }
 
 impl Directory {
@@ -241,6 +246,11 @@ impl Directory {
     /// Observe the retained directory's native identity and metadata version.
     pub fn version(&self) -> io::Result<FileVersion> {
         native::version(&self.0)
+    }
+
+    /// Observe the retained directory without opening any children.
+    pub fn stamp(&self) -> io::Result<FileStamp> {
+        self.version().map(FileStamp::from)
     }
 
     /// Flush the exact directory through a writable relative reopen, never a path.

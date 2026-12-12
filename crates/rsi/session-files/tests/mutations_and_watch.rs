@@ -26,7 +26,7 @@ use rsi_sandbox::SandboxMode;
 use rsi_session_files::{
     CreateEntryKind, CreateFileRequest, DeleteEntryRequest, FilesMutationError, RenameEntryRequest,
     SessionFilesApi, SessionFilesClient, SessionFilesMutationError, WatchEventKind,
-    WatchFilesFrame, WatchFilesRequest, WriteFileRequest,
+    WatchFilesFrame, WatchFilesRequest, WatchScope, WriteFileRequest,
 };
 use rsi_session_protocol::{SessionError, SessionLifecycle, SessionReadLease, SessionReads};
 use std::{
@@ -378,7 +378,8 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
             .watch_files(
                 ssh_session.clone(),
                 WatchFilesRequest {
-                    path: String::new()
+                    scope: WatchScope::Entry,
+                    path: String::new(),
                 }
             )
             .await,
@@ -670,6 +671,7 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
         .watch_files(
             ro_session.clone(),
             WatchFilesRequest {
+                scope: WatchScope::Subtree,
                 path: String::new(),
             },
         )

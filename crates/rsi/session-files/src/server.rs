@@ -5,7 +5,7 @@ use crate::mutations::{
 };
 use crate::wire::{self, FilesOperation, Input, Reply, Request};
 use crate::workspace_watch::{
-    WatchEventKind, WatchFileEvent, WatchFilesFrame, WatchFilesRequest, WatchHub,
+    LocalChange, WatchFilesFrame, WatchFilesRequest, WatchHub,
     validate_watch_request,
 };
 use crate::{
@@ -207,33 +207,21 @@ fn map_access_error(error: SessionFilesError) -> SessionFilesMutationError {
     }
 }
 
-fn changed(receipt: &FileMutationReceipt) -> [WatchFileEvent; 1] {
-    [WatchFileEvent {
-        path: receipt.path.clone(),
-        kind: WatchEventKind::Changed,
-        version: receipt.version.clone(),
-    }]
+fn changed(receipt: &FileMutationReceipt) -> [LocalChange<'_>; 1] {
+    [LocalChange::Changed(&receipt.path, receipt.version.as_deref())]
 }
 
-fn finite_mutation<I, O, F, N, const CHANGES: usize>(
+fn finite_mutation<I, O, const CHANGES: usize>(
     services: Services,
-    work: F,
-    notify: N,
+    work: fn(&std::path::Path, I, &CancellationToken) -> std::result::Result<O, FilesMutationError>,
+    notify: fn(&O) -> [LocalChange<'_>; CHANGES],
 ) -> Arc<dyn ApiHandler>
 where
     I: DeserializeOwned + Send + 'static,
     O: Serialize + Send + 'static,
-    F: Fn(&std::path::Path, I, &CancellationToken) -> std::result::Result<O, FilesMutationError>
-        + Clone
-        + Send
-        + Sync
-        + 'static,
-    N: Fn(&O) -> [WatchFileEvent; CHANGES] + Clone + Send + Sync + 'static,
 {
     json_handler(move |context, request: Request<I>| {
         let services = services.clone();
-        let work = work.clone();
-        let notify = notify.clone();
         async move {
             let revoked = match &context.origin {
                 CallOrigin::Device(device) => device.revoked.clone(),
@@ -280,7 +268,7 @@ where
                 };
                 services
                     .watch_hub
-                    .notify_local(lease.header().canonical_cwd(), || notify(&result));
+                    .notify_local(lease.header().canonical_cwd(), &notify(&result));
                 Ok::<_, SessionFilesMutationError>(Admitted {
                     value: wire::MutationReply {
                         target: request.target,
@@ -352,7 +340,7 @@ impl ApiHandler for WatchHandler {
         let mut registration = self
             .0
             .watch_hub
-            .subscribe(lease.header().canonical_cwd(), request.input.path);
+            .subscribe(lease.header().canonical_cwd(), request.input);
         let jobs = self.0.mutation_jobs.clone();
         let retiring = context.retiring.clone();
         let fence = lease.fence().clone();
@@ -640,27 +628,15 @@ impl SessionFilesApi {
                 FilesOperation::Rename,
                 finite_mutation(services.clone(), execute_rename, |receipt| {
                     [
-                        WatchFileEvent {
-                            path: receipt.from.clone(),
-                            kind: WatchEventKind::Removed,
-                            version: None,
-                        },
-                        WatchFileEvent {
-                            path: receipt.to.clone(),
-                            kind: WatchEventKind::Changed,
-                            version: receipt.version.clone(),
-                        },
+                        LocalChange::Removed(&receipt.from),
+                        LocalChange::Changed(&receipt.to, receipt.version.as_deref()),
                     ]
                 }),
             ),
             (
                 FilesOperation::Delete,
                 finite_mutation(services.clone(), execute_delete, |receipt| {
-                    [WatchFileEvent {
-                        path: receipt.path.clone(),
-                        kind: WatchEventKind::Removed,
-                        version: None,
-                    }]
+                    [LocalChange::Removed(&receipt.path)]
                 }),
             ),
             (

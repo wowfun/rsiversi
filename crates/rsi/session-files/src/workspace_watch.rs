@@ -12,22 +12,33 @@ use std::{
 };
 use tokio::sync::mpsc;
 
-/// Maximum queued events per active `files/watch/1` subscriber before signaling `rescan_required`.
+/// Maximum queued events per active `files/watch/2` subscriber before signaling `rescan_required`.
 pub const MAXIMUM_WATCH_QUEUE_EVENTS: usize = 128;
 
 /// Maximum directory entries scanned per handle-confined external watch tick before `rescan_required`.
 pub const MAXIMUM_WATCH_ENTRIES: usize = 2_048;
 
-/// Request payload for `files/watch/1`.
+/// Information a watch consumer needs to refresh its view.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchScope {
+    /// A file version or the namespace of one directory.
+    Entry,
+    /// Changes to the target and its descendants.
+    Subtree,
+}
+
+/// Request payload for `files/watch/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchFilesRequest {
-    /// Workspace-relative `/`-separated file or directory path (`""` watches the entire workspace).
-    #[serde(default)]
+    /// Whether the consumer needs changed descendant paths.
+    pub scope: WatchScope,
+    /// Workspace-relative file or directory path (`""` names the root).
     pub path: String,
 }
 
-/// Change category reported by `files/watch/1`.
+/// Change category reported by `files/watch/2`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WatchEventKind {
@@ -37,7 +48,7 @@ pub enum WatchEventKind {
     Removed,
 }
 
-/// One workspace-relative invalidation event emitted by `files/watch/1`.
+/// One workspace-relative invalidation event emitted by `files/watch/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WatchFileEvent {
@@ -49,7 +60,7 @@ pub struct WatchFileEvent {
     pub version: Option<String>,
 }
 
-/// Streamed frame emitted by `files/watch/1`.
+/// Streamed frame emitted by `files/watch/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WatchFilesFrame {
@@ -75,21 +86,32 @@ pub(crate) fn validate_watch_request(
     validate_workspace_relative_path(&request.path, true)
 }
 
-pub(crate) fn matches_watch_scope(watch_prefix: &str, event_path: &str) -> bool {
-    if watch_prefix.is_empty() {
-        return true;
+impl WatchFilesRequest {
+    fn observes(&self, path: &str) -> bool {
+        if self.path == path || self.path.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')) {
+            return true;
+        }
+        let relative = if self.path.is_empty() {
+            path
+        } else if let Some(child) = path.strip_prefix(&self.path).and_then(|p| p.strip_prefix('/')) {
+            child
+        } else {
+            return false;
+        };
+        self.scope == WatchScope::Subtree || !relative.contains('/')
     }
-    event_path == watch_prefix
-        || (event_path.starts_with(watch_prefix)
-            && event_path.as_bytes().get(watch_prefix.len()) == Some(&b'/'))
-        || (watch_prefix.starts_with(event_path)
-            && watch_prefix.as_bytes().get(event_path.len()) == Some(&b'/'))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LocalChange<'a> {
+    Changed(&'a str, Option<&'a str>),
+    Removed(&'a str),
 }
 
 #[derive(Debug)]
 struct WatchTarget {
     root: Arc<str>,
-    path: String,
+    request: WatchFilesRequest,
 }
 
 #[derive(Debug)]
@@ -112,11 +134,18 @@ pub(crate) struct WatchRegistration {
 }
 
 impl WatchHub {
-    pub(crate) fn subscribe(self: &Arc<Self>, root: &str, path: String) -> WatchRegistration {
-        let (tx, rx) = mpsc::channel(MAXIMUM_WATCH_QUEUE_EVENTS + 1);
+    pub(crate) fn subscribe(
+        self: &Arc<Self>,
+        root: &str,
+        request: WatchFilesRequest,
+    ) -> WatchRegistration {
+        let (tx, rx) = mpsc::channel(match request.scope {
+            WatchScope::Entry => 1,
+            WatchScope::Subtree => MAXIMUM_WATCH_QUEUE_EVENTS + 1,
+        });
         let target = Arc::new(WatchTarget {
             root: root.into(),
-            path,
+            request,
         });
         self.roots
             .lock()
@@ -134,11 +163,7 @@ impl WatchHub {
         }
     }
 
-    pub(crate) fn notify_local<const N: usize>(
-        &self,
-        root: &str,
-        changes: impl FnOnce() -> [WatchFileEvent; N],
-    ) {
+    pub(crate) fn notify_local(&self, root: &str, changes: &[LocalChange<'_>]) {
         let roots = self
             .roots
             .lock()
@@ -146,13 +171,26 @@ impl WatchHub {
         let Some(subscribers) = roots.get(root) else {
             return;
         };
-        let events = changes();
         for sub in subscribers {
-            for event in &events {
-                if matches_watch_scope(&sub.target.path, &event.path)
-                    && let Ok(slot) = sub.tx.try_reserve()
-                {
-                    slot.send((sub.tx.capacity() > 0).then(|| event.clone()));
+            for &change in changes {
+                let (path, kind, version) = match change {
+                    LocalChange::Changed(path, version) => (path, WatchEventKind::Changed, version),
+                    LocalChange::Removed(path) => (path, WatchEventKind::Removed, None),
+                };
+                if !sub.target.request.observes(path) {
+                    continue;
+                }
+                if sub.target.request.scope == WatchScope::Entry {
+                    // One pending wake covers every change to this target.
+                    let _ = sub.tx.try_send(None);
+                    break;
+                }
+                if let Ok(slot) = sub.tx.try_reserve() {
+                    slot.send((sub.tx.capacity() > 0).then(|| WatchFileEvent {
+                        path: path.to_owned(),
+                        kind,
+                        version: version.map(str::to_owned),
+                    }));
                 }
             }
         }
@@ -191,16 +229,24 @@ impl WatchRegistration {
         let target = self.target.clone();
         tokio::task::spawn_blocking(move || {
             let _job = job;
-            scan_watched_snapshot(Path::new(&*target.root), &target.path)
+            scan_watched_snapshot(
+                Path::new(&*target.root),
+                &target.request.path,
+                target.request.scope,
+            )
         })
         .await
     }
 
     pub(crate) fn ready(&self, initial: &WatchedSnapshot) -> WatchFilesFrame {
-        let path = &self.target.path;
+        let path = &self.target.request.path;
         WatchFilesFrame::Ready {
             path: path.clone(),
-            version: initial.entries.get(path).and_then(Observed::version),
+            version: initial
+                .entry
+                .as_ref()
+                .or_else(|| initial.entries.get(path))
+                .and_then(Observed::version),
         }
     }
 
@@ -213,34 +259,51 @@ impl WatchRegistration {
         loop {
             tokio::select! {
                 first = self.rx.recv() => {
-                    let mut events = Vec::new();
-                    let mut event = first?;
-                    loop {
-                        let Some(change) = event else { return Some(WatchFilesFrame::rescan()) };
-                        if events.len() == MAXIMUM_WATCH_QUEUE_EVENTS {
-                            return Some(WatchFilesFrame::rescan());
-                        }
-                        if change.path.len() >= self.target.path.len() {
-                            baseline.apply(&change);
-                        } else if change.kind == WatchEventKind::Removed {
-                            baseline.entries.clear();
-                        }
-                        events.push(change);
-                        let Ok(next) = self.rx.try_recv() else { break };
-                        event = next;
-                    }
-                    return Some(WatchFilesFrame::Changes { events, rescan_required:false });
-                }
-                _ = ticks.tick() => {
-                    let Ok(job) = jobs.clone().try_acquire_owned() else { continue };
-                    let Ok(Ok(next)) = self.scan(job).await else {
-                        return Some(WatchFilesFrame::rescan());
-                    };
-                    if let Some(frame) = baseline.update(next) {
-                        return Some(frame);
+                    let first = first?;
+                    if self.target.request.scope == WatchScope::Subtree {
+                        return Some(self.local_changes(baseline, first));
                     }
                 }
+                _ = ticks.tick() => {}
             }
+            let Ok(job) = jobs.clone().try_acquire_owned() else {
+                continue;
+            };
+            let Ok(Ok(next)) = self.scan(job).await else {
+                return Some(WatchFilesFrame::rescan());
+            };
+            if let Some(frame) = baseline.update(next, &self.target.request.path) {
+                return Some(frame);
+            }
+        }
+    }
+
+    fn local_changes(
+        &mut self,
+        baseline: &mut WatchedSnapshot,
+        mut event: Option<WatchFileEvent>,
+    ) -> WatchFilesFrame {
+        let mut events = Vec::new();
+        loop {
+            let Some(change) = event else {
+                return WatchFilesFrame::rescan();
+            };
+            if events.len() == MAXIMUM_WATCH_QUEUE_EVENTS {
+                return WatchFilesFrame::rescan();
+            }
+            if change.path.len() >= self.target.request.path.len() {
+                baseline.apply(&change);
+            } else if change.kind == WatchEventKind::Removed {
+                baseline.entries.clear();
+            }
+            events.push(change);
+            let Ok(next) = self.rx.try_recv() else {
+                return WatchFilesFrame::Changes {
+                    events,
+                    rescan_required: false,
+                };
+            };
+            event = next;
         }
     }
 }
@@ -257,6 +320,7 @@ impl WatchFilesFrame {
 #[derive(PartialEq, Eq)]
 enum Observed {
     Directory,
+    Listing(FileStamp),
     File(FileStamp),
     // Compared once, on the next successful scan following a local mutation.
     Published(String),
@@ -265,7 +329,7 @@ enum Observed {
 impl Observed {
     fn version(&self) -> Option<String> {
         match self {
-            Self::Directory => None,
+            Self::Directory | Self::Listing(_) => None,
             Self::File(stamp) => Some(stamp_version(stamp)),
             Self::Published(version) => Some(version.clone()),
         }
@@ -281,6 +345,7 @@ impl Observed {
 
 #[derive(Default)]
 pub(crate) struct WatchedSnapshot {
+    entry: Option<Observed>,
     entries: BTreeMap<String, Observed>,
     pub(crate) truncated: bool,
 }
@@ -311,8 +376,22 @@ impl WatchedSnapshot {
         }
     }
 
-    fn update(&mut self, next: Self) -> Option<WatchFilesFrame> {
+    fn update(&mut self, next: Self, path: &str) -> Option<WatchFilesFrame> {
         let previous = std::mem::replace(self, next);
+        if self.entry.is_some() || previous.entry.is_some() {
+            return (self.entry != previous.entry).then(|| WatchFilesFrame::Changes {
+                events: vec![WatchFileEvent {
+                    path: path.to_owned(),
+                    kind: if self.entry.is_some() {
+                        WatchEventKind::Changed
+                    } else {
+                        WatchEventKind::Removed
+                    },
+                    version: self.entry.as_ref().and_then(Observed::version),
+                }],
+                rescan_required: false,
+            });
+        }
         if self.truncated || previous.truncated {
             return Some(WatchFilesFrame::rescan());
         }
@@ -339,11 +418,11 @@ impl WatchedSnapshot {
                 path: path.clone(),
                 version: None,
             });
-        let mut changes = changed.chain(removed);
-        let events: Vec<_> = changes.by_ref().take(MAXIMUM_WATCH_QUEUE_EVENTS).collect();
+        let mut updates = changed.chain(removed);
+        let events: Vec<_> = updates.by_ref().take(MAXIMUM_WATCH_QUEUE_EVENTS).collect();
         (!events.is_empty()).then(|| WatchFilesFrame::Changes {
             events,
-            rescan_required: changes.next().is_some(),
+            rescan_required: updates.next().is_some(),
         })
     }
 }
@@ -368,6 +447,7 @@ fn listed_child<T>(result: std::io::Result<T>) -> Result<Option<T>, FilesMutatio
 fn scan_watched_snapshot(
     root_path: &Path,
     watch_path: &str,
+    scope: WatchScope,
 ) -> Result<WatchedSnapshot, FilesMutationError> {
     let map_scan_error = |error| map_io_error(&error);
     let root = open_absolute_directory_no_follow(root_path).map_err(map_scan_error)?;
@@ -392,18 +472,17 @@ fn scan_watched_snapshot(
             Ok(EntryKind::File) => {
                 let file = open_relative_file_no_follow(&parent, leaf).map_err(map_scan_error)?;
                 let stamp = file_stamp(&file).map_err(map_scan_error)?;
-                snapshot
-                    .entries
-                    .insert(watch_path.to_owned(), Observed::File(stamp));
+                if scope == WatchScope::Entry {
+                    snapshot.entry = Some(Observed::File(stamp));
+                } else {
+                    snapshot
+                        .entries
+                        .insert(watch_path.to_owned(), Observed::File(stamp));
+                }
                 return Ok(snapshot);
             }
             Ok(EntryKind::Directory) => {
-                let dir =
-                    open_relative_directory_no_follow(&parent, leaf).map_err(map_scan_error)?;
-                snapshot
-                    .entries
-                    .insert(watch_path.to_owned(), Observed::Directory);
-                dir
+                open_relative_directory_no_follow(&parent, leaf).map_err(map_scan_error)?
             }
             Ok(EntryKind::Other) => return Ok(snapshot),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(snapshot),
@@ -411,6 +490,15 @@ fn scan_watched_snapshot(
         }
     };
 
+    if scope == WatchScope::Entry {
+        snapshot.entry = Some(Observed::Listing(start.stamp().map_err(map_scan_error)?));
+        return Ok(snapshot);
+    }
+    if !watch_path.is_empty() {
+        snapshot
+            .entries
+            .insert(watch_path.to_owned(), Observed::Directory);
+    }
     let mut relative = watch_path.to_owned();
     let rows = start.entries().map_err(map_scan_error)?;
     let mut stack = vec![(start, rows, relative.len())];
@@ -482,7 +570,7 @@ mod tests {
             fs::create_dir(&dir).unwrap();
             fs::write(dir.join("note"), "one").unwrap();
         }
-        let snapshot = scan_watched_snapshot(root.path(), "").unwrap();
+        let snapshot = scan_watched_snapshot(root.path(), "", WatchScope::Subtree).unwrap();
         assert!(!snapshot.truncated);
         assert_eq!(snapshot.entries.len(), 320);
     }
@@ -493,18 +581,71 @@ mod tests {
         for i in 0..=MAXIMUM_WATCH_ENTRIES {
             fs::File::create(root.path().join(i.to_string())).unwrap();
         }
-        let partial = scan_watched_snapshot(root.path(), "").unwrap();
+        let partial = scan_watched_snapshot(root.path(), "", WatchScope::Subtree).unwrap();
         assert!(partial.truncated);
         assert!(partial.entries.is_empty());
-        let single = scan_watched_snapshot(root.path(), "42").unwrap();
+        let single = scan_watched_snapshot(root.path(), "42", WatchScope::Subtree).unwrap();
         assert!(!single.truncated);
         assert_eq!(single.entries.len(), 1);
     }
 
     #[test]
+    fn entry_watch_never_enumerates_or_reports_unrelated_descendants() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("expanded");
+        fs::create_dir(&dir).unwrap();
+        let scan = || scan_watched_snapshot(root.path(), "", WatchScope::Entry).unwrap();
+        let mut previous = scan();
+        for i in 0..=MAXIMUM_WATCH_ENTRIES {
+            fs::File::create(dir.join(i.to_string())).unwrap();
+        }
+        assert!(previous.update(scan(), "").is_none());
+        assert!(previous.entries.is_empty());
+        assert!(!previous.truncated);
+        fs::write(root.path().join("new"), "changed").unwrap();
+        assert!(matches!(previous.update(scan(), ""),
+            Some(WatchFilesFrame::Changes { events, rescan_required:false })
+                if events.len() == 1 && events[0].path.is_empty()));
+        assert!(previous.update(scan(), "").is_none());
+    }
+
+    #[test]
+    fn entry_watch_detects_directory_replacement_with_the_same_last_write_time() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("expanded");
+        fs::create_dir(&dir).unwrap();
+        let modified = dir.metadata().unwrap().modified().unwrap();
+        let scan = || scan_watched_snapshot(root.path(), "expanded", WatchScope::Entry).unwrap();
+        let mut previous = scan();
+        fs::rename(&dir, root.path().join("old")).unwrap();
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("new"), "changed").unwrap();
+        #[cfg(unix)]
+        let replacement = fs::File::open(&dir).unwrap();
+        #[cfg(windows)]
+        let replacement = {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // FILE_WRITE_ATTRIBUTES and FILE_FLAG_BACKUP_SEMANTICS for a directory.
+            fs::File::options()
+                .access_mode(0x100)
+                .custom_flags(0x0200_0000)
+                .open(&dir)
+                .unwrap()
+        };
+        replacement.set_modified(modified).unwrap();
+        drop(replacement);
+        assert_eq!(dir.metadata().unwrap().modified().unwrap(), modified);
+        assert!(matches!(previous.update(scan(), "expanded"),
+            Some(WatchFilesFrame::Changes { events, rescan_required: false })
+                if events.len() == 1 && events[0].path == "expanded" && events[0].version.is_none()));
+        assert!(previous.update(scan(), "expanded").is_none());
+    }
+
+    #[test]
     fn removing_the_watched_parent_invalidates_then_rediscovers_the_file() {
         let root = tempfile::tempdir().unwrap();
-        let scan = || scan_watched_snapshot(root.path(), "folder/note").unwrap();
+        let scan =
+            || scan_watched_snapshot(root.path(), "folder/note", WatchScope::Subtree).unwrap();
         let create = || {
             fs::create_dir(root.path().join("folder")).unwrap();
             fs::write(root.path().join("folder/note"), "text").unwrap();
@@ -512,35 +653,53 @@ mod tests {
         create();
         let mut previous = scan();
         fs::remove_dir_all(root.path().join("folder")).unwrap();
-        assert!(matches!(previous.update(scan()),
+        assert!(matches!(previous.update(scan(), "folder/note"),
             Some(WatchFilesFrame::Changes { events, rescan_required:false })
                 if events.len() == 1 && events[0].kind == WatchEventKind::Removed));
-        assert!(previous.update(scan()).is_none());
+        assert!(previous.update(scan(), "folder/note").is_none());
         create();
-        assert!(matches!(previous.update(scan()),
+        assert!(matches!(previous.update(scan(), "folder/note"),
             Some(WatchFilesFrame::Changes { events, rescan_required:false })
                 if events.len() == 1 && events[0].kind == WatchEventKind::Changed));
+    }
+
+    #[test]
+    fn local_entry_wakes_coalesce_and_skip_unrelated_descendants() {
+        let hub = Arc::new(WatchHub::default());
+        let mut registration = hub.subscribe(
+            "root",
+            WatchFilesRequest { path: "notes/open".into(), scope: WatchScope::Entry },
+        );
+        let publish = |path: &str| hub.notify_local("root", &[LocalChange::Changed(path, None)]);
+        publish("notes/open-other");
+        publish("notes/open/nested/text");
+        assert!(registration.rx.is_empty());
+        publish("notes/open/text");
+        publish("notes/open/other");
+        assert!(registration.rx.try_recv().unwrap().is_none());
+        assert!(registration.rx.is_empty());
+        hub.notify_local("root", &[LocalChange::Removed("notes")]);
+        assert!(registration.rx.try_recv().unwrap().is_none());
     }
 
     #[tokio::test]
     async fn local_queue_has_one_overflow_signal_and_releases_the_root() {
         let hub = Arc::new(WatchHub::default());
-        let mut registration = hub.subscribe("root", "notes".to_owned());
+        let mut registration = hub.subscribe(
+            "root",
+            WatchFilesRequest {
+                path: "notes".to_owned(),
+                scope: WatchScope::Subtree,
+            },
+        );
         let mut baseline = WatchedSnapshot::default();
         let jobs = Arc::new(tokio::sync::Semaphore::new(0));
         let later = std::time::Duration::from_secs(60);
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + later, later);
-        let change = |path| {
-            [WatchFileEvent {
-                kind: WatchEventKind::Changed,
-                path,
-                version: None,
-            }]
-        };
-        hub.notify_local::<1>("unwatched", || panic!("unexpected materialization"));
-        hub.notify_local("root", || change("notes-other/ignored".into()));
+        let publish = |path: &str| hub.notify_local("root", &[LocalChange::Changed(path, None)]);
+        publish("notes-other/ignored");
         for i in 0..MAXIMUM_WATCH_QUEUE_EVENTS {
-            hub.notify_local("root", || change(format!("notes/{i}")));
+            publish(&format!("notes/{i}"));
         }
         assert!(matches!(
             registration.changes(&mut baseline, &jobs, &mut ticks).await,
@@ -548,7 +707,7 @@ mod tests {
                 if events.len() == MAXIMUM_WATCH_QUEUE_EVENTS
         ));
         for i in 0..MAXIMUM_WATCH_QUEUE_EVENTS + 2 {
-            hub.notify_local("root", || change(format!("notes/{i}")));
+            publish(&format!("notes/{i}"));
         }
         assert_eq!(
             registration.changes(&mut baseline, &jobs, &mut ticks).await,

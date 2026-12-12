@@ -534,9 +534,19 @@ const mockMux = {
   },
   subscribe(path, req, handlers) {
     if (path.includes('/files/watch/')) {
+      if (!path.endsWith("/files/watch/2/stream") || req.input.scope !== "entry") throw Error("Unexpected file watch");
       const watches = window.__E2E__.fileWatches ??= new Set();
-      watches.add(req);
-      return () => watches.delete(req);
+      const subscription = {
+        input:req.input,
+        invalidate:() => handlers.onItem({type:"changes", events:[], rescan_required:true}),
+        disconnect() {
+          watches.delete(subscription);
+          handlers.onError(new MuxCallError("disconnected", "test disconnect"));
+        },
+      };
+      watches.add(subscription);
+      queueMicrotask(() => handlers.onItem({type:"ready", path:req.input.path, version:null}));
+      return () => watches.delete(subscription);
     }
     if (path.includes("session/terminal-output/4/stream")) {
       queueMicrotask(() => handlers.onEnd?.());
@@ -1869,8 +1879,16 @@ window.__E2E__ = {
     await page.evaluate(() => window.__E2E__.finishReveal(true));
     assert.deepEqual(await revealCalls(), ['/repo/a','/repo/a']);
     assert.equal(await desktopReads(), beforeLocalFiles + 1);
-    await page.locator('.rsi-file-list summary').filter({ hasText: 'docs' }).click();
+    const docs = page.locator('.rsi-file-list summary').filter({hasText:'docs'});
+    const watchPaths = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, r => r.input.path).sort());
     const notes = page.getByRole('button', { name: 'notes.txt', exact: true });
+    await docs.click();
+    await notes.waitFor();
+    assert.deepEqual(await watchPaths(), ['', 'docs']);
+    await docs.click();
+    await page.waitForFunction(() => window.__E2E__.fileWatches.size === 1);
+    assert.deepEqual(await watchPaths(), ['']);
+    await docs.click();
     await notes.click();
     const preview = page.locator('.rsi-file-preview');
     const frame = preview.frameLocator('iframe');
@@ -1885,6 +1903,7 @@ window.__E2E__ = {
     const fileReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
       /\/files\/(workspace-image|document|tree)\//.test(c.path)).length);
     const firstReads = await fileReads();
+    assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/notes.txt']);
     await page.locator('textarea[name="prompt"]').press('Control+Alt+p');
     await findFile.press('Control+Alt+p');
     assert(await findFile.evaluate(el => document.activeElement === el));
@@ -1942,6 +1961,7 @@ window.__E2E__ = {
     await closeFile.click();
     assert.equal(await notes.evaluate(el => document.activeElement === el), true);
     const moreFiles = page.getByRole('button', {name: locale === 'en' ? 'Show more files' : '显示更多文件'});
+    assert.deepEqual(await watchPaths(), ['', 'docs']);
     await page.evaluate(() => { window.__E2E__.holdFilePage = true; });
     await moreFiles.focus();
     await page.keyboard.press('Enter');
@@ -1951,11 +1971,17 @@ window.__E2E__ = {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
       c.path.endsWith('/files/tree/1/read') && c.req.input.offset).length), 1);
     await page.evaluate(() => {
+      const docs = [...window.__E2E__.fileWatches].find(w => w.input.path === 'docs');
+      docs.invalidate();
+      docs.invalidate();
       window.__E2E__.holdFilePage = false;
       window.__E2E__.finishFilePage();
     });
     const iconFile = page.getByRole('button', { name: 'icon.svg', exact: true });
     await iconFile.waitFor();
+    await page.waitForFunction(() => window.__E2E__.rpcLog.filter(c =>
+      c.path.endsWith('/files/tree/1/read') && c.req.input.offset).length >= 2);
+    assert.equal(await fileReads(), firstReads + 3, 'one refresh of the two loaded pages');
     assert(await iconFile.evaluate(el => el === document.activeElement));
     await notes.click();
     await divider.press('End');
@@ -1976,9 +2002,22 @@ window.__E2E__ = {
     assert.equal(await iconFile.getAttribute('aria-current'), 'true');
     assert.equal(await notes.getAttribute('aria-current'), null);
     assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
-    assert.equal(await fileReads(), firstReads + 3);
+    assert.equal(await fileReads(), firstReads + 5);
+    assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/icon.svg', 'docs/notes.txt']);
+    await page.evaluate(() => [...window.__E2E__.fileWatches].find(w => w.input.path === 'docs/notes.txt').invalidate());
+    assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/icon.svg']);
+    assert.equal(await fileReads(), firstReads + 5);
     await closeFile.click();
     assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
+    await page.evaluate(() => {
+      for (const watch of window.__E2E__.fileWatches) watch.disconnect();
+      window.__E2E__.controller.store.setState(s => ({...s, connected:false}));
+    });
+    assert.deepEqual(await watchPaths(), []);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s, connected:true})));
+    await page.waitForFunction(() => window.__E2E__.fileWatches.size === 2);
+    assert.deepEqual(await watchPaths(), ['', 'docs']);
+    await iconFile.waitFor();
     await fileInspector.locator('[data-action="close-inspector"]').click();
     await page.evaluate(() => { window.__E2E__.fileManager = false; });
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
@@ -3584,7 +3623,7 @@ async function checkToolResults(page, locale) {
     const watching = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, r => r.input.path));
     assert.deepEqual(await watching(), ['Notes/笔记 1.txt']);
     await page.locator('#rsi-inspector [aria-controls="rsi-file-navigator"]').click();
-    assert.deepEqual(await watching(), ['']);
+    assert.deepEqual(await watching(), ['Notes/笔记 1.txt','']);
     await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
     assert.deepEqual(await watching(), []);
 

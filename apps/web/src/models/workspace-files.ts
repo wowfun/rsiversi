@@ -1,19 +1,13 @@
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { t } from "../kernel/i18n.ts";
 
-export const FILES_API = "rsi-session-files/12";
+export const FILES_API = "rsi-session-files/13";
 
 interface WorkspaceFileMutationReceipt {
   path: string;
   kind: "file" | "directory";
   version: string | null;
   bytes: number;
-}
-
-interface WorkspaceFileWatchEvent {
-  path: string;
-  kind: "changed" | "removed";
-  version: string | null;
 }
 
 type WorkspaceRenameReceipt = Omit<WorkspaceFileMutationReceipt, "path" | "bytes"> & {
@@ -71,28 +65,34 @@ export function workspaceFiles(mux: MuxClient, target: string) {
     deleteEntry(path: string, recursive = false) {
       return mutate<{path:string}>("delete", {path, recursive}, body => body.path === path);
     },
-    watch(path: string, handlers: {
-      onReady?: (version: string | null) => void;
-      onChanges: (events: WorkspaceFileWatchEvent[], rescanRequired: boolean) => void;
-      onError?: (error: unknown) => void;
-    }) {
-      return mux.subscribe<
-        | { type: "ready"; path: string; version: string | null }
-        | { type: "changes"; events: WorkspaceFileWatchEvent[]; rescan_required: boolean }
-      >(
-        `/api/v2/${FILES_API}/files/watch/1/stream`,
-        { target, input: { path } },
+    observeEntry(path: string, invalidate: () => void) {
+      let active = true;
+      let begin!: () => void;
+      const ready = new Promise<void>(resolve => { begin = resolve; });
+      function end() {
+        active = false;
+        begin();
+      }
+      const unsubscribe = mux.subscribe<{type: "ready" | "changes"}>(
+        `/api/v2/${FILES_API}/files/watch/2/stream`,
+        {target, input: {path, scope: "entry"}},
         {
-          onItem: frame => {
-            if (frame.type === "ready") {
-              handlers.onReady?.(frame.version ?? null);
-            } else if (frame.type === "changes") {
-              handlers.onChanges(frame.events, frame.rescan_required);
-            }
+          onItem(frame) {
+            if (frame.type === "ready") begin();
+            else if (active) invalidate();
           },
-          onError: handlers.onError,
+          onError: end,
+          onEnd: end,
         },
       );
+      return {
+        ready,
+        get active() { return active; },
+        stop() {
+          end();
+          unsubscribe();
+        },
+      };
     },
   };
 }

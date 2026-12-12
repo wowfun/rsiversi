@@ -48,8 +48,8 @@ The Workspace Files navigator keeps search and two labelled, single-line
 icon buttons for creating a file or folder in one row. It exposes right-click and visible-button `file-actions`
 context menus (`New File`, `New Folder`, `Rename`, single-shot `Delete`, `Download`,
 `Save As`, and `Copy Image` for raster previews, disabling write actions on read-only
-or SSH sessions), gesture-bound cross-pane `file-drag`, live `files/watch/1` tree and
-preview invalidation (with full refresh on `rescan_required`), and multi-format
+or SSH sessions), gesture-bound cross-pane `file-drag`, live `files/watch/2` tree and
+preview invalidation, and multi-format
 previews inside opaque-origin `/preview-local.html`: PDF (canvas + selectable text
 layer, `0°/90°/180°/270°` rotation, `ZoomControls`), `.xlsx`/`.xls`/`.csv`/`.tsv`
 (cell styles, formula notice, worksheet switcher, zoom), `.docx`/`.pptx` paginated
@@ -487,8 +487,9 @@ rapid switching between recently inspected files; replacing or closing a preview
 clears the active iframe (`about:blank`), evicting a closed file from the LRU so
 reopening re-reads fresh bytes from the Host, and image previews revoke their
 object URLs on load, error, or unload. A direct file preview watches its file
-without opening a workspace tree. Opening the navigator switches to workspace
-updates. Changes to unrelated files leave the current preview alone.
+without opening a workspace tree. Opening the navigator adds observation of
+the root and expanded directories. Unrelated changes leave the preview alone.
+Background refresh keeps the existing rows visible without a loading message.
 Directories exceeding 160 loaded entries
 virtualize their visible rows. A preview can
 show the same directory tree alongside it. The tree retains its expansion and

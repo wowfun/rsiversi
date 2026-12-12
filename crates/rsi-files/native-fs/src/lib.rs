@@ -13,10 +13,10 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-/// Portable opened-handle regular-file metadata identity for generation-scoped read caches.
+/// Portable metadata identity of an opened file or directory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FileStamp {
-    /// Exact regular-file byte length.
+    /// Native length, an exact byte count for regular files.
     pub len: u64,
     /// Platform-native last-modified timestamp tuple (`(secs, nanos)` on Unix, `(100ns, 0)` on Windows).
     pub modified: (i64, i64),

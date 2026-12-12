@@ -8,7 +8,7 @@ import { localeStore, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 import { icon } from "../primitives/icon.ts";
-import { createVirtualList, type VirtualListController } from "../primitives/virtual-list.ts";
+import { createVirtualList } from "../primitives/virtual-list.ts";
 import {
   copyImageBytes,
   createFileContextMenu,
@@ -153,19 +153,51 @@ export function mountWorkspaceFiles(
     | undefined;
   let openInApp: OpenInAppControl | undefined;
 
-  function clearPendingPrefetch(abortInFlight = false) {
+  function clearPendingPrefetch() {
     if (!pendingPrefetch) return;
-    clearTimeout(pendingPrefetch.timer);
-    if (abortInFlight) pendingPrefetch.abort.abort();
+    const {pathKey, timer, abort} = pendingPrefetch;
     pendingPrefetch = undefined;
+    clearTimeout(timer);
+    abort.abort();
+    if (selected?.path !== pathKey) stopPreviewWatch(pathKey);
   }
+
   let localWorkspaceRoot: string | null = null;
-  let watchRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-  let stopWatch: (() => void) | undefined;
-  const viewerPool = createViewerLruPool<string, CachedPreview>(2);
+  const previewWatches = new Map<string, ReturnType<typeof files.observeEntry>>();
   const transferredPoolKeys = new Set<string>();
-  const directoryLists: VirtualListController<TreeEntry, "tree">[] = [];
-  const reloaders = new Map<string, () => Promise<void>>();
+  const viewerPool = createViewerLruPool<string, CachedPreview>(2, key => {
+    transferredPoolKeys.delete(key);
+    if (selected?.path !== key) stopPreviewWatch(key);
+  });
+  const directories = new Map<HTMLElement, {
+    path: string;
+    refresh: (force: boolean) => Promise<void>;
+    observe: () => void;
+    dispose: () => void;
+  }>();
+
+  function observeEntry(key: string, invalidate: () => void) {
+    if (!controller.localSessionWorkspace || !mux.connected) return;
+    const path = workspacePathText(key);
+    if (path !== null) return files.observeEntry(path, invalidate);
+  }
+
+  function stopPreviewWatch(key: string) {
+    previewWatches.get(key)?.stop();
+    previewWatches.delete(key);
+  }
+
+  function observePreview(key: string) {
+    const existing = previewWatches.get(key);
+    if (existing?.active) return existing.ready;
+    const watch = observeEntry(key, () => {
+      if (pendingPrefetch?.pathKey === key) clearPendingPrefetch();
+      if (selected?.path === key) void open(selected, true);
+      else viewerPool.delete(key);
+    });
+    if (watch) previewWatches.set(key, watch);
+    return watch?.ready;
+  }
 
   doc.defaultView?.addEventListener(
     "message",
@@ -271,10 +303,7 @@ export function mountWorkspaceFiles(
   ensureWarmFrame();
 
   function showNavigator(show: boolean) {
-    if (show && !reloaders.has("")) {
-      watch("");
-      directory(browse, "");
-    }
+    if (show && !directories.has(browse)) directory(browse, "");
     tree.hidden = !show;
     toggle.setAttribute("aria-expanded", String(show));
     layout.classList.toggle("is-browsing", show);
@@ -364,7 +393,7 @@ export function mountWorkspaceFiles(
             (error.detail as { code?: string } | null)?.code === "outcome_unknown");
         if (isUnknown) {
           showActionStatus(t("files.deleteUnknown"));
-          await refreshAllDirectories();
+          await refreshDirectories(new Set([parentDirOf(relPath)]), true);
         } else {
           showActionStatus(
             `${t("files.actionFailed")} ${error instanceof Error ? error.message : String(error)}`,
@@ -380,8 +409,11 @@ export function mountWorkspaceFiles(
   function closePreviewPane() {
     readTask?.abort();
     readTask = undefined;
-    clearPendingPrefetch(true);
-    if (selected) viewerPool.delete(selected.path);
+    clearPendingPrefetch();
+    if (selected) {
+      viewerPool.delete(selected.path);
+      stopPreviewWatch(selected.path);
+    }
     resetActivePreview();
     viewer.hidden = true;
     toolbar.hidden = true;
@@ -465,7 +497,7 @@ export function mountWorkspaceFiles(
               await files.renameEntry(path, value);
               viewerPool.delete(entry.path);
               if (selected?.path === entry.path) closePreviewPane();
-              await refreshDirectories(new Set(["", parent, parentDirOf(value)]));
+              await refreshDirectories(new Set([parent, parentDirOf(value)]));
             },
           );
         },
@@ -572,19 +604,22 @@ export function mountWorkspaceFiles(
     const file = targetEl.closest<HTMLButtonElement>("button[value]");
     if (!file) return;
     const pathKey = file.value;
-    if (selected?.path === pathKey || viewerPool.get(pathKey) || pendingPrefetch?.pathKey === pathKey) return;
-    clearPendingPrefetch(true);
+    if (selected?.path === pathKey || viewerPool.has(pathKey) || pendingPrefetch?.pathKey === pathKey) return;
+    clearPendingPrefetch();
     const abort = new AbortController();
     const onLifetimeAbort = () => abort.abort();
     lifetime.signal.addEventListener("abort", onLifetimeAbort, { once: true });
     const name = file.dataset.fileName ?? file.textContent ?? "";
-    const promise = fetchPreviewPayload(pathKey, name, abort.signal);
+    const promise = Promise.resolve(observePreview(pathKey)).then(() => {
+      abort.signal.throwIfAborted();
+      return fetchPreviewPayload(pathKey, name, abort.signal);
+    });
     promise.then(
       () => lifetime.signal.removeEventListener("abort", onLifetimeAbort),
       () => lifetime.signal.removeEventListener("abort", onLifetimeAbort),
     );
     const timer = setTimeout(() => {
-      if (pendingPrefetch?.abort === abort) clearPendingPrefetch(true);
+      if (pendingPrefetch?.abort === abort) clearPendingPrefetch();
     }, 2_000);
     pendingPrefetch = { pathKey, abort, timer, promise };
   });
@@ -681,7 +716,7 @@ export function mountWorkspaceFiles(
       viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
     const needsReveal = !replacing || viewerWasHidden;
     const sameFile = selected?.path === file.path;
-    if (!sameFile && !reloaders.has("")) watch(workspacePathText(file.path) ?? "");
+    if (selected && !sameFile && !viewerPool.has(selected.path)) stopPreviewWatch(selected.path);
     selected?.button?.removeAttribute("aria-current");
     selected = file;
     if (!file.button) activePreview = undefined;
@@ -722,7 +757,7 @@ export function mountWorkspaceFiles(
 
     if (forceReload) {
       viewerPool.delete(pathKey);
-      clearPendingPrefetch(true);
+      clearPendingPrefetch();
     }
     const cached = viewerPool.get(pathKey);
     const cachedNeedsWorker = Boolean(cached?.format && SHEET_WORKER_FORMATS.has(cached.format));
@@ -758,6 +793,8 @@ export function mountWorkspaceFiles(
           signal.removeEventListener("abort", forwardAbort),
         );
       } else {
+        await observePreview(pathKey);
+        if (signal.aborted) return;
         payloadPromise = fetchPreviewPayload(pathKey, name, signal);
       }
       const [payload] = await Promise.all([payloadPromise, frameReady]);
@@ -833,10 +870,9 @@ export function mountWorkspaceFiles(
         doc.createTextNode(name),
       );
       details.append(summary);
-      details.addEventListener("toggle", function expand() {
-        if (!details.open) return;
-        details.removeEventListener("toggle", expand);
-        directory(details, path);
+      details.addEventListener("toggle", () => {
+        if (!details.open) directories.get(details)?.dispose();
+        else if (tree.contains(details)) directory(details, path);
       });
       row.append(details, createRowMenuButton(name, path, kind));
     } else {
@@ -870,8 +906,9 @@ export function mountWorkspaceFiles(
     return row;
   }
 
-  function appendEntry(list: HTMLElement, name: string, path: string, kind: TreeEntry["kind"]) {
-    list.append(createEntryRow(name, path, kind));
+  function releaseRow(row: Element) {
+    const details = row.firstElementChild;
+    if (details instanceof HTMLDetailsElement) directories.get(details)?.dispose();
   }
 
   function directory(container: HTMLElement, path: string) {
@@ -882,7 +919,9 @@ export function mountWorkspaceFiles(
     const more = button(t("files.more"));
     more.hidden = true;
     container.append(list, status, more);
-    const loadedEntries: TreeEntry[] = [];
+    const controller = new AbortController();
+    const {signal} = controller;
+    let loadedEntries: TreeEntry[] = [];
     const dirList = createVirtualList<TreeEntry, "tree">({
       doc,
       scrollPort: tree,
@@ -895,9 +934,9 @@ export function mountWorkspaceFiles(
       overscanPx: 400,
       getFocusTarget: el => el.querySelector<HTMLElement>("button, summary"),
       renderItem: (entry, existing) => {
-        if (existing) {
-          const btn = existing.querySelector<HTMLButtonElement>("button[value]");
-          if (btn) {
+        if (existing?.dataset.entryKind === entry.kind) {
+          if (entry.kind === "file") {
+            const btn = existing.firstElementChild!;
             if (selected?.path === entry.path) btn.setAttribute("aria-current", "true");
             else btn.removeAttribute("aria-current");
           }
@@ -905,65 +944,90 @@ export function mountWorkspaceFiles(
         }
         return createEntryRow(entry.name, entry.path, entry.kind);
       },
+      onUnmountItem: (_, row) => releaseRow(row),
     });
-    directoryLists.push(dirList);
-    let offset = 0;
-    async function load(reset = false) {
-      if (more.hasAttribute("aria-disabled")) return;
-      more.setAttribute("aria-disabled", "true");
-      if (reset) {
-        offset = 0;
-        loadedEntries.length = 0;
+    let dirty = false;
+    let retryReset = false;
+    let observation: ReturnType<typeof observeEntry>;
+    async function load(reset: boolean) {
+      if (signal.aborted) return;
+      if (more.hasAttribute("aria-disabled")) {
+        dirty ||= reset;
+        return;
       }
-      status.textContent = t("files.loading");
+      more.setAttribute("aria-disabled", "true");
+      if (!loadedEntries.length) status.textContent = t("files.loading");
+      const previousCount = loadedEntries.length;
+      const entries = reset ? [] : loadedEntries;
       try {
-        const { body } = await mux.call<{ body: TreePage }>(
-          `/api/v2/${FILES_API}/files/tree/1/read`,
-          { target, input: { path, offset, maximum: 200 } }, lifetime.signal,
-        );
-        if (lifetime.signal.aborted) return;
-        const prevOffset = offset;
-        for (const entry of body.entries) {
-          loadedEntries.push(entry);
+        let body: TreePage;
+        do {
+          ({ body } = await mux.call<{ body: TreePage }>(
+            `/api/v2/${FILES_API}/files/tree/1/read`,
+            {target, input: {path, offset: entries.length, maximum: 200}}, signal,
+          ));
+          if (signal.aborted) return;
+          entries.push(...body.entries);
+        } while (entries.length < previousCount && entries.length < body.total && body.entries.length);
+        loadedEntries = entries;
+        dirList.update(entries, "tree");
+        if (!reset && doc.activeElement === more) {
+          if (entries.length > 0) dirList.scrollToIndex(Math.min(previousCount, entries.length - 1), true);
+          else (container.querySelector<HTMLElement>("summary") ?? closeInspector).focus();
         }
-        dirList.update(loadedEntries, "tree");
-        if (doc.activeElement === more) {
-          if (loadedEntries.length > 0) {
-            const targetIdx = Math.min(prevOffset, loadedEntries.length - 1);
-            dirList.scrollToIndex(targetIdx, true);
-          } else {
-            (container.querySelector<HTMLElement>("summary") ?? closeInspector).focus();
-          }
-        }
-        offset += body.entries.length;
-        more.hidden = offset >= body.total || !body.entries.length;
+        retryReset = false;
+        more.hidden = entries.length >= body.total || !body.entries.length;
         more.textContent = t("files.more");
         status.textContent = body.truncated ? t("files.truncated") : body.total ? "" : t("files.empty");
       } catch (error) {
-        if (lifetime.signal.aborted) return;
+        if (signal.aborted) return;
+        retryReset = reset;
         status.textContent = error instanceof Error ? error.message : String(error);
         more.textContent = t("files.retry");
         more.hidden = false;
       } finally {
         more.removeAttribute("aria-disabled");
+        if (dirty) {
+          dirty = false;
+          void load(true);
+        }
       }
     }
-    reloaders.set(path, () => load(true));
-    more.addEventListener("click", () => void load(false));
-    void load(false);
+    function observe() {
+      if (observation?.active) return;
+      observation = observeEntry(path, () => void load(true));
+      if (observation) void observation.ready.then(() => load(true));
+      else void load(true);
+    }
+    directories.set(container, {
+      path,
+      async refresh(force) {
+        if (force || !observation?.active) await load(true);
+      },
+      observe,
+      dispose() {
+        directories.delete(container);
+        controller.abort();
+        observation?.stop();
+        dirList.dispose();
+        list.remove();
+        status.remove();
+        more.remove();
+      },
+    });
+    more.addEventListener("click", () => void load(retryReset));
+    observe();
   }
 
-  async function refreshDirectories(paths: ReadonlySet<string>) {
+  async function refreshDirectories(paths: ReadonlySet<string>, force = false) {
     const tasks: Promise<void>[] = [];
     for (const dirPath of paths) {
-      const reload = reloaders.get(workspacePathHex(dirPath));
-      if (reload) tasks.push(reload());
+      const key = workspacePathHex(dirPath);
+      for (const dir of directories.values()) {
+        if (dir.path === key) tasks.push(dir.refresh(force));
+      }
     }
-    await Promise.allSettled(tasks);
-  }
-
-  async function refreshAllDirectories() {
-    await Promise.allSettled(Array.from(reloaders.values(), fn => fn()));
+    await Promise.all(tasks);
   }
 
   if (initialFile) {
@@ -973,47 +1037,6 @@ export function mountWorkspaceFiles(
     showNavigator(true);
   }
 
-  function watch(path: string) {
-    if (!controller.localSessionWorkspace) return;
-    stopWatch?.();
-    clearTimeout(watchRefreshTimer);
-    watchRefreshTimer = undefined;
-    let pendingFullRescan = false;
-    const dirtyDirs = new Set<string>();
-    const dirtyPaths = new Set<string>();
-    const flushWatch = () => {
-      watchRefreshTimer = undefined;
-      if (lifetime.signal.aborted) return;
-      if (pendingFullRescan) {
-        viewerPool.clear();
-        void refreshAllDirectories();
-      } else {
-        for (const p of dirtyPaths) viewerPool.delete(p);
-        if (dirtyDirs.size > 0) void refreshDirectories(dirtyDirs);
-      }
-      if (selected && !viewer.hidden && (pendingFullRescan || dirtyPaths.has(selected.path))) {
-        void open(selected, true);
-      }
-      pendingFullRescan = false;
-      dirtyDirs.clear();
-      dirtyPaths.clear();
-    };
-    stopWatch = files.watch(path, {onChanges(events, rescanRequired) {
-      if (lifetime.signal.aborted) return;
-      if (rescanRequired) {
-        pendingFullRescan = true;
-      } else if (!pendingFullRescan) {
-        for (const ev of events) {
-          dirtyPaths.add(workspacePathHex(path || ev.path));
-          if (!path) dirtyDirs.add(parentDirOf(ev.path));
-        }
-      }
-      if (!watchRefreshTimer) {
-        watchRefreshTimer = setTimeout(flushWatch, 120);
-      }
-    }});
-  }
-
   let pendingSearch: ReturnType<typeof setTimeout> | undefined;
   let lookup: AbortController | undefined;
   function queryFiles(event: Event) {
@@ -1021,6 +1044,7 @@ export function mountWorkspaceFiles(
     lookup?.abort();
     const query = search.value.trim();
     browse.hidden = Boolean(query);
+    for (const row of matches.children) releaseRow(row);
     matches.replaceChildren();
     searchStatus.textContent = "";
     if (!query) {
@@ -1041,7 +1065,7 @@ export function mountWorkspaceFiles(
       try {
         const { body } = await completeWorkspacePaths(mux, target, query, request.signal);
         if (request.signal.aborted) return;
-        for (const item of body.items) appendEntry(matches, item.display_path, item.path, item.kind);
+        for (const item of body.items) matches.append(createEntryRow(item.display_path, item.path, item.kind));
         searchStatus.textContent = body.incomplete ? t("files.truncated") : body.items.length ? "" : t("files.noMatches");
       } catch (error) {
         if (!request.signal.aborted) searchStatus.textContent = error instanceof Error ? error.message : String(error);
@@ -1051,8 +1075,18 @@ export function mountWorkspaceFiles(
   search.addEventListener("input", queryFiles);
   search.addEventListener("compositionend", queryFiles);
 
-  function offerFileManager(localWorkspace: string) {
+  function syncFiles() {
     syncCreationActions();
+    if (!controller.localSessionWorkspace || !mux.connected) return;
+    for (const dir of directories.values()) dir.observe();
+    for (const key of viewerPool.keys()) {
+      if (!previewWatches.get(key)?.active) viewerPool.delete(key);
+    }
+    if (selected && !previewWatches.get(selected.path)?.active) void open(selected, true);
+  }
+
+  function offerFileManager(localWorkspace: string) {
+    syncFiles();
     localWorkspaceRoot = localWorkspace;
     const notice = doc.createElement("p");
     notice.setAttribute("role", "status");
@@ -1114,7 +1148,7 @@ export function mountWorkspaceFiles(
 
   return {
     offerFileManager,
-    sync: syncCreationActions,
+    sync: syncFiles,
     openFile: (file: WorkspaceFileSelection) => open(file, true),
     focusFiles() {
       showNavigator(true);
@@ -1123,25 +1157,22 @@ export function mountWorkspaceFiles(
     getActivePreview: () => activePreview,
     dispose() {
       clearTimeout(pendingSearch);
-      clearTimeout(watchRefreshTimer);
-      stopWatch?.();
-      stopWatch = undefined;
       lookup?.abort();
       contextMenu.dispose();
       transfers.cancel();
       openInApp?.dispose();
       openInApp = undefined;
       lifetime.abort();
-      clearPendingPrefetch(true);
+      clearPendingPrefetch();
       readTask?.abort();
       readTask = undefined;
       activePreview = undefined;
       teardownActiveFrame();
       viewerPool.clear();
       workerBlob = undefined;
-      reloaders.clear();
-      for (const dirList of directoryLists) dirList.dispose();
-      directoryLists.length = 0;
+      for (const watch of previewWatches.values()) watch.stop();
+      previewWatches.clear();
+      for (const dir of directories.values()) dir.dispose();
     },
   };
 }
