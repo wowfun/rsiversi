@@ -4,7 +4,9 @@ use rsi_agent_session_protocol::{
     AgentPresetId, FrozenAgentSettings, SessionFact, SessionFactBody, SessionHeader, SessionId,
     TurnId,
 };
-use rsi_agent_store_protocol::{AppendBatch, MAXIMUM_STORE_FACT_PAGE_BYTES, SessionStore};
+use rsi_agent_store_protocol::{
+    AppendBatch, MAXIMUM_STORE_FACT_PAGE_BYTES, SessionStore, StoreMaintenance as _,
+};
 use rsi_agent_store_sqlite::SqliteStore;
 use rsi_ai_protocol::ModelRef;
 use rsi_sandbox::SandboxMode;
@@ -217,8 +219,8 @@ fn built_binary_compact_reports_envelope_and_preserves_a_verifiable_store() {
         before
     );
 }
-#[test]
-fn built_binary_compact_refuses_missing_locked_and_retiring_stores() {
+#[tokio::test]
+async fn built_binary_compact_refuses_missing_locked_and_retiring_stores() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("agent");
     let compact = || {
@@ -237,9 +239,22 @@ fn built_binary_compact_refuses_missing_locked_and_retiring_stores() {
     let empty = compact();
     assert!(empty.status.success(), "{empty:?}");
     assert!(!root.join("sessions.sqlite3").exists());
-    drop(SqliteStore::reset_and_open(&root).unwrap());
+    let (store, _) = SqliteStore::reset_and_open(&root).unwrap();
+    drop(store.put_cas(b"retiring".as_slice().into()).await.unwrap());
+    let target = store.preview_cas_gc(1).await.unwrap().remove(0);
+    drop(store);
+    // Simulate a crash between the durable retirement and the filesystem removal.
+    let deletion = serde_json::json!({
+        "sha": target.object.sha256, "len": target.object.byte_len,
+        "gen": target.generation, "st": "deleting"
+    });
     let connection = rusqlite::Connection::open(root.join("sessions.sqlite3")).unwrap();
-    connection.execute("INSERT INTO cas_deletions(operation_id,sha256,byte_len,generation,state) VALUES('pending',?1,1,1,'deleting')", ["a".repeat(64)]).unwrap();
+    connection
+        .execute(
+            "INSERT INTO store_records(record_key,payload) VALUES('cd:pending',?1)",
+            [deletion.to_string()],
+        )
+        .unwrap();
     drop(connection);
     let pending = compact();
     assert_eq!(pending.status.code(), Some(2));

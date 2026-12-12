@@ -153,7 +153,7 @@ fn install_web(fixture: &CliFixture) {
     std::fs::write(
         assets.join("rsi-build.json"),
         serde_json::to_vec(&serde_json::json!({
-            "format":3, "desktop_bridge":{"name":"rsi.desktop.bridge","version":6}, "family_sha256":"b".repeat(64), "bootstrap":bootstrap,
+            "format":3, "desktop_bridge":rsi_desktop_bridge::protocol_descriptor(), "family_sha256":"b".repeat(64), "bootstrap":bootstrap,
         }))
         .unwrap(),
     )
@@ -560,11 +560,16 @@ async fn failed_first_browser_ticket_releases_listener_and_allows_retry() {
         .join("state/rsiversi/session-host/owner.json");
     let owner: rsi_service_host::HostOwnerMetadata =
         serde_json::from_slice(&std::fs::read(owner_path).unwrap()).unwrap();
-    let base = fixture.temporary.path().join("state/rsiversi/base");
-    let devices = base.join(format!("{:x}.json", Sha256::digest(b"rsi.api.devices")));
-    let saved = devices.with_extension("saved");
-    std::fs::rename(&devices, &saved).unwrap();
-    std::fs::create_dir(&devices).unwrap();
+    let store = fixture
+        .temporary
+        .path()
+        .join("state/rsiversi/base/store.json");
+    let saved = store.with_extension("saved");
+    let had_store = store.exists();
+    if had_store {
+        std::fs::rename(&store, &saved).unwrap();
+    }
+    std::fs::create_dir_all(&store).unwrap();
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = reservation.local_addr().unwrap();
     drop(reservation);
@@ -573,7 +578,7 @@ async fn failed_first_browser_ticket_releases_listener_and_allows_retry() {
         assets: None,
     };
     let Err(failure) = rsi_serve::request_listener(&owner, command.clone()).await else {
-        panic!("ticket persistence failure must reject the launch");
+        panic!("device grant persistence failure must reject the launch");
     };
     assert!(
         failure.contains("API operation is unavailable"),
@@ -589,8 +594,10 @@ async fn failed_first_browser_ticket_releases_listener_and_allows_retry() {
     let released =
         std::net::TcpListener::bind(address).expect("failed ticket must retire the bound socket");
     drop(released);
-    std::fs::remove_dir(&devices).unwrap();
-    std::fs::rename(saved, devices).unwrap();
+    std::fs::remove_dir(&store).unwrap();
+    if had_store {
+        std::fs::rename(saved, store).unwrap();
+    }
     let reply = rsi_serve::request_listener(&owner, command)
         .await
         .unwrap()

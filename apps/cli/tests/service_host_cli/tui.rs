@@ -489,7 +489,7 @@ async fn plan_application(binary: Option<std::path::PathBuf>) {
     }
     terminal.send(b"/pl");
     terminal.until("/plan").await;
-    terminal.send(b"\t on\r");
+    terminal.send(b"\t\r");
     terminal.absent("/plan").await;
     inspect_plan_projection(&mut terminal, true, "Draft").await;
     assert!(requests.lock().unwrap().is_empty());

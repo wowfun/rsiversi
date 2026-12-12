@@ -83,7 +83,9 @@ Host stop is listener loss for that application and exits 1. This follows the
 application [failure classification](../../crates/rsi/application/README.md).
 
 `rsi web` starts or reuses one loopback listener, prints a fresh one-use ticket,
-opens the browser in the caller's desktop environment and returns. Omitting
+opens the browser in the caller's desktop environment and returns. If the
+first launch cannot issue its ticket, the new listener releases its socket
+before the caller retries. Omitting
 `--port` reuses the actual bound port; changing an explicit port or source requires
 `rsi web stop` first. Stop retires only that browser listener. Serve and Desktop
 instead retain a control connection; disconnect retires their own listener.

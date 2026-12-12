@@ -519,7 +519,7 @@ async fn background_then_chat(State(state): State<ToolServerState>, body: String
         .push(serde_json::from_str(&body).unwrap());
     if state.calls.fetch_add(1, Ordering::SeqCst) == 0 {
         let arguments = serde_json::to_string(&serde_json::json!({
-            "command":"printf background-complete",
+            "command":"sleep 60",
             "run_in_background":true
         }))
         .unwrap();
@@ -1312,8 +1312,6 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
         .iter()
         .map(|tool| tool["function"]["name"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert!(tool_names.contains(&"read_agent_result"));
-    tool_names.retain(|name| *name != "read_agent_result");
     tool_names.sort_unstable();
     assert_eq!(
         tool_names,
@@ -1322,9 +1320,12 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
             "ask_user",
             "bash",
             "directory_list",
+            "edit",
             "external_agent",
             "file_read",
             "followup_task",
+            "glob",
+            "grep",
             "history_search",
             "host_profile",
             "interrupt_agent",
@@ -1335,6 +1336,8 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
             "output_read",
             "plan_write",
             "present",
+            "read",
+            "read_agent_result",
             "reference_read",
             "report_goal",
             "request_plan_execution",
@@ -1346,7 +1349,10 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
             "skill_read",
             "spawn_agent",
             "todo_write",
+            "ui_mount",
+            "ui_unmount",
             "wait_agent",
+            "write",
         ]
     );
     let content = tool_message(&requests[1], "call-foreground-bash")["content"]
@@ -1417,7 +1423,7 @@ async fn real_coding_tool_flow(read_structured_results: bool) {
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn built_binary_blocks_success_when_background_work_was_not_collected() {
+async fn built_binary_completes_while_the_session_owns_background_work() {
     let (endpoint, calls, server) = background_server().await;
     let fixture = fixture(&endpoint);
     let output = binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture)
@@ -1436,8 +1442,11 @@ async fn built_binary_blocks_success_when_background_work_was_not_collected() {
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("jobs.unreported_background_work"));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let lines = String::from_utf8(output.stdout)
         .unwrap()
         .lines()
@@ -1445,16 +1454,13 @@ async fn built_binary_blocks_success_when_background_work_was_not_collected() {
         .collect::<Vec<_>>();
     let outcome = lines.last().unwrap();
     assert_eq!(outcome["type"], "outcome");
-    assert_eq!(outcome["outcome"]["status"], "failed");
-    assert_eq!(
-        outcome["outcome"]["code"],
-        "jobs.unreported_background_work"
-    );
+    assert_eq!(outcome["outcome"]["status"], "completed");
     assert!(lines.iter().any(|line| {
         line["type"] == "fact"
             && line["fact"]["type"] == "tool_result"
             && line["fact"]["result"]["value"]["status"] == "running"
     }));
+    fixture.stop_resident_host().await;
     server.abort();
 }
 
@@ -1788,6 +1794,14 @@ async fn built_binary_recovers_a_real_sqlite_prefix_after_sigkill() {
         let paths = rsi_service_host::ServiceHostPaths::from_host_paths(&fixture.paths).unwrap();
         let owner = paths.read_metadata().unwrap().unwrap();
         rsi_service_host::signal_owner(&owner, rsi_service_host::HostSignal::ForceStop).unwrap();
+        // Sending SIGKILL does not wait for the daemon to release its writer lease.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while rsi_service_host::owner_process_is_current(&owner).unwrap() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("crashed daemon did not exit");
     }
 
     let resumed = binary_command(env!("CARGO_BIN_EXE_rsi"), &fixture)
@@ -2430,17 +2444,12 @@ async fn verify_undrained_stdout(deltas: Option<usize>, output: &str) {
         .wait_provider(sent.notified(), CHILD_PROVIDER_START_TIMEOUT)
         .await
         .unwrap_or_else(|error| panic!("{error}"));
-    // Text exposes live bytes; JSONL exposes live and settled encoded events.
-    // Confirm either reached the pipe, then retain it without draining.
-    let marker: &[u8] = if output == "jsonl" {
-        b"eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4"
-    } else {
-        &[b'x'; 32]
-    };
+    // Both renderers expose the text delta. Stop draining as soon as it arrives.
     let mut stdout = child.take_stdout();
-    let mut prefix = Vec::new();
+    let mut received_bytes = 0;
     let received = tokio::time::timeout(Duration::from_secs(5), async {
         let mut chunk = [0; 4096];
+        let mut consecutive = 0;
         loop {
             let count = stdout.read(&mut chunk).await.unwrap();
             assert_ne!(
@@ -2449,12 +2458,15 @@ async fn verify_undrained_stdout(deltas: Option<usize>, output: &str) {
                 "stdout closed before streamed model bytes: {}",
                 child.diagnostic("model output")
             );
-            prefix.extend_from_slice(&chunk[..count]);
-            if prefix.windows(marker.len()).any(|bytes| bytes == marker) {
-                break;
+            received_bytes += count;
+            for &byte in &chunk[..count] {
+                consecutive = if byte == b'x' { consecutive + 1 } else { 0 };
+                if consecutive == 32 {
+                    return;
+                }
             }
             assert!(
-                prefix.len() < 256 * 1024,
+                received_bytes < 256 * 1024,
                 "bounded request metadata prefix did not reach model output"
             );
         }
@@ -2462,9 +2474,7 @@ async fn verify_undrained_stdout(deltas: Option<usize>, output: &str) {
     .await;
     assert!(
         received.is_ok(),
-        "model output did not reach stdout ({} bytes): {}",
-        prefix.len(),
-        String::from_utf8_lossy(&prefix[prefix.len().saturating_sub(4096)..])
+        "model output did not reach {output} stdout ({received_bytes} bytes)"
     );
     if deltas.is_some() {
         wait_for_completed_output(&fixture).await;
@@ -2486,6 +2496,26 @@ async fn verify_undrained_stdout(deltas: Option<usize>, output: &str) {
         .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(result.status.code(), Some(130));
     drop(stdout);
+    if deltas.is_some() {
+        fixture.stop_resident_host().await;
+        let store = SqliteStore::open(fixture.paths.state().join("agent")).unwrap();
+        let session = SessionId::new("backpressure").unwrap();
+        let page = store
+            .read_facts(&session, 0, 64, MAXIMUM_STORE_FACT_PAGE_BYTES)
+            .await
+            .unwrap();
+        assert!(
+            page.caught_up() && page.facts.len() < 64,
+            "fragmentation must not create durable Facts"
+        );
+        assert!(page.facts.iter().any(|fact| matches!(
+            fact.body(),
+            SessionFactBody::TurnTerminal {
+                outcome: TurnOutcome::Completed,
+                ..
+            }
+        )));
+    }
     server.abort();
     let _ = server.await;
 }
@@ -2499,14 +2529,18 @@ async fn wait_for_completed_output(fixture: &Fixture) {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
+    // This isolated session has a single activation. Its settled control
+    // follows the terminal Fact, checked through the Store after shutdown.
+    let mut settled = connection
+        .prepare(
+            "SELECT 1 FROM sessions WHERE session_id = ?1 AND json_extract(meta_json, '$.ls') > 0",
+        )
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let (facts, terminal): (i64, i64) = connection.query_row(
-                    "SELECT count(*), coalesce(sum(fact_kind = 'terminal'), 0) FROM facts WHERE session_id = ?1",
-                    ["backpressure"], |row| Ok((row.get(0)?, row.get(1)?)),
-                ).unwrap();
-                if terminal > 0 { assert!((1..64).contains(&facts), "stream fragmentation must not create durable Facts"); break; }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }).await.unwrap();
+        while !settled.exists(["backpressure"]).unwrap() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 }

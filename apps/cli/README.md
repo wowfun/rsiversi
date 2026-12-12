@@ -1,6 +1,8 @@
 # rsi-cli
 
-Headless JSONL stdout contains only its machine records. An embedded Service can
+Headless JSONL stdout contains only its machine records. An explicit background
+shell job follows the [Session lifecycle](../../crates/rsi-agent/docs/subsystems/turns-and-agent-trees.md)
+and can outlive the launching `run` command. An embedded Service can
 write the Executor's [checkpoint diagnostics](../../crates/rsi-agent/executor/README.md)
 to stderr; resident Service diagnostics remain in its owner log.
 
