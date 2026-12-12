@@ -51,6 +51,7 @@ pub(crate) struct State {
     pub assets: Option<Arc<dyn crate::HttpAssets>>,
     pub upstream: Option<Arc<crate::ApplicationRoutes>>,
     pub bootstrap: Option<Arc<dyn crate::BrowserBootstrap>>,
+    pub pairing: Option<rsi_api_device_api::PairingEndpoint>,
     pub browser_session_bootstrap: Option<Arc<dyn crate::BrowserSessionBootstrap>>,
     pub browser_owner: Option<Arc<dyn crate::BrowserOwner>>,
     pub fallback_browser_principal: rsi_api_protocol::DeviceId,
@@ -156,6 +157,7 @@ impl HttpServer {
                 assets: None,
                 upstream: None,
                 bootstrap: None,
+                pairing: None,
                 browser_session_bootstrap: None,
                 browser_owner: None,
                 fallback_browser_principal,
@@ -190,6 +192,15 @@ impl HttpServer {
     pub fn with_assets(mut self, assets: Arc<dyn crate::HttpAssets>) -> Self {
         self.state.assets = Some(assets);
         self
+    }
+
+    /// Shares one deployment's invitations with this Web listener at its admitted Origin.
+    pub fn set_browser_pairing(&mut self, service: &Arc<rsi_api_device_api::BrowserPairing>) {
+        if self.state.assets.is_some()
+            && let Access::Remote { policy, .. } = &self.state.access
+        {
+            self.state.pairing = Some(service.listen(policy.origin.clone()));
+        }
     }
 
     /// Enables streaming verbatim file publication on `POST /api/v2/media/publish-file`.
@@ -629,6 +640,10 @@ impl State {
         }
         let (parts, body) = request.into_parts();
         let path = parts.uri.path();
+        if path == rsi_api_protocol::BROWSER_PAIRING_PATH {
+            let pairing = self.pairing.as_ref().ok_or(ApiError::Unavailable)?;
+            return self.access.pairing(&parts.headers, &body, pairing);
+        }
         if path == rsi_api_protocol::BROWSER_BOOTSTRAP_PATH {
             let bootstrap = self.bootstrap.as_ref().ok_or(ApiError::Unavailable)?;
             return self
@@ -662,8 +677,17 @@ impl State {
         if path == rsi_api_protocol::MEDIA_PUBLISH_FILE_PATH {
             return crate::streaming_upload::handle(self, &parts.headers, body, connection).await;
         }
+        self.handle_call(parts, body, connection).await
+    }
+
+    async fn handle_call(
+        &self,
+        parts: http::request::Parts,
+        body: Incoming,
+        connection: &Delivery,
+    ) -> Result<Response<Body>> {
         let caller = self.access.authenticate(&parts.headers)?;
-        let operation = operation(path)?;
+        let operation = operation(parts.uri.path())?;
         if operation != rsi_api_protocol::describe_operation().call()
             && one(&parts.headers, "x-rsi-host-epoch")? != Some(self.epoch.as_str())
         {

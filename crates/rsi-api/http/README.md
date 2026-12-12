@@ -110,6 +110,19 @@ exact configured Host; foreign Origin, query parameters, conflicting credentials
 duplicate security headers and unsupported methods are rejected before dispatch.
 Durable credentials never appear in URLs, diagnostics or serialized configuration.
 
+Listeners serving Web assets may bind the deployment's
+[browser pairing service](../device-api/README.md#owner-approved-browsers)
+to the listener's validated Origin. The anonymous, empty-body
+`POST /api/v2/browser-pairing` uses the same Host, Origin and CSRF checks as
+login. It accepts an `X-Rsi-Pairing-Key` of 64 lowercase hexadecimal digits,
+an `X-Rsi-Pairing-Action` of `claim`, `status` or `cancel`, and the six-digit
+`X-Rsi-Pairing-Code` for claims only. Ambiguous credentials, bearer, launch
+and device-pin headers are rejected. Status is non-cacheable. An approved
+exchange reauthenticates the issued device before setting the existing
+listener-specific HttpOnly cookie. No credential is returned in JSON.
+An API-only listener or a listener without the pairing service has no
+anonymous registration route.
+
 `X-Rsi-Expected-Device`, when present, must be one canonical DeviceId matching
 the authenticated caller before dispatch. Login checks this pin against the
 same authentication result used to issue the cookie. The pin only narrows

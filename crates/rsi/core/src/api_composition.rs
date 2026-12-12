@@ -2,6 +2,7 @@ use crate::application_services::LocalBrowserAdministrationContract;
 use rsi_host::{ProfileEntry, ProfileFragment};
 use rsi_meta::UpdateMode;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 #[expect(
     clippy::too_many_lines,
@@ -26,6 +27,7 @@ pub(crate) fn register(
     builder.register_local_contract::<EndpointIdentityContract>()?;
     builder.register_local_contract::<DeviceAdministrationContract>()?;
     builder.register_local_contract::<DeviceAuthenticationContract>()?;
+    builder.register_local_contract::<rsi_api_device_api::BrowserPairingContract>()?;
     builder.register_local_contract::<LocalBrowserAdministrationContract>()?;
     builder.register_local_contract::<rsi_api_http::BrowserOwnerContract>()?;
     builder.register_local_contract::<rsi_api_protocol::StreamingUploadContract>()?;
@@ -35,7 +37,7 @@ pub(crate) fn register(
         "rsi.service.ui.portable",
         env!("CARGO_PKG_VERSION"),
         UpdateMode::Replayable,
-        std::sync::Arc::new(rsi_ui_portable::PortableUiFactory),
+        Arc::new(rsi_ui_portable::PortableUiFactory),
     )?;
     #[cfg(any(unix, windows))]
     {
@@ -44,14 +46,14 @@ pub(crate) fn register(
             "rsi.api.local",
             env!("CARGO_PKG_VERSION"),
             UpdateMode::RestartRequired,
-            std::sync::Arc::new(rsi_service_host::LocalApiFactory),
+            Arc::new(rsi_service_host::LocalApiFactory),
         )?;
         builder.register_local_contract::<rsi_service_host::LifecycleControlContract>()?;
         builder.register_linked(
             "rsi.service.lifecycle",
             env!("CARGO_PKG_VERSION"),
             UpdateMode::RestartRequired,
-            std::sync::Arc::new(rsi_service_host::LifecycleFactory),
+            Arc::new(rsi_service_host::LifecycleFactory),
         )?;
     }
     let factories = factories();
@@ -60,7 +62,7 @@ pub(crate) fn register(
         "rsi.service.acp",
         env!("CARGO_PKG_VERSION"),
         UpdateMode::RestartRequired,
-        std::sync::Arc::new(crate::local_acp::ListenerFactory),
+        Arc::new(crate::local_acp::ListenerFactory),
     )?;
     let mut entries = Vec::with_capacity(factories.len());
     for (id, factory) in factories {
@@ -90,7 +92,7 @@ pub(crate) fn register(
             "rsi.native-addons.api",
             env!("CARGO_PKG_VERSION"),
             UpdateMode::RestartRequired,
-            std::sync::Arc::new(crate::native_addons::NativeAddonApiFactory),
+            Arc::new(crate::native_addons::NativeAddonApiFactory),
         )?;
         entries.push(ProfileEntry::new(
             "rsi.native-addons.api",
@@ -103,7 +105,7 @@ pub(crate) fn register(
         "rsi.directory-picker",
         env!("CARGO_PKG_VERSION"),
         UpdateMode::RestartRequired,
-        std::sync::Arc::new(rsi_directory_picker::DirectoryPickerFactory::new(
+        Arc::new(rsi_directory_picker::DirectoryPickerFactory::new(
             home,
             crate::application_services::LOCAL_WEB_SLOT,
         )),
@@ -118,7 +120,7 @@ pub(crate) fn register(
         "rsi.workspace-default",
         env!("CARGO_PKG_VERSION"),
         UpdateMode::RestartRequired,
-        std::sync::Arc::new(crate::default_workspace::Factory { documents }),
+        Arc::new(crate::default_workspace::Factory { documents }),
     )?;
     entries.push(ProfileEntry::new(
         "rsi.workspace-default",
@@ -147,105 +149,89 @@ fn route_update_mode(id: &str) -> UpdateMode {
     }
 }
 
-fn factories() -> Vec<(&'static str, std::sync::Arc<dyn rsi_meta::PluginFactory>)> {
+fn factories() -> Vec<(&'static str, Arc<dyn rsi_meta::PluginFactory>)> {
     vec![
         (
             "rsi.workspace-review.api",
-            std::sync::Arc::new(rsi_workspace_review::WorkspaceReviewApiFactory),
+            Arc::new(rsi_workspace_review::WorkspaceReviewApiFactory),
         ),
-        (
-            "rsi.history.api",
-            std::sync::Arc::new(rsi_history::HistoryApiFactory),
-        ),
-        (
-            "rsi.attention",
-            std::sync::Arc::new(rsi_navigation::AttentionFactory),
-        ),
-        ("rsi.api", std::sync::Arc::new(rsi_api::ApiFactory)),
-        (
-            "rsi.acp.api",
-            std::sync::Arc::new(rsi_acp_api::EndpointFactory),
-        ),
-        ("rsi.service.ui", std::sync::Arc::new(rsi_ui::UiFactory)),
+        ("rsi.history.api", Arc::new(rsi_history::HistoryApiFactory)),
+        ("rsi.attention", Arc::new(rsi_navigation::AttentionFactory)),
+        ("rsi.api", Arc::new(rsi_api::ApiFactory)),
+        ("rsi.acp.api", Arc::new(rsi_acp_api::EndpointFactory)),
+        ("rsi.service.ui", Arc::new(rsi_ui::UiFactory)),
         (
             "rsi.service.session.ui",
-            std::sync::Arc::new(rsi_session_ui::SessionUiFactory),
+            Arc::new(rsi_session_ui::SessionUiFactory),
         ),
         (
             "rsi.session.ui.bindings",
-            std::sync::Arc::new(rsi_session_ui::SessionUiBinderFactory),
+            Arc::new(rsi_session_ui::SessionUiBinderFactory),
         ),
-        ("rsi.ui.api", std::sync::Arc::new(rsi_ui_api::UiApiFactory)),
+        ("rsi.ui.api", Arc::new(rsi_ui_api::UiApiFactory)),
         (
             "rsi.service.identity",
-            std::sync::Arc::new(rsi_service_host::ServiceIdentityFactory),
+            Arc::new(rsi_service_host::ServiceIdentityFactory),
         ),
         (
             "rsi.api.connection",
-            std::sync::Arc::new(rsi_api::ConnectionApiFactory),
+            Arc::new(rsi_api::ConnectionApiFactory),
         ),
-        (
-            "rsi.api.devices",
-            std::sync::Arc::new(rsi_api_auth::DeviceAuthFactory),
-        ),
+        ("rsi.api.devices", Arc::new(rsi_api_auth::DeviceAuthFactory)),
         (
             "rsi.api.devices.operations",
-            std::sync::Arc::new(rsi_api_device_api::DeviceApiFactory),
-        ),
-        (
-            "rsi.workspace.api",
-            std::sync::Arc::new(rsi_workspace_api::WorkspaceApiFactory),
-        ),
-        (
-            "rsi.models.api",
-            std::sync::Arc::new(rsi_ai_models_api::ModelsApiFactory),
-        ),
-        (
-            "rsi.configuration.access",
-            std::sync::Arc::new(rsi_configuration_access::ConfigurationAccessFactory),
-        ),
-        (
-            "rsi.settings.api",
-            std::sync::Arc::new(rsi_settings_api::SettingsApiFactory),
-        ),
-        (
-            "rsi.managed-providers",
-            std::sync::Arc::new(rsi_managed_providers::ManagedProvidersFactory::default()),
-        ),
-        (
-            "rsi.navigation",
-            std::sync::Arc::new(rsi_navigation::NavigationFactory {
+            Arc::new(rsi_api_device_api::DeviceApiFactory {
                 browser_slot: crate::application_services::LOCAL_WEB_SLOT,
             }),
         ),
         (
-            "rsi.media.api",
-            std::sync::Arc::new(rsi_media_api::MediaApiFactory),
+            "rsi.workspace.api",
+            Arc::new(rsi_workspace_api::WorkspaceApiFactory),
         ),
         (
-            "rsi.output.api",
-            std::sync::Arc::new(rsi_spill_api::OutputApiFactory),
+            "rsi.models.api",
+            Arc::new(rsi_ai_models_api::ModelsApiFactory),
         ),
+        (
+            "rsi.configuration.access",
+            Arc::new(rsi_configuration_access::ConfigurationAccessFactory),
+        ),
+        (
+            "rsi.settings.api",
+            Arc::new(rsi_settings_api::SettingsApiFactory),
+        ),
+        (
+            "rsi.managed-providers",
+            Arc::new(rsi_managed_providers::ManagedProvidersFactory::default()),
+        ),
+        (
+            "rsi.navigation",
+            Arc::new(rsi_navigation::NavigationFactory {
+                browser_slot: crate::application_services::LOCAL_WEB_SLOT,
+            }),
+        ),
+        ("rsi.media.api", Arc::new(rsi_media_api::MediaApiFactory)),
+        ("rsi.output.api", Arc::new(rsi_spill_api::OutputApiFactory)),
         (
             "rsi.session.api",
-            std::sync::Arc::new(rsi_session_api::SessionApiFactory),
+            Arc::new(rsi_session_api::SessionApiFactory),
         ),
         (
             "rsi.session.files.api",
-            std::sync::Arc::new(rsi_session_files::SessionFilesApiFactory),
+            Arc::new(rsi_session_files::SessionFilesApiFactory),
         ),
         (
             "rsi.session.surfaces.api",
-            std::sync::Arc::new(rsi_session_surfaces::SessionSurfacesApiFactory),
+            Arc::new(rsi_session_surfaces::SessionSurfacesApiFactory),
         ),
         (
             "rsi.workspace.plugins.api",
-            std::sync::Arc::new(rsi_workspace_plugins::WorkspacePluginsFactory),
+            Arc::new(rsi_workspace_plugins::WorkspacePluginsFactory),
         ),
         #[cfg(any(target_os = "linux", windows))]
         (
             "rsi.browser.authority",
-            std::sync::Arc::new(crate::application_connection::service::BrowserAuthorityFactory),
+            Arc::new(crate::application_connection::service::BrowserAuthorityFactory),
         ),
     ]
 }

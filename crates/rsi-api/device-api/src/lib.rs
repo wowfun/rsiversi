@@ -1,4 +1,4 @@
-//! Local operator device operations over the shared authenticated registry.
+//! Local device administration and managed browser pairing over the same registry.
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 #![allow(clippy::missing_errors_doc)]
@@ -14,6 +14,9 @@ use rsi_credentials_protocol::SecretValue;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeSet, sync::Arc};
+
+mod pairing;
+pub use pairing::{BrowserPairing, BrowserPairingContract, PairingEndpoint, PairingReply};
 
 fn operation(name: &str) -> OperationSpec {
     OperationSpec {
@@ -79,7 +82,7 @@ mod token {
     }
 }
 
-/// Owns the three registrations independently of listeners and their clients.
+/// Owns the registrations independently of listeners and their clients.
 #[derive(Debug)]
 pub struct DeviceApi(Vec<ApiRegistration>);
 impl DeviceApi {
@@ -192,8 +195,11 @@ impl DeviceClient {
 }
 
 /// Ordinary endpoint plugin consuming independent local operator authority.
-#[derive(Clone, Debug, Default)]
-pub struct DeviceApiFactory;
+#[derive(Clone, Debug)]
+pub struct DeviceApiFactory {
+    /// The deployment-managed browser slot whose actual credential can approve pairing.
+    pub browser_slot: &'static str,
+}
 #[async_trait]
 impl PluginFactory for DeviceApiFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
@@ -207,15 +213,22 @@ impl PluginFactory for DeviceApiFactory {
             .requiring_local::<DeviceAdministrationContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let api = DeviceApi::register(
-            plan.local::<ApiRegistrarContract>()?.as_ref(),
-            plan.local::<DeviceAdministrationContract>()?,
-        )
-        .map_err(|error| MetaError::Activation(error.to_string()))?;
+        let registrar = plan.local::<ApiRegistrarContract>()?;
+        let devices = plan.local::<DeviceAdministrationContract>()?;
+        let pairing = BrowserPairing::new(devices.clone(), self.browser_slot);
+        let mut api = DeviceApi::register(registrar.as_ref(), devices)
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
+        pairing
+            .install(registrar.as_ref(), &mut api)
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
+        let supply = plan
+            .context()
+            .provide_local::<BrowserPairingContract>(pairing)?;
         plan.defer(
             "retire Device API",
             Box::new(move || {
                 Box::pin(async move {
+                    drop(supply);
                     api.close().await;
                     Ok(())
                 })

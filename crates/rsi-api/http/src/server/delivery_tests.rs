@@ -135,6 +135,7 @@ async fn verify() {
         assets: None,
         upstream: None,
         bootstrap: None,
+        pairing: None,
         browser_session_bootstrap: None,
         browser_owner: None,
         fallback_browser_principal,

@@ -24,6 +24,12 @@ solely in the Credentials owner. When zero external plugin bundles are enabled i
 the managed [`HostProfileDocument`](../../crates/rsi/plugin-host/README.md),
 Serve runs with zero `node` child processes.
 
+Resident listeners with assets share the Service's
+[browser pairing owner](../../crates/rsi-api/device-api/README.md#owner-approved-browsers).
+Each exposes its own admitted Origin to pairing. A loopback launch does not
+create a public listener. Cross-device access uses the separately configured
+TLS Serve address.
+
 The generated workbench index and the root single-document shell (`/`) share the
 same authenticated bootstrap projection: when a browser requests `GET /` with a
 valid, non-revoked device cookie (satisfying Fetch Metadata same-origin or direct

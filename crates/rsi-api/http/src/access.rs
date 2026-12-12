@@ -193,6 +193,52 @@ impl Access {
         })
     }
 
+    pub fn pairing(
+        &self,
+        headers: &http::HeaderMap,
+        body: &Incoming,
+        pairing: &rsi_api_device_api::PairingEndpoint,
+    ) -> Result<Response<Body>> {
+        use rsi_api_device_api::PairingReply;
+        let (policy, authentication) = self.remote()?;
+        policy.browser(headers)?;
+        if body.size_hint().upper() != Some(0)
+            || [
+                "authorization",
+                "x-rsi-launch-ticket",
+                "x-rsi-expected-device",
+            ]
+            .iter()
+            .any(|name| headers.contains_key(*name))
+        {
+            return Err(ApiError::Unauthorized);
+        }
+        device_cookie(headers, policy)?;
+        let mut reply = pairing.exchange(
+            one(headers, "x-rsi-pairing-action")?.ok_or(ApiError::Unauthorized)?,
+            one(headers, "x-rsi-pairing-key")?.ok_or(ApiError::Unauthorized)?,
+            one(headers, "x-rsi-pairing-code")?,
+        )?;
+        let mut response = Response::builder().header("content-type", "application/json");
+        if let PairingReply::Completed { token } = &reply {
+            match authentication.authenticate(token) {
+                Ok(device) if !device.revoked.is_cancelled() => {
+                    response = response.header(
+                        "set-cookie",
+                        device_cookie_value(token.expose_secret(), policy)?,
+                    );
+                }
+                Ok(_) | Err(ApiError::Unauthorized) => reply = PairingReply::Revoked,
+                Err(error) => return Err(error),
+            }
+        }
+        let data = serde_json::to_vec(&reply)
+            .map_err(|_| ApiError::Backend("pairing response encoding failed".into()))?;
+        response
+            .body(full(Bytes::from(data)))
+            .map_err(|_| ApiError::Unavailable)
+    }
+
     pub async fn bootstrap(
         &self,
         headers: &http::HeaderMap,

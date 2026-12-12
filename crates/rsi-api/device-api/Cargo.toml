@@ -8,11 +8,13 @@ publish = false
 
 [dependencies]
 async-trait.workspace = true
+getrandom.workspace = true
 rsi-api-protocol = { path = "../protocol" }
 rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 serde.workspace = true
 serde_json.workspace = true
+subtle.workspace = true
 
 [dev-dependencies]
 rsi-api = { path = "../core" }

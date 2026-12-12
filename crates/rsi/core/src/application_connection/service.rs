@@ -150,7 +150,7 @@ impl PluginFactory for ServiceFactory {
             launch_closed: Mutex::new(false),
             launch_device: Arc::default(),
         });
-        let supplies = vec![
+        let mut supplies = vec![
             context.provide_local::<rsi_api_protocol::ApiDispatchContract>(service.clone())?,
             context
                 .provide_local::<rsi_api_protocol::DeviceAdministrationContract>(service.clone())?,
@@ -171,6 +171,14 @@ impl PluginFactory for ServiceFactory {
             ))?,
             context.provide_local::<ServingServiceContract>(service.clone())?,
         ];
+        if let Some(pairing) = running
+            .host
+            .lookup_local::<rsi_api_device_api::BrowserPairingContract>()
+        {
+            supplies.push(
+                context.provide_local::<rsi_api_device_api::BrowserPairingContract>(pairing)?,
+            );
+        }
         if self.1 {
             let backend = crate::acp_owner::backend(running.as_ref())
                 .map_err(|error| self.0.diagnosed(error))?;

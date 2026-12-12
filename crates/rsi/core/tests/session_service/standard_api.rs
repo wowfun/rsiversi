@@ -342,6 +342,7 @@ async fn standard_api_plugins_share_durable_identity_and_serve_independent_domai
         [
             "agent-presets",
             "attention",
+            "browser-pairing",
             "connection",
             "configuration",
             "devices",

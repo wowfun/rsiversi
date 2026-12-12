@@ -22,6 +22,9 @@ macro_rules! wire_version {
         /// Browser session bootstrap route.
         pub const BROWSER_BOOTSTRAP_PATH: &str =
             concat!("/api/v", stringify!($version), "/browser-bootstrap");
+        /// Owner-confirmed browser pairing exchange.
+        pub const BROWSER_PAIRING_PATH: &str =
+            concat!("/api/v", stringify!($version), "/browser-pairing");
         /// Explicit device login route.
         pub const LOGIN_PATH: &str = concat!("/api/v", stringify!($version), "/login");
         /// Explicit browser logout route.

@@ -1,5 +1,11 @@
 # rsi
 
+The standard Service supplies its local Web owner slot to the
+[Device API](../../rsi-api/device-api/README.md#owner-approved-browsers).
+Resident and embedded Web listeners share their Service's pairing owner
+and device registry. An embedded application exposes this capability
+only when the selected Service provides it.
+
 The standard Host mounts `rsi.media.attachments.local` and
 `rsi.media.attachments.writer` at `{data}/attachments`
 so verbatim file attachments published into `{data}/attachments/files/<shard>/<sha256>/<name>`

@@ -195,11 +195,15 @@ async fn activate(
         plan.context()
             .lookup_local::<rsi_api_protocol::StreamingUploadContract>(),
     );
-    let server = if let Some(assets) = assets {
-        server.with_assets(assets)
-    } else {
-        server
-    };
+    if let Some(assets) = assets {
+        server = server.with_assets(assets);
+        if let Some(service) = plan
+            .context()
+            .lookup_local::<rsi_api_device_api::BrowserPairingContract>()
+        {
+            server.set_browser_pairing(&service);
+        }
+    }
     let server = match upstream {
         Some(upstream) => server.with_application_upstream(upstream),
         None => server,

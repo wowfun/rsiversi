@@ -385,6 +385,9 @@ fn register_contracts(builder: &mut crate::StandardAddonBuilder) -> crate::Resul
         .register_local_contract_at::<rsi_api_protocol::DeviceAdministrationContract>(scope)
         .map_err(boot)?;
     builder
+        .register_local_contract_at::<rsi_api_device_api::BrowserPairingContract>(scope)
+        .map_err(boot)?;
+    builder
         .register_local_contract_at::<rsi_api_http::HttpListenerContract>(scope)
         .map_err(boot)?;
     builder
