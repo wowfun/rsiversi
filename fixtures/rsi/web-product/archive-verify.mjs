@@ -8,6 +8,18 @@ import {connectWithDeviceReceipt, connectWithLocalLaunch, launchBrowserOptions, 
 
 const report = process.env.RSI_WEB_REPORT;
 const results = [];
+const archiveChord = process.platform === 'linux' ? 'Control+Shift+Comma' : 'Control+Alt+a';
+async function configureArchive(page) {
+  if (process.platform !== 'linux') return;
+  await page.locator('textarea[name="prompt"]').focus();
+  await page.keyboard.press('Control+/');
+  const binding = page.locator('dialog.rsi-shortcuts[open] [data-shortcut="archive-session"]');
+  await binding.click();
+  await page.keyboard.press(archiveChord);
+  await binding.locator('kbd').filter({hasText:','}).waitFor();
+  await page.keyboard.press('Escape');
+  await binding.waitFor({state:'hidden'});
+}
 const browser = await chromium.launch(launchBrowserOptions());
 try {
   for (const [locale, width, height] of [['en', 1440, 900], ['zh-CN', 390, 844]]) {
@@ -22,6 +34,7 @@ try {
       await page.reload();
       const input = page.locator('textarea[name="prompt"]');
       const title = 'Archive fixture ' + locale;
+      await configureArchive(page);
       await input.fill(title);
       await page.locator('[data-action="send-prompt"]').click();
       await page.locator('#rsi-conversation-heading button').filter({hasText:title}).waitFor();
@@ -61,7 +74,7 @@ try {
       await page.locator('[data-action="send-prompt"]').click();
       await page.getByText('Waiting for cancellation.', {exact:true}).first().waitFor();
       await input.focus();
-      await page.keyboard.press('Control+Alt+a');
+      await page.keyboard.press(archiveChord);
       const dialog = page.locator('dialog.rsi-archive-confirm[open]');
       await dialog.waitFor();
       const cancel = dialog.getByRole('button', {name:locale === 'en' ? 'Cancel' : '取消', exact:true});
@@ -70,14 +83,15 @@ try {
       await cancel.click();
       assert(await query(false));
       await input.focus();
-      await page.keyboard.press('Control+Alt+a');
+      await page.keyboard.press(archiveChord);
       await dialog.getByRole('button', {name:locale === 'en' ? 'Stop and archive' : '停止并归档', exact:true}).click();
       await dialog.waitFor({state:'detached'});
       await archive.waitFor({state:'detached'});
       assert(await query(true));
       await input.focus();
-      await page.keyboard.press('Control+Alt+k');
-      const search = page.locator('dialog.rsi-history-search');
+      if (width === 390) await navigation.click();
+      await page.locator('[data-action="search-history"]').click();
+      const search = page.locator('search.rsi-history-search');
       await search.getByRole('checkbox').check();
       const result = search.locator('.rsi-archive-result').filter({hasText:title});
       await result.waitFor();
@@ -88,7 +102,6 @@ try {
       assert(await search.getByRole('searchbox').evaluate(el => el === document.activeElement));
       await page.keyboard.press('Escape');
       await search.waitFor({state:'detached'});
-      if (width === 390) await navigation.click();
       await archive.waitFor({state:'attached'});
       if (width === 390) await archive.tap();
       else {
@@ -123,6 +136,7 @@ try {
     await registerWorkspace(page, service.workspace);
     await page.reload();
     const input = page.locator('textarea[name="prompt"]');
+    await configureArchive(page);
     await input.fill('Paired device conversation');
     await page.locator('[data-action="send-prompt"]').click();
     await page.locator('[data-action="fork-turn"]').first().waitFor();
@@ -139,7 +153,7 @@ try {
     await page.locator(`[data-pin-session="${id}"].is-pinned`).waitFor();
     assert.equal(await page.locator('[data-archive-session]').count(), 0);
     await input.focus();
-    await page.keyboard.press('Control+Alt+a');
+    await page.keyboard.press(archiveChord);
     await page.getByRole('alert').filter({hasText:'host workbench'}).waitFor();
     assert.equal(await row.getAttribute('data-session-id'), id);
     results.push({pairedDevice:id, pinApplied:true, canArchive:false, sidebarAction:false, shortcutUnavailable:true});

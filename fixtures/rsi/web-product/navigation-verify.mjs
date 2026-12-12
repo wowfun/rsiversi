@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {chromium} from 'playwright';
-import {decodeMuxFrame, MuxFrameKind} from '../../../apps/web/src/kernel/mux-client.ts';
+import {observeJsonStream} from './model-stream-probe.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {connectWithDeviceReceipt, launchBrowserOptions, protocols, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
@@ -85,27 +85,20 @@ try {
     if (request.url().endsWith('/workspace-plugins/list/1/read') && request.postDataJSON()?.workspace_id === oldestWorkspace) discovery.reads++;
   });
   page.on('websocket', socket => {
-    const observed = new Set();
-    socket.on('framesent', ({payload}) => {
-      if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.OpenCall) return;
-      const frame = decodeMuxFrame(payload);
-      const {path} = JSON.parse(Buffer.from(frame.jsonBytes).toString());
-      if (!path.includes('/workspace-plugins/') || JSON.parse(Buffer.from(frame.binaryBytes).toString()).workspace_id !== oldestWorkspace) return;
+    const observer = observeJsonStream((path, body) => {
+      if (!path.includes('/workspace-plugins/') || JSON.parse(body).workspace_id !== oldestWorkspace) return false;
       if (path.endsWith('/list/1/read')) discovery.reads++;
-      if (path.endsWith('/observe/1/stream')) {
-        observed.add(frame.muxId);
-        discovery.subscriptions++;
-      }
-    });
-    socket.on('framereceived', ({payload}) => {
-      if (!Buffer.isBuffer(payload) || payload[0] !== MuxFrameKind.StreamItem) return;
-      if (observed.has(decodeMuxFrame(payload).muxId)) discovery.snapshots++;
-    });
+      if (!path.endsWith('/observe/1/stream')) return false;
+      discovery.subscriptions++;
+      return true;
+    }, () => discovery.snapshots++);
+    socket.on('framesent', observer.sent);
+    socket.on('framereceived', observer.received);
   });
   await page.reload();
   await waitForWorkbench(page);
   const rows = page.locator('.rsi-session-item');
-  const more = page.getByRole('button', {name:'More conversations'});
+  const more = page.getByRole('button', {name:'Load older sessions'});
   await more.waitFor();
   assert.equal(await page.locator('[data-action="select-workspace"]').filter({hasText:/^workspace-\d+$/}).count(), count);
   const initiallyMounted = await rows.count();

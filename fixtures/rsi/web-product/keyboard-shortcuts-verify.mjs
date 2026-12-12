@@ -249,7 +249,7 @@ try {
       await peer.reload();
       await peer.locator('textarea[name="prompt"]').focus();
       await peer.keyboard.press(CHORD_A.press);
-      await peer.locator('dialog.rsi-history-search[open]').waitFor();
+      await peer.locator('search.rsi-history-search').waitFor();
       await peer.keyboard.press('Escape');
 
       // Remove binding + verify inline controls + Reset All confirmation modal Cancel focus.

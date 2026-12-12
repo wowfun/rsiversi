@@ -54,7 +54,7 @@ import {
   type SidebarBrowserPaneHandle,
 } from "../features/sidebar-browser/sidebar-browser.ts";
 import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-workspace.ts";
-import { openHistorySearch } from "./history-search.ts";
+import { createHistorySearch } from "./history-search.ts";
 import { openRenameSession } from "./rename-session.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
@@ -1144,6 +1144,7 @@ export function mountWorkbenchApp(
     if (focus) (opener.checkVisibility() ? opener : panels.more.checkVisibility() ? panels.more : promptInput).focus();
   }
   function openPanel(kind: "plugins" | "schedules") {
+    clearHistorySearch();
     const opener = panels[kind];
     if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
     if (activePanel?.opener === opener) {
@@ -1179,6 +1180,7 @@ export function mountWorkbenchApp(
     promptInput.focus();
   }
   function startSession() {
+    clearHistorySearch();
     showConversation();
     const workspace = controller.store.getSnapshot().activeWorkspaceId;
     if (workspace) void controller.startNewSession(workspace);
@@ -1191,10 +1193,42 @@ export function mountWorkbenchApp(
   function addWorkspaceDirectory() {
     openWorkspacePicker(shell, controller, "recent", bridge);
   }
+  const workspaceActions = doc.createElement("div");
+  workspaceActions.className = "rsi-workspace-actions";
+  let historySearch: ReturnType<typeof createHistorySearch> | undefined;
+  function clearHistorySearch() {
+    if (!historySearch) return;
+    historySearch.dispose();
+    historySearch.element.remove();
+    historySearch = undefined;
+    workspaceActions.hidden = false;
+    workspaceBrowser.root.hidden = false;
+  }
   function searchConversations() {
+    if (historySearch) {
+      historySearch.focus();
+      return;
+    }
     shell.querySelector(".rsi-archive-notice")?.remove();
-    showConversation();
-    openHistorySearch(shell, controller);
+    const opener = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
+    const expand = !dock.store.getSnapshot().leftOpen;
+    if (expand) dock.toggleLeft();
+    historySearch = createHistorySearch(doc, controller, selected => {
+      clearHistorySearch();
+      const {isCompactViewport} = dock.store.getSnapshot();
+      if (expand || (selected && isCompactViewport)) dock.toggleLeft();
+      if (selected) {
+        showConversation();
+        promptInput.focus();
+      } else {
+        const previous = opener?.isConnected ? opener : findSidebarControl(leftAside, opener);
+        (previous ?? leftAside.querySelector<HTMLElement>('[data-action="search-history"]') ?? promptInput).focus({preventScroll:true});
+      }
+    });
+    workspaceActions.hidden = true;
+    workspaceBrowser.root.hidden = true;
+    workspaceActions.after(historySearch.element);
+    historySearch.focus();
   }
   const renderDrawerScrim = () => {
     const dockState = dock.store.getSnapshot();
@@ -1275,6 +1309,7 @@ export function mountWorkbenchApp(
   const renderSidebarFrame = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
+    if (!dockState.leftOpen) clearHistorySearch();
     const rail = !dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.hidden = dockState.isCompactViewport && !dockState.leftOpen;
     leftAside.classList.toggle("is-rail", rail);
@@ -1326,14 +1361,52 @@ export function mountWorkbenchApp(
 
     brandBar.append(navigationToggle(true));
 
+    const heading = doc.createElement("h2");
+    heading.className = "rsi-section-label";
+    const options = doc.createElement("button");
+    options.type = "button";
+    options.className = "rsi-btn-ghost";
+    options.dataset.action = "session-view-options";
+    options.title = t("nav.viewOptions");
+    options.setAttribute("aria-label", options.title);
+    options.append(icon(doc, "sliders"));
+    const menu = doc.createElement("div");
+    menu.popover = "auto";
+    menu.className = "rsi-directory-options";
+    menu.setAttribute("role", "group");
+    menu.setAttribute("aria-label", options.title);
+    options.popoverTargetElement = menu;
+    const grouping = doc.createElement("button");
+    grouping.type = "button";
+    grouping.dataset.action = "toggle-session-grouping";
+    function updateGrouping() {
+      const mode = workspaceBrowser.getGroupBy();
+      heading.textContent = t(mode === "flat" ? "nav.sessionList" : "nav.workspaceList");
+      grouping.dataset.groupMode = mode;
+      grouping.textContent = t(mode === "flat" ? "nav.groupByWorkspace" : "nav.groupFlat");
+    }
+    updateGrouping();
+    grouping.onclick = () => {
+      menu.hidePopover();
+      workspaceBrowser.setGroupBy(workspaceBrowser.getGroupBy() === "flat" ? "workspace" : "flat");
+      updateGrouping();
+    };
     const refreshSessions = doc.createElement("button");
     refreshSessions.type = "button";
-    refreshSessions.className = "rsi-btn-ghost";
     refreshSessions.dataset.action = "refresh-sessions";
-    refreshSessions.title = t("tasks.refresh");
-    refreshSessions.setAttribute("aria-label", refreshSessions.title);
-    refreshSessions.append(icon(doc, "sliders"));
-    refreshSessions.addEventListener("click", () => void controller.refreshRecentSessions("first"));
+    refreshSessions.textContent = t("tasks.refresh");
+    refreshSessions.onclick = () => {
+      menu.hidePopover();
+      void controller.refreshRecentSessions("first");
+    };
+    menu.append(grouping, refreshSessions);
+    menu.addEventListener("beforetoggle", event => {
+      if (event.newState === "open") {
+        const rect = options.getBoundingClientRect();
+        menu.style.left = Math.max(8, rect.right - 208) + "px";
+        menu.style.top = Math.min(rect.bottom + 4, window.innerHeight - 100) + "px";
+      }
+    });
 
     const addWorkspace = doc.createElement("button");
     addWorkspace.type = "button";
@@ -1343,12 +1416,7 @@ export function mountWorkbenchApp(
     addWorkspace.setAttribute("aria-label", t("workspace.add"));
     addWorkspace.append(icon(doc, "plus"));
     addWorkspace.addEventListener("click", addWorkspaceDirectory);
-    const workspaceActions = doc.createElement("div");
-    workspaceActions.className = "rsi-workspace-actions";
-    const heading = doc.createElement("h2");
-    heading.className = "rsi-section-label";
-    heading.textContent = t("nav.workspaceList");
-    workspaceActions.append(heading, searchBtn, refreshSessions, addWorkspace);
+    workspaceActions.replaceChildren(heading, searchBtn, options, menu, addWorkspace);
     workspaceBrowser.render();
     const sessionContainer = workspaceBrowser.root;
 
@@ -1359,6 +1427,7 @@ export function mountWorkbenchApp(
     logoutStatus.textContent = t("nav.logoutFailed");
     footer.append(logoutBtn, logoutStatus);
     leftAside.append(brandBar, newBtn, panels.root, workspaceActions, sessionContainer, footer);
+    if (historySearch) workspaceActions.after(historySearch.element);
     settingsSlot.show(true);
     showFooterSlots(true);
     sidebarMark.show(true);
@@ -3879,6 +3948,7 @@ export function mountWorkbenchApp(
       fixedKeys: ["Esc"],
       allowInInput: true,
       handler: () => {
+        if (historySearch) return historySearch.dismiss();
         const state = dock.store.getSnapshot();
         if (!panelArea.hidden && !(state.isCompactViewport && state.leftOpen)) showConversation(true);
         else dock.closeCompactDrawers();
@@ -3970,6 +4040,7 @@ export function mountWorkbenchApp(
       inheritedHistory?.rows.dispose();
       durableRows.dispose();
       liveRows.dispose();
+      historySearch?.dispose();
       workspaceBrowser.dispose();
       readingWidth.dispose();
       sessionPanel.dispose();

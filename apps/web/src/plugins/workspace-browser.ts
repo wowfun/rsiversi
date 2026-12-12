@@ -309,57 +309,36 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     return wrapper;
   }
 
-  function renderGroupingBar(showToggle: boolean): void {
-    if (!showToggle) return;
-    const bar = doc.createElement("div");
-    bar.className = "rsi-session-view-bar";
-    const toggle = button(
-      "toggle-session-grouping",
-      t(groupBy === "flat" ? "nav.groupByWorkspace" : "nav.groupFlat"),
-    );
-    toggle.className = "rsi-btn-ghost rsi-session-group-toggle";
-    toggle.dataset.groupMode = groupBy;
-    toggle.setAttribute("aria-label", t("nav.toggleGrouping"));
-    toggle.onclick = () => {
-      groupBy = groupBy === "workspace" ? "flat" : "workspace";
-      savePersistedGroupBy(doc, groupBy);
-      render();
-    };
-    bar.append(toggle);
-    root.append(bar);
-  }
-
   function render() {
     const {workspaces, sessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeSummary,
       recentNext, recentError, canArchive} = controller.store.getSnapshot();
-    root.setAttribute("aria-label", t("nav.workspaceList"));
+    root.setAttribute("aria-label", t(groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList"));
     root.dataset.groupMode = groupBy;
 
     // Virtualized flat mode (`O(visible)` DOM nodes for 3,000+ sessions).
     if (groupBy === "flat") {
       flatSnapshotActiveId = activeSessionId;
       flatSnapshotCanArchive = canArchive;
-      const merged = [...sessions];
-      if (activeSessionId && !merged.some(s => s.sessionId === activeSessionId) && !activeSummary?.archived) {
-        merged.unshift({
+      let rows = sessions;
+      if (activeSessionId && !activeSummary?.archived && !sessions.some(s => s.sessionId === activeSessionId)) {
+        rows = [{
           sessionId: activeSessionId,
           workspaceId: activeWorkspaceId ?? undefined,
           cwd: activeWorkspace,
           title: activeSummary?.title ?? null,
           draftKind: activeSummary?.draftKind,
           attention: false,
-        });
+        }, ...sessions];
       }
-      const sorted = sortSessionsForFlatList(merged, activeSessionId);
+      const sorted = sortSessionsForFlatList(rows, activeSessionId);
       lastSelected = activeSessionId;
       if (!flatContainer || !flatVirtual || !flatContainer.isConnected) {
         clearFlatVirtual();
         root.replaceChildren();
-        renderGroupingBar(true);
         flatContainer = doc.createElement("div");
         flatContainer.className = "rsi-session-flat-tree";
         flatContainer.setAttribute("role", "tree");
-        flatContainer.setAttribute("aria-label", t("nav.workspaceList"));
+        flatContainer.setAttribute("aria-label", t("nav.sessionList"));
         root.append(flatContainer);
         flatVirtual = createVirtualList<SessionSummaryItem, "flat">({
           doc,
@@ -411,7 +390,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const existingMore = root.querySelector<HTMLElement>('[data-action="page-sessions"]');
       if (recentNext || recentError) {
         if (!existingMore) {
-          const more = button("page-sessions", t(recentError ? "tasks.refresh" : "history.moreTitles"));
+          const more = button("page-sessions", t(recentError ? "tasks.refresh" : "nav.loadOlder"));
           more.className = "rsi-btn-ghost rsi-full";
           more.onclick = async () => {
             more.setAttribute("aria-busy", "true");
@@ -473,7 +452,6 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     });
     lastSelected = activeSessionId;
     root.replaceChildren();
-    renderGroupingBar(sessions.length >= 64);
     for (const [key, group] of groups) {
       const ws = group.workspace;
       const target = ws?.location.kind === "ssh" ? ws.location.target : undefined;
@@ -652,10 +630,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (firstHidden < group.rows.length) {
           let more = nextRow?.firstElementChild as HTMLButtonElement | null;
           if (!more) {
-            more = button("more-in-workspace", t("history.moreTitles"));
+            more = button("more-in-workspace", t("nav.moreInWorkspace", {workspace:name}));
             more.dataset.workspaceId = key;
             more.className = "rsi-workspace-more";
-            more.setAttribute("aria-label", t("nav.moreInWorkspace", {workspace:name}));
+            more.title = more.textContent ?? "";
             addRow(more);
           }
           more.onclick = () => {
@@ -698,7 +676,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       root.append(error);
     }
     if (recentNext || recentError) {
-      const more = button("page-sessions", t(recentError ? "tasks.refresh" : "history.moreTitles"));
+      const more = button("page-sessions", t(recentError ? "tasks.refresh" : "nav.loadOlder"));
       more.className = "rsi-btn-ghost rsi-full";
       more.onclick = async () => {
         more.setAttribute("aria-busy", "true");

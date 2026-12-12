@@ -559,7 +559,7 @@ pre,
 .rsi-session-list .rsi-row-action { flex: none; width: 32px; height: 32px; display: grid; place-items: center; padding: 0; }
 .rsi-row-action.is-pinned .rsi-icon { fill: currentColor; }
 @media (hover: hover) {
-  .rsi-session-list li:not(:hover, :focus-within) .rsi-row-action:not(.is-pinned) {
+  :is(.rsi-session-list li, .rsi-session-flat-row):not(:hover, :focus-within) .rsi-row-action:not(.is-pinned) {
     width: 0; min-width: 0; padding-inline: 0; border-inline: 0;
     opacity: 0; overflow: hidden; pointer-events: none;
   }
@@ -1364,7 +1364,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   font-weight: 400;
   color: light-dark(rgb(129, 133, 140), rgb(173, 178, 184));
 }
-.rsi-workspace-actions button {
+.rsi-workspace-actions > button {
   justify-content: center;
   width: 28px;
   height: 28px;
@@ -1458,7 +1458,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   padding: 4px 8px 4px 31px;
   border-radius: 12px;
 }
-.rsi-workspace-more { color: var(--rsi-text-muted); }
+.rsi-workspace-more { padding-inline-start: 32px; font-size: 12px; color: var(--rsi-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsi-workspace-draft[aria-current="page"] { background: var(--rsi-hover-bg); }
 @media (hover: hover) {
   button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-workspace-more):hover {
@@ -3114,7 +3114,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-preset-document,
 .rsi-feedback,
-.rsi-history-search,
 .rsi-workspace-picker {
   color: var(--rsi-text);
   background: var(--rsi-surface);
@@ -3123,7 +3122,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   width: min(420px, calc(100vw - 32px));
   padding: 20px;
 }
-.rsi-history-search::backdrop, .rsi-workspace-picker::backdrop, .rsi-feedback::backdrop, .rsi-preset-document::backdrop { background: #0006; }
+.rsi-workspace-picker::backdrop, .rsi-feedback::backdrop, .rsi-preset-document::backdrop { background: #0006; }
 .rsi-preset-document {
   box-sizing: border-box;
   width: min(680px, calc(100% - 32px));
@@ -3458,17 +3457,97 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-feedback footer { display: flex; justify-content: flex-end; gap: 8px; }
 .rsi-feedback button[type="submit"] { background: var(--rsi-accent); color: var(--rsi-accent-fg); }
 .rsi-feedback [role="status"]:empty { display: none; }
-.rsi-history-search { width: min(36rem, calc(100vw - 32px)); max-height: 78dvh; overflow: auto; }
-.rsi-history-search :is(header, form, footer) { display: flex; align-items: center; gap: 8px; }
-.rsi-history-search header { justify-content: space-between; margin-bottom: 12px; }
-.rsi-history-search h2 { margin: 0; }
-.rsi-history-search input { flex: 1; min-width: 0; }
-.rsi-history-search > div { display: grid; gap: 4px; margin-top: 8px; }
-.rsi-history-search > div button { text-align: start; }
-.rsi-history-search p { overflow-wrap: anywhere; }
-.rsi-history-excerpt { white-space: pre-wrap; overflow-wrap: anywhere; }
-.rsi-history-search :is(div, footer):empty { display: none; }
-.rsi-history-search [role="status"]:empty { margin: 0; }
+.rsi-directory-options {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(208px, calc(100vw - 16px));
+  padding: 5px;
+  background: var(--rsi-surface);
+  color: var(--rsi-text);
+  box-shadow: var(--rsi-shadow-lv3);
+  border: 1px solid var(--rsi-border);
+  border-radius: 12px;
+}
+.rsi-directory-options button,
+.rsi-history-results .rsi-btn {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  min-height: 32px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.rsi-directory-options button:hover,
+.rsi-history-results .rsi-btn:hover,
+.rsi-history-results [data-history="messages"] > div:is(:hover, :focus-within) { background: var(--rsi-hover-bg); }
+.rsi-history-search {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  padding-top: 4px;
+  color: var(--rsi-text);
+}
+.rsi-history-search form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 4px;
+  margin: 0 3px 4px;
+  font-size: 13px;
+}
+.rsi-history-field {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 2px 10px;
+  background: var(--rsi-surface);
+  border: 1px solid var(--rsi-border);
+  border-radius: 12px;
+  color: var(--rsi-text-muted);
+}
+.rsi-history-field:focus-within { border-color: var(--rsi-accent); }
+.rsi-history-field input {
+  background: transparent;
+  color: var(--rsi-text);
+  border: 0;
+  padding: 0;
+  font: inherit;
+  flex: 1;
+  min-width: 0;
+}
+.rsi-history-field input:focus { outline: none; }
+.rsi-history-field .rsi-icon { width: 16px; height: 16px; flex: none; }
+.rsi-history-field button { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; }
+.rsi-history-search label { display: flex; align-items: center; gap: 4px; min-height: 32px; cursor: pointer; }
+.rsi-history-search button[type="submit"] { color: var(--rsi-accent); font-size: inherit; min-height: 32px; padding: 4px 6px; }
+.rsi-history-search button[type="submit"]:disabled { color: var(--rsi-text-muted); }
+.rsi-history-results { flex: 1; overflow: auto; min-height: 0; overflow-wrap: anywhere; padding: 3px; }
+.rsi-history-results [role="status"] { margin: 6px 8px; color: var(--rsi-text-muted); font-size: 13px; }
+.rsi-history-results [role="status"]:empty { margin: 0; }
+.rsi-history-results footer button { color: var(--rsi-accent); font-size: 13px; }
+.rsi-history-results .rsi-archive-result button:last-child { width: auto; color: var(--rsi-accent); font-size: 13px; }
+.rsi-history-results [data-history="messages"] > div { border-radius: 8px; }
+.rsi-history-results [data-history="messages"] .rsi-btn { padding-bottom: 2px; font-weight: 500; background: transparent; }
+.rsi-history-results [data-history="messages"] p {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--rsi-text-muted);
+  padding: 0 10px 8px;
+  margin: 0;
+}
+.rsi-history-excerpt { white-space: pre-wrap; padding: 4px 8px; }
 .rsi-workspace-picker :is(form, fieldset, label) { display: grid; gap: 8px; }
 .rsi-workspace-picker fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
 .rsi-workspace-picker h2 { margin: 0 0 4px; }

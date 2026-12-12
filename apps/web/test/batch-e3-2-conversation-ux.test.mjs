@@ -1156,10 +1156,7 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
   browser.root.clientHeight = 520;
   browser.render();
 
-  // Grouping bar appears for >= 64 sessions; switch to flat virtualized view
-  const toggleGroupBtn = browser.root.querySelector('[data-action="toggle-session-grouping"]');
-  assert.ok(toggleGroupBtn, "grouping toggle must appear for >= 64 sessions");
-  toggleGroupBtn.click();
+  browser.setGroupBy("flat");
   assert.equal(browser.getGroupBy(), "flat");
 
   const mountedRows = browser.root.querySelectorAll("[data-row-key]");

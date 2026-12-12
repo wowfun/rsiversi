@@ -3,7 +3,7 @@ import test from "node:test";
 import { createStore } from "../src/kernel/store.ts";
 import { createVirtualList } from "../src/primitives/virtual-list.ts";
 import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
-import { openHistorySearch } from "../src/plugins/history-search.ts";
+import { createHistorySearch } from "../src/plugins/history-search.ts";
 import { mountWorkbenchApp } from "../src/plugins/workbench-view.ts";
 import { DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
 import { SlotRegistry } from "../src/kernel/slots.ts";
@@ -557,8 +557,8 @@ test("history search cancels the title request and uses the displayed result and
   const controller = {
     store,
     mux: {
-      async call(path, body) {
-        muxCalls.push({ path, body });
+      async call(path, body, signal) {
+        muxCalls.push({ path, body, signal });
         if (path.endsWith("/history/discover_query/2/mutation") || path.endsWith("/history/query/2/read")) {
           const partial = muxCalls.length < 3;
           return {
@@ -590,9 +590,9 @@ test("history search cancels the title request and uses the displayed result and
   };
 
   try {
-    openHistorySearch(doc.body, controller);
-    const dialog = doc.body.querySelector("dialog.rsi-history-search");
-    assert.ok(dialog);
+    const search = createHistorySearch(doc, controller, () => search.dispose());
+    const dialog = search.element;
+    doc.body.append(dialog);
     const form = dialog.querySelector("form");
     const input = dialog.querySelector("input[role='searchbox']");
     assert.ok(form && input);
@@ -601,7 +601,7 @@ test("history search cancels the title request and uses the displayed result and
     input.dispatchEvent({ type: "input", isComposing: false });
     form.dispatchEvent({ type: "submit" });
 
-    // Wait beyond the 250ms title search debounce window to prove cancelTitles() stopped it.
+    // Message submission cancels the pending title read.
     await new Promise(resolve => setTimeout(resolve, 320));
 
     assert.equal(titleSearchCalls.length, 0, "form submit must cancel pending debounced title search RPC");
@@ -623,7 +623,14 @@ test("history search cancels the title request and uses the displayed result and
       ["discover_query", null], ["query", {after:"hit-1"}],
       ["discover_query", "index-2"], ["discover_query", null],
     ]);
-    dialog.close();
+    input.value = "cancelled";
+    form.dispatchEvent({ type: "submit" });
+    const last = muxCalls.at(-1);
+    assert.equal(last.signal.aborted, false);
+    search.dispose();
+    assert.equal(last.signal.aborted, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(rows.children.length, 0);
   } finally {
     globalThis.window = prevWindow;
     globalThis.HTMLElement = prevHTMLElement;

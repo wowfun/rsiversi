@@ -373,23 +373,38 @@ and scroll in the workspace list. Opening a conversation reveals its row. Pins r
 and unregistered conversations remain accessible in their own group. Folding
 and paging a group are local to the open document. Showing more titles retains
 the existing rows and their actions, inserts newly exposed sessions in directory
-order and moves keyboard focus to the first newly exposed title.
+order and moves keyboard focus to the first newly exposed title. Group expansion
+names its workspace. The separate
+directory action loads older sessions from the Host. In flat view the heading
+reads Sessions. On fine pointers unpinned row actions appear on hover or
+keyboard focus. Touch users always have access to those actions.
 
-Search conversations opens from the sidebar or its keyboard shortcut.
+Search opens in place of the directory in the left sidebar. Its launcher and
+keyboard shortcut expand a collapsed rail or open the compact drawer. Repeating
+the shortcut focuses the existing search. A wide workbench keeps the selected
+conversation visible and usable. Results scroll below a fixed search field,
+message search button and archive filter. Closing the sidebar releases the
+search, including pending requests. Search text and results stay in memory
+only while search is open.
 An empty search shows the loaded directory in order. Typing filters recent
 conversation titles and paths locally. Saved title matches merge into that
 order by session identity when Navigation returns them. After a
-pause in typing, Navigation searches saved titles, identities and workspace
+250 ms pause in typing, Navigation searches saved titles, identities and workspace
 paths, including available pins. Older matches load on request, even when the
 preceding scan returned no visible rows. When a title search observes a changed
 Navigation metadata revision, the sidebar rereads the saved directory and pin
 order. Directory updates keep sidebar controls mounted so keyboard focus can
 return to the opener. Subsequent local searches use the updated directory. Editing or closing cancels the
-previous title search. Composing text with an IME waits for commitment. Submitting
-searches authorized saved message text through the History service. The dialog
-offers the next page and further indexing when the Host reports partial coverage.
+previous search. Composing text with an IME waits for commitment. Enter or the
+Search messages button explicitly starts [History discovery and message
+search](../../../crates/rsi/history/README.md). Discovery can advance a durable
+index, so typing alone performs only the local filter and Navigation read.
+Message results replace title matches. Each row offers the conversation label
+and a masked excerpt. The sidebar offers the next page and further indexing
+when the Host reports partial coverage.
 Opening a native match selects its session. External matches reread the selected
-original through History. Closing the dialog restores focus to its opener.
+original through History. Escape or Close search restores focus to the opener.
+Selecting a session closes a compact drawer and returns focus to the composer.
 
 The Add workspace button sits beside the workspace selector and accepts a
 directory on the Host or a named SSH target. Browse reads the directory
@@ -937,8 +952,9 @@ inward by `--rsi-chat-end-inset`) tracks the visible active turn
 (`aria-current="true"`), previews prompt/reply snippets on hover or focus, and
 jumps to any turn on click.
 
-The sidebar session browser supports workspace-grouped (default) and flat
-(`All sessions`) views and virtualizes flat lists and expanded groups with
+View options in the directory header offers the other grouping and Refresh
+at every directory size. The sidebar supports workspace-grouped (default)
+and flat (`All sessions`) views and virtualizes flat lists and expanded groups with
 `>= 64` visible rows through a `34px`-pitch `VirtualList` (mounting only visible
 viewport rows even across `3,000` sessions), preserving deterministic
 `currentBlank -> pinned -> ordinary` ordering (`lastActivityMs` descending,

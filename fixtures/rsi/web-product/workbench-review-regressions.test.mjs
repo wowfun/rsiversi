@@ -842,7 +842,7 @@ window.__E2E__ = {
               await shot.evaluate(() => document.fonts.ready);
               await shot.screenshot({ path: join(process.env.RSI_WEB_REPORT, `shell-${locale}-${width}-${scale}x-${colorScheme}.png`) });
               await shot.keyboard.press('Control+Alt+k');
-              const search = shot.locator('dialog.rsi-history-search');
+              const search = shot.locator('search.rsi-history-search');
               const input = search.getByRole('searchbox');
               await input.fill('example');
               await input.press('Enter');
@@ -947,7 +947,7 @@ window.__E2E__ = {
         return {blank, composing:visible(), positions};
       } finally {
         Map.prototype.set = originalSet;
-        document.querySelector('.rsi-history-search')?.close();
+        document.querySelector('[data-action="close-search"]')?.click();
         controller.store.setState(() => previous);
       }
     });
@@ -2452,9 +2452,14 @@ window.__E2E__ = {
     assert.equal(await page.locator('[data-action="add-workspace"]').evaluate(button =>
       button === button.ownerDocument.activeElement), true);
     await page.keyboard.press('Control+Alt+k');
-    const search = page.locator('dialog.rsi-history-search');
+    const search = page.locator('search.rsi-history-search');
     const query = search.getByRole('searchbox');
+    assert.equal(await query.evaluate(el => el === document.activeElement && Boolean(el.closest('#rsi-navigation'))), true);
+    assert.equal(await page.locator('.rsi-session-scroll').isVisible(), false);
+    assert.equal(await page.locator('textarea[name="prompt"]').evaluate(el => !el.closest('[inert]')), true);
     await query.fill('EXTRA_B_1');
+    await page.keyboard.press('Control+Alt+k');
+    assert.equal(await query.inputValue(), 'EXTRA_B_1');
     const unnamedHit = search.locator('[data-history="recent"] [data-session-id="extra_b_1"]');
     assert.equal(await unnamedHit.textContent(), locale === 'en' ? 'Untitled' : '未命名');
     await query.evaluate(el => {
@@ -2494,6 +2499,7 @@ window.__E2E__ = {
     await search.getByText('indexed excerpt', {exact: true}).waitFor();
     await search.getByRole('button', {name:'External conversation'}).click();
     await search.getByText('Source-owned original', {exact: true}).waitFor();
+    assert.equal(await search.locator('[data-history=recent]').isVisible(), false);
     await query.fill('paged query');
     await query.press('Enter');
     await search.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).click();

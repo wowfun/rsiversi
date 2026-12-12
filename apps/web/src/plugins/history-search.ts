@@ -2,7 +2,7 @@ import { t } from "../kernel/i18n.ts";
 import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
 import { conversationTitle } from "../models/navigation.ts";
-import { findSidebarControl } from "./workspace-browser.ts";
+import { icon } from "../primitives/icon.ts";
 
 interface Coverage {
   discovery_complete: boolean;
@@ -33,16 +33,10 @@ function matchesTitle(title: string, query: string): boolean {
   return true;
 }
 
-export function openHistorySearch(root: HTMLElement, controller: WorkbenchController) {
-  const doc = root.ownerDocument;
-  const opener = doc.activeElement instanceof HTMLElement ? doc.activeElement : null;
-  const sidebar = opener?.closest<HTMLElement>("#rsi-navigation");
-  const dialog = doc.createElement("dialog");
-  dialog.className = "rsi-history-search";
-  dialog.setAttribute("aria-labelledby", "rsi-history-title");
-  const heading = doc.createElement("h2");
-  heading.id = "rsi-history-title";
-  heading.textContent = t("history.title");
+export function createHistorySearch(doc: Document, controller: WorkbenchController, close: (selected: boolean) => void) {
+  const element = doc.createElement("search");
+  element.className = "rsi-history-search";
+  element.setAttribute("aria-label", t("history.title"));
   function button(text: string, action: () => void) {
     const el = doc.createElement("button");
     el.className = "rsi-btn";
@@ -51,25 +45,31 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
     el.addEventListener("click", action);
     return el;
   }
-  const header = doc.createElement("header");
-  header.append(heading, button(t("settings.close"), () => dialog.close()));
   const form = doc.createElement("form");
+  const field = doc.createElement("div");
+  field.className = "rsi-history-field";
   const input = doc.createElement("input");
   input.type = "text";
   input.setAttribute("role", "searchbox");
   input.enterKeyHint = "search";
-  input.className = "rsi-input";
-  input.placeholder = t("history.query");
-  input.setAttribute("aria-label", input.placeholder);
-  input.autofocus = true;
+  const dismiss = button("", () => close(false));
+  dismiss.dataset.action = "close-search";
+  dismiss.className = "rsi-btn-ghost";
+  dismiss.title = t("history.close");
+  dismiss.setAttribute("aria-label", dismiss.title);
+  dismiss.append(icon(doc, "close"));
+  field.append(icon(doc, "search"), input, dismiss);
   const submit = doc.createElement("button");
-  submit.className = "rsi-btn";
+  submit.type = "submit";
+  submit.className = "rsi-btn-ghost";
   submit.textContent = t("history.search");
-  form.append(input, submit);
   const archiveFilter = doc.createElement("label");
   const archived = doc.createElement("input");
   archived.type = "checkbox";
   archiveFilter.append(archived, doc.createTextNode(t("archive.show")));
+  form.append(field, archiveFilter, submit);
+  const scroll = doc.createElement("div");
+  scroll.className = "rsi-history-results";
   const recent = doc.createElement("div");
   recent.dataset.history = "recent";
   const status = doc.createElement("p");
@@ -77,53 +77,64 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
   const results = doc.createElement("div");
   results.dataset.history = "messages";
   const actions = doc.createElement("footer");
-  dialog.append(header, form, archiveFilter, recent, status, results, actions);
-  root.append(dialog);
+  scroll.append(recent, status, results, actions);
+  element.append(form, scroll);
   const mask = createUserMessageRenderer();
   const range = { kind: "accessible_host" };
   const api = "/api/v2/rsi-history-api/6/history/";
   const titles = new Map<string, ConversationLabel>();
+  type Row = ConversationLabel & {cwd: string};
   function indexSessions(sessions: SessionSummaryItem[]) {
-    return sessions.map(session => {
-      const {sessionId, title, draftKind, cwd} = session;
-      const label = conversationTitle(title, draftKind);
-      titles.set(sessionId, session);
-      return {sessionId, title:label, cwd,
-        foldedTitle:label.toLowerCase(), foldedPath:cwd.toLowerCase(), foldedId:sessionId.toLowerCase()};
+    return sessions.map(item => {
+      const {sessionId, title, draftKind, cwd} = item;
+      titles.set(sessionId, item);
+      return {item, title:conversationTitle(title, draftKind).toLowerCase(), path:cwd.toLowerCase(), id:sessionId.toLowerCase()};
     });
   }
   let sessions = controller.store.getSnapshot().sessions;
-  let index = indexSessions(sessions);
-  let revision = 0;
+  let index: ReturnType<typeof indexSessions> | undefined;
   let titleTimer: number | undefined;
-  let pendingTitles: AbortController | undefined;
-  function current(id: number) { return id === revision && dialog.open; }
+  let pending: AbortController | undefined;
 
-  function select(id: string) {
-    dialog.close();
-    void controller.selectSession(titles.get(id) ?? id);
+  function select(item: ConversationLabel | string) {
+    close(true);
+    void controller.selectSession(item);
   }
 
-  function cancelTitles() {
+  function cancel() {
     window.clearTimeout(titleTimer);
-    pendingTitles?.abort();
-    pendingTitles = undefined;
+    pending?.abort();
+    pending = undefined;
+  }
+
+  function begin() {
+    cancel();
+    pending = new AbortController();
+    return pending.signal;
   }
 
   function filterRecent(composing = false) {
-    cancelTitles();
-    revision++;
+    cancel();
     const query = input.value.trim().toLowerCase();
     input.placeholder = t(archived.checked ? "archive.query" : "history.query");
     input.setAttribute("aria-label", input.placeholder);
     const currentSessions = controller.store.getSnapshot().sessions;
     if (sessions !== currentSessions) {
       sessions = currentSessions;
-      index = indexSessions(sessions);
+      index = undefined;
+      titles.clear();
     }
-    const found: {sessionId: string; title: string; cwd: string}[] = archived.checked ? [] : query
-      ? index.filter(row => matchesTitle(row.foldedTitle, query) || row.foldedPath.includes(query) || row.foldedId.includes(query))
-      : index;
+    let found: Row[] = [];
+    if (!archived.checked) {
+      if (query) {
+        index ??= indexSessions(sessions);
+        for (const row of index) {
+          if (matchesTitle(row.title, query) || row.path.includes(query) || row.id.includes(query)) found.push(row.item);
+        }
+      } else found = sessions;
+    }
+    recent.hidden = false;
+    scroll.scrollTop = 0;
     let positions: Map<string, number> | undefined;
     let start = 0;
     let next: object | null = null;
@@ -135,7 +146,8 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       for (let i = start; i < end; ++i) {
         const item = found[i]!;
         const id = item.sessionId;
-        const row = button(item.title, () => select(id));
+        const title = conversationTitle(item.title, item.draftKind);
+        const row = button(title, () => select(item));
         row.dataset.sessionId = id;
         row.title = item.cwd;
         if (archived.checked && canRestore) {
@@ -146,18 +158,18 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
             restore.disabled = true;
             try {
               await controller.archiveSession(id, "restore");
-              if (dialog.open && archived.checked && recent.contains(restore)) {
+              if (element.isConnected && archived.checked && recent.contains(restore)) {
                 filterRecent();
                 if (focused && (doc.activeElement === doc.body || doc.activeElement === restore)) input.focus();
               }
             } catch (error) {
-              if (dialog.open && recent.contains(restore)) {
+              if (element.isConnected && recent.contains(restore)) {
                 restore.disabled = false;
                 status.textContent = error instanceof Error ? error.message : String(error);
               }
             }
           });
-          restore.setAttribute("aria-label", `${t("archive.restore")} · ${item.title}`);
+          restore.setAttribute("aria-label", `${t("archive.restore")} · ${title}`);
           line.append(row, restore);
           recent.append(line);
         } else recent.append(row);
@@ -174,11 +186,10 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       }
     }
     async function searchTitles(after: object | null) {
-      const request = new AbortController();
-      pendingTitles = request;
+      const signal = begin();
       try {
-        const matches = await controller.searchConversations(query, after, request.signal, archived.checked);
-        if (request.signal.aborted || !dialog.open) return;
+        const matches = await controller.searchConversations(query, after, signal, archived.checked);
+        if (signal.aborted) return;
         const previousCount = found.length;
         canRestore = matches.can_archive;
         if (matches.entries.length) {
@@ -188,11 +199,11 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
           }
           for (const hit of matches.entries) {
             const draftKind = hit.blank ? "shared" : undefined;
-            const title = conversationTitle(hit.metadata.title, draftKind);
-            titles.set(hit.session, {sessionId:hit.session, title:hit.metadata.title, draftKind, archived: hit.metadata.archived});
+            const item: Row = {sessionId:hit.session, title:hit.metadata.title, draftKind, archived:hit.metadata.archived, cwd:hit.working_directory ?? hit.path};
+            titles.set(hit.session, item);
             const position = positions.get(hit.session) ?? found.length;
             positions.set(hit.session, position);
-            found[position] = {sessionId: hit.session, title, cwd: hit.working_directory ?? hit.path};
+            found[position] = item;
           }
         }
         next = matches.next;
@@ -204,14 +215,12 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
           (recent.querySelector<HTMLElement>('[data-action="more-conversations"]') ?? input).focus();
         }
       } catch (error) {
-        if (request.signal.aborted || !dialog.open) return;
+        if (signal.aborted) return;
         page();
         const notice = doc.createElement("p");
         notice.setAttribute("role", "status");
         notice.textContent = error instanceof Error ? error.message : String(error);
         recent.append(notice);
-      } finally {
-        if (pendingTitles === request) pendingTitles = undefined;
       }
     }
     page();
@@ -227,19 +236,19 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
     status.textContent = "";
   }
 
-  function failure(id: number, error: unknown) {
-    if (current(id)) status.textContent = error instanceof Error ? error.message : String(error);
+  function failure(signal: AbortSignal, error: unknown) {
+    if (!signal.aborted) status.textContent = error instanceof Error ? error.message : String(error);
   }
 
   async function readOriginal(match: Match, offset = 0) {
-    const id = ++revision;
+    const signal = begin();
     form.setAttribute("aria-busy", "true");
     actions.replaceChildren();
     try {
       const reply = await controller.mux.call<{ text: string; next_offset: number; has_more: boolean }>(
-        api + "read/2/read", { operation: "read", scope: match.scope, hit: match.hit, offset },
+        api + "read/2/read", { operation: "read", scope: match.scope, hit: match.hit, offset }, signal,
       );
-      if (!current(id)) return;
+      if (signal.aborted) return;
       if (!offset) {
         results.replaceChildren();
         status.textContent = match.label;
@@ -249,26 +258,29 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       mask(text, reply.text);
       results.append(text);
       if (reply.has_more) actions.append(button(t("history.read"), () => void readOriginal(match, reply.next_offset)));
-    } catch (error) { failure(id, error); }
-    finally { if (current(id)) form.removeAttribute("aria-busy"); }
+    } catch (error) { failure(signal, error); }
+    finally { if (!signal.aborted) form.removeAttribute("aria-busy"); }
   }
 
   type SearchPage = { operation: "discover_query"; after: string | null } | { operation: "query"; after: object };
   async function search(request: SearchPage = {operation: "discover_query", after: null}) {
     const query = input.value.trim();
-    if (!query) return;
-    cancelTitles();
-    const id = ++revision;
+    if (!query || form.getAttribute("aria-busy")) return;
+    recent.hidden = true;
+    const signal = begin();
     form.setAttribute("aria-busy", "true");
     actions.replaceChildren();
-    if (request.operation === "discover_query") results.replaceChildren();
+    if (request.operation === "discover_query") {
+      results.replaceChildren();
+      scroll.scrollTop = 0;
+    }
     status.textContent = t("history.loading");
     try {
       const endpoint = request.operation === "query" ? "query/2/read" : "discover_query/2/mutation";
       const page = await controller.mux.call<Matches | {kind: "stale"; reason: string}>(
-        api + endpoint, {...request, scope: range, query},
+        api + endpoint, {...request, scope: range, query}, signal,
       );
-      if (!current(id)) return;
+      if (signal.aborted) return;
       if (page.kind === "stale") {
         results.replaceChildren();
         status.textContent = page.reason;
@@ -278,10 +290,11 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
       for (const match of page.matches) {
         const row = doc.createElement("div");
         const identity = match.scope.conversation;
-        const label = titles.get(identity.id);
+        const label = identity.kind === "native" ? titles.get(identity.id) : undefined;
         const title = label ? conversationTitle(label.title, label.draftKind) : identity.id;
-        const open = button(title, () => identity.kind === "native" ? select(identity.id) : void readOriginal(match));
+        const open = button(title, () => identity.kind === "native" ? select(label ?? identity.id) : void readOriginal(match));
         open.title = match.label;
+        if (identity.kind === "native") open.dataset.sessionId = identity.id;
         const excerpt = doc.createElement("p");
         mask(excerpt, match.hit.preview);
         row.append(open, excerpt);
@@ -295,19 +308,13 @@ export function openHistorySearch(root: HTMLElement, controller: WorkbenchContro
         more.dataset.action = "index-history";
         actions.append(more);
       }
-    } catch (error) { failure(id, error); }
-    finally { if (current(id)) form.removeAttribute("aria-busy"); }
+    } catch (error) { failure(signal, error); }
+    finally { if (!signal.aborted) form.removeAttribute("aria-busy"); }
   }
   input.addEventListener("input", event => filterRecent((event as InputEvent).isComposing));
   input.addEventListener("compositionend", () => filterRecent());
   archived.onchange = () => filterRecent();
   form.addEventListener("submit", event => { event.preventDefault(); if (!archived.checked) void search(); });
-  dialog.addEventListener("close", () => {
-    cancelTitles();
-    dialog.remove();
-    const restore = opener && root.contains(opener) ? opener : sidebar && findSidebarControl(sidebar, opener);
-    (restore ?? root.querySelector<HTMLElement>('[data-action="search-history"]'))?.focus();
-  }, { once: true });
   filterRecent();
-  dialog.showModal();
+  return { element, focus: () => input.focus(), dismiss: () => close(false), dispose: cancel };
 }

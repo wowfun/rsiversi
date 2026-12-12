@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {observeModelSocket} from './model-stream-probe.mjs';
+import {observeJsonStream, observeModelSocket} from './model-stream-probe.mjs';
 
 test('only complete conversation records on the observed subscription count', () => {
   const totals = {pages:0,records:0,text_records:0};
@@ -22,4 +22,19 @@ test('only complete conversation records on the observed subscription count', ()
   receive('88:3\n');
   receive('85:3:0\n' + page);
   assert.deepEqual(totals, {pages:2,records:2,text_records:2});
+});
+
+test('JSON stream observation checks the opening request body and scopes items to one socket', () => {
+  const pages = [];
+  const probe = () => observeJsonStream(
+    (path, body) => path === '/observe' && JSON.parse(body).workspace_id === 'chosen',
+    json => pages.push(JSON.parse(json).body),
+  );
+  const socket = probe();
+  socket.sent({payload:'01:4:/observe\n{"workspace_id":"chosen"}'});
+  socket.sent({payload:'01:5:/observe\n{"workspace_id":"other"}'});
+  socket.received({payload:'85:5:0\n{"body":0}'});
+  probe().received({payload:'85:4:0\n{"body":0}'});
+  socket.received({payload:'85:4:0\n{"body":1}'});
+  assert.deepEqual(pages, [1]);
 });
