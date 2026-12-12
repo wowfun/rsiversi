@@ -82,13 +82,23 @@ export function createUsageControls(doc: Document, slots: SlotRegistry) {
     dismiss();
   };
 
-  function control(label: string, title: string, rows: () => Reading[]) {
+  function control(label: string, title: string, rows: () => Reading[], turn = false) {
     const button = doc.createElement("button");
     button.type = "button";
-    button.className = "rsi-stat";
-    button.textContent = label;
-    button.title = label;
-    button.setAttribute("aria-label", title + " · " + label);
+    const description = title + " · " + label;
+    if (turn) {
+      button.className = "rsi-message-action";
+      button.dataset.action = "turn-usage";
+      button.dataset.messageAction = "tokens";
+      const amount = doc.createElement("span");
+      amount.textContent = label;
+      button.append(icon(doc, "tokens"), amount);
+    } else {
+      button.className = "rsi-stat";
+      button.textContent = label;
+    }
+    button.title = description;
+    button.setAttribute("aria-label", description);
     button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-expanded", "false");
     button.onclick = () => {
@@ -181,9 +191,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry) {
   return {
     dock, popup,
     turnButton(tokens: TokenCounts, turnNumber: number) {
-      const button = control(tokenLabel(tokens), t("stats.turnUsage", {n:turnNumber}), () => tokenRows(tokens));
-      button.dataset.action = "turn-usage";
-      return button;
+      return control(tokenLabel(tokens), t("stats.turnUsage", {n:turnNumber}), () => tokenRows(tokens), true);
     },
     update(id: string | null, data: SessionMetrics | null, nextMode: PerformanceUsageMode) {
       const next = data?.sessionId === id ? data : null;

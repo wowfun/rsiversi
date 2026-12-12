@@ -1721,8 +1721,11 @@ window.__E2E__ = {
       ]}));
       return previous;
     });
-    const changedFiles = page.getByRole('button', {name:locale === 'en' ? 'Changed files for turn 1' : '第 1 轮的变更文件'});
+    const changedFiles = page.getByRole('button', {name:locale === 'en' ? 'Compare workspace for turn 1' : '比较第 1 轮的工作区变更'});
     await changedFiles.focus();
+    assert.equal(await changedFiles.textContent(), '');
+    assert.equal(await changedFiles.getAttribute('title'), await changedFiles.getAttribute('aria-label'));
+    assert.equal(await changedFiles.evaluate(node => node.closest('.rsi-entry')?.dataset.entryId), 'turn-work-final');
     assert.equal(await reviewRequests(), beforeMount, 'rendering and focusing a tool turn performs no review reads');
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `turn-changes-${locale}.png`)});
     await changedFiles.press('Enter');
@@ -1741,6 +1744,22 @@ window.__E2E__ = {
     assert.equal(await changedFiles.getAttribute('aria-description'), locale === 'en'
       ? '3 changed files. 14 lines added, 6 removed' : '3 个变更文件，新增 14 行，删除 6 行');
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `turn-summary-${locale}.png`)});
+    // Change the comparison while the original reply is outside the virtual window.
+    const replyScroll = page.locator('.rsi-transcript:visible').first();
+    await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      store.setState(s => ({...s, entries:s.entries.concat(Array.from({length:180}, (_, i) => ({
+        id:'later-'+i, role:'user', turnId:'later-'+i, text:'Another question',
+      })))}));
+    });
+    await replyScroll.evaluate(node => node.scrollTop = node.scrollHeight);
+    await changedFiles.waitFor({state:'detached'});
+    await showTurn({changed_files:2,added_lines:7,removed_lines:3});
+    const afterRefresh = await reviewRequests();
+    await replyScroll.evaluate(node => node.scrollTop = 0);
+    await changedFiles.waitFor();
+    assert.equal(await changedFiles.locator('.rsi-turn-totals').textContent(), '+7−3');
+    assert.equal(await reviewRequests(), afterRefresh, 'scrolling back uses the refreshed comparison');
     await page.evaluate(() => { window.__E2E__.failReview = true; });
     await showTurn({changed_files:1,added_lines:1,removed_lines:1});
     assert.equal(await changedFiles.locator('.rsi-turn-totals').count(), 0);
@@ -3872,7 +3891,15 @@ async function checkUsageControls(context, origin, locale) {
     await activity.getByRole('button').waitFor();
     await turn.waitFor();
     assert.equal(await turn.count(),1);
-    assert.match(await turn.textContent(), /120/);
+    assert.match(await turn.getAttribute('aria-label'), /120/);
+    assert.equal(await turn.getAttribute('title'), await turn.getAttribute('aria-label'));
+    assert.equal(await turn.evaluate(node => node.closest('.rsi-entry-actions')?.parentElement.dataset.entryId), 'assistant-2');
+    assert.equal(await turn.locator('span').isVisible(), false);
+    await page.setViewportSize({width:1440, height:900});
+    await turn.locator('span').waitFor();
+    assert.match(await turn.innerText(), /120/);
+    await page.setViewportSize({width:390, height:844});
+    await turn.locator('span').waitFor({state:'hidden'});
     assert.match(await activity.innerText(), /40\.0/);
     assert.match(await usage.innerText(), /240.*80\.0%/);
     const initial = await reads();

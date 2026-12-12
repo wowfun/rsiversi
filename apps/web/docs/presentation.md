@@ -612,8 +612,14 @@ history. Moving, changing or deleting the file affects subsequent opens.
 No historical copy of its bytes is kept by the declaration. Workspace
 comparison retention follows the [Review contract](../../../crates/rsi/workspace-review/README.md).
 
-For a completed Turn with tool activity, a compact Changed files button
-opens Review. Its accessible name includes the Turn number. When that
+The final reply groups its presented files above the reply actions. Workspace
+comparison and exact Turn usage share that action row. If the Turn ends
+without a closing reply, its files and available actions still appear together
+at the end of the Turn. Controls wrap on narrow screens.
+
+For a completed Turn with tool activity, Compare workspace opens Review.
+The icon's tooltip and accessible name identify the Turn without assuming
+that a file changed. When that
 comparison is available the button shows the single file name or file
 count, with added and removed lines from the complete summary. Partial
 coverage, a pending capture, an expired interval and an unavailable
@@ -999,7 +1005,9 @@ at a time with exact available readings. Escape returns focus to
 the opener and an outside click dismisses the breakdown. Dismissal releases
 its contents. A completed Turn
 can open its own token breakdown when the loaded history includes the Turn's
-start and all attempts have exact usage. Changing to Compact leaves only
+start and all attempts have exact usage. The usage icon includes the Turn
+number and token total in its accessible name and tooltip. A wide action
+row also shows the total beside the icon. Changing to Compact leaves only
 available output speed and cache-hit percentage as plain text. The selection
 does not change accounting, reread history, or persist measurements.
 

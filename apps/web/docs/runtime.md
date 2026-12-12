@@ -188,11 +188,12 @@ The pane shows omissions alongside partial file lists. A finished comparison
 with complete coverage can confirm zero text changes. An unavailable or expired
 comparison, including a non-Git workspace, has its own status. A changed file
 without textual hunks can still be a rename or a mode change.
-At the end of a conversation Turn with recorded tool activity, Changed files
+At the end of a conversation Turn with recorded tool activity, Compare workspace
 opens the comparison for that Turn. Selecting it reads the authorized Turn on
 demand. A missing or evicted comparison leaves the Turn's result unavailable.
-The Turn reuses the currently displayed comparison's summary. Mounting or
-scrolling the transcript never issues comparison requests. Starting a new
+The Turn reuses the currently displayed comparison's summary. A returning
+virtual row picks up any changes made while it was outside the visible window.
+Mounting or scrolling the transcript never issues comparison requests. Starting a new
 comparison clears the previous capture before awaiting the Host. A failed read
 keeps the requested Turn selected for retry and cannot show another Turn's
 files or patch.

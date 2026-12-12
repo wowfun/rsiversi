@@ -1,5 +1,5 @@
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
-import { renderPresentedFiles, type PresentedFile } from "../features/conversation/presented-files.ts";
+import { renderPresentedFiles } from "../features/conversation/presented-files.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
@@ -16,6 +16,7 @@ import {
   projectFoldedChatItems,
   type AssembledTurn,
   type FoldedChatItem,
+  type TurnTail,
   type FoldingPolicy,
 } from "../features/conversation/process-folding.ts";
 import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
@@ -2010,6 +2011,7 @@ export function mountWorkbenchApp(
     detailsEl?: HTMLDetailsElement;
     bodyEl?: HTMLElement;
     tool?: ReturnType<typeof createToolDisclosure>;
+    actions?: HTMLElement;
   };
   const copyCode = (code: string) => void bridge.copyText(code);
   const actionCards = createActionCards(panes, controller, copyCode, () => {
@@ -2096,6 +2098,7 @@ export function mountWorkbenchApp(
     displayText?: string,
   ) => {
     const prevTurnId = row.entry.turnId;
+    row.actions = undefined;
     row.displayText = displayText;
     row.entry = entry;
     row.showReasoning = showReasoning;
@@ -2263,6 +2266,7 @@ export function mountWorkbenchApp(
       }
 
       clocks.append(actions, entry.timestampMs);
+      row.actions = actions;
       article.appendChild(actions);
     }
     if (viewMode === "trajectory") addRecordToggle(row, entry, toggle);
@@ -2296,14 +2300,58 @@ export function mountWorkbenchApp(
     let previousQuery: RegExp | undefined;
     let previousFoldRev = -1;
     let visible = 0;
-    let activeLocale: string = localeStore.getSnapshot();
+    let activeLocale = localeStore.getSnapshot();
     let activeLocaleChanged = false;
     let activeModeChanged = false;
     let activeQuery: RegExp | undefined;
     let lastRunning = false;
-    const deliveryRows = new WeakMap<HTMLElement, {
-      files: readonly PresentedFile[]; session: string | null; locale: LocaleCode;
-    }>();
+    const tails = new WeakMap<HTMLElement, {tail: TurnTail; session: string | null; locale: LocaleCode}>();
+
+    function renderTurnTail(actions: HTMLElement, tail?: TurnTail) {
+      const previous = tails.get(actions);
+      if (!tail && !previous) return;
+      const state = controller.store.getSnapshot();
+      const session = state.activeSessionId;
+      const old = previous?.tail;
+      const sameTurn = tail && previous && previous.session === session && previous.locale === activeLocale
+        && old?.turnId === tail.turnId && old.turnNumber === tail.turnNumber;
+      const files = tail?.files;
+      const sameFiles = sameTurn && (files === old?.files || (files && old?.files && files.length === old.files.length
+        && files.every((file, i) => file.path === old.files![i]!.path && file.description === old.files![i]!.description)));
+      if (!sameFiles) {
+        if (old?.files) actions.previousElementSibling!.remove();
+        if (files) actions.before(renderPresentedFiles(doc, files, (path, name) => {
+          if (session && session === controller.store.getSnapshot().activeSessionId) openPresentedFile({path, name});
+        }));
+      }
+      if (sameTurn && old.tokens === tail.tokens && old.compare === tail.compare) {
+        if (tail.compare && !actions.isConnected) updateTurnComparison(actions.querySelector(".rsi-turn-changes")!, state);
+        if (old !== tail) previous.tail = tail;
+        return;
+      }
+      if (old?.tokens) actions.querySelector('[data-action="turn-usage"]')!.remove();
+      if (old?.compare) actions.querySelector(".rsi-turn-changes")!.remove();
+      if (!tail) {
+        tails.delete(actions);
+        return;
+      }
+      const clock = actions.querySelector("time");
+      if (tail.tokens) actions.insertBefore(statistics.turnButton(tail.tokens, tail.turnNumber), clock);
+      if (tail.compare) {
+        const button = messageAction("file-diff", t("review.turnFiles", {turn:tail.turnNumber}), () => {
+          dock.selectRightTab({kind:"builtin", tab:"review"});
+          rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
+          void controller.loadDiffReview({kind:"open", turn:tail.turnId});
+        });
+        button.classList.add("rsi-turn-changes");
+        button.dataset.turnId = tail.turnId;
+        button.append(doc.createElement("span"));
+        updateTurnComparison(button, state);
+        actions.insertBefore(button, clock);
+      }
+      tails.set(actions, {tail, session, locale:activeLocale});
+    }
+
     let lastTurns: readonly AssembledTurn[] = [];
 
     const syncReasoningInPlace = (
@@ -2426,15 +2474,14 @@ export function mountWorkbenchApp(
       getKey: item => item.key,
       estimateHeight: (item, mode) => {
         if (item.kind === "action-card") return 150;
-        if (item.kind === "turn-usage") return 28;
-        if (item.kind === "presented-files") return 62;
-        if (item.kind === "tool-fold" || item.kind === "changed-files") return 34;
+        if (item.kind === "turn-tail") return item.tail.files ? 100 : 32;
+        if (item.kind === "tool-fold") return 34;
         if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
         return mode === "trajectory"
           ? 37
           : item.entry.role === "user"
             ? 84
-            : Math.min(480, 96 + Math.floor(item.entry.text.length / 4));
+            : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);
       },
       getGap: mode => (mode === "chat" ? 16 : 0),
       threshold: 160,
@@ -2454,53 +2501,26 @@ export function mountWorkbenchApp(
       },
       renderItem: (item, existingEl, mode) => {
         if (item.kind === "action-card") return actionCards.render(item.card, existingEl);
-        if (item.kind === "turn-usage") {
-          return statistics.turnButton(item.tokens, item.turnNumber);
-        }
-        if (item.kind === "presented-files") {
-          const session = controller.store.getSnapshot().activeSessionId;
-          const locale = localeStore.getSnapshot();
-          const previous = existingEl && deliveryRows.get(existingEl);
-          if (existingEl && previous && previous.session === session && previous.locale === locale &&
-              (previous.files === item.files || (previous.files.length === item.files.length && item.files.every((file, i) =>
-                file.path === previous.files[i]!.path && file.description === previous.files[i]!.description)))) {
-            previous.files = item.files;
-            return existingEl;
+        if (item.kind === "turn-tail") {
+          const row = existingEl ?? doc.createElement("div");
+          if (!existingEl) {
+            const actions = doc.createElement("div");
+            actions.className = "rsi-entry-actions";
+            row.append(actions);
           }
-          const row = renderPresentedFiles(doc, item.files, (path, name) => {
-            if (session && session === controller.store.getSnapshot().activeSessionId) openPresentedFile({path, name});
-          });
-          deliveryRows.set(row, {files: item.files, session, locale});
+          renderTurnTail(row.lastElementChild as HTMLElement, item.tail);
           return row;
-        }
-        if (item.kind === "changed-files") {
-          const button = existingEl?.dataset.action === "turn-changed-files" ? existingEl : doc.createElement("button");
-          if (button !== existingEl) {
-            button.setAttribute("type", "button");
-            button.className = "rsi-btn rsi-turn-changes";
-            button.dataset.action = "turn-changed-files";
-            button.append(icon(doc, "file-diff"), doc.createElement("span"), icon(doc, "chevron-down"));
-            button.onclick = () => {
-              dock.selectRightTab({kind:"builtin", tab:"review"});
-              rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
-              void controller.loadDiffReview({kind:"open", turn:button.dataset.turnId});
-            };
-          }
-          button.dataset.turnId = item.turnId;
-          button.setAttribute("aria-label", t("review.turnFiles", {turn:item.turnNumber}));
-          updateTurnComparison(button, controller.store.getSnapshot());
-          return button;
         }
         if (item.kind === "turn-fold" || item.kind === "tool-fold") {
           return renderTurnFoldEl(item, existingEl);
         }
         const entry = item.entry;
         const existing = reconciledEntries.get(entry.id);
-        let el: HTMLElement;
+        const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry};
+        const el = row.el;
         if (existing) {
           reconciledEntries.delete(entry.id);
           reconciledEntries.set(entry.id, existing);
-          el = existing.el;
           const rowLocaleChanged = activeLocaleChanged || existing.renderedLocale !== activeLocale;
           const rowModeChanged = activeModeChanged || existing.renderedMode !== mode;
           const displayView = controller.preferences.displayStore.getSnapshot().transcript_view;
@@ -2548,14 +2568,13 @@ export function mountWorkbenchApp(
           existing.renderedMode = mode;
           existing.renderedLocale = activeLocale;
         } else {
-          el = doc.createElement("article");
-          const row: TranscriptRow = { el, entry };
           buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoning, item.turnNumber, item.displayText);
           reconciledEntries.set(entry.id, row);
         }
+        if (row.actions) renderTurnTail(row.actions, item.tail);
         if (entry.role === "tool") {
           el.classList.toggle("rsi-subcall", item.nested === true);
-          reconciledEntries.get(entry.id)?.tool?.setMounted(true);
+          row.tool?.setMounted(true);
         }
         filterRow(el, entry, activeQuery);
         return el;
@@ -3011,7 +3030,7 @@ export function mountWorkbenchApp(
     const selected = button.dataset.turnId === (state.reviewTurn ?? state.reviewPage?.turn);
     const page = selected ? state.reviewPage : undefined;
     const summary = button.querySelector("span")!;
-    let label = t("review.changedFiles");
+    let label = "";
     let description = "";
     if (page?.phase === "complete" && page.changed_files > 0) {
       const path = page.changed_files === 1 ? state.reviewFiles[0]?.path : undefined;
@@ -3029,7 +3048,7 @@ export function mountWorkbenchApp(
       button.title = path ?? label;
     } else {
       button.querySelector(".rsi-turn-totals")?.remove();
-      button.removeAttribute("title");
+      button.title = button.getAttribute("aria-label")!;
       if (selected) {
         switch (state.reviewStatus) {
           case "loading": label = t("review.loading"); break;

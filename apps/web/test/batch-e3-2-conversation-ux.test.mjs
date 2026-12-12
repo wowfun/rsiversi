@@ -1018,7 +1018,8 @@ test("an interleaved human message keeps its position with one visible Turn and 
   const items = projectFoldedChatItems(turns, {
     viewMode:"standard",collapseTiming:"completion",foldedReplies:"final",
   },new Map());
-  assert.deepEqual(items.map(row=>row.key), [...entries.map(row=>row.id),"changes:a"]);
+  assert.deepEqual(items.map(row=>row.key), entries.map(row=>row.id));
+  assert.deepEqual(items.filter(row=>row.tail?.compare).map(row=>row.key), ["answer"]);
   const running = projectFoldedChatItems(assembleConversationTurns(entries.slice(0,3)), {
     viewMode:"detailed",collapseTiming:"completion",foldedReplies:"all",
   },new Map(),true);
@@ -1052,11 +1053,35 @@ test("settled turns project each successfully presented file once with its lates
   ]);
   const policy = {viewMode:"standard", collapseTiming:"completion", foldedReplies:"all"};
   const project = running => projectFoldedChatItems(turns, policy, new Map(), running);
-  const cards = items => items.filter(row => row.kind === "presented-files").map(row => row.files);
+  const cards = items => items.filter(row => row.kind === "turn-tail").map(row => row.tail.files);
   const earlier = [{path:"61",description:"Final"},{path:"62",description:"Second"}];
   assert.deepEqual(cards(project(true)), [earlier]);
   assert.deepEqual(cards(project(false)), [earlier, [{path:"65",description:"Later"}]]);
   assert.equal(project(true).find(row => row.kind === "turn-fold" && row.turnNumber === 2).isStreaming, true);
+});
+
+test("a closed turn keeps its files and actions with the last reply or in one standalone row", () => {
+  const policy = {viewMode:"standard", collapseTiming:"completion", foldedReplies:"all"};
+  const tokens = {input_tokens:4, output_tokens:3};
+  const tool = {id:"file", role:"tool", toolName:"present", turnId:"work", text:"",
+    toolResult:{value:{presented:{version:1, files:[{path_hex:"61",description:"Report"}]}}}};
+  const reply = {id:"reply", role:"assistant", turnId:"work", text:"Done"};
+  const project = (entries, running = false) =>
+    projectFoldedChatItems(assembleConversationTurns(entries), policy, new Map(), running, () => tokens);
+  const complete = project([tool, reply]);
+  assert.deepEqual(complete.map(row => row.kind), ["turn-fold","entry"]);
+  const tail = complete.at(-1).tail;
+  assert.equal(tail.tokens, tokens);
+  assert.equal(tail.compare, true);
+  assert.deepEqual(tail.files, [{path:"61", description:"Report"}]);
+  assert.equal(project([tool, reply], true).some(row => row.tail), false);
+  const withoutReply = project([tool]);
+  assert.equal(withoutReply.at(-1).kind, "turn-tail");
+  assert.deepEqual(withoutReply.at(-1).tail, tail);
+  const plain = project([reply]);
+  assert.equal(plain.length, 1);
+  assert.equal(plain[0].tail.compare, false);
+  assert.equal(plain[0].tail.tokens, tokens);
 });
 
 test("nested calls follow their coordinator and admission order across folds", () => {
@@ -1107,10 +1132,10 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   const verboseItems = projectFoldedChatItems(turns1, { viewMode: "verbose", collapseTiming: "completion", foldedReplies: "all" }, manual);
 
   // Compact & standard fold all 200 turns (user + fold-bar + finalAssistant = 600 items); standard shows reasoning preview while compact hides it.
-  assert.equal(compactItems.length, 800);
-  assert.equal(standardItems.length, 800);
-  assert.deepEqual(compactItems[3], {kind:"changed-files", key:"changes:t-1", turnNumber:1, turnId:"t-1"});
-  assert.equal(verboseItems.filter(item => item.kind === "changed-files").length, 200);
+  assert.equal(compactItems.length, 600);
+  assert.equal(standardItems.length, 600);
+  assert.equal(compactItems[2].tail.turnId, "t-1");
+  assert.equal(verboseItems.filter(item => item.tail?.compare).length, 200);
   assert.equal(compactItems[1].kind, "turn-fold");
   assert.equal(compactItems[1].reasoningPreview, "");
   assert.equal(standardItems[1].kind, "turn-fold");
@@ -1123,7 +1148,7 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   // Manual disclosure expands one turn without touching others
   manual.set(turns1[0].turnKey, true);
   const afterToggle = projectFoldedChatItems(turns1, { viewMode: "standard", collapseTiming: "completion", foldedReplies: "all" }, manual);
-  assert.equal(afterToggle.length, 801);
+  assert.equal(afterToggle.length, 601);
 
   // Plain turn (no tools/reasoning) emits zero noisy fold chrome
   const plainTurns = assembleConversationTurns([
@@ -1132,7 +1157,7 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   ]);
   const plainProjected = projectFoldedChatItems(plainTurns, { viewMode: "standard", collapseTiming: "completion", foldedReplies: "all" }, new Map());
   assert.equal(plainProjected.filter(i => i.kind === "turn-fold").length, 0);
-  assert.equal(plainProjected.filter(i => i.kind === "changed-files").length, 0);
+  assert.equal(plainProjected.some(i => i.tail), false);
 
   // Virtualized Turn-Outline Rail for 200 turns
   const { doc } = createFakeDoc();

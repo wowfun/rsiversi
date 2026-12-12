@@ -38,18 +38,25 @@ export interface FoldingPolicy {
   foldedReplies: FoldedReplies;
 }
 
+export interface TurnTail {
+  turnId: string;
+  turnNumber: number;
+  tokens?: TokenCounts;
+  files?: readonly PresentedFile[];
+  compare: boolean;
+}
+
 export type FoldedChatItem =
   | {kind: "action-card"; key: string; card: ActionCard}
-  | {kind: "turn-usage"; key: string; turnNumber: number; tokens: TokenCounts}
+  | {kind: "turn-tail"; key: string; tail: TurnTail}
   | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean}
-  | {kind: "presented-files"; key: string; files: readonly PresentedFile[]}
-  | {kind: "changed-files"; key: string; turnNumber: number; turnId: string}
   | {
       kind: "entry";
       key: string;
       turnNumber: number;
       entry: ConversationEntry;
       displayText?: string;
+      tail?: TurnTail;
       showReasoning: boolean;
       nested?: boolean;
     }
@@ -324,16 +331,16 @@ export function projectFoldedChatItems(
         items.push({kind:"action-card", key:"card:" + card.answer, card});
       }
     }
-    if (!running && turn.turnId && turnUsage) {
-      const tokens = turnUsage(turn.turnId);
-      if (tokens) items.push({kind:"turn-usage", key:`usage:${turn.turnId}`, turnNumber:turn.turnNumber, tokens});
-    }
-    if (!running && turn.presentedFiles && turn.turnId) {
-      items.push({kind:"presented-files", key:`presented:${turn.turnId}`, files:turn.presentedFiles});
-    }
-    if (!running && turn.hasTool && turn.turnId) {
-      items.push({kind:"changed-files", key:`changes:${turn.turnId}`, turnNumber:turn.turnNumber, turnId:turn.turnId});
-    }
+    if (running || !turn.turnId) continue;
+    const tokens = turnUsage?.(turn.turnId);
+    if (!tokens && !turn.hasTool) continue;
+    const tail: TurnTail = {
+      turnId:turn.turnId, turnNumber:turn.turnNumber, compare:turn.hasTool,
+      files:turn.presentedFiles, tokens,
+    };
+    const last = items.at(-1);
+    if (last?.kind === "entry" && last.entry === turn.finalAssistantEntry) last.tail = tail;
+    else items.push({kind:"turn-tail", key:`tail:${turn.turnId}`, tail});
   }
 
   if (canCache) {

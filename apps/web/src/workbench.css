@@ -1038,6 +1038,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-workflow-detail li + li { margin-block-start: 6px; }
 .rsi-workflow-detail :is(p, ol):empty { display: none; }
 .rsi-deliveries { container-type: inline-size; }
+.rsi-entry > .rsi-deliveries { margin-block-start: 16px; }
 .rsi-delivery-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .rsi-delivery-card { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-content: center; align-items: center; min-height: 48px; padding: 8px 12px; background: var(--rsi-bg); color: inherit; border: 1px solid var(--rsi-border); border-radius: 16px; text-align: start; font: inherit; cursor: pointer; }
 .rsi-delivery-card:only-child { grid-column: 1 / -1; }
@@ -1644,8 +1645,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-entry-actions {
   margin-top: 8px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
 }
 .rsi-entry-user > .rsi-entry-actions { justify-content: flex-end; }
 .rsi-entry-actions time { color: var(--rsi-text-muted); font-size: 0.85em; font-variant-numeric: tabular-nums; }
@@ -1663,17 +1665,32 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   cursor: pointer;
 }
 .rsi-message-action .rsi-icon { width: 16px; height: 16px; }
-.rsi-message-action[aria-pressed="true"] { background: var(--rsi-surface-muted); color: var(--rsi-text); }
+.rsi-message-action[data-action="turn-usage"] {
+  width: auto;
+  display: inline-flex;
+  justify-content: center;
+  gap: 4px;
+  padding-inline: 6px;
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 560px) {
+  .rsi-message-action[data-action="turn-usage"] span { display: none; }
+}
+.rsi-message-action:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--rsi-surface-muted); color: var(--rsi-text); }
 .rsi-message-action:focus-visible { outline: 2px solid var(--rsi-accent); }
 @media (hover: hover) {
   .rsi-message-action:hover { background: var(--rsi-surface-muted); }
   .rsi-entry-user:nth-last-child(n + 2 of .rsi-entry-user):not(:hover, :focus-within) > .rsi-entry-actions,
-  .rsi-entry-assistant:nth-last-child(n + 2 of .rsi-entry-assistant):not(:hover, :focus-within) > .rsi-entry-actions {
+  .rsi-entry-assistant:nth-last-child(n + 2 of .rsi-entry-assistant):not(:hover, :focus-within)
+    > .rsi-entry-actions:not(:has([aria-expanded="true"], .rsi-turn-changes[aria-description])) {
     opacity: 0;
   }
 }
 @media (pointer: coarse) {
   .rsi-message-action { min-width: 44px; min-height: 44px; }
+  .rsi-entry-actions { column-gap: 3px; }
 }
 
 .rsi-interactions {
@@ -1795,7 +1812,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   font-size: 12px;
   cursor: pointer;
 }
-.rsi-stat[data-action="turn-usage"] { align-self: start; background: var(--rsi-surface-muted); }
 .rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--rsi-hover-bg); color: var(--rsi-text); }
 .rsi-stat:focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: -2px; }
 .rsi-stat-popup:popover-open {
@@ -4054,12 +4070,14 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 @media (pointer: coarse) {
   .rsi-card-controls :is(button,select), .rsi-card-page button { min-block-size: 44px; }
 }
-.rsi-turn-changes {
+.rsi-turn-changes > span:empty { display: none; }
+.rsi-turn-changes:has(> span:not(:empty)) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   max-inline-size: 100%;
-  inline-size: fit-content;
+  width: fit-content;
+  height: auto;
   min-block-size: 34px;
   padding: 6px 10px;
   border-radius: 10px;
@@ -4068,17 +4086,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-weight: 500;
 }
 .rsi-turn-changes > svg { flex: none; width: 16px; height: 16px; color: var(--rsi-text-muted); }
-.rsi-turn-changes > svg:last-child { transform: rotate(-90deg); }
 .rsi-turn-changes > span:first-of-type { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rsi-turn-totals { display: flex; gap: 6px; font-variant-numeric: tabular-nums; }
 .rsi-turn-totals > :first-child { color: var(--rsi-success); }
 .rsi-turn-totals > :last-child { color: var(--rsi-danger); }
-@media (hover: hover) {
-  .rsi-turn-changes:hover { background: var(--rsi-hover-bg); }
-}
-@media (pointer: coarse) {
-  .rsi-turn-changes { min-block-size: 44px; }
-}
 .rsi-topbar-actions {
   display: flex;
   align-items: center;
