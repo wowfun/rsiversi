@@ -21,6 +21,8 @@ pub const DEFAULT_SHELL_TIMEOUT_MS: u64 = 120_000;
 pub const MAXIMUM_SHELL_TIMEOUT_MS: u64 = 570_000;
 /// Retained raw bytes per shell output stream.
 pub const SHELL_STREAM_CAPTURE_BYTES: usize = 64_000;
+/// Both JSON-escaped streams and the command status must fit a Tool result.
+pub const MAXIMUM_SHELL_STREAM_BYTES: usize = 256 * 1024;
 /// TERM-to-KILL grace for a shell process group.
 pub const SHELL_TERMINATION_GRACE_MS: u64 = 3_000;
 /// Outer timeout for the model-facing shell tool.

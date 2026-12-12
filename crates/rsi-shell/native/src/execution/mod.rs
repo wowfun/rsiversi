@@ -36,6 +36,10 @@ pub(super) fn activate_tool(
     let jobs = plan.local::<JobsContract>()?;
     let process = plan.local::<ProcessContract>()?;
     let services = Arc::new(ShellServices {
+        settings: plan
+            .context()
+            .lookup_local::<rsi_settings_protocol::SettingsContract>()
+            .and_then(|settings| settings.scope("rsi.shell").ok()),
         spill: plan
             .context()
             .lookup_local::<rsi_spill::SpillStoreContract>(),
@@ -61,6 +65,7 @@ pub(super) fn activate_tool(
 
 #[derive(Debug)]
 struct ShellServices {
+    settings: Option<Arc<dyn rsi_settings_protocol::SettingsScope>>,
     spill: Option<Arc<dyn rsi_spill::SpillStore>>,
     kind: ShellKind,
     program: PathBuf,

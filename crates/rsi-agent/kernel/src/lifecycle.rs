@@ -161,6 +161,12 @@ impl AgentKernel {
         })?;
         let kernel = Self {
             inner: Arc::new(KernelInner {
+                subagents: event_context
+                    .as_ref()
+                    .and_then(|context| {
+                        context.lookup_local::<rsi_settings_protocol::SettingsContract>()
+                    })
+                    .and_then(|settings| settings.scope("rsi.subagent").ok()),
                 event_context,
                 model_live: model_live::Models::default(),
                 program_bytes: rsi_api_protocol::ByteBudget::default(),

@@ -261,6 +261,7 @@ mod model_live;
 
 struct KernelInner {
     event_context: Option<rsi_meta::Context>,
+    subagents: Option<Arc<dyn rsi_settings_protocol::SettingsScope>>,
     model_live: model_live::Models,
     execution_messages: execution_admission::Messages,
     tasks: TaskTracker,
@@ -360,7 +361,7 @@ impl SubmissionAdmission {
     }
 
     async fn acquire(&self, session: &SessionId) -> TurnResult<SubmissionAdmissionLease> {
-        self.acquire_until(session, None, &self.closed).await
+        self.acquire_until(&mut [session], &self.closed).await
     }
 
     // Only an already admitted mutation may enter after producer shutdown.
@@ -369,7 +370,7 @@ impl SubmissionAdmission {
         session: &SessionId,
         _proof: &mutation::AgentMutationLease,
     ) -> TurnResult<SubmissionAdmissionLease> {
-        self.acquire_until(session, None, &CancellationToken::new())
+        self.acquire_until(&mut [session], &CancellationToken::new())
             .await
     }
 
@@ -378,7 +379,13 @@ impl SubmissionAdmission {
         session: &SessionId,
         parent: Option<&SessionId>,
     ) -> TurnResult<SubmissionAdmissionLease> {
-        self.acquire_until(session, parent, &self.closed).await
+        match parent {
+            Some(parent) => {
+                self.acquire_until(&mut [session, parent], &self.closed)
+                    .await
+            }
+            None => self.acquire(session).await,
+        }
     }
 
     fn register(&self, id: &SessionId) -> Arc<SubmissionKey> {
@@ -423,8 +430,7 @@ impl SubmissionAdmission {
 
     async fn acquire_until(
         &self,
-        session: &SessionId,
-        parent: Option<&SessionId>,
+        sessions: &mut [&SessionId],
         closed: &CancellationToken,
     ) -> TurnResult<SubmissionAdmissionLease> {
         if closed.is_cancelled() {
@@ -434,13 +440,10 @@ impl SubmissionAdmission {
             .try_acquire_owned()
             .map_err(|_| TurnError::Capacity)?;
         let mut deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
-        let (first, second) = match parent {
-            Some(parent) if parent < session => (parent, Some(session)),
-            Some(parent) if parent > session => (session, Some(parent)),
-            _ => (session, None),
-        };
-        let mut guards = Vec::with_capacity(1 + usize::from(second.is_some()));
-        for id in std::iter::once(first).chain(second) {
+        sessions.sort_unstable();
+        let mut guards = Vec::with_capacity(sessions.len());
+        for group in sessions.chunk_by(|a, b| a == b) {
+            let id = group[0];
             let key = self.register(id);
             let waiting = Arc::clone(&key.mutex).lock_owned();
             tokio::pin!(waiting);

@@ -1,5 +1,15 @@
 # rsi-shell-native
 
+Where the Host supplies `rsi.shell`, each command reads its live defaults
+once at execution. `timeout_ms` defaults to 120,000 and applies to foreground
+commands without an explicit timeout. The existing range is 1 to 570,000 ms.
+`output_bytes` sets the retained tail per stream for both foreground and
+background commands. Its default is 64,000 bytes. The range is 1 to 262,144
+bytes so the escaped output of both streams and the status fields fit the
+Tool result. A spill, where available, retains the full output independently.
+Changes leave running commands alone. An independent shell without this
+namespace keeps the same built-in defaults.
+
 This ordinary provider composes Bash or PowerShell on native Linux and Windows.
 `ShellKind` selects the real command syntax and identity: `bash` with producer
 `rsi.coding.bash`, or `pwsh` with producer `rsi.coding.pwsh`. Neither kind invokes

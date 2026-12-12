@@ -28,7 +28,10 @@ the Local grant snapshot; callers never automatically replay mutations.
 The Settings API holds a grant lease throughout each mutation.
 Granted remote callers may edit `rsi.agent`, select an existing default
 through `rsi.agent-presets` while preserving its roots, and edit
-`rsi.client`, `rsi.mcp`, and `rsi.retrieval`. Clearing preset settings is Local-only because it can
+`rsi.client`, `rsi.mcp` and `rsi.retrieval`. They may change the `rsi.agent-loop`,
+`rsi.shell` and `rsi.subagent` limits. These limits confer no authority to run a
+command, approve a Tool or change the Host executable or environment.
+Clearing preset settings is Local-only because it can
 change roots. For a field assignment on the preset namespace a device can set
 only `default`. Other namespaces require a Local caller. Namespace validation, exact
 registration identity and revision CAS still belong to Settings. Endpoint and

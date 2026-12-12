@@ -1,7 +1,14 @@
 use async_trait::async_trait;
-use rsi_agent_session_protocol::FrozenAgentSettings;
+use rsi_agent_session_protocol::{
+    FrozenAgentSettings, MAXIMUM_AGENT_TREE_DEPTH as DEPTH,
+    MAXIMUM_DURABLE_AGENT_TREE_NODES as NODES,
+};
 use rsi_meta::{ActivationPlan, ConfigValue, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{SettingsContract, SettingsError, SettingsSpec, ValidateWith};
+use rsi_shell_native::{
+    DEFAULT_SHELL_TIMEOUT_MS, MAXIMUM_SHELL_STREAM_BYTES, MAXIMUM_SHELL_TIMEOUT_MS,
+    SHELL_STREAM_CAPTURE_BYTES,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -59,12 +66,41 @@ impl PluginFactory for AgentSettingsFactory {
                     "system_prompt": "You are a careful coding agent.",
                     "sandbox": "workspace-write",
                     "require_approval": false,
-
                 }),
                 base: json!({}),
                 metadata: metadata(),
                 validator: Arc::new(ValidateWith(validate_settings)),
             })
+            .map_err(|error| settings_meta(&error))?;
+        let shell = settings
+            .register(limits(
+                "rsi.shell",
+                "Foreground timeout and per-stream output limits for new shell commands.",
+                [
+                    (
+                        "timeout_ms",
+                        1,
+                        DEFAULT_SHELL_TIMEOUT_MS,
+                        MAXIMUM_SHELL_TIMEOUT_MS,
+                    ),
+                    (
+                        "output_bytes",
+                        1,
+                        SHELL_STREAM_CAPTURE_BYTES as u64,
+                        MAXIMUM_SHELL_STREAM_BYTES as u64,
+                    ),
+                ],
+            ))
+            .map_err(|error| settings_meta(&error))?;
+        let subagent = settings
+            .register(limits(
+                "rsi.subagent",
+                "Maximum depth and number of live descendants for new delegations.",
+                [
+                    ("max_depth", 0, DEPTH as u64, DEPTH as u64),
+                    ("max_live", 1, (NODES - 1) as u64, (NODES - 1) as u64),
+                ],
+            ))
             .map_err(|error| settings_meta(&error))?;
         let service = Service {
             scope: registration.scope.clone(),
@@ -78,11 +114,59 @@ impl PluginFactory for AgentSettingsFactory {
             Box::new(move || {
                 Box::pin(async move {
                     drop(supply);
-                    drop(registration);
+                    drop((registration, shell, subagent));
                     Ok(())
                 })
             }),
         )
+    }
+}
+
+fn limits(
+    namespace: &str,
+    description: &str,
+    fields: [(&'static str, u64, u64, u64); 2],
+) -> SettingsSpec {
+    let mut defaults = serde_json::Map::new();
+    let mut properties = serde_json::Map::new();
+    for (key, min, default, max) in fields {
+        defaults.insert(key.into(), default.into());
+        properties.insert(
+            key.into(),
+            json!({"type":"integer","minimum":min,"maximum":max,"default":default}),
+        );
+    }
+    SettingsSpec {
+        namespace: namespace.into(),
+        defaults: Value::Object(defaults),
+        base: json!({}),
+        metadata: rsi_settings_protocol::SettingsMetadata {
+            applies: rsi_settings_protocol::SettingsApply::Live,
+            description: description.into(),
+            schema: json!({"type":"object","additionalProperties":false,"required":fields.map(|field|field.0),"properties":properties}),
+            sensitive_fields: vec![],
+        },
+        validator: Arc::new(ValidateWith(move |value: &Value| {
+            if value
+                .as_object()
+                .is_none_or(|object| object.len() != fields.len())
+            {
+                return Err(SettingsError::InvalidInput(
+                    "Unknown execution limit".into(),
+                ));
+            }
+            for (key, min, _, max) in fields {
+                if !value[key]
+                    .as_u64()
+                    .is_some_and(|n| (min..=max).contains(&n))
+                {
+                    return Err(SettingsError::InvalidInput(format!(
+                        "{key} must be an integer in {min}..={max}"
+                    )));
+                }
+            }
+            Ok(())
+        })),
     }
 }
 
@@ -253,6 +337,20 @@ mod tests {
         let old = defaults.current().unwrap();
         let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
         let scope = settings.scope("rsi.agent").unwrap();
+        let shell = settings.scope("rsi.shell").unwrap();
+        let child = settings.scope("rsi.subagent").unwrap();
+        assert_eq!(shell.get().unwrap().value["timeout_ms"], 120_000);
+        assert!(shell.replace(0, json!({"output_bytes":0})).await.is_err());
+        let updated = shell
+            .replace(0, json!({"output_bytes":1024}))
+            .await
+            .unwrap();
+        assert_eq!(updated.value["timeout_ms"], 120_000);
+        assert_eq!(updated.revision, 1);
+        assert!(child.replace(0, json!({"max_live":-1})).await.is_err());
+        assert!(child.replace(0, json!({"max_depth":9})).await.is_err());
+        assert!(child.replace(0, json!({"max_depth":0})).await.is_ok());
+        assert_eq!(scope.get().unwrap().revision, 0);
         scope
             .replace(
                 0,

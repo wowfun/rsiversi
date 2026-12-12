@@ -155,6 +155,24 @@ impl ToolExecutor for ShellTool {
                 "background shell requires live Jobs authority",
             );
         }
+        let (default_timeout, output_bytes) = if let Some(scope) = &self.services.settings {
+            let current = scope
+                .get()
+                .map_err(|error| ToolError::Execution(error.to_string()))?;
+            let timeout = current.value["timeout_ms"]
+                .as_u64()
+                .expect("validated shell timeout");
+            let output = current.value["output_bytes"]
+                .as_u64()
+                .expect("validated shell output size");
+            (
+                timeout,
+                usize::try_from(output).expect("shell output fits usize"),
+            )
+        } else {
+            (DEFAULT_SHELL_TIMEOUT_MS, SHELL_STREAM_CAPTURE_BYTES)
+        };
+        let timeout = arguments.timeout_ms.unwrap_or(default_timeout);
         let process = execution.take_prepared_process()?;
         let environment = process.environment().to_vec();
         let capture = self.services.spill.as_ref().map(|store| {
@@ -168,8 +186,8 @@ impl ToolExecutor for ShellTool {
             process,
             stdin: Vec::new(),
             environment,
-            stdout_max_bytes: SHELL_STREAM_CAPTURE_BYTES,
-            stderr_max_bytes: SHELL_STREAM_CAPTURE_BYTES,
+            stdout_max_bytes: output_bytes,
+            stderr_max_bytes: output_bytes,
             termination_grace_ms: SHELL_TERMINATION_GRACE_MS,
         };
         if let Some(scope) = scope {
@@ -197,7 +215,6 @@ impl ToolExecutor for ShellTool {
                     false,
                 );
             }
-            let timeout = arguments.timeout_ms.unwrap_or(DEFAULT_SHELL_TIMEOUT_MS);
             let (status, read) = tokio::select! {
                 biased;
                 read = self.services.jobs.wait(&scope, &id, 0, 0) => ("exited", read),
@@ -240,7 +257,6 @@ impl ToolExecutor for ShellTool {
             );
         }
 
-        let timeout = arguments.timeout_ms.unwrap_or(DEFAULT_SHELL_TIMEOUT_MS);
         let managed = match ToolProcess::spawn(spec, self.services.process.as_ref()).await {
             Ok(managed) => managed,
             Err(error) => return process_error_result(&error),

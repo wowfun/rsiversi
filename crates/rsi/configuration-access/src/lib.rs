@@ -391,7 +391,8 @@ impl SettingsMutationPolicy for ConfigurationAccess {
         let lease = self.admit(origin)?;
         if matches!(origin, CallOrigin::Device(_)) {
             match namespace {
-                "rsi.agent" | "rsi.client" | "rsi.mcp" | "rsi.retrieval" => {}
+                "rsi.agent" | "rsi.client" | "rsi.mcp" | "rsi.retrieval" | "rsi.agent-loop"
+                | "rsi.shell" | "rsi.subagent" => {}
                 "rsi.agent-presets" => match mutation {
                     SettingsMutation::SetFields {
                         parent: None,

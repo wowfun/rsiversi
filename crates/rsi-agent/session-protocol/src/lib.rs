@@ -3571,6 +3571,16 @@ pub fn validate_turn_text(value: &str) -> Result<()> {
     validate_safe_text("turn text", value, MAXIMUM_TURN_TEXT_BYTES, false)
 }
 
+/// Validates one plain-text task or reply in an agent mailbox.
+pub fn validate_agent_message_text(value: &str) -> Result<()> {
+    validate_safe_text(
+        "Agent message text",
+        value,
+        MAXIMUM_AGENT_MESSAGE_BYTES,
+        false,
+    )
+}
+
 fn validate_plugin_name(plugin: &str) -> Result<()> {
     if plugin.is_empty()
         || plugin.len() > 256

@@ -412,6 +412,12 @@ async fn child_model_comes_from_producing_request_and_tool_authority_expires() {
         );
     prepared.language_settings = Some(PreparedLanguageSettings::new(profile, None).unwrap());
     let caller = control_tool_caller_with_snapshot(&kernel, &claim, prepared).await;
+    let mut oversized = request(caller.clone(), "too-long", None, None);
+    oversized.message = "x".repeat(rsi_agent_session_protocol::MAXIMUM_AGENT_MESSAGE_BYTES + 1);
+    assert!(matches!(
+        kernel.spawn_agent(oversized).await,
+        Err(TurnError::Invalid(_))
+    ));
     let mut inherited = request(caller.clone(), "inherited", None, None);
     inherited.role = Some(
         rsi_agent_session_protocol::DelegationRole {
@@ -424,6 +430,11 @@ async fn child_model_comes_from_producing_request_and_tool_authority_expires() {
     );
     let first = kernel.spawn_agent(inherited.clone()).await.unwrap();
     assert_eq!(kernel.spawn_agent(inherited.clone()).await.unwrap(), first);
+    let mut sibling = request(caller.clone(), "sibling", None, None);
+    sibling.task_name = inherited.task_name.clone();
+    assert!(
+        matches!(kernel.spawn_agent(sibling).await,Err(TurnError::Invalid(reason)) if reason.contains("task name"))
+    );
     let mut changed_role = inherited.clone();
     let rsi_agent_turn_protocol::SpawnRoleSelection::Inline(role) =
         changed_role.role.as_mut().unwrap()

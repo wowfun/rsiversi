@@ -1,5 +1,19 @@
 # rsi-agent-kernel
 
+For a new `spawn_agent` delegation the Kernel reads the Host's optional
+`rsi.subagent` namespace. `max_depth` counts child edges from the main agent.
+Zero disables new delegation. `max_live` counts active descendants throughout
+the main agent's tree, excluding the main agent. A pending wake-up, open turn,
+active activation or live program counts once for that child. Idle retained
+sessions still count toward the separate durable tree bound. Defaults are the
+protocol depth and maximum descendant count. Lowering either setting leaves
+existing work, idempotent retries and separately owned workflow steps intact.
+One durable tree snapshot supplies activity, sibling names and the smallest
+free positive path segment under the parent. When the live limit is tighter
+than the durable bound, spawns in the same tree share the root submission
+key, acquired in the usual session order. A delegated task uses the
+[agent message limit](../session-protocol/README.md).
+
 A model effect summarizing an explicitly selected region is owned by the open
 Turn. It can read earlier messages while an existing tool or conversation call
 is running. One region can be in flight per Turn. Its start and settlement

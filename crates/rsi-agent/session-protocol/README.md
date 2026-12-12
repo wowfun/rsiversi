@@ -1,5 +1,10 @@
 # rsi-agent-session-protocol
 
+A single plain-text message between agents, including the first delegated task,
+uses the same nonempty, safe UTF-8 bound as an agent mailbox text block
+(`MAXIMUM_AGENT_MESSAGE_BYTES`). Direct human and application messages use the
+separate Turn text limit.
+
 An explicit region trigger records the inclusive start and end offsets in the
 current conversation after the system prompt. A prior head checkpoint, when
 present, occupies offset zero. Turn selections and the view digest bind these

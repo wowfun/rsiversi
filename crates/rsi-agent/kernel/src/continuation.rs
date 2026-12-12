@@ -777,12 +777,7 @@ impl AgentKernel {
         };
         if std::iter::once(&tree.session)
             .chain(tree.descendants.iter().map(|child| &child.status))
-            .any(|status| {
-                status.has_open_turn
-                    || status.has_active_activation
-                    || status.has_waking_message
-                    || status.has_active_program
-            })
+            .any(super::observation::has_live_work)
         {
             return Ok(false);
         }

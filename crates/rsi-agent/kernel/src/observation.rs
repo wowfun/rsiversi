@@ -402,6 +402,13 @@ pub(super) async fn list_direct_agent_children(
     }
 }
 
+pub(super) fn has_live_work(status: &rsi_agent_store_protocol::StoreAgentSessionStatus) -> bool {
+    status.has_open_turn
+        || status.has_active_activation
+        || status.has_waking_message
+        || status.has_active_program
+}
+
 pub(super) async fn descendant_session_ids(
     store: &Arc<dyn SessionStore>,
     parent_session_id: &SessionId,

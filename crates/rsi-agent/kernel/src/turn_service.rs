@@ -169,9 +169,17 @@ impl TurnService for AgentKernel {
             None
         };
         let (_, parent_path) = agent_root_and_path(parent);
-        let path = self
-            .next_child_path(parent.session_id(), &parent_path, &request.task_name)
-            .await?;
+        let path = {
+            let children =
+                list_direct_agent_children(&self.inner.store, parent.session_id()).await?;
+            next_child_path(
+                &parent_path,
+                &request.task_name,
+                children
+                    .iter()
+                    .map(|child| (child.task_name.as_str(), &child.path)),
+            )?
+        };
         let directory = match request.directory {
             Some(directory) => Some(directory),
             None => self
@@ -804,7 +812,12 @@ impl TurnService for AgentKernel {
                 "owned input requires its dedicated admission service".into(),
             ));
         }
-        self.submit_message_authorized(request, None).await
+        request
+            .message
+            .validate()
+            .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        self.submit_message_authorized(request, MessageAdmission::Session)
+            .await
     }
 
     async fn message_status(
@@ -1375,21 +1388,13 @@ impl AgentKernel {
     async fn submit_message_authorized(
         &self,
         request: SubmitMessage,
-        source: Option<(&AgentCallerAuthority, &CancellationToken)>,
+        owner: MessageAdmission<'_>,
     ) -> TurnResult<MessageReceipt> {
-        request
-            .message
-            .validate()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let admission = self
             .inner
             .submission_admission
             .acquire(request.session.session_id())
             .await?;
-        let owner = match source {
-            Some((caller, cancellation)) => MessageAdmission::Agent(caller, cancellation),
-            None => MessageAdmission::Session,
-        };
         self.submit_message_admitted(request, owner, admission)
             .await
     }
@@ -2100,31 +2105,85 @@ impl AgentKernel {
     }
 }
 
-impl AgentKernel {
-    async fn next_child_path(
+#[derive(serde::Deserialize)]
+struct SubagentLimits {
+    max_depth: usize,
+    max_live: usize,
+}
+
+impl SubagentLimits {
+    fn read(scope: Option<&dyn rsi_settings_protocol::SettingsScope>) -> TurnResult<Self> {
+        let Some(scope) = scope else {
+            return Ok(Self {
+                max_depth: rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH,
+                max_live: MAXIMUM_DURABLE_AGENT_TREE_NODES - 1,
+            });
+        };
+        let saved = scope
+            .get()
+            .map_err(|error| TurnError::Invariant(error.to_string()))?;
+        serde_json::from_value(saved.value).map_err(|error| TurnError::Invariant(error.to_string()))
+    }
+
+    fn child_path(
         &self,
-        parent_session_id: &SessionId,
-        parent_path: &AgentPath,
-        task_name: &str,
+        tree: &rsi_agent_store_protocol::StoreAgentSubtreeSnapshot,
+        parent: &SessionId,
+        path: &AgentPath,
+        task: &str,
     ) -> TurnResult<AgentPath> {
-        let direct = list_direct_agent_children(&self.inner.store, parent_session_id).await?;
-        if direct.iter().any(|child| child.task_name == task_name) {
+        if tree.descendants.len() >= MAXIMUM_DURABLE_AGENT_TREE_NODES - 1
+            || (tree.descendants.len() >= self.max_live
+                && tree
+                    .descendants
+                    .iter()
+                    .filter(|child| super::observation::has_live_work(&child.status))
+                    .take(self.max_live)
+                    .count()
+                    == self.max_live)
+        {
+            return Err(TurnError::Capacity);
+        }
+        next_child_path(
+            path,
+            task,
+            tree.descendants
+                .iter()
+                .filter(|child| &child.parent_session_id == parent)
+                .map(|child| (child.task_name.as_str(), &child.path)),
+        )
+    }
+}
+
+fn next_child_path<'a>(
+    parent_path: &AgentPath,
+    task_name: &str,
+    children: impl Iterator<Item = (&'a str, &'a AgentPath)>,
+) -> TurnResult<AgentPath> {
+    // With room for another child, a gap exists in the first N-1 segments.
+    let mut used = [false; MAXIMUM_DURABLE_AGENT_TREE_NODES - 1];
+    for (name, path) in children {
+        if name == task_name {
             return Err(TurnError::Invalid(
                 "subagent task name is already present below this parent".into(),
             ));
         }
-        let used_segments = direct
-            .iter()
-            .filter_map(|child| child.path.segments().last().copied())
-            .collect::<BTreeSet<_>>();
-        let segment = (1..=u16::MAX)
-            .find(|segment| !used_segments.contains(segment))
-            .ok_or(TurnError::Capacity)?;
-        let mut segments = parent_path.segments().to_vec();
-        segments.push(segment);
-        AgentPath::new(segments).map_err(|error| TurnError::Invalid(error.to_string()))
+        let segment = *path.segments().last().expect("a child has a path segment");
+        if let Some(slot) = used.get_mut(usize::from(segment) - 1) {
+            *slot = true;
+        }
     }
+    let segment = used
+        .iter()
+        .position(|occupied| !occupied)
+        .ok_or(TurnError::Capacity)?;
+    let mut segments = Vec::with_capacity(parent_path.depth() + 1);
+    segments.extend_from_slice(parent_path.segments());
+    segments.push(u16::try_from(segment + 1).expect("durable tree fits u16"));
+    AgentPath::new(segments).map_err(|error| TurnError::Invalid(error.to_string()))
+}
 
+impl AgentKernel {
     #[allow(clippy::too_many_lines)] // Child identity, lineage, source admission and initial message form one preparation protocol.
     async fn spawn_agent_prepared(&self, request: SpawnAgentRequest) -> TurnResult<SpawnedAgent> {
         self.validate_agent_caller(&request.caller)?;
@@ -2132,33 +2191,55 @@ impl AgentKernel {
             role.validate()
                 .map_err(|error| TurnError::Invalid(error.to_string()))?;
         }
-        let _ = spawn_selection(&request, None)?;
+        let selection = spawn_selection(&request)?;
         validate_identifier("subagent task name", &request.task_name)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        rsi_agent_session_protocol::validate_turn_text(&request.message)
+        rsi_agent_session_protocol::validate_agent_message_text(&request.message)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        let message = AgentMessage {
-            message_id: request.message_id.clone(),
-            source: AgentMessageSource::Agent {
-                source_session_id: request.caller.session_id().clone(),
-            },
-            content: vec![AgentMessageContent::Text {
-                text: request.message.clone(),
-            }],
-            options: MessageOptions::default(),
+        let parent_header = request.caller.header();
+        let (root_session_id, parent_path) = agent_root_and_path(parent_header);
+        let limits = SubagentLimits::read(self.inner.subagents.as_deref())?;
+        let admission = &self.inner.submission_admission;
+        let parent_session_id = parent_header.session_id();
+        // A tighter live cap needs a shared key for spawns from different parents.
+        let admission = if limits.max_live < MAXIMUM_DURABLE_AGENT_TREE_NODES - 1
+            && parent_session_id != &root_session_id
+        {
+            admission
+                .acquire_until(
+                    &mut [
+                        &request.child_session_id,
+                        parent_session_id,
+                        &root_session_id,
+                    ],
+                    &admission.closed,
+                )
+                .await?
+        } else {
+            admission
+                .acquire_pair(&request.child_session_id, Some(parent_session_id))
+                .await?
         };
-        message
-            .validate()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        let admission = self
-            .inner
-            .submission_admission
-            .acquire_pair(&request.child_session_id, Some(request.caller.session_id()))
-            .await?;
-        if let Some(existing) = self.existing_spawn(&request, &message).await? {
+        if let Some(existing) = self.existing_spawn(&request, &selection).await? {
             return Ok(existing);
         }
-        let parent_header = request.caller.header();
+        if parent_path.depth() >= limits.max_depth {
+            return Err(TurnError::Capacity);
+        }
+        let path = {
+            let tree = self
+                .inner
+                .store
+                .read_agent_subtree_snapshot(&root_session_id)
+                .await
+                .map_err(turn_store_error)?;
+            if tree.status(&request.child_session_id).is_some() {
+                return Err(TurnError::Invalid(
+                    "subagent session identity is already present in this tree".into(),
+                ));
+            }
+            limits.child_path(&tree, parent_session_id, &parent_path, &request.task_name)?
+        };
         let parent_directory = self.current_working_directory(parent_header).await?;
         let record = if let Some(rsi_agent_turn_protocol::SpawnRoleSelection::Reference {
             reference,
@@ -2193,33 +2274,14 @@ impl AgentKernel {
         } else {
             None
         };
-        let selection = spawn_selection(&request, record.as_ref())?;
-        let parent_session_id = parent_header.session_id().clone();
-        let (root_session_id, parent_path) = agent_root_and_path(parent_header);
-        if parent_path.depth() >= rsi_agent_session_protocol::MAXIMUM_AGENT_TREE_DEPTH {
-            return Err(TurnError::Capacity);
-        }
-        let tree = descendant_session_ids(&self.inner.store, &root_session_id).await?;
-        if tree.len().saturating_add(1) >= MAXIMUM_DURABLE_AGENT_TREE_NODES {
-            return Err(TurnError::Capacity);
-        }
-        if tree
-            .iter()
-            .any(|session_id| session_id == &request.child_session_id)
-            || request.child_session_id == root_session_id
-        {
-            return Err(TurnError::Invalid(
-                "subagent session identity is already present in this tree".into(),
-            ));
-        }
-        let path = self
-            .next_child_path(&parent_session_id, &parent_path, &request.task_name)
-            .await?;
+        let selection = role_selection(&request, record.as_ref())
+            .cloned()
+            .unwrap_or(selection);
         let boundary = self
             .inner
             .store
             .resolve_fork_boundary(
-                &parent_session_id,
+                parent_session_id,
                 &rsi_agent_session_protocol::ForkPoint::before(request.caller.turn_id()),
                 request.fork_turns.clone(),
             )
@@ -2241,7 +2303,7 @@ impl AgentKernel {
                 effective_turns: boundary.effective_turns,
             }
             .into(),
-            root_session_id: root_session_id.clone(),
+            root_session_id,
             path: path.clone(),
             task_name: request.task_name,
         };
@@ -2332,7 +2394,11 @@ impl AgentKernel {
             .submit_message_admitted(
                 SubmitMessage {
                     session: SubmitSession::Fresh(prepared),
-                    message,
+                    message: agent_text_message(
+                        parent_session_id,
+                        request.message_id,
+                        request.message,
+                    ),
                     delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
                 },
                 MessageAdmission::Agent(&request.caller, &request.cancellation),
@@ -2350,7 +2416,7 @@ impl AgentKernel {
     async fn existing_spawn(
         &self,
         request: &SpawnAgentRequest,
-        message: &AgentMessage,
+        selection: &rsi_agent_session_protocol::ModelSelection,
     ) -> TurnResult<Option<SpawnedAgent>> {
         let header =
             match read_validated_header_bounded(&self.inner, &request.child_session_id).await {
@@ -2407,7 +2473,7 @@ impl AgentKernel {
                 request.child_session_id.clone(),
                 header.created_at_ms(),
                 origin.clone(),
-                spawn_selection(request, saved)?,
+                role_selection(request, saved).unwrap_or(selection).clone(),
                 Some(header.coordinates()),
             )
             .and_then(|expected| expected.with_agent_preset_id(preset))
@@ -2450,7 +2516,12 @@ impl AgentKernel {
             .selected
             .map(durable_message_entry)
             .filter(|entry| {
-                &entry.message == message
+                entry.message
+                    == agent_text_message(
+                        request.caller.session_id(),
+                        request.message_id.clone(),
+                        request.message.clone(),
+                    )
                     && entry.accepted_control_seq == acceptance_seq
                     && entry.root_session_id == origin.root_session_id
                     && entry.target == MessageTarget::NextTurn
@@ -2475,7 +2546,7 @@ impl AgentKernel {
         request: SendAgentMessage,
     ) -> TurnResult<MessageReceipt> {
         self.validate_agent_caller(&request.caller)?;
-        rsi_agent_session_protocol::validate_turn_text(&request.message)
+        rsi_agent_session_protocol::validate_agent_message_text(&request.message)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let caller_session_id = request.caller.session_id();
         if caller_session_id == &request.target_session_id {
@@ -2506,23 +2577,14 @@ impl AgentKernel {
         self.submit_message_authorized(
             SubmitMessage {
                 session: SubmitSession::Resume(prepared),
-                message: AgentMessage {
-                    message_id: request.message_id,
-                    source: AgentMessageSource::Agent {
-                        source_session_id: caller_session_id.clone(),
-                    },
-                    content: vec![AgentMessageContent::Text {
-                        text: request.message,
-                    }],
-                    options: MessageOptions::default(),
-                },
+                message: agent_text_message(caller_session_id, request.message_id, request.message),
                 delivery: if request.start_new_turn {
                     rsi_agent_session_protocol::MessageDelivery::NextTurn
                 } else {
                     rsi_agent_session_protocol::MessageDelivery::NextStep
                 },
             },
-            Some((&request.caller, &request.cancellation)),
+            MessageAdmission::Agent(&request.caller, &request.cancellation),
         )
         .await
     }
@@ -2579,9 +2641,33 @@ impl AgentKernel {
     }
 }
 
+fn agent_text_message(
+    source: &SessionId,
+    message_id: rsi_agent_session_protocol::MessageId,
+    text: String,
+) -> AgentMessage {
+    AgentMessage {
+        message_id,
+        source: AgentMessageSource::Agent {
+            source_session_id: source.clone(),
+        },
+        content: vec![AgentMessageContent::Text { text }],
+        options: MessageOptions::default(),
+    }
+}
+
+fn role_selection<'a>(
+    request: &SpawnAgentRequest,
+    saved: Option<&'a rsi_agent_session_protocol::SpawnRoleRecord>,
+) -> Option<&'a rsi_agent_session_protocol::ModelSelection> {
+    if request.model.is_some() {
+        return None;
+    }
+    saved?.seed.model.as_ref()
+}
+
 fn spawn_selection(
     request: &SpawnAgentRequest,
-    saved: Option<&rsi_agent_session_protocol::SpawnRoleRecord>,
 ) -> TurnResult<rsi_agent_session_protocol::ModelSelection> {
     let source = request.caller.source_selection().ok_or_else(|| {
         TurnError::Invalid("spawn requires an authenticated Tool model origin".into())
@@ -2591,10 +2677,7 @@ fn spawn_selection(
             model: model.clone(),
             reasoning_effort: request.reasoning_effort.clone(),
         },
-        None if request.reasoning_effort.is_none() => saved
-            .and_then(|record| record.seed.model.as_ref())
-            .unwrap_or(source)
-            .clone(),
+        None if request.reasoning_effort.is_none() => source.clone(),
         None => {
             return Err(TurnError::Invalid(
                 "child reasoning effort requires an explicit child model".into(),
@@ -2632,3 +2715,6 @@ fn spawn_request_digest(request: &SpawnAgentRequest) -> TurnResult<String> {
         )
     ))
 }
+
+#[cfg(test)]
+mod tests;

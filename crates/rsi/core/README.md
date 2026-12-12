@@ -24,6 +24,12 @@ via `FilePublishContract` (`media/publish-file/1` and `POST /api/v2/media/publis
 are verified through `FileReadContract`. An explicit Profile can override its
 `root` to point at another uploader's immutable file and normalized image namespace.
 
+The standard Agent defaults plugin registers separate live namespaces for
+[Shell](../../rsi-shell/native/README.md) and
+[Subagent](../../rsi-agent/kernel/README.md) controls. An edit uses the
+specific Settings registration and revision. Defaults stay in the active
+composition until a user saves an override.
+
 The standard Agent preset includes the ordinary
 [context-input command](../../rsi-agent/context-input/README.md). Application
 adapters use the same Session command admission and receipt API as native clients
