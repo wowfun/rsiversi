@@ -514,7 +514,7 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
     onStatusChange: () => () => {},
     subscribe: () => () => {},
     async call(path, payload) {
-      if (path.includes(`${SESSION_API}/session/conversation-history/3/read`)) {
+      if (path.includes(`${SESSION_API}/session/conversation-history/4/read`)) {
         return {
           target: payload.target,
           body: { entries: [], durable_control_seq: 0, durable_seq: 0, has_more: false, running: false },

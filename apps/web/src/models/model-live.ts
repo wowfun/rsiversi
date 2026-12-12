@@ -272,7 +272,7 @@ function appendTranscriptText(
 }
 
 export function decodeSettledAttempt(attempt: unknown, visible = true) {
-  const message: {text:string; reasoning:string; usage?:TokenCounts} = { text: "", reasoning: "" };
+  const message: {text:string; reasoning:string; usage?:TokenCounts; failed?:boolean} = { text: "", reasoning: "" };
   const data = attempt as { v?: unknown; records?: unknown } | null;
   if (data?.v !== 2 || !Array.isArray(data.records)) return message;
   const records = data.records as ModelLiveRecord[];
@@ -287,6 +287,7 @@ export function decodeSettledAttempt(attempt: unknown, visible = true) {
     for (const record of records) {
       if (record.k === "event") {
         if (record.e.type === "usage") usage = record.e.usage;
+        else if (record.e.type === "failed") message.failed = true;
         else applyStructuralEvent(blocks, record.e);
       } else if (record.k === "text" || record.k === "reasoning" || record.k === "tool_args") {
         if (!isValidU32(record.i) || !Array.isArray(record.s) || !record.s.length) return message;

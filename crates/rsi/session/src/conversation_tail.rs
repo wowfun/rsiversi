@@ -73,6 +73,7 @@ mod tests {
     #[test]
     fn matching_watermarks_share_the_page_and_control_changes_invalidate_it() {
         let page = Arc::new(ConversationHistoryPage {
+            is_root: true,
             durable_control_seq: 2,
             before_seq: 5,
             durable_seq: 4,

@@ -1118,7 +1118,10 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         limit: usize,
     ) -> Result<Arc<ConversationHistoryPage>> {
         let page = self.history_before(exclusive_before_seq, limit).await?;
-        Ok(Arc::new(project_history_page(page)))
+        Ok(Arc::new(project_history_page(
+            page,
+            self.header().await?.execution_owner().is_none(),
+        )))
     }
     /// Reads a display page within this child's immutable fork selection.
     async fn inherited_history(&self, _cursor: InheritedCursor) -> Result<InheritedPage> {

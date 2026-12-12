@@ -97,6 +97,9 @@ pub struct SelectSessionModel {
 }
 impl SelectSessionModel {
     /// Uses the same durable command identity as the model contribution.
+    ///
+    /// # Panics
+    /// Panics if the static model command identifier is invalid.
     pub fn invocation(&self) -> Result<rsi_agent_session_protocol::SessionCommandInvocation> {
         use rsi_agent_session_protocol::{
             CommandArguments, ContributionId, SessionCommandInvocation,

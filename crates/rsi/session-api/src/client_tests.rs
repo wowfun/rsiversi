@@ -754,13 +754,14 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::Submit, 8),
         (Operation::Observe, 10),
         (Operation::History, 10),
-        (Operation::ConversationHistory, 2),
+        (Operation::ConversationHistory, 4),
         (Operation::InheritedHistory, 1),
         (Operation::ReadMessage, 7),
         (Operation::ReadSummary, 1),
         (Operation::DiscardDraftInputs, 2),
         (Operation::MutateQueue, 3),
-        (Operation::ModelObserve, 4),
+        (Operation::ModelObserve, 5),
+        (Operation::SurfaceObserve, 5),
         (Operation::MessageStatus, 4),
     ];
     for (operation, version) in versions {

@@ -72,7 +72,9 @@ readers. First publication retains that Header for the attached handle.
 Derived conversation tail reads (`conversation_history_before`) project visible
 user, assistant (text + reasoning), and tool entries in one pass over the
 selected backward page without re-encoding `ModelAttemptSettled` chunks or
-loading unrequested Headers. The Host retains up to 16 immutable tail pages
+loading unrequested Headers. The same reconciled state supplies the root
+identity for the [history projection](../session-api/README.md), including
+empty drafts. The Host retains up to 16 immutable tail pages
 keyed by Session ID and limit. Readers share the same page while its Fact and
 control watermarks match the Store. An earlier cursor bypasses the cache.
 Attachment retains its lifecycle gate before reading a Header. This joins any

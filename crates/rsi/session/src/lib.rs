@@ -2705,8 +2705,16 @@ impl SessionHandle for LocalSessionHandle {
                     "history limit must be within 1..={MAXIMUM_FACTS_PER_READ}"
                 )));
             }
-            if !self.reconcile_fresh_read().await? {
+            let (published, is_root) = {
+                let state = self.reconciled_state().await?;
+                (
+                    matches!(&*state, HandleState::Attached(_)),
+                    state.header()?.execution_owner().is_none(),
+                )
+            };
+            if !published {
                 return Ok(Arc::new(rsi_session_protocol::ConversationHistoryPage {
+                    is_root,
                     durable_control_seq: 0,
                     before_seq: 1,
                     durable_seq: 0,
@@ -2750,7 +2758,9 @@ impl SessionHandle for LocalSessionHandle {
                 )
                 .await
                 .map_err(map_store_error)?;
-            let projected = Arc::new(rsi_session_protocol::project_conversation_window(window));
+            let projected = Arc::new(rsi_session_protocol::project_conversation_window(
+                window, is_root,
+            ));
             if exclusive_before_seq.is_none() {
                 self.conversation_tails
                     .lock()

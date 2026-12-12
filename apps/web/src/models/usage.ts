@@ -40,7 +40,7 @@ function sum(a: TokenCounts, b: TokenCounts): TokenCounts | undefined {
 
 interface TurnUsagePart {
   admitted: boolean;
-  terminal: boolean;
+  completed?: boolean;
   started: number;
   settled: number;
   tokens?: TokenCounts;
@@ -62,7 +62,7 @@ export class TurnUsageWindow {
   #part(turn: string) {
     let part = this.#parts.get(turn);
     if (!part) {
-      part = {admitted:false, terminal:false, started:0, settled:0};
+      part = {admitted:false, started:0, settled:0};
       this.#parts.set(turn, part);
     }
     return part;
@@ -77,32 +77,30 @@ export class TurnUsageWindow {
         continue;
       }
       part.admitted ||= row.admitted === true;
-      part.terminal ||= row.terminal === true;
+      if (typeof row.completed === "boolean") part.completed = row.completed;
       part.started += row.started;
       combine(part, row.settled, readTokenCounts(row.tokens));
     }
   }
 
-  observe(turn: string, kind: string, tokens?: TokenCounts) {
-    switch (kind) {
-      case "turn_accepted":
-      case "message_turn_accepted":
-        this.#part(turn).admitted = true;
-        break;
-      case "model_started":
-        this.#part(turn).started++;
-        break;
-      case "model_attempt_settled":
-        combine(this.#part(turn), 1, tokens);
-        break;
-      case "turn_terminal":
-        this.#part(turn).terminal = true;
-    }
+  admit(turn: string) { this.#part(turn).admitted = true; }
+
+  start(turn: string) { this.#part(turn).started++; }
+
+  settle(turn: string, tokens?: TokenCounts) { combine(this.#part(turn), 1, tokens); }
+
+  finish(turn: string, completed: boolean) {
+    this.#part(turn).completed = completed;
+  }
+
+  answered(turn: string) {
+    const part = this.#parts.get(turn);
+    return part?.completed === true && part.admitted;
   }
 
   complete(turn: string) {
     const part = this.#parts.get(turn);
-    if (part?.admitted && !part.invalid && part.terminal && part.started === part.settled) return part.tokens;
+    if (part?.admitted && !part.invalid && part.completed !== undefined && part.started === part.settled) return part.tokens;
   }
 }
 

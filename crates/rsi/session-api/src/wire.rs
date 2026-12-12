@@ -382,11 +382,11 @@ impl Operation {
             Self::Cancel | Self::ModelObserve | Self::SurfaceObserve => 5,
             Self::Terminal | Self::TerminalOutput | Self::MessageStatus => 4,
             Self::Create => 12,
-            Self::ScheduledTasks | Self::ScheduledTasksObserve => 4,
+            Self::ScheduledTasks | Self::ScheduledTasksObserve | Self::ConversationHistory => 4,
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
             Self::History => 10,
-            Self::ListWorkflows | Self::ConversationHistory => 3,
+            Self::ListWorkflows => 3,
             Self::Submit => 8,
             Self::ReadMessage => 7,
             Self::ExecuteCommand | Self::Jobs | Self::MutateQueue | Self::Projections => 3,
@@ -749,7 +749,7 @@ mod setup_tests {
     }
     #[test]
     fn closed_review_operations_advertise_the_new_wire_version() {
-        assert_eq!(Operation::ConversationHistory.spec().id.version(), 3);
+        assert_eq!(Operation::ConversationHistory.spec().id.version(), 4);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 5);
         assert_eq!(Operation::SurfaceObserve.spec().id.version(), 5);
         assert_eq!(Operation::ListWorkflows.spec().id.version(), 3);

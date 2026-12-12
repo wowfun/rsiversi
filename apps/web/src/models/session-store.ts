@@ -450,7 +450,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/61";
+export const SESSION_API = "rsi-session-api/62";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -510,12 +510,11 @@ function projectConversationFact(
   let entry: ConversationEntry | undefined;
   let messageId: string | undefined;
   let settledEffect: string | undefined;
-  let sawTurnAccepted = kind === "message_turn_accepted";
+  let sawTurnAccepted = kind === "message_turn_accepted" || kind === "turn_accepted";
   let sawTurnTerminal = false;
 
-  if (turnId && kind !== "model_attempt_settled") turnUsage.observe(turnId, kind);
-  if (kind === "turn_accepted") {
-    sawTurnAccepted = true;
+  if (sawTurnAccepted) {
+    if (turnId) turnUsage.admit(turnId);
     if (typeof factBody.text === "string" && factBody.text.length > 0) {
       entry = {
         id: `user-${seq}`,
@@ -530,20 +529,22 @@ function projectConversationFact(
     const source = factBody.source as {type?: string; message_id?: string} | undefined;
     if (source?.type === "human") {
       messageId = source.message_id;
-      const textParts: string[] = [];
-      let promptText = "";
+      let joined: string | undefined;
+      let promptText: string | undefined;
       for (const block of factBody.content as Array<Record<string, unknown>>) {
         const blockType = block?.type ?? block?.kind;
         if (blockType === "text" && typeof block.text === "string") {
-          textParts.push(block.text);
-          promptText += block.text;
+          if (joined === undefined) joined = block.text;
+          else {
+            promptText = (promptText ?? joined) + block.text;
+            joined += "\n" + block.text;
+          }
         } else if (blockType === "file") {
-          const fileObj = (block.file ?? block) as Record<string, unknown>;
-          const fileName = String(fileObj.name ?? fileObj.filename ?? "attachment");
-          textParts.push(`[${fileName}]`);
+          const name = String((block.file as {name?: string} | undefined)?.name ?? "attachment");
+          promptText ??= joined ?? "";
+          joined = (joined === undefined ? "" : joined + "\n") + "[" + name + "]";
         }
       }
-      const joined = textParts.join("\n");
       if (joined) {
         entry = {
           id: `user-${seq}`,
@@ -551,15 +552,17 @@ function projectConversationFact(
           turnId,
           factSeq: seq,
           text: joined,
-          ...(promptText !== joined && {promptText}),
+          ...(promptText !== undefined && {promptText}),
         };
       }
     }
+  } else if (kind === "model_started" && turnId) {
+    turnUsage.start(turnId);
   } else if (kind === "model_attempt_settled" && typeof factBody.effect_id === "string") {
     const visible = factBody.purpose === "conversation";
     if (visible) settledEffect = factBody.effect_id;
     const decoded = decodeSettledAttempt(factBody.attempt, visible);
-    if (turnId) turnUsage.observe(turnId, kind, decoded.usage);
+    if (turnId) turnUsage.settle(turnId, decoded.usage);
     if (decoded.text || decoded.reasoning) {
       entry = {
         id: `assistant-${settledEffect}`,
@@ -568,6 +571,7 @@ function projectConversationFact(
         effectId: settledEffect,
         factSeq: seq,
         text: decoded.text,
+        ...(decoded.failed && { isError: true }),
         reasoning: decoded.reasoning || undefined,
       };
     }
@@ -606,6 +610,7 @@ function projectConversationFact(
   } else if (kind === "turn_terminal") {
     toolIntentsByEffect.clear();
     sawTurnTerminal = true;
+    if (turnId) turnUsage.finish(turnId, (factBody.outcome as {status?: string} | undefined)?.status === "completed");
   }
 
   if (entry && entry.role !== "tool" && typeof factWrapper.timestamp_ms === "number") {
@@ -797,6 +802,7 @@ interface HistoryPageSnapshot {
   entries: Array<{ messageId?: string; entry: ConversationEntry }>;
   settledEffects: string[];
   turnUsage?: TurnUsagePage;
+  isRoot: boolean;
   unmatchedToolIntents: Array<ToolIntentSummary & {effect_id:string}>;
   running: boolean;
   lastTerminalTurn?: string;
@@ -872,7 +878,13 @@ export class WorkbenchController {
   #workspaceRead?: Promise<void>;
   #attachedWorkspace?: WorkspaceCoordinates;
   readonly #turnUsage = new TurnUsageWindow();
+  #rootSession = false;
+  canOfferAction(turn: string) { return this.#rootSession && this.#turnUsage.answered(turn); }
 
+  #includePageUsage(page: HistoryPageSnapshot) {
+    this.#turnUsage.include(page.turnUsage);
+    this.#rootSession = page.isRoot;
+  }
   turnUsage(turn: string) { return this.#turnUsage.complete(turn); }
 
   #toolIntentsByEffect = new Map<string, ToolIntentSummary>();
@@ -1779,7 +1791,7 @@ export class WorkbenchController {
       this.#prefetchedHistory = undefined;
       clearTimeout(prefetched!.timer);
       page = prefetched!.resolvedPage;
-      this.#turnUsage.include(page.turnUsage);
+      this.#includePageUsage(page);
       for (const effectId of page.settledEffects) reconciler.markDurableSettled(effectId);
       for (const item of page.entries) entries.push(item.entry);
       running = page.running;
@@ -1880,7 +1892,7 @@ export class WorkbenchController {
         page = await pagePromise;
         if (seq !== this.#selectionSeq) return;
         const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
-        this.#turnUsage.include(page.turnUsage);
+        this.#includePageUsage(page);
         for (const effectId of page.settledEffects) reconciler.markDurableSettled(effectId);
         for (const item of page.entries) {
           entries.push(item.entry);
@@ -2193,6 +2205,7 @@ export class WorkbenchController {
         entries: WireEntry[];
         settled_effects?: string[];
         turn_usage?: TurnUsagePage;
+        is_root: boolean;
         unmatched_tool_intents?: HistoryPageSnapshot["unmatchedToolIntents"];
         running?: boolean;
         last_terminal_turn?: string;
@@ -2203,7 +2216,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/3/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/4/read`,
       {
         target: sessionId,
         input: {
@@ -2265,6 +2278,7 @@ export class WorkbenchController {
         } as ConversationEntry,
       })),
       turnUsage: reply.body.turn_usage,
+      isRoot: reply.body.is_root === true,
       settledEffects: Array.isArray(settled_effects) ? settled_effects : [],
       unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
       running: Boolean(running),
@@ -2308,7 +2322,7 @@ export class WorkbenchController {
       }
       const page = await this.#readHistoryPage(activeSessionId, earlierHistoryBefore, false, this.#attachAbort?.signal);
       if (selection !== this.#selectionSeq) return;
-      this.#turnUsage.include(page.turnUsage);
+      this.#includePageUsage(page);
       const older: ConversationEntry[] = page.entries.map(item => item.entry);
       const intents = new Map(page.unmatchedToolIntents.map(intent => [intent.effect_id, intent]));
       this.store.setState(s => {
@@ -3936,6 +3950,7 @@ export class WorkbenchController {
   #disposeSessionStreams(): void {
     this.#toolIntentsByEffect.clear();
     this.#turnUsage.clear();
+    this.#rootSession = false;
     this.#attachAbort?.abort();
     this.#attachAbort = undefined;
     this.#pendingStreamAttach?.cancel();

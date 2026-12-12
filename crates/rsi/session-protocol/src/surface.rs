@@ -55,6 +55,7 @@ impl SurfaceView {
         | SurfaceSource::Interactions.bit();
     const ALL: u8 = Self::DRAFT | Self::PUBLISHED | SurfaceSource::BackgroundJobs.bit();
     /// Includes the background job roster in the existing connection.
+    #[must_use]
     pub fn with_background_jobs(self) -> Self {
         Self {
             sources: self.sources | SurfaceSource::BackgroundJobs.bit(),
@@ -83,6 +84,7 @@ impl SurfaceView {
         }
     }
     /// Independent reconnect after a logical source failure.
+    #[must_use]
     pub fn one(self, source: SurfaceSource) -> Self {
         Self {
             sources: source.bit(),
@@ -103,6 +105,7 @@ impl SurfaceView {
         self.sources & source.bit() != 0
     }
     /// Retain the selected sources and update their durable cursors.
+    #[must_use]
     pub fn resume(self, cursor: ObservationCursor) -> Self {
         Self { cursor, ..self }
     }
