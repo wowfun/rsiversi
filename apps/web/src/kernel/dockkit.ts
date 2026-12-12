@@ -366,136 +366,62 @@ export function createDockStore(initialViewportWidth = 1440) {
   };
 }
 
-export const PREVIEW_DECODE_BOUNDS = {
-  maxTextBytes: 2 * 1024 * 1024,
-  maxImageBytes: 16 * 1024 * 1024,
-  maxSpreadsheetBytes: 8 * 1024 * 1024,
-  maxDocumentBytes: 16 * 1024 * 1024,
-  timeoutMs: 15_000,
-} as const;
+export const MAX_CACHED_PREVIEW_BYTES = 16 * 1024 * 1024;
 
 export interface BoundedPreviewTask<T> {
   promise: Promise<T>;
-  abort: (reason?: unknown) => void;
+  abort: () => void;
 }
 
 export function createBoundedPreviewTask<T>(
   run: (signal: AbortSignal) => Promise<T>,
-  timeoutMs: number = PREVIEW_DECODE_BOUNDS.timeoutMs,
-  parentSignal?: AbortSignal,
+  parent: AbortSignal,
+  timeoutMs = 15_000,
 ): BoundedPreviewTask<T> {
   const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const onParentAbort = () => {
-    controller.abort(parentSignal?.reason ?? new DOMException("Preview aborted", "AbortError"));
-  };
-  if (parentSignal) {
-    if (parentSignal.aborted) {
-      onParentAbort();
-    } else {
-      parentSignal.addEventListener("abort", onParentAbort, { once: true });
-    }
-  }
-
-  const cleanup = () => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    parentSignal?.removeEventListener("abort", onParentAbort);
-  };
-
-  if (timeoutMs > 0 && !controller.signal.aborted) {
-    timer = setTimeout(() => {
-      controller.abort(new DOMException("Preview timed out", "TimeoutError"));
-    }, timeoutMs);
-  }
-
-  const promise = Promise.resolve()
-    .then(() => {
-      if (controller.signal.aborted) {
-        throw controller.signal.reason ?? new DOMException("Preview aborted", "AbortError");
-      }
-      return run(controller.signal);
-    })
-    .finally(cleanup);
-
-  return {
-    promise,
-    abort(reason?: unknown) {
-      if (!controller.signal.aborted) {
-        controller.abort(reason ?? new DOMException("Preview aborted", "AbortError"));
-      }
-      cleanup();
-    },
-  };
+  const signal = AbortSignal.any([parent, controller.signal]);
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException("Preview timed out", "TimeoutError"));
+  }, timeoutMs);
+  const promise = Promise.resolve().then(() => {
+    signal.throwIfAborted();
+    return run(signal);
+  }).finally(() => clearTimeout(timer));
+  return { promise, abort: () => controller.abort() };
 }
 
-export interface ViewerLruPool<K, V> {
-  readonly capacity: number;
-  readonly size: number;
-  has: (key: K) => boolean;
-  get: (key: K) => V | undefined;
-  set: (key: K, value: V) => void;
-  delete: (key: K) => boolean;
-  clear: () => void;
-  keys: () => K[];
-}
-
-export function createViewerLruPool<K, V>(
-  capacity = 2,
-  onEvict?: (key: K, value: V) => void,
-): ViewerLruPool<K, V> {
-  const cap = Math.max(1, Math.floor(capacity));
+export function createViewerLruPool<K, V extends object>(
+  onEvict: (key: K, value: V) => void,
+) {
   const entries = new Map<K, V>();
+  function remove(key: K) {
+    const value = entries.get(key);
+    if (!value) return false;
+    entries.delete(key);
+    onEvict(key, value);
+    return true;
+  }
 
   return {
-    capacity: cap,
-    get size() {
-      return entries.size;
-    },
-    has(key: K) {
-      return entries.has(key);
-    },
+    has: (key: K) => entries.has(key),
+    entries: () => entries.entries(),
     get(key: K) {
-      if (!entries.has(key)) return undefined;
-      const value = entries.get(key)!;
-      entries.delete(key);
-      entries.set(key, value);
+      const value = entries.get(key);
+      if (value) {
+        entries.delete(key);
+        entries.set(key, value);
+      }
       return value;
     },
     set(key: K, value: V) {
-      if (entries.has(key)) {
-        const previous = entries.get(key)!;
-        entries.delete(key);
-        if (previous !== value) onEvict?.(key, previous);
-      }
+      if (entries.get(key) !== value) remove(key);
+      else entries.delete(key);
       entries.set(key, value);
-      while (entries.size > cap) {
-        const oldestKey = entries.keys().next().value as K;
-        const oldestValue = entries.get(oldestKey)!;
-        entries.delete(oldestKey);
-        onEvict?.(oldestKey, oldestValue);
-      }
+      if (entries.size > 2) remove(entries.keys().next().value as K);
     },
-    delete(key: K) {
-      if (!entries.has(key)) return false;
-      const value = entries.get(key)!;
-      entries.delete(key);
-      onEvict?.(key, value);
-      return true;
-    },
+    delete: remove,
     clear() {
-      if (entries.size === 0) return;
-      const snapshot = Array.from(entries.entries());
-      entries.clear();
-      for (const [key, value] of snapshot) {
-        onEvict?.(key, value);
-      }
-    },
-    keys() {
-      return Array.from(entries.keys());
+      for (const key of entries.keys()) remove(key);
     },
   };
 }

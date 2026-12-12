@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  PREVIEW_DECODE_BOUNDS,
+  MAX_CACHED_PREVIEW_BYTES,
   createBoundedPreviewTask,
   createViewerLruPool,
 } from "../src/kernel/dockkit.ts";
@@ -292,33 +292,27 @@ test("VirtualList pins focused and text-selected rows outside viewport and steps
   vlist.dispose();
 });
 
-test("createViewerLruPool(2) bounds hot viewers to <=2 and createBoundedPreviewTask enforces timeout and parent abort", async () => {
-  assert.equal(PREVIEW_DECODE_BOUNDS.timeoutMs, 15_000);
-  assert.ok(PREVIEW_DECODE_BOUNDS.maxTextBytes >= 1024 * 1024);
-
+test("viewer cache evicts the least recent file, releases replacements and clears on close", () => {
+  assert.equal(MAX_CACHED_PREVIEW_BYTES, 16 * 1024 * 1024);
   const evicted = [];
-  const pool = createViewerLruPool(2, (k, v) => evicted.push(`${k}:${v}`));
-  pool.set("a.ts", 1);
-  pool.set("b.ts", 2);
-  assert.equal(pool.size, 2);
-  assert.deepEqual(pool.keys(), ["a.ts", "b.ts"]);
-
-  // Accessing a.ts refreshes its recency, so adding c.ts evicts b.ts.
-  assert.equal(pool.get("a.ts"), 1);
-  pool.set("c.ts", 3);
-  assert.equal(pool.size, 2);
-  assert.deepEqual(pool.keys(), ["a.ts", "c.ts"]);
-  assert.deepEqual(evicted, ["b.ts:2"]);
-
-  // Explicit delete evicts the closed entry so reopen re-reads.
-  assert.equal(pool.delete("c.ts"), true);
-  assert.equal(pool.has("c.ts"), false);
-  assert.deepEqual(evicted, ["b.ts:2", "c.ts:3"]);
-
+  const pool = createViewerLruPool((path, item) => evicted.push([path, item.id]));
+  const a = {id:1};
+  pool.set("a", a);
+  pool.set("b", {id:2});
+  assert.equal(pool.get("a"), a);
+  pool.set("c", {id:3});
+  assert.deepEqual([...pool.entries()].map(([key]) => key), ["a", "c"]);
+  assert.equal(pool.has("b"), false);
+  pool.set("a", a);
+  pool.set("a", {id:4});
+  assert.equal(pool.delete("c"), true);
+  assert.equal(pool.delete("c"), false);
   pool.clear();
-  assert.equal(pool.size, 0);
-  assert.deepEqual(evicted, ["b.ts:2", "c.ts:3", "a.ts:1"]);
+  assert.deepEqual([...pool.entries()], []);
+  assert.deepEqual(evicted, [["b",2],["a",1],["c",3],["a",4]]);
+});
 
+test("a preview read stops at its deadline or when its owner closes", async () => {
   // Timeout aborts stuck preview decode cleanly.
   let observedAbort = false;
   const timedTask = createBoundedPreviewTask(
@@ -329,6 +323,7 @@ test("createViewerLruPool(2) bounds hot viewers to <=2 and createBoundedPreviewT
           reject(signal.reason);
         });
       }),
+    new AbortController().signal,
     25,
   );
   await assert.rejects(() => timedTask.promise, /timed out/i);
@@ -341,7 +336,6 @@ test("createViewerLruPool(2) bounds hot viewers to <=2 and createBoundedPreviewT
       new Promise((_resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason));
       }),
-    5_000,
     parent.signal,
   );
   parent.abort(new Error("pane closed"));

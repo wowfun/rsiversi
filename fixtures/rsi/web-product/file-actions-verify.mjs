@@ -29,9 +29,16 @@ try {
   await writeFile(join(service.workspace, original), 'Recorded notes.');
   await writeFile(join(service.workspace, htmlName), html);
   const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
+  const large = 'x'.repeat(130 * 1024);
+  for (const name of ['A','B','C']) await writeFile(join(service.workspace, name + '.txt'), name + large);
+  await writeFile(join(service.workspace,'empty.txt'), '');
   browser = await {chromium, firefox}[engine].launch(launchBrowserOptions());
   page = await browser.newPage({ locale: 'en-US', hasTouch:true, viewport: {width: 1440, height: 900} });
   page.setDefaultTimeout(20_000);
+  let documentReads = 0;
+  page.on('websocket', socket => socket.on('framesent', ({payload}) => {
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/document/2/read\n')) documentReads++;
+  }));
   await connectWithLocalLaunch(page, service.launchUrl);
   const { sessionId, workspace } = await createWorkspaceSession(page, service.workspace);
   await submitSessionPrompt(page, sessionId, 'Inspect the local notes.');
@@ -43,6 +50,7 @@ try {
   await page.locator('.rsi-session-item[data-session-id="' + sessionId + '"]').click();
   await chooseConversationAction(page, '[data-dock-tab="files"]');
   const nav = page.locator('#rsi-file-navigator');
+  const dormantFrames = await page.locator('.rsi-file-viewer iframe').count();
   const toolbar = [];
   for (const name of ['New file', 'New folder']) {
     const action = nav.getByRole('button', {name, exact:true});
@@ -84,6 +92,30 @@ try {
   await confirm.click();
   await waitUntil(() => access(join(service.workspace, created)).then(() => false, err => err.code === 'ENOENT'), 'removed created file');
   assert.equal(await readFile(join(service.workspace, renamed), 'utf8'), 'Updated notes.');
+  const toggle = page.getByRole('button', {name:'File navigator',exact:true});
+  const reads = documentReads;
+  async function show(name) {
+    if (!await nav.isVisible()) await toggle.click();
+    await nav.getByRole('button', {name,exact:true}).click();
+    await page.locator('.rsi-file-viewer[data-preview-painted="' + name + '"]').waitFor();
+  }
+  for (const name of ['A','B','A','C','A','B']) {
+    await show(name + '.txt');
+    assert.equal(await viewer.locator('pre').evaluate(el => el.textContent[0]), name);
+  }
+  const largeReads = documentReads - reads;
+  assert.equal(largeReads,4, 'A and B are hot, C evicts B after A is reused');
+  await show('empty.txt');
+  assert.equal(await viewer.locator('pre').textContent(), '');
+  await show('B.txt');
+  const beforeClose = documentReads;
+  await page.getByRole('button', {name:'Close file preview', exact:true}).click();
+  await writeFile(join(service.workspace, 'B.txt'), 'Reopened.');
+  await show('B.txt');
+  assert.equal(await viewer.locator('pre').textContent(), 'Reopened.');
+  assert.equal(documentReads - beforeClose,1);
+  await page.getByRole('button', {name:'Close file preview', exact:true}).click();
+  assert.equal(dormantFrames,0);
   await page.setViewportSize({width:390,height:844});
   await page.locator('#rsi-inspector').waitFor({state:'hidden'});
   await chooseConversationAction(page, '[data-dock-tab="files"]');
@@ -114,8 +146,10 @@ try {
   const previous = await page.locator('.rsi-file-viewer iframe').elementHandle();
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   assert.equal(await previous.evaluate(el => el.isConnected),false);
+  assert.equal(await page.locator('.rsi-file-viewer iframe').count(),0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
     ok:true, engine, browser:browser.version(), toolbar, original, renamed, created, watchedPreview:true,
+    cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
     staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
   }, null, 2));
 } catch (error) {

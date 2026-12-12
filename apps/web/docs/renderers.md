@@ -116,35 +116,26 @@ and enforce the complete client composition contract:
     prepended pages, pins rows containing `activeElement`, active pointer drags,
     or non-collapsed `Selection` endpoints, and supports `ArrowUp`/`ArrowDown`
     focus traversal.
-  - `dockkit.ts` exports `PREVIEW_DECODE_BOUNDS` (`maxTextBytes`,
-    `maxImageBytes`, `maxSpreadsheetBytes`, `maxDocumentBytes`, `timeoutMs`),
-    `createBoundedPreviewTask` (`AbortController` + timeout cancellation),
-    `createViewerLruPool(2, onEvict)`, and multi-tab / split (`<= 2` panes,
-    `0.2–0.8` ratio) / floating (`y >= 20`) / fullscreen right-dock layout state.
-    `workspace-files.ts` maintains one warm reusable opaque-origin
-    `sandbox="allow-scripts"` `<iframe src="/preview-local.html">` per mounted
-    `Files` pane backed by the `LRU <= 2` pool, keeping both the inactive or
-    narrow-browsing preview container (`.rsi-file-viewer[hidden]`) and hidden
-    file navigator (`.rsi-file-layout > nav[hidden]`) attached off-flow
-    (`visibility: hidden`, `inset: 0` non-interactive box) instead of
-    `display: none` to avoid out-of-process compositor detachment and full tree
-    layout-box teardown/rebuild while remaining visually hidden and zero-overflow,
-    initiates single-slot in-flight read-ahead on primary `pointerdown` joined
-    seamlessly by `click` (zero duplicate RPCs), dispatches `postMessage` to the
-    warm iframe before parent layout/focus reveal (overlapping out-of-process
-    decoding and rasterization with parent style/focus recalculation), transfers
-    `ArrayBuffer` payloads `>= 128 KiB` zero-copy into `/preview-local.html`
-    backed by a bounded `<= 2`-entry in-frame byte cache invalidated on iframe
-    teardown (while smaller cached payloads clone without detaching `viewerPool`),
-    and delays the loading status
-    notice (`80 ms`) so fast local reads transition cleanly without intermediate
-    flash-of-loading reflows. It posts `{ type: "reset" }` on close/replace so
-    `/preview-local.html` immediately aborts per-document listeners and
-    observers, terminates any active parser Worker, clears `CSS.highlights` and
-    DOM, and revokes all `Blob` URLs, re-creates a fresh iframe after
-    `.html`/`.htm` previews, tears down with `about:blank` + `.remove()` on pane
-    dispose or session switch, drops explicitly closed previews from the pool so
-    reopen re-reads Host bytes, binds `file-drag` gesture tokens with
+  - `dockkit.ts` owns the multi-tab, split (up to two panes, ratio 0.2–0.8),
+    floating and fullscreen layouts, preview cancellation and the two-entry
+    Files cache. The [Session Files reader](../../../crates/rsi/session-files/README.md)
+    bounds file bytes before transfer. A Files pane retains at most 16 MiB per
+    entry. The pane alone decides recency and eviction. It holds the small
+    buffers and transfers whole buffers of 128 KiB or more to the viewer.
+    For a retained transfer the pane keeps metadata, and the frame holds the
+    only copy of the bytes until eviction. A hit sends just the display
+    metadata. An empty buffer denotes a real empty file. No detached buffer
+    can be used for drag, download or repeat display.
+  - The Files pane creates an opaque `sandbox="allow-scripts"` iframe on
+    first preview, overlapping the read with loading `/preview-local.html`.
+    Pointer-down can start one read that the click consumes. Each open has
+    a 15 s read timeout and defers the loading notice by 80 ms. The attached
+    navigator and viewer alternate visibility without detaching the compositor.
+    Closing resets the viewer, releasing per-document listeners, observers,
+    workers, highlights and Blob URLs. Leaving HTML retires the entire frame
+    and all of its retained bytes. A later preview creates its replacement.
+    The pane removes the frame on
+    dispose or session switch, binds `file-drag` gesture tokens with
     deterministic Blob URL cleanup on cancel, session switch, tab close, or
     `pagehide`, and runs zero-WASM binary parsing (`.pdf` with O(1) `xref`
     byte-offset indexing, header-window `stream` probing, and lazy on-demand

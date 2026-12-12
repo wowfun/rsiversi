@@ -1,5 +1,5 @@
 import {
-  PREVIEW_DECODE_BOUNDS,
+  MAX_CACHED_PREVIEW_BYTES,
   createBoundedPreviewTask,
   createViewerLruPool,
   type BoundedPreviewTask,
@@ -29,11 +29,13 @@ export interface WorkspaceFileSelection {
 
 interface CachedPreview extends WorkspaceFileSelection {
   mime: string;
-  bytes: Uint8Array;
+  bytes?: Uint8Array;
   format?: string;
   parser?: Blob;
-  transferredToFrame?: boolean;
 }
+
+type LoadedPreview = CachedPreview & {bytes: Uint8Array};
+type PreviewRead = BoundedPreviewTask<LoadedPreview>;
 
 interface TreeEntry {
   name: string;
@@ -130,36 +132,25 @@ export function mountWorkspaceFiles(
   preview.className = "rsi-file-preview";
   content.append(preview);
 
-  let readTask: BoundedPreviewTask<void> | undefined;
+  let readTask: PreviewRead | undefined;
   let selected: (WorkspaceFileSelection & {button?: HTMLButtonElement}) | undefined;
-  let activePreview: CachedPreview | undefined;
-  let activeFrame: HTMLIFrameElement | undefined;
-  let warmFrame: HTMLIFrameElement | undefined;
-  let warmFrameReady: Promise<void> | undefined;
-  let warmFrameTainted = false;
+  let displayed: string | undefined;
+  let viewerFrame: {frame: HTMLIFrameElement; ready: Promise<void>; html: boolean} | undefined;
   const workerBlobs: Partial<Record<"xls" | "delimited", Blob>> = {};
-  let pendingPrefetch:
-    | {
-        pathKey: string;
-        abort: AbortController;
-        timer: ReturnType<typeof setTimeout>;
-        promise: Promise<CachedPreview>;
-      }
-    | undefined;
+  let pendingPrefetch: {pathKey: string; task: PreviewRead; timer: ReturnType<typeof setTimeout>} | undefined;
 
   function clearPendingPrefetch() {
     if (!pendingPrefetch) return;
-    const {pathKey, timer, abort} = pendingPrefetch;
+    const {pathKey, timer, task} = pendingPrefetch;
     pendingPrefetch = undefined;
     clearTimeout(timer);
-    abort.abort();
+    task.abort();
     if (selected?.path !== pathKey) stopPreviewWatch(pathKey);
   }
 
   const previewWatches = new Map<string, ReturnType<typeof files.observeEntry>>();
-  const transferredPoolKeys = new Set<string>();
-  const viewerPool = createViewerLruPool<string, CachedPreview>(2, key => {
-    transferredPoolKeys.delete(key);
+  const viewerPool = createViewerLruPool<string, CachedPreview>((key, entry) => {
+    if (!entry.bytes) viewerFrame?.frame.contentWindow?.postMessage({type: "forget", pathKey: key}, "*");
     if (selected?.path !== key) stopPreviewWatch(key);
   });
   const directories = new Map<HTMLElement, {
@@ -197,10 +188,10 @@ export function mountWorkspaceFiles(
     event => {
       if (
         event.data?.type === "rsi-preview-painted" &&
-        activeFrame &&
-        event.source === activeFrame.contentWindow
+        displayed === selected?.path && viewerFrame &&
+        event.source === viewerFrame.frame.contentWindow && event.data.name === selected?.name
       ) {
-        viewer.dataset.previewPainted = String(event.data.name || "");
+        viewer.dataset.previewPainted = event.data.name;
       }
     },
     { signal: lifetime.signal },
@@ -216,53 +207,37 @@ export function mountWorkspaceFiles(
     }
   }
 
-  function clearViewerNotices() {
-    for (const child of Array.from(viewer.children)) {
-      if (child.tagName !== "IFRAME") child.remove();
-    }
+  function ensureFrame() {
+    if (viewerFrame) return viewerFrame;
+    const frame = doc.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.hidden = true;
+    const ready = new Promise<void>(resolve => {
+      frame.addEventListener("load", () => resolve(), { once: true });
+    });
+    frame.src = "/preview-local.html";
+    viewer.append(frame);
+    viewerFrame = {frame, ready, html: false};
+    return viewerFrame;
   }
 
-  function ensureWarmFrame(): { frame: HTMLIFrameElement; ready: Promise<void> } {
-    if (!warmFrame) {
-      const frame = doc.createElement("iframe");
-      frame.setAttribute("sandbox", "allow-scripts");
-      frame.hidden = true;
-      warmFrameReady = new Promise<void>(resolve => {
-        frame.addEventListener("load", () => resolve(), { once: true });
-      });
-      frame.src = "/preview-local.html";
-      viewer.append(frame);
-      warmFrame = frame;
-      warmFrameTainted = false;
-    }
-    return { frame: warmFrame, ready: warmFrameReady! };
-  }
-
-  function teardownActiveFrame() {
-    activeFrame = undefined;
-    warmFrame = undefined;
-    warmFrameReady = undefined;
-    warmFrameTainted = false;
-    for (const key of transferredPoolKeys) viewerPool.delete(key);
-    transferredPoolKeys.clear();
-    delete viewer.dataset.previewPainted;
-    for (const frame of viewer.querySelectorAll("iframe")) {
-      frame.src = "about:blank";
-      frame.remove();
+  function teardownFrame() {
+    viewerFrame?.frame.remove();
+    viewerFrame = undefined;
+    displayed = undefined;
+    for (const [path, entry] of viewerPool.entries()) {
+      if (!entry.bytes) viewerPool.delete(path);
     }
   }
 
   function resetActivePreview() {
-    activePreview = undefined;
-    activeFrame = undefined;
+    previewStatus.hidden = true;
     delete viewer.dataset.previewPainted;
-    clearViewerNotices();
-    if (warmFrameTainted) {
-      teardownActiveFrame();
-      ensureWarmFrame();
-    } else if (warmFrame) {
-      warmFrame.hidden = true;
-      warmFrame.contentWindow?.postMessage({ type: "reset" }, "*");
+    if (viewerFrame?.html) teardownFrame();
+    else if (viewerFrame && displayed) {
+      viewerFrame.frame.hidden = true;
+      viewerFrame.frame.contentWindow?.postMessage({ type: "reset" }, "*");
+      displayed = undefined;
     }
   }
 
@@ -296,7 +271,7 @@ export function mountWorkspaceFiles(
     launcher,
     getTargetPath() {
       const root = controller.localSessionWorkspace;
-      if (!root || !selected || (!selected.button && activePreview?.path !== selected.path)) return null;
+      if (!root || !selected || (!selected.button && displayed !== selected.path)) return null;
       const path = workspacePathText(selected.path);
       return path === null ? null : root.replace(/[/\\]+$/, "") + "/" + path;
     },
@@ -312,9 +287,12 @@ export function mountWorkspaceFiles(
   const viewer = doc.createElement("div");
   viewer.className = "rsi-file-viewer";
   viewer.hidden = true;
+  const previewStatus = doc.createElement("p");
+  previewStatus.setAttribute("role", "status");
+  previewStatus.hidden = true;
+  viewer.append(previewStatus);
   layout.append(viewer, tree);
   preview.append(toolbar, notice, layout);
-  ensureWarmFrame();
 
   function showNavigator(show: boolean) {
     if (show && !directories.has(browse)) directory(browse, "");
@@ -441,7 +419,7 @@ export function mountWorkspaceFiles(
 
   async function fetchRawBytes(relPath: string): Promise<{ mime: string; bytes: Uint8Array }> {
     const cached = viewerPool.get(relPath);
-    if (cached && cached.bytes.byteLength > 0) return { mime: cached.mime, bytes: cached.bytes };
+    if (cached?.bytes) return { mime: cached.mime, bytes: cached.bytes };
     const reply = await mux.callRaw(
       `/api/v2/${FILES_API}/files/workspace-body/1/read`,
       { target, input: relPath },
@@ -595,7 +573,7 @@ export function mountWorkspaceFiles(
     return blob;
   }
 
-  async function fetchPreviewPayload(path: string, name: string, signal: AbortSignal): Promise<CachedPreview> {
+  async function fetchPreviewPayload(path: string, name: string, signal: AbortSignal): Promise<LoadedPreview> {
     const format = detectBinaryPreviewFormat(name);
     const endpoint = format ? "workspace-body/1"
       : /\.(?:png|jpe?g|gif|webp|bmp|ico|svg)$/i.test(name) ? "workspace-image/1"
@@ -609,6 +587,14 @@ export function mountWorkspaceFiles(
     return { name, path, mime: parseFrameJson<string>(reply), bytes: reply.binaryBytes, format, parser };
   }
 
+  function startRead(path: string, name: string): PreviewRead {
+    return createBoundedPreviewTask(async signal => {
+      await observePreview(path);
+      signal.throwIfAborted();
+      return fetchPreviewPayload(path, name, signal);
+    }, lifetime.signal);
+  }
+
   tree.addEventListener("pointerdown", event => {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     const targetEl = event.target instanceof Element ? event.target : null;
@@ -618,22 +604,10 @@ export function mountWorkspaceFiles(
     const pathKey = file.value;
     if (selected?.path === pathKey || viewerPool.has(pathKey) || pendingPrefetch?.pathKey === pathKey) return;
     clearPendingPrefetch();
-    const abort = new AbortController();
-    const onLifetimeAbort = () => abort.abort();
-    lifetime.signal.addEventListener("abort", onLifetimeAbort, { once: true });
-    const name = file.dataset.fileName ?? file.textContent ?? "";
-    const promise = Promise.resolve(observePreview(pathKey)).then(() => {
-      abort.signal.throwIfAborted();
-      return fetchPreviewPayload(pathKey, name, abort.signal);
-    });
-    promise.then(
-      () => lifetime.signal.removeEventListener("abort", onLifetimeAbort),
-      () => lifetime.signal.removeEventListener("abort", onLifetimeAbort),
-    );
-    const timer = setTimeout(() => {
-      if (pendingPrefetch?.abort === abort) clearPendingPrefetch();
-    }, 2_000);
-    pendingPrefetch = { pathKey, abort, timer, promise };
+    const task = startRead(pathKey, file.dataset.fileName ?? "");
+    // A cancelled gesture may never hand this read to a click.
+    void task.promise.catch(() => {});
+    pendingPrefetch = { pathKey, task, timer: setTimeout(clearPendingPrefetch, 2_000) };
   });
 
   tree.addEventListener("click", event => {
@@ -673,52 +647,29 @@ export function mountWorkspaceFiles(
     );
   });
 
-  function deliverToPreviewFrame(
-    frame: HTMLIFrameElement,
-    previewEntry: CachedPreview,
-    status: HTMLElement,
-    revealLayout: () => void,
-    transferDirectly = false,
-  ) {
-    activePreview = previewEntry;
-    if (!selected?.button) openInApp.refresh();
-    activeFrame = frame;
-    if (/\.html?$/i.test(previewEntry.name)) {
-      warmFrameTainted = true;
-    }
+  function displayPreview(view: NonNullable<typeof viewerFrame>, entry: CachedPreview, cacheable: boolean) {
+    const {frame} = view;
+    const {bytes, name, path, mime, format, parser} = entry;
+    const transfer = bytes && bytes.byteLength >= 128 * 1024 && bytes.byteLength === bytes.buffer.byteLength;
     const payload = {
-      name: previewEntry.name,
-      pathKey: previewEntry.path,
-      mime: previewEntry.mime,
-      bytes: previewEntry.bytes,
+      name, mime, format, parser, bytes,
+      pathKey: !bytes || (cacheable && transfer) ? path : undefined,
       theme: doc.documentElement.dataset.theme,
       locale: localeStore.getSnapshot(),
-      format: previewEntry.format,
-      parser: previewEntry.parser,
     };
-    const reuseFrameCache = Boolean(previewEntry.transferredToFrame && previewEntry.bytes.byteLength === 0);
-    const shouldTransfer =
-      !reuseFrameCache &&
-      (transferDirectly || previewEntry.bytes.byteLength >= 128 * 1024) &&
-      previewEntry.bytes.byteLength > 0 &&
-      previewEntry.bytes.byteOffset === 0 &&
-      previewEntry.bytes.byteLength === previewEntry.bytes.buffer.byteLength;
-    // Dispatch before parent layout/focus reveal so the out-of-process iframe decodes in parallel.
-    if (reuseFrameCache) {
-      frame.contentWindow?.postMessage({ ...payload, useFrameCache: true }, "*");
-    } else if (shouldTransfer) {
-      previewEntry.transferredToFrame = true;
-      transferredPoolKeys.add(previewEntry.path);
-      frame.contentWindow?.postMessage(payload, "*", [previewEntry.bytes.buffer]);
+    if (transfer) {
+      frame.contentWindow!.postMessage(payload, "*", [bytes.buffer]);
+      entry.bytes = undefined;
     } else {
-      frame.contentWindow?.postMessage(payload, "*");
+      frame.contentWindow!.postMessage(payload, "*");
     }
-    frame.title = previewEntry.name;
-    clearViewerNotices();
-    status.remove();
+    displayed = path;
+    view.html = /\.html?$/i.test(name);
+    if (!selected?.button) openInApp.refresh();
+    previewStatus.hidden = true;
+    frame.title = name;
     viewer.hidden = false;
     frame.hidden = false;
-    revealLayout();
   }
 
   async function open(file: WorkspaceFileSelection & {button?: HTMLButtonElement}, forceReload = false) {
@@ -730,7 +681,6 @@ export function mountWorkspaceFiles(
     if (selected && !sameFile && !viewerPool.has(selected.path)) stopPreviewWatch(selected.path);
     selected?.button?.removeAttribute("aria-current");
     selected = file;
-    if (!file.button) activePreview = undefined;
     file.button?.setAttribute("aria-current", "true");
     openInApp.refresh();
 
@@ -754,90 +704,48 @@ export function mountWorkspaceFiles(
     }
     readTask?.abort();
     delete viewer.dataset.previewPainted;
-    if (warmFrameTainted) {
-      teardownActiveFrame();
-    }
-    const {path: pathKey, name} = file;
+    if (viewerFrame?.html) teardownFrame();
+    const {path, name} = file;
     heading.textContent = name;
     heading.title = name;
-    const status = doc.createElement("p");
-    status.setAttribute("role", "status");
-    status.textContent = t("files.loading");
-
-    const { frame, ready: frameReady } = ensureWarmFrame();
-
-    if (forceReload) {
-      viewerPool.delete(pathKey);
-      clearPendingPrefetch();
-    }
-    const cached = viewerPool.get(pathKey);
-    if (cached) {
-      const task = createBoundedPreviewTask(async signal => {
-        await frameReady;
-        if (signal.aborted) return;
-        deliverToPreviewFrame(frame, cached, status, revealLayout, false);
-      }, PREVIEW_DECODE_BOUNDS.timeoutMs, lifetime.signal);
-      readTask = task;
-      await task.promise.catch(() => {});
-      return;
-    }
-
-    const joinedPrefetch = pendingPrefetch?.pathKey === pathKey ? pendingPrefetch : undefined;
-    if (joinedPrefetch) {
-      clearTimeout(joinedPrefetch.timer);
+    const view = ensureFrame();
+    if (forceReload) viewerPool.delete(path);
+    if (forceReload || pendingPrefetch?.pathKey !== path) clearPendingPrefetch();
+    const cached = viewerPool.get(path);
+    const task = cached ? undefined : pendingPrefetch?.task ?? startRead(path, name);
+    if (pendingPrefetch) {
+      clearTimeout(pendingPrefetch.timer);
       pendingPrefetch = undefined;
     }
-
-    let loadingTimer: ReturnType<typeof setTimeout> | undefined;
-    const task = createBoundedPreviewTask(async signal => {
-      let payloadPromise: Promise<CachedPreview>;
-      if (joinedPrefetch) {
-        const forwardAbort = () => joinedPrefetch.abort.abort();
-        signal.addEventListener("abort", forwardAbort, { once: true });
-        payloadPromise = joinedPrefetch.promise.finally(() =>
-          signal.removeEventListener("abort", forwardAbort),
-        );
-      } else {
-        await observePreview(pathKey);
-        if (signal.aborted) return;
-        payloadPromise = fetchPreviewPayload(pathKey, name, signal);
-      }
-      const [entry] = await Promise.all([payloadPromise, frameReady]);
-      if (signal.aborted) return;
-      const maxBytes = entry.format
-        ? PREVIEW_DECODE_BOUNDS.maxDocumentBytes
-        : entry.mime.startsWith("image/")
-          ? PREVIEW_DECODE_BOUNDS.maxImageBytes
-          : PREVIEW_DECODE_BOUNDS.maxTextBytes;
-      const cacheable = entry.bytes.byteLength <= maxBytes;
-      if (cacheable) {
-        viewerPool.set(pathKey, entry);
-      }
-      clearTimeout(loadingTimer);
-      deliverToPreviewFrame(frame, entry, status, revealLayout, !cacheable);
-    }, PREVIEW_DECODE_BOUNDS.timeoutMs, lifetime.signal);
     readTask = task;
-    loadingTimer = setTimeout(() => {
-      if (readTask !== task || lifetime.signal.aborted) return;
+
+    const current = () => readTask === task && selected === file && !lifetime.signal.aborted;
+    const showStatus = (text: string) => {
       revealLayout();
       resetActivePreview();
       viewer.hidden = false;
-      viewer.prepend(status);
+      previewStatus.textContent = text;
+      previewStatus.hidden = false;
+    };
+    const loading = task && setTimeout(() => {
+      if (current()) showStatus(t("files.loading"));
     }, 80);
     try {
-      await task.promise;
+      const entry = cached ?? await task!.promise;
+      await view.ready;
+      if (!current()) return;
+      const cacheable = !entry.bytes || entry.bytes.byteLength <= MAX_CACHED_PREVIEW_BYTES;
+      if (!cached && cacheable) viewerPool.set(path, entry);
+      displayPreview(view, entry, cacheable);
+      revealLayout();
     } catch (error) {
-      clearTimeout(loadingTimer);
-      if (readTask === task && !lifetime.signal.aborted) {
-        task.abort();
-        revealLayout();
-        resetActivePreview();
-        viewer.hidden = false;
-        viewer.prepend(status);
-        status.textContent = `${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`;
+      if (current()) {
+        task?.abort();
+        showStatus(`${t("files.previewFailed")} ${error instanceof Error ? error.message : error}`);
       }
     } finally {
-      clearTimeout(loadingTimer);
+      clearTimeout(loading);
+      if (readTask === task) readTask = undefined;
     }
   }
 
@@ -1104,7 +1012,7 @@ export function mountWorkspaceFiles(
     if (!controller.localSessionWorkspace) return;
     void launcher.load();
     for (const dir of directories.values()) dir.observe();
-    for (const key of viewerPool.keys()) {
+    for (const [key] of viewerPool.entries()) {
       if (!previewWatches.get(key)?.active) viewerPool.delete(key);
     }
     if (selected && !previewWatches.get(selected.path)?.active) void open(selected, true);
@@ -1117,7 +1025,6 @@ export function mountWorkspaceFiles(
       showNavigator(true);
       search.focus();
     },
-    getActivePreview: () => activePreview,
     dispose() {
       clearTimeout(pendingSearch);
       lookup?.abort();
@@ -1130,8 +1037,7 @@ export function mountWorkspaceFiles(
       clearPendingPrefetch();
       readTask?.abort();
       readTask = undefined;
-      activePreview = undefined;
-      teardownActiveFrame();
+      teardownFrame();
       viewerPool.clear();
       for (const watch of previewWatches.values()) watch.stop();
       previewWatches.clear();

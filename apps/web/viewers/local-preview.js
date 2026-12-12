@@ -1576,20 +1576,14 @@ if (window !== window.top) {
       resetPreviewState();
       return;
     }
-    let bytes = event.data?.bytes;
-    if (event.data?.useFrameCache && typeof event.data?.pathKey === "string") {
-      bytes = frameByteCache.get(event.data.pathKey);
+    const {type, pathKey, bytes: received} = event.data ?? {};
+    if (type === "forget") {
+      frameByteCache.delete(pathKey);
+      return;
     }
-    if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) return;
-    let cachedInFrame = false;
-    if (typeof event.data?.pathKey === "string" && bytes.byteLength >= 128 * 1024) {
-      frameByteCache.delete(event.data.pathKey);
-      frameByteCache.set(event.data.pathKey, bytes);
-      if (frameByteCache.size > 2) {
-        frameByteCache.delete(frameByteCache.keys().next().value);
-      }
-      cachedInFrame = true;
-    }
+    const bytes = received ?? frameByteCache.get(pathKey);
+    if (!(bytes instanceof Uint8Array)) return;
+    if (pathKey !== undefined && received) frameByteCache.set(pathKey, received);
     resetPreviewState();
     const { mime, theme, name, locale, parser, format } = event.data;
     currentPreviewName = name || "";
@@ -1607,7 +1601,7 @@ if (window !== window.top) {
     } else if (format === "xlsx") {
       try { mountSheet(readOpenXml(bytes, MAX_SHEET_CELLS), strings); } catch (error) { mountErrorNotice(error, strings); }
     } else if (parser instanceof Blob) {
-      openWorkerSheet(cachedInFrame ? bytes.slice() : bytes, parser, format, strings);
+      openWorkerSheet(pathKey !== undefined ? bytes.slice() : bytes, parser, format, strings);
     } else if (typeof mime === "string" && mime.startsWith("image/")) {
       mountImage(bytes, mime, name, strings);
     } else if (ext === "md" || ext === "markdown" || ext === "mdx") {

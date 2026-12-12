@@ -617,12 +617,10 @@ keyboard focus while the page loads. If the control still has focus when the
 page arrives, the first newly listed entry receives it. The focus outline stays
 inside the search field and each row at the edge of the scrolling tree. Opening a file displays its original text
 or image through the Session Files binary read, including files with no Git
-changes. A single sandboxed local frame renders the active file while an LRU
-cache of at most 2 bounded decoded previews (`PREVIEW_DECODE_BOUNDS`) speeds up
-rapid switching between recently inspected files; replacing or closing a preview
-clears the active iframe (`about:blank`), evicting a closed file from the LRU so
-reopening re-reads fresh bytes from the Host, and image previews revoke their
-object URLs on load, error, or unload. A direct file preview watches its file
+changes. The [sandboxed viewer](renderers.md) loads on first use. Switching
+back to a recent file can reuse its bytes. Closing a file releases its preview
+and removes it from the cache so reopening reads fresh bytes from the Host.
+An empty text file clears the previous content and opens as a blank document. A direct file preview watches its file
 without opening a workspace tree. Opening the navigator adds observation of
 the root and expanded directories. Unrelated changes leave the preview alone.
 Permission changes update the file actions without reopening previews or
