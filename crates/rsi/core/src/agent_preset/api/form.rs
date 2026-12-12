@@ -38,7 +38,7 @@ fn render(
         .parse::<DocumentMut>()
         .map_err(|_| invalid("Invalid TOML"))?;
     let mut controls = Vec::new();
-    let mut changed = false;
+    let mut edited = false;
     let mut visit = |step: &mut dyn TableLike| {
         if step.get("kind").and_then(Item::as_str) != Some("plugin")
             || step.contains_key("enabled_rhai")
@@ -67,7 +67,7 @@ fn render(
             });
         }
         if enabled != current {
-            changed = true;
+            edited = true;
             if let Some(Item::Value(value)) = step.get_mut("enabled") {
                 let mut next = Value::from(enabled);
                 *next.decor_mut() = std::mem::take(value.decor_mut());
@@ -94,7 +94,7 @@ fn render(
         return Err(invalid("Unknown or nonliteral plugin switch"));
     }
     Ok(AgentPresetForm {
-        content: changed.then(|| document.to_string()),
+        content: edited.then(|| document.to_string()),
         controls,
     })
 }

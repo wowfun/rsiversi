@@ -202,7 +202,7 @@ fn document(
 ) -> Reply<AgentPresetDocument, AgentPresetDocumentError> {
     match snapshot(source)?.presets().document_if_present(&request.id) {
         Ok(Some(document)) => Ok(Ok(AgentPresetDocument {
-            id: document.id,
+            id: request.id,
             format: AgentPresetFormat::Toml,
             controls: if document.revision.is_some() {
                 form::controls(&document.content)

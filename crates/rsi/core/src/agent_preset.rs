@@ -20,6 +20,10 @@ use std::sync::Arc;
 pub const AGENT_PRESET_SETTINGS_NAMESPACE: &str = "rsi.agent-presets";
 /// Deployment default used when the user has not selected an override.
 pub const DEFAULT_AGENT_PRESET_ID: &str = "standard";
+
+fn standard_preset_id() -> AgentPresetId {
+    AgentPresetId::new(DEFAULT_AGENT_PRESET_ID).expect("static preset ID")
+}
 /// Directory below the standard configuration root that owns user presets.
 pub const USER_AGENT_PRESET_DIRECTORY: &str = "agent-presets";
 
@@ -92,12 +96,10 @@ impl AgentPresetManager {
         I: IntoIterator<Item = P>,
         P: Into<PathBuf>,
     {
-        let default = AgentPresetId::new(DEFAULT_AGENT_PRESET_ID).expect("static preset ID");
-        let config = system_roots
-            .into_iter()
-            .fold(AgentPresetCatalogConfig::new(default), |config, root| {
-                config.with_system_root(root)
-            });
+        let config = system_roots.into_iter().fold(
+            AgentPresetCatalogConfig::new(standard_preset_id()),
+            AgentPresetCatalogConfig::with_system_root,
+        );
         Self::open_with_config(None, composition, config).await
     }
 
@@ -478,7 +480,7 @@ impl AgentPresetDefaultOperation {
                 }
             }
         }
-        Ok(AgentPresetId::new(DEFAULT_AGENT_PRESET_ID).expect("static preset"))
+        Ok(standard_preset_id())
     }
 }
 

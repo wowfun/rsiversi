@@ -19,38 +19,32 @@ impl Source {
             .paths()
             .config()
             .join(crate::HOST_PROFILE_DIRECTORY);
+        let directory = match rsi_files_native_fs::open_absolute_directory_no_follow(&path) {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(Failure::Source),
+        };
+        let mut digest = Sha256::new();
+        digest.update(b"rsi.profile-leaves.root.v1\0");
         #[cfg(unix)]
         {
-            let file = match rsi_files_native_fs::open_absolute_directory_no_follow(&path) {
-                Ok(file) => file.into_std_file(),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(_) => return Err(Failure::Source),
-            };
-            let metadata = file.metadata().map_err(|_| Failure::Source)?;
-            let mut digest = Sha256::new();
-            digest.update(b"rsi.profile-leaves.root.v1\0");
+            let metadata = directory
+                .into_std_file()
+                .metadata()
+                .map_err(|_| Failure::Source)?;
             digest.update(metadata.dev().to_le_bytes());
             digest.update(metadata.ino().to_le_bytes());
             digest.update(path.as_os_str().as_bytes());
-            return Ok(Some(hex::encode(digest.finalize())));
         }
         #[cfg(windows)]
         {
             use std::os::windows::ffi::OsStrExt as _;
-            let directory = match rsi_files_native_fs::open_absolute_directory_no_follow(&path) {
-                Ok(directory) => directory,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(_) => return Err(Failure::Source),
-            };
-            let identity = directory.version().map_err(|_| Failure::Source)?.identity;
-            let mut digest = Sha256::new();
-            digest.update(b"rsi.profile-leaves.root.v1\0");
-            digest.update(identity);
+            digest.update(directory.version().map_err(|_| Failure::Source)?.identity);
             for unit in path.as_os_str().encode_wide() {
                 digest.update(unit.to_le_bytes());
             }
-            return Ok(Some(hex::encode(digest.finalize())));
         }
+        Ok(Some(hex::encode(digest.finalize())))
     }
     fn require_root(&self, root: &str) -> Result<(), Failure> {
         if self.root()?.as_deref() != Some(root) {
@@ -291,12 +285,14 @@ impl Manager {
                     target: request.target,
                     change: request.change,
                 };
-                source.with_edit(epoch, &runtime, query, |preview, edit, _composition| {
+                source.with_edit(epoch, &runtime, query, |preview, edit, composition| {
+                    #[cfg(windows)]
+                    let _ = composition;
                     if preview.digest != request.digest {
                         return Err(Failure::Conflict);
                     }
                     #[cfg(unix)]
-                    if !_composition
+                    if !composition
                         .native_catalog_is_current()
                         .map_err(|_| Failure::Source)?
                     {

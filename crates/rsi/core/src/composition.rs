@@ -282,26 +282,7 @@ fn standard_agent_addon(
         "rsi.agent.schedule",
         Arc::new(rsi_agent_schedule::ScheduleFactory),
     )?;
-    register(
-        CONTEXT_BUILDER_FACTORY,
-        Arc::new(rsi_agent_context::DefaultContextBuilderFactory),
-    )?;
-    register(
-        "rsi.agent.prompt-assembly",
-        Arc::new(rsi_agent_prompt_assembly::PromptAssemblyFactory),
-    )?;
-    register(
-        WORKSPACE_CONTRIBUTOR_FACTORY,
-        Arc::new(rsi_agent_workspace_context::WorkspaceContributorFactory),
-    )?;
-    register(
-        "rsi.agent.workspace-context.tools",
-        Arc::new(rsi_agent_workspace_context::WorkspaceSkillToolsFactory),
-    )?;
-    register(
-        "rsi.agent.references.tools",
-        Arc::new(rsi_agent_references::ReferenceToolsFactory),
-    )?;
+    register_agent_context(&mut register)?;
     register("rsi.lsp.tools", Arc::new(rsi_lsp::LanguageToolsFactory))?;
     register("rsi.mcp.tools", Arc::new(rsi_mcp::McpToolsFactory))?;
     register_extensions(&mut register, package_root)?;
@@ -344,6 +325,31 @@ fn standard_agent_addon(
     }
     describe_agent_addon(&mut builder)?;
     builder.build()
+}
+
+fn register_agent_context(
+    register: &mut impl FnMut(&str, Arc<dyn PluginFactory>) -> rsi_host::Result<()>,
+) -> rsi_host::Result<()> {
+    register(
+        CONTEXT_BUILDER_FACTORY,
+        Arc::new(rsi_agent_context::DefaultContextBuilderFactory),
+    )?;
+    register(
+        "rsi.agent.prompt-assembly",
+        Arc::new(rsi_agent_prompt_assembly::PromptAssemblyFactory),
+    )?;
+    register(
+        WORKSPACE_CONTRIBUTOR_FACTORY,
+        Arc::new(rsi_agent_workspace_context::WorkspaceContributorFactory),
+    )?;
+    register(
+        "rsi.agent.workspace-context.tools",
+        Arc::new(rsi_agent_workspace_context::WorkspaceSkillToolsFactory),
+    )?;
+    register(
+        "rsi.agent.references.tools",
+        Arc::new(rsi_agent_references::ReferenceToolsFactory),
+    )
 }
 
 fn register_session_commands(
