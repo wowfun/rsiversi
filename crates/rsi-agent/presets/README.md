@@ -95,11 +95,14 @@ bytes are preserved exactly even when discovery ignored malformed display
 metadata. A name override requires valid known metadata fields, changes only
 `name`, and preserves `description` and `order`; metadata remains independently
 bounded to 16 KiB. Where descriptor-relative symlink reads are available,
-relative symlinks are resolved from a captured source-root descriptor and
+ordinary children are opened relative to their already opened parent.
+Relative symlinks are resolved from a captured source-root descriptor and
 materialized as owned content; absolute, escaping, or cyclic links and special
 files are rejected. Copy enforces depth/entry/aggregate-byte bounds before
 publication, writes owner-only modes, and atomically publishes without replacing
-an occupied id. A concurrent directory publication reports `PresetExists`, including
+an occupied id. On Unix staged files and directories with new entries are
+synced before publication. Each empty child's name is synced with its parent.
+A concurrent directory publication reports `PresetExists`, including
 platform errors that describe the destination as nonempty. A failed copy leaves no
 roster row. Fallback platforms currently
 reject symlinks instead of materializing them; native Windows handle-relative

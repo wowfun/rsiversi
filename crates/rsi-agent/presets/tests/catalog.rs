@@ -1305,6 +1305,12 @@ async fn copy_materializes_contained_symlinks_as_private_owned_content() {
     fs::write(system.join("standard/assets/instructions"), "contained\n").unwrap();
     symlink("assets/instructions", system.join("standard/linked-file")).unwrap();
     symlink("assets", system.join("standard/linked-directory")).unwrap();
+    symlink(
+        "../agent.profile.toml",
+        system.join("standard/assets/from-parent"),
+    )
+    .unwrap();
+    fs::create_dir(system.join("standard/assets/empty")).unwrap();
     let catalog = AgentPresetCatalog::new(
         AgentPresetCatalogConfig::new(AgentPresetId::new("standard").unwrap())
             .with_system_root(&system)
@@ -1321,6 +1327,11 @@ async fn copy_materializes_contained_symlinks_as_private_owned_content() {
         .await
         .unwrap();
 
+    assert!(user.join("mine/assets/empty").is_dir());
+    assert_eq!(
+        fs::read_to_string(user.join("mine/linked-directory/from-parent")).unwrap(),
+        "composition\n"
+    );
     assert_eq!(
         fs::read_to_string(user.join("mine/linked-file")).unwrap(),
         "contained\n"

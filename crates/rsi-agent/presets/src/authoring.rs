@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 #[cfg(not(unix))]
 use std::fs;
 use std::fs::File;
-use std::io::{Read, Write as _};
+use std::io::Read;
+#[cfg(unix)]
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -176,7 +178,6 @@ fn copy_preset_platform(
             stage.directory(),
             METADATA_FILE.as_ref(),
             &metadata,
-            false,
             &source.join(METADATA_FILE),
         )?;
     }
@@ -296,9 +297,7 @@ impl<'a> UnixCopy<'a> {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt as _;
 
-        if depth > MAX_COPY_DEPTH {
-            return Err(depth_error());
-        }
+        let initial_entries = self.budget.entries;
         let directory = rustix::fs::Dir::read_from(source)
             .map_err(|error| io_error("read source directory", source_path, error))?;
         for entry in directory {
@@ -311,9 +310,14 @@ impl<'a> UnixCopy<'a> {
             account_entry(self.budget)?;
             let name = OsStr::from_bytes(bytes);
             let path = source_path.join(name);
-            let mut components = source_components.to_vec();
-            components.push(name.to_os_string());
-            let mut resolved = self.resolve_source(components, &path)?;
+            let mut resolved = resolve_source_unix(
+                self.source_root,
+                source,
+                source_components,
+                name,
+                self.budget,
+                &path,
+            )?;
             let file_type = FileType::from_raw_mode(resolved.stat.st_mode);
             if root && name == OsStr::new(METADATA_FILE) {
                 if !file_type.is_file() {
@@ -328,12 +332,11 @@ impl<'a> UnixCopy<'a> {
                     self.budget,
                     u64::try_from(metadata.len()).unwrap_or(u64::MAX),
                 )?;
-                write_file_unix(destination, name, &metadata, false, &path)?;
+                write_file_unix(destination, name, &metadata, &path)?;
                 continue;
             }
             if file_type.is_dir() {
-                let next_depth = depth.checked_add(1).ok_or_else(depth_error)?;
-                if next_depth > MAX_COPY_DEPTH {
+                if depth == MAX_COPY_DEPTH {
                     return Err(depth_error());
                 }
                 let identity = unix_identity(&resolved.stat, &path)?;
@@ -353,19 +356,15 @@ impl<'a> UnixCopy<'a> {
                 )
                 .map(File::from)
                 .map_err(|error| io_error("open staged directory", &path, error))?;
-                let copy = self.copy_directory(
+                self.copy_directory(
                     &resolved.file,
                     &resolved.components,
                     &created,
                     &path,
-                    next_depth,
+                    depth + 1,
                     false,
-                );
+                )?;
                 self.ancestors.remove(&identity);
-                copy?;
-                created
-                    .sync_all()
-                    .map_err(|error| io_error("sync staged directory", &path, error))?;
             } else if file_type.is_file() {
                 copy_file_unix(
                     &mut resolved.file,
@@ -383,15 +382,13 @@ impl<'a> UnixCopy<'a> {
                 });
             }
         }
+        // The stage root is synced after adding any generated metadata.
+        if !root && self.budget.entries != initial_entries {
+            destination
+                .sync_all()
+                .map_err(|error| io_error("sync staged directory", source_path, error))?;
+        }
         Ok(())
-    }
-
-    fn resolve_source(
-        &mut self,
-        components: Vec<std::ffi::OsString>,
-        diagnostic_path: &Path,
-    ) -> Result<ResolvedSource> {
-        resolve_source_unix(self.source_root, components, self.budget, diagnostic_path)
     }
 }
 
@@ -406,32 +403,24 @@ struct ResolvedSource {
 #[cfg(unix)]
 fn resolve_source_unix(
     source_root: &File,
-    components: Vec<std::ffi::OsString>,
+    parent: &File,
+    parent_components: &[std::ffi::OsString],
+    child: &std::ffi::OsStr,
     budget: &mut CopyBudget,
     diagnostic_path: &Path,
 ) -> Result<ResolvedSource> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    use std::borrow::Cow;
     use std::collections::{BTreeSet, VecDeque};
 
-    let mut pending = VecDeque::from(components);
-    let mut resolved = Vec::new();
-    let mut directory = source_root
-        .try_clone()
-        .map_err(|error| io_error("clone source root", diagnostic_path, error))?;
+    let mut name = Cow::Borrowed(child);
+    let mut resolved = Cow::Borrowed(parent_components);
+    let mut directory = parent;
+    let mut nested;
+    let mut pending = VecDeque::new();
     let mut followed = BTreeSet::new();
-    let mut resolving_link_target = false;
     loop {
-        let name = pending
-            .pop_front()
-            .ok_or_else(|| PresetError::UnsafeEntry {
-                path: diagnostic_path.to_path_buf(),
-                reason: "symlink resolved to the preset root instead of a file or directory"
-                    .to_owned(),
-            })?;
-        if resolving_link_target {
-            account_entry(budget)?;
-        }
-        let stat = rustix::fs::statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW)
+        let stat = rustix::fs::statat(directory, &*name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|error| io_error("inspect source entry", diagnostic_path, error))?;
         let file_type = FileType::from_raw_mode(stat.st_mode);
         if file_type.is_symlink() {
@@ -441,60 +430,74 @@ fn resolve_source_unix(
                     reason: "symlink cycle cannot be materialized".to_owned(),
                 });
             }
-            let target = read_link_unix(&directory, &name, diagnostic_path)?;
-            let mut replacement = resolved.clone();
+            let target = read_link_unix(directory, &name, diagnostic_path)?;
+            let mut replacement = resolved.into_owned();
             apply_relative_target(&mut replacement, &target, diagnostic_path)?;
             replacement.extend(pending);
             if replacement.len() > MAX_COPY_DEPTH {
                 return Err(depth_error());
             }
             pending = replacement.into();
-            resolved.clear();
-            resolving_link_target = true;
-            directory = source_root
-                .try_clone()
-                .map_err(|error| io_error("clone source root", diagnostic_path, error))?;
-            continue;
-        }
-        if !file_type.is_dir() && !file_type.is_file() {
-            return Err(PresetError::UnsafeEntry {
-                path: diagnostic_path.to_path_buf(),
-                reason: "source entry resolves to a special file".to_owned(),
-            });
-        }
-        let flags = if file_type.is_dir() {
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+            resolved = Cow::Borrowed(&[]);
+            directory = source_root;
         } else {
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC
-        };
-        let opened = rustix::fs::openat(&directory, &name, flags, Mode::empty())
-            .map(File::from)
-            .map_err(|error| {
-                unsafe_entry(diagnostic_path, "source entry changed or is unsafe", error)
-            })?;
-        let opened_stat = rustix::fs::fstat(&opened)
-            .map_err(|error| io_error("inspect opened source entry", diagnostic_path, error))?;
-        if opened_stat.st_dev != stat.st_dev || opened_stat.st_ino != stat.st_ino {
-            return Err(PresetError::UnsafeEntry {
-                path: diagnostic_path.to_path_buf(),
-                reason: "source entry changed while it was resolved".to_owned(),
-            });
+            if !file_type.is_dir() && !file_type.is_file() {
+                return Err(PresetError::UnsafeEntry {
+                    path: diagnostic_path.to_path_buf(),
+                    reason: "source entry resolves to a special file".to_owned(),
+                });
+            }
+            let flags = if file_type.is_dir() {
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+            } else {
+                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC
+            };
+            let opened = rustix::fs::openat(directory, &*name, flags, Mode::empty())
+                .map(File::from)
+                .map_err(|error| {
+                    unsafe_entry(diagnostic_path, "source entry changed or is unsafe", error)
+                })?;
+            let opened_stat = rustix::fs::fstat(&opened)
+                .map_err(|error| io_error("inspect opened source entry", diagnostic_path, error))?;
+            if opened_stat.st_dev != stat.st_dev || opened_stat.st_ino != stat.st_ino {
+                return Err(PresetError::UnsafeEntry {
+                    path: diagnostic_path.to_path_buf(),
+                    reason: "source entry changed while it was resolved".to_owned(),
+                });
+            }
+            if file_type.is_dir() {
+                resolved.to_mut().push(name.into_owned());
+            }
+            if pending.is_empty() {
+                return Ok(ResolvedSource {
+                    file: opened,
+                    stat: opened_stat,
+                    components: if file_type.is_dir() {
+                        resolved.into_owned()
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+            if !file_type.is_dir() {
+                return Err(PresetError::UnsafeEntry {
+                    path: diagnostic_path.to_path_buf(),
+                    reason: "a symlink path component does not resolve to a directory".to_owned(),
+                });
+            }
+            nested = opened;
+            directory = &nested;
         }
-        resolved.push(name);
-        if pending.is_empty() {
-            return Ok(ResolvedSource {
-                file: opened,
-                stat: opened_stat,
-                components: resolved,
-            });
-        }
-        if !file_type.is_dir() {
-            return Err(PresetError::UnsafeEntry {
-                path: diagnostic_path.to_path_buf(),
-                reason: "a symlink path component does not resolve to a directory".to_owned(),
-            });
-        }
-        directory = opened;
+        name = Cow::Owned(
+            pending
+                .pop_front()
+                .ok_or_else(|| PresetError::UnsafeEntry {
+                    path: diagnostic_path.to_path_buf(),
+                    reason: "symlink resolved to the preset root instead of a file or directory"
+                        .to_owned(),
+                })?,
+        );
+        account_entry(budget)?;
     }
 }
 
@@ -608,16 +611,11 @@ fn write_file_unix(
     destination: &File,
     name: &std::ffi::OsStr,
     content: &[u8],
-    executable: bool,
     diagnostic_path: &Path,
 ) -> Result<()> {
     use rustix::fs::{Mode, OFlags};
 
-    let mode = if executable {
-        Mode::RUSR | Mode::WUSR | Mode::XUSR
-    } else {
-        Mode::RUSR | Mode::WUSR
-    };
+    let mode = Mode::RUSR | Mode::WUSR;
     let mut output = rustix::fs::openat(
         destination,
         name,
@@ -642,24 +640,9 @@ fn copy_exact_bounded(
     expected: u64,
     path: &Path,
 ) -> Result<()> {
-    let mut remaining = expected.saturating_add(1);
-    let mut copied = 0_u64;
-    let mut buffer = vec![0_u8; 64 * 1024].into_boxed_slice();
-    while remaining > 0 {
-        let limit = usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
-        let read = input
-            .read(&mut buffer[..limit])
-            .map_err(|error| io_error("read source file", path, error))?;
-        if read == 0 {
-            break;
-        }
-        output
-            .write_all(&buffer[..read])
-            .map_err(|error| io_error("write staged file", path, error))?;
-        let read = u64::try_from(read).expect("buffer length fits u64");
-        copied = copied.saturating_add(read);
-        remaining = remaining.saturating_sub(read);
-    }
+    // The copy budget bounds expected. Read one more byte to detect growth.
+    let copied = std::io::copy(&mut input.take(expected + 1), &mut output)
+        .map_err(|error| io_error("copy source file", path, error))?;
     if copied != expected {
         return Err(PresetError::UnsafeEntry {
             path: path.to_path_buf(),
@@ -897,9 +880,6 @@ fn copy_directory_portable(
     budget: &mut CopyBudget,
     name_override: Option<&str>,
 ) -> Result<()> {
-    if depth > MAX_COPY_DEPTH {
-        return Err(depth_error());
-    }
     let entries =
         fs::read_dir(source).map_err(|error| io_error("read source directory", source, error))?;
     for entry in entries {
@@ -928,8 +908,7 @@ fn copy_directory_portable(
         }
         let destination_path = destination.join(&name);
         if metadata.file_type().is_dir() {
-            let next_depth = depth.checked_add(1).ok_or_else(depth_error)?;
-            if next_depth > MAX_COPY_DEPTH {
+            if depth == MAX_COPY_DEPTH {
                 return Err(depth_error());
             }
             fs::create_dir(&destination_path)
@@ -937,7 +916,7 @@ fn copy_directory_portable(
             copy_directory_portable(
                 &source_path,
                 &destination_path,
-                next_depth,
+                depth + 1,
                 false,
                 budget,
                 name_override,
@@ -1024,5 +1003,23 @@ fn io_error(operation: &'static str, path: &Path, error: impl std::fmt::Display)
         operation,
         path: path.to_path_buf(),
         message: error.to_string(),
+    }
+}
+
+#[test]
+fn bounded_copy_rejects_both_growth_and_truncation() {
+    let input = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(input.path(), b"abcd").unwrap();
+    for expected in [3, 5] {
+        let mut file = input.reopen().unwrap();
+        assert!(matches!(
+            copy_exact_bounded(
+                &mut file,
+                &tempfile::tempfile().unwrap(),
+                expected,
+                input.path()
+            ),
+            Err(PresetError::UnsafeEntry { .. })
+        ));
     }
 }
