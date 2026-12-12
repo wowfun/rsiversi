@@ -14,6 +14,19 @@ fn invocation() -> SessionCommandInvocation {
 }
 
 #[test]
+fn request_equality_preserves_nested_argument_order_like_its_digest() {
+    let mut original = invocation();
+    original.arguments =
+        CommandArguments::new(serde_json::json!({"a":[{"one":1, "two":2}]})).unwrap();
+    let mut retry: SessionCommandInvocation =
+        serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
+    assert_eq!(original, retry);
+    retry.arguments = CommandArguments::new(serde_json::json!({"a":[{"two":2, "one":1}]})).unwrap();
+    assert_ne!(original.digest().unwrap(), retry.digest().unwrap());
+    assert_ne!(original, retry);
+}
+
+#[test]
 fn original_attribution_is_bounded_without_interpreting_plugin_metadata() {
     use rsi_agent_session_protocol::MessageAttribution;
     let mut value = MessageAttribution {

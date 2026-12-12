@@ -3,7 +3,7 @@
 use super::*;
 
 mod initial;
-use rsi_agent_composition_protocol::{ContinuationCommand, ContributionKind};
+use rsi_agent_composition_protocol::{ContinuationCommand, ContributionKind, SessionCommand};
 use rsi_agent_session_protocol::MessageDelivery;
 use rsi_agent_session_protocol::{
     ContinuationInput, ContinuationProvenance, ContinuationSource, DomainMutationSource,
@@ -41,13 +41,34 @@ impl CommandAuthorization {
         }
     }
 
-    pub(super) fn validate(
+    pub(super) fn same_binding(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ordinary, Self::Ordinary) => true,
+            (
+                Self::Continuation {
+                    lease: a,
+                    reservation: first,
+                },
+                Self::Continuation {
+                    lease: b,
+                    reservation: second,
+                },
+            ) => {
+                a.binding().domain == b.binding().domain
+                    && a.binding().owner == b.binding().owner
+                    && first == second
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn authorize(
         &self,
         kernel: &AgentKernel,
-        session: &PreparedResumeSession,
+        header: &SessionHeader,
+        composition: &AgentCompositionPin,
         invocation: &SessionCommandInvocation,
-    ) -> TurnResult<()> {
-        let (header, composition) = kernel.inner.resume_issuer.inspect(session)?;
+    ) -> TurnResult<Arc<dyn SessionCommand>> {
         let command = composition
             .contributions()
             .entries()
@@ -83,7 +104,20 @@ impl CommandAuthorization {
             Self::Ordinary => Err(TurnError::Invalid(
                 "internal command requires continuation dispatch".into(),
             )),
+        }?;
+        Ok(command.callback().clone())
+    }
+
+    pub(super) fn check_live(
+        &self,
+        kernel: &AgentKernel,
+        session: &PreparedResumeSession,
+    ) -> TurnResult<()> {
+        if let Self::Continuation { lease, reservation } = self {
+            let (header, composition) = kernel.inner.resume_issuer.inspect(session)?;
+            kernel.validate_continuation(lease, header, composition, reservation.is_some())?;
         }
+        Ok(())
     }
 
     pub(super) fn validate_updates(&self, updates: &[DomainStateUpdate]) -> TurnResult<()> {

@@ -26,6 +26,14 @@ publication, keeping the checked predecessor stable through commit and resident
 pin installation. An indeterminate publication stops admission until recovery;
 a proved commit wakes observers even when its original acknowledgement was lost.
 
+A pending Session command shares its immutable invocation and authority with
+the admitted callback. A second waiter with the same Session and request ID
+must match the complete command source, including argument order, revision
+and continuation binding. Compare only on a collision and outside admission
+locks. Resolve the command callback once from the pinned generation. Recheck
+revocable authority after waiting for admission and before commit. The
+canonical receipt remains authoritative after publication.
+
 Input claiming and model entry are separate. Kernel retains only the Fact
 coordinates and message counts of unprepared claims, including direct Turn text.
 `StepInputsPrepared` resolves every referenced coordinate against that set, clears

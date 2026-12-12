@@ -3,8 +3,7 @@
 use super::continuation::CommandAuthorization;
 use super::*;
 use rsi_agent_composition_protocol::{
-    CommandOutcomeOwner, ContributionKind, SessionCommandContext, SessionCommandRegistration,
-    ValidatedDomainProposal,
+    CommandOutcomeOwner, SessionCommand, SessionCommandContext, ValidatedDomainProposal,
 };
 use rsi_agent_composition_protocol::{Publication, PublicationReceipt};
 use rsi_agent_session_protocol::SessionCommandsView;
@@ -30,8 +29,24 @@ impl CommandRequests {
     }
 }
 
+struct CommandRequest {
+    callback: Arc<dyn SessionCommand>,
+    invocation: SessionCommandInvocation,
+    authorization: CommandAuthorization,
+}
+
+impl CommandRequest {
+    fn source(&self) -> DomainMutationSource {
+        self.authorization.source(self.invocation.clone())
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.invocation == other.invocation && self.authorization.same_binding(&other.authorization)
+    }
+}
+
 struct PendingCommand {
-    digest: String,
+    request: Arc<CommandRequest>,
     receiver: watch::Receiver<Option<CommandResult>>,
 }
 
@@ -233,10 +248,9 @@ impl SessionCommands for AgentKernel {
 
 struct CommandCandidate {
     session: PreparedResumeSession,
-    invocation: SessionCommandInvocation,
+    request: Arc<CommandRequest>,
     proposals: Vec<ValidatedDomainProposal>,
     inputs: Vec<rsi_agent_session_protocol::CommandMessage>,
-    authorization: CommandAuthorization,
 }
 
 struct PreparedCommandCommit {
@@ -256,12 +270,15 @@ impl AgentKernel {
         invocation: SessionCommandInvocation,
         authorization: CommandAuthorization,
     ) -> CommandResult {
-        let (header, _) = self.inner.resume_issuer.inspect(&session)?;
-        authorization.validate(self, &session, &invocation)?;
+        let (header, composition) = self.inner.resume_issuer.inspect(&session)?;
+        let callback = authorization.authorize(self, header, composition, &invocation)?;
         let key = (header.session_id().clone(), invocation.request_id.clone());
-        let source = authorization.source(invocation.clone());
-        let digest = source_digest(&source)?;
-        let mut receiver = {
+        let request = Arc::new(CommandRequest {
+            callback,
+            invocation,
+            authorization,
+        });
+        let (existing, mut receiver) = {
             // This is admission only; no user callback or Store I/O runs under either lock.
             let state = lock_state(&self.inner);
             if !state.accepting {
@@ -274,10 +291,7 @@ impl AgentKernel {
                 .lock()
                 .expect("command requests poisoned");
             if let Some(existing) = pending.get(&key) {
-                if existing.digest != digest {
-                    return Err(request_conflict(&invocation));
-                }
-                existing.receiver.clone()
+                (Some(existing.request.clone()), existing.receiver.clone())
             } else {
                 if pending.len() >= 64 {
                     return Err(TurnError::Capacity);
@@ -297,7 +311,7 @@ impl AgentKernel {
                 pending.insert(
                     key.clone(),
                     PendingCommand {
-                        digest,
+                        request: request.clone(),
                         receiver: receiver.clone(),
                     },
                 );
@@ -307,12 +321,11 @@ impl AgentKernel {
                     sender,
                 };
                 let kernel = self.clone();
+                let request = request.clone();
                 self.inner.tasks.spawn(async move {
-                    let result = std::panic::AssertUnwindSafe(kernel.execute_session_command(
-                        session,
-                        invocation,
-                        authorization,
-                    ))
+                    let result = std::panic::AssertUnwindSafe(
+                        kernel.execute_session_command(session, request),
+                    )
                     .catch_unwind()
                     .await
                     .unwrap_or_else(|_| {
@@ -321,9 +334,14 @@ impl AgentKernel {
                     guard.sender.send_replace(Some(result));
                     drop(guard);
                 });
-                receiver
+                (None, receiver)
             }
         };
+        if let Some(existing) = existing
+            && !existing.matches(&request)
+        {
+            return Err(request_conflict(&request.invocation));
+        }
         loop {
             if let Some(result) = receiver.borrow_and_update().clone() {
                 return result;
@@ -340,8 +358,7 @@ impl AgentKernel {
     async fn execute_session_command(
         &self,
         session: PreparedResumeSession,
-        invocation: SessionCommandInvocation,
-        authorization: CommandAuthorization,
+        request: Arc<CommandRequest>,
     ) -> CommandResult {
         let cancellation = self.inner.submission_admission.closed.child_token();
         let _cancel = cancellation.clone().drop_guard();
@@ -350,7 +367,7 @@ impl AgentKernel {
         let candidate = tokio::select! {
             biased;
             () = cancellation.cancelled() => return Err(TurnError::ShuttingDown),
-            result = tokio::time::timeout_at(deadline, self.prepare_session_command(session, invocation, authorization, cancellation.clone(), &mut outcome)) => {
+            result = tokio::time::timeout_at(deadline, self.prepare_session_command(session, request, cancellation.clone(), &mut outcome)) => {
                 result.map_err(|_| TurnError::Invalid("command preparation exceeded its deadline".into()))??
             }
         };
@@ -367,22 +384,26 @@ impl AgentKernel {
     async fn prepare_session_command(
         &self,
         session: PreparedResumeSession,
-        invocation: SessionCommandInvocation,
-        authorization: CommandAuthorization,
+        request: Arc<CommandRequest>,
         cancellation: CancellationToken,
         outcome: &mut CommandOutcomeOwner,
     ) -> TurnResult<std::result::Result<DomainMutationReceipt, PreparedCommandCommit>> {
+        let CommandRequest {
+            callback,
+            invocation,
+            authorization,
+        } = request.as_ref();
         let (header, composition) = self.inner.resume_issuer.inspect(&session)?;
         if let Some(receipt) = self
             .domain_request(header.session_id(), &invocation.request_id)
             .await?
         {
-            return matching_receipt(receipt, &authorization.source(invocation.clone())).map(Ok);
+            return matching_receipt(receipt, &request.source()).map(Ok);
         }
         if let CommandAuthorization::Continuation {
             lease,
             reservation: Some(_),
-        } = &authorization
+        } = authorization
         {
             self.inner.continuation_issuer.request_round(lease)?;
         }
@@ -408,22 +429,6 @@ impl AgentKernel {
                 .await?;
             }
         }
-        let callback: SessionCommandRegistration = composition
-            .contributions()
-            .entries()
-            .iter()
-            .find_map(|entry| match entry.kind() {
-                ContributionKind::Command(command) if entry.id() == &invocation.command => {
-                    Some(command.clone())
-                }
-                _ => None,
-            })
-            .ok_or_else(|| {
-                TurnError::Invalid(format!(
-                    "command {} is unavailable in this generation",
-                    invocation.command
-                ))
-            })?;
         let page = observation::read_domain_states_bounded(&self.inner, header.session_id(), None)
             .await
             .map_err(turn_store_error)?;
@@ -433,11 +438,11 @@ impl AgentKernel {
                 reservation: Some(_),
                 ..
             }
-        ) && check_revision(&invocation, page.durable_control_seq).is_err()
+        ) && check_revision(invocation, page.durable_control_seq).is_err()
         {
             return Err(TurnError::SessionBusy);
         }
-        check_revision(&invocation, page.durable_control_seq)?;
+        check_revision(invocation, page.durable_control_seq)?;
         composition
             .domains()
             .validate_complete_states(page.states.iter().map(|state| &state.snapshot))
@@ -454,7 +459,7 @@ impl AgentKernel {
                 ),
             }),
             request_id: invocation.request_id.clone(),
-            continuation_input: match &authorization {
+            continuation_input: match authorization {
                 CommandAuthorization::Continuation { reservation, .. } => reservation.clone(),
                 CommandAuthorization::Ordinary => None,
             },
@@ -470,7 +475,6 @@ impl AgentKernel {
                 .collect(),
         };
         let output = callback
-            .callback()
             .execute(&context, &invocation.arguments, cancellation)
             .await
             .map_err(|error| {
@@ -480,15 +484,14 @@ impl AgentKernel {
                 };
                 TurnError::Invalid(bounded_diagnostic(&message))
             })?;
-        self.stage_command_output(session, invocation, authorization, output, outcome)
+        self.stage_command_output(session, request, output, outcome)
             .await
     }
 
     async fn stage_command_output(
         &self,
         session: PreparedResumeSession,
-        invocation: SessionCommandInvocation,
-        authorization: CommandAuthorization,
+        request: Arc<CommandRequest>,
         mut output: rsi_agent_composition_protocol::SessionCommandOutput,
         outcome: &mut CommandOutcomeOwner,
     ) -> TurnResult<std::result::Result<DomainMutationReceipt, PreparedCommandCommit>> {
@@ -496,7 +499,7 @@ impl AgentKernel {
             return Err(TurnError::Invalid("command publication capacity".into()));
         }
         let inputs = match rsi_agent_composition_protocol::PreparedCommandInput::prepare(
-            &invocation,
+            &request.invocation,
             output.inputs,
         ) {
             Ok(inputs) => inputs
@@ -511,10 +514,9 @@ impl AgentKernel {
         let result = self
             .stage_session_command(CommandCandidate {
                 session,
-                invocation,
+                request,
                 proposals: output.domains,
                 inputs,
-                authorization,
             })
             .await;
         match result {
@@ -549,25 +551,19 @@ impl AgentKernel {
                 "command requires inputs or at most 64 typed domain replacements".into(),
             ));
         }
-        candidate
-            .authorization
-            .validate(self, &candidate.session, &candidate.invocation)?;
         let (header, composition) = self.inner.resume_issuer.inspect(&candidate.session)?;
         let session_id = header.session_id().clone();
         let admission = self.inner.submission_admission.acquire(&session_id).await?;
         candidate
+            .request
             .authorization
-            .validate(self, &candidate.session, &candidate.invocation)?;
+            .check_live(self, &candidate.session)?;
         self.fence_pending_terminal(&session_id).await?;
         if let Some(receipt) = self
-            .domain_request(&session_id, &candidate.invocation.request_id)
+            .domain_request(&session_id, &candidate.request.invocation.request_id)
             .await?
         {
-            return matching_receipt(
-                receipt,
-                &candidate.authorization.source(candidate.invocation.clone()),
-            )
-            .map(Ok);
+            return matching_receipt(receipt, &candidate.request.source()).map(Ok);
         }
         let page = observation::read_domain_states_bounded(&self.inner, &session_id, None)
             .await
@@ -575,14 +571,14 @@ impl AgentKernel {
         if let CommandAuthorization::Continuation {
             lease,
             reservation: Some(_),
-        } = &candidate.authorization
+        } = &candidate.request.authorization
             && (!self.automatic_turn_selected(lease)
                 || !self.automatic_session_idle(&session_id).await?
-                || check_revision(&candidate.invocation, page.durable_control_seq).is_err())
+                || check_revision(&candidate.request.invocation, page.durable_control_seq).is_err())
         {
             return Err(TurnError::SessionBusy);
         }
-        check_revision(&candidate.invocation, page.durable_control_seq)?;
+        check_revision(&candidate.request.invocation, page.durable_control_seq)?;
         candidate.proposals.sort_by(|a, b| {
             a.snapshot()
                 .identity()
@@ -601,10 +597,10 @@ impl AgentKernel {
                     .map_err(|error| TurnError::Invalid(error.to_string()))
             })
             .collect::<TurnResult<Vec<_>>>()?;
-        candidate.authorization.validate_updates(&updates)?;
+        candidate.request.authorization.validate_updates(&updates)?;
         let commit = DomainStateCommit::new_with_command_inputs(
-            Some(candidate.invocation.request_id.clone()),
-            candidate.authorization.source(candidate.invocation.clone()),
+            Some(candidate.request.invocation.request_id.clone()),
+            candidate.request.source(),
             updates,
             candidate.inputs.clone(),
         )
@@ -734,7 +730,7 @@ impl AgentKernel {
         if let CommandAuthorization::Continuation {
             lease,
             reservation: Some(input),
-        } = &candidate.authorization
+        } = &candidate.request.authorization
         {
             execution = self.inner.execution_messages.reserve(
                 &session_id,
@@ -747,7 +743,7 @@ impl AgentKernel {
                 round: input.round,
                 reserved_revision: receipt.commit().updates()[0].revision(),
                 provenance: rsi_agent_session_protocol::ContinuationProvenance::Command {
-                    request_id: candidate.invocation.request_id.clone(),
+                    request_id: candidate.request.invocation.request_id.clone(),
                 },
                 text_sha256: input.text_sha256(),
             };
@@ -837,9 +833,10 @@ impl AgentKernel {
         } = prepared;
         let session_id = append.session_id.clone();
         candidate
+            .request
             .authorization
-            .validate(self, &candidate.session, &candidate.invocation)?;
-        let _execution_admission = match &candidate.authorization {
+            .check_live(self, &candidate.session)?;
+        let _execution_admission = match &candidate.request.authorization {
             CommandAuthorization::Continuation {
                 lease,
                 reservation: Some(_),
@@ -851,7 +848,7 @@ impl AgentKernel {
             _ => None,
         };
         let reserves_round = matches!(
-            candidate.authorization,
+            candidate.request.authorization,
             CommandAuthorization::Continuation {
                 reservation: Some(_),
                 ..
@@ -882,18 +879,18 @@ impl AgentKernel {
             result.is_err() || reserves_round || !candidate.inputs.is_empty();
         if let Err(error) = result {
             match self
-                .domain_request(&session_id, &candidate.invocation.request_id)
+                .domain_request(&session_id, &candidate.request.invocation.request_id)
                 .await
             {
                 Ok(Some(stored)) => {
                     if stored != receipt {
-                        return Err(request_conflict(&candidate.invocation));
+                        return Err(request_conflict(&candidate.request.invocation));
                     }
                 }
                 Ok(None) => return Err(error),
                 Err(_) => {
                     return Err(TurnError::DomainOutcomeUnknown {
-                        request_id: candidate.invocation.request_id.to_string(),
+                        request_id: candidate.request.invocation.request_id.to_string(),
                     });
                 }
             }
@@ -920,7 +917,7 @@ impl AgentKernel {
         if let CommandAuthorization::Continuation {
             lease,
             reservation: Some(input),
-        } = &candidate.authorization
+        } = &candidate.request.authorization
         {
             self.inner.execution_messages.publish(execution);
             let revision = receipt.commit().updates()[0].revision();
@@ -935,7 +932,7 @@ impl AgentKernel {
                     round: input.round,
                     reserved_revision: revision,
                     provenance: rsi_agent_session_protocol::ContinuationProvenance::Command {
-                        request_id: candidate.invocation.request_id.clone(),
+                        request_id: candidate.request.invocation.request_id.clone(),
                     },
                     text_sha256: input.text_sha256(),
                 },
@@ -997,13 +994,6 @@ fn request_conflict(invocation: &SessionCommandInvocation) -> TurnError {
     TurnError::DomainRequestConflict {
         request_id: invocation.request_id.to_string(),
     }
-}
-
-fn source_digest(source: &DomainMutationSource) -> TurnResult<String> {
-    use sha2::Digest;
-    let bytes =
-        serde_json::to_vec(source).map_err(|error| TurnError::Invalid(error.to_string()))?;
-    Ok(format!("{:x}", sha2::Sha256::digest(bytes)))
 }
 
 fn matching_receipt(

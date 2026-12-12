@@ -181,6 +181,10 @@ messages omits the optional field. Each claim records its
 source Session, effect and message ordinal. Plugin metadata grants no Human
 input authority.
 
+A Session command retry must preserve the revision, command, request identity
+and the original argument value, including nested object key order. Equality
+of typed requests follows the same ordering as the invocation digest.
+
 Command-produced mailbox input carries `Command` provenance: its registered
 contribution identity, exact request identity, invocation digest and output
 ordinal. It is never classified as direct Human input. This serialized provenance

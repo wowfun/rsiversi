@@ -547,6 +547,17 @@ async fn identical_waiters_share_a_callback_and_disconnect_does_not_abandon_its_
             .prepare_retirement(std::slice::from_ref(&fixture.session_id)),
         Err(TurnError::Capacity)
     ));
+    let mut conflict = input.clone();
+    conflict.arguments = CommandArguments::new(serde_json::json!(false)).unwrap();
+    let session = fixture
+        .kernel
+        .prepare_resume(&fixture.session_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        fixture.kernel.execute(session, conflict).await,
+        Err(TurnError::DomainRequestConflict { .. })
+    ));
     let second = tokio::spawn({
         let kernel = fixture.kernel.clone();
         let session = kernel.prepare_resume(&fixture.session_id).await.unwrap();
@@ -566,6 +577,34 @@ async fn identical_waiters_share_a_callback_and_disconnect_does_not_abandon_its_
             .unwrap(),
         Some(receipt)
     );
+    fixture.stop().await;
+}
+
+#[tokio::test]
+async fn concurrent_retries_respect_nested_argument_order() {
+    let fixture = Fixture::start(Arc::new(MemoryStore::new()), true).await;
+    let mut input = fixture.invocation("ordered", true).await;
+    input.arguments = CommandArguments::new(serde_json::json!({"data": [{"a":1,"b":2}]})).unwrap();
+    let first = tokio::spawn({
+        let kernel = fixture.kernel.clone();
+        let session = kernel.prepare_resume(&fixture.session_id).await.unwrap();
+        let input = input.clone();
+        async move { kernel.execute(session, input).await }
+    });
+    fixture.callback.entered.acquire().await.unwrap().forget();
+    input.arguments = CommandArguments::new(serde_json::json!({"data": [{"b":2,"a":1}]})).unwrap();
+    let session = fixture
+        .kernel
+        .prepare_resume(&fixture.session_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        fixture.kernel.execute(session, input).await,
+        Err(TurnError::DomainRequestConflict { .. })
+    ));
+    fixture.callback.release.add_permits(1);
+    let _ = first.await.unwrap();
+    assert_eq!(fixture.callback.calls.load(Ordering::SeqCst), 1);
     fixture.stop().await;
 }
 

@@ -154,9 +154,32 @@ pub enum CommandRevision {
 }
 
 /// Closed command arguments, bounded before callback dispatch or durable retention.
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize)]
 #[serde(transparent)]
 pub struct CommandArguments(serde_json::Value);
+
+impl PartialEq for CommandArguments {
+    fn eq(&self, other: &Self) -> bool {
+        // Value compares maps without regard to the order bound by invocation digests.
+        fn ordered(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+            use serde_json::Value::{Array, Object};
+            match (a, b) {
+                (Object(a), Object(b)) => {
+                    a.len() == b.len()
+                        && a.iter()
+                            .zip(b)
+                            .all(|((ka, va), (kb, vb))| ka == kb && ordered(va, vb))
+                }
+                (Array(a), Array(b)) => {
+                    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| ordered(a, b))
+                }
+                _ => a == b,
+            }
+        }
+        ordered(&self.0, &other.0)
+    }
+}
+impl Eq for CommandArguments {}
 
 impl CommandArguments {
     /// Validates JSON structure and canonical bytes; null is an explicit value.
