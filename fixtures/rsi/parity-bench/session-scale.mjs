@@ -22,7 +22,7 @@ import {
   launchShell,
   seedReferenceCorpus,
 } from './shell-process.mjs';
-import { hydrateNativeDirectory, verifyFlatListOrder } from './flat-list-order.mjs';
+import { hydrateNativeDirectory, openNewestSession, verifyFlatListOrder } from './flat-list-order.mjs';
 import { instrumentBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -69,6 +69,8 @@ const WARM_TARGETS = [
   { sessionNum: 850, token: 'FTS_WARM_BODY_TOKEN_BETA_4' },
   { sessionNum: 950, token: 'FTS_WARM_BODY_TOKEN_BETA_5' },
 ];
+
+const listReply = 'Deterministic seed reply.';
 
 function buildFtsBodyMap() {
   const coldBySession = new Map(COLD_TARGETS.map(t => [t.sessionNum, t.token]));
@@ -119,7 +121,7 @@ async function startFastSeedModelServer(ftsRowsByNum) {
         return;
       }
 
-      let content = 'Deterministic seed reply.';
+      let content = listReply;
       const ftsMatch = /FTS_SEED_(\d{4})/.exec(prompt);
       if (ftsMatch) {
         const row = ftsRowsByNum.get(Number(ftsMatch[1]));
@@ -607,7 +609,6 @@ max_output_reserve_tokens = 16384
     await page.reload();
     await waitForWorkbench(page);
 
-    const newestKey = `session:conv-${pad5(LIST_COUNT)}`;
     const oldestKey = `session:conv-${pad5(1)}`;
     const toggleBtn = page.locator('[data-action="toggle-session-grouping"]');
     await toggleBtn.waitFor({ state: 'visible' });
@@ -619,6 +620,7 @@ max_output_reserve_tokens = 16384
     let ceremony = null;
 
     await hydrateNativeDirectory(page);
+    const newestKey = await openNewestSession(page, product, specs, listReply);
 
     if (ceremonyOnly) {
       await readBrowserCalls(page);
@@ -774,15 +776,13 @@ ${winAcpEnv}`,
     const workspace = await registerWorkspace(page, service.workspace);
 
     // Seed 1,000 real settled sessions with body-only search tokens (96-session waves, concurrency <= 6).
-    await seedNativeSessionsInPage(
-      page,
-      workspace.id,
-      ftsRows.map(row => ({ id: row.id, prompt: row.prompt })),
-      6,
-    );
+    const specs = ftsRows.map(({id, prompt}) => ({id, prompt}));
+    await seedNativeSessionsInPage(page, workspace.id, specs.slice(0, -5));
+    await seedNativeSessionsInPage(page, workspace.id, specs.slice(-5), 1);
 
     await page.reload();
     await waitForWorkbench(page);
+    await openNewestSession(page, product, ftsRows, ftsRows.at(-1).reply);
 
     const coldSamples = [];
     const warmSamples = [];
@@ -1075,14 +1075,9 @@ async function openReferenceDirectory(browser, link, sessions) {
   const page = await context.newPage();
   page.setDefaultTimeout(120_000);
   await page.goto(link, { waitUntil: 'domcontentloaded' });
-  const newestKey = 'session:' + sessions.at(-1).id;
-  await page.locator(`[data-row-key="${newestKey}"][aria-selected="true"]`).waitFor();
   await page.locator('[data-composer-input][contenteditable="true"]').waitFor();
-  assert.deepEqual(
-    await page.locator('[data-row-key^="session:"]').evaluateAll(rows => rows.map(row => row.dataset.rowKey)),
-    sessions.slice(-5).reverse().map(({id}) => 'session:' + id),
-    'The grouped reference directory must contain only the newest corpus rows',
-  );
+  const newest = sessions.at(-1);
+  const newestKey = await openNewestSession(page, product, sessions, newest.reply ?? newest.turns[0].reply);
   return {context, page, newestKey};
 }
 
@@ -1099,7 +1094,7 @@ async function runReferenceList3000() {
       title: `Session Corpus ${pad5(num)}`,
       createdAt: ts,
       updatedAt: ts + 50,
-      turns: [{ prompt: `Session Corpus ${pad5(num)}`, reply: 'Deterministic seed reply.' }],
+      turns: [{ prompt: `Session Corpus ${pad5(num)}`, reply: listReply }],
     };
   });
   seedReferenceCorpus(listHome, { cwd: workspace, sessions, writeProjectionCache: true });

@@ -2,9 +2,31 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
-import {hydrateNativeDirectory, verifyFlatListOrder} from './flat-list-order.mjs';
+import {hydrateNativeDirectory, openNewestSession, verifyFlatListOrder} from './flat-list-order.mjs';
 
 const {chromium} = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
+
+test('both grouped directories require the selected transcript and the same five rows', async t => {
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  const sessions = Array.from({length:6}, (_, id) => ({id}));
+  await page.setContent(sessions.slice(1).reverse().map(({id}) =>
+    `<button data-row-key="session:${id}">${id}</button>`).join('') + '<p>Welcome</p>');
+  await page.evaluate(() => {
+    document.querySelector('button').onclick = event => {
+      event.currentTarget.setAttribute('aria-current', 'page');
+      document.querySelector('p').textContent = 'Complete reply';
+    };
+  });
+  assert.equal(await openNewestSession(page, 'native', sessions, 'Complete  reply '), 'session:5');
+  await page.locator('button').first().evaluate(row => row.setAttribute('aria-selected', 'true'));
+  assert.equal(await openNewestSession(page, 'reference', sessions, 'Complete reply'), 'session:5');
+  await page.locator('button').last().evaluate(row => row.remove());
+  await assert.rejects(openNewestSession(page, 'native', sessions, 'Complete reply'), /newest corpus rows/);
+  page.setDefaultTimeout(300);
+  await assert.rejects(openNewestSession(page, 'reference', sessions, 'Complete'), /Timeout/);
+});
 
 test('directory preparation waits for public pages in grouped mode and rejects a failed read', async t => {
   const browser = await chromium.launch(launchBrowserOptions());

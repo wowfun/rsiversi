@@ -1,3 +1,20 @@
+import assert from 'node:assert/strict';
+
+export async function openNewestSession(page, mode, sessions, reply) {
+  const keys = sessions.slice(-5).reverse().map(({id}) => 'session:' + id);
+  const row = `[data-row-key="${keys[0]}"]`;
+  const native = mode === 'native';
+  if (native) await page.locator(row).click();
+  await page.locator(row + (native ? '[aria-current="page"]' : '[aria-selected="true"]')).waitFor();
+  await page.getByText(reply, {exact:true}).waitFor();
+  assert.deepEqual(
+    await page.locator('[data-row-key^="session:"]').evaluateAll(rows => rows.map(row => row.dataset.rowKey)),
+    keys,
+    `The grouped ${mode} directory must contain only the newest corpus rows`,
+  );
+  return keys[0];
+}
+
 // Load summaries without warming the measured flat list or moving focus into new rows.
 export async function hydrateNativeDirectory(page) {
   const toggle = page.locator('[data-action="toggle-session-grouping"]');
