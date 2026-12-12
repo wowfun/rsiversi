@@ -258,8 +258,9 @@ summaries in client memory in grouped workspace view before timing. Native
 preparation follows the directory's public page control, waits for each busy
 state to clear and fails on a reported read error. Each directory and search
 launch opens the newest seeded Session. The native runner selects its row.
-The reference runner sets the client selection preference because starting
-without a selection creates an extra blank Session. Both grouped views must
+The reference launcher adapter seeds only the client selection preference
+for the launch origin. Starting without a selection creates an extra blank
+Session. Both grouped views must
 show exactly the five newest rows in order, the current row selection and the
 full matching assistant reply before measuring. The search seeder settles the
 last five sessions sequentially to fix their recency order. Neither product activates

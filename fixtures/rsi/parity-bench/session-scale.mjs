@@ -20,6 +20,7 @@ import {
 import {
   configureReferenceWorkspace,
   launchShell,
+  referenceSelection,
   seedReferenceCorpus,
 } from './shell-process.mjs';
 import { hydrateNativeDirectory, measureSearch, openNewestSession, verifyFlatListOrder, openSearchMatch } from './session-scale-browser.mjs';
@@ -906,10 +907,7 @@ ${winAcpEnv}`,
 
 async function openReferenceDirectory(browser, link, sessions) {
   const context = await browser.newContext({
-    storageState: {cookies: [], origins: [{
-      origin: new URL(link).origin,
-      localStorage: [{name: 'dsh.sessions.current', value: JSON.stringify({sessionId: sessions.at(-1).id})}],
-    }]},
+    storageState: referenceSelection(link, sessions.at(-1).id),
     ignoreHTTPSErrors: true,
     locale: 'en',
     viewport: { width: 1440, height: 900 },

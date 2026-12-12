@@ -6,6 +6,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { constants as zlibConstants, zstdCompressSync } from 'node:zlib';
 
+export function referenceSelection(link, sessionId) {
+  return {
+    cookies: [],
+    origins: [{
+      origin: new URL(link).origin,
+      localStorage: [{ name: 'dsh.sessions.current', value: JSON.stringify({ sessionId }) }],
+    }],
+  };
+}
+
 export async function configureReferenceWorkspace(home, options = {}) {
   const lines = [
     '- id: workspace-controller',

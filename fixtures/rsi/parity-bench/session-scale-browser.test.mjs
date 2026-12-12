@@ -2,9 +2,20 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import test from 'node:test';
 import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
+import {referenceSelection} from './shell-process.mjs';
 import {hydrateNativeDirectory, measureSearch, openNewestSession, openSearchMatch, verifyFlatListOrder} from './session-scale-browser.mjs';
 
 const {chromium} = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
+
+test('reference selection retains only the origin and selected session', () => {
+  const state = referenceSelection('https://example.test:1234/start?redirect=other#private', 'newest');
+  assert.deepEqual(state.cookies, []);
+  assert.equal(state.origins.length, 1);
+  const [entry] = state.origins;
+  assert.equal(entry.origin, 'https://example.test:1234');
+  assert.equal(entry.localStorage.length, 1);
+  assert.deepEqual(JSON.parse(entry.localStorage[0].value), { sessionId: 'newest' });
+});
 
 test('both grouped directories require the selected transcript and the same five rows', async t => {
   const browser = await chromium.launch(launchBrowserOptions());
