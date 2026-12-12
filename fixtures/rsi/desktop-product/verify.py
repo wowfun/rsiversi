@@ -171,11 +171,11 @@ if secret:
     env['DEEPSEEK_API_KEY'] = secret
 if args.system_theme:
     env['GTK_THEME'] = 'Adwaita:dark' if args.system_theme == 'dark' else 'Adwaita'
-for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR'):
+for key in ('HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'):
     path = args.report / key.lower()
     path.mkdir(mode=0o700)
     env[key] = str(path.resolve())
-runtime_directory = tempfile.TemporaryDirectory(prefix='rsi-desktop-', dir='/tmp')
+runtime_directory = tempfile.TemporaryDirectory(prefix='rsi-desktop-')
 env['XDG_RUNTIME_DIR'] = runtime_directory.name
 if args.idle_memory or active_workspace:
     (Path(env['HOME']) / 'Documents').mkdir()
@@ -362,6 +362,8 @@ try:
             desktop_arguments = homes + ['--assets', str((foreign / 'assets').resolve())]
     phase = 'webdriver-startup'
     def ready():
+        if process.poll() is not None:
+            raise RuntimeError(f'WebDriver exited during startup: {process.returncode}')
         try:
             return call('GET', '/status')
         except (OSError, http.client.HTTPException):

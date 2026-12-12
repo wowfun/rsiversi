@@ -12,8 +12,10 @@ The provider must observe the two corpus prompts in order exactly once.
 Ancillary requests such as generated titles do not count as conversation turns.
 
 The Python fixtures require Python 3.11 or newer.
-The complete helper suite needs `PYTHONUTF8=1`, an absolute `RSI_TEST_NODE`
-executable, and permission to create symbolic links for its no-follow checks.
+Use `PYTHONUTF8=1` for the helper suite. Its no-follow check needs permission
+to create file symbolic links. Tests use platform-native paths and start
+the simulated Host and driver with the running Python interpreter. They
+need neither a live model nor a native WebView installation.
 `python3 -m unittest discover -s fixtures/rsi/desktop-product -p 'test_*.py'`
 checks readiness-before-input, no replay after ambiguous native input, and cleanup.
 With the Web fixture's Playwright packages and engines installed,
@@ -113,6 +115,9 @@ native cleanup logs are evidence.
 Teardown attempts every owned process, stream and temporary-directory cleanup
 even if another cleanup fails. Cleanup diagnostics attach to an active primary
 failure; without one, cleanup failures make the run fail after all phases finish.
+The WebKit runtime uses a private directory under the system temporary root.
+If the driver exits before readiness, startup reports its exit immediately
+and cleans up the companion Host.
 Failures record their startup/product phase and child exit codes, and print at
 most 64 KiB from the daemon and WebDriver logs after replacing the exact live key.
 The final sweep redacts decoded JSON strings and literal or JSON-escaped key

@@ -75,4 +75,4 @@ class ArtifactTest(unittest.TestCase):
             (root / 'receipt.json').write_text(json.dumps(receipt))
             report = native_artifacts(root / 'rsi-desktop', root / 'assets')
             self.assertEqual(report['web']['bytes'], 13)
-            self.assertTrue(report['web']['path'].endswith('document/index.html'))
+            self.assertEqual(Path(report['web']['path']), (root / 'assets/document/index.html').resolve())
