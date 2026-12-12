@@ -31,7 +31,8 @@ Advance the Agent Store to schema 64 with a hybrid layout inside
    (`sessions/<shard>/<sha256(session_id)>.log.zst`): Frame 0 stores the
    immutable `SessionHeader`; live intra-turn steps stage small records in a
    crash-safe compressed `tail_frame` inside SQLite WAL and seal multi-record
-   checksummed Zstandard frames (`~32 KiB` uncompressed, or on Store close) into
+   checksummed Zstandard frames (around `32 KiB` uncompressed, or during
+   explicit compaction and targeted purge) into
    `.log.zst`, syncing file data and newly created shard directories before
    publishing byte watermarks in SQLite and reconciling uncommitted suffixes via
    transaction rollback and `sessions/staging` on exclusive reopen.
@@ -41,12 +42,18 @@ Advance the Agent Store to schema 64 with a hybrid layout inside
    and checkpoint files tracked in `pending_file_reclamations` behind a synced
    catalog transition and reader snapshot epoch fence.
 3. **Slim `512 B`-page WAL SQLite catalog** (`sessions.sqlite3` with
-   `PRAGMA synchronous = NORMAL` during live steps and explicit tail-seal + WAL
-   truncate barriers on close and maintenance): Retains cross-session
+   `PRAGMA synchronous = NORMAL` during live steps and a WAL truncate
+   barrier on close and maintenance): Retains cross-session
    ordering/activity scalars, active scheduling state, domain heads, bounded compressed `session_index`
    metadata spilling immutable historical prefixes into `session_index_pages`,
    reference/purge tombstones and CAS metadata, eliminating per-fact/per-control
    SQLite B-tree tables and empty root-page bloat.
+
+The WAL checkpoint covers each committed inline tail. Closing preserves those
+tails so that shutdown work follows pending writes and retirements. Recompressing
+all tails on exit would read every Session index, sync potentially thousands of
+small log files and prevent subsequent appends from sharing the open frame.
+Explicit compaction owns the extra work and the choice to reclaim free pages.
 
 The scheduler needs a per-root ordering distinct from the mailbox's queue slot
 when a completion or program notice is promoted. Keeping that cursor on its

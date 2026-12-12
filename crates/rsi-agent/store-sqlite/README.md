@@ -84,7 +84,7 @@ generation-numbered single-frame Context checkpoints
 WAL SQLite catalog (`sessions.sqlite3`, 5 tables totaling `18` columns under
 `PRAGMA table_list`, keeping `sessions.sqlite3` + `history.sqlite3` at `38`
 total columns, using `PRAGMA synchronous = NORMAL` during live steps with
-explicit tail-seal and `PRAGMA wal_checkpoint(TRUNCATE)` barriers on close and
+an explicit `PRAGMA wal_checkpoint(TRUNCATE)` barrier on close and
 maintenance). Frame 0 of each Session log stores the immutable `SessionHeader`
 as one JSON line. Each subsequent frame contains newline-terminated compact JSON
 records. Event range reads and ordinary appends project the log state without
@@ -125,21 +125,14 @@ tail-seal batches (`<= 4,096` sessions per batch) stage one newline-delimited
 `batch.intent`, write and sync `.log.zst` files concurrently through retained
 relative handles shared by all sessions in each shard. At most 16 execution lanes
 write disjoint slices of the batch, including the caller. They then sync deduplicated
-shard directories concurrently before SQLite commit. Clean Store drop seals open
-`tail_frame`s at or above the `4 KiB` raw dictionary-compression threshold into
-level-12 dictionary-compressed `.log.zst` segments while keeping sub-`4 KiB`
-plain-Zstandard `tail_frame`s inline in `sessions.log_blob` (avoiding zero-gain
-tiny `.log.zst` file proliferation and shutdown fsync amplification), whereas
-explicit `compact` and target `purge` seal open `tail_frame`s of any size.
-Aborted transactions and exclusive
-reopen reconcile both intent formats from `sessions/staging`. On clean Store drop on Unix after
-`PRAGMA incremental_vacuum`, `PRAGMA wal_checkpoint(TRUNCATE)`, and closing all
-SQLite connections while still holding the exclusive OS writer lease, if
-`sessions.sqlite3` is a regular file of at most `256 KiB` with no WAL present
-and its allocated filesystem blocks exceed the 4 KiB-rounded ceiling for its
-logical length (e.g., `ext4` delayed-preallocation overshoot), the Store rewrites
-the exact closed bytes via a private `0o600` sibling file (`sync_all` + atomic
-`rename`) so excess blocks are released without altering SQLite pages or rowids.
+shard directories concurrently before SQLite commit. The committed `tail_frame`
+in `sessions.log_blob` remains authoritative across close, backup and reopen,
+including when it uses the compression dictionary. Clean shutdown retires
+superseded files and checkpoints the WAL without scanning or sealing Session
+logs, vacuuming the catalog or replacing its file. Explicit `compact` seals
+all open tails and vacuums the catalog. Target `purge` seals only the selected
+tails. Aborted transactions and exclusive reopen reconcile both intent formats
+from `sessions/staging`.
 Unix log and checkpoint creation writes through the exclusively created file
 descriptor. Store checks of an open file and its named regular entry compare
 their device and inode on Unix.

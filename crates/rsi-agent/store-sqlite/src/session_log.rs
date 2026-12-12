@@ -2091,14 +2091,13 @@ pub(super) fn append_records_to_state(
 fn prepare_seal_one_session_in_tx(
     tx: &Connection,
     session_id: &SessionId,
-    min_raw_bytes: usize,
 ) -> Result<Option<PendingLogWrite>> {
     let mut state = match load_any_session_log_state(tx, session_id) {
         Ok(state) => state,
         Err(StoreError::NotFound(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    if state.tail_frame.is_none() || (state.index.tail.raw_len as usize) < min_raw_bytes {
+    if state.tail_frame.is_none() {
         return Ok(None);
     }
     let pending_write = append_records_to_state(tx, session_id, &mut state, Vec::new(), true)?;
@@ -2126,7 +2125,7 @@ fn seal_one_session_in_tx(
     session_id: &SessionId,
     journal: &mut LogRollbackJournal,
 ) -> Result<bool> {
-    let Some(write) = prepare_seal_one_session_in_tx(tx, session_id, 1)? else {
+    let Some(write) = prepare_seal_one_session_in_tx(tx, session_id)? else {
         return Ok(false);
     };
     write.flush_to_disk(root, journal)?;
@@ -2136,28 +2135,13 @@ fn seal_one_session_in_tx(
 /// Seals every session's unsealed `tail_frame` into its `.log.zst` file in bounded keyset batches
 /// before compaction, coalescing staging intents and syncing files/shards concurrently.
 pub(super) fn seal_all_open_tails(connection: &mut Connection, root: &Path) -> Result<usize> {
-    seal_all_open_tails_with_limit(connection, root, SEAL_BATCH_LIMIT, 1)
-}
-
-/// Seals open `tail_frame`s at or above the dictionary-compression threshold (`>= 4 KiB` raw)
-/// during clean Store drop, leaving sub-`4 KiB` plain-Zstandard tails inline in `sessions.log_blob`.
-pub(super) fn seal_dictionary_eligible_open_tails(
-    connection: &mut Connection,
-    root: &Path,
-) -> Result<usize> {
-    seal_all_open_tails_with_limit(
-        connection,
-        root,
-        SEAL_BATCH_LIMIT,
-        SESSION_LOG_DICT_MIN_RAW_BYTES,
-    )
+    seal_all_open_tails_with_limit(connection, root, SEAL_BATCH_LIMIT)
 }
 
 pub(super) fn seal_all_open_tails_with_limit(
     connection: &mut Connection,
     root: &Path,
     batch_limit: usize,
-    min_raw_bytes: usize,
 ) -> Result<usize> {
     let mut total_sealed = 0_usize;
     let mut after = String::new();
@@ -2210,7 +2194,7 @@ pub(super) fn seal_all_open_tails_with_limit(
         let mut pending_writes = Vec::with_capacity(batch_ids.len());
         let mut batch_sealed = 0_usize;
         for session_id in &batch_ids {
-            if let Some(write) = prepare_seal_one_session_in_tx(&tx, session_id, min_raw_bytes)? {
+            if let Some(write) = prepare_seal_one_session_in_tx(&tx, session_id)? {
                 batch_sealed += 1;
                 pending_writes.push(write);
             }

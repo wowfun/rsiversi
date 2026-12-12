@@ -935,8 +935,8 @@ async fn corrupt_segment_extents_fail_before_allocation_and_model_append_decodes
     ));
     drop(store);
 
-    // R10: Tamper `segments[0].raw_len` and `byte_len` to `u32::MAX` — both live read and offline
-    // `SqliteStore::verify` return `StoreError::Corrupt` immediately without allocating `u32::MAX`!
+    // Seal a real segment before corrupting its extents. Both readers must reject it before allocation.
+    SqliteStore::compact(root.path()).unwrap();
     {
         let conn = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         log_tamper::mutate_index(&conn, &id, |idx| {
@@ -970,7 +970,7 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
     let turn = TurnId::new("turn-batch-1").unwrap();
 
     // 1. Seed one session that already has a committed `.log.zst` (large isolated record)
-    //    and one session whose 1-fact tail remains in SQLite (`log_bytes == 0`) until close.
+    //    and one session whose 1-fact tail remains in SQLite (`log_bytes == 0`).
     let committed_len = {
         let store = SqliteStore::open(root.path()).unwrap();
         let header_sealed = test_header(id_sealed.as_str());
@@ -1100,7 +1100,7 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
         let multi_path = multi_root.path().to_path_buf();
         let sealed = store
             .with_writer(move |db| {
-                crate::session_log::seal_all_open_tails_with_limit(db, &multi_path, 128, 1)
+                crate::session_log::seal_all_open_tails_with_limit(db, &multi_path, 128)
             })
             .await
             .unwrap();
@@ -1157,4 +1157,60 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
             .unwrap();
         assert_eq!(page.facts.len(), 1);
     }
+}
+
+#[tokio::test]
+async fn close_leaves_dictionary_tails_inline_without_reading_session_rows() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let root = private_tempdir();
+    let id = SessionId::new("inline-dictionary-tail").unwrap();
+    let log = session_log_path(root.path(), &id);
+    let store = SqliteStore::open(root.path()).unwrap();
+    let tool_result = large_tool_result_fact(2, &TurnId::new("turn-1").unwrap(), "effect", 8192);
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 0,
+            header: Some(test_header(id.as_str())),
+            facts: vec![test_fact(1).into(), tool_result.clone().into()],
+        })
+        .await
+        .unwrap();
+    assert!(!log.exists());
+    let read = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = read.clone();
+    store
+        .test_catalog()
+        .writer
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Read {
+                    table_name: "sessions",
+                    ..
+                }
+            ) {
+                observed.store(true, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    drop(store);
+    assert!(!read.load(Ordering::Relaxed));
+    assert!(!log.exists());
+    SqliteStore::verify(root.path()).unwrap();
+    {
+        let store = SqliteStore::open(root.path()).unwrap();
+        let page = store.read_facts(&id, 0, 10, 64 * 1024).await.unwrap();
+        assert_eq!(page.facts.len(), 2);
+        assert_eq!(page.facts[1].body(), tool_result.body());
+    }
+    assert!(!log.exists());
+    SqliteStore::compact(root.path()).unwrap();
+    assert!(log.is_file());
+    SqliteStore::verify(root.path()).unwrap();
 }

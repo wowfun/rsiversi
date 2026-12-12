@@ -522,86 +522,18 @@ impl Drop for StoreInner {
         let Some(database) = self.connections.get_mut() else {
             return;
         };
-        if let Ok(mut readers) = database.readers.lock() {
+        if let Ok(readers) = database.readers.get_mut() {
             readers.clear();
         }
-        if let Ok(mut val_reader) = database.validation_reader.lock() {
-            drop(val_reader.take());
+        if let Ok(reader) = database.validation_reader.get_mut() {
+            drop(reader.take());
         }
-        if let Ok(mut guard) = database.writer.lock()
-            && let Some(mut writer) = guard.take()
+        if !std::thread::panicking()
+            && let Ok(Some(writer)) = database.writer.get_mut()
+            && writer.is_autocommit()
         {
-            if !std::thread::panicking() && writer.is_autocommit() {
-                let sealed =
-                    session_log::seal_dictionary_eligible_open_tails(&mut writer, &self.root)
-                        .unwrap_or(0);
-                let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
-                let drained = session_log::drain_null_operation_reclamations(&writer, &self.root)
-                    .unwrap_or(0);
-                if sealed > 0 || drained > 0 || writer.total_changes() > 0 {
-                    let has_pending_retirements = writer
-                        .query_row(
-                            "SELECT EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'po:' AND json_extract(payload, '$.c') = 0)
-                                 OR EXISTS(SELECT 1 FROM store_records WHERE substr(record_key, 1, 3) = 'cd:' AND json_extract(payload, '$.st') = 'deleting')
-                                 OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'fr:' AND record_key < 'fr;')",
-                            [],
-                            |row| row.get::<_, bool>(0),
-                        )
-                        .unwrap_or(true);
-                    if !has_pending_retirements
-                        && let Ok(mut stmt) = writer.prepare("PRAGMA incremental_vacuum")
-                        && let Ok(mut rows) = stmt.query([])
-                    {
-                        while let Ok(Some(_)) = rows.next() {}
-                    }
-                }
-                let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
-            }
-            drop(writer);
-            #[cfg(unix)]
-            if !std::thread::panicking() {
-                use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-                let db_path = self.root.join("sessions.sqlite3");
-                let wal_path = self.root.join("sessions.sqlite3-wal");
-                if !wal_path.exists()
-                    && let Ok(meta) = fs::symlink_metadata(&db_path)
-                    && meta.file_type().is_file()
-                {
-                    let len = meta.len();
-                    let rounded = len.saturating_add(4095) & !4095;
-                    if len > 0
-                        && len <= 256 * 1024
-                        && meta.blocks().saturating_mul(512) > rounded
-                        && let Ok(bytes) = fs::read(&db_path)
-                        && bytes.len() as u64 == len
-                    {
-                        let tmp_path = self.root.join(format!(
-                            "sessions.sqlite3.compact.{}",
-                            TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-                        ));
-                        let written = OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .mode(0o600)
-                            .open(&tmp_path)
-                            .and_then(|mut file| {
-                                file.write_all(&bytes)?;
-                                file.sync_all()
-                            });
-                        if written.is_ok() {
-                            if fs::rename(&tmp_path, &db_path).is_ok() {
-                                if let Ok(dir) = File::open(&*self.root) {
-                                    let _ = dir.sync_all();
-                                }
-                            } else {
-                                let _ = fs::remove_file(&tmp_path);
-                            }
-                        } else {
-                            let _ = fs::remove_file(&tmp_path);
-                        }
-                    }
-                }
-            }
+            let _ = session_log::drain_null_operation_reclamations(writer, &self.root);
+            let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
         }
     }
 }
