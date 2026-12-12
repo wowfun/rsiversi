@@ -8,6 +8,19 @@ from shell_visual import capture_matrix, compare
 
 
 class VisualGateTest(unittest.TestCase):
+    def test_redacted_link_cannot_create_a_visual_pass(self):
+        view = {"id": "test", "viewport": {"width": 100, "height": 1},
+                "density": 1, "masks": [], "dialogs": [[0, 0, 100, 1]], "workspace": "fixture"}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for product in ("native", "reference"):
+                (root / product).mkdir()
+                Image.new("RGB", (100, 1)).save(root / product / "test.png")
+            result = compare(root, view, {**view, "redactions": [[5, 0, 11, 1]]})
+            self.assertEqual((result["compared"], result["masked"], result["redacted"]), (100, 0, 6))
+            self.assertEqual((result["minimum_ratio"], result["ratio"]), (0, 0.06))
+            self.assertFalse(result["passed"])
+
     def test_complete_matrix_requires_unique_views_matching_the_actual_configuration(self):
         views = [
             {"id": f"{locale}-{w}x{h}-{density}x-{theme}", "locale": locale,

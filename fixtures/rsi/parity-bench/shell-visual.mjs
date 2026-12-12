@@ -10,6 +10,9 @@ const { chromium } = createRequire(new URL('../web-product/package.json', import
 const [product, home, reference, binary, assets, output, surface = 'blank'] = process.argv.slice(2);
 const native = product === 'native';
 const preset = surface === 'agent-presets' || surface === 'preset-source';
+const pairing = surface === 'remote-pairing';
+const settings = surface === 'settings' || preset || pairing;
+const plugins = ['plugins', 'discover', 'connectors'].includes(surface);
 if (!native) await configureReferenceWorkspace(home);
 const shell = launchShell({ product, home, reference, binary, assets });
 
@@ -24,13 +27,39 @@ function pixelRects(locator) {
   }));
 }
 
+async function openPlugins(page) {
+  if (native) {
+    await page.locator('[data-action="open-plugins"]').click();
+    await page.locator('#rsi-plugins-installed [data-settings-page="shell"]').waitFor();
+    if (surface === 'plugins') return;
+    await page.locator(`[data-plugin-tab="${surface}"]`).click();
+    const panel = page.locator('#rsi-plugins-' + surface);
+    if (surface === 'discover') await panel.getByRole('heading', {name:/^(No plugin sources yet|尚未添加插件源)$/}).waitFor();
+    else await panel.getByText(/Add an HTTP server with OAuth|请先在 MCP 设置中添加/).waitFor();
+    return;
+  }
+  await page.getByRole('button', {name:/^(Plugins|插件)$/}).click();
+  await page.getByRole('heading', {name:/^(Built-in plugin settings|内置插件配置)$/}).waitFor();
+  if (surface === 'plugins') return;
+  const discover = surface === 'discover';
+  const tab = page.getByRole('tab', {name:discover ? /^(Discover|发现)$/ : /^(Connectors|连接器)$/});
+  if (!await tab.count()) {
+    await page.getByRole('switch', {
+      name:discover ? /Custom plugin indexes|插件索引/ : /Connectors|连接器/,
+    }).click();
+  }
+  await tab.click();
+  if (discover) await page.getByText(/^(No plugin indexes yet|还没有插件索引)$/).waitFor();
+  else await page.getByRole('heading', {name:/^(Custom MCP servers|自定义 MCP 服务器)$/}).waitFor();
+}
+
 let browser;
 let failure;
 try {
   const ticket = await shell.ticket;
   browser = await chromium.launch(launchBrowserOptions());
   const views = [];
-  let cookies;
+  let storageState;
   let workbench;
   for (const locale of ['en', 'zh-CN']) {
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -41,15 +70,10 @@ try {
         try {
           const context = await browser.newContext({
             locale, viewport, deviceScaleFactor: density, isMobile: compact, hasTouch: compact,
-            colorScheme: 'light', reducedMotion: 'reduce',
+            colorScheme: 'light', reducedMotion: 'reduce', storageState,
           });
           page = await context.newPage();
-          if (cookies) await context.addCookies(cookies);
           const {composer, workspace} = await openIdleWorkbench(page, workbench ?? ticket, native, !views.length);
-          if (native && !cookies) {
-            cookies = await context.cookies();
-            workbench = page.url();
-          }
           const language = await page.locator('html').getAttribute('lang');
           assert.equal(language.split('-')[0], locale.split('-')[0]);
           if (locale === 'zh-CN' && !views.some(view => view.locale === locale)) {
@@ -71,7 +95,7 @@ try {
           }
           let overlay;
           let sourceTrigger;
-          if (compact && (preset || ['settings', 'sidebar-more', 'schedule'].includes(surface))) {
+          if (compact && (settings || plugins || ['sidebar-more', 'schedule'].includes(surface))) {
             const toggle = native ? page.locator('[data-action="toggle-navigation"]:visible')
               : page.getByRole('button', {name: locale === 'en' ? 'Open sidebar' : '打开侧边栏', exact:true});
             await toggle.click();
@@ -80,7 +104,9 @@ try {
             await page.keyboard.press('Control+/');
             overlay = page.getByRole('dialog', { name: /shortcuts|快捷键/i });
             await overlay.waitFor();
-          } else if (surface === 'settings' || preset) {
+          } else if (plugins) {
+            await openPlugins(page);
+          } else if (settings) {
             if (native) {
               await page.locator('[data-action="open-settings"]').click();
             } else {
@@ -89,7 +115,15 @@ try {
             }
             overlay = page.getByRole('dialog', {name:/^(Settings|设置中心|设置)$/});
             await overlay.getByRole('button', {name:/^(Close|关闭)$/}).waitFor();
-            if (preset) {
+            if (pairing) {
+              await overlay.getByRole(native ? 'tab' : 'button', {name:/^(Remote connections?|远程连接)$/}).click();
+              if (native) await overlay.locator('.rsi-remote fieldset:visible li').first().waitFor();
+              else {
+                const devices = overlay.getByRole('list', {name:/^(Devices|设备列表)$/});
+                await devices.getByText(/^(This device|当前设备)$/).waitFor();
+                assert.equal(await devices.getByRole('listitem').count(), 1, 'Each view must use the same reference owner');
+              }
+            } else if (preset) {
               await overlay.getByText(locale === 'en' ? 'Agent presets' : 'Agent 预设', {exact:true}).click();
               const standard = overlay.getByRole('button', {name:/^(View configuration|查看配置).*?(standard|标准模式)/i});
               await standard.waitFor();
@@ -136,8 +170,11 @@ try {
             const masks = await pixelRects(brand);
             const dialogs = overlay ? await pixelRects(overlay) : [];
             const id = `${name}-${theme}`;
-            await page.screenshot({ path: join(output, id + '.png'), animations: 'disabled' });
-            views.push({ id, locale, language, viewport, density, theme, masks, dialogs, workspace });
+            const link = pairing && !native ? overlay.locator('code') : null;
+            const redactions = link ? await pixelRects(link) : [];
+            if (link) assert.equal(redactions.length, 1);
+            await page.screenshot({path:join(output, id + '.png'), animations:'disabled', mask:link ? [link] : []});
+            views.push({ id, locale, language, viewport, density, theme, masks, dialogs, redactions, workspace });
           }
           if (sourceTrigger) {
             await page.keyboard.press('Escape');
@@ -146,8 +183,19 @@ try {
               if (document.activeElement !== button) throw new Error('Source viewer lost keyboard focus');
             });
           }
+          if (!storageState) {
+            storageState = pairing ? await context.storageState({indexedDB:true})
+              : {cookies:await context.cookies(), origins:[]};
+            for (const entry of storageState.origins) entry.localStorage = [];
+            const {origin, pathname} = new URL(page.url());
+            workbench = origin + pathname;
+          }
           await context.close();
         } catch (error) {
+          if (pairing) {
+            const line = error.stack?.match(/shell-visual.mjs:(\d+)/)?.[1];
+            throw Error(`${product} ${name} pairing capture failed at ${line} (${error.name})`);
+          }
           if (page && !page.isClosed()) {
             await page.screenshot({path:join(output, name + '-failure.png'), timeout:5000}).catch(() => {});
           }

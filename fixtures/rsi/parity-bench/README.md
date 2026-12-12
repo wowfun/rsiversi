@@ -32,6 +32,24 @@ The `--shell-visual schedule` capture opens the reminder workspace through the
 sidebar and waits for its search field and settled catalog content in each
 product. The full 16-view matrix includes this surface.
 
+The same matrix covers `plugins`, `discover`, `connectors` and
+`remote-pairing`. Start each surface with a fresh Home. Open the installed
+inventory and enable the appropriate optional tab on the reference only
+when needed. Compare the first usable view, including differences in which
+catalog entries and controls ship. Capture Discover before starting source
+setup. No package is installed or account linked.
+
+For pairing, open the owner's settings before creating any invitation.
+Reuse the first authenticated browser's cookies and IndexedDB profile in
+memory across viewport changes on both sides. Require a single current
+reference device so a new context cannot add a signed-out row to every
+subsequent capture. Local storage stays fresh for locale and theme selection.
+The reference renders a private access link even on a loopback listener.
+Cover the link inside the browser before capture and omit failure screenshots
+and page details for this surface. Redacted pixels remain in the denominator
+and count as changed for the gate. Report their count and the lower bound
+separately. An interval spanning 5% cannot establish a pass.
+
 The credential workload runs both shipped matchers synchronously inside one
 browser document on the same deterministic 5,000 messages. Before timing it
 compares every match offset and display string. The reported median uses

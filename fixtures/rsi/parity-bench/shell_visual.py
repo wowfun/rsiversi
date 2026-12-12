@@ -29,12 +29,21 @@ def compare(root, native, reference):
             mask.paste(255, tuple(rect))
     red, green, blue = ImageChops.difference(*images).split()
     difference = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    redactions = [rect for view in (native, reference) for rect in view.get("redactions", [])]
+    if redactions:
+        compared = mask.histogram()[255]
+        for rect in redactions:
+            mask.paste(0, tuple(rect))
     histogram = difference.histogram(mask)
-    changed = sum(histogram[1:])
-    compared = sum(histogram)
+    visible = sum(histogram)
+    if not redactions:
+        compared = visible
+    redacted = compared - visible
+    changed = compared - histogram[0]
     return {"id": native["id"], "compared": compared, "changed": changed,
             "workspace": {"native": native["workspace"], "reference": reference["workspace"]},
             "masked": size[0] * size[1] - compared, "ratio": changed / compared,
+            "redacted": redacted, "minimum_ratio": (changed - redacted) / compared,
             "passed": changed * 20 <= compared}
 
 

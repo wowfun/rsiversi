@@ -106,6 +106,13 @@ class SuiteTest(unittest.TestCase):
         self.assertIn("preset-source", report["missing_surfaces"])
         self.assertFalse(report["passed"])
 
+    def test_plugin_tabs_and_owner_pairing_are_measured_independently(self):
+        report = run_all(complete_case, None)
+        for surface in ("plugins", "discover", "connectors", "remote-pairing"):
+            self.assertIn(surface, REQUIRED_SURFACES)
+            self.assertNotIn(surface, report["missing_surfaces"])
+            self.assertEqual(report["results"]["visual-" + surface]["status"], "passed")
+
     def test_failed_child_does_not_discard_other_results(self):
         def slow(_name, _captures):
             return paired_timing({"native": [1] * 7, "reference": [9] * 7}, 7, 10)
