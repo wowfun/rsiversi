@@ -583,9 +583,7 @@ impl TurnService for AgentKernel {
         command: rsi_agent_session_protocol::ContributionId,
         input: serde_json::Value,
     ) -> TurnResult<rsi_agent_turn_protocol::DomainMutationReceipt> {
-        use rsi_agent_session_protocol::{
-            CommandArguments, CommandRevision, DomainRequestId, SessionCommandInvocation,
-        };
+        use rsi_agent_session_protocol::{CommandArguments, DomainRequestId};
         use sha2::{Digest as _, Sha256};
 
         let effect = caller
@@ -621,15 +619,11 @@ impl TurnService for AgentKernel {
         ))
         .map_err(|e| TurnError::Invalid(e.to_string()))?;
         let session = self.prepare_resume(root).await?;
-        let control_seq = observation::control_tail(&self.inner, root).await?;
         self.execute_command_authorized(
             session,
-            SessionCommandInvocation {
-                command,
-                request_id,
-                arguments,
-                expected_revision: CommandRevision::Durable { control_seq },
-            },
+            command,
+            request_id,
+            arguments,
             super::continuation::CommandAuthorization::Agent(caller),
         )
         .await

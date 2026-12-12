@@ -434,6 +434,19 @@ impl Fixture {
             arguments: CommandArguments::new(value.into()).unwrap(),
         }
     }
+    async fn queue_message(&self, id: &str) -> u64 {
+        self.kernel
+            .submit_message(SubmitMessage {
+                session: SubmitSession::Resume(
+                    self.kernel.prepare_resume(&self.session_id).await.unwrap(),
+                ),
+                message: mailbox_message(id),
+                delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+            })
+            .await
+            .unwrap()
+            .accepted_control_seq
+    }
     async fn stop(self) {
         self.kernel.shutdown(self.workers).await.unwrap();
         assert!(self.runtime.shutdown().await.is_clean());
@@ -459,6 +472,57 @@ async fn finish_initial_turn(kernel: &AgentKernel) {
 mod projection;
 
 #[tokio::test]
+async fn an_unrelated_inbox_append_during_an_agent_command_becomes_its_predecessor() {
+    let fixture = Fixture::start(Arc::new(MemoryStore::new()), true).await;
+    let kernel = &fixture.kernel;
+    fixture.queue_message("start").await;
+    let worker = kernel.register("root".into()).unwrap();
+    let root = kernel
+        .claim("root", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let caller = Arc::new(control_tool_caller(kernel, &root).await);
+    let (receipt, control_seq) = tokio::join!(
+        kernel.agent_command(
+            caller,
+            ContributionId::new("fixture.member").unwrap(),
+            true.into(),
+        ),
+        async {
+            fixture.callback.entered.acquire().await.unwrap().forget();
+            let seq = fixture.queue_message("next").await;
+            fixture.callback.release.add_permits(1);
+            seq
+        }
+    );
+    let receipt = receipt.unwrap();
+    let rsi_agent_session_protocol::DomainMutationSource::Command { invocation } =
+        receipt.commit().source()
+    else {
+        panic!("missing Agent operation")
+    };
+    assert_eq!(
+        invocation.expected_revision,
+        rsi_agent_session_protocol::CommandRevision::Durable { control_seq }
+    );
+    assert_eq!(receipt.control_seq(), control_seq + 1);
+    assert_eq!(fixture.callback.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        fixture.callback.contexts.lock().unwrap()[0]
+            .history
+            .is_none()
+    );
+    super::tool_origin::finish_control_tool(kernel, &root).await;
+    kernel
+        .finish_turn(&root, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    drop(worker);
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn only_started_agent_tools_can_update_their_root_and_recover_the_exact_receipt() {
     let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
     let kernel = &fixture.kernel;
@@ -474,16 +538,7 @@ async fn only_started_agent_tools_can_update_their_root_and_recover_the_exact_re
         Err(TurnError::Invalid(_))
     ));
     assert_eq!(fixture.callback.calls.load(Ordering::SeqCst), 0);
-    kernel
-        .submit_message(SubmitMessage {
-            session: SubmitSession::Resume(
-                kernel.prepare_resume(&fixture.session_id).await.unwrap(),
-            ),
-            message: mailbox_message("member-root"),
-            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
-        })
-        .await
-        .unwrap();
+    fixture.queue_message("member-root").await;
     let root_worker = kernel.register("root".into()).unwrap();
     let root = kernel
         .claim("root", CancellationToken::new())
@@ -685,6 +740,31 @@ async fn commands_commit_idle_state_once_and_query_after_cold_recovery_without_c
         cold.shutdown(workers).await.unwrap();
         assert!(fixture.runtime.shutdown().await.is_clean());
     }
+}
+
+#[tokio::test]
+async fn command_registration_waits_for_release_of_the_session_key() {
+    let fixture = Fixture::start(Arc::new(MemoryStore::new()), false).await;
+    let input = fixture.invocation("queued", true).await;
+    let session = fixture
+        .kernel
+        .prepare_resume(&fixture.session_id)
+        .await
+        .unwrap();
+    let reservation = fixture
+        .kernel
+        .prepare_retirement(std::slice::from_ref(&fixture.session_id))
+        .unwrap();
+    {
+        let command = fixture.kernel.execute(session, input);
+        tokio::pin!(command);
+        assert!(futures_util::poll!(&mut command).is_pending());
+        assert!(fixture.callback.contexts.lock().unwrap().is_empty());
+        drop(reservation);
+        command.await.unwrap();
+    }
+    assert_eq!(fixture.callback.contexts.lock().unwrap().len(), 1);
+    fixture.stop().await;
 }
 
 #[tokio::test]

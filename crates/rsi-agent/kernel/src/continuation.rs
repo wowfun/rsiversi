@@ -6,8 +6,8 @@ mod initial;
 use rsi_agent_composition_protocol::{ContinuationCommand, ContributionKind, SessionCommand};
 use rsi_agent_session_protocol::MessageDelivery;
 use rsi_agent_session_protocol::{
-    ContinuationInput, ContinuationProvenance, ContinuationSource, DomainMutationSource,
-    DomainRevision, DomainStateUpdate, SessionCommandInvocation,
+    CommandRevision, ContinuationInput, ContinuationProvenance, ContinuationSource, ContributionId,
+    DomainMutationSource, DomainRevision, DomainStateUpdate, SessionCommandInvocation,
 };
 use rsi_agent_turn_protocol::{
     ContinuationBinding, ContinuationLease, DomainMutationReceipt, SessionContinuations,
@@ -21,9 +21,10 @@ pub(super) enum ContinuationClaim {
 
 #[derive(Clone, Debug)]
 pub(super) enum CommandAuthorization {
-    Ordinary,
+    Ordinary(CommandRevision),
     Agent(Arc<AgentCallerAuthority>),
     Continuation {
+        expected: CommandRevision,
         lease: ContinuationLease,
         reservation: Option<ContinuationInput>,
     },
@@ -32,8 +33,10 @@ pub(super) enum CommandAuthorization {
 impl CommandAuthorization {
     pub(super) fn source(&self, invocation: SessionCommandInvocation) -> DomainMutationSource {
         match self {
-            Self::Ordinary | Self::Agent(_) => DomainMutationSource::Command { invocation },
-            Self::Continuation { lease, reservation } => DomainMutationSource::Continuation {
+            Self::Ordinary(_) | Self::Agent(_) => DomainMutationSource::Command { invocation },
+            Self::Continuation {
+                lease, reservation, ..
+            } => DomainMutationSource::Continuation {
                 invocation,
                 domain: lease.binding().domain.clone(),
                 owner: lease.binding().owner.clone(),
@@ -44,18 +47,22 @@ impl CommandAuthorization {
 
     pub(super) fn same_binding(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Ordinary, Self::Ordinary) | (Self::Agent(_), Self::Agent(_)) => true,
+            (Self::Ordinary(a), Self::Ordinary(b)) => a == b,
+            (Self::Agent(_), Self::Agent(_)) => true,
             (
                 Self::Continuation {
+                    expected: left,
                     lease: a,
                     reservation: first,
                 },
                 Self::Continuation {
+                    expected: right,
                     lease: b,
                     reservation: second,
                 },
             ) => {
-                a.binding().domain == b.binding().domain
+                left == right
+                    && a.binding().domain == b.binding().domain
                     && a.binding().owner == b.binding().owner
                     && first == second
             }
@@ -68,25 +75,25 @@ impl CommandAuthorization {
         kernel: &AgentKernel,
         header: &SessionHeader,
         composition: &AgentCompositionPin,
-        invocation: &SessionCommandInvocation,
+        id: &ContributionId,
     ) -> TurnResult<Arc<dyn SessionCommand>> {
         let command = composition
             .contributions()
             .entries()
             .iter()
             .find_map(|entry| match entry.kind() {
-                ContributionKind::Command(command) if entry.id() == &invocation.command => {
-                    Some(command)
-                }
+                ContributionKind::Command(command) if entry.id() == id => Some(command),
                 _ => None,
             })
             .ok_or_else(|| {
                 TurnError::Invalid("command is unavailable in this generation".into())
             })?;
         match self {
-            Self::Ordinary if command.is_application() => Ok(()),
+            Self::Ordinary(_) if command.is_application() => Ok(()),
             Self::Agent(caller) if command.is_agent_only() => kernel.validate_agent_caller(caller),
-            Self::Continuation { lease, reservation } => {
+            Self::Continuation {
+                lease, reservation, ..
+            } => {
                 kernel.validate_continuation(lease, header, composition, reservation.is_some())?;
                 match (command.continuation_kind(), reservation) {
                     (
@@ -103,11 +110,32 @@ impl CommandAuthorization {
                     )),
                 }
             }
-            Self::Ordinary | Self::Agent(_) => Err(TurnError::Invalid(
+            Self::Ordinary(_) | Self::Agent(_) => Err(TurnError::Invalid(
                 "command does not accept this caller".into(),
             )),
         }?;
         Ok(command.callback().clone())
+    }
+
+    pub(super) fn check_revision(&self, control_seq: u64) -> TurnResult<CommandRevision> {
+        let actual = CommandRevision::Durable { control_seq };
+        match self {
+            Self::Continuation {
+                expected,
+                reservation: Some(_),
+                ..
+            } if *expected != actual => Err(TurnError::SessionBusy),
+            Self::Ordinary(expected) | Self::Continuation { expected, .. }
+                if *expected != actual =>
+            {
+                Err(TurnError::CommandRevisionConflict {
+                    expected: *expected,
+                    actual,
+                })
+            }
+            // An Agent tool pins the domain revisions it proposes, not the root inbox.
+            _ => Ok(actual),
+        }
     }
 
     pub(super) fn check_live(
@@ -116,9 +144,11 @@ impl CommandAuthorization {
         session: &PreparedResumeSession,
     ) -> TurnResult<()> {
         match self {
-            Self::Ordinary => Ok(()),
+            Self::Ordinary(_) => Ok(()),
             Self::Agent(caller) => kernel.validate_agent_caller(caller),
-            Self::Continuation { lease, reservation } => {
+            Self::Continuation {
+                lease, reservation, ..
+            } => {
                 let (header, composition) = kernel.inner.resume_issuer.inspect(session)?;
                 kernel.validate_continuation(lease, header, composition, reservation.is_some())
             }
@@ -259,8 +289,11 @@ impl SessionContinuations for AgentKernel {
         let result = self
             .execute_command_authorized(
                 session,
-                invocation,
+                invocation.command,
+                invocation.request_id,
+                invocation.arguments,
                 CommandAuthorization::Continuation {
+                    expected: invocation.expected_revision,
                     lease: lease.clone(),
                     reservation,
                 },

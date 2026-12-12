@@ -27,8 +27,10 @@ the caller Session ID and the supplied input. The root callback selects its
 own domain and validates the operation. The command may replace state only.
 It cannot submit input, launch a Turn or grant continuation authority.
 
-The callback runs against a captured root predecessor. Admission checks that
-predecessor and the live caller before publication. A retry of the same
+The callback runs against captured root domain state. Admission checks the
+proposed domain predecessors and the live caller before publication. Other
+root activity may advance the control sequence without changing these domains.
+The Kernel binds the receipt to the actual predecessor at publication. A retry of the same
 effect, contribution and input can recover the original receipt after the
 root advances. Client-supplied command requests still include their explicit
 predecessor in retry identity.

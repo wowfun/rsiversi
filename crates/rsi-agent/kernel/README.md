@@ -42,8 +42,10 @@ a proved commit wakes observers even when its original acknowledgement was lost.
 
 A pending Session command shares its immutable invocation and authority with
 the admitted callback. A second waiter with the same Session and request ID
-must match the complete command source, including argument order, revision
-and continuation binding. Compare only on a collision and outside admission
+must match the complete command source, including argument order, any explicit
+predecessor and continuation binding. [Agent commands](../turn-protocol/README.md)
+bind their durable control predecessor at publication. Compare request
+identities only on a collision and outside admission
 locks. Resolve the command callback once from the pinned generation. Recheck
 revocable authority after waiting for admission and before commit. The
 canonical receipt remains authoritative after publication.
@@ -169,8 +171,11 @@ all captures. Resident selection remains per caller and drafts keep their own
 retained generation. Sharing adds no detached work or uncharged result cache.
 
 Retirement excludes admitted command preparation as well as submitted work.
-Command registration and retirement share the submission and Kernel-state
-admission order; a command cannot enter behind an accepted retirement reservation.
+Command registration waits for bounded Session submission admission before
+acquiring the Kernel state and pending-command locks. A retirement reservation
+excludes registration until it settles. An abandoned reservation lets waiting
+commands proceed. Registration releases submission admission before executing
+or waiting for the callback.
 Acknowledged retirement releases Session residency, pending execution leases and
 that Session's evidence cache entries.
 

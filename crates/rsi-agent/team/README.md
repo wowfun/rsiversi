@@ -27,7 +27,8 @@ in one command. Repeating a leave does not change task revisions. Ending or
 interrupting a Turn does not release work.
 
 Each edit names the task and expected revision. The Session command compares
-the complete predecessor at commit and owns the durable request receipt.
+the complete board predecessor at commit and owns the durable request receipt.
+Lead activity outside the board does not invalidate a member's claim.
 Concurrent claims can produce only one winner. Retrying the same request
 returns its original outcome even after later edits. A new request using a
 stale revision cannot replace the winner. No secondary queue, roster, task

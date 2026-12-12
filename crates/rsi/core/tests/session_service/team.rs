@@ -95,11 +95,10 @@ async fn mode(handle: &Arc<dyn SessionHandle>, enabled: bool) -> SessionCommandI
     }
 }
 
-async fn assert_race(running: &RunningRsi, handle: &Arc<dyn SessionHandle>, state: &Value) {
+async fn assert_race(running: &RunningRsi, handle: &Arc<dyn SessionHandle>) -> Value {
     let nodes = handle.inspect().await.unwrap().tree.descendants;
     assert_eq!(nodes.len(), 2);
-    assert_eq!(state["tasks"][0]["status"], "in_progress", "{state}");
-    let mut winners = vec![];
+    let mut winner = None;
     for child in nodes {
         let id = child.status.session_id;
         let member = running
@@ -108,27 +107,40 @@ async fn assert_race(running: &RunningRsi, handle: &Arc<dyn SessionHandle>, stat
             .attach(&id)
             .await
             .unwrap();
-        let history = member.history_before(None, 64).await.unwrap();
-        let results: Vec<_> = history
-            .facts
-            .iter()
-            .filter_map(|f| match f.body() {
-                SessionFactBody::ToolResult { result, .. } => Some(result),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(results.len(), 1, "{:?}", history.facts);
-        let result = results[0];
-        if result.is_error {
-            assert!(result.value["error"].is_string(), "{:?}", result.value);
-        } else {
-            assert_eq!(result.value["revision"], 2);
-            assert_eq!(result.value["owner"], id.as_str());
-            winners.push(id);
+        let mut events = member.observe(ObservationCursor::default()).await.unwrap();
+        let mut claimed = None;
+        loop {
+            let SessionObservation::Fact { fact, .. } = events.next().await.unwrap().unwrap()
+            else {
+                continue;
+            };
+            match fact.body() {
+                SessionFactBody::ToolResult { result, .. } => {
+                    assert_eq!(claimed.replace(!result.is_error), None);
+                    if result.is_error {
+                        let error = result.value["error"].as_str().unwrap();
+                        assert!(
+                            error.contains("TEAM_TASK_STALE_REVISION")
+                                || error.contains("domain rsi.team revision conflict"),
+                            "{error}"
+                        );
+                    } else {
+                        assert_eq!(result.value["revision"], 2);
+                        assert_eq!(result.value["owner"], id.as_str());
+                    }
+                }
+                SessionFactBody::TurnTerminal { .. } => break,
+                _ => {}
+            }
+        }
+        if claimed.unwrap() {
+            assert!(winner.replace(id).is_none());
         }
     }
-    assert_eq!(winners.len(), 1);
-    assert_eq!(state["tasks"][0]["owner"], winners[0].as_str());
+    let state = board(handle).await;
+    assert_eq!(state["tasks"][0]["status"], "in_progress", "{state}");
+    assert_eq!(state["tasks"][0]["owner"], winner.unwrap().as_str());
+    state
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -175,13 +187,13 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
                 }),
             ));
         }
-        for _ in 0..4 {
-            calls.push_back(("wait_agent", json!({"timeout_ms":1000})));
-        }
+        // Keep the lead's control stream active during the claims.
+        calls.push_back(("wait_agent", json!({"timeout_ms":1000})));
     }
     run_message_to_terminal(&handle, "contend").await;
-    let claimed = board(&handle).await;
-    assert_race(&running, &handle, &claimed).await;
+    let claimed = tokio::time::timeout(Duration::from_secs(10), assert_race(&running, &handle))
+        .await
+        .unwrap();
     assert!(
         provider.offered.lock().unwrap()[1..]
             .iter()

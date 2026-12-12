@@ -358,6 +358,10 @@ contribute `NamedPromptSection` entries merged into native `PromptAssembler` whe
 A registration selects one audience. Only an application command appears in
 discovery and accepts draft or ordinary dispatch. An Agent command accepts
 a started Tool caller on the same tree through the [Turn service](../turn-protocol/README.md).
+Its decision can use the authenticated input, immutable Session identity and
+state of the domains it replaces. It receives no history. Each replacement
+must name its captured domain revision. The callback cannot depend on the
+global control position staying fixed while it runs.
 Continuation commands retain their separate reserve and settle authority.
 A callback cannot change its audience through invocation arguments.
 
