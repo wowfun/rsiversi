@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
+import {decodeBase64Strict} from "../src/kernel/base64.ts";
 import {WorkbenchController} from "../src/models/session-store.ts";
 import {
   LiveTurnReconciler,
   ModelLiveDecoder,
-  decodeBase64Strict,
   decodeSettledAttempt,
 } from "../src/models/model-live.ts";
 

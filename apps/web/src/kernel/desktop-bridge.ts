@@ -1,3 +1,5 @@
+import { decodeBase64Strict } from "./base64.ts";
+
 /**
  * Native Desktop bridge client (`rsi.desktop.bridge` v10).
  */
@@ -109,20 +111,6 @@ export function shouldInitiateTitlebarDrag(
   return false;
 }
 
-function decodeBase64Bytes(base64: string): Uint8Array {
-  if (typeof atob === "function") {
-    const raw = atob(base64);
-    const out = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i += 1) {
-      out[i] = raw.charCodeAt(i);
-    }
-    return out;
-  }
-  const buf = (globalThis as { Buffer?: { from: (s: string, enc: string) => Uint8Array } }).Buffer?.from(base64, "base64");
-  if (!buf) throw new Error("Base64 decoding unavailable");
-  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-}
-
 function parseNativeFileDrop(raw: unknown): NativeFileDropDetail | null {
   if (!raw || typeof raw !== "object") return null;
   const rec = raw as Record<string, unknown>;
@@ -197,7 +185,7 @@ export class DesktopBridgeClient {
       return null;
     }
     return {
-      bytes: decodeBase64Bytes(res.base64),
+      bytes: decodeBase64Strict(res.base64),
       mediaType,
       width,
       height,

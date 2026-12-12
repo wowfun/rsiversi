@@ -138,6 +138,8 @@ Opening that control focuses the job list in Tasks. The header and Tasks share
 one roster subscription. Opening an individual job observes its output until
 the row closes or leaves the view. The Host owner can request a stop for a
 running job with a current execution origin. Job status comes from the roster.
+Job output tails and native clipboard images use the same canonical padded
+Base64 decoder at their binary input boundary.
 
 The composer's session-scoped Plan outlet shows the active Session's projected
 mode. The Host owner can leave Plan mode at the displayed revision. Drafts

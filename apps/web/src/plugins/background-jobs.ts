@@ -1,7 +1,7 @@
 import { isActiveJob, type Job, type SessionObservations } from "../models/session-observations.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
-import { decodeBase64Strict } from "../models/model-live.ts";
+import { decodeBase64Strict } from "../kernel/base64.ts";
 import { SESSION_API, stripTerminalAnsiChunk } from "../models/session-store.ts";
 
 type Tail = {base64: string; truncated: boolean};
