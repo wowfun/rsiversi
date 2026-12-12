@@ -520,7 +520,7 @@ const mockMux = {
       const initial = req.input.before === null;
       const entry = initial ? {id:"reply",role:"assistant",text:"Review **complete**",fact_seq:2}
         : {id:"request",role:"user",text:"Review the notes",fact_seq:1};
-      return {target:req.target,body:{entries:[entry],durable_seq:2,durable_control_seq:10,
+      return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
         has_more:initial,next_before_seq:initial ? 2 : null}};
     }
     if (path.includes("session/conversation-history/4")) {
@@ -529,27 +529,27 @@ const mockMux = {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
         const location = target === "remote-review" ? {kind:"ssh",target:"build"} : {kind:"local"};
         return {target, coordinates:req.input.include_coordinates ? {location,path:"/repo/a"} : undefined,
-          body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
+          body:{is_root:true,durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
       }
       if (target === "usage-fixture") {
-        return {target,body:{durable_control_seq:0,durable_seq:16,has_more:false,running:false,last_terminal_turn:"two",entries:[
+        return {target,body:{is_root:true,durable_control_seq:0,durable_seq:16,has_more:false,running:false,last_terminal_turn:"two",entries:[
           {id:"user-1",role:"user",turn_id:"one",text:"Find the smallest file."},
           {id:"assistant-1",role:"assistant",turn_id:"one",text:"The smallest file is notes.txt."},
           {id:"user-2",role:"user",turn_id:"two",text:"How long is it?"},
           {id:"assistant-2",role:"assistant",turn_id:"two",text:"The file is 24 bytes long."},
         ],turn_usage:{
-          one:{admitted:false,terminal:true,started:0,settled:1},
-          two:{admitted:true,terminal:true,started:1,settled:1,tokens:{input_tokens:100,output_tokens:20,cache_read_tokens:80,reasoning_tokens:4}},
+          one:{admitted:false,completed:true,started:0,settled:1},
+          two:{admitted:true,completed:true,started:1,settled:1,tokens:{input_tokens:100,output_tokens:20,cache_read_tokens:80,reasoning_tokens:4}},
         }}};
       }
       if (target === "paged-fixture") {
         const start = req.input.before === null ? 33 : 1;
         if (req.input.before !== null && req.input.before !== 33) throw Error("Unexpected history cursor");
-        return {target,body:{durable_control_seq:0, durable_seq:64, has_more:start === 33, next_before_seq:start === 33 ? 33 : null, running:false, entries:Array.from({length:32}, (_, i) => ({
+        return {target,body:{is_root:true,durable_control_seq:0, durable_seq:64, has_more:start === 33, next_before_seq:start === 33 ? 33 : null, running:false, entries:Array.from({length:32}, (_, i) => ({
           id:"user-" + (start + i), role:"user", turn_id:"t-" + (start + i), fact_seq:start + i, text:"Message " + (start + i),
         }))}};
       }
-      return {target,body:{durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
+      return {target,body:{is_root:true,durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
     }
     if (path.includes("session/terminal/4/mutation") && req.input.type === "create") {
       const terminal = {id:"terminal-a", size:req.input.size, phase:"running", controller:"view-a",
