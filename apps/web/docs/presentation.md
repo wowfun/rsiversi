@@ -538,7 +538,11 @@ these composer controls.
 The terminal pane provides interactive multi-tab VT100 emulation (up to 8 live
 tabs per Session) over a typed-array screen grid with 1,000-row scrollback,
 CJK double-width handling, SGR 16/256/24-bit color, alternate screen support,
-and adaptive character-grid `Fit` via `ResizeObserver`. Its toolbar shows
+and an adaptive character grid. The active writable tab fits complete
+cells to the viewport on selection, takeover, font or container resize.
+The character probe and painted rows use the same line box. A read-only
+or settled tab preserves its Host grid and scrolls when space runs out.
+Its toolbar shows
 honest execution-target (`Local` vs `SSH`) and actual OS sandbox badges
 (explicitly distinguishing unconfined current-user permissions from restricted
 `Bubblewrap` sandboxes), a `+` shell selector populated from
@@ -551,7 +555,17 @@ background task updates preserve the partially typed command, caret and focus.
 When the Host declines a terminal operation, the pane reports its typed reason.
 Submitting a command sends the line followed by the terminal Enter key (CR).
 An open terminal follows output before, during and after command execution.
-Switching sessions or closing the terminal releases its observation.
+Switching Sessions releases the observation and attachment, leaving the
+shell on its Host. On return, opening Terminal shows the Session's live
+tabs and their screens in read-only mode. **Take control** enables input.
+An empty catalog opens a fresh terminal. One add button opens a shell
+using the selected profile. Untitled shells show their position when
+multiple tabs are open. Each tab has its own rename and close actions
+named for that shell. Switching tabs keeps the buttons and keyboard focus.
+A settled tab keeps the last screen visible, replaces
+input authority with the exit code, signal or failure, and disables
+input and takeover. Closing a terminal ends that shell. The tab stays
+until the Host confirms the close. On failure the user can retry.
 
 For Local sessions where the caller holds Host desktop authority and the Host
 exposes verified installed applications (`directory-picker/apps/1/read`), both

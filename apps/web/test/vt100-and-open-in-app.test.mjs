@@ -208,7 +208,46 @@ test("Vt100Screen preserves exact screen lines across 1-byte and 8 KiB chunk bou
   assert.ok(!whole.readVisibleText().includes("ALT-ONLY"));
 });
 
-test("Vt100Screen bounds scrollback to 1,000 lines and DOM projector emits zero inline style attributes (CSP safe)", () => {
+test("A follower keeps the Host grid until takeover, then fits complete cells without redundant resize", async () => {
+  const doc = createMockDocument();
+  let observe;
+  doc.defaultView = { ResizeObserver: class {
+    constructor(callback) { observe = callback; }
+    observe() {}
+    disconnect() {}
+  } };
+  const screen = new Vt100Screen(80, 37);
+  screen.writeText("\x1b[37;1Hlast row");
+  const sizes = [];
+  const viewport = createTerminalViewport({
+    doc,
+    onResize(cols, rows) {
+      sizes.push([cols, rows]);
+      screen.resize(cols, rows);
+    },
+  });
+  const probe = viewport.element.find(el => el.className === "rsi-term-probe");
+  const root = viewport.element.find(el => el.className === "rsi-terminal-view");
+  root.getBoundingClientRect = () => ({ width: 605, height: 629 });
+  probe.getBoundingClientRect = () => ({ width: 80, height: 17.546875 });
+  viewport.setScreen(screen, true);
+  observe();
+  assert.deepEqual(sizes, []);
+  assert.equal(screen.rows, 37);
+  assert.match(screen.readVisibleText(), /last row/);
+  viewport.setScreen(screen, false);
+  observe();
+  assert.deepEqual(sizes, [[75, 35]]);
+  probe.getBoundingClientRect = () => ({ width: 70, height: 16 });
+  observe();
+  assert.deepEqual(sizes, [[75, 35], [86, 39]]);
+  viewport.setScreen(null, false);
+  await Promise.resolve();
+  assert.equal(root.textContent, "");
+  viewport.dispose();
+});
+
+test("Vt100Screen bounds scrollback to 1,000 lines and DOM projector emits zero inline style attributes (CSP safe)", async () => {
   const screen = new Vt100Screen(80, 24, 1000);
   let bulk = "";
   for (let i = 0; i < 1500; i++) {
@@ -219,8 +258,9 @@ test("Vt100Screen bounds scrollback to 1,000 lines and DOM projector emits zero 
   assert.ok(screen.readVisibleText().includes("line-1499"));
 
   const doc = createMockDocument();
-  const viewport = createTerminalViewport({ doc, screen });
-  viewport.flush();
+  const viewport = createTerminalViewport({ doc });
+  viewport.setScreen(screen, true);
+  await Promise.resolve();
   const all = viewport.element.walkElements();
   const styledSpans = all.filter(el => el.tagName === "SPAN" && !el.className.includes("rsi-term-probe"));
   assert.ok(styledSpans.length > 0, "expected styled SGR spans in projected DOM");
@@ -233,6 +273,168 @@ test("Vt100Screen bounds scrollback to 1,000 lines and DOM projector emits zero 
     "expected static CSP-safe ANSI classes",
   );
   viewport.dispose();
+});
+
+function terminalSession({ catalog, attach, close }) {
+  const calls = [];
+  const streams = new Set();
+  const controller = new WorkbenchController({
+    connected:true,
+    onStatusChange:() => () => {},
+    close() {},
+    subscribe(path, payload) {
+      if (!path.includes("session/terminal-output/")) return () => {};
+      const { attachment } = payload.input.operation;
+      streams.add(attachment);
+      return () => streams.delete(attachment);
+    },
+    async call(path, {target, input}) {
+      if (path.includes("/session/conversation-history/")) {
+        return {target, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false}};
+      }
+      if (path.includes("/session/terminal-shells/")) {
+        calls.push("catalog");
+        const bindings = await catalog(target);
+        return {target, body:{location:{kind:"local"}, sandbox:"workspace-write", shells:[], bindings}};
+      }
+      if (path.includes("/session/terminal/")) {
+        const op = input.operation ?? input;
+        calls.push(op.type);
+        if (op.type === "close_key") return close ? close(target, op.key) : {target, body:{type:"done"}};
+        if (op.type === "attach" || op.type === "create") {
+          const id = op.type === "attach" ? await attach(op.terminal) : op.key;
+          const terminal = {id, size:{columns:80, rows:24}, phase:{state:"running"},
+            controller:null, controller_epoch:2, sandbox:"workspace-write"};
+          return {target, body:{type:"attached", value:{id:"view-" + id, stream_epoch:1, terminal}}};
+        }
+        assert.equal(op.type, "detach");
+        assert.equal(op.attachment, "view-" + op.terminal);
+        assert.equal(op.epoch, 2);
+      }
+      return {};
+    },
+  });
+  return {calls, streams, controller};
+}
+
+const savedShell = id => ({key:"saved-" + id, title:"Shell " + id, shell:"bash", terminal:{id}});
+
+test("a close needs the Host receipt, and a late receipt cannot retire a new attachment", async () => {
+  const delayed = Promise.withResolvers();
+  const keys = [];
+  const {controller, streams} = terminalSession({
+    catalog: target => target === "one" ? [savedShell("first")] : [],
+    attach: id => id,
+    close(target, key) {
+      keys.push(key);
+      if (keys.length === 1) throw new Error("Host unavailable");
+      if (keys.length === 2) return {target:"other", body:{type:"done"}};
+      if (keys.length === 3) return delayed.promise;
+      return {target, body:{type:"done"}};
+    },
+  });
+  await controller.selectSession("one");
+  await controller.openTerminal();
+  const key = controller.store.getSnapshot().activeTerminalKey;
+  await controller.closeTerminalTab(key);
+  assert.equal(controller.store.getSnapshot().activeTerminalKey, key);
+  assert.match(controller.store.getSnapshot().lastError, /Host unavailable/);
+  await controller.closeTerminalTab(key);
+  assert.deepEqual([...streams], ["view-first"]);
+  const pending = controller.closeTerminalTab(key);
+  await controller.selectSession("two");
+  await controller.selectSession("one");
+  await controller.openTerminal();
+  delayed.resolve({target:"one", body:{type:"done"}});
+  await pending;
+  assert.equal(controller.store.getSnapshot().activeTerminalKey, key);
+  assert.deepEqual([...streams], ["view-first"]);
+  await controller.closeTerminalTab(key);
+  assert.deepEqual(keys, Array(4).fill(key));
+  assert.equal(streams.size, 0);
+  assert.equal(controller.store.getSnapshot().activeTerminalKey, null);
+  controller.dispose();
+});
+
+test("overlapping first opens launch one shell, while explicit new tabs have independent identities", async () => {
+  const {controller, calls} = terminalSession({catalog:() => []});
+  await controller.selectSession("empty");
+  assert.deepEqual(await Promise.all([controller.openTerminal(),controller.openTerminal()]), [true,true]);
+  assert.deepEqual(calls, ["catalog","create"]);
+  await Promise.all([controller.openTerminal(80,24,{createNew:true}),controller.openTerminal(80,24,{createNew:true})]);
+  assert.deepEqual(calls, ["catalog","create","create","create"]);
+  assert.equal(new Set(controller.store.getSnapshot().terminalTabs.map(tab => tab.key)).size, 3);
+  controller.dispose();
+});
+
+test("opening saved shells shares the catalog, keeps order and releases only its own followers", async () => {
+  const listeners = new EventTarget();
+  const previous = globalThis.window;
+  globalThis.window = listeners;
+  try {
+    const {controller, calls, streams} = terminalSession({
+      catalog:() => [savedShell("a"), savedShell("b")],
+      attach:async id => {
+        if (id === "a") await new Promise(resolve => setImmediate(resolve));
+        return id;
+      },
+    });
+    await controller.selectSession("saved");
+    const opens = [controller.loadTerminalTabs(), controller.openTerminal(), controller.openTerminal()];
+    await Promise.all(opens);
+    assert.deepEqual(calls, ["catalog","attach","attach"]);
+    assert.deepEqual(controller.store.getSnapshot().terminalTabs.map(tab => [tab.title, tab.hasControl]),
+      [["Shell a",false],["Shell b",false]]);
+    assert.equal(await controller.sendTerminalBytes(new Uint8Array([65])), false);
+    listeners.dispatchEvent(Object.assign(new Event("pagehide"), {persisted:true}));
+    assert.equal(streams.size, 2);
+    listeners.dispatchEvent(Object.assign(new Event("pagehide"), {persisted:false}));
+    assert.deepEqual(calls, ["catalog","attach","attach","detach","detach"]);
+    assert.equal(streams.size, 0);
+    controller.dispose();
+    assert.equal(calls.length, 5);
+  } finally {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  }
+});
+
+test("switching Session while attaching drops the late follower without closing the shell", async () => {
+  const started = Promise.withResolvers();
+  const done = Promise.withResolvers();
+  const {controller, calls, streams} = terminalSession({
+    catalog:() => [savedShell("a")],
+    attach:id => { started.resolve(id); return done.promise; },
+  });
+  await controller.selectSession("saved");
+  const opening = controller.openTerminal();
+  await started.promise;
+  await controller.selectSession("other");
+  done.resolve("a");
+  assert.equal(await opening, false);
+  assert.deepEqual(calls, ["catalog","attach","detach"]);
+  assert.equal(streams.size, 0);
+  assert.equal(controller.store.getSnapshot().activeTerminalKey, null);
+  controller.dispose();
+});
+
+test("a failed catalog or mismatched attachment does not create a replacement shell", async () => {
+  let first = true;
+  const {controller, calls, streams} = terminalSession({
+    catalog:() => {
+      if (first) { first = false; throw Error("catalog offline"); }
+      return [savedShell("a")];
+    },
+    attach:() => "other",
+  });
+  await controller.selectSession("saved");
+  assert.equal(await controller.openTerminal(), false);
+  assert.equal(controller.store.getSnapshot().lastError, "catalog offline");
+  assert.equal(await controller.openTerminal(), false);
+  assert.match(controller.store.getSnapshot().lastError, /attachment coordinates/);
+  assert.deepEqual(calls, ["catalog","catalog","attach"]);
+  assert.equal(streams.size, 0);
+  controller.dispose();
 });
 
 test("WorkbenchController terminal handles multi-tab create/rename/close, partial Accepted writes, non-replayed Unknown receipts, and Takeover", async () => {
@@ -359,7 +561,7 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
 
   const controller = new WorkbenchController(fakeMux);
   await controller.selectSession("sess_multi");
-  await controller.refreshTerminalCatalog();
+  await controller.loadTerminalTabs();
   assert.equal(controller.store.getSnapshot().terminalCatalog?.shells.length, 2);
 
   assert.equal(await controller.openTerminal(80, 24, { shell: "bash", title: "Main" }), true);
@@ -407,10 +609,9 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
 
   await controller.closeTerminalTab(tab2Key);
   assert.equal(controller.store.getSnapshot().terminalTabs.length, 1);
-  assert.equal(controller.store.getSnapshot().terminalOpen, true);
-  await controller.closeTerminal();
+  await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
   assert.equal(controller.store.getSnapshot().terminalTabs.length, 0);
-  assert.equal(controller.store.getSnapshot().terminalOpen, false);
+  assert.equal(controller.store.getSnapshot().activeTerminalKey, null);
 });
 
 test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, and dispatches structured open-app", async () => {
@@ -618,5 +819,5 @@ test("WorkbenchController terminal skips redundant resize RPCs and serializes co
     { kind: "input", sequence: 1, text: "echo 1\r" },
     { kind: "input", sequence: 2, text: "echo 2\r" },
   ]);
-  await controller.closeTerminal();
+  await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
 });

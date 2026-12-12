@@ -1,54 +1,116 @@
-"""Native pointer and keyboard gestures over an existing live terminal host."""
+"""Drive the product's VT100 and inspector through WebKitGTK input."""
+
 import json
+
+from controls import file_has_bytes
 from native_pointer import drag
-from workbench_geometry import verify as verify_geometry, wait_terminal_fit
 
 
-def verify(script, button, until, screenshot, call, root, eid, report):
-    def pointer(x, y, dx, dy, mouse_button=0):
-        origin=script('return {x:screenX,y:screenY+outerHeight-innerHeight}')
-        drag(origin['x']+x, origin['y']+y, dx, dy, 3 if mouse_button==2 else 1)
+def verify(script, click, enter, chord, until, screenshot, workspace, report, session_id, resize_window):
+    def open_terminal():
+        click('[data-action="conversation-actions"]')
+        click('.rsi-topbar :popover-open [data-dock-tab="terminal"]')
+        until(lambda: script('return !!document.querySelector(".rsi-terminal-tab.is-active")'))
+        return script('return document.querySelector(".rsi-terminal-tab.is-active").dataset.terminalTab')
 
-    def rect(selector):
-        return script('return document.querySelector(arguments[0])?.getBoundingClientRect().toJSON()', [selector])
+    def screen_contains(marker):
+        return script('return document.querySelector(".rsi-terminal-view")?.textContent.includes(arguments[0])',
+                      [marker])
 
-    script('window.dockPointer=[];for(const type of ["pointerdown","pointerup","pointercancel","mousedown","mouseup"])document.addEventListener(type,e=>window.dockPointer.push({type,trusted:e.isTrusted,x:e.clientX,y:e.clientY,target:e.target.outerHTML.slice(0,512)}),true);return true')
-    before = script('return window.fixtureTerminalCommands.filter(x=>["create","attach","detach"].includes(x.type))')
-    terminal = until(lambda: script('return [...document.querySelectorAll("[data-dockkit-tab]")].find(e=>e.textContent.includes("Terminal"))'))
-    identity = script('return arguments[0].dataset.dockkitTab', [terminal])
-    button('Split resources')
-    until(lambda: script('return Boolean(document.querySelector("[data-dockkit-divider]"))'))
-    box = rect('[data-dockkit-tab="'+identity+'"]')
-    pointer(box['x']+box['width']/2, box['y']+box['height']/2, 0, 0, 2)
-    button('Float')
-    until(lambda: script('return Boolean(document.querySelector("[data-dockkit-float]"))'))
-    floating = rect('[data-dockkit-float]')
-    pointer(floating['x']+100, floating['y']+15, 40, 35)
-    (report/'dock-pointer.json').write_text(json.dumps({'before':floating,'after':rect('[data-dockkit-float]'),'events':script('return window.dockPointer')},indent=2))
-    until(lambda: abs(rect('[data-dockkit-float]')['x']-floating['x']-40) <= 2)
-    moved = rect('[data-dockkit-float]')
-    handle = rect('[data-dockkit-float-resize]')
-    pointer(handle['x']+handle['width']/2, handle['y']+handle['height']/2, 45, 35)
-    until(lambda: abs(rect('[data-dockkit-float]')['width']-moved['width']-45) <= 2)
-    resized = rect('[data-dockkit-float]')
-    assert abs(resized['height']-moved['height']-35) <= 2
-    screenshot('dock-terminal-float.png')
-    wait_terminal_fit(script, until)
-    script('window.fixtureDockPaint=false;requestAnimationFrame(()=>requestAnimationFrame(()=>window.fixtureDockPaint=true));return true')
-    until(lambda: script('return window.fixtureDockPaint'))
-    screenshot('dock-terminal-float-settled.png')
-    button('Dock resource')
-    until(lambda: script('return !document.querySelector("[data-dockkit-float]")'))
-    assert script('return window.fixtureTerminalCommands.filter(x=>["create","attach","detach"].includes(x.type))') == before
-    terminal = until(lambda: script('return document.querySelector(arguments[0])', ['[data-dockkit-tab="'+identity+'"]']))
-    call('POST', root + f'/element/{eid(terminal)}/value', {'text': '\ue009z\ue000'})
-    until(lambda: script('return Boolean(document.querySelector("[data-dockkit-float]"))'))
-    button('Redo layout')
-    until(lambda: script('return !document.querySelector("[data-dockkit-float]")'))
-    button('Resource fullscreen')
-    until(lambda: rect('.resource-dock:not([hidden])')['width'] == script('return innerWidth'))
-    button('Exit resource fullscreen')
-    assert script('return document.querySelector(".terminal-authority")?.textContent') == 'You have control'
-    (report/'dock.json').write_text(json.dumps({'pointerMove':moved,'pointerResize':resized,
-        'keyboardUndo':True,'redo':True,'fullscreen':True,'terminalFollowerPreserved':True},indent=2))
-    verify_geometry(script,button,until,screenshot,call,root,report)
+    def authority():
+        return script('return document.querySelector(".rsi-terminal-authority")?.textContent')
+
+    key = open_terminal()
+    assert authority() == 'You have control'
+    output = workspace / 'native-terminal.txt'
+    click('.rsi-terminal-view')
+    enter('.rsi-terminal-view', 'part=kept; echo start > native-terminal.txt\ue007')
+    until(lambda: file_has_bytes(output, b'start\n'))
+    click('[data-action="rename-terminal-tab"]')
+    enter('.rsi-terminal-rename-input', 'Shell probe\ue007')
+    until(lambda: script('return document.querySelector(".rsi-terminal-tab-btn")?.textContent === "Shell probe"'))
+    if resize_window:
+        from workbench_geometry import verify as verify_geometry
+        verify_layout(script, click, chord, until, screenshot, report)
+        verify_geometry(script, click, chord, until, screenshot, report, resize_window, open_terminal, key)
+    enter('input[name="terminal-command"]', 'echo "screen-$part"\ue007')
+    until(lambda: screen_contains('screen-kept'))
+    screenshot('terminal.png')
+
+    click('[data-action="close-inspector"]')
+    click('textarea[name="prompt"]')
+    chord('\ue009', 'n')
+    until(lambda: script('return document.querySelector(".rsi-session-item.is-active")?.dataset.sessionId !== arguments[0]',
+                         [session_id]))
+    click(f'.rsi-session-item[data-session-id="{session_id}"]')
+    until(lambda: script('return document.querySelector(".rsi-session-item.is-active")?.dataset.sessionId === arguments[0]',
+                         [session_id]))
+    assert open_terminal() == key, 'returning to the Session created another shell'
+    assert authority() == 'Read-only'
+    until(lambda: screen_contains('screen-kept'))
+    screenshot('terminal-read-only.png')
+    click('[data-action="takeover-terminal"]')
+    until(lambda: authority() == 'You have control')
+    enter('input[name="terminal-command"]', 'echo "$part" >> native-terminal.txt\ue007')
+    until(lambda: file_has_bytes(output, b'start\nkept\n'))
+    enter('input[name="terminal-command"]', 'exit 7\ue007')
+    until(lambda: authority() == 'Exited with code 7')
+    assert script("""return document.querySelector('[name="terminal-command"]').readOnly &&
+        document.querySelector('[data-action="takeover-terminal"]').hidden""")
+    screenshot('terminal-exited.png')
+    click('[data-action="close-terminal"]')
+    until(lambda: script('return !!document.querySelector("[data-action=open-terminal]")'))
+    click('[data-action="close-inspector"]')
+    (report / 'terminal.json').write_text(json.dumps({
+        'bytes': output.stat().st_size, 'sameTab': True, 'renamed': True,
+        'snapshot': True, 'readOnly': True, 'takeover': True, 'exitCode': 7, 'closed': True,
+    }, indent=2))
+
+
+def verify_layout(script, click, chord, until, screenshot, report):
+    def bounds():
+        return script("""
+            const {x, y, width, height} = document.querySelector('#rsi-inspector').getBoundingClientRect();
+            return {x, y, width, height};
+        """)
+
+    def rows():
+        return script("return document.querySelectorAll('.rsi-term-row').length")
+
+    script("window.fixtureScreen = document.querySelector('.rsi-terminal-view')")
+    click('[data-dock-action="split"]')
+    divider = '.rsi-dock-split-divider'
+    click(divider)
+    chord('\ue014')
+    until(lambda: script("return document.querySelector('.rsi-dock-split-divider').ariaValueNow === '55'"))
+    screenshot('terminal-split.png')
+    click('[data-dock-action="split"]')
+    click('[data-dock-action="float"]')
+    before = bounds()
+    x, y = script("""
+        window.fixtureDrag = [];
+        const header = document.querySelector('.is-floating .rsi-dock-header');
+        for (const type of ['pointerdown', 'pointerup'])
+            header.addEventListener(type, e => { if (e.isTrusted) window.fixtureDrag.push(type); }, {once:true});
+        const rect = header.getBoundingClientRect();
+        return [screenX + rect.x + 100, screenY + outerHeight - innerHeight + rect.y + rect.height / 2];
+    """)
+    drag(x, y, -40, 35)
+    moved = bounds()
+    assert abs(moved['x'] - before['x'] + 40) <= 2 and abs(moved['y'] - before['y'] - 35) <= 2, (before, moved)
+    assert script("return window.fixtureDrag") == ['pointerdown', 'pointerup']
+    floating_rows = rows()
+    screenshot('terminal-floating.png')
+    click('[data-dock-action="float"]')
+    click('[data-dock-action="fullscreen"]')
+    full = bounds()
+    assert full['width'] == script('return innerWidth')
+    full_rows = until(lambda: count if (count := rows()) > floating_rows else None)
+    screenshot('terminal-fullscreen.png')
+    click('[data-dock-action="fullscreen"]')
+    assert script("return window.fixtureScreen === document.querySelector('.rsi-terminal-view')")
+    assert script("return document.querySelector('.rsi-terminal-authority').textContent") == 'You have control'
+    (report / 'dock.json').write_text(json.dumps({
+        'before': before, 'moved': moved, 'fullscreen': full, 'splitPercent': 55,
+        'trusted': True, 'sameScreen': True, 'floatingRows': floating_rows, 'fullscreenRows': full_rows,
+    }, indent=2))

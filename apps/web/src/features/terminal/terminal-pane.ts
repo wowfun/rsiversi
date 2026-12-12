@@ -3,18 +3,29 @@
 
 import { icon } from "../../primitives/icon.ts";
 import { t } from "../../kernel/i18n.ts";
-import type {
-  SandboxMode,
-  TerminalCatalogView,
-  TerminalTabView,
-  WorkbenchController,
+import {
+  MAX_TERMINAL_TABS,
+  type SandboxMode,
+  type TerminalCatalogView,
+  type TerminalTabView,
+  type WorkbenchController,
 } from "../../models/session-store.ts";
 import { createTerminalViewport, type TerminalViewport } from "./vt100.ts";
 
 export interface TerminalPaneHandle {
   sync(): void;
-  fit(): { cols: number; rows: number };
+  fit(): { cols: number; rows: number } | undefined;
   dispose(): void;
+}
+
+function terminalStatus({ phase, hasControl }: TerminalTabView): string {
+  if (phase.state === "failed") return t("terminal.failed");
+  if (phase.state === "exited") {
+    if (phase.exit_code !== null) return t("terminal.exitCode", {code:phase.exit_code});
+    if (phase.signal !== null) return t("terminal.signal", {signal:phase.signal});
+    return t("terminal.exited");
+  }
+  return t(hasControl ? "terminal.inControl" : "terminal.readOnly");
 }
 
 function sandboxBadgeText(mode: SandboxMode): string {
@@ -39,13 +50,12 @@ export function mountTerminalPane(
   const root = doc.createElement("div");
   root.className = "rsi-terminal-pane";
 
-  // Top bar: tabs + new tab (+) + shell picker + honest target/sandbox badges.
   const tabBar = doc.createElement("div");
   tabBar.className = "rsi-terminal-tabbar";
 
   const tabList = doc.createElement("div");
   tabList.className = "rsi-terminal-tabs";
-  tabList.setAttribute("role", "tablist");
+  tabList.setAttribute("role", "group");
   tabList.setAttribute("aria-label", t("dock.terminal"));
 
   const tabActions = doc.createElement("div");
@@ -54,7 +64,6 @@ export function mountTerminalPane(
   const newTabBtn = doc.createElement("button");
   newTabBtn.type = "button";
   newTabBtn.className = "rsi-btn-ghost rsi-terminal-new";
-  newTabBtn.dataset.action = "new-terminal-tab";
   newTabBtn.setAttribute("aria-label", t("terminal.newTab"));
   newTabBtn.title = t("terminal.newTab");
   newTabBtn.append(icon(doc, "add"));
@@ -65,14 +74,9 @@ export function mountTerminalPane(
   shellSelect.setAttribute("aria-label", t("terminal.chooseShell"));
   shellSelect.hidden = true;
 
-  const toggleTermBtn = doc.createElement("button");
-  toggleTermBtn.type = "button";
-  toggleTermBtn.className = "rsi-btn";
-
-  tabActions.append(shellSelect, newTabBtn, toggleTermBtn);
+  tabActions.append(shellSelect, newTabBtn);
   tabBar.append(tabList, tabActions);
 
-  // Meta bar: honest location/sandbox badges + authority status + Take control.
   const metaBar = doc.createElement("div");
   metaBar.className = "rsi-terminal-meta";
 
@@ -88,6 +92,7 @@ export function mountTerminalPane(
 
   const authorityEl = doc.createElement("span");
   authorityEl.className = "rsi-terminal-authority";
+  authorityEl.setAttribute("role", "status");
   authorityEl.dataset.testid = "terminal-authority";
   authorityEl.hidden = true;
 
@@ -120,7 +125,6 @@ export function mountTerminalPane(
     },
   });
 
-  // Command-line submission form (accessible fallback + Playwright / E2E control).
   const cmdForm = doc.createElement("form");
   cmdForm.className = "rsi-terminal-form";
   const cmdInput = doc.createElement("input");
@@ -137,42 +141,21 @@ export function mountTerminalPane(
   cmdForm.addEventListener("submit", ev => {
     ev.preventDefault();
     const cmd = cmdInput.value;
-    if (!cmd.trim()) return;
+    if (cmdInput.readOnly || !cmd.trim()) return;
     cmdInput.value = "";
     void controller.sendTerminalCommand(cmd);
   });
 
   newTabBtn.addEventListener("click", () => {
     const chosen = shellSelect.hidden ? undefined : shellSelect.value || undefined;
-    const { cols, rows } = viewport.measure();
-    void controller.openTerminal(cols, rows, { shell: chosen, createNew: true });
-  });
-
-  toggleTermBtn.addEventListener("click", () => {
-    if (controller.store.getSnapshot().terminalOpen) {
-      void controller.closeTerminal();
-    } else {
-      const chosen = shellSelect.hidden ? undefined : shellSelect.value || undefined;
-      const { cols, rows } = viewport.measure();
-      void controller.openTerminal(cols, rows, { shell: chosen });
-    }
+    const size = viewport.measure();
+    void controller.openTerminal(size?.cols, size?.rows, { shell: chosen, createNew: true });
   });
 
   root.append(tabBar, metaBar, noticeEl, viewport.element, cmdForm);
   container.replaceChildren(root);
 
-  let editingKey: string | null = null;
   let lastCatalog: TerminalCatalogView | null = null;
-  let lastTabsRef: readonly TerminalTabView[] | null = null;
-  let lastActiveKey: string | null = null;
-  let lastTerminalOpen: boolean | null = null;
-  let lastExternalOutput = "";
-
-  const startInlineRename = (tab: TerminalTabView) => {
-    editingKey = tab.key;
-    lastTabsRef = null;
-    renderTabs(controller.store.getSnapshot().terminalTabs, controller.store.getSnapshot().activeTerminalKey);
-  };
 
   const renderShellOptions = (catalog: TerminalCatalogView | null) => {
     if (catalog === lastCatalog) return;
@@ -188,90 +171,102 @@ export function mountTerminalPane(
       const opt = doc.createElement("option");
       opt.value = shell.id;
       opt.textContent = shell.label;
-      if (shell.isDefault) opt.selected = true;
+      if (shell.is_default) opt.selected = true;
       shellSelect.appendChild(opt);
     }
   };
 
+  const mountTab = (key: string) => {
+    const item = doc.createElement("div");
+    item.className = "rsi-terminal-tab";
+    item.dataset.terminalTab = key;
+
+    const selectBtn = doc.createElement("button");
+    selectBtn.type = "button";
+    selectBtn.className = "rsi-terminal-tab-btn";
+    selectBtn.addEventListener("click", () => controller.selectTerminalTab(key));
+
+    const renameBtn = doc.createElement("button");
+    renameBtn.type = "button";
+    renameBtn.className = "rsi-terminal-tab-icon";
+    renameBtn.dataset.action = "rename-terminal-tab";
+    renameBtn.append(icon(doc, "edit-sm"));
+
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "rsi-terminal-tab-icon";
+    closeBtn.dataset.action = "close-terminal";
+    closeBtn.append(icon(doc, "close"));
+    closeBtn.addEventListener("click", async () => {
+      closeBtn.disabled = true;
+      await controller.closeTerminalTab(key);
+      closeBtn.disabled = false;
+    });
+
+    const rename = () => {
+      const input = doc.createElement("input");
+      input.type = "text";
+      input.className = "rsi-input rsi-terminal-rename-input";
+      input.maxLength = 120;
+      input.value = selectBtn.textContent;
+      input.setAttribute("aria-label", t("terminal.renamePrompt"));
+      const finish = (save: boolean) => {
+        input.removeEventListener("blur", commit);
+        item.replaceChildren(selectBtn, renameBtn, closeBtn);
+        const title = input.value.trim();
+        if (save && title && title !== selectBtn.textContent) void controller.renameTerminalTab(key, title);
+      };
+      const commit = () => finish(true);
+      input.addEventListener("keydown", event => {
+        if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
+        event.preventDefault();
+        finish(event.key === "Enter");
+        selectBtn.focus();
+      });
+      input.addEventListener("blur", commit);
+      item.replaceChildren(input);
+      input.focus();
+      input.select();
+    };
+    selectBtn.addEventListener("dblclick", rename);
+    renameBtn.addEventListener("click", rename);
+    item.append(selectBtn, renameBtn, closeBtn);
+    tabList.appendChild(item);
+    return {
+      item,
+      sync(title: string, active: boolean) {
+        if (selectBtn.textContent !== title) {
+          selectBtn.textContent = selectBtn.title = title;
+          renameBtn.title = `${t("terminal.rename")} · ${title}`;
+          closeBtn.title = `${t("terminal.close")} · ${title}`;
+          renameBtn.setAttribute("aria-label", renameBtn.title);
+          closeBtn.setAttribute("aria-label", closeBtn.title);
+        }
+        if (selectBtn.getAttribute("aria-pressed") !== String(active)) {
+          selectBtn.setAttribute("aria-pressed", String(active));
+          item.classList.toggle("is-active", active);
+          if (active) item.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+      },
+    };
+  };
+
+  const mounted = new Map<string, ReturnType<typeof mountTab>>();
   const renderTabs = (tabs: readonly TerminalTabView[], activeKey: string | null) => {
-    if (tabs === lastTabsRef && activeKey === lastActiveKey && editingKey === null) return;
-    lastTabsRef = tabs;
-    lastActiveKey = activeKey;
-    tabList.replaceChildren();
-
-    for (let i = 0; i < tabs.length; i++) {
-      const tab = tabs[i]!;
-      const selected = tab.key === activeKey;
-      const item = doc.createElement("div");
-      item.className = selected ? "rsi-terminal-tab is-active" : "rsi-terminal-tab";
-      item.dataset.terminalTab = tab.key;
-
-      if (editingKey === tab.key) {
-        const input = doc.createElement("input");
-        input.type = "text";
-        input.className = "rsi-input rsi-terminal-rename-input";
-        input.maxLength = 120;
-        input.value = tab.title || tab.shell || `Shell ${i + 1}`;
-        input.setAttribute("aria-label", t("terminal.renamePrompt"));
-        let committed = false;
-        const finish = (save: boolean) => {
-          if (committed) return;
-          committed = true;
-          editingKey = null;
-          lastTabsRef = null;
-          const nextTitle = input.value.trim();
-          if (save && nextTitle.length > 0 && nextTitle !== tab.title) {
-            void controller.renameTerminalTab(tab.key, nextTitle);
-          } else {
-            sync();
-          }
-        };
-        input.addEventListener("keydown", ev => {
-          if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
-          else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
-        });
-        input.addEventListener("blur", () => finish(true));
-        item.appendChild(input);
-        tabList.appendChild(item);
-        queueMicrotask(() => { input.focus(); input.select(); });
-        continue;
+    for (const [key, tab] of mounted) {
+      if (!tabs.some(value => value.key === key)) {
+        tab.item.remove();
+        mounted.delete(key);
       }
-
-      const selectBtn = doc.createElement("button");
-      selectBtn.type = "button";
-      selectBtn.className = "rsi-terminal-tab-btn";
-      selectBtn.setAttribute("role", "tab");
-      selectBtn.setAttribute("aria-selected", String(selected));
-      selectBtn.textContent = tab.title || tab.shell || `Shell ${i + 1}`;
-      selectBtn.addEventListener("click", () => controller.selectTerminalTab(tab.key));
-      selectBtn.addEventListener("dblclick", () => startInlineRename(tab));
-
-      const renameBtn = doc.createElement("button");
-      renameBtn.type = "button";
-      renameBtn.className = "rsi-terminal-tab-icon";
-      renameBtn.dataset.action = "rename-terminal-tab";
-      renameBtn.setAttribute("aria-label", t("terminal.rename"));
-      renameBtn.title = t("terminal.rename");
-      renameBtn.textContent = "✎";
-      renameBtn.addEventListener("click", ev => {
-        ev.stopPropagation();
-        startInlineRename(tab);
-      });
-
-      const closeBtn = doc.createElement("button");
-      closeBtn.type = "button";
-      closeBtn.className = "rsi-terminal-tab-icon";
-      closeBtn.dataset.action = "close-terminal-tab";
-      closeBtn.setAttribute("aria-label", t("terminal.closeTab"));
-      closeBtn.title = t("terminal.closeTab");
-      closeBtn.textContent = "×";
-      closeBtn.addEventListener("click", ev => {
-        ev.stopPropagation();
-        void controller.closeTerminalTab(tab.key);
-      });
-
-      item.append(selectBtn, renameBtn, closeBtn);
-      tabList.appendChild(item);
+    }
+    for (const [i, tab] of tabs.entries()) {
+      let view = mounted.get(tab.key);
+      if (!view) {
+        view = mountTab(tab.key);
+        mounted.set(tab.key, view);
+      }
+      const shell = tab.shell || "Shell";
+      view.sync(tab.title || (tabs.length === 1 ? shell : `${shell} ${i + 1}`), tab.key === activeKey);
     }
   };
 
@@ -279,17 +274,12 @@ export function mountTerminalPane(
     const state = controller.store.getSnapshot();
     const activeTab = state.terminalTabs.find(tab => tab.key === state.activeTerminalKey) ?? null;
 
-    if (lastTerminalOpen !== state.terminalOpen) {
-      lastTerminalOpen = state.terminalOpen;
-      toggleTermBtn.dataset.action = state.terminalOpen ? "close-terminal" : "open-terminal";
-      toggleTermBtn.textContent = t(state.terminalOpen ? "terminal.close" : "terminal.open");
-    }
-    newTabBtn.disabled = state.terminalTabs.length >= 8;
+    newTabBtn.dataset.action = activeTab ? "new-terminal-tab" : "open-terminal";
+    newTabBtn.disabled = state.terminalTabs.length >= MAX_TERMINAL_TABS;
 
     renderShellOptions(state.terminalCatalog);
     renderTabs(state.terminalTabs, state.activeTerminalKey);
 
-    // Honest location and OS sandbox badges.
     const locationKind = state.terminalCatalog?.location.kind;
     if (locationKind) {
       locationBadge.hidden = false;
@@ -313,9 +303,8 @@ export function mountTerminalPane(
 
     if (activeTab) {
       authorityEl.hidden = false;
-      authorityEl.textContent = t(activeTab.hasControl ? "terminal.inControl" : "terminal.readOnly");
-      takeoverBtn.hidden = activeTab.hasControl && !activeTab.notice;
-      viewport.setReadOnly(!activeTab.hasControl);
+      authorityEl.textContent = terminalStatus(activeTab);
+      takeoverBtn.hidden = activeTab.phase.state !== "running" || (activeTab.hasControl && !activeTab.notice);
       if (activeTab.notice) {
         noticeEl.hidden = false;
         noticeEl.textContent = activeTab.notice;
@@ -323,45 +312,21 @@ export function mountTerminalPane(
         noticeEl.hidden = true;
         noticeEl.textContent = "";
       }
-      const liveScreen = controller.getActiveTerminalScreen();
-      if (liveScreen) {
-        viewport.setScreen(liveScreen);
-      }
-      if (state.terminalOutput !== lastExternalOutput) {
-        lastExternalOutput = state.terminalOutput;
-        if (state.terminalOutput) {
-          viewport.reset();
-          viewport.writeText(state.terminalOutput.replace(/\r?\n/g, "\r\n"));
-          viewport.flush();
-        }
-      }
     } else {
       authorityEl.hidden = true;
       takeoverBtn.hidden = true;
       noticeEl.hidden = true;
       noticeEl.textContent = "";
-      viewport.setReadOnly(false);
-      // Support synthetic test state updates when no live PTY tab is attached.
-      if (state.terminalOutput !== lastExternalOutput) {
-        lastExternalOutput = state.terminalOutput;
-        viewport.reset();
-        if (state.terminalOutput) {
-          viewport.writeText(state.terminalOutput.replace(/\r?\n/g, "\r\n"));
-        }
-        viewport.flush();
-      }
     }
+    cmdInput.readOnly = activeTab !== null && !activeTab.hasControl;
+    runBtn.disabled = cmdInput.readOnly;
+    viewport.setScreen(controller.getActiveTerminalScreen(), cmdInput.readOnly);
   };
 
-  const unsubScreen = controller.onTerminalScreenPaint(() => {
-    const liveScreen = controller.getActiveTerminalScreen();
-    if (liveScreen) {
-      viewport.setScreen(liveScreen);
-    }
-  });
+  const unsubScreen = controller.onTerminalScreenPaint(viewport.schedulePaint);
 
   if (controller.store.getSnapshot().activeSessionId) {
-    void controller.refreshTerminalCatalog();
+    void controller.loadTerminalTabs();
   }
   sync();
 

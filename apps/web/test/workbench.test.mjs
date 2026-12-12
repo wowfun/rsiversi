@@ -708,6 +708,13 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
         target:payload.target, body:{entries:[], durable_control_seq:0, durable_seq:0, has_more:false, running:false},
         coordinates:{location:{kind:"local"}, path:"/work/repo"},
       };
+      if (path.includes("session/terminal-shells/1/read")) {
+        return {target:payload.target,body:{location:{kind:"local"},sandbox:"workspace-write",program:"bash",
+          arguments:[],cwd:"/workspace",shells:[{id:"bash",label:"Bash",program:"bash",arguments:[],is_default:true}],bindings:[]}};
+      }
+      if (path.includes("session/terminal/4/mutation") && payload.input.type === "close_key") {
+        return {target: payload.target, body: {type: "done"}};
+      }
       if (path.includes("session/terminal/4/mutation") && payload.input.type === "create") {
         assert.deepEqual(payload.input.size, { columns: 80, rows: 24 });
         return {
@@ -719,6 +726,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
               stream_epoch: 2,
               terminal: {
                 id: "term-live-1",
+                controller: "att-live-1",
                 controller_epoch: 3,
                 size: { rows: 24, columns: 80 },
                 phase: { state: "running" },
@@ -746,7 +754,7 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
 
   const opened = await controller.openTerminal(80, 24);
   assert.equal(opened, true);
-  assert.equal(controller.store.getSnapshot().terminalOutput, "isolated-pty-ok");
+  assert.equal(controller.getActiveTerminalScreen().readVisibleText(), "isolated-pty-ok");
   const subscription = subRequests.find(s => s.path.includes("terminal-output"));
   assert.equal(subscription.payload.input.operation.stream_epoch, 2);
   await controller.sendTerminalCommand("echo ready\r\n");
@@ -774,8 +782,8 @@ test("WorkbenchController parses rsi_pty_protocol Reply::Attached / Reply::Outpu
   const later = {target:subscription.payload.target, body:{terminal:{id:"term-live-1"}, attachment:"att-live-1",
     stream_epoch:2, reset:false, cursor:17, next_cursor:20}};
   subscription.handlers.onItem(later, new Uint8Array(), new TextEncoder().encode("界"));
-  assert.equal(controller.store.getSnapshot().terminalOutput, "isolated-pty-ok\n界");
-  await controller.closeTerminal();
+  assert.equal(controller.getActiveTerminalScreen().readVisibleText(), "isolated-pty-ok\n界");
+  await controller.closeTerminalTab(controller.store.getSnapshot().activeTerminalKey);
   fakeMux.call = async () => {
     throw new MuxCallError("domain", "Domain operation failed: terminal", {
       code: "terminal", error: {type:"unavailable", message:"persist this Session before opening a terminal"},

@@ -144,18 +144,44 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await closeTerminal.or(errorBanner).first().waitFor();
     if (await errorBanner.isVisible()) throw Error(await errorBanner.innerText());
 
-    const command = process.platform === 'win32'
-      ? "Write-Output ('isolated-' + 'pty-ok')"
-      : "printf '%s%s\\n' 'isolated-' 'pty-ok'";
-    await page.locator('input[name="terminal-command"]').fill(command);
-    await page.locator('.rsi-terminal-form button[type="submit"]').click();
-
-    await waitUntil(async () => {
-      const out = await page.locator('[data-testid="terminal-output"]').textContent().catch(() => '');
-      return out.includes('isolated-pty-ok');
-    }, 'rendered terminal output');
+    const tab = page.locator('.rsi-terminal-tab.is-active');
+    const identity = await tab.getAttribute('data-terminal-tab');
+    const input = page.locator('input[name="terminal-command"]');
+    const submit = page.locator('.rsi-terminal-form button[type="submit"]');
+    const output = page.locator('[data-testid="terminal-output"]');
+    const rendered = marker => waitUntil(async () => (await output.textContent()).includes(marker), 'rendered terminal output');
+    const windows = process.platform === 'win32';
+    await input.fill(windows
+      ? "$rsiFixture='isolated-'; Write-Output ($rsiFixture+'pty-ok')"
+      : "rsiFixture=isolated-; echo ${rsiFixture}pty-ok");
+    await submit.click();
+    await rendered('isolated-pty-ok');
 
     await page.screenshot({ path: join(directory, 'terminal.png') });
+
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.locator(`[data-session-id="${sessionId}"]`).click();
+    await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
+    assert.equal(await tab.getAttribute('data-terminal-tab'), identity);
+    await rendered('isolated-pty-ok');
+    assert.equal(await input.isEditable(), false);
+    assert.equal(await submit.isDisabled(), true);
+    await page.screenshot({ path: join(directory, 'terminal-restore.png') });
+    const rows = output.locator('.rsi-term-row');
+    terminal.hostRows = await rows.count();
+    await page.setViewportSize({width: 1440, height: 660});
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    terminal.followerRows = await rows.count();
+    assert.equal(terminal.followerRows, terminal.hostRows);
+    await page.locator('[data-action="takeover-terminal"]').click();
+    await waitUntil(async () => await rows.count() < terminal.hostRows, 'writable terminal fits the smaller viewport');
+    terminal.controllerRows = await rows.count();
+    await input.fill(windows ? "Write-Output ($rsiFixture+'restored')" : "echo ${rsiFixture}restored");
+    await submit.click();
+    await rendered('isolated-restored');
+    terminal.restoredReadOnly = true;
+    terminal.takeover = true;
 
     await page.locator('button[data-action="close-terminal"]').click();
     await page.locator('button[data-action="open-terminal"]').waitFor({ state: 'visible' });
@@ -164,7 +190,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     assert.deepEqual(await page.evaluate(() => window.terminalStyleViolations), [], 'terminal blocked by product CSP');
     await disconnectBrowser(page);
     assert.deepEqual(errors, []);
-    assert.equal(terminal.subscriptions, 1);
+    assert.equal(terminal.subscriptions, 2);
     assert(terminal.binaryBytes > 0);
     await writeFile(
       join(directory, 'result.json'),

@@ -130,13 +130,6 @@ second independently built Desktop/Web bundle against the same resident core
 and requires successful interface admission and an unchanged Host identity.
 A different build family alone is compatible; internal Web bundle checks and
 required wire descriptors retain their independent rejection coverage.
-Pressure scenarios observe
-real Worker admission flags and exact OS terminal bytes; responses are never
-mocked. Write pressure holds four real PTYs at OS read barriers, filling the API
-client's Data calls. A UI input under that pressure must remain unconfirmed and
-must not replay after capacity returns; explicit takeover and new typing recover.
-Typing after takeover waits for the completed action and cleared input-failure
-notice; native click delivery alone does not establish writer readiness.
 The `rsi` used by the fixture lives beside its Desktop executable.
 By default the fixture does not access real user settings or credentials.
 An explicit `--live-env-file /authorized/file --live-model model-id` enables
@@ -200,18 +193,14 @@ WebKit web/network processes;
 all three settling samples are retained. `--smoke` checks harness admission only.
 Input-to-paint uses two animation frames, not a claim about physical display scanout.
 
-`--terminals` additionally types into the real xterm widget in the Linux WebView,
-verifies native Bash-created file bytes, detaches and reattaches read-only, takes
-control explicitly, observes exit code 7 and closes the terminal. These screenshots
-and receipts are separate from browser and parser-only evidence.
-
-The terminal scenario also sends concurrent real native reads until the read lane
-returns structured Busy, then imports a renderer module and writes terminal input
-while reads remain pending. It records responses and exact file bytes; no native
-response is mocked. Eight real raw PTY readers then stop at filesystem barriers; eight 64 KiB
-writes fill the native write lane. Actual keyboard input receives Busy and must
-execute exactly once after release, with exact bytes checked in all eight readers.
-Adapter unit tests separately cover unknown-outcome non-replay. These are distinct evidence boundaries.
+`--terminals` uses WebDriver keyboard input on the WebView's VT100 screen
+and the command form. It checks exact file bytes, renames a running shell,
+switches Session, reattaches read-only and verifies the original screen
+before taking control. A second write uses state from that same shell.
+After `exit 7`, the terminal must show the status and disable input.
+The scenario must emit `terminal.json` and close the terminal. This checks
+WebKitGTK and the local PTY. Input backpressure and receipt replay have
+separate [PTY tests](../../../crates/rsi-pty/core/README.md).
 
 `--external` additionally exercises the independent ACP SDK 1.4.0 Agent through
 actual WebKitGTK controls and the native bridge before configuring a Native model.
@@ -327,20 +316,21 @@ the new Pane retains its previous in-memory selection. Document-local transport
 and trusted-input probes are reattached before later native gestures. This is distinct from
 application restart and a synthetic view refresh.
 
-`--dock --terminals` also drives native context-menu float, pointer movement and
-resize, docking, keyboard undo, redo and fullscreen on the same live terminal.
-It checks that these gestures do not create, attach or detach a follower. Pointer
-gestures use XTest on the ancestry-verified private Xvfb display, entering GTK
-through native input. WebDriver remains responsible for element inspection and
-keyboard controls. The fixture records trusted pointer events and measured bounds.
-The float resize retains both the immediate screenshot and a second capture after
-terminal fit and two animation frames, separating gesture timing from settled
-renderer evidence.
-It also checks light/dark workbench and Settings geometry at 1440×900,
-1024×768, 767×900 and 390×844 after media-query layout and the acknowledged
-terminal resize settle. It rejects terminal error notices and non-integer or
-out-of-range resize commands; native screenshots are reviewed separately from
-the Chromium pixel baselines.
+`--dock --terminals` also exercises the inspector split, separator keyboard
+controls, floating header drag, docking and fullscreen on the same terminal.
+XTest supplies native pointer input on the ancestry-verified private Xvfb
+display. WebDriver checks trusted events, measured bounds, the fitted row
+count, terminal node and tab identity, and retained input authority.
+The fixture writes `dock.json` and screenshots separately from Chromium
+comparisons. A missing control or failed gesture fails this scenario.
+In light and dark themes, `workbench-geometry.json` records the Settings
+and terminal panes at 1440×900, 1024×768, 767×900 and 390×844. The native
+window must reach each requested width, keep Settings and terminal actions
+inside the viewport, fit whole VT100 rows with less than one row unused
+and retain the same live shell. The rename and close buttons keep a
+40 px touch target at drawer widths.
+Switching to a drawer width closes the inspector and requires reopening
+it through the conversation menu.
 
 `--workflows` requires explicit `RSI_TEST_NODE=/absolute/node`. It enables the
 shipped Runtime leaf in the private Host, selects the built-in Workflow preset

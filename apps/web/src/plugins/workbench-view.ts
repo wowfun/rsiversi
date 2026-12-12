@@ -2788,7 +2788,7 @@ export function mountWorkbenchApp(
     tab: "files" | "tasks" | "terminal";
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
     syncFiles?: () => void;
-    dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number }; focusFiles?: () => void;
+    dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: () => void;
   } | undefined;
   let syncSecondaryFiles: (() => void) | undefined;
   function closeAndForgetBrowserTab(id: string) {
@@ -3522,8 +3522,6 @@ export function mountWorkbenchApp(
     }
     if (tab === "terminal") {
       if (
-        next.terminalOpen !== prevModel.terminalOpen ||
-        next.terminalOutput !== prevModel.terminalOutput ||
         next.terminalCatalog !== prevModel.terminalCatalog ||
         next.terminalTabs !== prevModel.terminalTabs ||
         next.activeTerminalKey !== prevModel.activeTerminalKey

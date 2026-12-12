@@ -661,8 +661,12 @@ const mockMux = {
       }
       return {target,body:{is_root:true,durable_control_seq:0, durable_seq:0, has_more:false, running:false, entries:[]}};
     }
+    if (path.includes("session/terminal-shells/1/read")) {
+      return {target:req.target, body:{location:{kind:"local"},sandbox:"workspace-write",program:"bash",arguments:[],
+        cwd:"/workspace",shells:[{id:"bash",label:"Bash",program:"bash",arguments:[],is_default:true}],bindings:[]}};
+    }
     if (path.includes("session/terminal/4/mutation") && req.input.type === "create") {
-      const terminal = {id:"terminal-a", size:req.input.size, phase:"running", controller:"view-a",
+      const terminal = {id:req.input.key, size:req.input.size, phase:{state:"running"}, controller:"view-a",
         controller_epoch:1, sandbox:"workspace-write"};
       return {target:req.target, body:{type:"attached", value:{terminal, id:"view-a", stream_epoch:1}}};
     }
@@ -683,10 +687,6 @@ const mockMux = {
       watches.add(subscription);
       queueMicrotask(() => handlers.onItem({type:"ready", path:req.input.path, version:null}));
       return () => watches.delete(subscription);
-    }
-    if (path.includes("session/terminal-output/4/stream")) {
-      queueMicrotask(() => handlers.onEnd?.());
-      return () => {};
     }
     if (path.includes("session/export/2/stream")) {
       window.__exportCapture.source = req.target;
@@ -1473,7 +1473,7 @@ window.__E2E__ = {
       window.__E2E__.controller.store.setState(s => ({
         ...s,
         reviewFiles: [...s.reviewFiles],
-        terminalOutput: '$ echo tick\n',
+        terminalTabs: [...s.terminalTabs],
       }));
     });
     const dockPreserved = await page.evaluate(() => {
@@ -2065,11 +2065,19 @@ window.__E2E__ = {
       .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 40]]);
     const command = page.locator('input[name="terminal-command"]');
     await command.fill('echo unfinished');
-    const terminalDraft = await command.evaluate(input => {
+    await command.evaluate(input => {
       input.setSelectionRange(3, 8);
-      const {store} = window.__E2E__.controller;
-      store.setState(s => ({...s, terminalOutput:'actual terminal output\n'}));
+      const {streams,controller:{store}} = window.__E2E__;
+      const stream = [...streams.values()].find(s => s.path.includes("session/terminal-output/"));
+      const {terminal,attachment,stream_epoch} = stream.req.input.operation;
+      const bytes = new TextEncoder().encode("\x1b[1mactual terminal output\x1b[0m\r\n");
+      stream.handlers.onItem({target:stream.req.target,body:{terminal:{id:terminal}, attachment,stream_epoch,
+        cursor:0,next_cursor:bytes.length,reset:false}},new Uint8Array(),bytes);
       store.setState(s => ({...s, reviewHunks:[...s.reviewHunks]}));
+    });
+    const painted = page.locator(".rsi-terminal-view .rsi-term-bold");
+    await painted.waitFor();
+    const terminalDraft = await command.evaluate(input => {
       return {
         focused:document.activeElement === input, value:input.form?.elements['terminal-command'].value,
         selection:[input.selectionStart, input.selectionEnd],
@@ -2079,6 +2087,20 @@ window.__E2E__ = {
     assert.deepEqual(terminalDraft, {
       focused:true, value:'echo unfinished', selection:[3,8], output:'actual terminal output',
     });
+    await page.locator('[data-action="new-terminal-tab"]').click();
+    const terminalTabs = page.locator(".rsi-terminal-tab-btn");
+    await terminalTabs.nth(1).waitFor();
+    await painted.waitFor({state:"hidden"});
+    await terminalTabs.first().focus();
+    await terminalTabs.first().press("Enter");
+    assert(await terminalTabs.first().evaluate(el => document.activeElement === el));
+    assert.equal(await terminalTabs.first().getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator('[data-action="close-terminal"]').count(), 2);
+    assert.equal(new Set(await page.locator('[data-action="close-terminal"]').evaluateAll(
+      buttons => buttons.map(button => button.getAttribute("aria-label")))).size, 2);
+    await page.getByText("actual terminal output",{exact:true}).waitFor();
+    assert.equal(await painted.count(),1, "switching terminal tabs must preserve SGR attributes");
+    await command.focus();
     await command.press('Control+Alt+p');
     const findFile = page.getByRole('searchbox', {name:locale === 'en' ? 'Find files by name' : '按名称查找文件'});
     await findFile.waitFor();

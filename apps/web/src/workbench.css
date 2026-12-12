@@ -2215,8 +2215,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 .rsi-md-codeblock pre,
-.rsi-diff-lines,
-.rsi-terminal-view {
+.rsi-diff-lines {
   overflow-x: auto;
   margin: 0;
   padding: 8px;
@@ -2230,42 +2229,37 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   display: flex;
   flex: 1 1 auto;
   min-height: 220px;
-}
-.rsi-terminal-view {
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 220px;
-  overflow: auto;
-  font-family: var(--rsi-terminal-font);
-  font-size: var(--rsi-terminal-font-size);
-  line-height: 1.35;
+  padding: 8px;
   background: var(--rsi-surface-canvas);
   color: var(--rsi-text-primary);
   border: 1px solid var(--rsi-border);
   border-radius: 8px;
-  outline: none;
+}
+.rsi-terminal-viewport:has(:focus-visible) {
+  box-shadow: 0 0 0 2px var(--rsi-accent);
+}
+.rsi-terminal-view, .rsi-term-probe {
+  font-family: var(--rsi-terminal-font);
+  font-size: var(--rsi-terminal-font-size);
+  line-height: 1.35;
   white-space: pre;
 }
-.rsi-terminal-view:focus-visible {
-  box-shadow: 0 0 0 2px var(--rsi-accent);
+.rsi-terminal-view {
+  flex: 1 1 auto;
+  overflow: auto;
+  outline: none;
 }
 .rsi-term-probe {
   position: absolute;
   visibility: hidden;
-  pointer-events: none;
-  white-space: pre;
-  font-family: var(--rsi-terminal-font);
-  font-size: var(--rsi-terminal-font-size);
-  line-height: 1.35;
+}
+.rsi-term-probe, .rsi-term-row {
+  height: 1.35em;
 }
 .rsi-term-rows {
   display: flex;
   flex-direction: column;
   min-width: max-content;
-}
-.rsi-term-row {
-  min-height: 1.35em;
-  white-space: pre;
 }
 .rsi-terminal-pane {
   display: flex;
@@ -2287,56 +2281,58 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 4px;
   overflow-x: auto;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 144px;
 }
+.rsi-terminal-tabs:empty { display: none; }
 .rsi-terminal-tab {
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 2px;
-  padding: 2px 4px;
-  border-radius: 6px;
+  padding: 2px;
+  border-radius: 8px;
   border: 1px solid var(--rsi-border);
-  background: var(--rsi-surface-muted);
-  max-width: 180px;
+  max-width: min(224px, 100%);
 }
 .rsi-terminal-tab.is-active {
-  background: var(--rsi-surface);
+  background: var(--rsi-surface-muted);
   border-color: var(--rsi-accent);
 }
-.rsi-terminal-tab-btn {
+.rsi-terminal-tab-btn, .rsi-terminal-tab-icon {
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 0.82rem;
-  padding: 2px 4px;
+  font-size: 0.92rem;
+  border-radius: 5px;
+  padding: 0 6px;
+  min-width: 30px;
+  height: 30px;
   cursor: pointer;
+}
+.rsi-terminal-tab-btn {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .rsi-terminal-tab-icon {
-  border: 0;
-  background: transparent;
-  color: var(--rsi-text-muted);
-  cursor: pointer;
-  padding: 2px 4px;
-  font-size: 0.8rem;
-  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  color: var(--rsi-text-secondary);
 }
-.rsi-terminal-rename-input {
-  width: 120px;
-  padding: 2px 6px;
-  font-size: 0.82rem;
-}
+.rsi-terminal-tab-icon:hover { background: var(--rsi-surface-canvas); color: var(--rsi-text); }
+.rsi-terminal-tab-icon .rsi-icon { width: 14px; height: 14px; }
+.rsi-terminal-rename-input { width: 144px; }
 .rsi-terminal-actions {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
-.rsi-terminal-shell-select {
-  max-width: 140px;
-  font-size: 0.82rem;
+.rsi-terminal-shell-select { max-width: 140px; }
+@media (pointer: coarse), (max-width: 767px) {
+  .rsi-terminal-tab-btn, .rsi-terminal-tab-icon, .rsi-terminal-new {
+    min-width: 40px;
+    height: 40px;
+  }
 }
 .rsi-terminal-meta {
   display: flex;

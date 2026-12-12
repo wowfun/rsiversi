@@ -1572,33 +1572,21 @@ export function encodeTerminalKeyEvent(ev: KeyboardEvent): Uint8Array | null {
 
 export interface TerminalViewportOptions {
   doc: Document;
-  screen?: Vt100Screen;
-  cols?: number;
-  rows?: number;
   onInput?: (bytes: Uint8Array) => void;
   onResize?: (cols: number, rows: number) => void;
 }
 
 export interface TerminalViewport {
   readonly element: HTMLDivElement;
-  readonly screen: Vt100Screen;
-  setScreen(next: Vt100Screen): void;
+  setScreen(next: Vt100Screen | null, readOnly: boolean): void;
   schedulePaint(): void;
-  writeBytes(bytes: Uint8Array): void;
-  writeText(text: string): void;
-  reset(): void;
-  resize(cols: number, rows: number): void;
-  measure(): { cols: number; rows: number };
-  fit(): { cols: number; rows: number };
-  flush(): void;
-  setReadOnly(readOnly: boolean): void;
-  focus(): void;
+  measure(): { cols: number; rows: number } | undefined;
   dispose(): void;
 }
 
 export function createTerminalViewport(options: TerminalViewportOptions): TerminalViewport {
   const { doc, onInput, onResize } = options;
-  let screen = options.screen ?? new Vt100Screen(options.cols ?? 80, options.rows ?? 24);
+  let screen: Vt100Screen | null = null;
 
   const wrapper = doc.createElement("div");
   wrapper.className = "rsi-terminal-viewport";
@@ -1620,20 +1608,6 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   wrapper.append(probe, root);
 
   const rowElements: HTMLDivElement[] = [];
-  const syncRowPool = () => {
-    while (rowElements.length < screen.rows) {
-      const rowEl = doc.createElement("div");
-      rowEl.className = "rsi-term-row";
-      rowEl.textContent = "";
-      rowElements.push(rowEl);
-      rowsHost.appendChild(rowEl);
-    }
-    while (rowElements.length > screen.rows) {
-      rowElements.pop()?.remove();
-    }
-  };
-  syncRowPool();
-
   let paintQueued = false;
   let readOnly = false;
   let focused = false;
@@ -1647,8 +1621,15 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   const flush = () => {
     if (disposed) return;
     paintQueued = false;
-    syncRowPool();
-    screen.projectToDom(doc, rowElements, focused);
+    const rows = screen?.rows ?? 0;
+    while (rowElements.length < rows) {
+      const rowEl = doc.createElement("div");
+      rowEl.className = "rsi-term-row";
+      rowElements.push(rowEl);
+      rowsHost.appendChild(rowEl);
+    }
+    while (rowElements.length > rows) rowElements.pop()!.remove();
+    screen?.projectToDom(doc, rowElements, focused);
   };
 
   if (paintChannel) {
@@ -1693,7 +1674,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     const text = ev.clipboardData?.getData("text/plain");
     if (!text) return;
     ev.preventDefault();
-    const payload = screen.bracketedPaste ? `\x1b[200~${text}\x1b[201~` : text;
+    const payload = screen?.bracketedPaste ? `\x1b[200~${text}\x1b[201~` : text;
     emitInput(sharedEncoder.encode(payload));
   };
 
@@ -1711,115 +1692,53 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   root.addEventListener("focus", onFocus);
   root.addEventListener("blur", onBlur);
 
-  const measureSize = (): { cols: number; rows: number; valid: boolean } => {
-    const rect = root.getBoundingClientRect();
-    const probeRect = probe.getBoundingClientRect();
-    const charW = probeRect.width > 0 ? probeRect.width / 10 : 8;
-    const charH = probeRect.height > 0 ? probeRect.height : 18;
-    if (rect.width <= 0 || rect.height <= 0) {
-      return { cols: screen.cols, rows: screen.rows, valid: false };
-    }
+  const measure = () => {
+    const box = root.getBoundingClientRect();
+    const cell = probe.getBoundingClientRect();
+    if (!box.width || !box.height || !cell.width || !cell.height) return;
     return {
-      cols: clampCols(Math.floor(Math.max(1, rect.width - 16) / charW)),
-      rows: clampRows(Math.floor(Math.max(1, rect.height - 16) / charH)),
-      valid: true,
+      cols: clampCols(box.width * 10 / cell.width),
+      rows: clampRows(box.height / cell.height),
     };
   };
 
-  const measure = (): { cols: number; rows: number } => {
-    const { cols, rows } = measureSize();
-    return { cols, rows };
-  };
-
-  const measureAndFit = (): { cols: number; rows: number } => {
-    const { cols: nextCols, rows: nextRows, valid } = measureSize();
-    if (!valid) {
-      return { cols: screen.cols, rows: screen.rows };
-    }
-    if (nextCols !== screen.cols || nextRows !== screen.rows) {
-      screen.resize(nextCols, nextRows);
-      syncRowPool();
+  const fit = () => {
+    if (!screen || readOnly) return;
+    const size = measure();
+    if (size && (screen.cols !== size.cols || screen.rows !== size.rows)) {
+      onResize?.(size.cols, size.rows);
       schedulePaint();
-      onResize?.(nextCols, nextRows);
     }
-    return { cols: screen.cols, rows: screen.rows };
   };
 
-  let resizeObserver: ResizeObserver | null = null;
-  let resizeRaf: number | null = null;
   const RO = doc.defaultView?.ResizeObserver ?? globalThis.ResizeObserver;
-  if (typeof RO === "function") {
-    resizeObserver = new RO(() => {
-      if (disposed || resizeRaf !== null) return;
-      const raf = doc.defaultView?.requestAnimationFrame ?? globalThis.requestAnimationFrame;
-      if (typeof raf === "function") {
-        resizeRaf = raf(() => {
-          resizeRaf = null;
-          if (!disposed) measureAndFit();
-        });
-      } else {
-        measureAndFit();
-      }
-    });
-    resizeObserver.observe(root);
-  }
-
-  schedulePaint();
+  const observer = RO && new RO(fit);
+  observer?.observe(root);
+  observer?.observe(probe);
 
   return {
     element: wrapper,
-    get screen() { return screen; },
-    setScreen(next: Vt100Screen) {
-      if (screen === next) {
+    setScreen(next, nextReadOnly) {
+      if (screen === next && readOnly === nextReadOnly) return;
+      if (screen !== next) {
+        screen = next;
+        screen?.invalidateAll();
         schedulePaint();
-        return;
       }
-      screen = next;
-      screen.invalidateAll();
-      syncRowPool();
-      schedulePaint();
+      readOnly = nextReadOnly;
+      root.dataset.readOnly = String(readOnly);
+      fit();
     },
     schedulePaint,
-    writeBytes(bytes: Uint8Array) {
-      screen.writeBytes(bytes);
-      schedulePaint();
-    },
-    writeText(text: string) {
-      screen.writeText(text);
-      schedulePaint();
-    },
-    reset() {
-      screen.reset();
-      schedulePaint();
-    },
-    resize(cols: number, rows: number) {
-      screen.resize(cols, rows);
-      syncRowPool();
-      schedulePaint();
-    },
     measure,
-    fit: measureAndFit,
-    flush,
-    setReadOnly(next: boolean) {
-      readOnly = next;
-      root.dataset.readOnly = next ? "true" : "false";
-    },
-    focus() {
-      root.focus();
-    },
     dispose() {
       disposed = true;
-      resizeObserver?.disconnect();
+      observer?.disconnect();
       if (paintChannel) {
         paintChannel.port1.onmessage = null;
         paintChannel.port1.close();
         paintChannel.port2.close();
       }
-      const cancel = doc.defaultView?.cancelAnimationFrame ?? globalThis.cancelAnimationFrame;
-      if (typeof cancel === "function") {
-        if (resizeRaf !== null) cancel(resizeRaf);
-      }
-      resizeRaf = null;
       root.removeEventListener("keydown", onKeyDown);
       root.removeEventListener("paste", onPaste);
       root.removeEventListener("compositionend", onCompositionEnd);

@@ -212,7 +212,28 @@ Widening an open drawer keeps its displayed page and keyboard focus.
 
 Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal/4/mutation`, `session/terminal-input/1/mutation`, and
-`session/terminal-output/4/stream` under `rsi-session-api` v60; local-only
+`session/terminal-output/4/stream` under `rsi-session-api` v60. The first
+open uses the same catalog read for shell choices and live bindings.
+Concurrent requests to open the initial shell share the creation request.
+Explicit new tabs receive independent creation keys.
+Existing bindings attach by Host terminal ID and follow their new snapshot
+and cursor. A failed catalog read or attach never implies an empty Session.
+Leaving a Session detaches the renderer and releases observation. Closing
+a shell retires its creation key. Terminal identities, controller epochs,
+input and output stay out of browser storage.
+When a document leaves without entering the back/forward cache, it sends
+detach for each live attachment while the connection is still available.
+An interrupted transport can still lose that request. The [PTY owner](../../../crates/rsi-pty/README.md)
+handles abandoned followers. A temporary disconnect retains the current
+screen and cursor for reconnection.
+One VT100 screen owns the grid, styles and cursor of each attached tab.
+Output invalidates the active viewport directly. Selecting a tab reuses
+its screen. Only changes to tab metadata update the workbench model.
+Close uses the Host's idempotent creation key. A failed or missing
+receipt keeps the original attachment and reports the error. A late
+reply cannot remove a new attachment for the same key.
+
+Local-only
 `Open in` queries `directory-picker/apps/1/read` once per workbench. Both
 `directory-picker/open-app/1/mutation` and workspace
 `directory-picker/reveal/1/mutation` use `rsi-directory-picker-api` v7.

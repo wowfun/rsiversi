@@ -606,6 +606,20 @@ try:
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
     screenshot('conversation.png')
+    if args.terminals:
+        phase = 'terminals'
+        from dock import verify as verify_terminals
+
+        def resize_window(width, height):
+            call('POST', root + '/window/rect', {'width': width, 'height': height})
+            until(lambda: script("return innerWidth === arguments[0] && innerHeight === arguments[1]", [width, height]))
+            async_script("""
+                const done = arguments[0];
+                requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
+            """)
+
+        verify_terminals(script, click, enter, chord, until, screenshot, workspace, args.report, session_id,
+                         resize_window if args.dock else None)
     if args.action_cards:
         from action_cards import check
         phase = 'create-page'
