@@ -18,7 +18,11 @@ isolated temporary Service Host homes in Chromium.
   same Host disclosure before paging.
 
 - Browser pairing uses fresh, isolated browser contexts and the running
-  Host. A scanned fragment is scrubbed before a deliberate claim. Two
+  Host. A private clipboard substitute checks the copied Web origin both
+  before and during an invitation. The compact settings check keeps the
+  standard labels and Plugins in view at 390 CSS pixels. The local owner has
+  no revoke action. A scanned fragment
+  is scrubbed before a deliberate claim. Two
   claimants compete for one offer. The winner compares its number, waits
   for an explicit owner decision and receives only the browser cookie.
   A paired session cannot approve another browser. The owner can cancel a

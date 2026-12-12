@@ -17,7 +17,7 @@ async function remotePanel(page) {
     await page.locator('[data-action="toggle-navigation"]:visible').first().click();
   }
   await page.locator('[data-action="open-settings"]:visible').click();
-  await page.getByRole('tab', {name:/^(Remote connections|远程连接)$/}).click();
+  await page.getByRole('tab', {name:/^(Remote connection|远程连接)$/}).click();
   const panel = page.locator('.rsi-remote');
   await panel.waitFor();
   return panel;
@@ -35,7 +35,7 @@ async function invitation(panel, label) {
   assert(decoded, 'a separate QR reader must decode the displayed image');
   const code = await panel.locator('strong').textContent();
   assert(/^[0-9]{6}$/.test(code));
-  assert(decoded.data === await panel.locator('select option:checked').textContent() + '/#rsi-pair=' + code);
+  assert(decoded.data === await panel.locator('code').textContent() + '/#rsi-pair=' + code);
   return {url:decoded.data, code};
 }
 
@@ -74,13 +74,42 @@ async function exercise(locale, width, height, colorScheme) {
   }
   try {
     const [owner, first, second] = await Promise.all([open(), open(), open()]);
+    await owner.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {value:{
+        async writeText(text) { window.copiedAddress = text; },
+      }});
+    });
     await connectWithLocalLaunch(owner, service.launchUrl);
     const ownerId = (await readCallerIdentity(owner)).deviceId;
     const panel = await remotePanel(owner);
     const field = panel.locator('form input');
     await field.waitFor();
-    assert(await panel.getByText(/only browsers on this computer|只能在本机浏览器/i).isVisible());
+    await owner.setViewportSize({width:390, height:844});
+    const targets = await owner.locator('.rsi-settings-navigation button:visible').evaluateAll(buttons =>
+      buttons.map(button => {
+        const {left, right, height} = button.getBoundingClientRect();
+        return {label:button.textContent, left, right, height, clipped:button.scrollWidth > button.clientWidth};
+      }));
+    assert(targets.length >= 5 && targets.every(({left, right, height, clipped}) =>
+      left >= 0 && right <= 390 && height >= 44 && !clipped), JSON.stringify(targets));
+    await owner.setViewportSize({width, height});
+    const loopback = panel.getByRole('note');
+    assert(await loopback.isVisible());
+    assert((await loopback.textContent()).match(/only browsers on this computer|只能在本机浏览器/i));
+    assert.equal(await panel.getByRole('combobox').count(), 0);
+    assert(await panel.locator('code').textContent() === service.origin);
+    const local = panel.getByRole('listitem').filter({hasText:/This browser|当前浏览器/});
+    assert(await local.isVisible());
+    assert.equal(await local.getByRole('button').count(), 0);
+    const copyAddress = async () => {
+      const copy = panel.getByRole('button', {name:/^(Copy address|复制地址)$/});
+      await copy.press('Enter');
+      await panel.getByText(/^(Address copied|地址已复制)$/).waitFor();
+      assert(await owner.evaluate(() => window.copiedAddress === location.origin));
+      await owner.evaluate(() => { delete window.copiedAddress; });
+    };
     await owner.screenshot({path:join(dir,'owner.png')});
+    await copyAddress();
     await first.goto(service.origin);
     await first.locator('#pair-code').waitFor();
     await first.screenshot({path:join(dir,'connect.png')});
@@ -98,6 +127,7 @@ async function exercise(locale, width, height, colorScheme) {
     assert(invalid.every(code => code === 400 || code === 401));
 
     const attempts = await invitation(panel, 'First browser');
+    await copyAddress();
     const wrong = attempts.code === '123456' ? '654321' : '123456';
     for (let index = 1; index <= 5; index++) {
       await first.locator('#pair-code').fill(wrong);
@@ -183,11 +213,13 @@ async function exercise(locale, width, height, colorScheme) {
     await owner.screenshot({path:join(dir,'revoke.png'), mask:[record.locator('small')]});
     await record.getByRole('button', {name:/^(Revoke access|确认撤销)$/}).click();
     await record.waitFor({state:'detached'});
+    assert(await local.isVisible());
+    assert.equal(await panel.getByRole('listitem').count(), 1);
     await accepted.reload();
     await accepted.locator('#pair-form').waitFor();
     assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     results.push({locale, width, height, colorScheme, browser:browser.version(), rejectedRequests:invalid,
-      attempts:5, cancellation:true, qrDecoded:true, explicitClaims:claims.length, approvals:1,
+      attempts:5, cancellation:true, qrDecoded:true, originOnlyCopies:2, explicitClaims:claims.length, approvals:1,
       pendingFocusRetained:true, guestManagement:denied.status, reloaded:true, revoked:true});
   } finally {
     await Promise.all(contexts.map(context => context.close()));

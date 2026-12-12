@@ -2774,11 +2774,23 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   }
   .rsi-modal > h2 { padding: 22px 0 0 16px; }
   .rsi-modal-header { padding: 14px 8px 0; }
-  .rsi-settings-navigation { flex-direction: row; padding: 12px 16px 14px; }
-  .rsi-settings-navigation > :not([hidden]), .rsi-settings-navigation [data-slot] > span { flex: 1 0 auto; }
-  .rsi-settings-navigation button { flex: 1 0 auto; min-width: 108px; justify-content: center; }
+  .rsi-settings-navigation { flex-direction: row; padding: 12px 8px 14px; }
+  .rsi-settings-tabs { flex: 1 0 min-content; }
+  .rsi-settings-navigation button {
+    flex: 1 0 min-content;
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+    text-align: center;
+    overflow-wrap: normal;
+  }
   .rsi-settings-panel { padding: 0 16px 24px; }
   .rsi-preferences .rsi-field-text { padding-inline-end: 16px; }
+}
+
+@media (max-width: 639px) {
+  .rsi-settings-navigation .rsi-icon { display: none; }
+  .rsi-settings-navigation button { padding: 4px 6px; font-size: 13px; line-height: 18px; }
 }
 
 .rsi-card {
@@ -3077,32 +3089,81 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-composer, .rsi-entry-user .rsi-entry-body { outline: 1px solid CanvasText; }
 }
 
-.rsi-remote { overflow-wrap: anywhere; }
+.rsi-remote { max-width: 720px; overflow-wrap: anywhere; container-type: inline-size; }
+.rsi-remote > .rsi-remote-row .rsi-btn-ghost {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  margin-block: -4px;
+  padding: 0;
+}
 .rsi-remote .rsi-settings-title,
 .rsi-settings-title:has(+ .rsi-preset-intro) { margin: 0; font-size: 16px; line-height: 24px; }
 .rsi-remote :is(p, small, span) { color: var(--rsi-text-muted); }
 .rsi-remote p { line-height: 22px; margin: 6px 0 16px; }
 .rsi-remote p:empty, .rsi-remote [data-state]:empty { display: none; }
-.rsi-remote fieldset { margin: 16px 0 0; padding: 0; min-width: 0; border: 0; }
-.rsi-remote :is(h4, b) { font-weight: 500; }
-.rsi-remote h4 { margin: 28px 0 8px; }
+.rsi-remote fieldset { margin: 12px 0 0; padding: 0; min-width: 0; border: 0; }
+.rsi-remote .rsi-remote-hint {
+  margin: 0 0 12px;
+  padding: 12px;
+  display: flex;
+  gap: 8px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--rsi-text);
+  background: color-mix(in srgb, var(--rsi-static-amber-500) 10%, var(--rsi-surface));
+  border: 1px solid color-mix(in srgb, var(--rsi-static-amber-500) 50%, var(--rsi-surface));
+}
+.rsi-remote-hint:not(:empty)::before {
+  content: "!" / "";
+  flex: 0 0 14px;
+  height: 14px;
+  margin-top: 3px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font: 500 11px/12px sans-serif;
+  text-align: center;
+}
+.rsi-remote-card, .rsi-remote li {
+  padding: 16px;
+  border: var(--rsi-hairline-width) solid var(--rsi-border-l4);
+  border-radius: var(--rsi-radius-xl);
+}
+.rsi-remote-card { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; margin-bottom: 12px; }
+.rsi-remote-address { display: flex; gap: 12px; align-items: center; }
+.rsi-remote-address :is(code, select) { flex: 1; min-width: 0; }
+.rsi-remote-card code {
+  font: 13px/20px var(--rsi-code-font);
+  padding: 5px 10px;
+  border: var(--rsi-hairline-width) solid var(--rsi-border);
+  border-radius: 6px;
+  user-select: all;
+}
+.rsi-remote-card :is(h4, p) { margin: 0; }
+.rsi-remote .rsi-remote-address button {
+  flex: none;
+  min-height: 32px;
+  font-size: 13px;
+  background: transparent;
+  border: var(--rsi-hairline-width) solid var(--rsi-border);
+}
+.rsi-remote :is(h4, b) { font-weight: 500; line-height: 22px; }
+.rsi-remote fieldset > h4 { margin: 28px 0 12px; }
 .rsi-remote label { display: grid; gap: 6px; font-weight: 500; }
 .rsi-remote :is(.rsi-select, .rsi-input) { min-width: 0; width: 100%; font-weight: 400; }
 .rsi-remote .rsi-btn { min-height: 38px; }
 .rsi-remote .rsi-btn:hover:not(:disabled, .rsi-btn-danger, .rsi-btn-primary) { background: var(--rsi-hover-bg); }
 .rsi-remote-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .rsi-remote-row > :first-child { margin-inline-end: auto; }
-.rsi-remote form { margin-top: 16px; align-items: end; }
+.rsi-remote form { align-items: end; }
 .rsi-remote form > label { flex: 1 1 180px; min-width: 0; }
 .rsi-remote [data-state] {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
-  margin-top: 16px;
   align-items: center;
-  padding: 16px;
-  border-radius: var(--rsi-radius-xl);
-  border: var(--rsi-hairline-width) solid var(--rsi-border-l4);
 }
 .rsi-remote [data-state] > div { flex: 1 1 170px; min-width: 0; }
 .rsi-remote [data-state] .rsi-remote-row { margin-top: 12px; justify-content: start; }
@@ -3116,12 +3177,23 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   font-variant-numeric: tabular-nums;
 }
 .rsi-remote canvas { max-width: 100%; height: auto; image-rendering: pixelated; }
-.rsi-remote ul { padding: 0; margin: 0; list-style: none; }
-.rsi-remote li { padding-block: 12px; border-top: var(--rsi-hairline-width) solid var(--rsi-border); }
+.rsi-remote ul { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.rsi-remote-owner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rsi-remote-owner .rsi-icon { width: 16px; height: 16px; }
+.rsi-remote-owner span {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  background: var(--rsi-settings-selected);
+}
+.rsi-remote li p { margin: 4px 0 0 24px; font-size: 13px; line-height: 20px; }
 .rsi-remote li > div { flex: 1 1 120px; min-width: 0; }
 .rsi-remote small { display: block; font-family: var(--rsi-code-font); }
+@container (max-width: 420px) {
+  .rsi-remote-address { flex-direction: column; gap: 8px; align-items: stretch; }
+}
 @media (pointer: coarse) {
-  .rsi-remote .rsi-btn { min-height: 44px; }
+  .rsi-remote :is(.rsi-btn, .rsi-remote-address button) { min-height: 44px; }
 }
 .rsi-preset-intro { margin: 4px 0 24px; color: var(--rsi-text-muted); line-height: 22px; }
 .rsi-preset-roster { min-width: 0; max-width: 720px; padding: 0; margin: 0; border: 0; }

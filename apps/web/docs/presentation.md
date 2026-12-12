@@ -816,9 +816,15 @@ While Settings is open, the background workbench cannot take focus. Opening
 Keyboard shortcuts from Settings gives the foreground dialog focus and
 closing it restores the active Settings control. Tab and Shift+Tab wrap
 between visible controls, including a collapsed disclosure's summary.
-Remote connections lets the Host owner choose a running Web address,
-label a device, issue a short code and show a QR image rendered locally.
-Loopback addresses are marked as usable only on the same computer.
+Remote connection explains address reachability before asking for a device
+name. A single address is selectable text. Several addresses use a selector.
+Copy address writes only the displayed Web origin through the workbench
+clipboard. The invitation code and local QR image stay separate. A loopback
+notice explains which browsers can use the address and how to reach another
+device. Pairing guidance appears between the address and the current invitation.
+The device list identifies the local owner connection separately from the
+other registrations. Only the latter offer revocation. No presence or
+last-sign-in history is stored for this view.
 The owner compares the number on the requesting browser before approving.
 Both screens identify pending, cancelled, exhausted and expired invitations.
 The owner can review and revoke registered devices. A lost mutation reply
@@ -836,8 +842,10 @@ to General. Opening Settings puts keyboard focus on the selected tab, including
 when opened directly in Models. Closing releases the panel and restores focus
 to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
-On phones the settings navigation scrolls horizontally. Tabs and actions
-keep separate hit targets with at least four CSS pixels between them.
+On phones the settings navigation prioritizes complete labels over decorative
+icons. The standard tabs and Plugins fit at 390 CSS pixels. Narrower windows
+and extra sections can scroll horizontally. Tabs and actions keep separate
+hit targets at least 44 CSS pixels tall with four CSS pixels between them.
 The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the Installed page. Arrow keys stay within the settings
 tabs. Plugins also opens a main-panel workspace from the sidebar or rail.

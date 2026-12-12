@@ -1,7 +1,9 @@
 import { encode } from "uqr";
+import type { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
+import { icon } from "../primitives/icon.ts";
 
 type Invitation = { id: number; label: string; remaining_ms: number } & (
   | { status: "waiting"; code: string }
@@ -36,14 +38,14 @@ function active(invitation: Invitation | null | undefined) {
   return invitation?.status === "waiting" || invitation?.status === "pending" || invitation?.status === "saving";
 }
 
-export function registerRemoteSettings(slots: SlotRegistry, mux: MuxClient) {
+export function registerRemoteSettings(slots: SlotRegistry, mux: MuxClient, bridge: DesktopBridgeClient) {
   return slots.forGeneration("rsi.remote", "rsi.remote").register({
     slot: "settings.section", id: "remote", order: 30, title: t("remote.title"),
-    render: host => mountRemoteSettings(host, mux),
+    render: host => mountRemoteSettings(host, mux, bridge),
   });
 }
 
-function mountRemoteSettings(host: HTMLElement, mux: MuxClient) {
+function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopBridgeClient) {
   const doc = host.ownerDocument;
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = "", className = "") {
     const el = doc.createElement(tag);
@@ -61,16 +63,43 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient) {
   const section = element("section", "", "rsi-remote");
   const header = element("div", "", "rsi-remote-row");
   const refresh = button("remote.refresh", () => request(), "rsi-btn-ghost");
+  refresh.title = refresh.textContent!;
+  refresh.setAttribute("aria-label", refresh.title);
+  refresh.replaceChildren(icon(doc, "refresh-sm"));
   header.append(element("h3", t("remote.title"), "rsi-settings-title"), refresh);
   const notice = element("p", t("remote.loading"));
   notice.setAttribute("role", "status");
   const controls = element("fieldset");
   controls.setAttribute("aria-label", t("remote.title"));
   controls.hidden = true;
-  const address = element("label", t("remote.address"));
+  const hint = element("p", "", "rsi-remote-hint");
+  hint.setAttribute("role", "note");
+  const address = element("section", "", "rsi-remote-card");
+  const endpoint = element("code");
   const origins = element("select", "", "rsi-select");
-  address.append(origins);
-  const hint = element("p");
+  origins.setAttribute("aria-label", t("remote.address"));
+  const addressRow = element("div", "", "rsi-remote-address");
+  addressRow.append(endpoint, origins);
+  address.append(element("h4", t("remote.address")), addressRow);
+  const outcome = element("p");
+  outcome.setAttribute("role", "status");
+  if (bridge.isDesktop || doc.defaultView?.navigator.clipboard) {
+    const copy = button("remote.copy", async () => {
+      const origin = selected!.origin;
+      let message;
+      try {
+        await bridge.copyText(origin);
+        message = t("remote.copied");
+      } catch {
+        message = t("remote.copyFailed");
+      }
+      if (doc.activeElement === copy && selected?.origin === origin) outcome.textContent = message;
+    });
+    copy.onblur = () => { outcome.textContent = ""; };
+    addressRow.append(copy);
+    address.append(outcome);
+  }
+  const pairing = element("section", "", "rsi-remote-card");
   const form = element("form", "", "rsi-remote-row");
   const label = element("label", t("remote.label"));
   const name = element("input", "", "rsi-input");
@@ -83,7 +112,16 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient) {
   const offer = element("div");
   const countdown = element("span");
   const devices = element("ul");
-  controls.append(address, hint, offer, form, element("h4", t("remote.devices")), devices);
+  const local = element("li");
+  const owner = element("div", "", "rsi-remote-owner");
+  owner.append(icon(doc, "system"), t(bridge.isDesktop ? "remote.localDesktop" : "remote.localBrowser"),
+    element("span", t("remote.ownerLabel")));
+  const empty = element("p", t("remote.none"));
+  local.append(owner, empty);
+  const guidance = element("p");
+  guidance.setAttribute("role", "status");
+  pairing.append(element("h4", t("remote.pair")), guidance, offer, form);
+  controls.append(hint, address, pairing, element("h4", t("remote.devices")), devices);
   section.append(header, notice, controls);
   host.append(section);
 
@@ -93,8 +131,8 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient) {
   let listeners: Listener[] = [];
 
   function renderDevices(rows: Device[]) {
-    devices.replaceChildren();
-    if (!rows.length) devices.append(element("li", t("remote.none")));
+    devices.replaceChildren(local);
+    empty.hidden = rows.length > 0;
     for (const row of rows) {
       const item = element("li", "", "rsi-remote-row");
       const info = element("div", row.label);
@@ -125,10 +163,9 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient) {
       const time = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
       countdown.textContent = t("remote.expire", { time });
     }
-    const message = next ? t("remote." + next.status, { label: next.label }) : "";
-    if (notice.textContent !== message) notice.textContent = message;
     if (same && (listener || address.hidden)) return;
-    address.hidden = !listener;
+    guidance.textContent = next ? t("remote." + next.status, { label: next.label }) : "";
+    address.hidden = pairing.hidden = !listener;
     hint.textContent = !listener ? t("remote.empty") :
       /\/{2}(?:localhost|127\.[\d.]+|\[::1\])(?::|$)/.test(listener.origin) ? t("remote.loopback") : "";
     form.hidden = !listener || active(next);
@@ -180,14 +217,25 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient) {
       const result = await mux.call<Snapshot>(route, input, job.signal);
       if (job.signal.aborted) return;
       controls.disabled = refresh.disabled = controls.hidden = false;
+      if (notice.textContent) notice.textContent = "";
+      const changed = listeners.length !== result.listeners.length ||
+        result.listeners.some((row, index) => row.id !== listeners[index]!.id);
       listeners = result.listeners;
       const listener = listeners.find(row => row.id === selected?.id)
         ?? listeners.find(row => active(row.invitation))
         ?? listeners.find(row => row.origin.startsWith("https://"))
         ?? listeners[0];
-      if (result.devices || origins.value !== String(listener?.id)) {
-        origins.replaceChildren(...listeners.map(row => new Option(row.origin, String(row.id))));
-        if (listener) origins.value = String(listener.id);
+      if (listener && changed) {
+        outcome.textContent = "";
+        const multiple = listeners.length > 1;
+        origins.hidden = !multiple;
+        endpoint.hidden = multiple;
+        if (multiple) {
+          origins.replaceChildren(...listeners.map(row => new Option(row.origin, String(row.id))));
+          origins.value = String(listener.id);
+        } else {
+          endpoint.textContent = listener.origin;
+        }
       }
       if (result.devices) renderDevices(result.devices);
       if (action === "invite") name.value = "";
