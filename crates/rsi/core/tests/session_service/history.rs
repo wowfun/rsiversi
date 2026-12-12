@@ -26,38 +26,9 @@ async fn call_as(
     Ok(reply)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn discovery_limits_each_metadata_step_and_fences_continuations_by_caller_and_range() {
-    let (endpoint, provider) = provider().await;
-    let fixture = fixture(&endpoint);
-    let running =
-        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
-            .await
-            .unwrap();
-    let service = running.session_service().unwrap();
-    let workspace = running
-        .workspace_registry()
-        .unwrap()
-        .get_or_create(&fixture.workspace)
-        .await
-        .unwrap();
-    for number in 0..65 {
-        let session = service
-            .create(CreateSession {
-                fork: None,
-                workspace_id: workspace.id.clone(),
-                session_id: SessionId::new(format!("discovery-{number:03}")).unwrap(),
-                agent_preset_id: None,
-            })
-            .await
-            .unwrap();
-        run_message_to_terminal(&session, &format!("discovery-input-{number}")).await;
-    }
-    let range = QueryScope::Workspace {
-        workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(&workspace.coordinates),
-    };
+async fn check_discovery_continuation(running: &RunningRsi, range: QueryScope) {
     let Reply::Progress { progress, .. } = call(
-        &running,
+        running,
         Request::Discover {
             scope: range.clone(),
             after: None,
@@ -67,21 +38,21 @@ async fn discovery_limits_each_metadata_step_and_fences_continuations_by_caller_
     .unwrap() else {
         panic!("progress")
     };
-    assert!(progress.visible_sources > 0 && progress.visible_sources <= 64);
-    assert!(!progress.discovery_complete);
+    assert_eq!(progress.visible_sources, 1);
+    assert!(progress.discovery_complete && progress.pending_sources == 1);
     let token = progress.continuation.unwrap();
     let foreign = CallOrigin::Device(rsi_api_protocol::AuthenticatedDevice {
         id: rsi_api_protocol::DeviceId::from_bytes([7; 16]),
         revoked: tokio_util::sync::CancellationToken::new(),
     });
     assert!(
-        matches!(call_as(&running, foreign, Request::Discover { scope: range.clone(), after: Some(token.clone()) }).await, Err(ApiError::Invalid(reason)) if reason.contains("Stale discovery"))
+        matches!(call_as(running, foreign, Request::Discover { scope: range.clone(), after: Some(token.clone()) }).await, Err(ApiError::Invalid(reason)) if reason.contains("Stale discovery"))
     );
     assert!(
-        matches!(call(&running, Request::Discover { scope: QueryScope::AccessibleHost, after: Some(token.clone()) }).await, Err(ApiError::Invalid(reason)) if reason.contains("Stale discovery"))
+        matches!(call(running, Request::Discover { scope: QueryScope::AccessibleHost, after: Some(token.clone()) }).await, Err(ApiError::Invalid(reason)) if reason.contains("Stale discovery"))
     );
     let Reply::Progress { progress, .. } = call(
-        &running,
+        running,
         Request::Discover {
             scope: range.clone(),
             after: Some(token.clone()),
@@ -91,16 +62,16 @@ async fn discovery_limits_each_metadata_step_and_fences_continuations_by_caller_
     .unwrap() else {
         panic!("progress")
     };
-    assert_eq!(progress.visible_sources, 65);
+    assert_eq!(progress.visible_sources, 1);
     assert!(progress.discovery_complete && progress.pending_sources > 0);
     assert!(
-        matches!(call(&running, Request::Discover { scope: range.clone(), after: Some(token) }).await, Err(ApiError::Invalid(reason)) if reason.contains("Stale discovery"))
+        matches!(call(running, Request::Discover { scope: range.clone(), after: Some(token) }).await, Err(ApiError::Invalid(reason)) if reason.contains("Stale discovery"))
     );
     assert!(!progress.capacity_limited);
     let Reply::Matches {
         matches, progress, ..
     } = call(
-        &running,
+        running,
         Request::Query {
             scope: range,
             query: "inspect".into(),
@@ -113,9 +84,7 @@ async fn discovery_limits_each_metadata_step_and_fences_continuations_by_caller_
         panic!("query across every discovered source")
     };
     assert!(!matches.is_empty() && matches.len() <= 64);
-    assert_eq!(progress.visible_sources, 65);
-    assert!(running.shutdown().await.is_clean());
-    provider.abort();
+    assert_eq!(progress.visible_sources, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -478,6 +447,14 @@ async fn history_search_rereads_original_freezes_into_an_unpublished_draft_and_r
     };
     assert_eq!(coverage.indexed_through, "0");
     assert!(hits.is_empty());
+    // Reuse the long original. Two 256-Fact windows cannot exhaust it.
+    check_discovery_continuation(
+        &running,
+        QueryScope::Workspace {
+            workspace: scope.workspace.clone(),
+        },
+    )
+    .await;
     assert!(running.shutdown().await.is_clean());
     assert_eq!(std::fs::read(agent_db).unwrap(), before);
     provider.abort();

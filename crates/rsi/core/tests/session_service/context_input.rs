@@ -155,26 +155,23 @@ async fn held_input_id(
     input.message.message_id.clone()
 }
 
-fn file_fixture(fixture: &Fixture) -> (rsi_media_protocol::FileRef, std::path::PathBuf) {
-    use std::fmt::Write as _;
-    let file_root = fixture.temporary.path().join("context-files");
-    let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
-    let object = file_root
-        .join("files")
-        .join("e3")
-        .join(digest)
-        .join("context.txt");
-    std::fs::create_dir_all(object.parent().unwrap()).unwrap();
-    std::fs::write(&object, []).unwrap();
-    let file = rsi_media_protocol::FileRef::new(
-        rsi_media_protocol::MediaId::new(digest).unwrap(),
-        "context.txt",
-        0,
-    )
-    .unwrap();
-    let mut profile = std::fs::read_to_string(&fixture.profile).unwrap();
-    write!(profile, "\n[[steps]]\nkind = \"plugin\"\nid = \"context-files\"\nplugin = \"rsi.media.attachments.local\"\nconfig = {{ root = {} }}\n", serde_json::to_string(&file_root).unwrap()).unwrap();
-    std::fs::write(&fixture.profile, profile).unwrap();
+async fn file_fixture(fixture: &Fixture) -> (rsi_media_protocol::FileRef, std::path::PathBuf) {
+    use rsi_media_local::{LocalAttachmentReader, LocalAttachmentWriter};
+    use rsi_media_protocol::{FilePublish, FilePublishOptions, FileRead};
+
+    let root = fixture.paths.data().join("attachments");
+    let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+    let file = writer
+        .publish_bytes(
+            FilePublishOptions {
+                name: "context.txt".into(),
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+    let reader = LocalAttachmentReader::open(root).await.unwrap();
+    let object = reader.local_path(&file).unwrap();
     (file, object)
 }
 
@@ -232,7 +229,7 @@ async fn context_input_is_non_waking_and_enters_once_before_the_human_question()
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
-    let (file, object) = file_fixture(&fixture);
+    let (file, object) = file_fixture(&fixture).await;
     let server = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });

@@ -21,8 +21,10 @@ The standard Host mounts `rsi.media.attachments.local` and
 `rsi.media.attachments.writer` at `{data}/attachments`
 so verbatim file attachments published into `{data}/attachments/files/<shard>/<sha256>/<name>`
 via `FilePublishContract` (`media/publish-file/1` and `POST /api/v2/media/publish-file`)
-are verified through `FileReadContract`. An explicit Profile can override its
-`root` to point at another uploader's immutable file and normalized image namespace.
+are verified through `FileReadContract`. An explicit Profile can patch the
+standard reader's `root` to point at another uploader's immutable file and
+normalized image namespace. Keep a single reader for the Host. Local publishers
+and readers of the same objects must share the root.
 
 The standard Agent defaults plugin registers separate live namespaces for
 [Shell](../../rsi-shell/native/README.md) and
