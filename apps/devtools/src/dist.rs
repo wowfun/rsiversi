@@ -474,6 +474,21 @@ fn build(
         fs::write(bundle.join(".rsi-generation.lock"), b"")?;
     }
     source::verify(&captured, &files)?;
+    if options.kind.web() {
+        runner.run(
+            "Install captured Web build dependencies",
+            if cfg!(windows) { "npm.cmd" } else { "npm" },
+            &[
+                "ci",
+                "--prefix",
+                "apps/web",
+                "--ignore-scripts",
+                "--prefer-offline",
+                "--no-audit",
+                "--no-fund",
+            ],
+        )?;
+    }
     let mut native = vec![
         "build", "--locked", "--target", &target, "-p", "rsi-cli", "--bins",
     ];
@@ -501,7 +516,6 @@ fn build(
     }
     let assets = bundle.join("assets");
     if options.kind.web() {
-        runner.cwd.clone_from(&captured);
         let mut args = vec![
             "apps/web/build.mjs",
             assets.to_str().ok_or("non-Unicode output path")?,

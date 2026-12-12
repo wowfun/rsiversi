@@ -17,6 +17,7 @@ fn windows_desktop_publication_pairs_exe_names_assets_and_receipt() {
     fs::write(repo.join("Cargo.lock"), "").unwrap();
     fs::write(repo.join("apps/devtools/Cargo.toml"), "").unwrap();
     fs::write(repo.join("apps/web/package.json"), "{}").unwrap();
+    fs::write(repo.join("apps/web/package-lock.json"), "{}").unwrap();
     fs::write(repo.join(".gitignore"), "/target/\n").unwrap();
     assert!(
         Command::new("git")
@@ -37,6 +38,7 @@ fn main() {
         "rustc" => println!("rustc fixture\nhost: x86_64-pc-windows-msvc"),
         "cargo" if args == ["-V"] => println!("cargo fixture"),
         "cargo" => {
+            assert!(std::path::Path::new("apps/web/node_modules/installed").exists());
             assert!(args.windows(2).any(|a| a == ["-p", "rsi-cli"]));
             assert!(args.windows(2).any(|a| a == ["-p", "rsi-desktop"]));
             assert!(!args.iter().any(|a| a == "rsi-ssh-helper-app"));
@@ -47,6 +49,12 @@ fn main() {
             for binary in ["rsi.exe", "rsi-desktop.exe"] { fs::write(out.join(binary), binary).unwrap(); }
         },
         "node" if args == ["--version"] => println!("v26.5.0"),
+        "fixture" => {
+            assert!(std::path::Path::new("apps/web/package-lock.json").is_file());
+            assert_eq!(args, ["ci", "--prefix", "apps/web", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"]);
+            fs::create_dir_all("apps/web/node_modules").unwrap();
+            fs::write("apps/web/node_modules/installed", "").unwrap();
+        },
         "node" if args.first().map(String::as_str) == Some("apps/web/build.mjs") => {
             assert_eq!(env::var("RSI_WEB_BUNDLE_ID").unwrap(), env::var("RSI_BUILD_FAMILY_SHA256").unwrap());
             let out = PathBuf::from(&args[1]);
@@ -72,6 +80,7 @@ fn main() {
     for tool in ["rustc", "cargo", "node"] {
         fs::copy(&executable, tools.join(format!("{tool}.exe"))).unwrap();
     }
+    fs::write(tools.join("npm.cmd"), "@\"%~dp0fixture.exe\" %*\r\n").unwrap();
     let path = std::env::join_paths(
         std::iter::once(tools.clone())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -97,6 +106,7 @@ fn main() {
         let bundle = Path::new(result["bundle"].as_str().unwrap());
         let receipt: serde_json::Value =
             serde_json::from_slice(&fs::read(bundle.join("receipt.json")).unwrap()).unwrap();
+        assert!(!repo.join("apps/web/node_modules").exists());
         let bytes = fs::read(bundle.join("build-family.json")).unwrap();
         let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(receipt["kind"], "desktop");

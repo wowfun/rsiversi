@@ -84,7 +84,7 @@ pub(super) fn build_lock(cache: &Path) -> Result<fs::File> {
 }
 
 pub(super) struct Runner {
-    pub(super) cwd: PathBuf,
+    cwd: PathBuf,
     pub(super) environment: BTreeMap<OsString, OsString>,
     log: Arc<Mutex<fs::File>>,
     log_path: PathBuf,

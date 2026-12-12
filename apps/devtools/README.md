@@ -127,9 +127,12 @@ Its synchronous command runner waits for the build lock, drains both child
 output pipes and retains failure diagnostics before reporting the exit status.
 Watched-build cancellation and process-tree settlement belong to the ordinary
 Host build plugin described above.
-Web declares the exact `rsi.api` and `rsi.web.assets.api` wire contracts needed
-by the zero-WASM launcher bundle without requiring a WebAssembly target or
-frontend package manager.
+Web and Desktop fixtures install the Web build dependencies from the captured
+`apps/web/package-lock.json` before native compilation. They use `npm ci` in
+the capture with package scripts, audit and funding requests disabled. npm
+prefers cached packages in the private build home. The checkout's
+`node_modules` is neither copied nor changed. The resulting zero-WASM bundle
+declares the exact `rsi.api` and `rsi.web.assets.api` wire contracts.
 
 `node apps/devtools/packages.mjs sign ROOT NAME SEQUENCE` validates the complete
 repository before signing `repository.json`. Publisher-side manifest checks use
