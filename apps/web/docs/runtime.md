@@ -135,7 +135,8 @@ synchronously. A framing, offset or length error aborts the sink. A successful
 export returns its filename and byte count directly to the caller. Dismissing
 the save picker leaves the workbench as it was. A failure to open or write the
 selected file reports an error. The
-[Desktop adapter](../../desktop/README.md) forwards frames through
+[Desktop adapter](../../desktop/README.md) checks the native reservation
+once on acquisition and forwards frames through
 `rsi.desktop.bridge` v10 (`export_open`, `export_write`, `export_finish`,
 `export_cancel` scoped to each request's acquired token, plus `pick_directory`,
 `read_clipboard_image`, `start_window_drag`, and `toggle_maximize`) and coordinates

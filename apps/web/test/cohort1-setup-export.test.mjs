@@ -1087,6 +1087,8 @@ test("session exports buffer Blob chunks synchronously and await native and brow
     const beforeCancel = controller.store.getSnapshot();
     assert.equal(await controller.exportActiveSession("markdown"), null);
     assert.strictEqual(controller.store.getSnapshot(), beforeCancel, "closing the picker must not publish a failure");
+    globalThis.window.__RSI_DESKTOP_INVOKE__ = async () => ({ token: "bad" });
+    await assert.rejects(desktopBridge.exportOpen(exportFrames[0]), /Invalid native export reservation token/);
     globalThis.window.__RSI_DESKTOP_INVOKE__ = savedInvoke;
 
     exportFrames = [{type:"start",session_id:"other",filename:"other.json"}];

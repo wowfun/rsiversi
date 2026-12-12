@@ -73,7 +73,9 @@ offsets, byte count and stream completion before replacement. Only one
 export is active; cancellation discards its temporary file. An admitted commit
 is awaited even if its JavaScript waiter disappears. The platform chooser has no
 portable dismissal operation, so ordinary export cancellation retains its slot
-until the callback. Application shutdown releases the callback waiter before
+until the callback. The owner releases the slot before reporting a declined
+selection or a finished write, so the next selection can start immediately.
+Application shutdown releases the callback waiter before
 destroying its owning window; a late selection is ignored and cannot start a write.
 
 A close requested before the document registers its listener is retained and

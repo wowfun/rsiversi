@@ -776,6 +776,7 @@ window.__E2E__ = {
   app,
   rpcLog,
   streams,
+  bridge,
   setExportMode(m) { exportMode = m; },
   getDockStats() { return { dockMountCount, dockDisposeCount }; },
   removeInitialScratchpad,
@@ -1275,6 +1276,30 @@ window.__E2E__ = {
     const compactTerminal = page.locator('.rsi-topbar [data-dock-tab="terminal"]');
     assert(await compactTerminal.isVisible());
     await page.keyboard.press('Escape');
+    assert(await moreActions.evaluate(el => el === document.activeElement));
+    await page.evaluate(() => {
+      const fixture = window.__E2E__;
+      const {bridge, controller} = fixture;
+      const original = controller.exportActiveSession;
+      bridge.isDesktop = true;
+      controller.exportActiveSession = () => new Promise(resolve => {
+        fixture.declineSave = () => {
+          bridge.isDesktop = false;
+          controller.exportActiveSession = original;
+          resolve(null);
+        };
+      });
+    });
+    await moreActions.click();
+    await compactExport.click();
+    await moreActions.click();
+    const jsonExport = page.locator('[data-action="export-json"]');
+    assert(await compactExport.isDisabled() && await jsonExport.isDisabled());
+    assert(await page.locator('.rsi-topbar [data-dock-tab="files"]').evaluate(el => el === document.activeElement));
+    await page.evaluate(() => window.__E2E__.declineSave());
+    assert(await compactExport.isEnabled() && await jsonExport.isEnabled());
+    await page.keyboard.press('Escape');
+    assert(await compactExport.isHidden());
     assert(await moreActions.evaluate(el => el === document.activeElement));
     await moreActions.click();
     await page.locator('.rsi-topbar [data-dock-tab="files"]').click();

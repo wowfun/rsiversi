@@ -247,16 +247,10 @@ export class DesktopBridgeClient {
   }
 
   async exportWrite(token: string, event: Record<string, unknown>): Promise<void> {
-    if (!EXPORT_TOKEN_RE.test(token)) {
-      throw new Error("Invalid native export token");
-    }
     await this.invoke({ kind: "export_write", token, event });
   }
 
   async exportFinish(token: string): Promise<{ filename: string; bytes: number }> {
-    if (!EXPORT_TOKEN_RE.test(token)) {
-      throw new Error("Invalid native export token");
-    }
     const res = (await this.invoke({ kind: "export_finish", token })) as {
       filename?: unknown;
       bytes?: unknown;
@@ -270,7 +264,6 @@ export class DesktopBridgeClient {
   }
 
   async exportCancel(token: string): Promise<void> {
-    if (!EXPORT_TOKEN_RE.test(token)) return;
     await this.invoke({ kind: "export_cancel", token }).catch(() => {});
   }
 

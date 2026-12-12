@@ -1,4 +1,5 @@
 use rsi_session_protocol::export::{ExportEvent, ExportStream, ExportVerifier};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::Manager as _;
 use tauri_plugin_dialog::DialogExt as _;
@@ -50,20 +51,29 @@ impl Exports {
                 completion: Some(completion),
             });
             let owner = self.clone();
-            let token = id.clone();
             self.tasks.spawn(async move {
-                let result =
-                    save(app, first, filename, receiver, stop, opened, &owner.stopped).await;
-                let _ = completed.send(result);
-                let mut active = owner.active.lock().expect("export");
-                if active.as_ref().is_some_and(|value| value.id == token) {
-                    active.take();
-                }
+                let path = match choose(app, &filename, &stop).await {
+                    Ok(path) => path,
+                    Err(error) => return owner.settle(opened, Err(error)),
+                };
+                let result = if opened.send(Ok(())).is_ok() {
+                    save(path, first, filename, receiver, stop).await
+                } else {
+                    Err("Export document disappeared".into())
+                };
+                owner.settle(completed, result);
             });
         }
         opening.await.map_err(|_| "Native export did not open")??;
         Ok(serde_json::json!({ "token": id }))
     }
+
+    fn settle<T>(&self, waiter: oneshot::Sender<T>, result: T) {
+        // Only the task that reserved the slot releases it. A woken caller may open again.
+        self.active.lock().expect("export").take();
+        let _ = waiter.send(result);
+    }
+
     pub async fn write(&self, id: &str, event: ExportEvent) -> Result<(), String> {
         let sender = {
             let active = self.active.lock().expect("export");
@@ -126,15 +136,11 @@ impl Exports {
     }
 }
 
-async fn save(
+async fn choose(
     app: tauri::AppHandle,
-    first: ExportEvent,
-    filename: String,
-    mut receiver: mpsc::Receiver<Input>,
-    stop: CancellationToken,
-    opened: oneshot::Sender<Result<(), String>>,
-    shutdown: &CancellationToken,
-) -> Result<serde_json::Value, String> {
+    filename: &str,
+    stop: &CancellationToken,
+) -> Result<PathBuf, String> {
     let window = app
         .get_webview_window("main")
         .ok_or("Native window is closed")?;
@@ -143,21 +149,26 @@ async fn save(
         .file()
         .set_parent(&window)
         .set_title("Export session")
-        .set_file_name(&filename)
+        .set_file_name(filename)
         .save_file(move |path| {
             let _ = selected.send(path);
         });
     // Ordinary cancellation keeps the chooser slot; shutdown must not wait for
     // a callback from a window that is being destroyed.
-    let path = await_selection(selection, shutdown).await?;
-    if stop.is_cancelled() || path.is_none() {
-        let _ = opened.send(Err("Export cancelled".into()));
-        return Err("Export cancelled".into());
-    }
-    let path = path.expect("checked").into_path().map_err(crate::error)?;
-    if opened.send(Ok(())).is_err() {
-        return Err("Export document disappeared".into());
-    }
+    await_selection(selection, stop)
+        .await?
+        .ok_or("Export cancelled")?
+        .into_path()
+        .map_err(crate::error)
+}
+
+async fn save(
+    path: PathBuf,
+    first: ExportEvent,
+    filename: String,
+    mut receiver: mpsc::Receiver<Input>,
+    stop: CancellationToken,
+) -> Result<serde_json::Value, String> {
     let stream: ExportStream = Box::pin(async_stream::try_stream! {
         yield first;
         loop {
@@ -189,6 +200,34 @@ async fn await_selection<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn completion_retires_the_writer_even_if_its_document_has_gone() {
+        let exports = Exports::default();
+        for disconnected in [false, true] {
+            let (sender, mut input) = mpsc::channel(1);
+            let (completed, completion) = oneshot::channel();
+            *exports.active.lock().unwrap() = Some(Active {
+                id: "save".into(),
+                stop: CancellationToken::new(),
+                sender,
+                completion: Some(completion),
+            });
+            let mut finish = Box::pin(exports.finish("save"));
+            tokio::select! {
+                result = &mut finish => panic!("finish returned before the sink: {result:?}"),
+                event = input.recv() => assert!(matches!(event, Some(None))),
+            }
+            if disconnected {
+                drop(finish);
+                exports.settle(completed, Err("cancelled".into()));
+            } else {
+                exports.settle(completed, Ok(serde_json::Value::Null));
+                finish.await.unwrap();
+            }
+            assert!(exports.active.lock().unwrap().is_none());
+        }
+    }
 
     #[tokio::test]
     async fn shutdown_releases_pending_chooser_and_rejects_late_selection() {

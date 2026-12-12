@@ -217,7 +217,10 @@ row beside any local Open in control. The two rows normally occupy 76 pixels
 including the bottom rule. On touch screens the navigation, action and
 panel buttons retain 44 pixel targets. Keyboard order follows the visible rows.
 More conversation actions groups the export formats and available inspector
-tabs, including plugin tabs. Escape returns focus to the button. Opening
+tabs, including plugin tabs. On Desktop both export formats stay disabled
+while the single native chooser or save operation is pending, even if the
+menu reopens or the selected conversation changes. The first enabled action
+receives focus when the menu opens. Escape returns focus to the button. Opening
 an inspector moves focus inside it and closing it returns focus to the button.
 At 390 pixels the idle composer keeps attachment,
 the selected permission mode, model selection and Send on one row.

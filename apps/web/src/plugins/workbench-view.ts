@@ -1550,6 +1550,46 @@ export function mountWorkbenchApp(
     goalBar.bind(state.connected && scope ? current : undefined);
   }
 
+  const exportActions = (["markdown", "json"] as const).map(fmt => {
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = "rsi-btn-ghost";
+    button.dataset.action = "export-" + fmt;
+    button.addEventListener("click", async () => {
+      button.parentElement?.hidePopover();
+      if (bridge.isDesktop) {
+        for (const action of exportActions) action.button.disabled = true;
+        try {
+          await controller.exportActiveSession(fmt);
+        } finally {
+          for (const action of exportActions) action.button.disabled = false;
+        }
+        return;
+      }
+      const win = doc.defaultView as (Window & {
+        showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<{
+          createWritable(): Promise<BrowserExportWritable>;
+        }>;
+      }) | null;
+      const picker = win?.showSaveFilePicker;
+      void controller.exportActiveSession(fmt, {
+        openWritable: typeof picker === "function" ? async suggestedName => {
+          const handle = await picker.call(win, {
+            suggestedName,
+            types: [fmt === "json"
+              ? {description:"JSON Document", accept:{"application/json":[".json"]}}
+              : {description:"Markdown Document", accept:{"text/markdown":[".md"]}}],
+          }).catch((error: unknown) => {
+            if ((error as {name?: string} | null)?.name === "AbortError") return null;
+            throw error;
+          });
+          return handle ? handle.createWritable() : null;
+        } : undefined,
+      });
+    });
+    return { button, label: fmt === "markdown" ? "MD" : "JSON" };
+  });
+
   const renderTopbar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -1609,36 +1649,9 @@ export function mountWorkbenchApp(
     }
 
     if (state.activeSessionId) {
-      for (const fmt of ["markdown", "json"] as const) {
-        const expBtn = doc.createElement("button");
-        expBtn.type = "button";
-        expBtn.className = "rsi-btn-ghost";
-        expBtn.dataset.action = `export-${fmt}`;
-        expBtn.textContent = `${t("view.export")} (${fmt === "markdown" ? "MD" : "JSON"})`;
-        expBtn.addEventListener("click", () => {
-          dockToggles.hidePopover();
-          const win = doc.defaultView as (Window & {
-            showSaveFilePicker?: (opts: Record<string, unknown>) => Promise<{
-              createWritable(): Promise<BrowserExportWritable>;
-            }>;
-          }) | null;
-          const picker = win?.showSaveFilePicker;
-          void controller.exportActiveSession(fmt, {
-            openWritable: typeof picker === "function" ? async suggestedName => {
-              const handle = await picker.call(win, {
-                suggestedName,
-                types: [fmt === "json"
-                  ? {description:"JSON Document", accept:{"application/json":[".json"]}}
-                  : {description:"Markdown Document", accept:{"text/markdown":[".md"]}}],
-              }).catch((error: unknown) => {
-                if ((error as {name?: string} | null)?.name === "AbortError") return null;
-                throw error;
-              });
-              return handle ? handle.createWritable() : null;
-            } : undefined,
-          });
-        });
-        dockToggles.appendChild(expBtn);
+      for (const { button, label } of exportActions) {
+        button.textContent = `${t("view.export")} (${label})`;
+        dockToggles.appendChild(button);
       }
     }
 
@@ -1734,7 +1747,11 @@ export function mountWorkbenchApp(
       dockToggles.appendChild(btn);
     }
 
-    dockToggles.firstElementChild?.setAttribute("autofocus", "");
+    dockToggles.addEventListener("beforetoggle", event => {
+      if (event.newState !== "open") return;
+      dockToggles.querySelector("[autofocus]")?.removeAttribute("autofocus");
+      dockToggles.querySelector("button:enabled")?.setAttribute("autofocus", "");
+    });
     tools.popoverTargetElement = dockToggles;
     topbar.append(dockToggles);
   };
