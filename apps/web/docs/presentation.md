@@ -804,12 +804,28 @@ an unused name. Saving the form writes an entered key only after the Host
 accepts the provider definition. Save Key remains an independent action.
 An open removal confirmation expires when the provider revision changes.
 Changing or cancelling an editor discards its unsubmitted key.
+Check balance in Models requests a one-time account reading for a saved
+provider. Only a reported balance can show a numeric amount. Unsupported
+providers, unavailable results and rejected keys have distinct messages.
+Closing the editor or leaving Models discards account readings. They do
+not enter preferences, transcripts or exports.
+
 Unedited provider fields keep their values, including model identifiers
 that match JavaScript object property names.
 While Settings is open, the background workbench cannot take focus. Opening
 Keyboard shortcuts from Settings gives the foreground dialog focus and
 closing it restores the active Settings control. Tab and Shift+Tab wrap
 between visible controls, including a collapsed disclosure's summary.
+Remote connections lets the Host owner choose a running Web address,
+label a device, issue a short code and show a QR image rendered locally.
+Loopback addresses are marked as usable only on the same computer.
+The owner compares the number on the requesting browser before approving.
+Both screens identify pending, cancelled, exhausted and expired invitations.
+The owner can review and revoke registered devices. A lost mutation reply
+offers a refresh and never triggers an automatic retry. An open invitation
+refreshes while the panel is visible. Closing the panel releases the view
+without deleting the invitation.
+
 Settings lists root `settings.section` contributions after the built-in tabs.
 A section owns its visible panel and receives a close action for that mount.
 Background updates and changes to other sections preserve its form and focus.
@@ -825,7 +841,36 @@ keep separate hit targets with at least four CSS pixels between them.
 The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the Installed page. Arrow keys stay within the settings
 tabs. Plugins also opens a main-panel workspace from the sidebar or rail. Its Installed
-view pages through Host inventory. Workspace shows the selected workspace's
+view pages through Host inventory. Discover shows the selected packages and
+lets the owner choose a signed repository, search an authenticated listing
+locally and review the package and source before installation. One row per
+package combines its installation status and available actions. Installed
+packages absent from the source remain removable. Matching digests identify
+an installed package. A differing digest is a replacement,
+without assuming a newer version. A source selection
+lasts until the service restarts. Removal identifies the exact installed
+generation and asks for confirmation. Changes affect future launches.
+After a lost response the user can refresh the selection without replay.
+Installed opens individual settings for Shell, Agent Loop, Subagent,
+Web Search, MCP and local diagnostics. Numeric controls use their owners'
+ranges. Settings saves apply only edited fields under their original
+registration and revision. A stale draft stays available until reloaded.
+Web Search keeps Exa key management separate from the two retrieval
+permissions. Credential controls read availability on demand, erase the
+input when saving or dismissing it and confirm deletion by name.
+Saving an MCP server and refreshing its tool catalog are separate decisions.
+The MCP page edits HTTP connections and explicit Tool selections. Empty
+selection exposes no tools. A bearer token is sent separately to the saved
+credential slot. Removing a server leaves its stored credential intact.
+Local diagnostics has an explicit switch and Clear action, and describes
+the [short-lived, local record](runtime.md#local-diagnostics).
+Connectors lists configured OAuth servers. Start a connection to receive
+a browser link to open on the host computer. Leaving the workspace cancels
+pending authorization. The page reports cancellation, expiry and loss of
+access. Refresh tools contacts only the selected, enabled server and uses
+its saved credential. Signing in never initiates discovery by itself.
+Removing a saved credential is a separate confirmed action.
+Workspace shows the selected workspace's
 plugin declarations and approval controls. Host profile loads the editable
 profile and its leaves when selected. More profiles and leaves are loaded on
 request. Selecting a profile retires the previous leaf read and its edits.

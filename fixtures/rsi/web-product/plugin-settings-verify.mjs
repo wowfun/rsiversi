@@ -1,0 +1,207 @@
+import { replyToMcp } from './mcp-fixture.mjs';
+import assert from 'node:assert/strict';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { chromium } from 'playwright';
+import { closePaired, paired } from './paired-env.mjs';
+import { startService, waitUntil } from './service.mjs';
+import { connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi } from './workbench-browser.mjs';
+
+const report = process.env.RSI_WEB_REPORT;
+await mkdir(report, {recursive:true});
+let service, browser, phase = 'startup';
+let requests = 0;
+const endpoint = createServer(async (request, response) => {
+  requests++;
+  assert.equal(request.headers.authorization, undefined);
+  return replyToMcp(request,response);
+});
+await new Promise(resolve => endpoint.listen(0,'127.0.0.1',resolve));
+const origin = 'http://127.0.0.1:' + endpoint.address().port;
+const desktop = {width:1280,height:850};
+const phone = {width:390,height:780};
+const shots = [];
+async function exercise(locale) {
+  const zh = locale === 'zh-CN';
+  const page = await browser.newPage({locale,viewport:desktop,ignoreHTTPSErrors:true});
+  page.setDefaultTimeout(12_000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.name));
+  const receipt = service.register('Settings ' + locale);
+  await connectWithDeviceReceipt(page,service.origin,receipt);
+  const api = (domain,name,op,payload) => rsiApi(page,
+    domain === 'settings' ? protocols.settings : protocols.configuration,domain,name,
+    name === 'set_fields' ? 2 : 1,op,payload);
+  async function read(namespace) {
+    const response = await api('settings','read','read',{namespace});
+    assert.equal(response.status,200);
+    return response.body;
+  }
+  const detail = page.locator('.rsi-plugin-detail');
+  const shortcuts = page.locator('.rsi-plugin-shortcuts');
+  const button = name => detail.getByRole('button',{name,exact:true});
+  const input = name => detail.locator('[name="' + name + '"]');
+  const submit = () => detail.locator('button[type=submit]').click();
+  async function capture(name) {
+    const section = page.locator('#rsi-plugins-installed');
+    assert(await section.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    assert(await section.locator('button:visible').evaluateAll(buttons =>
+      buttons.every(b => b.getBoundingClientRect().height >= 24 && b.scrollWidth <= b.clientWidth + 1)));
+    const file = locale + '-' + name + '.png';
+    await page.screenshot({path:join(report,file)});
+    shots.push(file);
+  }
+  async function open(name) {
+    phase = locale + ' ' + name;
+    const entry = shortcuts.locator('[data-settings-page="' + name + '"]');
+    await entry.focus();
+    await page.keyboard.press('Enter');
+    await detail.locator('h2:focus').waitFor();
+  }
+  async function back() {
+    const id = await detail.getAttribute('data-plugin-settings');
+    await button(zh ? '返回已安装':'Back to Installed').click();
+    assert(await shortcuts.locator('[data-settings-page="' + id + '"]').evaluate(b => document.activeElement === b));
+  }
+  async function save() {
+    await submit();
+    await detail.getByText(zh ? '已保存更改。':'Changes saved.',{exact:true}).waitFor();
+    assert(await detail.locator('button[type=submit]').isDisabled());
+  }
+  await page.locator('[data-action=open-plugins]').click();
+  await shortcuts.waitFor();
+  assert.equal(await shortcuts.locator('button').count(),6);
+  await open('diagnostics');
+  assert(!(await input('diagnostics').isChecked()));
+  await input('diagnostics').check();
+  await back();
+  await open('shell');
+  const shell = await read('rsi.shell');
+  await input('timeout_ms').fill('0');
+  assert(!(await input('timeout_ms').evaluate(el => el.checkValidity())));
+  await input('timeout_ms').fill('3271');
+  const changed = await api('settings','set_fields','mutation',{
+    namespace:'rsi.shell',expected:{scope_id:shell.scope_id,revision:shell.revision},fields:{output_bytes:8101},
+  });
+  assert.equal(changed.status,200);
+  await submit();
+  await detail.getByText(zh ? /草稿已保留/ : /draft is still here/).waitFor();
+  assert.equal(await input('timeout_ms').inputValue(),'3271');
+  await button(zh ? '刷新':'Reload').click();
+  await waitUntil(async () => await input('output_bytes').inputValue() === '8101','reload accepted values');
+  await input('timeout_ms').fill(zh ? '9000':'8000');
+  await save();
+  assert.deepEqual((await read('rsi.shell')).value,{timeout_ms:zh ? 9000:8000,output_bytes:8101});
+  await capture('shell');
+  await back();
+  await open('diagnostics');
+  await detail.locator('.rsi-diagnostics li').first().waitFor();
+  assert(!/3271|8101|http|shell|secret/.test(await detail.locator('ol').innerText()));
+  await capture('diagnostics');
+  await button(zh ? '清空日志':'Clear log').click();
+  assert.equal(await detail.locator('li').count(),0);
+  await input('diagnostics').uncheck();
+  await back();
+
+  await open('loop');
+  const calls = zh ? 3 : 2;
+  await input('max_parallel_tool_calls').fill(String(calls));
+  await save();
+  assert.equal((await read('rsi.agent-loop')).value.max_parallel_tool_calls,calls);
+  await capture('loop');
+  await back();
+  await open('subagent');
+  await input('max_depth').fill(zh ? '2' : '0');
+  await input('max_live').fill(zh ? '3' : '2');
+  await save();
+  assert.deepEqual((await read('rsi.subagent')).value,{max_depth:zh ? 2:0,max_live:zh ? 3:2});
+  await page.setViewportSize(phone);
+  await capture('subagent-phone');
+  await back();
+  await open('search');
+  await input('web_fetch').setChecked(!zh);
+  await input('web_search').setChecked(!zh);
+  await save();
+  assert.deepEqual((await read('rsi.retrieval')).value,{web_fetch:!zh,web_search:!zh});
+  await detail.locator('summary').click();
+  await input('secret').waitFor();
+  await capture('search-phone');
+  await input('secret').fill('fixture-key');
+  await button(zh ? '保存密钥':'Save Key').click();
+  await detail.getByText(zh ? '凭据已保存':'Credential saved',{exact:true}).waitFor();
+  assert.equal(await input('secret').inputValue(),'');
+  const status = async () => (await api('exa-credential','status','read',{})).body.availability.kind;
+  assert.equal(await status(),'configured');
+  await button(zh ? '断开连接':'Disconnect').click();
+  await button(zh ? '移除凭据':'Remove credential').click();
+  await waitUntil(async () => await status() === 'missing','remove Exa key');
+  await back();
+  await page.setViewportSize(desktop);
+  phase = locale + ' MCP shortcut';
+  await page.locator('[data-plugin-tab=connectors]').click();
+  await page.locator('#rsi-plugins-connectors').getByRole('button',{name:zh ? '配置 MCP':'Configure MCP'}).click();
+  await button(zh ? '添加 HTTP 服务器':'Add HTTP server').click();
+  await input('id').fill('example');
+  await input('url').fill(origin + '/mcp');
+  await input('enabled').check();
+  await input('authentication').selectOption('oauth');
+  await input('client_id').fill('public');
+  await input('authorization_endpoint').fill(origin + '/authorize');
+  await input('token_endpoint').fill(origin + '/token');
+  await capture('mcp-oauth');
+  await input('authentication').selectOption('none');
+  const before = requests;
+  phase = locale + ' HTTP save';
+  await submit();
+  await detail.locator('[data-server=example]').waitFor();
+  assert.equal(requests,before);
+  const refresh = () => button(zh ? '刷新工具':'Refresh tools').click();
+  phase = locale + ' tool discovery';
+  await refresh();
+  await detail.getByText(zh ? '已就绪':'Ready',{exact:true}).waitFor();
+  assert(requests > before);
+  await button(zh ? '编辑':'Edit').click();
+  await input('tool').check();
+  await submit();
+  await detail.locator('[data-server=example]').waitFor();
+  await refresh();
+  await detail.getByText(zh ? '已就绪':'Ready',{exact:true}).waitFor();
+  assert.deepEqual((await read('rsi.mcp')).value.servers[0].tools,['read_example']);
+  const active = await api('mcp-configuration','status','read',{});
+  assert(active.body.servers.some(server => server.id === 'example' && server.tools.some(tool => tool.name === 'read_example' && tool.selected)));
+  await page.setViewportSize(phone);
+  await capture('mcp-phone');
+  await button(zh ? '移除':'Remove').click();
+  await button(zh ? '移除服务器':'Remove server').click();
+  await detail.locator('[data-server=example]').waitFor({state:'detached'});
+  assert.deepEqual((await read('rsi.mcp')).value.servers,[]);
+  await refresh();
+  await detail.getByText(zh ? '工具已刷新。':'Tools refreshed.',{exact:true}).waitFor();
+  await page.setViewportSize(desktop);
+  await back();
+  await open('diagnostics');
+  await input('diagnostics').check();
+  await page.reload();
+  await page.locator('[data-action=open-plugins]').click();
+  await open('diagnostics');
+  assert(!(await input('diagnostics').isChecked()));
+  assert.deepEqual(errors,[]);
+  await page.close();
+}
+
+try {
+  service = await startService({binary:paired.binary,assets:paired.assets,report});
+  browser = await chromium.launch(launchBrowserOptions());
+  for (const locale of ['en','zh-CN']) await exercise(locale);
+  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,shots,
+    settingsPages:6,staleDraftKept:true,explicitMcpRefresh:true,selectedTool:true,clearedOnReload:true}));
+} catch(error) {
+  const line = error.stack?.match(/plugin-settings-verify.mjs:(\d+)/)?.[1];
+  throw Error('Plugin settings failed in ' + phase + ' at line ' + line + ' (' + error.name + ')');
+} finally {
+  endpoint.close();
+  try { await browser?.close(); } finally {
+    try { await service?.close(); } finally { await closePaired(); }
+  }
+}

@@ -6,7 +6,22 @@ const LAUNCHER_COPY = {
     preparing: "Preparing the workbench…",
     unableStart: "Unable to start the workbench.",
     continueSession: "Continue with existing session",
-    loginPromptPrefix: "Sign in with a browser device registration receipt from ",
+    pairCode: "Six-digit invitation code",
+    pairAsk: "Request access",
+    pairCheck: "Check request",
+    pairCancel: "Cancel request",
+    pairWait: "Ask the owner to approve only if this number matches.",
+    pairLost: "The request could not be confirmed. Check its status before trying again.",
+    pairUnavailable: "Pairing is unavailable here. Use a device receipt.",
+    pairOutcome: {
+      invalid: "Incorrect code. Check the invitation and try again.",
+      expired: "This invitation has expired. Ask the owner for a new code.",
+      used: "Another browser has claimed this code. Ask for a new one.",
+      cancelled: "The pairing request was cancelled.",
+      exhausted: "Too many incorrect attempts. Ask for a new code.",
+      revoked: "Access for this browser was revoked.",
+    },
+    loginPromptPrefix: "Or use a device receipt from ",
     loginPromptSuffix: ".",
     receiptLabel: "Device registration receipt or token",
     connect: "Connect browser",
@@ -26,8 +41,6 @@ const LAUNCHER_COPY = {
     launchUnavailable: "Local launch link unavailable.",
     launchExpired: "This one-use launch link has expired or was already used. Run `rsi web` to open a fresh launch link.",
     launchFailed: status => `Local launch bootstrap failed (${status}). Run \`rsi web\` for a fresh launch link or sign in with a device receipt.`,
-    noLocalSession: "No active local launch session.",
-    noLocalSessionHelp: "Run `rsi web` to open a fresh authenticated launch link, or connect with a device receipt below.",
     unableReach: "Unable to reach RSIversi.",
   },
   "zh-CN": {
@@ -35,7 +48,22 @@ const LAUNCHER_COPY = {
     preparing: "正在准备工作台…",
     unableStart: "无法启动工作台。",
     continueSession: "继续使用现有会话",
-    loginPromptPrefix: "请使用来自 ",
+    pairCode: "六位邀请码",
+    pairAsk: "申请连接",
+    pairCheck: "查看申请状态",
+    pairCancel: "取消申请",
+    pairWait: "请让所有者核对下方号码，仅在两端号码一致时批准连接。",
+    pairLost: "暂时无法确认结果。请先查看申请状态。",
+    pairUnavailable: "此地址不支持配对，请使用设备凭据连接。",
+    pairOutcome: {
+      invalid: "邀请码有误，请核对后重试。",
+      expired: "邀请已过期，请向所有者获取新的邀请码。",
+      used: "其他浏览器已使用此邀请码，请获取新的邀请码。",
+      cancelled: "配对申请已取消。",
+      exhausted: "错误次数过多，请获取新的邀请码。",
+      revoked: "此浏览器的访问权限已撤销。",
+    },
+    loginPromptPrefix: "也可以使用来自 ",
     loginPromptSuffix: " 的浏览器设备注册凭据登录。",
     receiptLabel: "设备注册凭据或令牌",
     connect: "连接浏览器",
@@ -55,8 +83,6 @@ const LAUNCHER_COPY = {
     launchUnavailable: "本地启动链接不可用。",
     launchExpired: "此一次性启动链接已过期或已使用。请运行 `rsi web` 获取新的启动链接。",
     launchFailed: status => `本地启动引导失败（${status}）。请运行 \`rsi web\` 获取新的启动链接，或使用设备凭据登录。`,
-    noLocalSession: "当前没有活动的本地启动会话。",
-    noLocalSessionHelp: "请运行 `rsi web` 打开新的认证启动链接，或在下方输入设备凭据连接。",
     unableReach: "无法连接到 RSIversi。",
   },
 };
@@ -91,8 +117,12 @@ if (
   call({ kind: "hello" });
 }
 
-const fragment = location.hash;
-history.replaceState(null, "", location.pathname + location.search);
+function takeFragment() {
+  const value = location.hash;
+  if (value) history.replaceState(null, "", location.pathname + location.search);
+  return value;
+}
+const fragment = takeFragment();
 const ticket = /^#rsi-launch=([0-9a-f]{64})$/.exec(fragment)?.[1];
 
 const inlineBootstrapEl = document.getElementById("rsi-authenticated-bootstrap");
@@ -209,8 +239,118 @@ function parseReceipt(raw) {
 function revealLogin(promptText, alertText = "") {
   showStatus(promptText);
   showError(alertText);
-  if (loginPanel) loginPanel.hidden = false;
-  receiptInput?.focus();
+  if (loginPanel.hidden) {
+    loginPanel.hidden = false;
+    bindPairing();
+  }
+  (ticket || alertText ? receiptInput : document.getElementById("pair-code")).focus({ preventScroll: true });
+}
+
+function bindPairing() {
+  const form = document.getElementById("pair-form");
+  const input = document.getElementById("pair-code");
+  const request = document.getElementById("pair-request");
+  const instruction = document.getElementById("pair-instruction");
+  const number = document.getElementById("pair-number");
+  const check = document.getElementById("pair-check");
+  const cancel = document.getElementById("pair-cancel");
+  form.querySelector("label").textContent = copy.pairCode;
+  form.querySelector("button").textContent = copy.pairAsk;
+  check.textContent = copy.pairCheck;
+  cancel.textContent = copy.pairCancel;
+  let key;
+  let timer;
+  let active;
+  function prefill(hash) {
+    const code = /^#rsi-pair=([0-9]{6})$/.exec(hash)?.[1];
+    if (code && !key && !workbenchMounted) {
+      input.value = code;
+      showError("");
+      showStatus(copy.connectPrompt);
+      input.focus({ preventScroll: true });
+    }
+  }
+  if (!inlineBootstrap && !ticket) prefill(fragment);
+  window.addEventListener("hashchange", () => {
+    if (location.hash.startsWith("#rsi-pair=")) prefill(takeFragment());
+  });
+  const waiting = () => key && !active && check.hidden;
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(timer);
+    if (waiting() && !document.hidden) void exchange("status");
+  });
+
+  function finish(message) {
+    key = undefined;
+    number.textContent = "";
+    instruction.textContent = "";
+    request.hidden = true;
+    form.hidden = loginHeading.hidden = loginForm.hidden = false;
+    showStatus(message);
+    input.focus();
+  }
+
+  async function exchange(action) {
+    clearTimeout(timer);
+    active?.abort();
+    const current = new AbortController();
+    active = current;
+    const headers = {
+      "x-rsi-csrf": "1",
+      "x-rsi-pairing-key": key,
+      "x-rsi-pairing-action": action,
+    };
+    if (action === "claim") {
+      headers["x-rsi-pairing-code"] = input.value;
+      input.value = "";
+      form.hidden = loginHeading.hidden = loginForm.hidden = true;
+      request.hidden = false;
+    }
+    check.hidden = true;
+    cancel.disabled = action !== "status";
+    showError("");
+    try {
+      const response = await fetch("/api/v2/browser-pairing", {
+        method: "POST", credentials: "same-origin", signal: current.signal, headers,
+      });
+      if (!response.ok) {
+        if (action === "claim" && [401, 404, 503].includes(response.status)) {
+          return finish(copy.pairUnavailable);
+        }
+        throw new Error();
+      }
+      const result = await response.json();
+      if (current.signal.aborted) return;
+      if (result.status === "completed") {
+        location.replace("/");
+      } else if (result.status === "pending") {
+        if (number.textContent !== result.confirmation) {
+          instruction.textContent = copy.pairWait;
+          number.textContent = result.confirmation;
+        }
+        if (!document.hidden) timer = setTimeout(() => exchange("status"), 2000);
+      } else {
+        finish(copy.pairOutcome[result.status] ?? copy.pairUnavailable);
+      }
+    } catch {
+      if (current.signal.aborted) return;
+      showError(copy.pairLost);
+      check.hidden = false;
+    } finally {
+      if (active === current) {
+        active = undefined;
+        cancel.disabled = false;
+        if (action === "claim" && !request.hidden) (check.hidden ? cancel : check).focus();
+      }
+    }
+  }
+  form.addEventListener("submit", ev => {
+    ev.preventDefault();
+    key = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+    void exchange("claim");
+  });
+  check.addEventListener("click", () => exchange("status"));
+  cancel.addEventListener("click", () => exchange("cancel"));
 }
 
 continueBtn?.addEventListener("click", () => {
@@ -325,7 +465,7 @@ try {
   } else if (inlineBootstrap) {
     await enterWorkbench(inlineBootstrap);
   } else {
-    revealLogin(copy.noLocalSession, copy.noLocalSessionHelp);
+    revealLogin(copy.connectPrompt);
   }
 } catch (error) {
   revealLogin(copy.unableReach, String(error?.message ?? error));

@@ -7,6 +7,19 @@ isolated temporary Service Host homes in Chromium.
 
 ## Architecture & Invariants
 
+- `plugin-settings-verify.mjs` exercises the six Installed settings pages,
+  including stale drafts, live scope reads, explicit HTTP MCP refresh and
+  in-memory diagnostics. Its isolated loopback server advertises a tool
+  without receiving model or application credentials.
+
+- Browser pairing uses fresh, isolated browser contexts and the running
+  Host. A scanned fragment is scrubbed before a deliberate claim. Two
+  claimants compete for one offer. The winner compares its number, waits
+  for an explicit owner decision and receives only the browser cookie.
+  A paired session cannot approve another browser. The owner can cancel a
+  pending request and revoke a completed registration. Evidence excludes
+  live invitation numbers, QR images, recovery keys and credentials.
+
 - Fixture teardown lets `rsi host stop` govern its own graceful drain and
   process exit within the common subprocess deadline. An unsuccessful stop
   still fails verification even when forced cleanup succeeds.
@@ -80,9 +93,12 @@ isolated temporary Service Host homes in Chromium.
   - `job-roster-verify.mjs` submits a background shell job through the composer and opens its output from the session header. A paired device observes completion and reads retained output after the fixture releases the process. With `--stop`, a locally launched owner stops the running job through Tasks. Both paths check the finished outcome and the disappearance of the active count.
   - `navigation-verify.mjs` browses a real local directory from the workspace picker, recovers from a missing path and returns from a child directory. It opens 65 shared blank conversations in isolated workspaces. The sidebar must show the Host's next page, focus the older conversation and attach it without a model request. Count only the selected workspace's JSON observation stream by mux ID, with one initial snapshot and no fallback read.
   - `archive-verify.mjs` exercises pin, unpin, cancellation, stop-and-archive, inline sidebar search, restore and Undo through a local Host on desktop and touch viewports. A separately paired device checks that it can edit a visible pin and that the Host's archive capability governs the sidebar action and shortcut. Linux Web starts without an archive binding. The fixture assigns a supported chord through the shortcut editor in each isolated browser context.
+  - `market-verify.mjs` serves locally signed repositories to Discover. It checks explicit discovery, owner access, local search, stale reviews, tampered content, dependency admission and exact removal.
+  - `connector-verify.mjs` hosts an isolated OAuth authorization server. Two browsers exercise initiation, PKCE, callback binding, cancellation, device and grant revocation, credential removal and reopening. Callback parameters and authorization links stay out of evidence.
   - `workspace-plugins-verify.mjs` opens a declarative plugin in two independently registered browsers. Approving and disabling it in one browser must update the other's open inventory.
   - `settings-module-verify.mjs` installs a portable Web module into an isolated Host. In both locales it opens the module's Settings page, checks its contributed heading and close label and restores the defaults. It activates footer and More menu actions by keyboard and edits a root dialog across a viewport change. The module also opens the editor from the bottom row, verifies that the compact drawer isolates that row from keyboard input and replaces the Settings launcher in the rail and expanded sidebar.
   - `provider-edit-verify.mjs` opens one provider in two registered browsers, commits one editor's change, refreshes the other editor and verifies that its old draft cannot overwrite the committed configuration.
+  - `provider-quota-verify.mjs` checks explicit account reads, stale deployments, unsuccessful reads and exact reported zero with an isolated server. Passing `--live` and the explicit live fixture environment instead requests a saved DeepSeek balance. Only the status is retained in live evidence.
   - `export-verify.mjs`: Authenticated `session/export/2/stream` conversation export downloads.
   - `automation-verify.mjs` & `ssh-targets.mjs`: Local operator grants, SSH `sshd` + helper lifecycle, and revocation enforcement.
 - Workflow verification gives Node an explicit child environment. On Windows it

@@ -3278,7 +3278,7 @@ async function checkSettingsSections(page, name) {
     total: tabs.length,
     focused: document.activeElement === selected,
     panelLabel: document.getElementById(selected.getAttribute('aria-controls')).getAttribute('aria-labelledby') === selected.id,
-  }), originalTabs), {retained:4, total:4, focused:true, panelLabel:true});
+  }), originalTabs), {retained:5, total:5, focused:true, panelLabel:true});
   await originalTabs.dispose();
   assert(await tab.evaluate(el => document.activeElement === el));
   const input = dialog.getByRole('textbox', {name, exact:true});
@@ -4398,6 +4398,9 @@ async function checkPlugins(page, locale, compact) {
     await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
     const installed = page.getByRole('tab', {name: locale === 'en' ? 'Installed' : '已安装', exact:true});
     await installed.press('ArrowRight');
+    const discover = page.locator('[data-plugin-tab="discover"]');
+    assert.equal(await discover.getAttribute('aria-selected'), 'true');
+    await discover.press('ArrowRight');
     const workspace = page.locator('[data-plugin-tab="workspace"]');
     assert.equal(await workspace.getAttribute('aria-selected'), 'true');
     assert.equal(await workspace.evaluate(el => document.activeElement === el), true);
@@ -4428,6 +4431,9 @@ async function checkPlugins(page, locale, compact) {
       if (panel.firstElementChild !== original) throw new Error('Hidden Workspace tab rebuilt its inventory');
     });
     await profileTab.press('ArrowLeft');
+    const connectors = page.locator('[data-plugin-tab="connectors"]');
+    assert.equal(await connectors.getAttribute('aria-selected'), 'true');
+    await connectors.press('ArrowLeft');
     await main.getByText('Latest update (ws_card_a)', {exact:true}).waitFor();
     assert.equal(await workspace.evaluate(el => document.activeElement === el), true);
     assert.equal(await workspaceReads(), readsBeforeReturn);

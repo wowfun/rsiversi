@@ -90,8 +90,10 @@ try {
   const mcpOperations = catalog.body.filter(({protocol, id}) =>
     protocol.name === protocols.configuration.name && protocol.version === protocols.configuration.version &&
     id.domain === 'mcp-configuration' && id.version === 1).map(({id}) => id.name);
-  assert.ok(mcpOperations.includes('status'), 'standard Host must publish MCP status');
-  if (process.platform === 'win32') assert.deepEqual(mcpOperations, ['status']);
+  for (const operation of ['status','refresh','credential-status','credential-set','credential-unset','oauth-start','oauth-cancel','oauth-wait']) {
+    assert.ok(mcpOperations.includes(operation), 'standard Host must publish MCP ' + operation);
+  }
+  if (process.platform === 'win32') assert(!mcpOperations.some(name => name.startsWith('ssh-')));
   const mcp = await rsiApi(page, protocols.configuration, 'mcp-configuration', 'status', 1, 'read', {});
   assert.equal(mcp.status, 200, 'published MCP status HTTP status');
   const mcpServers = mcp.body.servers.length;

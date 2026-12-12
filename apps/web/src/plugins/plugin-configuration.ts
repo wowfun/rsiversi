@@ -1,0 +1,154 @@
+import { t } from "../kernel/i18n.ts";
+import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { CONFIG_API, SETTINGS_API, type SettingsVersionWire } from "../models/setup-store.ts";
+
+export interface HttpServer {
+  id: string;
+  enabled?: boolean;
+  tools?: string[];
+  resource_templates?: boolean;
+  transport: {
+    kind: "streamable_http";
+    url: string;
+    credential?: { owner: "rsi.mcp"; slot: string };
+    oauth?: { authorization_endpoint: string; token_endpoint: string; client_id: string; scope?: string };
+  };
+}
+export type Configuration<T> = SettingsVersionWire & { value: T };
+
+export function readSettings<T>(mux: MuxClient, namespace: string, signal: AbortSignal) {
+  return mux.call<Configuration<T>>(`/api/v2/${SETTINGS_API}/settings/read/1/read`, { namespace }, signal);
+}
+
+export function changeSettings<T>(mux: MuxClient, namespace: string,
+    {scope_id, revision}: SettingsVersionWire, fields: Partial<T>, signal: AbortSignal) {
+  return mux.call<Configuration<T>>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`,
+    {namespace, expected: {scope_id, revision}, fields}, signal);
+}
+
+export function mcp<T>(mux: MuxClient, operation: string, request: unknown, signal?: AbortSignal) {
+  const effect = ["status", "credential-status", "oauth-wait"].includes(operation) ? "read" : "mutation";
+  return mux.call<T>(`/api/v2/${CONFIG_API}/mcp-configuration/${operation}/1/${effect}`, request, signal);
+}
+
+export function settingsError(error: unknown) {
+  if (error instanceof MuxCallError) {
+    if (error.kind === "outcome_unknown") return t("pluginSettings.uncertain");
+    const code = (error.detail as { code?: string })?.code;
+    switch (code) {
+      case "conflict":
+      case "concurrent_document_change":
+      case "stale_registration": return t("pluginSettings.stale");
+      case "read_only":
+      case "unauthorized": return t("pluginSettings.denied");
+      case "invalid_input": return t("pluginSettings.invalid");
+      case "unknown_namespace":
+      case "unsupported": return t("pluginSettings.unsupported");
+    }
+  }
+  return t("pluginSettings.failed");
+}
+
+export function pluginControls(doc: Document) {
+  function element<K extends keyof HTMLElementTagNameMap>(tag: K, text = "", style = "") {
+    const node = doc.createElement(tag);
+    if (text) node.textContent = text;
+    if (style) node.className = style;
+    return node;
+  }
+  function button(label: string, onClick: () => void, style = "") {
+    const node = element("button", label, "rsi-btn " + style);
+    node.type = "button";
+    node.addEventListener("click", onClick);
+    return node;
+  }
+  function field(name: string, label: string, type = "text") {
+    const row = element("label");
+    const input = element("input");
+    input.type = type;
+    input.name = name;
+    if (type === "checkbox") {
+      row.className = "rsi-plugin-toggle";
+      row.append(input, label);
+    } else {
+      row.className = "rsi-plugin-field";
+      input.className = "rsi-input";
+      row.append(element("span", label), input);
+    }
+    return {row, input};
+  }
+  return {element, button, field};
+}
+
+export interface CredentialStatus {
+  availability: {kind: "configured" | "missing" | "unavailable"};
+  editable: boolean;
+}
+
+export function credentialEditor(doc: Document, mux: MuxClient, signal: AbortSignal, server?: HttpServer) {
+  const {element, field, button} = pluginControls(doc);
+  const section = element("details", "", "rsi-connector");
+  const target = server ? {server: server.id, reference: server.transport.credential} : undefined;
+  const state = element("p");
+  state.setAttribute("role", "status");
+  const actions = element("fieldset", "", "rsi-plugin-form");
+  const summary = element("summary", t(server ? "mcp.bearer" : "pluginSettings.exa"));
+  section.append(summary, state, actions);
+  let busy = false;
+
+  function call<T>(operation: "set" | "unset" | "status", secret?: string) {
+    if (target) return mcp<T>(mux, "credential-" + operation, secret ? {target, secret} : target, signal);
+    const effect = operation === "status" ? "read" : "mutation";
+    return mux.call<T>('/api/v2/' + CONFIG_API + '/exa-credential/' + operation + '/1/' + effect,
+      secret ? {secret} : {}, signal);
+  }
+
+  function controls(info: CredentialStatus) {
+    const configured = info.availability.kind === "configured";
+    state.textContent = t(configured ? "connector.saved"
+      : info.availability.kind === "missing" ? "connector.missing" : "connector.unavailable");
+    if (!info.editable) return;
+    const secret = field("secret", t(server ? "mcp.secret" : "pluginSettings.exa"), "password");
+    secret.input.autocomplete = "new-password";
+    const put = button(t("settings.models.saveKey"), () => {
+      const value = secret.input.value;
+      secret.input.value = "";
+      void update("set", value);
+    });
+    put.disabled = true;
+    secret.input.addEventListener("input", () => { put.disabled = !secret.input.value; });
+    actions.append(secret.row, put);
+    if (configured) actions.append(button(t("connector.disconnect"), () => {
+      state.textContent = t("connector.remove", {name: server?.id ?? "Exa"});
+      const cancel = button(t("common.cancel"), () => {
+        actions.replaceChildren();
+        controls(info);
+        actions.querySelector("input")?.focus();
+      });
+      actions.replaceChildren(cancel, button(t("connector.confirm"), () => void update("unset"), "rsi-btn-danger"));
+      cancel.focus();
+    }));
+  }
+
+  async function update(operation?: "set" | "unset", value?: string) {
+    busy = true;
+    actions.replaceChildren();
+    state.textContent = t(operation ? "pluginSettings.saving" : "plugin.state.loading");
+    try {
+      if (operation) await call(operation, value);
+      if (!section.open || signal.aborted) return;
+      const info = await call<CredentialStatus>("status");
+      if (section.open && !signal.aborted) controls(info);
+    } catch (error) {
+      state.textContent = settingsError(error);
+      actions.append(button(t("tasks.refresh"), () => void update()));
+    } finally {
+      busy = false;
+    }
+  }
+  section.addEventListener("toggle", () => {
+    if (!section.open) actions.replaceChildren();
+    else if (!busy) void update();
+  });
+  return section;
+}

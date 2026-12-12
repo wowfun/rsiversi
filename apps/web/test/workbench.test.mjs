@@ -9,6 +9,7 @@ import { compileOwnedWorkbenchAssets } from "../scripts/build-workbench.mjs";
 import { GovernedModuleLoader } from "../src/kernel/module-loader.ts";
 import { detectInitialLocale, t } from "../src/kernel/i18n.ts";
 import {
+  LocalDiagnostics,
   MuxCallError,
   MuxClient,
   MuxFrameKind,
@@ -381,6 +382,8 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
   try {
     const client = new MuxClient();
     await client.connect();
+    assert.equal(client.diagnostics, undefined);
+    client.diagnostics = new LocalDiagnostics();
     let seenErr = null;
     client.subscribe("/api/v2/rsi-session-api/62/session/observe/10/stream", {}, {
       onItem: () => {},
@@ -398,6 +401,8 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     serverSocket.dispatchEvent(ev);
     assert.ok(seenErr instanceof MuxCallError);
     assert.equal(seenErr.kind, "domain");
+    assert.deepEqual(client.diagnostics.events.map(({kind}) => kind), ["stream"]);
+    assert.deepEqual(Object.keys(client.diagnostics.events[0]).sort(), ["at", "kind"]);
     const reads = new AbortController();
     const settled = client.callRaw("/read", {}, reads.signal);
     assert.equal(getEventListeners(reads.signal, "abort").length, 1);
@@ -405,12 +410,17 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
       data: encodeMuxFrame(MuxFrameKind.ReplyOk, 2, encodeJsonPayload("done")).buffer,
     }));
     await settled;
+    assert.equal(client.diagnostics.events.length, 1);
     assert.equal(getEventListeners(reads.signal, "abort").length, 0);
     const cancelled = client.callRaw("/read", {}, reads.signal);
     reads.abort();
     await assert.rejects(cancelled, /Call aborted/);
     await assert.rejects(client.callRaw("/read", {}, reads.signal), /Call aborted/);
+    for (let i = 0; i < 100; i++) client.diagnostics.record("connected");
+    assert.equal(client.diagnostics.events.length, 100);
+    assert.equal(client.diagnostics.events[0].kind, "connected");
     client.close();
+    assert.equal(client.diagnostics, undefined);
   } finally {
     globalThis.WebSocket = origWebSocket;
     globalThis.location = origLocation;

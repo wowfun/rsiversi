@@ -4,6 +4,7 @@ import { wireDescriptor } from '../../../apps/devtools/wire-descriptors.mjs';
 
 export const protocols = Object.freeze({
   api: wireDescriptor(new URL('../../../crates/rsi-api/protocol/wire-contract.json', import.meta.url)),
+  device: wireDescriptor(new URL('../../../crates/rsi-api/device-api/wire-contract.json', import.meta.url)),
   session: wireDescriptor(new URL('../../../crates/rsi/session-api/wire-contract.json', import.meta.url)),
   workspace: wireDescriptor(new URL('../../../crates/rsi-workspace/api/wire-contract.json', import.meta.url)),
   workspaceDefault: wireDescriptor(new URL('../../../crates/rsi/workspace-default-api/wire-contract.json', import.meta.url)),

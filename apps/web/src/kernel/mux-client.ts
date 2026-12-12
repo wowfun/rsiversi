@@ -193,7 +193,23 @@ interface PendingBinaryAssembly {
   buffer: Uint8Array<ArrayBuffer> | null;
 }
 
+type DiagnosticKind = "connected" | "disconnected" | "domain" | "api" | "outcome_unknown" | "stream";
+interface DiagnosticEvent { at: number; kind: DiagnosticKind }
+
+export class LocalDiagnostics {
+  readonly events: DiagnosticEvent[] = [];
+  onEvent?: (event: DiagnosticEvent) => void;
+
+  record(kind: DiagnosticKind) {
+    if (this.events.length === 100) this.events.shift();
+    const event = {at: Date.now(), kind};
+    this.events.push(event);
+    this.onEvent?.(event);
+  }
+}
+
 export class MuxClient {
+  diagnostics?: LocalDiagnostics;
   #ws: WebSocket | null = null;
   #connecting: Promise<void> | null = null;
   #closedExplicitly = false;
@@ -229,6 +245,7 @@ export class MuxClient {
   }
 
   #notifyStatus(connected: boolean): void {
+    this.diagnostics?.record(connected ? "connected" : "disconnected");
     for (const fn of this.#statusListeners) {
       fn(connected);
     }
@@ -367,6 +384,7 @@ export class MuxClient {
       for (const [, call] of this.#pending) {
         call.detachAbort?.();
         if (call.isMutation && call.dispatched) {
+          this.diagnostics?.record("outcome_unknown");
           call.reject(
             new MuxCallError(
               "outcome_unknown",
@@ -530,6 +548,7 @@ export class MuxClient {
   #failStream(muxId: number, stream: ActiveStream, err: unknown): void {
     if (stream.closed) return;
     stream.closed = true;
+    this.diagnostics?.record("stream");
     if (this.#streams.delete(muxId)) {
       this.#sendText(`07:${muxId}\n`);
     }
@@ -552,6 +571,7 @@ export class MuxClient {
           binaryBytes: frame.binaryBytes,
         });
       } else if (frame.kind === MuxFrameKind.ReplyDomainError) {
+        this.diagnostics?.record("domain");
         const detail = hasFrameJson(frame) ? parseFrameJson<Record<string, unknown>>(frame) : null;
         const msg =
           typeof detail?.message === "string"
@@ -573,6 +593,7 @@ export class MuxClient {
       } else {
         const detail = hasFrameJson(frame) ? parseFrameJson<{ code?: string }>(frame) : {};
         const code = detail?.code ?? "api_error";
+        this.diagnostics?.record(code === "outcome_unknown" ? "outcome_unknown" : "api");
         pending.reject(
           new MuxCallError(
             code === "outcome_unknown" ? "outcome_unknown" : "api",
@@ -642,34 +663,15 @@ export class MuxClient {
         break;
       }
       case MuxFrameKind.ReplyDomainError:
-      case MuxFrameKind.StreamDomainError: {
-        this.#streams.delete(muxId);
-        const err = new MuxCallError(
-          "domain",
-          "Subscription domain error",
-          hasFrameJson(frame) ? parseFrameJson(frame) : null,
-        );
-        if (stream.pendingAsync === 0) {
-          stream.closed = true;
-          stream.handlers.onError?.(err);
-        } else {
-          stream.chain = stream.chain.then(() => {
-            if (stream.closed) return;
-            stream.closed = true;
-            stream.handlers.onError?.(err);
-          });
-        }
-        break;
-      }
+      case MuxFrameKind.StreamDomainError:
       case MuxFrameKind.ReplyApiError:
       case MuxFrameKind.StreamApiError: {
         this.#streams.delete(muxId);
+        this.diagnostics?.record("stream");
+        const domain = frame.kind === MuxFrameKind.ReplyDomainError || frame.kind === MuxFrameKind.StreamDomainError;
         const detail = hasFrameJson(frame) ? parseFrameJson<{ code?: string }>(frame) : null;
-        const err = new MuxCallError(
-          detail?.code === "outcome_unknown" ? "outcome_unknown" : "api",
-          "Subscription API error",
-          detail,
-        );
+        const err = domain ? new MuxCallError("domain", "Subscription domain error", detail)
+          : new MuxCallError(detail?.code === "outcome_unknown" ? "outcome_unknown" : "api", "Subscription API error", detail);
         if (stream.pendingAsync === 0) {
           stream.closed = true;
           stream.handlers.onError?.(err);
@@ -923,6 +925,7 @@ export class MuxClient {
   }
 
   close(): void {
+    this.diagnostics = undefined;
     this.#closedExplicitly = true;
     if (this.#reconnectTimer !== null) {
       clearTimeout(this.#reconnectTimer);

@@ -51,13 +51,17 @@ async function collectTsModules(srcRoot) {
 async function buildWithNativeStrip(srcRoot) {
   const rawModules = await collectTsModules(srcRoot);
   const outputFiles = new Map();
+  outputFiles.set("assets/vendor/uqr.js", await readFile(new URL(import.meta.resolve("uqr"))));
   for (const [rel, tsSource] of rawModules) {
     const js = stripTypeScriptTypes(tsSource, { mode: "strip" });
     const jsRel = rel.replace(/\.ts$/, ".js");
     const rewritten = js.replace(
       /(from\s+["']|import\s+["'])(\.\.?\/[^"']+?)\.ts(["'])/g,
       "$1$2.js$3",
-    );
+    ).replace(/from\s+["']uqr["']/g, () => {
+      const path = relative(dirname(jsRel), "vendor/uqr.js").split("\\").join("/");
+      return 'from "' + (path.startsWith(".") ? path : "./" + path) + '"';
+    });
     outputFiles.set(`assets/${jsRel}`, Buffer.from(rewritten, "utf8"));
   }
   return {

@@ -4,6 +4,7 @@ import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
+import { registerRemoteSettings } from "./remote-settings.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
 import { createReadingWidthController } from "../features/conversation/reading-width.ts";
 import { createChildChat } from "../features/conversation/child-chat.ts";
@@ -1098,6 +1099,7 @@ export function mountWorkbenchApp(
   shortcutButton.onclick = toggleShortcuts;
   const removeWorkflowRun = registerWorkflowRun(slots, controller.mux, childChat.open);
   const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, controller);
+  let removeRemoteSettings = registerRemoteSettings(slots, controller.mux);
   let removePresetSettings: (() => void) | undefined;
   function syncPresetSettings() {
     if (controller.setup.store.getSnapshot().allowed) {
@@ -3695,6 +3697,7 @@ export function mountWorkbenchApp(
     quotePreview.refreshLabels();
     permissionPresets.refreshLabels();
     imageLightbox.refreshLabels();
+    removeRemoteSettings = registerRemoteSettings(slots, controller.mux);
     syncPresetSettings();
     preset.sync();
     panels.localize();
@@ -4074,6 +4077,7 @@ export function mountWorkbenchApp(
       childChat.close();
       removeWorkflowRun();
       actionCards.reset();
+      removeRemoteSettings();
       removeGeneralSettings();
       unsubComposer();
       unsubDisplay();

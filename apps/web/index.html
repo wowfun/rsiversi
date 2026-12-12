@@ -26,7 +26,25 @@
         <button id="continue-session" type="button" class="primary">Continue with existing session</button>
       </div>
     </div>
-    <section id="login-panel" aria-labelledby="login-heading" hidden>
+    <section id="login-panel" aria-labelledby="status" hidden>
+      <form id="pair-form">
+        <label for="pair-code">Six-digit invitation code</label>
+        <div class="button-row">
+          <input id="pair-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+            autocomplete="off" spellcheck="false" required>
+          <button type="submit" class="primary">Request access</button>
+        </div>
+      </form>
+      <div id="pair-request" hidden>
+        <div role="status">
+          <p id="pair-instruction"></p>
+          <strong id="pair-number"></strong>
+        </div>
+        <div class="button-row">
+          <button id="pair-check" type="button" hidden>Check request</button>
+          <button id="pair-cancel" type="button">Cancel request</button>
+        </div>
+      </div>
       <p id="login-heading">
         Sign in with a browser device registration receipt from
         <code>rsi run devices -- register browser</code>.

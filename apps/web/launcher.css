@@ -4,14 +4,15 @@
 
 body[data-rsi-launcher] {
   margin: 0;
+  height: auto;
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
   box-sizing: border-box;
-  background: Canvas;
-  color: CanvasText;
+  background: var(--rsi-bg, Canvas);
+  color: var(--rsi-text, CanvasText);
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
@@ -20,8 +21,10 @@ body[data-rsi-launcher] #root:empty {
 }
 
 #launcher-shell {
+  min-width: 0;
   width: 100%;
   max-width: 460px;
+  overflow-wrap: anywhere;
 }
 
 #launcher-shell header {
@@ -51,7 +54,8 @@ body[data-rsi-launcher] #root:empty {
 #launcher-shell [role="alert"] {
   padding: 12px 14px;
   border-radius: 8px;
-  border: 1px solid Mark;
+  border: 1px solid currentColor;
+  color: var(--rsi-danger, CanvasText);
   margin-bottom: 16px;
 }
 
@@ -72,18 +76,44 @@ body[data-rsi-launcher] #root:empty {
   font-size: 0.85em;
 }
 
+#launcher-shell #login-heading {
+  margin-top: 24px;
+  border-top: 1px solid var(--rsi-border, ButtonBorder);
+  padding-top: 20px;
+  color: var(--rsi-text-muted, CanvasText);
+}
+
+#launcher-shell input,
 #launcher-shell textarea {
   width: 100%;
-  min-height: 96px;
+  min-width: 0;
   box-sizing: border-box;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid ButtonBorder;
-  background: Field;
-  color: FieldText;
+  border: 1px solid var(--rsi-border-l4, ButtonBorder);
+  background: var(--rsi-surface, Field);
+  color: inherit;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+#launcher-shell textarea {
+  min-height: 96px;
   font-size: 0.85rem;
   resize: vertical;
+}
+
+#launcher-shell #pair-code {
+  flex: 1 1 8em;
+  font-size: 18px;
+  letter-spacing: .25em;
+}
+
+#pair-number {
+  display: block;
+  margin-bottom: 20px;
+  font-variant-numeric: tabular-nums;
+  font-size: 2rem;
+  letter-spacing: .12em;
 }
 
 #launcher-shell .button-row {
@@ -93,20 +123,37 @@ body[data-rsi-launcher] #root:empty {
 }
 
 #launcher-shell button {
+  min-height: 42px;
   padding: 9px 16px;
   border-radius: 8px;
-  border: 1px solid ButtonBorder;
-  background: ButtonFace;
-  color: ButtonText;
+  border: 1px solid var(--rsi-border-l4, ButtonBorder);
+  background: var(--rsi-surface, ButtonFace);
+  color: inherit;
+  font-family: inherit;
   font-size: 0.9rem;
   font-weight: 600;
   cursor: pointer;
 }
 
 #launcher-shell button.primary {
-  background: AccentColor;
-  color: AccentColorText;
+  background: var(--rsi-accent, Highlight);
+  color: var(--rsi-accent-fg, HighlightText);
   border-color: transparent;
+}
+
+#launcher-shell button:disabled {
+  opacity: .55;
+  cursor: progress;
+}
+
+#launcher-shell :focus-visible {
+  outline: 2px solid var(--rsi-accent, Highlight);
+  outline-offset: 2px;
+}
+
+@media (max-width: 400px) {
+  body[data-rsi-launcher] { padding: 20px; }
+  #launcher-shell button { flex: 1 1 auto; }
 }
 
 #launcher-shell [hidden] {

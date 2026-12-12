@@ -309,6 +309,8 @@ export function createSettingsDialogController(
   };
 
   const renderModelsTab = (panel: HTMLElement) => {
+    const accountChecks = new AbortController();
+    unmountSection = () => accountChecks.abort();
     const setupSnap = controller.setup.store.getSnapshot();
     const deployments = setupSnap.providersSnapshot?.deployments ?? [];
 
@@ -538,6 +540,38 @@ export function createSettingsDialogController(
       subText.className = "rsi-muted-note";
       subText.textContent = String(entry.config?.endpoint ?? "");
       card.append(rowTop, subText);
+      if (setupSnap.allowed && revision !== undefined) {
+        const account = doc.createElement("div");
+        account.className = "rsi-inline-row rsi-provider-quota";
+        const check = doc.createElement("button");
+        check.className = "rsi-btn-ghost";
+        check.type = "button";
+        check.textContent = t("quota.check");
+        check.dataset.action = "check-quota";
+        const result = doc.createElement("span");
+        result.setAttribute("role", "status");
+        check.addEventListener("click", async () => {
+          if (check.hasAttribute("aria-busy")) return;
+          check.setAttribute("aria-busy", "true");
+          result.textContent = t("quota.loading");
+          try {
+            const reading = await controller.setup.readProviderQuota(depName, revision, accountChecks.signal);
+            if (accountChecks.signal.aborted) return;
+            if (reading.status === "available") {
+              const amount = reading.balances.map(b => b.remaining + " " + b.unit).join(" · ");
+              result.textContent = t(reading.sufficient ? "quota.available" : "quota.low", { amount });
+            } else {
+              result.textContent = t("quota." + reading.status);
+            }
+          } catch {
+            if (!accountChecks.signal.aborted) result.textContent = t("quota.unavailable");
+          } finally {
+            check.removeAttribute("aria-busy");
+          }
+        });
+        account.append(check, result);
+        card.append(account);
+      }
       panel.appendChild(card);
     }
 

@@ -3,7 +3,9 @@
 `npm ci --ignore-scripts --prefix apps/web` installs the pinned release bundler.
 The release document loads one minified JavaScript shell and one stylesheet.
 Source Map v3 files accompany both assets. The development profile exposes
-individual source modules for browser inspection.
+individual source modules for browser inspection. Both builds resolve the QR
+encoder locally. The development build serves the pinned ESM distribution
+beside the workbench modules and the release build bundles the used exports.
 
 `node apps/web/build.mjs ABSOLUTE_EMPTY_DIRECTORY [--dev]` builds an independent
 zero-WASM static Web bundle: the launcher document (`index.html`, `app.js`,
@@ -49,6 +51,22 @@ Unauthenticated visits (including HTTPS) reveal the device-receipt login form;
 `/`. Local launch tickets are exchanged only on the HTTP loopback listener. A
 configured development HTTP listener without ticket bootstrap also accepts device
 receipts.
+
+The anonymous launcher also accepts an owner-issued six-digit invitation.
+A locally generated QR image points only to the selected listener and
+its `#rsi-pair=` display code. The launcher removes the fragment immediately,
+prefills the code and waits for a deliberate request. This also applies
+when following a QR link on an already open login page. A pending claim
+keeps its current identity and ignores a second invitation. A launch ticket or
+an already authenticated page takes precedence. The claimant creates a
+fresh private key in memory and uses the
+[browser exchange](../../../crates/rsi-api/http/README.md) until cancellation,
+expiry or receipt of the device cookie. A successful exchange reloads the
+authenticated root. Neither the invitation nor its key is stored.
+While a request is pending the browser shows the comparison number and
+offers cancellation. Only a visible, pending page polls. A lost response
+leaves a manual status check with the same private key. Receipt login
+remains available before a request or after cancellation.
 
 Sign Out returns to the unauthenticated launcher shell at `/` after the listener
 confirms logout (`X-Rsi-Expected-Device` pinned). A failed request leaves the
@@ -231,3 +249,13 @@ against the current parent's finite Agent subtree. It then reads pages of the
 child's own conversation projection using that device's existing Session access.
 The pane owns the cancellation signal for both reads. It creates no child
 controller, background subscription or writable attachment.
+
+## Local diagnostics
+
+Each workbench connection starts with diagnostics off. While enabled, the
+client keeps the last 100 WebSocket connection changes, rejected calls and
+stream failures in memory. Each entry has only the local timestamp and a
+fixed event category. Addresses, request and session identifiers, payloads,
+error details and credentials are never part of this log. There is no upload
+or storage write. Disabling diagnostics, closing the workbench or reloading
+discards the entries. Reconnecting the same client keeps the log.

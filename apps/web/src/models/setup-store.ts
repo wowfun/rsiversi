@@ -2,7 +2,7 @@ import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { systemPresetText, t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
 
-export const CONFIG_API = "rsi-configuration-api/10";
+export const CONFIG_API = "rsi-configuration-api/11";
 export const MODELS_API = "rsi-ai-models-api/3";
 export const SETTINGS_API = "rsi-settings-api/6";
 
@@ -128,6 +128,10 @@ export interface ManagedProviderWire {
   provider: ProviderKind;
   config: Record<string, unknown>;
 }
+
+export type ProviderQuota =
+  | { status: "available"; sufficient: boolean; balances: { unit: string; remaining: string }[] }
+  | { status: "unsupported" | "unavailable" | "expired" };
 
 export interface ProvidersSnapshotWire {
   desired_revision: string;
@@ -478,6 +482,12 @@ export class SetupController {
     ]);
     this.store.setState(s => s.allowed === access.allowed ? s : { ...s, allowed: access.allowed });
     return access.allowed;
+  }
+
+  readProviderQuota(deployment: string, expected_revision: string, signal: AbortSignal) {
+    return this.mux.call<ProviderQuota>(
+      `/api/v2/${CONFIG_API}/providers/quota/1/read`, { deployment, expected_revision }, signal,
+    );
   }
 
   readHostPlugins(offset = 0): Promise<HostPluginPage> {

@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import {mkdir, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import jsQR from 'jsqr';
+import {chromium} from 'playwright';
+import {paired, closePaired} from './paired-env.mjs';
+import {startService} from './service.mjs';
+import {connectWithLocalLaunch, launchBrowserOptions, protocols, readCallerIdentity, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
+
+const report = process.env.RSI_WEB_REPORT;
+const route = '/api/v2/browser-pairing';
+const results = [];
+const browser = await chromium.launch(launchBrowserOptions());
+
+async function remotePanel(page) {
+  if (!await page.locator('[data-action="open-settings"]:visible').count()) {
+    await page.locator('[data-action="toggle-navigation"]:visible').first().click();
+  }
+  await page.locator('[data-action="open-settings"]:visible').click();
+  await page.getByRole('tab', {name:/^(Remote connections|远程连接)$/}).click();
+  const panel = page.locator('.rsi-remote');
+  await panel.waitFor();
+  return panel;
+}
+
+async function invitation(panel, label) {
+  await panel.locator('form input').fill(label);
+  await panel.locator('form button').click();
+  const canvas = panel.locator('canvas');
+  const {pixels, width, height} = await canvas.evaluate(el => ({
+    width:el.width, height:el.height,
+    pixels:Array.from(el.getContext('2d').getImageData(0, 0, el.width, el.height).data),
+  }));
+  const decoded = jsQR(Uint8ClampedArray.from(pixels), width, height);
+  assert(decoded, 'a separate QR reader must decode the displayed image');
+  const code = await panel.locator('strong').textContent();
+  assert(/^[0-9]{6}$/.test(code));
+  assert(decoded.data === await panel.locator('select option:checked').textContent() + '/#rsi-pair=' + code);
+  return {url:decoded.data, code};
+}
+
+async function openInvitation(page, invite) {
+  await page.goto(invite.url);
+  await page.locator('#pair-form').waitFor();
+  await page.waitForFunction(() => !location.hash);
+  assert(!new URL(page.url()).hash);
+  assert(await page.locator('#pair-code').inputValue() === invite.code);
+  assert(await page.locator('#receipt').isVisible());
+}
+
+async function exchange(page, action) {
+  const response = page.waitForResponse(res => res.url().endsWith(route) &&
+    res.request().headers()['x-rsi-pairing-action'] === action);
+  await page.locator(action === 'claim' ? '#pair-form button' : '#pair-cancel').click();
+  const res = await response;
+  assert.equal(res.status(), 200);
+  assert(res.headers()['cache-control'].includes('no-store'));
+  const data = await res.json();
+  assert.deepEqual(Object.keys(data).sort(), data.status === 'pending' ? ['confirmation','status'] : ['status']);
+  return data.status;
+}
+
+async function exercise(locale, width, height, colorScheme) {
+  const dir = join(report, locale);
+  await mkdir(dir, {recursive:true});
+  const service = await startService({binary:paired.binary, assets:paired.assets, report:dir, localWeb:true});
+  const contexts = [];
+  async function open() {
+    const context = await browser.newContext({viewport:{width,height}, hasTouch:width < 500, locale, colorScheme});
+    contexts.push(context);
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    return page;
+  }
+  try {
+    const [owner, first, second] = await Promise.all([open(), open(), open()]);
+    await connectWithLocalLaunch(owner, service.launchUrl);
+    const ownerId = (await readCallerIdentity(owner)).deviceId;
+    const panel = await remotePanel(owner);
+    const field = panel.locator('form input');
+    await field.waitFor();
+    assert(await panel.getByText(/only browsers on this computer|只能在本机浏览器/i).isVisible());
+    await owner.screenshot({path:join(dir,'owner.png')});
+    await first.goto(service.origin);
+    await first.locator('#pair-code').waitFor();
+    await first.screenshot({path:join(dir,'connect.png')});
+    assert(await first.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    const invalid = await first.evaluate(async path => {
+      const headers = {'x-rsi-pairing-key':'1'.repeat(64), 'x-rsi-pairing-action':'status'};
+      const send = async (changes, body) => (await fetch(path, {method:'POST', body, headers:{...headers,...changes}})).status;
+      return [
+        await send({}),
+        await send({'x-rsi-csrf':'1','x-rsi-expected-device':'untrusted'}),
+        await send({'x-rsi-csrf':'1','x-rsi-pairing-key':'invalid'}),
+        await send({'x-rsi-csrf':'1'}, 'not empty'),
+      ];
+    }, route);
+    assert(invalid.every(code => code === 400 || code === 401));
+
+    const attempts = await invitation(panel, 'First browser');
+    const wrong = attempts.code === '123456' ? '654321' : '123456';
+    for (let index = 1; index <= 5; index++) {
+      await first.locator('#pair-code').fill(wrong);
+      assert.equal(await exchange(first,'claim'), index === 5 ? 'exhausted' : 'invalid');
+    }
+    await panel.locator('[data-state="exhausted"]').waitFor({state:'attached'});
+    const cancelled = await invitation(panel, 'Second browser');
+    await openInvitation(first, cancelled);
+    assert.equal(await exchange(first,'claim'), 'pending');
+    assert.equal(await exchange(first,'cancel'), 'cancelled');
+    await panel.locator('[data-state="cancelled"]').waitFor({state:'attached'});
+    await first.screenshot({path:join(dir,'cancelled.png')});
+    assert.equal((await first.context().cookies()).length, 0);
+
+    const invite = await invitation(panel, 'Office laptop');
+    const applicants = [first, second];
+    const claims = [0,0];
+    for (const [index, page] of applicants.entries()) {
+      page.on('request', request => {
+        if (request.headers()['x-rsi-pairing-action'] === 'claim') claims[index]++;
+      });
+      await openInvitation(page, invite);
+    }
+    assert.deepEqual(claims,[0,0]);
+    const answers = await Promise.all(applicants.map(page => exchange(page, 'claim')));
+    assert.deepEqual([...answers].sort(), ['pending','used']);
+    const accepted = applicants[answers.indexOf('pending')];
+    const refused = applicants[answers.indexOf('used')];
+    const pending = panel.locator('[data-state="pending"]');
+    await pending.waitFor();
+    const confirmation = await pending.locator('strong').textContent();
+    assert(/^[0-9]{6}$/.test(confirmation));
+    assert(confirmation === await accepted.locator('#pair-number').textContent());
+    assert.equal((await accepted.context().cookies()).length, 0);
+    assert.equal((await refused.context().cookies()).length, 0);
+    const approval = pending.getByRole('button', {name:/Approve access|批准连接/});
+    await approval.focus();
+    const previous = await pending.locator('span').textContent();
+    await owner.waitForFunction(text => document.querySelector('.rsi-remote [data-state="pending"] span')?.textContent !== text, previous);
+    assert(await approval.evaluate(el => document.activeElement === el));
+    await owner.screenshot({path:join(dir,'pending.png'), mask:[pending.locator('strong')]});
+    await accepted.screenshot({path:join(dir,'compare.png'), mask:[accepted.locator('#pair-number')]});
+    await approval.press('Enter');
+    await waitForWorkbench(accepted);
+    assert.deepEqual(claims, [1,1]);
+    const cookies = await accepted.context().cookies();
+    assert(cookies.some(cookie => cookie.httpOnly && cookie.sameSite === 'Strict'));
+    assert(await accepted.evaluate(() => !document.cookie && !location.hash));
+    const identity = await readCallerIdentity(accepted);
+    assert(identity.deviceId && identity.deviceId !== ownerId);
+    const denied = await rsiApi(accepted, protocols.device, 'browser-pairing', 'status', 1, 'read', {devices:true});
+    assert.equal(denied.status, 401);
+    const access = await rsiApi(accepted, protocols.configuration, 'configuration', 'status', 1, 'read', {});
+    assert.equal(access.status, 200);
+    assert.equal(access.body.allowed, false);
+    const shell = await rsiApi(accepted, protocols.settings, 'settings', 'read', 1, 'read', {namespace:'rsi.shell'});
+    assert.equal(shell.status, 200);
+    const {scope_id, revision} = shell.body;
+    const write = await rsiApi(accepted, protocols.settings, 'settings', 'set_fields', 2, 'mutation',
+      {namespace:'rsi.shell', expected:{scope_id, revision}, fields:{output_bytes:1000}});
+    assert.equal(write.status, 401);
+    const workspace = await rsiApi(accepted, protocols.workspaceDefault, 'workspace-default', 'initialize', 3, 'mutation', {});
+    assert.equal(workspace.status, 401);
+    const location = {kind:'local'};
+    const picker = await rsiApi(accepted, protocols.picker, 'directory-picker', 'status', 2, 'read', {location,request:null});
+    assert.equal(picker.status,200);
+    assert.equal(picker.body.allowed,false);
+    const listing = await rsiApi(accepted, protocols.picker, 'directory-picker', 'list', 2, 'read', {location,request:{path:null}});
+    assert.equal(listing.status,401);
+    const guestPanel = await remotePanel(accepted);
+    await guestPanel.getByText(/host computer|在主机上打开设置/).waitFor();
+    assert(!await guestPanel.locator('form').isVisible());
+    await accepted.reload();
+    await waitForWorkbench(accepted);
+    assert((await readCallerIdentity(accepted)).deviceId === identity.deviceId);
+
+    const record = panel.getByRole('listitem').filter({hasText:'Office laptop'});
+    await record.getByRole('button').click();
+    const cancel = record.getByRole('button', {name:/^(Cancel|取消)$/});
+    assert(await cancel.evaluate(el => document.activeElement === el));
+    await cancel.click();
+    await record.getByRole('button').click();
+    await owner.screenshot({path:join(dir,'revoke.png'), mask:[record.locator('small')]});
+    await record.getByRole('button', {name:/^(Revoke access|确认撤销)$/}).click();
+    await record.waitFor({state:'detached'});
+    await accepted.reload();
+    await accepted.locator('#pair-form').waitFor();
+    assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    results.push({locale, width, height, colorScheme, browser:browser.version(), rejectedRequests:invalid,
+      attempts:5, cancellation:true, qrDecoded:true, explicitClaims:claims.length, approvals:1,
+      pendingFocusRetained:true, guestManagement:denied.status, reloaded:true, revoked:true});
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    await service.close();
+  }
+}
+
+try {
+  await exercise('en', 1440, 900, 'light');
+  await exercise('zh-CN', 390, 844, 'dark');
+  await writeFile(join(report, 'result.json'), JSON.stringify(results, null, 2));
+} finally {
+  try { await browser.close(); } finally { await closePaired(); }
+}

@@ -1,10 +1,13 @@
 # Third-party notices
 
 The workbench adapts the credential matcher, scheduled-reminder illustration and interaction designs from DeepSeek Harness.
+The remote connection panel uses uqr to draw QR codes locally.
 
 MIT License
 
 Copyright (c) 2026 DeepSeek
+Copyright (c) Project Nayuki
+Copyright (c) 2023 Anthony Fu <https://github.com/antfu>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
