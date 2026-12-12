@@ -37,6 +37,11 @@ plugin = "rsi.agent.todo"
 
 [[steps]]
 kind = "plugin"
+id = "team"
+plugin = "rsi.agent.team"
+
+[[steps]]
+kind = "plugin"
 id = "context-input"
 plugin = "rsi.agent.context-input"
 

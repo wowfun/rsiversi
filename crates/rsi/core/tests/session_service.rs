@@ -84,6 +84,8 @@ mod schedule;
 mod session_api;
 #[path = "session_service/standard_api.rs"]
 mod standard_api;
+#[path = "session_service/team.rs"]
+mod team;
 #[path = "session_service/todo.rs"]
 mod todo;
 
@@ -285,6 +287,43 @@ impl DaemonFixture {
         self.task.await.unwrap().unwrap();
         assert!(self.running.shutdown().await.is_clean());
     }
+}
+
+async fn create_standard_session(
+    running: &RunningRsi,
+    fixture: &Fixture,
+    id: &str,
+) -> Arc<dyn rsi_session_protocol::SessionHandle> {
+    running
+        .session_service()
+        .unwrap()
+        .create(CreateSession {
+            fork: None,
+            workspace_id: running
+                .workspace_registry()
+                .unwrap()
+                .get_or_create(&fixture.workspace)
+                .await
+                .unwrap()
+                .id,
+            session_id: SessionId::new(id).unwrap(),
+            agent_preset_id: None,
+        })
+        .await
+        .unwrap()
+}
+
+fn tool_response(call_id: &str, name: &str, arguments: &serde_json::Value) -> Response {
+    use serde_json::json;
+    let call = json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":call_id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":null}]});
+    let finish = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":1}});
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .body(Body::from(format!(
+            "data: {call}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
+        )))
+        .unwrap()
 }
 
 async fn chat() -> Response {

@@ -4,25 +4,7 @@ use rsi_agent_session_protocol::{DomainRequestId, InputMessageSource};
 use rsi_goal::{GoalControl, GoalDriverStage};
 use rsi_session_protocol::SessionHandle;
 
-async fn create(running: &RunningRsi, fixture: &Fixture, id: &str) -> Arc<dyn SessionHandle> {
-    running
-        .session_service()
-        .unwrap()
-        .create(CreateSession {
-            fork: None,
-            workspace_id: running
-                .workspace_registry()
-                .unwrap()
-                .get_or_create(&fixture.workspace)
-                .await
-                .unwrap()
-                .id,
-            session_id: SessionId::new(id).unwrap(),
-            agent_preset_id: None,
-        })
-        .await
-        .unwrap()
-}
+use super::create_standard_session as create;
 
 async fn state(handle: &Arc<dyn SessionHandle>) -> GoalState {
     let snapshot = handle

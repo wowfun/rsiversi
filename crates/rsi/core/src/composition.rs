@@ -99,6 +99,7 @@ const CONTEXT_BUILDER_FACTORY: &str = "rsi.agent.context.default";
 const WORKSPACE_CONTEXT_FACTORY: &str = "rsi.agent.workspace-context.local";
 const WORKSPACE_CONTRIBUTOR_FACTORY: &str = "rsi.agent.workspace-context.contributor";
 const TIME_CONTEXT_FACTORY: &str = "rsi.agent.time-context";
+const TEAM_FACTORY: &str = "rsi.agent.team";
 const TODO_FACTORY: &str = "rsi.agent.todo";
 const MODEL_SELECTION_FACTORY: &str = "rsi.agent.model-selection";
 const PERMISSION_FACTORY: &str = "rsi.agent.permission";
@@ -347,6 +348,7 @@ fn standard_agent_addon(
 fn register_session_commands(
     register: &mut impl FnMut(&str, Arc<dyn PluginFactory>) -> rsi_host::Result<()>,
 ) -> rsi_host::Result<()> {
+    register(TEAM_FACTORY, Arc::new(rsi_agent_team::TeamFactory))?;
     register(TODO_FACTORY, Arc::new(rsi_agent_todo::TodoFactory))?;
     register(
         PERMISSION_FACTORY,
@@ -2869,6 +2871,7 @@ mod tests {
                 "rsi.agent.references.tools",
                 TIME_CONTEXT_FACTORY,
                 TODO_FACTORY,
+                TEAM_FACTORY,
                 CONTEXT_INPUT_FACTORY,
                 MODEL_SELECTION_FACTORY,
                 PERMISSION_FACTORY,
@@ -2909,6 +2912,7 @@ mod tests {
                 "rsi.agent.references.tools",
                 TIME_CONTEXT_FACTORY,
                 TODO_FACTORY,
+                TEAM_FACTORY,
                 CONTEXT_INPUT_FACTORY,
                 MODEL_SELECTION_FACTORY,
                 PERMISSION_FACTORY,

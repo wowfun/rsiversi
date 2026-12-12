@@ -21,15 +21,7 @@ async fn response(State(provider): State<Arc<Provider>>, Json(request): Json<Val
     let Some((name, arguments)) = provider.next_tool.lock().unwrap().take() else {
         return chat().await;
     };
-    let call = json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":call_id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":null}]});
-    let finish = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":1}});
-    Response::builder()
-        .status(200)
-        .header("content-type", "text/event-stream")
-        .body(Body::from(format!(
-            "data: {call}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
-        )))
-        .unwrap()
+    tool_response(&call_id, &name, &arguments)
 }
 async fn create(daemon: &DaemonFixture, fixture: &Fixture, id: &str) -> Arc<dyn SessionHandle> {
     daemon

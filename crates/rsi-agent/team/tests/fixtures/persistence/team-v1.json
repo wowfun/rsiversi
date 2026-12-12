@@ -1,0 +1,106 @@
+{
+  "payload": {
+    "version": 1,
+    "schema": {
+      "root": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "last_id": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/0"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "last_id",
+          "tasks"
+        ]
+      },
+      "definitions": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "revision": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "subject": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/definitions/1"
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/2"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "blocked_by": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "write_scopes": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "revision",
+            "subject",
+            "description",
+            "status"
+          ]
+        },
+        {
+          "type": "string",
+          "enum": [
+            "pending",
+            "in_progress",
+            "completed"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "samples": [
+      "{\"enabled\":false,\"last_id\":0,\"tasks\":[]}",
+      "{\"enabled\":true,\"last_id\":5,\"tasks\":[{\"id\":1,\"revision\":3,\"subject\":\"Plan\",\"description\":\"Agree on the API\",\"status\":\"completed\",\"owner\":\"lead\"},{\"id\":3,\"revision\":2,\"subject\":\"实现\",\"description\":\"Update the \\\"core\\\" API\",\"status\":\"in_progress\",\"owner\":\"child\",\"blocked_by\":[1],\"write_scopes\":[\"src/core\"]},{\"id\":4,\"revision\":1,\"subject\":\"Test\",\"description\":\"Check the release\",\"status\":\"pending\",\"blocked_by\":[3]}]}"
+    ]
+  },
+  "sha256": "63c3aa14c058622ac2b02eb02c74b03b903aa58fb2fb6a85a63873657a17310a"
+}

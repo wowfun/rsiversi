@@ -10,7 +10,10 @@ are verified through `FileReadContract`. An explicit Profile can override its
 The standard Agent preset includes the ordinary
 [context-input command](../../rsi-agent/context-input/README.md). Application
 adapters use the same Session command admission and receipt API as native clients
-when adding non-waking context; human questions remain separate submissions.
+when adding non-waking context. Human questions remain separate submissions.
+The standard preset also mounts [Team](../../rsi-agent/team/README.md).
+Agent delegation works independently of the per-root Team mode. The task
+board shares the root Session's persistence and command authority.
 
 `rsi.extension.package` selects an exact installed package digest and a
 `process_extension` export from this Host's PackageStore. Its configuration

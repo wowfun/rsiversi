@@ -25,15 +25,7 @@ async fn respond(State(provider): State<Arc<Provider>>, Json(request): Json<Valu
     let Some((name, arguments)) = call else {
         return chat().await;
     };
-    let call = json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":call_id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]},"finish_reason":null}]});
-    let finish = json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":1}});
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "text/event-stream")
-        .body(Body::from(format!(
-            "data: {call}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
-        )))
-        .unwrap()
+    tool_response(&call_id, name, &arguments)
 }
 fn next_call(provider: &Provider, request: &Value) -> Option<(&'static str, Value)> {
     let content = &request["messages"]

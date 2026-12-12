@@ -4622,6 +4622,7 @@ dependencies = [
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
  "rsi-agent-store-sqlite",
+ "rsi-agent-team",
  "rsi-agent-time-context",
  "rsi-agent-todo",
  "rsi-agent-tools",
@@ -5403,6 +5404,23 @@ dependencies = [
  "tokio",
  "tokio-util",
  "zstd",
+]
+
+[[package]]
+name = "rsi-agent-team"
+version = "0.0.1"
+dependencies = [
+ "async-trait",
+ "rsi-agent-composition-protocol",
+ "rsi-agent-session-protocol",
+ "rsi-agent-turn-protocol",
+ "rsi-meta",
+ "rsi-persistence-testkit",
+ "rsi-tools-protocol",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tokio-util",
 ]
 
 [[package]]
