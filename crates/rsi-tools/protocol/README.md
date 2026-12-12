@@ -217,11 +217,15 @@ Process-producing Tools implement a bounded preparation callback. The orchestrat
 runs it after policy admission and before Approval. Preparation resolves the exact
 program and complete environment, fixes one opaque process plan, and returns
 non-authorizing execution review metadata separately from the request digest.
+Only a Local lease or a standalone native call materializes the contribution's
+native program and environment. A remote lease resolves its selector on the target.
 The prepared call retains that plan. Start rejects a changed policy, lease or
 native Sandbox; body code consumes the plan once. A standalone Runtime caller
 that omits explicit preparation gets the same preparation before body execution.
 Sandbox-owned temporary-directory selection is applied before the complete
-environment is frozen, including standalone native preparation.
+environment is frozen, including standalone native preparation. The Tool
+body receives the opaque plan and supplies only I/O options. It cannot
+substitute an environment after review.
 No process is spawned during preparation. Jobs may retain the move-only plan
 and consume it exactly once through its original tuple.
 

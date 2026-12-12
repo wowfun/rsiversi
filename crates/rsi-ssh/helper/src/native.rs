@@ -119,8 +119,10 @@ impl NativeRuntime {
             .capabilities
             .pty
             .spawn(PtyProcessSpec {
-                process,
-                environment: vec![],
+                process: rsi_process::NativeLaunch {
+                    plan: process,
+                    environment: vec![],
+                },
                 size: PtySize {
                     columns: 80,
                     rows: 24,

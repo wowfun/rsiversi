@@ -147,12 +147,14 @@ impl ExtensionFactory {
         let process = plan
             .local::<DuplexProcessContract>()?
             .spawn(DuplexProcessSpec {
-                process: confined,
-                environment: launch
-                    .environment
-                    .into_iter()
-                    .map(|(k, v)| (k.into(), v.into()))
-                    .collect(),
+                process: rsi_process::NativeLaunch {
+                    plan: confined,
+                    environment: launch
+                        .environment
+                        .into_iter()
+                        .map(|(k, v)| (k.into(), v.into()))
+                        .collect(),
+                },
                 stdout_buffer_bytes: 64 * 1024,
                 stderr_max_bytes: 64 * 1024,
                 termination_grace_ms: 1000,

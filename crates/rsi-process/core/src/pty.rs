@@ -1,7 +1,7 @@
 //! Controlling-terminal execution; the consumer owns terminal emulation and policy.
 use super::{
-    Arc, ConfinedProcess, LocalContract, OsString, ProcessError, ProcessOutcome, Result,
-    async_trait, fmt, validate_environment, validate_process_plan,
+    Arc, LocalContract, NativeLaunch, ProcessError, ProcessOutcome, Result, async_trait, fmt,
+    validate_environment, validate_process_plan,
 };
 
 /// Maximum single PTY input or output payload.
@@ -27,11 +27,9 @@ impl PtySize {
 }
 /// Exact controlling-terminal process request with no ambient environment merge.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PtyProcessSpec<P = ConfinedProcess> {
+pub struct PtyProcessSpec<P = NativeLaunch> {
     /// Exact Sandbox plan with explicit PTY intent.
     pub process: P,
-    /// Complete child environment.
-    pub environment: Vec<(OsString, OsString)>,
     /// Initial terminal dimensions.
     pub size: PtySize,
     /// TERM-to-KILL escalation grace in milliseconds.
@@ -42,7 +40,6 @@ impl<P> PtyProcessSpec<P> {
     pub fn try_map_process<Q>(self, map: impl FnOnce(P) -> Result<Q>) -> Result<PtyProcessSpec<Q>> {
         Ok(PtyProcessSpec {
             process: map(self.process)?,
-            environment: self.environment,
             size: self.size,
             termination_grace_ms: self.termination_grace_ms,
         })
@@ -52,8 +49,7 @@ impl<P> PtyProcessSpec<P> {
 impl PtyProcessSpec {
     /// Validates framing and supported restricted Linux or unconfined Windows plans.
     pub fn validate(&self) -> Result<()> {
-        validate_process_plan(&self.process)?;
-        validate_environment(&self.environment)?;
+        self.process.validate_pty()?;
         self.size.validate()?;
         if self.termination_grace_ms == 0
             || self.termination_grace_ms > super::MAXIMUM_PROCESS_GRACE_MS
@@ -62,20 +58,29 @@ impl PtyProcessSpec {
                 "PTY termination grace is out of bounds".into(),
             ));
         }
-        let restricted = self.process.stamp.scratch == rsi_sandbox::SandboxScratch::PrivateTmp
+        Ok(())
+    }
+}
+
+impl NativeLaunch {
+    /// Checks PTY eligibility before a provider publishes a prepared handle.
+    pub fn validate_pty(&self) -> Result<()> {
+        validate_process_plan(&self.plan)?;
+        validate_environment(&self.environment)?;
+        let restricted = self.plan.stamp.scratch == rsi_sandbox::SandboxScratch::PrivateTmp
             && matches!(
-                self.process.stamp.backend,
+                self.plan.stamp.backend,
                 rsi_sandbox::SandboxBackend::Bubblewrap { .. }
             )
             && matches!(
-                self.process.stamp.requested,
+                self.plan.stamp.requested,
                 rsi_sandbox::SandboxMode::ReadOnly | rsi_sandbox::SandboxMode::WorkspaceWrite
             );
         let windows = cfg!(windows)
-            && self.process.stamp.backend == rsi_sandbox::SandboxBackend::Unconfined
-            && self.process.stamp.requested == rsi_sandbox::SandboxMode::DangerFullAccess;
-        if self.process.stdio != rsi_sandbox::ProcessStdio::Pty
-            || self.process.stamp.network != rsi_sandbox::SandboxNetwork::Host
+            && self.plan.stamp.backend == rsi_sandbox::SandboxBackend::Unconfined
+            && self.plan.stamp.requested == rsi_sandbox::SandboxMode::DangerFullAccess;
+        if self.plan.stdio != rsi_sandbox::ProcessStdio::Pty
+            || self.plan.stamp.network != rsi_sandbox::SandboxNetwork::Host
             || !(restricted || windows)
         {
             return Err(ProcessError::Unsupported);
@@ -171,34 +176,36 @@ mod tests {
             SandboxNetwork, SandboxScratch,
         };
         let mut spec = PtyProcessSpec {
-            process: ConfinedProcess {
-                owner: None,
-                stdio: ProcessStdio::Pty,
-                program: "/wrapper".into(),
-                arguments: vec![],
-                cwd: "/workspace".into(),
-                stamp: EnforcementStamp {
-                    requested: SandboxMode::ReadOnly,
-                    backend: SandboxBackend::Bubblewrap {
-                        sha256: "a".repeat(64),
+            process: NativeLaunch {
+                plan: rsi_sandbox::ConfinedProcess {
+                    owner: None,
+                    stdio: ProcessStdio::Pty,
+                    program: "/wrapper".into(),
+                    arguments: vec![],
+                    cwd: "/workspace".into(),
+                    stamp: EnforcementStamp {
+                        requested: SandboxMode::ReadOnly,
+                        backend: SandboxBackend::Bubblewrap {
+                            sha256: "a".repeat(64),
+                        },
+                        workspace: "/workspace".into(),
+                        filesystem: SandboxFileSystem::ReadOnly,
+                        scratch: SandboxScratch::Host,
+                        network: SandboxNetwork::Isolated,
                     },
-                    workspace: "/workspace".into(),
-                    filesystem: SandboxFileSystem::ReadOnly,
-                    scratch: SandboxScratch::Host,
-                    network: SandboxNetwork::Isolated,
                 },
+                environment: vec![],
             },
-            environment: vec![],
             size: PtySize {
                 columns: 80,
                 rows: 24,
             },
             termination_grace_ms: 100,
         };
-        spec.process.stamp.validate().unwrap();
+        spec.process.plan.stamp.validate().unwrap();
         assert!(matches!(spec.validate(), Err(ProcessError::Unsupported)));
-        spec.process.stamp.scratch = SandboxScratch::PrivateTmp;
-        spec.process.stamp.network = SandboxNetwork::Host;
+        spec.process.plan.stamp.scratch = SandboxScratch::PrivateTmp;
+        spec.process.plan.stamp.network = SandboxNetwork::Host;
         spec.validate().unwrap();
     }
 }

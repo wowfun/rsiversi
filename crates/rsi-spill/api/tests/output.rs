@@ -138,23 +138,25 @@ async fn local_capture(
     let managed = process
         .spawn(rsi_process::ProcessSpec {
             capture: None,
-            process: ConfinedProcess {
-                owner: None,
-                stdio: rsi_sandbox::ProcessStdio::Pipes,
-                program: "/bin/cat".into(),
-                arguments: Vec::new(),
-                cwd: path.into(),
-                stamp: EnforcementStamp {
-                    requested: SandboxMode::DangerFullAccess,
-                    backend: SandboxBackend::Unconfined,
-                    workspace: path.into(),
-                    filesystem: SandboxFileSystem::Unconfined,
-                    scratch: SandboxScratch::Host,
-                    network: SandboxNetwork::Host,
+            process: rsi_process::NativeLaunch {
+                plan: ConfinedProcess {
+                    owner: None,
+                    stdio: rsi_sandbox::ProcessStdio::Pipes,
+                    program: "/bin/cat".into(),
+                    arguments: Vec::new(),
+                    cwd: path.into(),
+                    stamp: EnforcementStamp {
+                        requested: SandboxMode::DangerFullAccess,
+                        backend: SandboxBackend::Unconfined,
+                        workspace: path.into(),
+                        filesystem: SandboxFileSystem::Unconfined,
+                        scratch: SandboxScratch::Host,
+                        network: SandboxNetwork::Host,
+                    },
                 },
+                environment: Vec::new(),
             },
             stdin: source.clone(),
-            environment: Vec::new(),
             stdout_max_bytes: 32,
             stderr_max_bytes: 32,
             termination_grace_ms: 50,

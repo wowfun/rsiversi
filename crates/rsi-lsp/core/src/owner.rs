@@ -379,12 +379,10 @@ impl LanguageService {
                 })
                 .await
                 .map_err(crate::process_error)?;
-            let environment = process.environment().to_vec();
             self.check_work(work)?;
             execution
                 .spawn_duplex(DuplexProcessSpec {
                     process,
-                    environment,
                     stdout_buffer_bytes: 1024 * 1024,
                     stderr_max_bytes: 32768,
                     termination_grace_ms: 200,
@@ -414,8 +412,10 @@ impl LanguageService {
             self.check_work(work)?;
             self.process
                 .spawn(DuplexProcessSpec {
-                    process,
-                    environment,
+                    process: rsi_process::NativeLaunch {
+                        plan: process,
+                        environment,
+                    },
                     stdout_buffer_bytes: 1024 * 1024,
                     stderr_max_bytes: 32768,
                     termination_grace_ms: 200,

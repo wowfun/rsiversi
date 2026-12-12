@@ -26,14 +26,10 @@ impl ExecutionBackend for Backend {
     async fn prepare(
         &self,
         request: ProcessRequest,
-        environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        _environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     ) -> rsi_process::Result<BackendPlan> {
         assert_eq!(request.stdio, rsi_sandbox::ProcessStdio::Pty);
-        Ok(BackendPlan::new(
-            (),
-            spawn_spec().process.stamp,
-            environment,
-        ))
+        Ok(BackendPlan::new((), spawn_spec().process.plan.stamp))
     }
     async fn spawn(
         &self,
@@ -101,14 +97,13 @@ async fn plan(lease: &ExecutionLease) -> PtyProcessSpec<rsi_execution::PreparedP
             arguments: vec![],
             stdio: rsi_sandbox::ProcessStdio::Pty,
             mode: rsi_sandbox::SandboxMode::WorkspaceWrite,
-            cwd: native.process.cwd.clone(),
-            workspace: native.process.cwd,
+            cwd: native.process.plan.cwd.clone(),
+            workspace: native.process.plan.cwd,
         })
         .await
         .unwrap();
     PtyProcessSpec {
         process,
-        environment: vec![],
         size: native.size,
         termination_grace_ms: 50,
     }

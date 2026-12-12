@@ -27,6 +27,9 @@ private home subtree compatible with server StrictModes. An optional
 They do not exercise a production user's SSH setup.
 
 The process client consumes an explicitly supplied client-role mux connection.
+It transfers the complete environment at preparation. The helper owns that
+environment until launch or cancellation. A prepared client handle does not
+keep another copy or resend values on start.
 It prepares one-use connection-bound plans, registers streams before start and
 retains accepted creation through reply publication. Abandoned creation terminates
 and settles its target process. Captured tails retain absolute offsets and gaps;

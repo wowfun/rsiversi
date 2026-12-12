@@ -337,9 +337,11 @@ async fn run_owned(
     let managed = process
         .spawn(ProcessSpec {
             capture: None,
-            process: confined,
+            process: rsi_process::NativeLaunch {
+                plan: confined,
+                environment,
+            },
             stdin: Vec::new(),
-            environment,
             stdout_max_bytes: 64 * 1024,
             stderr_max_bytes: 64 * 1024,
             termination_grace_ms: 100,

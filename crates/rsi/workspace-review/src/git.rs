@@ -206,9 +206,11 @@ impl Git {
             .process
             .spawn(ProcessSpec {
                 capture: None,
-                process,
+                process: rsi_process::NativeLaunch {
+                    plan: process,
+                    environment,
+                },
                 stdin: input,
-                environment,
                 stdout_max_bytes: FILE_BYTES,
                 stderr_max_bytes: 8192,
                 termination_grace_ms: 200,
@@ -283,7 +285,6 @@ impl Git {
             execution.prepare_source_reader(request).await
         }
         .map_err(|_| OmissionKind::Unreadable)?;
-        let environment = process.environment().to_vec();
         if stop.is_cancelled() {
             return Err(OmissionKind::Deadline);
         }
@@ -292,7 +293,6 @@ impl Git {
                 capture: None,
                 process,
                 stdin: vec![],
-                environment,
                 stdout_max_bytes: FILE_BYTES,
                 stderr_max_bytes: 8192,
                 termination_grace_ms: 200,

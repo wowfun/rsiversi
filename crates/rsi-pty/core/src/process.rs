@@ -12,7 +12,7 @@ pub(super) enum Launch {
 impl Launch {
     pub(super) fn sandbox(&self) -> rsi_sandbox::SandboxMode {
         match self {
-            Self::Native(spec) => spec.process.stamp.requested,
+            Self::Native(spec) => spec.process.plan.stamp.requested,
             Self::Execution(spec) => spec.process.enforcement().requested,
         }
     }
@@ -21,7 +21,6 @@ impl Launch {
             Self::Native(spec) => spec.validate(),
             Self::Execution(spec) => {
                 spec.size.validate()?;
-                rsi_process::validate_environment(&spec.environment)?;
                 if spec.termination_grace_ms == 0
                     || spec.termination_grace_ms > rsi_process::MAXIMUM_PROCESS_GRACE_MS
                 {

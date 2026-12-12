@@ -1,17 +1,15 @@
 //! Ongoing byte-protocol seam, independent of batch stdin and lossy tail readers.
 use super::{
-    Arc, ConfinedProcess, LocalContract, OsString, ProcessOutcome, ProcessOutput, ProcessSpec,
-    Result, async_trait, fmt, validate_capture, validate_environment, validate_pipe_plan,
+    Arc, LocalContract, NativeLaunch, ProcessOutcome, ProcessOutput, ProcessSpec, Result,
+    async_trait, fmt, validate_capture, validate_environment, validate_pipe_plan,
 };
 /// Maximum one duplex read or write chunk.
 pub const MAXIMUM_DUPLEX_CHUNK_BYTES: usize = 64 * 1024;
 /// Fully explicit ongoing protocol process request after Sandbox confinement.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DuplexProcessSpec<P = ConfinedProcess> {
+pub struct DuplexProcessSpec<P = NativeLaunch> {
     /// Exact confined executable, argv and cwd.
     pub process: P,
-    /// Complete child environment; never merged with ambient values.
-    pub environment: Vec<(OsString, OsString)>,
     /// Lossless queued stdout capacity, within the ordinary per-stream ceiling.
     pub stdout_buffer_bytes: usize,
     /// Retained stderr tail capacity.
@@ -27,7 +25,6 @@ impl<P> DuplexProcessSpec<P> {
     ) -> Result<DuplexProcessSpec<Q>> {
         Ok(DuplexProcessSpec {
             process: map(self.process)?,
-            environment: self.environment,
             stdout_buffer_bytes: self.stdout_buffer_bytes,
             stderr_max_bytes: self.stderr_max_bytes,
             termination_grace_ms: self.termination_grace_ms,
@@ -38,8 +35,8 @@ impl<P> DuplexProcessSpec<P> {
 impl DuplexProcessSpec {
     /// Validates the same process, environment and capture admission invariants.
     pub fn validate(&self) -> Result<()> {
-        validate_pipe_plan(&self.process)?;
-        validate_environment(&self.environment)?;
+        validate_pipe_plan(&self.process.plan)?;
+        validate_environment(&self.process.environment)?;
         validate_capture(
             self.stdout_buffer_bytes,
             self.stderr_max_bytes,
@@ -52,7 +49,6 @@ impl DuplexProcessSpec {
             capture: None,
             process: self.process,
             stdin: vec![],
-            environment: self.environment,
             stdout_max_bytes: self.stdout_buffer_bytes,
             stderr_max_bytes: self.stderr_max_bytes,
             termination_grace_ms: self.termination_grace_ms,

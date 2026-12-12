@@ -108,7 +108,7 @@ impl ToolExecutor for ShellTool {
         arguments: &Value,
         execution: &ToolExecution,
     ) -> rsi_tools_protocol::Result<Option<ToolProcess>> {
-        let Ok(arguments) = serde_json::from_value::<ShellArguments>(arguments.clone()) else {
+        let Ok(arguments) = ShellArguments::deserialize(arguments) else {
             return Ok(None);
         };
         if arguments.invalid_reason().is_some() {
@@ -117,8 +117,12 @@ impl ToolExecutor for ShellTool {
         execution
             .prepare_process(
                 self.services.kind.name(),
-                self.services.program.clone(),
-                self.services.environment.to_vec(),
+                || {
+                    (
+                        self.services.program.clone(),
+                        self.services.environment.to_vec(),
+                    )
+                },
                 self.services.kind.arguments(arguments.command),
             )
             .await
@@ -174,7 +178,6 @@ impl ToolExecutor for ShellTool {
         };
         let timeout = arguments.timeout_ms.unwrap_or(default_timeout);
         let process = execution.take_prepared_process()?;
-        let environment = process.environment().to_vec();
         let capture = self.services.spill.as_ref().map(|store| {
             let scope = execution
                 .extension::<rsi_tools_protocol::ToolExecutionSession>()
@@ -185,7 +188,6 @@ impl ToolExecutor for ShellTool {
             capture,
             process,
             stdin: Vec::new(),
-            environment,
             stdout_max_bytes: output_bytes,
             stderr_max_bytes: output_bytes,
             termination_grace_ms: SHELL_TERMINATION_GRACE_MS,

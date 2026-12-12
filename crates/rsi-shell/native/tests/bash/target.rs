@@ -99,6 +99,20 @@ async fn reviewed_target_plan_is_consumed_once_by_foreground_and_jobs() {
         assert_eq!(backend.resolved.load(Ordering::SeqCst), index + 1);
         assert_eq!(result.enforcement.len(), 1);
     }
+    {
+        let (execution, _) =
+            rsi_tools_protocol::ToolExecution::from_start("target-selector".into(), start())
+                .unwrap();
+        execution
+            .prepare_process(
+                "bash",
+                || panic!("remote preparation materialized the host environment"),
+                vec!["-c".into(), "exit 0".into()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(backend.resolved.load(Ordering::SeqCst), 3);
+    }
     for changed in ["lease", "policy", "revoked"] {
         let mut prepared = fixture
             .tools

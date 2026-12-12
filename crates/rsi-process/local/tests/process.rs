@@ -35,9 +35,11 @@ fn unconfined_shell(script: &str) -> ConfinedProcess {
 fn spec(script: &str, capture: usize) -> ProcessSpec {
     ProcessSpec {
         capture: None,
-        process: unconfined_shell(script),
+        process: rsi_process::NativeLaunch {
+            plan: unconfined_shell(script),
+            environment: Vec::new(),
+        },
         stdin: Vec::new(),
-        environment: Vec::new(),
         stdout_max_bytes: capture,
         stderr_max_bytes: capture,
         termination_grace_ms: 50,

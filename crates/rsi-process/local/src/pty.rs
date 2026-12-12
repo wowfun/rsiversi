@@ -332,11 +332,11 @@ mod native {
                 let writer = master_file(pair.master.as_ref())?;
                 let reader = writer.try_clone().map_err(spawn_error)?;
                 let writer = AsyncFd::new(writer).map_err(spawn_error)?;
-                let mut command = CommandBuilder::new(&spec.process.program);
-                command.args(&spec.process.arguments);
-                command.cwd(&spec.process.cwd);
+                let mut command = CommandBuilder::new(&spec.process.plan.program);
+                command.args(&spec.process.plan.arguments);
+                command.cwd(&spec.process.plan.cwd);
                 command.env_clear();
-                for (name, value) in &spec.environment {
+                for (name, value) in &spec.process.environment {
                     command.env(name, value);
                 }
                 let child = Reaper(Some(
@@ -366,7 +366,7 @@ mod native {
                 spec.termination_grace_ms,
                 &runtime,
                 Some(stop.clone()),
-                spec.process.owner.clone(),
+                spec.process.plan.owner.clone(),
             );
             let (output, receiver) = mpsc::channel(OUTPUT_CHUNKS);
             let (read_done, read_wait) = oneshot::channel();

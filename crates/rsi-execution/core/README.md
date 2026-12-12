@@ -28,8 +28,11 @@ A resolved program also retains the exact lease and its complete environment.
 Preparing a foreign program fails before backend I/O; equal executable paths do
 not merge different selector environments.
 
-A prepared process retains the exact lease, a complete target-selected environment
-and a move-only backend payload. Environment substitution is rejected before I/O.
+A prepared process retains the exact lease and a move-only backend payload.
+The executing provider owns the selected environment. Native launches expose
+it by reference, while a remote plan identifies the prepared target handle.
+Spawn accepts only that plan and the I/O
+options. A caller cannot supply or replace its environment after preparation.
 Consumption compares the lease's unforgeable in-process seal before admission or
 backend I/O. A plan from another lease is rejected even when its public location
 and revision fields are equal. Its identity exposes only immutable correlation

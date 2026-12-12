@@ -785,29 +785,31 @@ async fn exhausted_snapshot_budget_still_allows_refresh_and_resize() {
 
 fn spawn_spec() -> PtyProcessSpec {
     PtyProcessSpec {
-        process: rsi_sandbox::ConfinedProcess {
-            owner: None,
-            stdio: rsi_sandbox::ProcessStdio::Pty,
-            program: "/fake/bwrap".into(),
-            arguments: vec![],
-            cwd: "/workspace".into(),
-            stamp: rsi_sandbox::EnforcementStamp {
-                requested: rsi_sandbox::SandboxMode::ReadOnly,
-                backend: rsi_sandbox::SandboxBackend::Bubblewrap {
-                    sha256: "a".repeat(64),
+        process: rsi_process::NativeLaunch {
+            plan: rsi_sandbox::ConfinedProcess {
+                owner: None,
+                stdio: rsi_sandbox::ProcessStdio::Pty,
+                program: "/fake/bwrap".into(),
+                arguments: vec![],
+                cwd: "/workspace".into(),
+                stamp: rsi_sandbox::EnforcementStamp {
+                    requested: rsi_sandbox::SandboxMode::ReadOnly,
+                    backend: rsi_sandbox::SandboxBackend::Bubblewrap {
+                        sha256: "a".repeat(64),
+                    },
+                    filesystem: rsi_sandbox::SandboxFileSystem::ReadOnly,
+                    scratch: rsi_sandbox::SandboxScratch::PrivateTmp,
+                    network: rsi_sandbox::SandboxNetwork::Host,
+                    workspace: "/workspace".into(),
                 },
-                filesystem: rsi_sandbox::SandboxFileSystem::ReadOnly,
-                scratch: rsi_sandbox::SandboxScratch::PrivateTmp,
-                network: rsi_sandbox::SandboxNetwork::Host,
-                workspace: "/workspace".into(),
             },
+            environment: vec![],
         },
         size: PtySize {
             rows: 24,
             columns: 80,
         },
         termination_grace_ms: 250,
-        environment: vec![],
     }
 }
 

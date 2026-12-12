@@ -7,38 +7,41 @@ static POWERSHELL_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_ne
 
 fn spec(path: &std::path::Path) -> PtyProcessSpec {
     let root = std::env::var_os("SystemRoot").unwrap();
-    PtyProcessSpec {
-        process: ConfinedProcess {
-            owner: None,
-            stdio: ProcessStdio::Pty,
-            program: std::path::PathBuf::from(&root)
-                .join("System32/WindowsPowerShell/v1.0/powershell.exe")
-                .canonicalize()
-                .unwrap(),
-            arguments: [
-                "-NoLogo",
-                "-NoProfile",
-                "-NoExit",
-                "-Command",
-                // Pin ConsoleHost's cooked reader rather than image-specific PSReadLine hooks.
-                "Remove-Module PSReadLine -ErrorAction SilentlyContinue; function global:PSConsoleHostReadLine { $Host.UI.ReadLine() }",
-            ]
-            .map(Into::into)
-            .into(),
-            cwd: path.canonicalize().unwrap(),
-            stamp: EnforcementStamp {
-                requested: SandboxMode::DangerFullAccess,
-                backend: SandboxBackend::Unconfined,
-                workspace: path.to_owned(),
-                filesystem: SandboxFileSystem::Unconfined,
-                scratch: SandboxScratch::Host,
-                network: SandboxNetwork::Host,
-            },
+    let plan = ConfinedProcess {
+        owner: None,
+        stdio: ProcessStdio::Pty,
+        program: std::path::PathBuf::from(&root)
+            .join("System32/WindowsPowerShell/v1.0/powershell.exe")
+            .canonicalize()
+            .unwrap(),
+        arguments: [
+            "-NoLogo",
+            "-NoProfile",
+            "-NoExit",
+            "-Command",
+            // Pin ConsoleHost's cooked reader rather than image-specific PSReadLine hooks.
+            "Remove-Module PSReadLine -ErrorAction SilentlyContinue; function global:PSConsoleHostReadLine { $Host.UI.ReadLine() }",
+        ]
+        .map(Into::into)
+        .into(),
+        cwd: path.canonicalize().unwrap(),
+        stamp: EnforcementStamp {
+            requested: SandboxMode::DangerFullAccess,
+            backend: SandboxBackend::Unconfined,
+            workspace: path.to_owned(),
+            filesystem: SandboxFileSystem::Unconfined,
+            scratch: SandboxScratch::Host,
+            network: SandboxNetwork::Host,
         },
-        environment: vec![
-            ("SystemRoot".into(), root),
-            ("RSI_PTY_TEST".into(), "exact".into()),
-        ],
+    };
+    PtyProcessSpec {
+        process: rsi_process::NativeLaunch {
+            plan,
+            environment: vec![
+                ("SystemRoot".into(), root),
+                ("RSI_PTY_TEST".into(), "exact".into()),
+            ],
+        },
         size: PtySize {
             rows: 24,
             columns: 80,
@@ -128,7 +131,7 @@ async fn native_key_events(input: &str) {
         literal(&path.with_extension("progress.json")),
         literal(&path),
     );
-    plan.process.arguments = ["-NoLogo", "-NoProfile", "-Command", &script]
+    plan.process.plan.arguments = ["-NoLogo", "-NoProfile", "-Command", &script]
         .map(Into::into)
         .into();
     let pty = service.spawn_pty(plan).await.unwrap();
@@ -237,6 +240,7 @@ async fn conpty_retirement_kills_descendants_with_backpressure_and_cancelled_wai
     ));
     let shell = spec(directory.path())
         .process
+        .plan
         .program
         .to_string_lossy()
         .replace('\'', "''");
@@ -270,7 +274,7 @@ async fn conpty_spawn_failure_and_final_owner_drop_release_admission() {
         ..Default::default()
     });
     let mut invalid = spec(directory.path());
-    invalid.process.program = directory.path().join("absent.exe");
+    invalid.process.plan.program = directory.path().join("absent.exe");
     assert!(service.spawn_pty(invalid).await.is_err());
     let pty = service.spawn_pty(spec(directory.path())).await.unwrap();
     let state = service

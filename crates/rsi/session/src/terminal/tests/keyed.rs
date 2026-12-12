@@ -8,22 +8,24 @@ use rsi_sandbox::{
 fn launch(size: Size) -> TerminalLaunch {
     let workspace = std::env::current_dir().unwrap();
     TerminalLaunch::Native(rsi_process::PtyProcessSpec {
-        process: ConfinedProcess {
-            program: workspace.join("fixture"),
-            owner: None,
-            stdio: ProcessStdio::Pty,
-            arguments: vec![],
-            cwd: workspace.clone(),
-            stamp: EnforcementStamp {
-                requested: SandboxMode::DangerFullAccess,
-                backend: SandboxBackend::Unconfined,
-                filesystem: SandboxFileSystem::Unconfined,
-                scratch: SandboxScratch::Host,
-                network: SandboxNetwork::Host,
-                workspace,
+        process: rsi_process::NativeLaunch {
+            plan: ConfinedProcess {
+                program: workspace.join("fixture"),
+                owner: None,
+                stdio: ProcessStdio::Pty,
+                arguments: vec![],
+                cwd: workspace.clone(),
+                stamp: EnforcementStamp {
+                    requested: SandboxMode::DangerFullAccess,
+                    backend: SandboxBackend::Unconfined,
+                    filesystem: SandboxFileSystem::Unconfined,
+                    scratch: SandboxScratch::Host,
+                    network: SandboxNetwork::Host,
+                    workspace,
+                },
             },
+            environment: vec![],
         },
-        environment: vec![],
         size: size.native(),
         termination_grace_ms: 250,
     })

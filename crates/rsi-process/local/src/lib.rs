@@ -434,7 +434,7 @@ impl Service {
             spec.termination_grace_ms,
             runtime,
             None,
-            spec.process.owner.clone(),
+            spec.process.plan.owner.clone(),
         );
         supervise_child(
             runtime,
@@ -532,12 +532,17 @@ impl Service {
             .ok_or(ProcessError::Capacity)?;
         self.reserve_capture(capture_bytes)?;
 
-        let mut command = tokio::process::Command::new(&spec.process.program);
+        let mut command = tokio::process::Command::new(&spec.process.plan.program);
         command
-            .args(&spec.process.arguments)
-            .current_dir(&spec.process.cwd)
+            .args(&spec.process.plan.arguments)
+            .current_dir(&spec.process.plan.cwd)
             .env_clear()
-            .envs(spec.environment.iter().cloned())
+            .envs(
+                spec.process
+                    .environment
+                    .iter()
+                    .map(|(name, value)| (name, value)),
+            )
             .stdin(if spec.stdin.is_empty() && !persistent_stdin {
                 std::process::Stdio::null()
             } else {
@@ -1078,23 +1083,25 @@ mod tests {
         let workspace = std::env::current_dir().unwrap().canonicalize().unwrap();
         ProcessSpec {
             capture: None,
-            process: ConfinedProcess {
-                owner: None,
-                stdio: rsi_sandbox::ProcessStdio::Pipes,
-                program: PathBuf::from("/bin/sh").canonicalize().unwrap(),
-                arguments: vec![OsString::from("-c"), OsString::from("exit 0")],
-                cwd: workspace.clone(),
-                stamp: EnforcementStamp {
-                    requested: SandboxMode::DangerFullAccess,
-                    backend: SandboxBackend::Unconfined,
-                    workspace,
-                    filesystem: SandboxFileSystem::Unconfined,
-                    scratch: SandboxScratch::Host,
-                    network: SandboxNetwork::Host,
+            process: rsi_process::NativeLaunch {
+                plan: ConfinedProcess {
+                    owner: None,
+                    stdio: rsi_sandbox::ProcessStdio::Pipes,
+                    program: PathBuf::from("/bin/sh").canonicalize().unwrap(),
+                    arguments: vec![OsString::from("-c"), OsString::from("exit 0")],
+                    cwd: workspace.clone(),
+                    stamp: EnforcementStamp {
+                        requested: SandboxMode::DangerFullAccess,
+                        backend: SandboxBackend::Unconfined,
+                        workspace,
+                        filesystem: SandboxFileSystem::Unconfined,
+                        scratch: SandboxScratch::Host,
+                        network: SandboxNetwork::Host,
+                    },
                 },
+                environment: Vec::new(),
             },
             stdin: Vec::new(),
-            environment: Vec::new(),
             stdout_max_bytes: 1,
             stderr_max_bytes: 1,
             termination_grace_ms: 50,
@@ -1214,7 +1221,6 @@ mod tests {
             &service,
             DuplexProcessSpec {
                 process: immediate_process().process,
-                environment: vec![],
                 stdout_buffer_bytes: 64,
                 stderr_max_bytes: 64,
                 termination_grace_ms: 1,

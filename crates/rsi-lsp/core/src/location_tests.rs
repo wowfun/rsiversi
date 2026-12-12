@@ -53,7 +53,7 @@ impl ExecutionBackend for Target {
     ) -> rsi_process::Result<BackendPlan> {
         assert_eq!(request.program, std::path::Path::new("/usr/bin/python3"));
         let plan = TestSandbox.confine(request).await.unwrap();
-        Ok(BackendPlan::new(plan.clone(), plan.stamp, environment))
+        Ok(BackendPlan::native(plan, environment))
     }
     async fn spawn(
         &self,
@@ -69,7 +69,7 @@ impl ExecutionBackend for Target {
     ) -> rsi_process::Result<ManagedDuplexProcess> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         self.duplex
-            .spawn(spec.try_map_process(|p| Ok(pin.retain_native(p.take::<ConfinedProcess>()?)))?)
+            .spawn(spec.try_map_process(|plan| pin.native_launch(plan))?)
             .await
     }
     async fn spawn_pty(

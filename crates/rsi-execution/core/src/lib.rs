@@ -160,7 +160,6 @@ impl fmt::Debug for ResolvedProgram {
 pub struct BackendPlan {
     payload: Box<dyn Any + Send + Sync>,
     stamp: EnforcementStamp,
-    environment: Vec<(OsString, OsString)>,
 }
 impl fmt::Debug for BackendPlan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -170,16 +169,17 @@ impl fmt::Debug for BackendPlan {
     }
 }
 impl BackendPlan {
+    /// Pairs the selected environment with its exact native Sandbox plan.
+    pub fn native(plan: ConfinedProcess, environment: Vec<(OsString, OsString)>) -> Self {
+        let stamp = plan.stamp.clone();
+        Self::new(rsi_process::NativeLaunch { plan, environment }, stamp)
+    }
+
     /// Creates a plan inside its trusted backend, after that backend's validation.
-    pub fn new<T: Send + Sync + 'static>(
-        payload: T,
-        stamp: EnforcementStamp,
-        environment: Vec<(OsString, OsString)>,
-    ) -> Self {
+    pub fn new<T: Send + Sync + 'static>(payload: T, stamp: EnforcementStamp) -> Self {
         Self {
             payload: Box::new(payload),
             stamp,
-            environment,
         }
     }
     /// Consumes the exact implementation payload; the lease checks its seal first.
@@ -335,13 +335,15 @@ impl ExecutionPin {
     pub fn binding(&self) -> &ExecutionBinding {
         self.0.binding()
     }
-    /// Retains the full tuple alongside the native Sandbox resources through child settlement.
-    pub fn retain_native(self, mut process: ConfinedProcess) -> ConfinedProcess {
-        process.owner = Some(match process.owner.take() {
+    /// Opens a native backend payload with its original environment. The plan retains
+    /// the issuing tuple alongside the Sandbox resources through child settlement.
+    pub fn native_launch(self, plan: BackendPlan) -> Result<rsi_process::NativeLaunch> {
+        let mut launch = plan.take::<rsi_process::NativeLaunch>()?;
+        launch.plan.owner = Some(match launch.plan.owner.take() {
             Some(owner) => owner.retain(self),
             None => rsi_sandbox::ProcessPlanOwner::new(self),
         });
-        process
+        Ok(launch)
     }
 }
 
@@ -363,6 +365,13 @@ impl ExecutionProgram {
 }
 
 /// Move-only prepared process, consumable only through the lease that created it.
+/// The launch request cannot substitute the prepared environment.
+///
+/// ```compile_fail,E0609
+/// fn substitute(spec: &mut rsi_process::ProcessSpec<rsi_execution::PreparedProcess>) {
+///     spec.environment.clear();
+/// }
+/// ```
 #[derive(Debug)]
 pub struct PreparedProcess {
     lease: Arc<Lease>,
@@ -378,9 +387,12 @@ impl PreparedProcess {
     pub const fn enforcement(&self) -> &EnforcementStamp {
         &self.plan.stamp
     }
-    /// Returns the complete environment fixed by the target policy during preparation.
-    pub fn environment(&self) -> &[(OsString, OsString)] {
-        &self.plan.environment
+    /// Borrows the native launch environment. Remote environments stay on their target.
+    pub fn native_environment(&self) -> Option<&[(OsString, OsString)]> {
+        self.plan
+            .payload
+            .downcast_ref::<rsi_process::NativeLaunch>()
+            .map(|launch| launch.environment.as_slice())
     }
     /// Clones the exact tuple for deferred work; it never resolves a newer generation.
     pub fn lease(&self) -> ExecutionLease {
@@ -554,20 +566,8 @@ impl ExecutionLease {
         }
         Ok(plan.plan)
     }
-    fn check_environment(
-        plan: &PreparedProcess,
-        environment: &[(OsString, OsString)],
-    ) -> Result<()> {
-        if plan.environment() != environment {
-            return Err(ProcessError::InvalidInput(
-                "prepared execution environment differs".into(),
-            ));
-        }
-        Ok(())
-    }
     /// Consumes the exact prepared batch plan after checking its seal, before backend I/O.
     pub async fn spawn(&self, spec: ProcessSpec<PreparedProcess>) -> Result<ManagedProcess> {
-        Self::check_environment(&spec.process, &spec.environment)?;
         let spec = spec.try_map_process(|plan| self.consume(plan))?;
         let permit = self.0.admission.admit(ExecutionAdmissionKind::Operation)?;
         let pin = ExecutionPin(self.clone());
@@ -605,7 +605,6 @@ impl ExecutionLease {
         &self,
         spec: DuplexProcessSpec<PreparedProcess>,
     ) -> Result<ManagedDuplexProcess> {
-        Self::check_environment(&spec.process, &spec.environment)?;
         let spec = spec.try_map_process(|plan| self.consume(plan))?;
         let permit = self.0.admission.admit(ExecutionAdmissionKind::Operation)?;
         let pin = ExecutionPin(self.clone());
@@ -642,7 +641,6 @@ impl ExecutionLease {
         &self,
         spec: PtyProcessSpec<PreparedProcess>,
     ) -> Result<ManagedPtyProcess> {
-        Self::check_environment(&spec.process, &spec.environment)?;
         let spec = spec.try_map_process(|plan| self.consume(plan))?;
         let permit = self.0.admission.admit(ExecutionAdmissionKind::Operation)?;
         let pin = ExecutionPin(self.clone());

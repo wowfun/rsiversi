@@ -82,8 +82,8 @@ impl ProgramRuntime {
         if execution.cancellation.is_cancelled() || self.cancellation.is_cancelled() {
             return Err("program preparation cancelled".into());
         }
-        let node = if execution.execution_lease().is_some() {
-            self.configuration.node.clone()
+        let standalone_node = if execution.execution_lease().is_some() {
+            None
         } else {
             let node = tokio::fs::canonicalize(&self.configuration.node)
                 .await
@@ -95,17 +95,21 @@ impl ProgramRuntime {
             {
                 return Err("Node executable is not a regular file".into());
             }
-            node
+            Some(node)
         };
         let plan = execution
             .prepare_process(
                 "node",
-                node,
-                self.configuration
-                    .environment
-                    .iter()
-                    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
-                    .collect(),
+                || {
+                    (
+                        standalone_node.unwrap_or_else(|| self.configuration.node.clone()),
+                        self.configuration
+                            .environment
+                            .iter()
+                            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+                            .collect(),
+                    )
+                },
                 vec![
                     "--input-type=commonjs".into(),
                     "--eval".into(),
@@ -170,7 +174,6 @@ impl ProgramRuntime {
         let (outcome, result) = tokio::sync::watch::channel(None);
         let request = Arc::new(runtime::Request {
             spec: Mutex::new(Some(DuplexProcessSpec {
-                environment: process.environment().to_vec(),
                 process,
                 stdout_buffer_bytes: runtime::MAXIMUM_FRAME,
                 stderr_max_bytes: 64 * 1024,

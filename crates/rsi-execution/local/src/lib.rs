@@ -14,8 +14,7 @@ use rsi_process::{
     Process, ProcessError, ProcessSpec, PtyProcess, PtyProcessSpec, Result,
 };
 use rsi_sandbox::{
-    ConfinedProcess, ProcessRequest, Sandbox, SandboxError, WorkspaceReadRequest,
-    WorkspaceReadScope,
+    ProcessRequest, Sandbox, SandboxError, WorkspaceReadRequest, WorkspaceReadScope,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -146,11 +145,10 @@ impl ExecutionBackend for NativeBackend {
             .confine(request)
             .await
             .map_err(sandbox_error)?;
-        let stamp = process.stamp.clone();
         if process.prepare_environment(&mut environment) {
             rsi_process::validate_environment(&environment)?;
         }
-        Ok(BackendPlan::new(process, stamp, environment))
+        Ok(BackendPlan::native(process, environment))
     }
     async fn prepare_source_reader(
         &self,
@@ -163,19 +161,17 @@ impl ExecutionBackend for NativeBackend {
             .confine_source_reader(request)
             .await
             .map_err(sandbox_error)?;
-        let stamp = process.stamp.clone();
         if process.prepare_environment(&mut environment) {
             rsi_process::validate_environment(&environment)?;
         }
-        Ok(BackendPlan::new(process, stamp, environment))
+        Ok(BackendPlan::native(process, environment))
     }
     async fn spawn(
         &self,
         spec: ProcessSpec<BackendPlan>,
         pin: ExecutionPin,
     ) -> Result<ManagedProcess> {
-        let spec =
-            spec.try_map_process(|plan| Ok(pin.retain_native(plan.take::<ConfinedProcess>()?)))?;
+        let spec = spec.try_map_process(|plan| pin.native_launch(plan))?;
         self.capabilities.process.spawn(spec).await
     }
     async fn spawn_duplex(
@@ -183,8 +179,7 @@ impl ExecutionBackend for NativeBackend {
         spec: DuplexProcessSpec<BackendPlan>,
         pin: ExecutionPin,
     ) -> Result<ManagedDuplexProcess> {
-        let spec =
-            spec.try_map_process(|plan| Ok(pin.retain_native(plan.take::<ConfinedProcess>()?)))?;
+        let spec = spec.try_map_process(|plan| pin.native_launch(plan))?;
         self.capabilities.duplex.spawn(spec).await
     }
     async fn spawn_pty(
@@ -192,8 +187,7 @@ impl ExecutionBackend for NativeBackend {
         spec: PtyProcessSpec<BackendPlan>,
         pin: ExecutionPin,
     ) -> Result<ManagedPtyProcess> {
-        let spec =
-            spec.try_map_process(|plan| Ok(pin.retain_native(plan.take::<ConfinedProcess>()?)))?;
+        let spec = spec.try_map_process(|plan| pin.native_launch(plan))?;
         self.capabilities.pty.spawn(spec).await
     }
     async fn workspace_read(&self, request: WorkspaceReadRequest) -> Result<WorkspaceReadScope> {

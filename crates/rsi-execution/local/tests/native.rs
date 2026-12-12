@@ -184,14 +184,12 @@ async fn source_reader_lease_keeps_tmp_ancestors_visible_and_read_only() {
         })
         .await
         .unwrap();
-    let environment = plan.environment().to_vec();
     let child = fixture
         .lease
         .spawn(ProcessSpec {
             capture: None,
             process: plan,
             stdin: vec![],
-            environment,
             stdout_max_bytes: 1024,
             stderr_max_bytes: 1024,
             termination_grace_ms: 100,
@@ -232,13 +230,11 @@ async fn program_capture_preserves_alias_dispatch_and_admits_files_only_at_prepa
         workspace: fixture.root.path().to_owned(),
     };
     let process = fixture.lease.prepare(request(captured)).await.unwrap();
-    let environment = process.environment().to_vec();
     let child = fixture
         .lease
         .spawn(ProcessSpec {
             capture: None,
             process,
-            environment,
             stdin: vec![],
             stdout_max_bytes: 4096,
             stderr_max_bytes: 1024,
@@ -298,13 +294,11 @@ async fn native_batch_and_files_use_the_fixed_directory_environment_without_reta
             ProcessStdio::Pipes,
         )
         .await;
-    let environment = plan.environment().to_vec();
     let process = fixture
         .lease
         .spawn(ProcessSpec {
             capture: None,
             process: plan,
-            environment,
             stdin: vec![],
             stdout_max_bytes: 1024,
             stderr_max_bytes: 1024,
@@ -377,12 +371,10 @@ async fn native_batch_and_files_use_the_fixed_directory_environment_without_reta
 async fn native_duplex_retains_the_plan_and_denies_new_input_after_revocation() {
     let fixture = Fixture::new(false).await;
     let plan = fixture.plan("cat", None, ProcessStdio::Pipes).await;
-    let environment = plan.environment().to_vec();
     let process = fixture
         .lease
         .spawn_duplex(DuplexProcessSpec {
             process: plan,
-            environment,
             stdout_buffer_bytes: 1024,
             stderr_max_bytes: 1024,
             termination_grace_ms: 50,
@@ -429,12 +421,10 @@ async fn native_pty_executes_and_resizes_through_the_same_lease() {
             ProcessStdio::Pty,
         )
         .await;
-    let environment = plan.environment().to_vec();
     let process = fixture
         .lease
         .spawn_pty(PtyProcessSpec {
             process: plan,
-            environment,
             size: PtySize {
                 rows: 24,
                 columns: 80,
@@ -502,13 +492,11 @@ async fn equal_program_paths_preserve_distinct_selected_environments_without_amb
                 ProcessStdio::Pipes,
             )
             .await;
-        let environment = plan.environment().to_vec();
         let process = fixture
             .lease
             .spawn(ProcessSpec {
                 capture: None,
                 process: plan,
-                environment,
                 stdin: vec![],
                 stdout_max_bytes: 1024,
                 stderr_max_bytes: 1024,
@@ -536,6 +524,7 @@ async fn explicit_local_program_keeps_contribution_environment_and_exact_lease()
         })
         .await
         .unwrap();
+    let selected = program.environment().as_ptr().addr();
     let plan = fixture
         .lease
         .prepare(ProcessRequest {
@@ -548,14 +537,13 @@ async fn explicit_local_program_keeps_contribution_environment_and_exact_lease()
         })
         .await
         .unwrap();
+    assert_eq!(plan.native_environment().unwrap().as_ptr().addr(), selected);
     assert_eq!(plan.identity().binding(), fixture.lease.binding());
-    let environment = plan.environment().to_vec();
     let process = fixture
         .lease
         .spawn(ProcessSpec {
             capture: None,
             process: plan,
-            environment,
             stdin: vec![],
             stdout_max_bytes: 128,
             stderr_max_bytes: 128,

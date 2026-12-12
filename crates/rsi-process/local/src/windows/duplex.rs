@@ -124,7 +124,6 @@ impl Service {
         self: &Arc<Self>,
         spec: DuplexProcessSpec,
     ) -> Result<ManagedDuplexProcess> {
-        spec.validate()?;
         let budget = spec.stdout_buffer_bytes;
         let (mut process, child, _, grace) = self.start(spec.into_process_spec(), false).await?;
         let stdin = process

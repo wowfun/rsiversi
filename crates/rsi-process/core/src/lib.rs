@@ -12,6 +12,7 @@ pub use pty::*;
 use async_trait::async_trait;
 use rsi_meta_contract::LocalContract;
 use rsi_sandbox::{ConfinedProcess, MAXIMUM_SANDBOX_ARGUMENTS, MAXIMUM_SANDBOX_PLAN_BYTES};
+#[cfg(not(windows))]
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fmt;
@@ -33,17 +34,33 @@ pub const MAXIMUM_PROCESS_CAPTURE_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum TERM-to-KILL grace in milliseconds.
 pub const MAXIMUM_PROCESS_GRACE_MS: u64 = 60_000;
 
+/// Exact local program and the complete environment supplied to its child.
+#[derive(Clone)]
+pub struct NativeLaunch {
+    /// Sandbox-produced executable, arguments and enforcement evidence.
+    pub plan: ConfinedProcess,
+    /// Complete child environment without any ambient merge.
+    pub environment: Vec<(OsString, OsString)>,
+}
+
+impl fmt::Debug for NativeLaunch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NativeLaunch")
+            .field("plan", &self.plan)
+            .field("environment_entries", &self.environment.len())
+            .finish()
+    }
+}
+
 /// Fully specified managed-process request after Sandbox confinement.
 #[derive(Clone, Debug)]
-pub struct ProcessSpec<P = ConfinedProcess> {
+pub struct ProcessSpec<P = NativeLaunch> {
     /// Optional scope-bound complete-output capture; independent of retained tails.
     pub capture: Option<Arc<dyn rsi_spill::CaptureSink>>,
     /// Exact confined executable, argv, cwd, and enforcement evidence.
     pub process: P,
     /// Exact batch bytes written to stdin before it is closed.
     pub stdin: Vec<u8>,
-    /// Complete child environment; providers must not merge ambient state.
-    pub environment: Vec<(OsString, OsString)>,
     /// Retained stdout tail bytes.
     pub stdout_max_bytes: usize,
     /// Retained stderr tail bytes.
@@ -59,7 +76,6 @@ impl<P> ProcessSpec<P> {
             capture: self.capture,
             process: map(self.process)?,
             stdin: self.stdin,
-            environment: self.environment,
             stdout_max_bytes: self.stdout_max_bytes,
             stderr_max_bytes: self.stderr_max_bytes,
             termination_grace_ms: self.termination_grace_ms,
@@ -70,13 +86,13 @@ impl<P> ProcessSpec<P> {
 impl ProcessSpec {
     /// Validates platform-neutral request bounds before spawn admission.
     pub fn validate(&self) -> Result<()> {
-        validate_pipe_plan(&self.process)?;
+        validate_pipe_plan(&self.process.plan)?;
         if self.stdin.len() > MAXIMUM_PROCESS_STDIN_BYTES {
             return Err(ProcessError::InvalidInput(format!(
                 "process stdin exceeds {MAXIMUM_PROCESS_STDIN_BYTES} bytes"
             )));
         }
-        validate_environment(&self.environment)?;
+        validate_environment(&self.process.environment)?;
         validate_capture(
             self.stdout_max_bytes,
             self.stderr_max_bytes,
@@ -154,6 +170,7 @@ pub fn validate_environment(environment: &[(OsString, OsString)]) -> Result<()> 
         )));
     }
     let mut environment_bytes = 0_usize;
+    #[cfg(not(windows))]
     let mut names = BTreeSet::new();
     for (name, value) in environment {
         if name.is_empty() {
@@ -181,6 +198,7 @@ pub fn validate_environment(environment: &[(OsString, OsString)]) -> Result<()> 
                 "process environment exceeds {MAXIMUM_PROCESS_ENVIRONMENT_BYTES} bytes"
             )));
         }
+        #[cfg(not(windows))]
         if !names.insert(name) {
             return Err(ProcessError::InvalidInput(
                 "process environment names must be unique".into(),
@@ -397,49 +415,11 @@ mod tests {
         SandboxScratch,
     };
 
-    #[test]
-    fn aggregate_environment_bytes_are_bounded_before_spawn() {
-        let spec = ProcessSpec {
+    fn batch() -> ProcessSpec {
+        ProcessSpec {
             capture: None,
-            process: ConfinedProcess {
-                owner: None,
-                stdio: rsi_sandbox::ProcessStdio::Pipes,
-                program: "/bin/true".into(),
-                arguments: Vec::new(),
-                cwd: "/".into(),
-                stamp: EnforcementStamp {
-                    requested: SandboxMode::DangerFullAccess,
-                    backend: SandboxBackend::Unconfined,
-                    workspace: "/".into(),
-                    filesystem: SandboxFileSystem::Unconfined,
-                    scratch: SandboxScratch::Host,
-                    network: SandboxNetwork::Host,
-                },
-            },
-            stdin: Vec::new(),
-            environment: vec![(
-                OsString::from("X"),
-                OsString::from("x".repeat(2 * 1024 * 1024)),
-            )],
-            stdout_max_bytes: 1,
-            stderr_max_bytes: 1,
-            termination_grace_ms: 1,
-        };
-        assert!(
-            matches!(spec.validate(), Err(ProcessError::InvalidInput(message)) if message.contains("environment"))
-        );
-    }
-
-    #[test]
-    fn environment_names_and_values_reject_process_api_delimiters() {
-        for (name, value) in [
-            (OsString::from("BAD=NAME"), OsString::from("value")),
-            (OsString::from("BAD\0NAME"), OsString::from("value")),
-            (OsString::from("NAME"), OsString::from("bad\0value")),
-        ] {
-            let spec = ProcessSpec {
-                capture: None,
-                process: ConfinedProcess {
+            process: NativeLaunch {
+                plan: ConfinedProcess {
                     owner: None,
                     stdio: rsi_sandbox::ProcessStdio::Pipes,
                     program: "/bin/true".into(),
@@ -454,12 +434,45 @@ mod tests {
                         network: SandboxNetwork::Host,
                     },
                 },
-                stdin: Vec::new(),
-                environment: vec![(name, value)],
-                stdout_max_bytes: 1,
-                stderr_max_bytes: 1,
-                termination_grace_ms: 1,
-            };
+                environment: Vec::new(),
+            },
+            stdin: Vec::new(),
+            stdout_max_bytes: 1,
+            stderr_max_bytes: 1,
+            termination_grace_ms: 1,
+        }
+    }
+
+    #[test]
+    fn aggregate_environment_bytes_are_bounded_before_spawn() {
+        let mut spec = batch();
+        spec.process.environment.push((
+            OsString::from("X"),
+            OsString::from("x".repeat(2 * 1024 * 1024)),
+        ));
+        assert!(
+            matches!(spec.validate(), Err(ProcessError::InvalidInput(message)) if message.contains("environment"))
+        );
+    }
+
+    #[test]
+    fn native_debug_output_excludes_environment_values() {
+        let mut spec = batch();
+        spec.process
+            .environment
+            .push(("EXAMPLE".into(), "private-value".into()));
+        assert!(!format!("{spec:?}").contains("private-value"));
+    }
+
+    #[test]
+    fn environment_names_and_values_reject_process_api_delimiters() {
+        for (name, value) in [
+            (OsString::from("BAD=NAME"), OsString::from("value")),
+            (OsString::from("BAD\0NAME"), OsString::from("value")),
+            (OsString::from("NAME"), OsString::from("bad\0value")),
+        ] {
+            let mut spec = batch();
+            spec.process.environment.push((name, value));
             assert!(
                 matches!(spec.validate(), Err(ProcessError::InvalidInput(message)) if message.contains("invalid byte")),
                 "accepted an environment entry that process APIs cannot represent: {spec:?}"
@@ -491,36 +504,16 @@ mod tests {
 
     #[test]
     fn confined_argv_is_bounded_again_at_the_process_boundary() {
-        let spec_with_too_many_arguments = ProcessSpec {
-            capture: None,
-            process: ConfinedProcess {
-                owner: None,
-                stdio: rsi_sandbox::ProcessStdio::Pipes,
-                program: "/bin/true".into(),
-                arguments: vec![OsString::from("x"); rsi_sandbox::MAXIMUM_SANDBOX_ARGUMENTS + 1],
-                cwd: "/".into(),
-                stamp: EnforcementStamp {
-                    requested: SandboxMode::DangerFullAccess,
-                    backend: SandboxBackend::Unconfined,
-                    workspace: "/".into(),
-                    filesystem: SandboxFileSystem::Unconfined,
-                    scratch: SandboxScratch::Host,
-                    network: SandboxNetwork::Host,
-                },
-            },
-            stdin: Vec::new(),
-            environment: Vec::new(),
-            stdout_max_bytes: 1,
-            stderr_max_bytes: 1,
-            termination_grace_ms: 1,
-        };
+        let mut spec_with_too_many_arguments = batch();
+        spec_with_too_many_arguments.process.plan.arguments =
+            vec![OsString::from("x"); rsi_sandbox::MAXIMUM_SANDBOX_ARGUMENTS + 1];
         assert!(matches!(
             spec_with_too_many_arguments.validate(),
             Err(ProcessError::InvalidInput(message)) if message.contains("argument count")
         ));
 
         let mut oversized = spec_with_too_many_arguments;
-        oversized.process.arguments = vec![OsString::from(
+        oversized.process.plan.arguments = vec![OsString::from(
             "x".repeat(rsi_sandbox::MAXIMUM_SANDBOX_PLAN_BYTES + 1),
         )];
         assert!(matches!(
@@ -535,29 +528,9 @@ mod tests {
             (OsString::from("bad\0program"), OsString::from("/")),
             (OsString::from("/bin/true"), OsString::from("bad\0cwd")),
         ] {
-            let spec = ProcessSpec {
-                capture: None,
-                process: ConfinedProcess {
-                    owner: None,
-                    stdio: rsi_sandbox::ProcessStdio::Pipes,
-                    program: program.into(),
-                    arguments: Vec::new(),
-                    cwd: cwd.into(),
-                    stamp: EnforcementStamp {
-                        requested: SandboxMode::DangerFullAccess,
-                        backend: SandboxBackend::Unconfined,
-                        workspace: "/".into(),
-                        filesystem: SandboxFileSystem::Unconfined,
-                        scratch: SandboxScratch::Host,
-                        network: SandboxNetwork::Host,
-                    },
-                },
-                stdin: Vec::new(),
-                environment: Vec::new(),
-                stdout_max_bytes: 1,
-                stderr_max_bytes: 1,
-                termination_grace_ms: 1,
-            };
+            let mut spec = batch();
+            spec.process.plan.program = program.into();
+            spec.process.plan.cwd = cwd.into();
             assert!(
                 matches!(spec.validate(), Err(ProcessError::InvalidInput(message)) if message.contains("invalid byte")),
                 "accepted a process path that the platform API cannot represent: {spec:?}"

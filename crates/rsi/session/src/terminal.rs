@@ -480,12 +480,10 @@ impl LocalSessionHandle {
                 .map_err(|_| {
                     unavailable("the target sandbox cannot provide a controlling terminal")
                 })?;
-            let environment = process.environment().to_vec();
             Ok((
                 shell_id,
                 TerminalLaunch::Execution(rsi_process::PtyProcessSpec {
                     process,
-                    environment,
                     size: size.native(),
                     termination_grace_ms: 250,
                 }),
@@ -497,8 +495,10 @@ impl LocalSessionHandle {
             Ok((
                 shell_id,
                 TerminalLaunch::Native(rsi_process::PtyProcessSpec {
-                    process,
-                    environment,
+                    process: rsi_process::NativeLaunch {
+                        plan: process,
+                        environment,
+                    },
                     size: size.native(),
                     termination_grace_ms: 250,
                 }),
@@ -1008,7 +1008,7 @@ mod tests {
                         rows: spec.size.rows,
                         columns: spec.size.columns,
                     },
-                    sandbox: spec.process.stamp.requested,
+                    sandbox: spec.process.plan.stamp.requested,
                     phase: rsi_pty_protocol::Phase::Running,
                     controller: Some("writer".into()),
                     controller_epoch: 1,

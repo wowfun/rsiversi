@@ -5,26 +5,45 @@ use rsi_sandbox::{
 };
 fn fixture_spec(workspace: &std::path::Path, program: &str, args: &[&str]) -> DuplexProcessSpec {
     DuplexProcessSpec {
-        process: ConfinedProcess {
-            owner: None,
-            stdio: ProcessStdio::Pipes,
-            program: program.into(),
-            arguments: args.iter().map(std::ffi::OsString::from).collect(),
-            cwd: workspace.to_owned(),
-            stamp: EnforcementStamp {
-                requested: SandboxMode::DangerFullAccess,
-                backend: SandboxBackend::Unconfined,
-                workspace: workspace.to_owned(),
-                filesystem: SandboxFileSystem::Unconfined,
-                scratch: SandboxScratch::Host,
-                network: SandboxNetwork::Host,
+        process: rsi_process::NativeLaunch {
+            plan: ConfinedProcess {
+                owner: None,
+                stdio: ProcessStdio::Pipes,
+                program: program.into(),
+                arguments: args.iter().map(std::ffi::OsString::from).collect(),
+                cwd: workspace.to_owned(),
+                stamp: EnforcementStamp {
+                    requested: SandboxMode::DangerFullAccess,
+                    backend: SandboxBackend::Unconfined,
+                    workspace: workspace.to_owned(),
+                    filesystem: SandboxFileSystem::Unconfined,
+                    scratch: SandboxScratch::Host,
+                    network: SandboxNetwork::Host,
+                },
             },
+            environment: vec![("SystemRoot".into(), std::env::var_os("SystemRoot").unwrap())],
         },
-        environment: vec![("SystemRoot".into(), std::env::var_os("SystemRoot").unwrap())],
         stdout_buffer_bytes: 64 * 1024,
         stderr_max_bytes: 1024,
         termination_grace_ms: 1000,
     }
+}
+
+#[tokio::test]
+async fn public_duplex_rejects_environment_aliases_before_windows_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = crate::Service {
+        windows: Service::new(crate::ProcessLocalConfig::default()),
+    };
+    service.windows.shutdown().await.unwrap();
+    let mut spec = fixture_spec(directory.path(), r"C:\unused.exe", &[]);
+    spec.process
+        .environment
+        .push(("SYSTEMROOT".into(), "alias".into()));
+    assert!(matches!(
+        rsi_process::DuplexProcess::spawn(&service, spec).await,
+        Err(ProcessError::InvalidInput(message)) if message.contains("environment")
+    ));
 }
 
 #[tokio::test]

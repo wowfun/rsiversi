@@ -53,11 +53,11 @@ impl RemoteBackend {
         source_reader: bool,
     ) -> Result<BackendPlan> {
         let wire_environment = environment
-            .iter()
+            .into_iter()
             .map(|(key, value)| {
                 Ok((
-                    key.to_str().ok_or_else(invalid)?.to_owned(),
-                    value.to_str().ok_or_else(invalid)?.to_owned(),
+                    key.into_string().map_err(|_| invalid())?,
+                    value.into_string().map_err(|_| invalid())?,
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -75,7 +75,7 @@ impl RemoteBackend {
             })
             .await?;
         let enforcement = plan.enforcement().clone();
-        Ok(BackendPlan::new(plan, enforcement, environment))
+        Ok(BackendPlan::new(plan, enforcement))
     }
 }
 #[async_trait]

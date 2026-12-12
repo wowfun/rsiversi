@@ -112,7 +112,7 @@ impl ExecutionBackend for Backend {
         // Recorded evidence exercises lease validation; this fixture does not claim native confinement.
         plan.stamp.filesystem = SandboxFileSystem::ReadOnly;
         plan.stamp.network = SandboxNetwork::Isolated;
-        Ok(BackendPlan::new(plan.clone(), plan.stamp, environment))
+        Ok(BackendPlan::native(plan, environment))
     }
     async fn spawn(
         &self,
@@ -120,7 +120,7 @@ impl ExecutionBackend for Backend {
         pin: ExecutionPin,
     ) -> rsi_process::Result<ManagedProcess> {
         self.process
-            .spawn(spec.try_map_process(|p| Ok(pin.retain_native(p.take::<ConfinedProcess>()?)))?)
+            .spawn(spec.try_map_process(|plan| pin.native_launch(plan))?)
             .await
     }
     async fn spawn_duplex(

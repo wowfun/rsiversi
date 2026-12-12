@@ -84,13 +84,10 @@ impl Server {
         }
         let Plan {
             process,
-            environment,
             output,
             error,
         } = plan;
-        let result = self
-            .spawn_native(&entry, options, process, environment)
-            .await;
+        let result = self.spawn_native(&entry, options, process).await;
         let native = match result {
             Ok(native) => native,
             Err(failure) => {
@@ -125,8 +122,7 @@ impl Server {
         &self,
         entry: &Entry,
         options: StartOptions,
-        process: rsi_sandbox::ConfinedProcess,
-        environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        process: rsi_process::NativeLaunch,
     ) -> Result<Native> {
         match options {
             StartOptions::Batch {
@@ -144,7 +140,6 @@ impl Server {
                         .spawn(ProcessSpec {
                             capture: None,
                             process,
-                            environment,
                             stdin,
                             stdout_max_bytes,
                             stderr_max_bytes,
@@ -166,7 +161,6 @@ impl Server {
                 .duplex
                 .spawn(DuplexProcessSpec {
                     process,
-                    environment,
                     stdout_buffer_bytes,
                     stderr_max_bytes,
                     termination_grace_ms,
@@ -184,7 +178,6 @@ impl Server {
                 .pty
                 .spawn(PtyProcessSpec {
                     process,
-                    environment,
                     size: PtySize { columns, rows },
                     termination_grace_ms,
                 })

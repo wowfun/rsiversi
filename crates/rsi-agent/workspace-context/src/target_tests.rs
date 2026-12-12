@@ -129,7 +129,7 @@ impl ExecutionBackend for Backend {
     async fn prepare_source_reader(
         &self,
         request: ProcessRequest,
-        environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        _environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     ) -> PResult<BackendPlan> {
         assert_eq!(request.program, PathBuf::from("/helper"));
         assert_eq!(request.arguments, [project::MARKER]);
@@ -146,7 +146,6 @@ impl ExecutionBackend for Backend {
                 scratch: SandboxScratch::Host,
                 network: self.network,
             },
-            environment,
         ))
     }
     async fn spawn(&self, _: ProcessSpec<BackendPlan>, _: ExecutionPin) -> PResult<ManagedProcess> {

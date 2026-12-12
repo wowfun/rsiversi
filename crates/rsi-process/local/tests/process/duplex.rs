@@ -3,8 +3,10 @@ use rsi_process::{DuplexProcess, DuplexProcessContract, DuplexProcessSpec, Manag
 use std::time::Duration;
 fn duplex_spec(script: &str, capacity: usize) -> DuplexProcessSpec {
     DuplexProcessSpec {
-        process: unconfined_shell(script),
-        environment: vec![],
+        process: rsi_process::NativeLaunch {
+            plan: unconfined_shell(script),
+            environment: vec![],
+        },
         stdout_buffer_bytes: capacity,
         stderr_max_bytes: 1024,
         termination_grace_ms: 1000,

@@ -161,8 +161,10 @@ async fn private_process(
         .unwrap();
     let process = processes
         .spawn(rsi_process::DuplexProcessSpec {
-            process: plan,
-            environment: vec![],
+            process: rsi_process::NativeLaunch {
+                plan,
+                environment: vec![],
+            },
             stdout_buffer_bytes: 65536,
             stderr_max_bytes: 16384,
             termination_grace_ms: 100,

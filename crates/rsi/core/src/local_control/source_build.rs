@@ -298,13 +298,15 @@ impl Manager {
             .process
             .spawn(ProcessSpec {
                 capture: None,
-                process: confined,
+                process: rsi_process::NativeLaunch {
+                    plan: confined,
+                    environment: recipe
+                        .environment
+                        .iter()
+                        .map(|(k, v)| (k.into(), v.into()))
+                        .collect(),
+                },
                 stdin: vec![],
-                environment: recipe
-                    .environment
-                    .iter()
-                    .map(|(k, v)| (k.into(), v.into()))
-                    .collect(),
                 stdout_max_bytes: 64 * 1024,
                 stderr_max_bytes: 64 * 1024,
                 termination_grace_ms: 100,

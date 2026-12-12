@@ -62,9 +62,9 @@ impl Service {
         spec: ProcessSpec,
         capture_stdout: bool,
     ) -> Result<(native::PipeChild, Arc<Child>, Vec<u8>, Duration)> {
-        spec.validate()?;
         if spec
             .process
+            .plan
             .program
             .extension()
             .and_then(|v| v.to_str())
@@ -76,15 +76,19 @@ impl Service {
         }
         let token = spec
             .process
+            .plan
             .owner
             .as_ref()
             .and_then(rsi_sandbox::ProcessPlanOwner::windows_token);
         let native_plan = matches!(
-            (&spec.process.stamp.backend, token),
+            (&spec.process.plan.stamp.backend, token),
             (rsi_sandbox::SandboxBackend::Unconfined, None)
                 | (rsi_sandbox::SandboxBackend::WindowsAcl, Some(_))
         );
-        if !spec.process.program.is_absolute() || !spec.process.cwd.is_absolute() || !native_plan {
+        if !spec.process.plan.program.is_absolute()
+            || !spec.process.plan.cwd.is_absolute()
+            || !native_plan
+        {
             return Err(ProcessError::InvalidInput(
                 "Windows requires an exact native plan and its matching token".into(),
             ));
@@ -115,10 +119,10 @@ impl Service {
         );
         let job = Arc::new(native::Job::new().map_err(spawn_error)?);
         let mut process = native::PipeChild::spawn(native::PipeSpawn {
-            program: &spec.process.program,
-            arguments: &spec.process.arguments,
-            environment: &spec.environment,
-            cwd: &spec.process.cwd,
+            program: &spec.process.plan.program,
+            arguments: &spec.process.plan.arguments,
+            environment: &spec.process.environment,
+            cwd: &spec.process.plan.cwd,
             token,
         })
         .await
@@ -167,7 +171,7 @@ impl Service {
             slot: Mutex::new(Some(slot)),
             parent: Arc::downgrade(self),
             id,
-            plan: Mutex::new(Some(spec.process)),
+            plan: Mutex::new(Some(spec.process.plan)),
             stop: tokio_util::sync::CancellationToken::new(),
         });
         {
@@ -457,23 +461,25 @@ mod tests {
     ) -> ProcessSpec {
         ProcessSpec {
             capture: None,
-            process: ConfinedProcess {
-                owner: None,
-                stdio: ProcessStdio::Pipes,
-                program: program.into(),
-                arguments: arguments.iter().map(std::ffi::OsString::from).collect(),
-                cwd: workspace.to_owned(),
-                stamp: EnforcementStamp {
-                    requested: SandboxMode::DangerFullAccess,
-                    backend: SandboxBackend::Unconfined,
-                    workspace: workspace.to_owned(),
-                    filesystem: SandboxFileSystem::Unconfined,
-                    scratch: SandboxScratch::Host,
-                    network: SandboxNetwork::Host,
+            process: rsi_process::NativeLaunch {
+                plan: ConfinedProcess {
+                    owner: None,
+                    stdio: ProcessStdio::Pipes,
+                    program: program.into(),
+                    arguments: arguments.iter().map(std::ffi::OsString::from).collect(),
+                    cwd: workspace.to_owned(),
+                    stamp: EnforcementStamp {
+                        requested: SandboxMode::DangerFullAccess,
+                        backend: SandboxBackend::Unconfined,
+                        workspace: workspace.to_owned(),
+                        filesystem: SandboxFileSystem::Unconfined,
+                        scratch: SandboxScratch::Host,
+                        network: SandboxNetwork::Host,
+                    },
                 },
+                environment: vec![],
             },
             stdin: vec![],
-            environment: vec![],
             stdout_max_bytes: 8,
             stderr_max_bytes: 8,
             termination_grace_ms: 1000,
@@ -600,7 +606,7 @@ mod tests {
                 r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
                 &["-NoProfile", "-NonInteractive", "-Command", &script],
             );
-            request.environment =
+            request.process.environment =
                 vec![("SystemRoot".into(), std::env::var_os("SystemRoot").unwrap())];
             request.stdout_max_bytes = 32_768;
             let managed = service.spawn(request).await.unwrap();

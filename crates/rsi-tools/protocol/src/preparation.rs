@@ -1,7 +1,7 @@
 //! Process preparation shared by policy/approval orchestration and trusted Tool bodies.
 use super::{
-    ConfinedProcess, EnforcementStamp, ProcessRequest, Result, Sandbox, ToolEnforcement, ToolError,
-    ToolExecution, ToolExecutionPolicy, ToolStart, execution_error,
+    EnforcementStamp, ProcessRequest, Result, Sandbox, ToolEnforcement, ToolError, ToolExecution,
+    ToolExecutionPolicy, ToolStart, execution_error,
 };
 use rsi_execution::{ExecutionLease, ExecutionReview, PreparedProcess};
 use rsi_process::{ManagedProcess, Process, ProcessSpec};
@@ -15,22 +15,17 @@ use std::{
 #[derive(Debug)]
 pub struct ToolProcess {
     plan: Plan,
-    environment: Vec<(OsString, OsString)>,
 }
 #[derive(Debug)]
 enum Plan {
-    Native(ConfinedProcess),
+    Native(rsi_process::NativeLaunch),
     Target(PreparedProcess),
 }
 impl ToolProcess {
-    /// Returns the complete environment frozen during preparation.
-    pub fn environment(&self) -> &[(OsString, OsString)] {
-        &self.environment
-    }
     /// Returns actual confinement evidence selected by the preparing provider.
     pub fn enforcement(&self) -> &EnforcementStamp {
         match &self.plan {
-            Plan::Native(plan) => &plan.stamp,
+            Plan::Native(launch) => &launch.plan.stamp,
             Plan::Target(plan) => plan.enforcement(),
         }
     }
@@ -39,17 +34,11 @@ impl ToolProcess {
         spec: rsi_process::DuplexProcessSpec<Self>,
         native: &dyn rsi_process::DuplexProcess,
     ) -> rsi_process::Result<rsi_process::ManagedDuplexProcess> {
-        if spec.environment != spec.process.environment {
-            return Err(rsi_process::ProcessError::InvalidInput(
-                "Tool process environment changed after preparation".into(),
-            ));
-        }
         match spec.process.plan {
             Plan::Native(plan) => {
                 native
                     .spawn(rsi_process::DuplexProcessSpec {
                         process: plan,
-                        environment: spec.environment,
                         stdout_buffer_bytes: spec.stdout_buffer_bytes,
                         stderr_max_bytes: spec.stderr_max_bytes,
                         termination_grace_ms: spec.termination_grace_ms,
@@ -60,7 +49,6 @@ impl ToolProcess {
                 plan.lease()
                     .spawn_duplex(rsi_process::DuplexProcessSpec {
                         process: plan,
-                        environment: spec.environment,
                         stdout_buffer_bytes: spec.stdout_buffer_bytes,
                         stderr_max_bytes: spec.stderr_max_bytes,
                         termination_grace_ms: spec.termination_grace_ms,
@@ -74,11 +62,6 @@ impl ToolProcess {
         spec: ProcessSpec<Self>,
         native: &dyn Process,
     ) -> rsi_process::Result<ManagedProcess> {
-        if spec.environment != spec.process.environment {
-            return Err(rsi_process::ProcessError::InvalidInput(
-                "Tool process environment changed after preparation".into(),
-            ));
-        }
         match spec.process.plan {
             Plan::Native(plan) => {
                 native
@@ -86,7 +69,6 @@ impl ToolProcess {
                         capture: spec.capture,
                         process: plan,
                         stdin: spec.stdin,
-                        environment: spec.environment,
                         stdout_max_bytes: spec.stdout_max_bytes,
                         stderr_max_bytes: spec.stderr_max_bytes,
                         termination_grace_ms: spec.termination_grace_ms,
@@ -99,7 +81,6 @@ impl ToolProcess {
                         capture: spec.capture,
                         process: plan,
                         stdin: spec.stdin,
-                        environment: spec.environment,
                         stdout_max_bytes: spec.stdout_max_bytes,
                         stderr_max_bytes: spec.stderr_max_bytes,
                         termination_grace_ms: spec.termination_grace_ms,
@@ -182,12 +163,11 @@ impl ToolPreparation {
     }
 }
 impl ToolExecution {
-    /// Prepares one process before Approval using a target selector or explicit native embedding.
+    /// Prepares one process before Approval. Only local execution invokes `native`.
     pub async fn prepare_process(
         &self,
         selector: &str,
-        native_program: PathBuf,
-        mut native_environment: Vec<(OsString, OsString)>,
+        native: impl FnOnce() -> (PathBuf, Vec<(OsString, OsString)>),
         arguments: Vec<String>,
     ) -> Result<ToolProcess> {
         if self.cancellation.is_cancelled() {
@@ -196,7 +176,7 @@ impl ToolExecution {
         let request = ProcessRequest {
             stdio: rsi_sandbox::ProcessStdio::Pipes,
             mode: self.policy.mode,
-            program: native_program,
+            program: (),
             arguments,
             cwd: self.policy.cwd.clone(),
             workspace: self.policy.workspace.clone(),
@@ -204,10 +184,11 @@ impl ToolExecution {
         if let Some(lease) = self.execution_lease() {
             let program = if *lease.binding().location() == rsi_execution::ExecutionLocation::Local
             {
+                let (program, environment) = native();
                 lease
                     .resolve_local_program(rsi_execution::ResolvedProgram {
-                        program: request.program.clone(),
-                        environment: native_environment,
+                        program,
+                        environment,
                     })
                     .await
             } else {
@@ -215,26 +196,24 @@ impl ToolExecution {
             }
             .map_err(execution_error)?;
             let plan = lease
-                .prepare(request.map_program(|_| program))
+                .prepare(request.map_program(|()| program))
                 .await
                 .map_err(execution_error)?;
-            let environment = plan.environment().to_vec();
             Ok(ToolProcess {
                 plan: Plan::Target(plan),
-                environment,
             })
         } else {
+            let (program, mut environment) = native();
             let plan = self
                 .sandbox
-                .confine(request)
+                .confine(request.map_program(|()| program))
                 .await
                 .map_err(ToolError::Sandbox)?;
-            if plan.prepare_environment(&mut native_environment) {
-                rsi_process::validate_environment(&native_environment).map_err(execution_error)?;
+            if plan.prepare_environment(&mut environment) {
+                rsi_process::validate_environment(&environment).map_err(execution_error)?;
             }
             Ok(ToolProcess {
-                plan: Plan::Native(plan),
-                environment: native_environment,
+                plan: Plan::Native(rsi_process::NativeLaunch { plan, environment }),
             })
         }
     }

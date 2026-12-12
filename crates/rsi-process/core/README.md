@@ -22,9 +22,9 @@ argument bytes. The complete environment accepts platform-native names and value
 must be nonempty, unique, and contain neither `=` nor NUL; values must not
 contain NUL. These process-API invariants are rejected by the platform-neutral
 request contract before any provider admission.
-Name uniqueness follows the host's process API: Windows uses its ordinal
-case-insensitive environment identity, including native Unicode names, while
-POSIX names remain case-sensitive. Pipe, duplex and PTY requests share this rule.
+Each environment has one name identity rule. Windows uses the process API's
+ordinal case-insensitive comparison, including native Unicode names. POSIX
+names remain case-sensitive. Pipe, duplex and PTY requests share this rule.
 
 This is a trusted in-process Local capability. A `ConfinedProcess` is a typed
 plan, not an unforgeable authorization token: its holder must forward the exact
@@ -127,8 +127,10 @@ cannot be established. It is distinct from rejection before dispatch and from
 a known nonzero exit. Callers preserve this category and never replay the
 request automatically, including after cancellation or a lost acknowledgement.
 
-Process request specifications are generic over their prepared-plan type. Native
-providers use the default Sandbox `ConfinedProcess`; location-aware execution
-uses its own opaque plan. `try_map_process` moves the complete request into a
-provider representation without copying stdin or environment or changing bounds.
+Batch, duplex and PTY requests each carry a single prepared plan. For native
+providers `NativeLaunch` pairs the exact Sandbox `ConfinedProcess` with its
+complete child environment. Location-aware execution owns both in its opaque
+plan. A request has no second environment field. `try_map_process` moves the
+plan into the provider representation without copying stdin or environment
+or changing bounds.
 Native validation runs after the owning execution lease has checked its plan.

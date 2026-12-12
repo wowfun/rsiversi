@@ -661,21 +661,23 @@ impl NativeRuntime {
             .admit(stop, async {
                 self.processes
                     .spawn(DuplexProcessSpec {
-                        process: plan,
-                        environment: vec![
-                            (
-                                "XDG_RUNTIME_DIR".into(),
-                                self.config.user_runtime_directory.as_os_str().to_owned(),
-                            ),
-                            (
-                                "DBUS_SESSION_BUS_ADDRESS".into(),
-                                format!(
-                                    "unix:path={}/bus",
-                                    self.config.user_runtime_directory.display()
-                                )
-                                .into(),
-                            ),
-                        ],
+                        process: rsi_process::NativeLaunch {
+                            plan,
+                            environment: vec![
+                                (
+                                    "XDG_RUNTIME_DIR".into(),
+                                    self.config.user_runtime_directory.as_os_str().to_owned(),
+                                ),
+                                (
+                                    "DBUS_SESSION_BUS_ADDRESS".into(),
+                                    format!(
+                                        "unix:path={}/bus",
+                                        self.config.user_runtime_directory.display()
+                                    )
+                                    .into(),
+                                ),
+                            ],
+                        },
                         stdout_buffer_bytes: 65536,
                         stderr_max_bytes: 16384,
                         termination_grace_ms: 1000,

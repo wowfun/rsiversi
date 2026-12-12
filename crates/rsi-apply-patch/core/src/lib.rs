@@ -352,8 +352,7 @@ mod linux {
             execution
                 .prepare_process(
                     "apply_patch",
-                    self.helper.clone(),
-                    vec![],
+                    || (self.helper.clone(), vec![]),
                     vec![APPLY_PATCH_HELPER_MARKER.into()],
                 )
                 .await
@@ -377,7 +376,6 @@ mod linux {
                 return error_result(&failure.code, failure.message);
             }
             let confined = execution.take_prepared_process()?;
-            let environment = confined.environment().to_vec();
             let evidence_bytes = execution
                 .extension::<rsi_tools_protocol::ToolEvidenceBudget>()
                 .map_or(patch_engine::evidence::MAXIMUM_EVIDENCE_BYTES, |budget| {
@@ -389,7 +387,6 @@ mod linux {
                 capture: None,
                 process: confined,
                 stdin,
-                environment,
                 stdout_max_bytes: rsi_process::MAXIMUM_PROCESS_STREAM_BYTES,
                 stderr_max_bytes: HELPER_STDERR_CAPTURE_BYTES,
                 termination_grace_ms: HELPER_TERMINATION_GRACE_MS,

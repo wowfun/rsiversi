@@ -131,13 +131,11 @@ impl Fixture {
         }
     }
     async fn run(&self, plan: rsi_execution::PreparedProcess) -> serde_json::Value {
-        let environment = plan.environment().to_vec();
         let process = self
             .lease
             .spawn(ProcessSpec {
                 capture: None,
                 process: plan,
-                environment,
                 stdin: Vec::new(),
                 stdout_max_bytes: 8192,
                 stderr_max_bytes: 8192,
@@ -162,14 +160,16 @@ impl Fixture {
 }
 fn temporary(plan: &rsi_execution::PreparedProcess) -> PathBuf {
     let temp = plan
-        .environment()
+        .native_environment()
+        .unwrap()
         .iter()
         .find(|(name, _)| name == "TEMP")
         .unwrap()
         .1
         .clone();
     assert_eq!(
-        plan.environment()
+        plan.native_environment()
+            .unwrap()
             .iter()
             .find(|(name, _)| name == "TMP")
             .unwrap()

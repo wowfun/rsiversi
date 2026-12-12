@@ -133,8 +133,7 @@ impl Service {
         self: &Arc<Self>,
         spec: PtyProcessSpec,
     ) -> Result<ManagedPtyProcess> {
-        spec.validate()?;
-        if spec.process.stamp.backend != rsi_sandbox::SandboxBackend::Unconfined {
+        if spec.process.plan.stamp.backend != rsi_sandbox::SandboxBackend::Unconfined {
             return Err(ProcessError::Unsupported);
         }
         let service = self.clone();
@@ -181,10 +180,10 @@ impl Service {
                 )?);
                 let mut rollback = CreationDrain(creation_drain.clone(), false);
                 let child = match console.spawn(
-                    &spec.process.program,
-                    &spec.process.arguments,
-                    &spec.environment,
-                    &spec.process.cwd,
+                    &spec.process.plan.program,
+                    &spec.process.plan.arguments,
+                    &spec.process.environment,
+                    &spec.process.plan.cwd,
                     &creation_job,
                 ) {
                     Ok(child) => child,
@@ -195,7 +194,7 @@ impl Service {
                     }
                 };
                 rollback.1 = true;
-                Ok((console, child, spec.process))
+                Ok((console, child, spec.process.plan))
             })();
             drop(client_input);
             drop(client_output);

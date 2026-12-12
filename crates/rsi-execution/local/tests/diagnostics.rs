@@ -100,7 +100,7 @@ async fn native_preparation_reports_the_same_sandbox_cause_with_or_without_a_lea
             )
             .unwrap();
             let error = execution
-                .prepare_process("native-probe", program.clone(), vec![], vec![])
+                .prepare_process("native-probe", || (program.clone(), vec![]), vec![])
                 .await
                 .unwrap_err();
             assert_eq!(

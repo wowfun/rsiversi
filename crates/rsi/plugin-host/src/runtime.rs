@@ -189,12 +189,14 @@ pub(crate) async fn activate_host_generation(
 
     let process = duplex
         .spawn(DuplexProcessSpec {
-            process: confined,
-            environment: node
-                .environment()
-                .iter()
-                .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
-                .collect(),
+            process: rsi_process::NativeLaunch {
+                plan: confined,
+                environment: node
+                    .environment()
+                    .iter()
+                    .map(|(k, v)| (std::ffi::OsString::from(k), std::ffi::OsString::from(v)))
+                    .collect(),
+            },
             stdout_buffer_bytes: 64 * 1024,
             stderr_max_bytes: 64 * 1024,
             termination_grace_ms: 1_000,

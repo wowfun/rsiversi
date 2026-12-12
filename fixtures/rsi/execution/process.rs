@@ -2,9 +2,7 @@
 use async_trait::async_trait;
 use rsi_execution::{BackendPlan, ExecutionBackend, ExecutionPin, ResolvedProgram};
 use rsi_process::*;
-use rsi_sandbox::{
-    ConfinedProcess, ProcessRequest, Sandbox, WorkspaceReadRequest, WorkspaceReadScope,
-};
+use rsi_sandbox::{ProcessRequest, Sandbox, WorkspaceReadRequest, WorkspaceReadScope};
 use std::{
     ffi::OsString,
     sync::{
@@ -46,22 +44,17 @@ impl ExecutionBackend for Backend {
             .confine(request)
             .await
             .map_err(|e| ProcessError::InvalidInput(e.to_string()))?;
-        Ok(BackendPlan::new(plan.clone(), plan.stamp, environment))
+        Ok(BackendPlan::native(plan, environment))
     }
     async fn spawn(
         &self,
         spec: ProcessSpec<BackendPlan>,
         pin: ExecutionPin,
     ) -> Result<ManagedProcess> {
-        assert_eq!(spec.environment, self.program.environment);
+        let spec = spec.try_map_process(|plan| pin.native_launch(plan))?;
+        assert_eq!(spec.process.environment, self.program.environment);
         self.spawned.fetch_add(1, Ordering::SeqCst);
-        self.process
-            .spawn(
-                spec.try_map_process(
-                    |plan| Ok(pin.retain_native(plan.take::<ConfinedProcess>()?)),
-                )?,
-            )
-            .await
+        self.process.spawn(spec).await
     }
     async fn spawn_duplex(
         &self,

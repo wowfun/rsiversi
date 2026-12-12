@@ -171,13 +171,11 @@ async fn exchange(
             "target source-reader view is unavailable".into(),
         ));
     }
-    let environment = plan.environment().to_vec();
     let process = bounded(
         &stop,
         deadline,
         execution.spawn_duplex(DuplexProcessSpec {
             process: plan,
-            environment,
             stdout_buffer_bytes: rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES,
             stderr_max_bytes: 4096,
             termination_grace_ms: 100,

@@ -147,8 +147,10 @@ impl Stdio {
         let values = resolve_environment(environment, credentials).await?;
         let process = processes
             .spawn(DuplexProcessSpec {
-                process: confined,
-                environment: values,
+                process: rsi_process::NativeLaunch {
+                    plan: confined,
+                    environment: values,
+                },
                 stdout_buffer_bytes: 64 * 1024,
                 stderr_max_bytes: 16 * 1024,
                 termination_grace_ms: 1000,
@@ -216,11 +218,9 @@ impl Stdio {
             })
             .await
             .map_err(process_error)?;
-        let environment = prepared.environment().to_vec();
         let resource = lease
             .spawn_duplex_server(DuplexProcessSpec {
                 process: prepared,
-                environment,
                 stdout_buffer_bytes: 64 * 1024,
                 stderr_max_bytes: 16 * 1024,
                 termination_grace_ms: 1000,

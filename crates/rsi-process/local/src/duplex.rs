@@ -299,7 +299,7 @@ mod native {
                 spec.termination_grace_ms,
                 runtime,
                 Some(stop.clone()),
-                spec.process.owner.clone(),
+                spec.process.plan.owner.clone(),
             );
             let stdin = child.stdin.take().expect("persistent piped stdin");
             let stdout = child.stdout.take().expect("piped stdout");
@@ -373,7 +373,6 @@ mod native {
                 .spawn_duplex(
                     DuplexProcessSpec {
                         process: spec.process,
-                        environment: spec.environment,
                         stdout_buffer_bytes: 8,
                         stderr_max_bytes: 8,
                         termination_grace_ms: 50,
@@ -404,15 +403,14 @@ mod native {
             let service = Service::new(ProcessLocalConfig::default());
             let dropped = Arc::new(AtomicBool::new(false));
             let mut spec = crate::tests::immediate_process();
-            spec.process.arguments[1] = "exec sleep 30".into();
-            spec.process.owner = Some(rsi_sandbox::ProcessPlanOwner::new(PlanDrop(
+            spec.process.plan.arguments[1] = "exec sleep 30".into();
+            spec.process.plan.owner = Some(rsi_sandbox::ProcessPlanOwner::new(PlanDrop(
                 dropped.clone(),
             )));
             let (process, supervisor) = service
                 .spawn_duplex_tracked(
                     DuplexProcessSpec {
                         process: spec.process,
-                        environment: spec.environment,
                         stdout_buffer_bytes: 8,
                         stderr_max_bytes: 8,
                         termination_grace_ms: 50,
@@ -448,12 +446,11 @@ mod native {
         async fn interrupted_supervisor_recovers_the_native_child_before_releasing_admission() {
             let service = Service::new(ProcessLocalConfig::default());
             let mut spec = crate::tests::immediate_process();
-            spec.process.arguments[1] = "exec sleep 30".into();
+            spec.process.plan.arguments[1] = "exec sleep 30".into();
             let (process, supervisor) = service
                 .spawn_duplex_tracked(
                     DuplexProcessSpec {
                         process: spec.process,
-                        environment: spec.environment,
                         stdout_buffer_bytes: 8,
                         stderr_max_bytes: 8,
                         termination_grace_ms: 50,

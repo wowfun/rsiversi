@@ -1,6 +1,6 @@
 use rsi_execution_local::NativeCapabilities;
 use rsi_process::ProcessError;
-use rsi_sandbox::{ConfinedProcess, SandboxError};
+use rsi_sandbox::SandboxError;
 use rsi_ssh_protocol::{
     execution::{Preparation, Prepared, Program},
     rpc::{Failure, Reply, Request},
@@ -11,7 +11,6 @@ use rsi_ssh_transport::{
 use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
     sync::{Arc, Mutex},
 };
 use tokio::{
@@ -31,8 +30,7 @@ fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 struct Plan {
-    process: ConfinedProcess,
-    environment: Vec<(OsString, OsString)>,
+    process: rsi_process::NativeLaunch,
     output: SendStream,
     error: Option<SendStream>,
 }
@@ -443,18 +441,12 @@ impl Server {
             sandbox.confine(request).await
         }
         .map_err(|error| sandbox_failure(&error))?;
+        let process = rsi_process::NativeLaunch {
+            plan: process,
+            environment,
+        };
         if pty {
-            rsi_process::PtyProcessSpec {
-                process: process.clone(),
-                environment: environment.clone(),
-                size: rsi_process::PtySize {
-                    columns: 80,
-                    rows: 24,
-                },
-                termination_grace_ms: 2000,
-            }
-            .validate()
-            .map_err(Failure::from)?;
+            process.validate_pty().map_err(Failure::from)?;
         }
         let mut registry = lock(&self.registry);
         let slot = registry
@@ -488,7 +480,7 @@ impl Server {
         };
         let prepared = Prepared {
             handle: stdin.raw(),
-            enforcement: process.stamp.clone(),
+            enforcement: process.plan.stamp.clone(),
             stdin: stdin.raw(),
             stdout: stdout.raw(),
             stderr: stderr.map(StreamId::raw),
@@ -502,7 +494,6 @@ impl Server {
                 prepared: prepared.clone(),
                 plan: Mutex::new(Some(Plan {
                     process,
-                    environment,
                     output,
                     error,
                 })),

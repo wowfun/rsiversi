@@ -13,8 +13,9 @@ file admission when preparing the actual process; missing, directory or
 nonexecutable Unix targets fail there. This preserves multicall argv[0] and
 native Windows application execution aliases.
 Preparation applies Sandbox-owned temporary-directory selection to that
-program's environment, then freezes it into the opaque plan. Spawn
-rejects environment substitution before backend I/O. Sandbox preparation capacity
+program's environment, then freezes it into the opaque plan. The pinned
+provider moves both into one [native launch](../../rsi-process/core/README.md).
+Sandbox preparation capacity
 is preserved as `ProcessError::Capacity`; other preparation failures retain
 their typed Sandbox cause under the [Process error contract](../../rsi-process/core/README.md).
 No preparation failure opens a process.

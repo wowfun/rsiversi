@@ -675,11 +675,10 @@ async fn ssh_execution_lease_pins_all_capabilities_and_rechecks_revocation_witho
         })
         .await
         .unwrap();
-    let environment = plan.environment().to_vec();
+    assert!(plan.native_environment().is_none());
     let process = lease
         .spawn_duplex(DuplexProcessSpec {
             process: plan,
-            environment,
             stdout_buffer_bytes: 4096,
             stderr_max_bytes: 4096,
             termination_grace_ms: 50,

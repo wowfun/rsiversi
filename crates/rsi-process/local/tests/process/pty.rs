@@ -109,7 +109,7 @@ async fn native_pty_has_job_control_confines_writes_and_reaps_on_provider_retire
         );
         let pipes = runtime.root().lookup_local::<ProcessContract>().unwrap();
         let mut bad = spec("exit 0", 1024);
-        bad.process = plan.clone();
+        bad.process.plan = plan.clone();
         assert!(matches!(
             pipes.spawn(bad).await,
             Err(ProcessError::InvalidInput(_))
@@ -127,15 +127,17 @@ async fn native_pty_has_job_control_confines_writes_and_reaps_on_provider_retire
         let provider = runtime.root().lookup_local::<PtyProcessContract>().unwrap();
         let process = provider
             .spawn(PtyProcessSpec {
-                process: plan,
-                environment: vec![
-                    ("BASH_ENV".into(), startup.into_os_string()),
-                    ("PATH".into(), "/usr/bin:/bin".into()),
-                    ("HOME".into(), workspace.as_os_str().to_owned()),
-                    ("TERM".into(), "xterm-256color".into()),
-                    ("PS1".into(), "probe> ".into()),
-                    ("HISTFILE".into(), "/dev/null".into()),
-                ],
+                process: rsi_process::NativeLaunch {
+                    plan,
+                    environment: vec![
+                        ("BASH_ENV".into(), startup.into_os_string()),
+                        ("PATH".into(), "/usr/bin:/bin".into()),
+                        ("HOME".into(), workspace.as_os_str().to_owned()),
+                        ("TERM".into(), "xterm-256color".into()),
+                        ("PS1".into(), "probe> ".into()),
+                        ("HISTFILE".into(), "/dev/null".into()),
+                    ],
+                },
                 size: PtySize {
                     rows: 24,
                     columns: 80,

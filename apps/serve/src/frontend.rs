@@ -149,8 +149,10 @@ impl FrontendRuntime {
         let process = self
             .process
             .spawn(rsi_process::DuplexProcessSpec {
-                process: confined,
-                environment: self.recipe.environment.clone(),
+                process: rsi_process::NativeLaunch {
+                    plan: confined,
+                    environment: self.recipe.environment.clone(),
+                },
                 stdout_buffer_bytes: 64 * 1024,
                 stderr_max_bytes: 64 * 1024,
                 termination_grace_ms: 1000,

@@ -1,5 +1,10 @@
 # rsi-process-local
 
+The public batch, duplex and PTY entry points validate request framing once
+before admission. Private platform launchers check their operating-system
+requirements. Adapting duplex options to the shared pipe launcher preserves
+the validated program, environment and bounds.
+
 The local provider spawns each process as the leader of a new Unix process
 group, drains stdout and stderr concurrently into exact-capacity byte tails,
 settles stdin delivery while the managed group is live, aborts an incomplete

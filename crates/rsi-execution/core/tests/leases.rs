@@ -266,10 +266,10 @@ impl ExecutionBackend for Backend {
     async fn prepare(
         &self,
         _: ProcessRequest,
-        environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+        _environment: Vec<(std::ffi::OsString, std::ffi::OsString)>,
     ) -> PResult<BackendPlan> {
         self.0.prepares.fetch_add(1, Ordering::SeqCst);
-        Ok(BackendPlan::new((), stamp(), environment))
+        Ok(BackendPlan::new((), stamp()))
     }
     async fn spawn(
         &self,
@@ -501,7 +501,6 @@ fn batch(process: PreparedProcess) -> ProcessSpec<PreparedProcess> {
         capture: None,
         process,
         stdin: vec![],
-        environment: vec![],
         stdout_max_bytes: 100,
         stderr_max_bytes: 100,
         termination_grace_ms: 50,
@@ -510,7 +509,6 @@ fn batch(process: PreparedProcess) -> ProcessSpec<PreparedProcess> {
 fn duplex(process: PreparedProcess) -> DuplexProcessSpec<PreparedProcess> {
     DuplexProcessSpec {
         process,
-        environment: vec![],
         stdout_buffer_bytes: 100,
         stderr_max_bytes: 100,
         termination_grace_ms: 50,
@@ -519,7 +517,6 @@ fn duplex(process: PreparedProcess) -> DuplexProcessSpec<PreparedProcess> {
 fn pty(process: PreparedProcess) -> PtyProcessSpec<PreparedProcess> {
     PtyProcessSpec {
         process,
-        environment: vec![],
         size: PtySize {
             rows: 24,
             columns: 80,
@@ -595,23 +592,6 @@ async fn foreign_location_revision_epoch_generation_and_lease_reject_before_admi
     let process = lease.clone().spawn(batch(plan)).await.unwrap();
     process.wait().await.unwrap();
     assert_eq!(events.starts.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn environment_substitution_is_rejected_before_backend_or_grant_admission() {
-    let events = Arc::new(Events::default());
-    let gate = Arc::new(Gate::default());
-    let lease = provider(&events, None, 0, 0).lease(gate.clone()).unwrap();
-    let mut spec = batch(prepare(&lease).await);
-    spec.environment
-        .push(("HOME".into(), "/service/home".into()));
-    let admitted = gate.admits.load(Ordering::SeqCst);
-    assert!(matches!(
-        lease.spawn(spec).await,
-        Err(ProcessError::InvalidInput(_))
-    ));
-    assert_eq!(events.starts.load(Ordering::SeqCst), 0);
-    assert_eq!(gate.admits.load(Ordering::SeqCst), admitted);
 }
 
 #[tokio::test]

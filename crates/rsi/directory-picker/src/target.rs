@@ -141,13 +141,11 @@ pub(super) async fn exchange(
         .await
         .map_err(|error| failure(&error))?;
     check(&stop)?;
-    let environment = plan.environment().to_vec();
     let process = execution
         .spawn(ProcessSpec {
             capture: None,
             process: plan,
             stdin,
-            environment,
             stdout_max_bytes: MAXIMUM_REPLY + 1024,
             stderr_max_bytes: 4096,
             termination_grace_ms: 100,

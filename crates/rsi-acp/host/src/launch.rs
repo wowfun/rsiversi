@@ -71,8 +71,10 @@ pub(super) async fn open(
     let process = state
         .processes
         .spawn(DuplexProcessSpec {
-            process: confined,
-            environment,
+            process: rsi_process::NativeLaunch {
+                plan: confined,
+                environment,
+            },
             stdout_buffer_bytes: 64 * 1024,
             stderr_max_bytes: 16 * 1024,
             termination_grace_ms: 1000,
