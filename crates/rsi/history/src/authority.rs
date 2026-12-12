@@ -10,15 +10,37 @@ pub enum HistoryAuthority {
     /// The exact live Tool caller, restricted to its immutable workspace.
     Agent(std::sync::Arc<AgentCallerAuthority>),
 }
-impl HistoryAuthority {
-    pub(super) fn principal(&self) -> String {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum Principal {
+    Local,
+    Device(rsi_api_protocol::DeviceId),
+    Agent(rsi_agent_session_protocol::SessionId),
+}
+
+impl Principal {
+    pub(super) fn digest(&self) -> String {
         use sha2::{Digest as _, Sha256};
-        let identity = match self {
-            Self::Caller(CallOrigin::Local) => "local".to_owned(),
-            Self::Caller(CallOrigin::Device(device)) => format!("device:{}", device.id.as_str()),
-            Self::Agent(caller) => format!("agent:{}", caller.session_id()),
+        let (prefix, id) = match self {
+            Self::Local => ("local", ""),
+            Self::Device(id) => ("device:", id.as_str()),
+            Self::Agent(id) => ("agent:", id.as_str()),
         };
-        hex::encode(Sha256::digest(identity.as_bytes()))
+        hex::encode(
+            Sha256::new()
+                .chain_update(prefix)
+                .chain_update(id)
+                .finalize(),
+        )
+    }
+}
+
+impl HistoryAuthority {
+    pub(super) fn principal(&self) -> Principal {
+        match self {
+            Self::Caller(CallOrigin::Local) => Principal::Local,
+            Self::Caller(CallOrigin::Device(device)) => Principal::Device(device.id.clone()),
+            Self::Agent(caller) => Principal::Agent(caller.session_id().clone()),
+        }
     }
     pub(super) fn narrow(&self, scope: &rsi_history_api::QueryScope) -> Result<()> {
         if let Self::Agent(caller) = self {
@@ -38,6 +60,9 @@ impl HistoryAuthority {
                 return Err(ApiError::Unauthorized);
             }
         }
+        self.check_revocation()
+    }
+    pub(super) fn check_revocation(&self) -> Result<()> {
         if let Self::Caller(CallOrigin::Device(device)) = self
             && device.revoked.is_cancelled()
         {

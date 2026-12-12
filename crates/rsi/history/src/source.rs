@@ -730,7 +730,7 @@ mod tests {
                 QueryScope::AccessibleHost,
                 "needle".into(),
                 after,
-                "a".repeat(64),
+                crate::authority::Principal::Local,
                 vec![(
                     key.clone(),
                     SourceCoverage {

@@ -64,7 +64,10 @@ fn discovery_principals_use_canonical_device_identity() {
     };
     let principal = authority(device.clone()).principal();
     let identity = format!("device:{}", device.as_str());
-    assert_eq!(principal, hex::encode(Sha256::digest(identity.as_bytes())));
+    assert_eq!(
+        principal.digest(),
+        hex::encode(Sha256::digest(identity.as_bytes()))
+    );
     assert_eq!(principal, authority(device).principal());
     assert_ne!(
         principal,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::authority::Principal;
 use rsi_agent_session_protocol::{MAXIMUM_REFERENCE_TEXT_BYTES, ReferenceSelection};
 use rsi_history_api::{Match, QueryCursor, QueryProgress, QueryScope, SourceCoverage};
 use rusqlite::Row;
@@ -376,25 +377,23 @@ impl Cache {
         range: QueryScope,
         query: String,
         after: Option<QueryCursor>,
-        caller: String,
+        caller: Principal,
         sources: Vec<(String, SourceCoverage)>,
         progress: QueryProgress,
         stop: CancellationToken,
     ) -> Result<Reply> {
         self.run(stop, move |db| {
             let revision = db.meta.revision;
-            let mut cached_visibility: Option<String> = None;
-            let start = if let Some(cursor) = after {
+            let start = if let Some(cursor) = &after {
                 if cursor.generation != db.meta.generation
                     || cursor.revision != revision.to_string()
-                    || cursor.caller != caller
+                    || cursor.caller != caller.digest()
                     || cursor.visibility != compute_visibility(&sources)?
                 {
                     return Ok(Reply::Stale {
                         reason: "History content or visibility changed; search again".into(),
                     });
                 }
-                cached_visibility = Some(cursor.visibility);
                 i64::try_from(rsi_history_api::decimal(&cursor.after)?).map_err(invalid)?
             } else {
                 0
@@ -437,9 +436,9 @@ impl Cache {
                 if last_id <= 0 {
                     return Err(invalid("empty query continuation"));
                 }
-                let visibility = match cached_visibility {
-                    Some(v) => v,
-                    None => compute_visibility(&sources)?,
+                let (caller, visibility) = match after {
+                    Some(cursor) => (cursor.caller, cursor.visibility),
+                    None => (caller.digest(), compute_visibility(&sources)?),
                 };
                 Some(QueryCursor {
                     generation: db.meta.generation.clone(),
@@ -509,7 +508,7 @@ mod tests {
                 QueryScope::AccessibleHost,
                 "needle".into(),
                 None,
-                "caller".into(),
+                Principal::Local,
                 vec![],
                 QueryProgress::default(),
                 stop,
@@ -560,7 +559,7 @@ mod tests {
                 QueryScope::AccessibleHost,
                 "needle".into(),
                 None,
-                "a".repeat(64),
+                Principal::Local,
                 keyed_sources,
                 QueryProgress::default(),
                 CancellationToken::new(),
@@ -639,7 +638,7 @@ mod tests {
                 CancellationToken::new(),
             )
         };
-        let caller = "a".repeat(64);
+        let caller = Principal::Local;
         let Reply::Matches {
             matches,
             next: Some(cursor),
@@ -659,26 +658,17 @@ mod tests {
         };
         assert_eq!(matches.len(), 64);
         assert!(matches.iter().all(|m| m.label != "denied"));
-        assert!(matches!(
-            query(Some(cursor.clone()), "b".repeat(64), sources.clone())
-                .await
-                .unwrap(),
-            Reply::Stale { .. }
-        ));
-        assert!(matches!(
-            query(Some(cursor.clone()), caller.clone(), sources[..1].to_vec())
-                .await
-                .unwrap(),
-            Reply::Stale { .. }
-        ));
         let mut withdrawn = sources.clone();
         withdrawn[0].reference_allowed = false;
-        assert!(matches!(
-            query(Some(cursor.clone()), caller.clone(), withdrawn)
-                .await
-                .unwrap(),
-            Reply::Stale { .. }
-        ));
+        let foreign = Principal::Device(rsi_api_protocol::DeviceId::from_bytes([7; 16]));
+        for (principal, visible) in [
+            (foreign, sources.clone()),
+            (caller.clone(), sources[..1].to_vec()),
+            (caller.clone(), withdrawn),
+        ] {
+            let reply = query(Some(cursor.clone()), principal, visible).await.unwrap();
+            assert!(matches!(reply, Reply::Stale { .. }));
+        }
         cache
             .rebuild(
                 key(&sources[0].scope),

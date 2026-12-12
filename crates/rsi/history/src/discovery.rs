@@ -2,31 +2,81 @@ use super::{
     ApiError, CancellationToken, HistoryAuthority, ProductHistorySearch, Reply, Request,
     Result, Scope, cache, check, invalid, source,
 };
+use crate::authority::Principal;
 use rsi_agent_session_protocol::{
     MAXIMUM_REFERENCE_SCAN_BYTES, ReferenceBinding, ReferenceSource, SessionId,
 };
 use rsi_agent_store_protocol::MAXIMUM_ACCESS_SESSIONS;
 use rsi_conversation::ConversationIdentity;
-use rsi_history_api::{DiscoveryCursor, QueryProgress, QueryScope, SourceCoverage};
+use rsi_history_api::{QueryProgress, QueryScope, SourceCoverage};
 use rsi_workspace_protocol::WorkspaceKey;
-use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 
 const PASS_SOURCES: usize = 4096;
 const METADATA_BYTES: usize = 8 * 1024 * 1024;
 const NATIVE_METADATA_BYTES: usize = 2048;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent scan completion, fairness and failure observations can coexist."
+)]
+struct DiscoveryCursor {
+    /// Exclusive round-robin index position.
+    index_after: Option<String>,
+    /// Bounded failures skipped until an explicit fresh pass.
+    unavailable: Vec<String>,
+    /// Last consumed native metadata identity.
+    native_after: Option<SessionId>,
+    /// Last consumed external metadata identity.
+    external_after: Option<rsi_acp_protocol::observation::ConversationId>,
+    /// Source items consumed by this pass.
+    sources: usize,
+    /// Native scan reached its end.
+    native_done: bool,
+    /// External scan reached its end.
+    external_done: bool,
+    /// Alternate source family on the next step.
+    external_next: bool,
+    /// A hard count, byte or cache limit ended this pass.
+    capacity_limited: bool,
+    /// A metadata family or source Header failed; a fresh pass retries it.
+    metadata_unavailable: bool,
+}
+impl DiscoveryCursor {
+    /// End-of-pass is a live scan observation, not a Host snapshot.
+    fn complete(&self) -> bool {
+        self.native_done
+            && self.external_done
+            && !self.capacity_limited
+            && !self.metadata_unavailable
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Pass {
+    caller: Principal,
+    scope: QueryScope,
     token: String,
     cursor: DiscoveryCursor,
     store_write_epoch: Option<u64>,
 }
-fn range_key(scope: &QueryScope) -> String {
-    let mut hasher = Sha256::new();
-    serde_json::to_writer(&mut hasher, scope).expect("typed scope");
-    hex::encode(hasher.finalize())
+
+impl Pass {
+    fn matches(&self, caller: &Principal, scope: &QueryScope) -> bool {
+        self.caller == *caller && self.scope == *scope
+    }
+
+    fn reusable_epoch(&self, current: Option<u64>) -> Option<u64> {
+        current.filter(|epoch| {
+            self.store_write_epoch == Some(*epoch)
+                && self.cursor.native_done
+                && !self.cursor.capacity_limited
+                && !self.cursor.metadata_unavailable
+        })
+    }
 }
+
 fn source_scope(
     source: &ReferenceSource,
     coordinates: &rsi_execution::ExecutionCoordinates,
@@ -88,7 +138,6 @@ impl ProductHistorySearch {
             Ready(source::CachedNativeMeta),
             Fetched(usize),
         }
-        authority.narrow(range)?;
         let known = self
             .cache
             .known_and_coverages(range.clone(), stop.clone())
@@ -304,21 +353,16 @@ impl ProductHistorySearch {
     }
     fn progress(
         &self,
-        authority: &HistoryAuthority,
+        caller: &Principal,
         range: &QueryScope,
         sources: &[(String, SourceCoverage)],
     ) -> QueryProgress {
-        let caller = authority.principal();
-        let key = range_key(range);
-        let guard = self.discovery.lock().expect("history discovery");
-        let pass = guard
-            .iter()
-            .rev()
-            .find(|p| p.cursor.caller == caller && p.cursor.scope_key == key);
         let pending_sources = sources
             .iter()
             .filter(|(_, s)| s.coverage.has_more && !s.unavailable)
             .count();
+        let guard = self.discovery.lock().expect("history discovery");
+        let pass = guard.iter().rfind(|p| p.matches(caller, range));
         QueryProgress {
             discovery_complete: pass.is_some_and(|p| p.cursor.complete()),
             capacity_limited: pass.is_some_and(|p| p.cursor.capacity_limited),
@@ -335,65 +379,43 @@ impl ProductHistorySearch {
                 .map(|p| p.token.clone()),
         }
     }
-    fn pass_visibility_hints(
-        &self,
-        caller: &str,
-        scope_key: &str,
-        allow_warm_epoch: bool,
-    ) -> (Vec<String>, Option<u64>) {
-        let write_now = self.store.history_write_epoch();
-        let guard = self.discovery.lock().expect("history discovery");
-        let pass = guard
-            .iter()
-            .rev()
-            .find(|pass| pass.cursor.caller == caller && pass.cursor.scope_key == scope_key);
-        let unavail = pass
-            .map(|p| p.cursor.unavailable.clone())
-            .unwrap_or_default();
-        let warm = if allow_warm_epoch {
-            pass.filter(|p| {
-                p.cursor.native_done
-                    && !p.cursor.capacity_limited
-                    && !p.cursor.metadata_unavailable
-                    && write_now.is_some()
-                    && p.store_write_epoch == write_now
-            })
-            .and_then(|p| p.store_write_epoch)
-        } else {
-            None
-        };
-        (unavail, warm)
-    }
     pub(super) async fn execute_query(
         &self,
         authority: HistoryAuthority,
         request: Request,
         stop: &CancellationToken,
     ) -> Result<Reply> {
-        let range = match &request {
-            Request::Discover { scope, .. }
-            | Request::DiscoverQuery { scope, .. }
-            | Request::Query { scope, .. }
-            | Request::Progress { scope, .. }
-            | Request::Reset { scope, .. } => scope.clone(),
-            _ => unreachable!(),
+        let (Request::Discover { scope: range, .. }
+        | Request::DiscoverQuery { scope: range, .. }
+        | Request::Query { scope: range, .. }
+        | Request::Progress { scope: range, .. }
+        | Request::Reset { scope: range, .. }) = &request
+        else {
+            unreachable!("only range queries reach discovery")
         };
-        authority.narrow(&range)?;
+        authority.narrow(range)?;
+        let caller = authority.principal();
         let (owners, mut sources) = if let Request::Discover { after, .. } = &request {
-            self.discover(&authority, &range, after.as_deref(), false, stop)
+            self.discover(&authority, &caller, range, after.as_deref(), false, stop)
                 .await?
         } else if let Request::DiscoverQuery { after, .. } = &request {
-            self.discover(&authority, &range, after.as_deref(), true, stop)
+            self.discover(&authority, &caller, range, after.as_deref(), true, stop)
                 .await?
         } else {
-            let caller = authority.principal();
-            let scope_key = range_key(&range);
-            let (unavailable, warm_epoch) = self.pass_visibility_hints(
-                &caller,
-                &scope_key,
-                !matches!(request, Request::Reset { .. }),
-            );
-            self.visible_with_prefetch(&authority, &range, &unavailable, None, warm_epoch, stop)
+            let epoch = if matches!(request, Request::Reset { .. }) {
+                None
+            } else {
+                self.store.history_write_epoch()
+            };
+            let (unavailable, warm_epoch) = {
+                let guard = self.discovery.lock().expect("history discovery");
+                guard
+                    .iter()
+                    .rfind(|p| p.matches(&caller, range))
+                    .map(|p| (p.cursor.unavailable.clone(), p.reusable_epoch(epoch)))
+                    .unwrap_or_default()
+            };
+            self.visible_with_prefetch(&authority, range, &unavailable, None, warm_epoch, stop)
                 .await?
         };
         if let Request::Reset { after, .. } = &request {
@@ -414,28 +436,19 @@ impl ProductHistorySearch {
             }
             self.cache.rebuild_sources(keys, stop.clone()).await?;
         }
-        let progress = self.progress(&authority, &range, &sources);
+        let progress = self.progress(&caller, range, &sources);
         let reply = match &request {
-            Request::Query { query, after, .. } => {
+            Request::Query { query, .. } | Request::DiscoverQuery { query, .. } => {
+                let after = match &request {
+                    Request::Query { after, .. } => after.clone(),
+                    _ => None,
+                };
                 self.cache
                     .query(
-                        range,
+                        range.clone(),
                         query.clone(),
-                        after.clone(),
-                        authority.principal(),
-                        sources,
-                        progress,
-                        stop.clone(),
-                    )
-                    .await?
-            }
-            Request::DiscoverQuery { query, .. } => {
-                self.cache
-                    .query(
-                        range,
-                        query.clone(),
-                        None,
-                        authority.principal(),
+                        after,
+                        caller,
                         sources,
                         progress,
                         stop.clone(),
@@ -448,14 +461,7 @@ impl ProductHistorySearch {
             Request::Discover { .. } => coverage_page(progress, sources, None),
             _ => unreachable!(),
         };
-        authority.narrow(match &request {
-            Request::Discover { scope, .. }
-            | Request::DiscoverQuery { scope, .. }
-            | Request::Query { scope, .. }
-            | Request::Progress { scope, .. }
-            | Request::Reset { scope, .. } => scope,
-            _ => unreachable!(),
-        })?;
+        authority.check_revocation()?;
         for source in owners {
             if source.protection.is_cancelled() {
                 return Err(ApiError::Unauthorized);
@@ -472,14 +478,13 @@ impl ProductHistorySearch {
     async fn discover(
         &self,
         authority: &HistoryAuthority,
+        caller: &Principal,
         range: &QueryScope,
         after: Option<&str>,
         full_slice: bool,
         stop: &CancellationToken,
     ) -> Result<(Vec<source::Source>, Vec<(String, SourceCoverage)>)> {
         let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
-        let caller = authority.principal();
-        let scope_key = range_key(range);
         let write_epoch_before = self.store.history_write_epoch();
         let mut warm_native_epoch: Option<u64> = None;
         let (mut cursor, pass_start_epoch) = if let Some(token) = after {
@@ -488,9 +493,7 @@ impl ProductHistorySearch {
                 .lock()
                 .expect("history discovery")
                 .iter()
-                .find(|p| {
-                    p.token == token && p.cursor.caller == caller && p.cursor.scope_key == scope_key
-                })
+                .find(|p| p.token == token && p.matches(caller, range))
                 .map(|p| (p.cursor.clone(), p.store_write_epoch))
                 .ok_or_else(|| invalid("Stale discovery continuation; refresh"))?;
             let kept_epoch = prev_epoch.filter(|&ep| write_epoch_before == Some(ep));
@@ -498,22 +501,10 @@ impl ProductHistorySearch {
         } else {
             let (index_after, reuse_native_epoch) = {
                 let guard = self.discovery.lock().expect("history discovery");
-                let prev = guard
-                    .iter()
-                    .rev()
-                    .find(|p| p.cursor.caller == caller && p.cursor.scope_key == scope_key);
+                let prev = guard.iter().rev().find(|p| p.matches(caller, range));
                 let idx_after = prev.and_then(|p| p.cursor.index_after.clone());
-                let reuse = if full_slice
-                    && !matches!(range, QueryScope::Conversation { .. })
-                    && write_epoch_before.is_some()
-                {
-                    prev.filter(|p| {
-                        p.cursor.native_done
-                            && !p.cursor.capacity_limited
-                            && !p.cursor.metadata_unavailable
-                            && p.store_write_epoch == write_epoch_before
-                    })
-                    .and_then(|p| p.store_write_epoch)
+                let reuse = if full_slice && !matches!(range, QueryScope::Conversation { .. }) {
+                    prev.and_then(|p| p.reusable_epoch(write_epoch_before))
                 } else {
                     None
                 };
@@ -523,8 +514,6 @@ impl ProductHistorySearch {
             (
                 DiscoveryCursor {
                     index_after,
-                    caller: caller.clone(),
-                    scope_key: scope_key.clone(),
                     native_done: matches!(range, QueryScope::Conversation { .. })
                         || warm_native_epoch.is_some(),
                     external_done: matches!(range, QueryScope::Conversation { .. }),
@@ -812,11 +801,13 @@ impl ProductHistorySearch {
         let mut token = [0u8; 16];
         getrandom::fill(&mut token).map_err(invalid)?;
         let mut passes = self.discovery.lock().expect("history discovery");
-        passes.retain(|p| p.cursor.caller != caller || p.cursor.scope_key != scope_key);
+        passes.retain(|p| !p.matches(caller, range));
         if passes.len() == 64 {
             passes.pop_front();
         }
         passes.push_back(Pass {
+            caller: caller.clone(),
+            scope: range.clone(),
             token: hex::encode(token),
             cursor,
             store_write_epoch,

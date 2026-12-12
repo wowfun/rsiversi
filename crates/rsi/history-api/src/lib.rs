@@ -50,47 +50,6 @@ impl QueryScope {
         }
     }
 }
-/// Owner-retained discovery state over validated metadata; ingress carries only opaque tokens.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Independent scan completion, fairness and failure observations can coexist."
-)]
-pub struct DiscoveryCursor {
-    /// Exclusive round-robin index position.
-    pub index_after: Option<String>,
-    /// Bounded failures skipped until an explicit fresh pass.
-    pub unavailable: Vec<String>,
-    /// Actual caller correlation, never an admission token.
-    pub caller: String,
-    /// Exact query range correlation.
-    pub scope_key: String,
-    /// Last consumed native metadata identity.
-    pub native_after: Option<SessionId>,
-    /// Last consumed external metadata identity.
-    pub external_after: Option<rsi_acp_protocol::observation::ConversationId>,
-    /// Source items consumed by this pass.
-    pub sources: usize,
-    /// Native scan reached its end.
-    pub native_done: bool,
-    /// External scan reached its end.
-    pub external_done: bool,
-    /// Alternate source family on the next step.
-    pub external_next: bool,
-    /// A hard count, byte or cache limit ended this pass.
-    pub capacity_limited: bool,
-    /// A metadata family or source Header failed; a fresh pass retries it.
-    pub metadata_unavailable: bool,
-}
-impl DiscoveryCursor {
-    /// End-of-pass is a live scan observation, not a Host snapshot.
-    pub fn complete(&self) -> bool {
-        self.native_done
-            && self.external_done
-            && !self.capacity_limited
-            && !self.metadata_unavailable
-    }
-}
 /// Authorized summary; omitted unauthorized sources have no observable count.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -6830,7 +6830,6 @@ dependencies = [
 name = "rsi-history-api"
 version = "0.0.1"
 dependencies = [
- "rsi-acp-protocol",
  "rsi-agent-session-protocol",
  "rsi-api-contract-build",
  "rsi-api-protocol",

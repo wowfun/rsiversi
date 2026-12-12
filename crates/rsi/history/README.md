@@ -100,6 +100,10 @@ It rotates among pending sources and skips failed sources until a fresh pass;
 every request still refreshes horizons and checks current source authority.
 A fresh discovery uses its cleared failure set immediately; continuation and
 progress requests retain only the failure set of their applicable pass.
+The service keeps scan positions, the typed caller and the exact query scope
+in memory. It matches those values directly. Only a paginated query crossing
+the API needs the caller and visibility digests. Computing coverage totals
+does not hold the discovery lock.
 
 The `history_search` Tool derives workspace and target from AgentCallerAuthority,
 exposes discover/query/progress plus read/freeze/rebuild, and emits the

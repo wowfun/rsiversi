@@ -43,6 +43,8 @@ source set, cache generation and content revision; changes require a fresh searc
 with Stale. Per-source Search cursors bind their query, exact source and cache
 generation; each request independently rechecks caller authority. Discovery
 continuations are opaque owner-retained tokens bound to the caller and range.
+Resuming a pass replaces its continuation. Reusing the old token or changing
+caller or range yields Stale without advancing the original pass.
 Unauthorized sources contribute no identity, preview or count.
 Results contain at most 64 hits and
 256 KiB, queries at most 256 bytes, and original reads at most 64 KiB of UTF-8.

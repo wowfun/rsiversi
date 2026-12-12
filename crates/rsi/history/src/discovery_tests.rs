@@ -383,9 +383,9 @@ async fn catalog_case(case: CatalogCase) {
     let token = "a".repeat(32);
     owner.discovery.lock().unwrap().push_back(Pass {
         token: token.clone(),
+        caller: authority.principal(),
+        scope: range.clone(),
         cursor: DiscoveryCursor {
-            caller: authority.principal(),
-            scope_key: range_key(&range),
             native_done: true,
             external_done: true,
             unavailable: previous_failures,
@@ -596,14 +596,12 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     let authority = HistoryAuthority::Caller(CallOrigin::Local);
     let range = QueryScope::AccessibleHost;
 
-    // 1. Cold batched discovery & indexing across 1,000 sessions finishes in <= 5 bounded Discover steps
-    //    (each step resumes unfinished indexing via continuation!).
+    // The first step exhausts the metadata slice before the index catches up.
     let mut after: Option<String> = None;
     let mut steps = 0usize;
-    let mut saw_unfinished = false;
     loop {
         steps += 1;
-        assert!(steps <= 6, "1,000 sessions should index in <= 6 batched steps");
+        assert!(steps <= 4, "each step can index 256 of these small sources");
         let Reply::Progress { progress, .. } = owner
             .execute_query(
                 authority.clone(),
@@ -618,8 +616,13 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
         else {
             panic!("expected Progress");
         };
+        assert_eq!(progress.visible_sources, (steps * 512).min(1000));
+        assert_eq!(progress.discovery_complete, steps >= 2);
+        assert_eq!(
+            progress.pending_sources,
+            progress.visible_sources - (steps * 256).min(1000)
+        );
         if progress.pending_sources > 0 || !progress.discovery_complete {
-            saw_unfinished = true;
             assert!(
                 progress.continuation.is_some(),
                 "unfinished index must supply continuation for resumption"
@@ -631,7 +634,7 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
             break;
         }
     }
-    assert!(saw_unfinished, "multi-step unfinished index resumption should execute");
+    assert_eq!(steps, 4);
 
     // 2. Warm FTS5 Query over all 1,000 indexed sessions finds all 10 exact matches.
     let Reply::Matches { matches, next, .. } = owner
