@@ -539,6 +539,54 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
   browser2.dispose();
 });
 
+test("history resolves only distinct missing native labels once per page and keeps the selected label", async () => {
+  const { doc, win } = createFakeEnv();
+  const prevWindow = globalThis.window;
+  globalThis.window = win;
+  const lookups = [];
+  let selected;
+  const controller = {
+    store: createStore({ sessions: [{ sessionId: "loaded", title: "Loaded title", cwd: "/ws" }] }),
+    mux: {
+      async call(path, body) {
+        if (path.endsWith("/summaries/6/read")) {
+          lookups.push(body.sessions);
+          return { entries: [{ session: "older", metadata: { title: "Saved title", archived: true } }, null] };
+        }
+        return {
+          kind: "matches",
+          progress: { discovery_complete: true, pending_sources: 0 },
+          matches: ["loaded", "older", "older", "missing", "remote"].map(id => ({
+            label: "Workspace",
+            scope: { conversation: { kind: id === "remote" ? "external" : "native", id } },
+            hit: { preview: "match" },
+          })),
+        };
+      },
+    },
+    async selectSession(item) { selected = item; },
+  };
+  const search = createHistorySearch(doc, controller, () => {});
+  try {
+    const input = search.element.querySelector("input[role='searchbox']");
+    input.value = "match";
+    input.dispatchEvent({ type: "input" });
+    search.element.querySelector("form").dispatchEvent({ type: "submit" });
+    await new Promise(resolve => setImmediate(resolve));
+    const rows = search.element.querySelector("[data-history='messages']").children;
+    assert.deepEqual(lookups, [["older", "missing"]]);
+    assert.deepEqual(Array.from(rows, row => row.children[0].textContent),
+      ["Loaded title", "Saved title", "Saved title", "missing", "remote"]);
+    rows[1].children[0].click();
+    assert.equal(selected.sessionId, "older");
+    assert.equal(selected.title, "Saved title");
+    assert.equal(selected.archived, true);
+  } finally {
+    search.dispose();
+    globalThis.window = prevWindow;
+  }
+});
+
 test("history search cancels the title request and uses the displayed result and discovery cursors", async () => {
   const { doc, win } = createFakeEnv();
   const prevWindow = globalThis.window;

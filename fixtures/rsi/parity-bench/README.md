@@ -278,7 +278,8 @@ body-only search tokens absent from session titles and measures cold index build
 and warm cached queries. Both timers start on the populated field's input event.
 Native search includes pressing Enter to request message indexing. Reference
 search includes the automatic debounce. Both finish on a visible, actionable
-result with the expected identity and body token. Each query must return exactly one row with the target
+result with the expected conversation title and body token. Native results
+also expose the selected session ID on their opening control. Each query must return exactly one row with the target
 session identity and the body-only token. The fixture also verifies
 post-revocation invisibility, external source invalidation, and unfinished index
 resumption. A separate instrumented run covers Lifecycle 8 (session directory

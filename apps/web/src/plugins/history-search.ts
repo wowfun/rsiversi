@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
-import { conversationTitle } from "../models/navigation.ts";
+import { conversationTitle, readNavigationEntries } from "../models/navigation.ts";
 import { icon } from "../primitives/icon.ts";
 
 interface Coverage {
@@ -287,6 +287,23 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         return;
       }
       const {progress, next} = page;
+      let missing: Set<string> | undefined;
+      for (const {scope: {conversation}} of page.matches) {
+        if (conversation.kind === "native" && !titles.has(conversation.id)) {
+          (missing ??= new Set()).add(conversation.id);
+        }
+      }
+      if (missing) {
+        // History can remain available when Navigation is offline.
+        const entries = await readNavigationEntries(controller.mux, [...missing], signal).catch(() => []);
+        if (signal.aborted) return;
+        for (const entry of entries) {
+          if (entry) titles.set(entry.session, {
+            sessionId: entry.session, title: entry.metadata.title, archived: entry.metadata.archived,
+            draftKind: entry.blank ? "shared" : undefined,
+          });
+        }
+      }
       for (const match of page.matches) {
         const row = doc.createElement("div");
         const identity = match.scope.conversation;

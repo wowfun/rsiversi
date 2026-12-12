@@ -131,11 +131,14 @@ test('search timing requires the right identity, a body match and an actionable 
         };
         requestAnimationFrame(() => {
           target.dataset.sessionId = 'one';
-          target.textContent = 'First match';
+          target.textContent = 'Internal ID match';
           requestAnimationFrame(() => {
             target.removeAttribute('disabled');
             target.removeAttribute('aria-disabled');
-            list.append(document.createElement(native ? 'div' : 'p'));
+            requestAnimationFrame(() => {
+              target.textContent = 'First match';
+              list.append(document.createElement(native ? 'div' : 'p'));
+            });
           });
         });
       }

@@ -400,7 +400,12 @@ Search messages button explicitly starts [History discovery and message
 search](../../../crates/rsi/history/README.md). Discovery can advance a durable
 index, so typing alone performs only the local filter and Navigation read.
 Message results replace title matches. Each row offers the conversation label
-and a masked excerpt. The sidebar offers the next page and further indexing
+and a masked excerpt. Within a page, missing native labels share one
+[Navigation summaries read](../../../crates/rsi/navigation-api/README.md).
+An unavailable label falls back to the authorized identity. External matches
+never trigger a native lookup. Ordinary previews occupy at most two lines.
+Mask controls remain reachable even when the excerpt is longer.
+The sidebar offers the next page and further indexing
 when the Host reports partial coverage.
 Opening a native match selects its session. External matches reread the selected
 original through History. Escape or Close search restores focus to the opener.

@@ -21,10 +21,14 @@ export interface RenameTarget {
   title: string | null;
 }
 
+export async function readNavigationEntries(mux: MuxClient, sessions: string[], signal?: AbortSignal) {
+  const page = await mux.call<{entries: (Entry | null)[]}>(api + "summaries/6/read", {sessions}, signal);
+  return page.entries;
+}
+
 /** An attached conversation can be outside the loaded sidebar pages. */
 export async function readNavigationEntry(mux: MuxClient, session: string, signal?: AbortSignal) {
-  const page = await mux.call<{entries: (Entry | null)[]}>(api + "summaries/6/read", {sessions: [session]}, signal);
-  const entry = page.entries[0];
+  const [entry] = await readNavigationEntries(mux, [session], signal);
   return entry?.session === session ? entry : null;
 }
 

@@ -88,7 +88,7 @@ export async function measureSearch(page, input, mode, {id, title}, token) {
           const row = document.querySelector(selector);
           const target = native ? row?.querySelector('button[data-session-id]') : row;
           if (!target || !row.textContent.includes(token)) return;
-          if (native ? target.dataset.sessionId !== id : !row.textContent.includes(title)) return;
+          if (!target.textContent.includes(title) || (native && target.dataset.sessionId !== id)) return;
           const rect = target.getBoundingClientRect();
           const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
           if (!target.contains(hit) || target.matches(':disabled, [aria-disabled="true"]')) return;

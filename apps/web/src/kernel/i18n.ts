@@ -738,7 +738,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "sessionPanel.sandbox": "Sandbox & access",
     "sessionPanel.toolsMcp": "Tools & MCP",
     "sessionPanel.toolsActive": "Built-in tools active",
-    "sessionPanel.pluginsCount": "{count} workspace plugins",
+    "sessionPanel.pluginsCount": "Workspace plugins · {count}",
     "sessionPanel.mcpReady": "{ready}/{total} MCP servers ready ({tools} tools)",
     "sessionPanel.mcpNone": "No MCP servers configured",
     "sessionPanel.context": "Context usage",

@@ -3544,8 +3544,14 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-size: 12px;
   line-height: 18px;
   color: var(--rsi-text-muted);
-  padding: 0 10px 8px;
-  margin: 0;
+  padding: 0 10px;
+  margin: 0 0 8px;
+}
+.rsi-history-results [data-history="messages"] p:not(:has(button)) {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .rsi-history-excerpt { white-space: pre-wrap; padding: 4px 8px; }
 .rsi-workspace-picker :is(form, fieldset, label) { display: grid; gap: 8px; }
