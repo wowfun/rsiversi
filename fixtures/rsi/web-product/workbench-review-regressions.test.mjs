@@ -1794,12 +1794,41 @@ window.__E2E__ = {
     const fullscreen = page.locator('[data-dock-action="fullscreen"]');
     const needsWidth = await page.locator('#rsi-inspector').evaluate(el => el.clientWidth < 560);
     if (needsWidth) await fullscreen.click();
+    const primary = await page.locator('#rsi-inspector .rsi-dock-body').elementHandle();
     await splitButton.click();
     const secondary = page.locator('.rsi-dock-secondary');
     await secondary.getByText(locale === 'en' ? 'Incomplete comparison. Binary files excluded (2).' : '比较不完整。已排除二进制文件（2）。').waitFor();
+    const original = await page.evaluateHandle(() => [
+      document.querySelector('#rsi-inspector .rsi-dock-body'),
+      document.querySelector('.rsi-dock-secondary'),
+      document.querySelector('.rsi-dock-split-divider'),
+      document.querySelector('[data-action="conversation-actions"]'),
+    ]);
+    const splitHandle = page.locator(".rsi-dock-split-divider");
+    const box = await splitHandle.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const requestsBeforeDrag = await reviewRequests();
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 48, y, {steps:8});
+    await page.mouse.up();
+    assert.deepEqual(await original.evaluate(nodes => nodes.map(node => node.isConnected)), [true,true,true,true]);
+    assert(await primary.evaluate(el => el.isConnected));
+    assert(Math.abs((await splitHandle.boundingBox()).x - box.x - 48) <= 1);
+    assert.equal(await splitHandle.getAttribute('aria-label'), locale === 'en' ? 'Resize split panes' : '调整分栏宽度');
+    for (const [key, value] of [['Home',20], ['ArrowRight',25], ['End',80], ['ArrowLeft',75]]) {
+      await splitHandle.press(key);
+      assert.equal(await splitHandle.getAttribute("aria-valuenow"), String(value));
+      assert(await splitHandle.evaluate(el => el === document.activeElement));
+    }
+    assert.equal(await reviewRequests(), requestsBeforeDrag);
+    await original.dispose();
     await compare({changed_files:0});
     await secondary.getByText(locale === 'en' ? 'No text changes in the compared files.' : '已比较的文件没有文本变更。').waitFor();
     await splitButton.click();
+    assert(await primary.evaluate(el => el.isConnected));
+    await primary.dispose();
     if (needsWidth) await fullscreen.click();
     await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     await page.evaluate(() => { window.__E2E__.reviewExpired = true; });
@@ -2060,6 +2089,37 @@ window.__E2E__ = {
     const fileInspector = page.locator('#rsi-inspector');
     assert.equal((await fileInspector.boundingBox()).width, 648);
     assert.equal(await divider.getAttribute('aria-valuenow'), '648');
+    const originalFrame = await preview.locator("iframe").elementHandle();
+    await splitButton.click();
+    const secondReview = page.locator(".rsi-dock-secondary");
+    await secondReview.waitFor();
+    await splitHandle.press("ArrowLeft");
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `files-split-${locale}.png`)});
+    }
+    await splitButton.click();
+    await secondReview.waitFor({state:"detached"});
+    const floatButton = page.locator('[data-dock-action="float"]');
+    await floatButton.click();
+    const floatHeader = fileInspector.locator(".rsi-dock-header");
+    const start = await floatHeader.boundingBox();
+    await page.mouse.move(start.x + 150, start.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 194, start.y + 60, {steps:3});
+    await page.mouse.up();
+    const moved = await floatHeader.boundingBox();
+    assert.equal(moved.x - start.x, 44);
+    assert.equal(moved.y - start.y, 48);
+    const wideViewport = page.viewportSize();
+    await page.setViewportSize({...wideViewport, height:390});
+    await page.waitForFunction(() => document.querySelector('#rsi-inspector').getBoundingClientRect().bottom <= innerHeight,
+      undefined, {timeout:3000});
+    await page.setViewportSize(wideViewport);
+    await floatButton.click();
+    assert(await originalFrame.evaluate(el => el.isConnected));
+    assert.equal(await fileReads(), firstReads);
+    await frame.locator("pre").waitFor();
+    await originalFrame.dispose();
     await divider.press('End');
     const center = await page.locator('.rsi-pane-main:visible').first().boundingBox();
     const actions = await moreActions.boundingBox();

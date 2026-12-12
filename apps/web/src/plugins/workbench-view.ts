@@ -67,7 +67,7 @@ import { createLocalLauncher, mountOpenInAppButton } from "../features/open-in-a
 import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
-import { createInspectorDivider } from "../primitives/inspector-divider.ts";
+import { bindInspectorDrag, createInspectorDivider, createSplitDivider } from "../primitives/inspector-divider.ts";
 import { createVirtualList, type VirtualListAnchor } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
@@ -77,6 +77,7 @@ import {
   rightDockTabDatasetValue,
   rightDockTabEquals,
   truncateDockTabTitle,
+  type DockLayoutState,
   type RightDockTab,
 } from "../kernel/dockkit.ts";
 import { deviceLocale, localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
@@ -211,7 +212,7 @@ export function mountWorkbenchApp(
   const inspectorSize = createInspectorDivider(shell, rightAside);
   const syncInspectorWidth = () => {
     const state = dock.store.getSnapshot();
-    if (state.rightOpen && !state.isCompactViewport) inspectorSize.sync(window.innerWidth, state.leftOpen);
+    if (state.rightOpen && !state.isCompactViewport && !state.floatMode) inspectorSize.sync(window.innerWidth, state.leftOpen);
   };
   const overlayOutlet = doc.createElement("div");
   const showOverlay = slotList(overlayOutlet, slots, "shell.overlay",
@@ -1723,7 +1724,7 @@ export function mountWorkbenchApp(
           }
         }
         renderTopbar();
-        renderRightDock();
+        refreshDockTabs(dock.store.getSnapshot());
       });
       dockToggles.appendChild(toggleWebBrowser);
     }
@@ -2798,7 +2799,7 @@ export function mountWorkbenchApp(
   }
 
   let readPane: {
-    tab: "files" | "tasks" | "terminal"; sessionId: string | null; locale: LocaleCode;
+    tab: "files" | "tasks" | "terminal";
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
     syncFiles?: () => void;
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number }; focusFiles?: () => void;
@@ -2815,14 +2816,7 @@ export function mountWorkbenchApp(
     dock.closeBrowserTab(id);
   }
 
-  function buildDockHeader(
-    dockState: ReturnType<typeof dock.store.getSnapshot>,
-    titleText: string,
-    rawTitle: string,
-  ) {
-    const header = doc.createElement("div");
-    header.className = "rsi-dock-header";
-
+  function buildDockTabs(dockState: DockLayoutState) {
     const strip = doc.createElement("div");
     strip.className = "rsi-dock-tablist";
     strip.setAttribute("role", "tablist");
@@ -2904,6 +2898,22 @@ export function mountWorkbenchApp(
       addTabButton({ kind: "plugin", key }, raw, raw);
     }
 
+    return strip;
+  }
+
+  function refreshDockTabs(dockState: DockLayoutState) {
+    const strip = rightAside.querySelector(".rsi-dock-tablist");
+    if (strip) strip.replaceWith(buildDockTabs(dockState));
+  }
+
+  function buildDockHeader(
+    dockState: DockLayoutState,
+    titleText: string,
+    rawTitle: string,
+  ) {
+    const header = doc.createElement("div");
+    header.className = "rsi-dock-header";
+
     const title = doc.createElement("strong");
     title.textContent = truncateDockTabTitle(titleText, 24);
     title.title = rawTitle;
@@ -2930,10 +2940,7 @@ export function mountWorkbenchApp(
     splitBtn.setAttribute("aria-pressed", String(Boolean(dockState.secondaryTab)));
     splitBtn.textContent = "◫";
     splitBtn.addEventListener("click", () => {
-      dock.toggleSplit(
-        undefined,
-        rightAside.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 1440),
-      );
+      dock.toggleSplit(undefined, rightAside.clientWidth);
     });
 
     const floatBtn = doc.createElement("button");
@@ -2945,10 +2952,7 @@ export function mountWorkbenchApp(
     floatBtn.setAttribute("aria-pressed", String(dockState.floatMode));
     floatBtn.textContent = "❐";
     floatBtn.addEventListener("click", () => {
-      dock.toggleFloat(
-        typeof window !== "undefined" ? window.innerWidth : 1440,
-        typeof window !== "undefined" ? window.innerHeight : 900,
-      );
+      dock.toggleFloat(window.innerWidth, window.innerHeight);
     });
 
     const fsBtn = doc.createElement("button");
@@ -2965,38 +2969,22 @@ export function mountWorkbenchApp(
 
     const dockBar = doc.createElement("div");
     dockBar.className = "rsi-dock-bar";
-    dockBar.append(strip, actions);
+    dockBar.append(buildDockTabs(dockState), actions);
 
-    header.addEventListener("pointerdown", event => {
-      if (!dock.store.getSnapshot().floatMode) return;
-      if (event.target instanceof Element && event.target.closest("button, input, select")) return;
-      const startX = event.clientX;
-      const startY = event.clientY;
-      const startRect = dock.store.getSnapshot().floatRect;
-      const onMove = (move: PointerEvent) => {
-        dock.setFloatRect(
-          {
-            ...startRect,
-            x: startRect.x + (move.clientX - startX),
-            y: startRect.y + (move.clientY - startY),
-          },
-          typeof window !== "undefined" ? window.innerWidth : 1440,
-          typeof window !== "undefined" ? window.innerHeight : 900,
-        );
-      };
-      const onUp = () => {
-        doc.removeEventListener("pointermove", onMove);
-        doc.removeEventListener("pointerup", onUp);
-      };
-      doc.addEventListener("pointermove", onMove);
-      doc.addEventListener("pointerup", onUp);
+    bindInspectorDrag(header, event => {
+      const state = dock.store.getSnapshot();
+      if (!state.floatMode || (event.target instanceof Element && event.target.closest("button, input, select"))) return;
+      const { x, y, width, height } = state.floatRect;
+      return move => dock.setFloatRect({
+        x: x + move.clientX - event.clientX, y: y + move.clientY - event.clientY, width, height,
+      }, window.innerWidth, window.innerHeight);
     });
 
     return { header, dockBar, title, closeBtn };
   }
 
   let secondaryDispose: (() => void) | undefined;
-  let lastRightDockStructure = "";
+  const splitSize = createSplitDivider(rightAside, dock.setSplitRatio);
 
   function updateTurnComparison(button: HTMLElement, state: WorkbenchModelState) {
     const selected = button.dataset.turnId === (state.reviewTurn ?? state.reviewPage?.turn);
@@ -3085,6 +3073,60 @@ export function mountWorkbenchApp(
     }
   }
 
+  function renderReviewPane(content: HTMLElement, closeBtn: HTMLElement, state: WorkbenchModelState) {
+    const focusedReview = rightAside.contains(doc.activeElement)
+      ? (doc.activeElement as HTMLElement).dataset.reviewControl : undefined;
+    content.replaceChildren();
+    closeBtn.dataset.reviewControl = "close";
+    if (state.reviewFiles.length > 0) {
+      const controls = doc.createElement("div");
+      controls.className = "rsi-review-files";
+      const fileSelect = doc.createElement("select");
+      fileSelect.className = "rsi-select";
+      fileSelect.setAttribute("aria-label", t("review.changedFile"));
+      fileSelect.dataset.reviewControl = "file";
+      for (const rf of state.reviewFiles) {
+        const opt = doc.createElement("option");
+        opt.value = rf.path;
+        opt.textContent = `${rf.path} (+${rf.added} -${rf.removed})`;
+        fileSelect.appendChild(opt);
+      }
+      if (state.reviewFile) {
+        fileSelect.value = state.reviewFile;
+        if (fileSelect.selectedIndex === -1) {
+          fileSelect.add(new Option(state.reviewFile, state.reviewFile, true, true));
+        }
+      }
+      fileSelect.addEventListener("change", () => {
+        if (fileSelect.value) {
+          void controller.loadDiffReview({kind: "select", path: fileSelect.value});
+        }
+      });
+      controls.append(fileSelect);
+      for (const direction of ["previous", "next"] as const) {
+        const page = state.reviewPage;
+        if (!page || (direction === "previous" ? !page.previous.length : page.next === null)) continue;
+        const more = doc.createElement("button");
+        more.type = "button";
+        more.dataset.reviewControl = direction;
+        more.className = "rsi-btn";
+        more.textContent = t(direction === "previous" ? "review.previousFiles" : "review.nextFiles");
+        more.onclick = () => void controller.loadDiffReview({kind: "page", direction});
+        controls.append(more);
+      }
+      content.append(controls);
+    }
+
+    renderReviewResult(content, state);
+    if (focusedReview) {
+      const control = focusedReview === "close" ? closeBtn :
+        content.querySelector<HTMLElement>(`[data-review-control="${CSS.escape(focusedReview)}"]`)
+        ?? content.querySelector<HTMLElement>('[data-review-control="loading"]')
+        ?? content.querySelector<HTMLElement>("[data-review-control]") ?? closeBtn;
+      control.focus({preventScroll:true});
+    }
+  }
+
   function renderSecondaryPane(
     container: HTMLElement,
     tab: RightDockTab,
@@ -3120,66 +3162,66 @@ export function mountWorkbenchApp(
     container.append(label);
   }
 
-  const renderRightDock = () => {
-    const state = controller.store.getSnapshot();
+  function positionInspector(state: DockLayoutState) {
+    const {x, y, width, height} = state.floatRect;
+    const floating = state.floatMode && state.rightOpen;
+    rightAside.style.left = floating ? `${x}px` : "";
+    rightAside.style.top = floating ? `${y}px` : "";
+    rightAside.style.width = floating ? `${width}px` : "";
+    rightAside.style.height = floating ? `${height}px` : "";
+  }
+
+  function layoutInspector(state: DockLayoutState) {
+    rightAside.classList.toggle("is-floating", state.rightOpen && state.floatMode);
+    rightAside.classList.toggle("is-fullscreen", state.rightOpen && state.fullscreen);
+    inspectorSize.divider.hidden = rightAside.hidden || state.floatMode || state.fullscreen;
+    positionInspector(state);
+  }
+
+  function updateDockAction(action: string, active: boolean) {
+    const button = rightAside.querySelector(`[data-dock-action="${action}"]`);
+    if (button) {
+      button.setAttribute("aria-pressed", String(active));
+      button.className = active ? "rsi-btn is-active" : "rsi-btn-ghost";
+    }
+  }
+
+  function clearSecondary() {
+    secondaryDispose?.();
+    secondaryDispose = undefined;
+    splitSize.divider.remove();
+    rightAside.querySelector(".rsi-dock-secondary")?.remove();
+  }
+
+  function showSecondary(dockState: DockLayoutState) {
+    if (!dockState.secondaryTab || rightAside.hidden) return;
+    splitSize.sync(dockState.splitRatio);
+    splitSize.divider.setAttribute("aria-label", t("dock.resizeSplit"));
+    const secondary = doc.createElement("div");
+    secondary.className = "rsi-dock-body rsi-dock-secondary";
+    renderSecondaryPane(secondary, dockState.secondaryTab, controller.store.getSnapshot());
+    rightAside.append(splitSize.divider, secondary);
+  }
+
+  function renderRightDock() {
     const dockState = dock.store.getSnapshot();
-    const rightVisible = panelArea.hidden && dockState.rightOpen;
-    rightAside.hidden = !rightVisible;
-    rightAside.classList.toggle("is-floating", dockState.rightOpen && dockState.floatMode);
-    rightAside.classList.toggle("is-fullscreen", dockState.rightOpen && dockState.fullscreen);
-    if (dockState.rightOpen && dockState.floatMode) {
-      rightAside.style.left = `${dockState.floatRect.x}px`;
-      rightAside.style.top = `${dockState.floatRect.y}px`;
-      rightAside.style.width = `${dockState.floatRect.width}px`;
-      rightAside.style.height = `${dockState.floatRect.height}px`;
-    } else {
-      rightAside.style.left = "";
-      rightAside.style.top = "";
-      rightAside.style.width = "";
-      rightAside.style.height = "";
-    }
-    inspectorSize.divider.hidden = rightAside.hidden || dockState.floatMode || dockState.fullscreen;
+    rightAside.hidden = !panelArea.hidden || !dockState.rightOpen;
     inspectorSize.divider.setAttribute("aria-label", t("dock.resize"));
+    layoutInspector(dockState);
     renderDrawerScrim();
-
-    const structureKey = [
-      rightVisible ? "1" : "0",
-      rightDockTabDatasetValue(dockState.rightTab),
-      dockState.secondaryTab ? rightDockTabDatasetValue(dockState.secondaryTab) : "",
-      dockState.splitRatio.toFixed(3),
-      dockState.floatMode ? "f" : "",
-      dockState.fullscreen ? "F" : "",
-      dockState.browserTabs.map(b => `${b.id}:${b.title}`).join(","),
-      browserFeatureEnabled ? "b1" : "b0",
-      state.activeSessionId ?? "",
-      localeStore.getSnapshot(),
-    ].join("|");
-
-    if (readPane) {
-      if (
-        rightVisible &&
-        dockState.rightTab.kind === "builtin" &&
-        dockState.rightTab.tab === readPane.tab &&
-        readPane.sessionId === state.activeSessionId &&
-        readPane.locale === localeStore.getSnapshot() &&
-        structureKey === lastRightDockStructure
-      ) {
-        return;
-      }
-      readPane.dispose();
-      readPane = undefined;
-    }
-    if (secondaryDispose) {
-      secondaryDispose();
-      secondaryDispose = undefined;
-    }
-    lastRightDockStructure = structureKey;
-    if (!rightVisible) {
+    readPane?.dispose();
+    readPane = undefined;
+    clearSecondary();
+    if (rightAside.hidden) {
       unmountRightPlugin();
       rightAside.replaceChildren();
       return;
     }
+    renderPrimaryPane(dockState, controller.store.getSnapshot());
+    showSecondary(dockState);
+  }
 
+  function renderPrimaryPane(dockState: DockLayoutState, state: WorkbenchModelState) {
     if (dockState.rightTab.kind === "browser") {
       unmountRightPlugin();
       const tabId = dockState.rightTab.id;
@@ -3286,8 +3328,6 @@ export function mountWorkbenchApp(
     }
 
     unmountRightPlugin();
-    const focusedReview = rightAside.contains(doc.activeElement)
-      ? (doc.activeElement as HTMLElement | null)?.dataset.reviewControl : undefined;
     rightAside.replaceChildren();
 
     const activeTitle = t(`dock.${dockState.rightTab.tab}`);
@@ -3301,7 +3341,7 @@ export function mountWorkbenchApp(
       const { activeSessionId: sessionId } = state;
       if (sessionId) {
         readPane = {
-          tab: "files", sessionId, locale: localeStore.getSnapshot(),
+          tab: "files",
           ...mountWorkspaceFiles(
             content,
             closeBtn,
@@ -3316,53 +3356,11 @@ export function mountWorkbenchApp(
         content.textContent = t("files.session");
       }
     } else if (activeBuiltinTab === "review") {
-      closeBtn.dataset.reviewControl = "close";
-      if (state.reviewFiles.length > 0) {
-        const controls = doc.createElement("div");
-        controls.className = "rsi-review-files";
-        const fileSelect = doc.createElement("select");
-        fileSelect.className = "rsi-select";
-        fileSelect.setAttribute("aria-label", t("review.changedFile"));
-        fileSelect.dataset.reviewControl = "file";
-        for (const rf of state.reviewFiles) {
-          const opt = doc.createElement("option");
-          opt.value = rf.path;
-          opt.textContent = `${rf.path} (+${rf.added} -${rf.removed})`;
-          fileSelect.appendChild(opt);
-        }
-        if (state.reviewFile) {
-          fileSelect.value = state.reviewFile;
-          if (fileSelect.selectedIndex === -1) {
-            fileSelect.add(new Option(state.reviewFile, state.reviewFile, true, true));
-          }
-        }
-        fileSelect.addEventListener("change", () => {
-          if (fileSelect.value) {
-            void controller.loadDiffReview({kind: "select", path: fileSelect.value});
-          }
-        });
-        controls.append(fileSelect);
-        for (const direction of ["previous", "next"] as const) {
-          const page = state.reviewPage;
-          if (!page || (direction === "previous" ? !page.previous.length : page.next === null)) continue;
-          const more = doc.createElement("button");
-          more.type = "button";
-          more.dataset.reviewControl = direction;
-          more.className = "rsi-btn";
-          more.textContent = t(direction === "previous" ? "review.previousFiles" : "review.nextFiles");
-          more.onclick = () => void controller.loadDiffReview({kind: "page", direction});
-          controls.append(more);
-        }
-        content.append(controls);
-      }
-
-      renderReviewResult(content, state);
+      renderReviewPane(content, closeBtn, state);
     } else if (activeBuiltinTab === "terminal") {
       const pane = mountTerminalPane(content, controller);
       readPane = {
         tab: "terminal",
-        sessionId: state.activeSessionId,
-        locale: localeStore.getSnapshot(),
         sync: pane.sync,
         fit: pane.fit,
         dispose: pane.dispose,
@@ -3370,48 +3368,13 @@ export function mountWorkbenchApp(
     } else {
       const { activeSessionId: sessionId } = state;
       readPane = {
-        tab: "tasks", sessionId, locale: localeStore.getSnapshot(),
+        tab: "tasks",
         dispose: mountTasks(content, controller.mux, observationsFor(sessionId), childChat.open),
       };
     }
 
-    if (dockState.secondaryTab) {
-      const splitWrap = doc.createElement("div");
-      splitWrap.className = "rsi-dock-split";
-      content.style.flex = `0 0 ${Math.round(dockState.splitRatio * 100)}%`;
-      const divider = doc.createElement("div");
-      divider.className = "rsi-dock-split-divider";
-      divider.setAttribute("role", "separator");
-      divider.setAttribute("aria-orientation", "vertical");
-      divider.addEventListener("pointerdown", () => {
-        const rect = splitWrap.getBoundingClientRect();
-        if (rect.width <= 0) return;
-        const onMove = (move: PointerEvent) => {
-          dock.setSplitRatio((move.clientX - rect.left) / rect.width);
-        };
-        const onUp = () => {
-          doc.removeEventListener("pointermove", onMove);
-          doc.removeEventListener("pointerup", onUp);
-        };
-        doc.addEventListener("pointermove", onMove);
-        doc.addEventListener("pointerup", onUp);
-      });
-      const secondary = doc.createElement("div");
-      secondary.className = "rsi-dock-body rsi-dock-secondary";
-      renderSecondaryPane(secondary, dockState.secondaryTab, state);
-      splitWrap.append(content, divider, secondary);
-      rightAside.append(header, dockBar, splitWrap);
-    } else {
-      rightAside.append(header, dockBar, content);
-    }
-    if (focusedReview && activeBuiltinTab === "review") {
-      const control = focusedReview === "close" ? closeBtn :
-        content.querySelector<HTMLElement>(`[data-review-control="${CSS.escape(focusedReview)}"]`)
-        ?? content.querySelector<HTMLElement>('[data-review-control="loading"]')
-        ?? content.querySelector<HTMLElement>("[data-review-control]") ?? closeBtn;
-      control.focus({preventScroll:true});
-    }
-  };
+    rightAside.append(header, dockBar, content);
+  }
 
   let observedModel = controller.store.getSnapshot();
   let prevSetup = controller.setup.store.getSnapshot();
@@ -3558,9 +3521,11 @@ export function mountWorkbenchApp(
         if (button.dataset.turnId === before || button.dataset.turnId === after) updateTurnComparison(button, next);
       }
     }
-    if (sessionChanged ||
-        (tab === "review" && reviewChanged)) {
+    if (sessionChanged) {
       renderRightDock();
+    } else if (tab === "review" && reviewChanged && !rightAside.hidden) {
+      renderReviewPane(rightAside.querySelector(".rsi-dock-body")!,
+        rightAside.querySelector('[data-action="close-inspector"]')!, next);
     } else if (splitReview && reviewChanged) {
       const secondary = rightAside.querySelector<HTMLElement>(".rsi-dock-secondary");
       if (secondary) { secondary.replaceChildren(); renderReviewResult(secondary, next); }
@@ -3613,7 +3578,8 @@ export function mountWorkbenchApp(
   const unsubDock = dock.store.subscribe(() => {
     const next = dock.store.getSnapshot();
     if (next.rightOpen !== prevDock.rightOpen || next.leftOpen !== prevDock.leftOpen ||
-        next.isCompactViewport !== prevDock.isCompactViewport) syncInspectorWidth();
+        next.isCompactViewport !== prevDock.isCompactViewport || next.isNarrowViewport !== prevDock.isNarrowViewport ||
+        next.floatMode !== prevDock.floatMode) syncInspectorWidth();
     if (
       next.leftOpen !== prevDock.leftOpen ||
       next.isCompactViewport !== prevDock.isCompactViewport ||
@@ -3621,54 +3587,41 @@ export function mountWorkbenchApp(
     ) {
       renderLeftSidebar();
     }
-    const secondaryChanged =
-      (next.secondaryTab === null) !== (prevDock.secondaryTab === null) ||
-      (next.secondaryTab !== null &&
-        prevDock.secondaryTab !== null &&
-        !rightDockTabEquals(next.secondaryTab, prevDock.secondaryTab));
-    const rightChanged =
-      next.rightOpen !== prevDock.rightOpen ||
-      !rightDockTabEquals(next.rightTab, prevDock.rightTab) ||
-      secondaryChanged ||
-      next.splitRatio !== prevDock.splitRatio ||
-      next.browserTabs !== prevDock.browserTabs;
-    const chromeModeChanged =
-      next.floatMode !== prevDock.floatMode ||
-      next.fullscreen !== prevDock.fullscreen ||
-      next.floatRect !== prevDock.floatRect;
-    if (rightChanged || next.isCompactViewport !== prevDock.isCompactViewport) renderTopbar();
-    if (rightChanged) {
+    const primaryChanged = next.rightOpen !== prevDock.rightOpen || !rightDockTabEquals(next.rightTab, prevDock.rightTab);
+    const secondaryChanged = !rightDockTabEquals(next.secondaryTab, prevDock.secondaryTab);
+    const tabsChanged = next.browserTabs !== prevDock.browserTabs;
+    if (primaryChanged || tabsChanged || next.isCompactViewport !== prevDock.isCompactViewport) renderTopbar();
+    if (primaryChanged) {
       renderRightDock();
-      if (secondaryChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review") {
-        void controller.loadDiffReview();
+    } else {
+      if (tabsChanged) {
+        refreshDockTabs(next);
+        const tab = next.rightTab;
+        if (tab.kind === "browser" && !rightAside.hidden) {
+          const title = next.browserTabs.find(item => item.id === tab.id)?.title ?? t("dock.browser");
+          const heading = rightAside.querySelector<HTMLElement>(".rsi-dock-header strong")!;
+          heading.textContent = truncateDockTabTitle(title, 24);
+          heading.title = title;
+        }
       }
-    } else if (chromeModeChanged && next.rightOpen) {
-      rightAside.classList.toggle("is-floating", next.floatMode);
-      rightAside.classList.toggle("is-fullscreen", next.fullscreen);
-      if (next.floatMode) {
-        rightAside.style.left = `${next.floatRect.x}px`;
-        rightAside.style.top = `${next.floatRect.y}px`;
-        rightAside.style.width = `${next.floatRect.width}px`;
-        rightAside.style.height = `${next.floatRect.height}px`;
-      } else {
-        rightAside.style.left = "";
-        rightAside.style.top = "";
-        rightAside.style.width = "";
-        rightAside.style.height = "";
+      if (secondaryChanged) {
+        clearSecondary();
+        updateDockAction("split", next.secondaryTab !== null);
+        showSecondary(next);
+      } else if (next.splitRatio !== prevDock.splitRatio) {
+        splitSize.sync(next.splitRatio);
       }
-      inspectorSize.divider.hidden = next.floatMode || next.fullscreen;
-      const floatBtn = rightAside.querySelector<HTMLButtonElement>('[data-dock-action="float"]');
-      if (floatBtn) {
-        floatBtn.setAttribute("aria-pressed", String(next.floatMode));
-        floatBtn.className = next.floatMode ? "rsi-btn is-active" : "rsi-btn-ghost";
-      }
-      const fsBtn = rightAside.querySelector<HTMLButtonElement>('[data-dock-action="fullscreen"]');
-      if (fsBtn) {
-        fsBtn.setAttribute("aria-pressed", String(next.fullscreen));
-        fsBtn.className = next.fullscreen ? "rsi-btn is-active" : "rsi-btn-ghost";
+      if (next.floatMode !== prevDock.floatMode || next.fullscreen !== prevDock.fullscreen) {
+        layoutInspector(next);
+        updateDockAction("float", next.floatMode);
+        updateDockAction("fullscreen", next.fullscreen);
+      } else if (next.floatRect !== prevDock.floatRect) {
+        positionInspector(next);
       }
     }
-    renderDrawerScrim();
+    if (secondaryChanged && next.secondaryTab?.kind === "builtin" && next.secondaryTab.tab === "review") {
+      void controller.loadDiffReview();
+    }
     prevDock = next;
   });
 
@@ -3723,7 +3676,8 @@ export function mountWorkbenchApp(
     dock.reconcilePluginTabs(pluginTabs);
     if (previous === dock.store.getSnapshot()) {
       renderTopbar();
-      renderRightDock();
+      if (previous.rightTab.kind === "plugin") renderRightDock();
+      refreshDockTabs(previous);
     }
   });
 
@@ -3971,7 +3925,7 @@ export function mountWorkbenchApp(
     });
     const onResize = () => {
       const previous = dock.store.getSnapshot();
-      dock.syncViewportWidth(window.innerWidth);
+      dock.syncViewportWidth(window.innerWidth, window.innerHeight);
       if (dock.store.getSnapshot() === previous) syncInspectorWidth();
     };
     const startComposition = () => { composing = true; };

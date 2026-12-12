@@ -44,6 +44,15 @@ when auto-opened) on unmount. The right-dock strip exposes a scrollable WAI-ARIA
 mode (`FloatLayer` clamped within viewport bounds with at least `20px` top
 clearance), and fullscreen toggle.
 
+Opening or closing the secondary pane keeps the primary view mounted.
+Choosing the current secondary tab as primary ends the split. The split
+separator exposes the primary share as a percentage. Left and Right adjust
+it by five percentage points, Home and End select its limits. Dragging a
+separator or floating header follows only the initiating pointer through
+release or cancellation. Geometry changes preserve focus, pane contents,
+and active subscriptions. A floating panel follows the actual viewport
+height on resize. No split position is written to storage.
+
 The Workspace Files navigator keeps search and two labelled, single-line
 icon buttons for creating a file or folder in one row. It exposes right-click and visible-button `file-actions`
 context menus (`New File`, `New Folder`, `Rename`, single-shot `Delete`, `Download`,

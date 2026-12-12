@@ -11,6 +11,33 @@ import {
   DOCK_SPLIT_MIN_WIDTH,
 } from "../src/kernel/dockkit.ts";
 import { createFileTransferManager } from "../src/features/files/file-drag.ts";
+import { bindInspectorDrag } from "../src/primitives/inspector-divider.ts";
+
+test("an inspector gesture follows only its own pointer and ends at cancellation or release", () => {
+  const handle = new EventTarget();
+  const captures = [], movements = [];
+  handle.setPointerCapture = id => captures.push(id);
+  bindInspectorDrag(handle, start => move => movements.push(move.clientX - start.clientX));
+  function send(type, pointerId, clientX, button = 0) {
+    handle.dispatchEvent(Object.assign(new Event(type), {isPrimary:true, pointerId, clientX, button}));
+  }
+  send("pointerdown", 1, 40, 2);
+  send("pointerdown", 2, 100);
+  send("pointerdown", 3, 20);
+  send("pointermove", 3, 30);
+  send("pointerup", 3, 50);
+  send("pointermove", 2, 90);
+  send("pointercancel", 2, 80);
+  send("pointermove", 2, 70);
+  send("pointerdown", 4, 140);
+  send("lostpointercapture", 4, 150);
+  send("pointermove", 4, 160);
+  send("pointerdown", 5, 10);
+  send("pointerup", 5, 32);
+  send("pointermove", 5, 80);
+  assert.deepEqual(captures, [2,4,5]);
+  assert.deepEqual(movements, [-10,22]);
+});
 
 test("workspace byte paths round-trip Unicode and preserve the distinction between bytes and text", () => {
   const path = "\uFEFFDocuments/笔记 1.txt";
@@ -18,6 +45,21 @@ test("workspace byte paths round-trip Unicode and preserve the distinction betwe
   assert.equal(workspacePathText("ff"), null);
   assert.equal(workspacePathText("6162"), "ab");
   assert.equal(workspacePathHex("6162"), "36313632");
+});
+
+test("selecting the secondary inspector tab never shows the same tab twice", () => {
+  const dock = createDockStore(1440);
+  for (const select of [dock.toggleRight, dock.selectRightTab]) {
+    dock.selectRightTab({kind:"builtin", tab:"tasks"});
+    dock.toggleSplit();
+    const review = {kind:"builtin", tab:"review"};
+    assert.deepEqual(dock.store.getSnapshot().secondaryTab, review);
+    select(review);
+    const state = dock.store.getSnapshot();
+    assert(state.rightOpen);
+    assert.deepEqual(state.rightTab, review);
+    assert.equal(state.secondaryTab, null);
+  }
 });
 
 test("dockkit supports multi-tab browser occurrences, bounded split, clamped float, and fullscreen", () => {
@@ -50,6 +92,9 @@ test("dockkit supports multi-tab browser occurrences, bounded split, clamped flo
   const rect = dock.store.getSnapshot().floatRect;
   assert.ok(rect.y >= DOCK_FLOAT_TOP_CLEARANCE);
   assert.ok(rect.x >= 8 && rect.x + rect.width <= 1280);
+  const before = dock.store.getSnapshot();
+  dock.setFloatRect({ ...rect, x: -500 }, 1280, 800);
+  assert.equal(dock.store.getSnapshot(), before);
   assert.equal(clampFloatRect({ x: 9999, y: -50, width: 400, height: 300 }, 1000, 600).y, DOCK_FLOAT_TOP_CLEARANCE);
 
   // Fullscreen clears float mode.
