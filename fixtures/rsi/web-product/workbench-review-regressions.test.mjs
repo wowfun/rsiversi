@@ -752,6 +752,7 @@ window.__E2E__ = {
     await checkToolApproval(page, locale);
     await checkClosedReview(page, locale);
     await checkToolResults(page, locale);
+    await checkWorkDetails(page, locale);
     await checkWorkspaceDockStyle(page, locale);
     await checkPromptRecall(page);
     await checkComposerSubmission(context, serverOrigin, locale);
@@ -3698,6 +3699,79 @@ async function checkToolResults(page, locale) {
     await page.evaluate(previous => {
       window.__toolProbe?.remove();
       window.__E2E__.controller.store.setState(s => ({...s,...previous}));
+    }, previous);
+  }
+}
+
+async function checkWorkDetails(page, locale) {
+  const panel = page.locator('[data-action=toggle-session-panel]');
+  const previous = await page.evaluate(() => {
+    const {store, preferences} = window.__E2E__.controller;
+    const {entries, viewMode, activeSessionRunning} = store.getSnapshot();
+    const display = preferences.displayStore.getSnapshot();
+    preferences.setDisplay('transcript_view', 'detailed');
+    store.setState(s => ({...s, viewMode:'chat', activeSessionRunning:true, entries:[
+      {role:'user',id:'inspect',text:'Check the notes.'},
+      {role:'assistant',id:'explain',text:'Reading the notes.',reasoning:'Check the project folder'},
+      {role:'tool',id:'notes',text:'Contents',toolName:'read'},
+      {role:'assistant',id:'answer',text:'Ready.'},
+    ].map(entry => ({...entry,turnId:'inspect'}))}));
+    return {entries, viewMode, activeSessionRunning, display};
+  });
+  const initiallyOpen = await panel.getAttribute('aria-expanded') === 'true';
+  const button = mode => page.locator('[data-fold-mode="'+mode+'"]');
+  try {
+    if (!initiallyOpen) await panel.click();
+    const fold = page.locator('[data-action=toggle-turn-fold]');
+    await button('detailed').waitFor();
+    assert.equal(await button('detailed').getAttribute('aria-pressed'), 'true');
+    assert.equal(await fold.count(), 0);
+    await page.locator('[data-entry-id=notes]').waitFor();
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'work-details-'+locale+'.png')});
+    await button('standard').press('Enter');
+    assert.equal(await fold.getAttribute('aria-expanded'),'false');
+    assert.equal(await page.locator('[data-entry-id=notes]').count(), 0);
+    assert.equal(await page.locator('.rsi-turn-fold-preview').innerText(), 'Check the project folder');
+    await button('compact').press('Space');
+    assert.equal(await page.locator('.rsi-turn-fold-preview').count(), 0);
+    await button('verbose').click();
+    assert.equal(await fold.count(), 0);
+    await button('detailed').click();
+    if (!initiallyOpen) await panel.click();
+    await page.evaluate(() => {
+      const {store, preferences} = window.__E2E__.controller;
+      store.setState(s => ({...s,activeSessionRunning:false}));
+      preferences.setDisplay('folded_replies','final');
+    });
+    assert.equal(await page.locator('[data-entry-id=explain]').count(),0);
+    await page.evaluate(() => window.__E2E__.controller.preferences.setDisplay('folded_replies','all'));
+    await page.locator('[data-entry-id=explain]').waitFor();
+
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      entries:Array.from({length:200}, (_,i) => [
+        {role:'user',id:'ask-'+i,turnId:'work-'+i,text:'Prompt '+i},
+        {role:'assistant',id:'reply-'+i,turnId:'work-'+i,text:'Reply '+i,reasoning:'Inspect '+i},
+      ]).flat(),
+    })));
+    const transcript = page.locator('.rsi-transcript');
+    const top = page.locator('button[data-turn-key="turn:work-0"]');
+    const bottom = page.locator('button[data-turn-key="turn:work-199"]');
+    await transcript.evaluate(el => el.scrollTop = 0);
+    await top.press('Enter');
+    const original = await top.elementHandle();
+    await transcript.evaluate(el => { el.focus(); el.scrollTop = el.scrollHeight; });
+    await bottom.waitFor();
+    await top.waitFor({state:'detached'});
+    await transcript.evaluate(el => el.scrollTop = 0);
+    await top.waitFor();
+    assert.equal(await original.evaluate(el => el.isConnected),false);
+    assert.equal(await top.getAttribute('aria-expanded'),'true');
+    await original.dispose();
+  } finally {
+    await page.evaluate(({display,...state}) => {
+      const {store,preferences} = window.__E2E__.controller;
+      store.setState(s => ({...s,...state}));
+      for (const [key,value] of Object.entries(display)) preferences.setDisplay(key,value);
     }, previous);
   }
 }

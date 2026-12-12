@@ -903,6 +903,79 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   panel.dispose();
 });
 
+test("work details distinguish running and historical groups and preserve every requested reply", () => {
+  const rows = [
+    {role:"user", id:"prompt", text:"Check"},
+    {role:"assistant", id:"first", reasoning:"\n  Check the path\nThen read", text:"I will check."},
+    {role:"tool", id:"file", toolName:"read", text:"Found"},
+    {role:"assistant", id:"last", text:"Done."},
+  ].map(row => ({...row,turnId:"first"}));
+  const turns = assembleConversationTurns(rows);
+  const project = (viewMode, running, foldedReplies = "all", overrides = new Map()) =>
+    projectFoldedChatItems(turns, {viewMode, collapseTiming:"completion", foldedReplies}, overrides, running);
+  const ids = items => items.filter(i => i.kind === "entry").map(i => i.key);
+  for (const mode of ["compact","standard","detailed"]) {
+    const settled = project(mode,false);
+    assert.deepEqual(ids(settled), ["prompt","first","last"]);
+    assert.equal(settled[1].reasoningPreview, mode === "compact" ? "" : "Check the path");
+    assert.deepEqual(ids(project(mode,false,"final")), ["prompt","last"]);
+    const opened = project(mode,false,"final",new Map([[turns[0].turnKey,true]]));
+    assert.deepEqual(ids(opened), ["prompt","first","file","last"]);
+    assert(opened.find(i=>i.key==="first").showReasoning);
+  }
+  for (const mode of ["compact","standard"]) {
+    const active = project(mode,true,"final");
+    assert.equal(active[1].kind, "turn-fold");
+    assert.equal(active[1].expanded, false);
+    assert.deepEqual(ids(active), ["prompt","first","last"]);
+  }
+  for (const mode of ["detailed","verbose"]) {
+    const active = project(mode,true,"final",new Map([[turns[0].turnKey,false]]));
+    assert.equal(active.some(i => i.kind==="turn-fold"), false);
+    assert.deepEqual(ids(active), ["prompt","first","file","last"]);
+  }
+  const replies = assembleConversationTurns(rows.filter(r=>r.role!=="tool").map(r=>({...r,reasoning:undefined})));
+  const folded = foldedReplies => projectFoldedChatItems(replies,
+    {viewMode:"standard",collapseTiming:"completion",foldedReplies},new Map());
+  assert.deepEqual(folded("all").map(i=>i.key), ["prompt","first","last"]);
+  assert.deepEqual(folded("final").map(i=>i.kind), ["entry","turn-fold","entry"]);
+});
+
+test("an interleaved human message keeps its position with one visible Turn and one comparison", () => {
+  const entries = [
+    {id:"start",role:"user",text:"Check"},
+    {id:"explain",role:"assistant",text:"I will inspect."},
+    {id:"read",role:"tool",text:"Contents"},
+    {id:"additional",role:"user",text:"And the directory"},
+    {id:"list",role:"tool",text:"Directory"},
+    {id:"answer",role:"assistant",text:"Done"},
+  ].map(entry=>({...entry,turnId:"a"}));
+  const turns = assembleConversationTurns(entries);
+  assert.equal(turns.length,1);
+  const items = projectFoldedChatItems(turns, {
+    viewMode:"standard",collapseTiming:"completion",foldedReplies:"final",
+  },new Map());
+  assert.deepEqual(items.map(row=>row.key), [...entries.map(row=>row.id),"changes:a"]);
+  const running = projectFoldedChatItems(assembleConversationTurns(entries.slice(0,3)), {
+    viewMode:"detailed",collapseTiming:"completion",foldedReplies:"all",
+  },new Map(),true);
+  assert.deepEqual(running.map(row=>row.key), ["start","explain","read"]);
+});
+
+test("next message preserves inline Detailed steps across automated turns and folds on human input", () => {
+  const policy = {viewMode:"detailed",collapseTiming:"next-input",foldedReplies:"final"};
+  const entries = [
+    {id:"ask",turnId:"a",role:"user",text:"Inspect"},
+    {id:"tool",turnId:"a",role:"tool",text:"Here"},
+    {id:"bot",turnId:"b",role:"assistant",text:"Next",reasoning:"Review"},
+  ];
+  const folds = () => projectFoldedChatItems(assembleConversationTurns(entries.slice()), policy, new Map())
+    .filter(row=>row.kind==="turn-fold").map(row=>row.turnKey);
+  assert.deepEqual(folds(), []);
+  entries.push({id:"reply",turnId:"c",role:"user",text:"Continue"});
+  assert.deepEqual(folds(), ["turn:a","turn:b"]);
+});
+
 test("settled turns project each successfully presented file once with its latest description", () => {
   const record = (id, turnId, path_hex, description, is_error = false, version = 1) => ({
     id, role:"tool", toolName:"present", text:"", turnId, toolResult:{
@@ -929,7 +1002,7 @@ test("nested calls follow their coordinator and admission order across folds", (
   const toolEntries = [tool("second", "root", 2), tool("unloaded", "other", 1),
     tool("first", "root", 1), tool("root")];
   const turns = assembleConversationTurns(toolEntries);
-  const policy = {viewMode:"standard", collapseTiming:"next-input", foldedReplies:"all"};
+  const policy = {viewMode:"detailed", collapseTiming:"next-input", foldedReplies:"all"};
   const folded = projectFoldedChatItems(turns, policy, new Map());
   const group = folded.find(item => item.kind === "tool-fold");
   assert.equal(group.count, 2);
@@ -939,7 +1012,9 @@ test("nested calls follow their coordinator and admission order across folds", (
   const open = projectFoldedChatItems(turns, policy, new Map([[group.key, true]]));
   assert.deepEqual(visible(open), ["unloaded", "root", "first", "second"]);
   assert.deepEqual(open.filter(item => item.nested).map(item => item.key), ["first", "second"]);
-  assert.deepEqual(visible(projectFoldedChatItems(turns, {...policy, viewMode:"verbose"}, new Map())), visible(open));
+  const verbose = projectFoldedChatItems(turns, {...policy, viewMode:"verbose"}, new Map([[group.key,false]]));
+  assert.deepEqual(visible(verbose), visible(open));
+  assert(!verbose.some(item => item.kind === "tool-fold"));
   assert.deepEqual(toolEntries.map(entry => entry.id), ["second", "unloaded", "first", "root"]);
 });
 

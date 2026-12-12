@@ -228,7 +228,7 @@ keeps the draft editable and explains the wait beside the attachment controls. O
 a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
 Chat groups settled Program subcalls beneath their recorded coordinator in
-admission order. The coordinator exposes a keyboard-operable disclosure. A
+admission order. Outside Verbose the coordinator exposes a keyboard-operable disclosure. A
 subcall whose coordinator has not arrived remains visible in settlement order.
 Trajectory retains the original Fact order. Backward paging or reopening uses
 the same parent effect identity as the live Turn.
@@ -275,6 +275,9 @@ in-flight history page request without mutating selection or UI state until the
 click commits. Rows holding
 keyboard focus, an active pointer drag, or a non-collapsed text selection remain
 pinned while scrolling, and Up/Down arrows step across adjacent virtualized rows.
+Turn and subcall disclosure elements live with their mounted rows. After
+an unmount the transcript retains the user's choice without retaining
+those controls.
 Receiving a model delta updates the live tail. Settling the attempt replaces
 it with the durable entry in the same store notification.
 Only conversation-purpose model output appears as an assistant reply.
@@ -878,14 +881,25 @@ The narrower presentation opens a `280px` overlay on request. Both presentations
 size to their contents and scroll within the transcript area, keeping the
 composer, including its send control, accessible below them.
 
-Chat process folding supports **`Compact`**, **`Standard`** (and `Detailed`),
-and **`Verbose`** modes via a single-pass `O(N)` turn/process-group projection
-that memoizes turn boundaries so mode switching never re-folds raw transcript
-events and retains manual user disclosures. `Compact` and `Standard` collapse
-completed turns with tool/reasoning steps behind a single disclosure row
-(`Standard` retains 1-line settled reasoning previews and live step details;
-`Compact` hides settled reasoning previews), while `Verbose` renders process
-rows inline without whole-turn collapse wrappers. When an active Chat
+General and the Session panel offer the same four Work details modes.
+Web starts in **Detailed** and Desktop in **Standard**. **Compact** and
+**Standard** group running steps. Standard previews the first nonempty line
+of reasoning. Compact keeps it available inside the disclosure. Detailed
+shows running steps inline, then groups them when they become history.
+**Verbose** shows steps and ordered Program subcalls inline without group
+controls. Switching modes reuses the assembled turns and preserves manual
+disclosures. A failed group starts open.
+
+On completion folds eligible historical work immediately. With On next
+message the latest human exchange keeps its running layout until the next
+human message, including any intervening automated turns. All replies keeps
+each assistant reply visible. Final answer only folds intermediate replies
+with the completed work. A group appears only when it can disclose content.
+When the loaded window begins inside an exchange with no visible human
+message, its work stays in the running layout under On next message.
+A user message inside an already running Turn retains its position and the
+surrounding steps stay visible.
+When an active Chat
 conversation has at least two turns and stage width exceeds `900px`, a
 virtualized `10px`-pitch right **Turn-outline rail** (`.rsi-turn-rail`, shifted
 inward by `--rsi-chat-end-inset`) tracks the visible active turn

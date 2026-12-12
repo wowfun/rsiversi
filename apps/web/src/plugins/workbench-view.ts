@@ -1911,13 +1911,11 @@ export function mountWorkbenchApp(
     entry: ConversationEntry;
     stream?: ReturnType<typeof streamMarkdown>;
     hydrated?: boolean;
-    showReasoningPreview?: boolean;
+    showReasoning?: boolean;
     reasoningDisplayView?: TranscriptViewMode;
     renderedMode?: "chat" | "trajectory";
     renderedLocale?: string;
     detailsEl?: HTMLDetailsElement;
-    detailsSummaryEl?: HTMLElement;
-    detailsPreEl?: HTMLPreElement;
     bodyEl?: HTMLElement;
     tool?: ReturnType<typeof createToolDisclosure>;
   };
@@ -1980,18 +1978,29 @@ export function mountWorkbenchApp(
     article.prepend(toggle);
   };
 
+  function reasoningBlock(reasoning: string) {
+    const details = doc.createElement("details");
+    details.className = "rsi-reasoning";
+    const summary = doc.createElement("summary");
+    summary.textContent = t("message.reasoning");
+    const pre = doc.createElement("pre");
+    pre.textContent = reasoning;
+    details.append(summary, pre);
+    return details;
+  }
+
   const buildOrUpdateArticle = (
     row: TranscriptRow,
     entry: ConversationEntry,
     viewMode: "chat" | "trajectory",
     localeChanged = false,
     forceHydrate = false,
-    showReasoningPreview = false,
+    showReasoning = false,
     turnNumber = 0,
   ) => {
     const prevTurnId = row.entry.turnId;
     row.entry = entry;
-    row.showReasoningPreview = showReasoningPreview;
+    row.showReasoning = showReasoning;
     row.renderedMode = viewMode;
     row.renderedLocale = localeStore.getSnapshot();
     const streaming = viewMode === "chat" && entry.role === "assistant" && entry.streaming && !entry.previewOnly;
@@ -2016,8 +2025,6 @@ export function mountWorkbenchApp(
     if (streaming) {
       row.hydrated = true;
       row.detailsEl = undefined;
-      row.detailsSummaryEl = undefined;
-      row.detailsPreEl = undefined;
       const body = doc.createElement("div");
       body.className = "rsi-entry-body";
       body.dataset.textInteractionSource = "true";
@@ -2036,8 +2043,6 @@ export function mountWorkbenchApp(
       const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
       row.hydrated = false;
       row.detailsEl = undefined;
-      row.detailsSummaryEl = undefined;
-      row.detailsPreEl = undefined;
       row.bodyEl = undefined;
       article.replaceChildren();
       addRecordToggle(row, entry, toggle);
@@ -2046,8 +2051,7 @@ export function mountWorkbenchApp(
     }
 
     row.hydrated = true;
-    const prevDetails = row.detailsEl ?? (article.querySelector("details.rsi-reasoning") as HTMLDetailsElement | null);
-    const wasOpen = prevDetails?.open ?? false;
+    const wasOpen = row.detailsEl?.open ?? false;
     const toolWasOpen = row.tool?.element.open ?? false;
     const toolSummaryFocused = !!row.tool && row.tool.element.firstElementChild === doc.activeElement;
     row.tool?.setMounted(false);
@@ -2056,24 +2060,13 @@ export function mountWorkbenchApp(
     const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
     article.replaceChildren();
 
-    const displayView = controller.preferences.displayStore.getSnapshot().transcript_view;
-    row.reasoningDisplayView = displayView;
     row.detailsEl = undefined;
-    row.detailsSummaryEl = undefined;
-    row.detailsPreEl = undefined;
-    if (entry.reasoning && (viewMode === "trajectory" || (viewMode === "chat" && showReasoningPreview))) {
-      const details = doc.createElement("details");
-      details.className = "rsi-reasoning";
-      details.open = viewMode === "chat" ? displayView === "verbose" : wasOpen;
-      const summary = doc.createElement("summary");
-      summary.textContent = t("message.reasoning");
-      const pre = doc.createElement("pre");
-      pre.textContent = entry.reasoning;
-      details.append(summary, pre);
+    if (entry.reasoning && (viewMode === "trajectory" || showReasoning)) {
+      const details = reasoningBlock(entry.reasoning);
+      row.reasoningDisplayView = controller.preferences.displayStore.getSnapshot().transcript_view;
+      details.open = viewMode === "chat" ? row.reasoningDisplayView === "verbose" : wasOpen;
       row.detailsEl = details;
-      row.detailsSummaryEl = summary;
-      row.detailsPreEl = pre;
-      article.appendChild(details);
+      article.append(details);
     }
 
     const body = doc.createElement("div");
@@ -2202,7 +2195,6 @@ export function mountWorkbenchApp(
       for (const row of reconciledEntries.values()) row.tool?.setMounted(false);
       reconciledEntries.clear();
     };
-    const foldPool = new Map<string, { el: HTMLDivElement; btn: HTMLButtonElement; preview: HTMLParagraphElement }>();
     let previous: ConversationEntry[] | undefined;
     let previousQuery: RegExp | undefined;
     let previousFoldRev = -1;
@@ -2215,13 +2207,11 @@ export function mountWorkbenchApp(
     const deliveryRows = new WeakMap<HTMLElement, {
       files: readonly PresentedFile[]; session: string | null; locale: LocaleCode;
     }>();
-    let cachedTurnsEntries: ConversationEntry[] | undefined;
-    let cachedTurns: readonly AssembledTurn[] = [];
     let lastTurns: readonly AssembledTurn[] = [];
 
     const syncReasoningInPlace = (
       row: TranscriptRow,
-      showReasoningPreview: boolean,
+      showReasoning: boolean,
       displayView: TranscriptViewMode,
       turnNumber: number,
     ) => {
@@ -2233,34 +2223,16 @@ export function mountWorkbenchApp(
       } else if (article.dataset.turnNumber !== undefined) {
         delete article.dataset.turnNumber;
       }
-      if (!row.entry.reasoning || !showReasoningPreview) {
+      if (!row.entry.reasoning || !showReasoning) {
         if (row.detailsEl?.parentNode) row.detailsEl.remove();
       } else {
-        let details = row.detailsEl;
-        if (!details) {
-          details = doc.createElement("details");
-          details.className = "rsi-reasoning";
-          const summary = doc.createElement("summary");
-          summary.textContent = t("message.reasoning");
-          const pre = doc.createElement("pre");
-          pre.textContent = row.entry.reasoning;
-          details.append(summary, pre);
-          row.detailsEl = details;
-          row.detailsSummaryEl = summary;
-          row.detailsPreEl = pre;
+        const details = row.detailsEl ??= reasoningBlock(row.entry.reasoning);
+        if (row.reasoningDisplayView === "verbose" || displayView === "verbose") {
+          details.open = displayView === "verbose";
         }
-        details.open = displayView === "verbose";
-        if (details.parentNode !== article) {
-          const bodyEl = row.bodyEl ?? article.querySelector<HTMLElement>(".rsi-entry-body") ?? undefined;
-          row.bodyEl = bodyEl;
-          if (bodyEl && bodyEl.parentNode === article) {
-            article.insertBefore(details, bodyEl);
-          } else {
-            article.prepend(details);
-          }
-        }
+        if (details.parentNode !== article) article.insertBefore(details, row.bodyEl!);
       }
-      row.showReasoningPreview = showReasoningPreview;
+      row.showReasoning = showReasoning;
       row.reasoningDisplayView = displayView;
     };
 
@@ -2275,7 +2247,7 @@ export function mountWorkbenchApp(
           key: entry.id,
           turnNumber: 0,
           entry,
-          showReasoningPreview: true,
+          showReasoning: true,
         }));
       }
       if (!enableFolding) {
@@ -2287,15 +2259,11 @@ export function mountWorkbenchApp(
             key: entry.id,
             turnNumber: 0,
             entry,
-            showReasoningPreview: false,
+            showReasoning: false,
           }));
       }
-      if (cachedTurnsEntries !== entries) {
-        cachedTurnsEntries = entries;
-        cachedTurns = assembleConversationTurns(entries);
-      }
-      lastTurns = cachedTurns;
-      return projectFoldedChatItems(cachedTurns, currentFoldingPolicy(), manualDisclosures, lastRunning);
+      lastTurns = assembleConversationTurns(entries);
+      return projectFoldedChatItems(lastTurns, currentFoldingPolicy(), manualDisclosures, lastRunning);
     };
 
     const filterRow = (el: HTMLElement, entry: ConversationEntry, query?: RegExp) => {
@@ -2305,52 +2273,48 @@ export function mountWorkbenchApp(
 
     const renderTurnFoldEl = (
       item: Extract<FoldedChatItem, { kind: "turn-fold" | "tool-fold" }>,
+      existing?: HTMLElement,
     ): HTMLElement => {
       const turn = item.kind === "turn-fold" ? item : undefined;
       const disclosureKey = turn?.turnKey ?? item.key;
       const summary = item.kind === "tool-fold"
         ? t(item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count: item.count})
         : item.summaryText;
-      let rec = foldPool.get(item.key);
-      if (!rec) {
-        const el = doc.createElement("div");
+      const el = existing ?? doc.createElement("div");
+      if (!existing) {
         el.className = turn ? "rsi-turn-fold" : "rsi-tool-fold";
+        el.dataset.turnKey = disclosureKey;
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.className = "rsi-turn-fold-toggle";
         btn.dataset.action = turn ? "toggle-turn-fold" : "toggle-subcalls";
+        btn.dataset.turnKey = disclosureKey;
         btn.addEventListener("click", () => {
-          const key = btn.dataset.turnKey;
-          if (!key) return;
-          const currentlyExpanded = btn.getAttribute("aria-expanded") === "true";
-          manualDisclosures.set(key, !currentlyExpanded);
+          manualDisclosures.set(disclosureKey, btn.getAttribute("aria-expanded") !== "true");
           foldRevision += 1;
           renderTranscript(false, false, true);
         });
-        const preview = doc.createElement("p");
-        preview.className = "rsi-turn-fold-preview";
         el.append(btn);
-        rec = { el, btn, preview };
-        foldPool.set(item.key, rec);
       }
-      const { el, btn, preview } = rec;
-      if (el.dataset.turnKey !== disclosureKey) el.dataset.turnKey = disclosureKey;
+      const btn = el.firstElementChild!;
       const turnStr = String(item.turnNumber);
       if (el.dataset.turnNumber !== turnStr) el.dataset.turnNumber = turnStr;
-      if (el.hidden) el.hidden = false;
-
-      if (btn.dataset.turnKey !== disclosureKey) btn.dataset.turnKey = disclosureKey;
       const expandedStr = String(item.expanded);
       if (btn.getAttribute("aria-expanded") !== expandedStr) btn.setAttribute("aria-expanded", expandedStr);
       btn.classList.toggle("is-error", Boolean(turn?.hasError));
       btn.classList.toggle("is-streaming", Boolean(turn?.isStreaming));
       if (btn.textContent !== summary) btn.textContent = summary;
 
+      let preview = el.children[1];
       if (turn?.reasoningPreview && !item.expanded) {
+        if (!preview) {
+          preview = doc.createElement("p");
+          preview.className = "rsi-turn-fold-preview";
+          el.append(preview);
+        }
         if (preview.textContent !== turn.reasoningPreview) preview.textContent = turn.reasoningPreview;
-        if (preview.parentNode !== el) el.append(preview);
-      } else if (preview.parentNode) {
-        preview.remove();
+      } else {
+        preview?.remove();
       }
       return el;
     };
@@ -2421,7 +2385,7 @@ export function mountWorkbenchApp(
           return button;
         }
         if (item.kind === "turn-fold" || item.kind === "tool-fold") {
-          return renderTurnFoldEl(item);
+          return renderTurnFoldEl(item, existingEl);
         }
         const entry = item.entry;
         const existing = reconciledEntries.get(entry.id);
@@ -2434,7 +2398,7 @@ export function mountWorkbenchApp(
           const rowModeChanged = activeModeChanged || existing.renderedMode !== mode;
           const displayView = controller.preferences.displayStore.getSnapshot().transcript_view;
           const reasoningChanged = Boolean(entry.reasoning) && (
-            existing.showReasoningPreview !== item.showReasoningPreview
+            existing.showReasoning !== item.showReasoning
             || (mode === "chat" && existing.reasoningDisplayView !== displayView)
           );
           const needsHydrate = mode === "chat" && !existing.hydrated;
@@ -2446,7 +2410,7 @@ export function mountWorkbenchApp(
             !rowModeChanged &&
             reasoningChanged
           ) {
-            syncReasoningInPlace(existing, item.showReasoningPreview, displayView, item.turnNumber);
+            syncReasoningInPlace(existing, item.showReasoning, displayView, item.turnNumber);
           } else if (
             existing.entry !== entry ||
             reasoningChanged ||
@@ -2460,7 +2424,7 @@ export function mountWorkbenchApp(
               mode,
               rowLocaleChanged,
               needsHydrate,
-              item.showReasoningPreview,
+              item.showReasoning,
               item.turnNumber,
             );
             existing.entry = entry;
@@ -2476,7 +2440,7 @@ export function mountWorkbenchApp(
         } else {
           el = doc.createElement("article");
           const row: TranscriptRow = { el, entry };
-          buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoningPreview, item.turnNumber);
+          buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoning, item.turnNumber);
           reconciledEntries.set(entry.id, row);
         }
         if (entry.role === "tool") {
@@ -2505,7 +2469,6 @@ export function mountWorkbenchApp(
         previousQuery = query;
         if (layoutOpts?.resetMeasurements) {
           virtualList.clearMeasurements();
-          foldPool.clear();
           clearRows();
         }
         activeLocale = localeStore.getSnapshot();
@@ -2558,7 +2521,6 @@ export function mountWorkbenchApp(
       isVirtualized: () => virtualList.isVirtualized(),
       isPinnedToEnd: () => virtualList.isPinnedToEnd(),
       dispose: () => {
-        foldPool.clear();
         clearRows();
         virtualList.dispose();
       },

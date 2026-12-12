@@ -6,7 +6,13 @@ import { SETTINGS_API, type SettingsVersionWire } from "./setup-store.ts";
 
 export type ComposerKeys = {submit_key: "enter" | "mod_enter"; busy_submit: "queue" | "steer"};
 export type Delivery = "next_turn" | "steer";
-export type TranscriptViewMode = "compact" | "standard" | "detailed" | "verbose";
+export const TRANSCRIPT_VIEWS = [
+  ["compact", "settings.transcript.compact"],
+  ["standard", "settings.transcript.standard"],
+  ["detailed", "settings.transcript.detailed"],
+  ["verbose", "settings.transcript.verbose"],
+] as const;
+export type TranscriptViewMode = typeof TRANSCRIPT_VIEWS[number][0];
 export type CollapseTiming = "completion" | "next-input";
 export type FoldedReplies = "all" | "final";
 export type PerformanceUsageMode = "compact" | "detailed";

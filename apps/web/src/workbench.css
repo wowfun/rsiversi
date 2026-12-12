@@ -1923,6 +1923,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-input:focus-visible,
 .rsi-composer-icon:focus-visible,
 .rsi-permission-option:focus-visible,
+.rsi-fold-mode-btn:focus-visible,
 .rsi-select:focus-visible,
 .rsi-btn:focus-visible,
 .rsi-btn-ghost:focus-visible,
@@ -3904,7 +3905,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-fold-mode-group {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 4px;
 }
 .rsi-fold-mode-btn {

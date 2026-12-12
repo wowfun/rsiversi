@@ -3,7 +3,7 @@ import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type SubagentCatalog, type ActivitySlots } from "./session-activity.ts";
 import { sandboxLabels, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
-import type { TranscriptViewMode } from "../../models/client-preferences.ts";
+import { TRANSCRIPT_VIEWS, type TranscriptViewMode } from "../../models/client-preferences.ts";
 import type { SandboxMode, WorkspaceLocation } from "../../models/session-store.ts";
 
 export const SESSION_PANEL_PINNED_KEY = "rsi.sessionPanel.pinned";
@@ -148,7 +148,7 @@ export interface SessionPanelOptions {
   activitySlots?: ActivitySlots;
   onSelectSubagent: (id: string) => void;
   onInspectSubagent?: (id: string, label: string) => void;
-  onSelectFoldMode: (mode: "compact" | "standard" | "verbose") => void;
+  onSelectFoldMode: (mode: TranscriptViewMode) => void;
   onEndInsetChange?: (insetPx: number) => void;
   onOpenRequest?: () => void;
 }
@@ -467,17 +467,14 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const foldGroup = doc.createElement("div");
     foldGroup.className = "rsi-fold-mode-group";
     foldGroup.dataset.role = "transcript-fold-switcher";
-    const activeNormalized = lastData.foldMode === "detailed" ? "standard" : lastData.foldMode;
-    for (const [mode, labelKey] of [
-      ["compact", "fold.compact"],
-      ["standard", "fold.standard"],
-      ["verbose", "fold.verbose"],
-    ] as const) {
+    foldGroup.setAttribute("role", "group");
+    foldGroup.setAttribute("aria-label", foldTitle.textContent);
+    for (const [mode, labelKey] of TRANSCRIPT_VIEWS) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.className = "rsi-fold-mode-btn";
       btn.dataset.foldMode = mode;
-      const isSelected = activeNormalized === mode;
+      const isSelected = lastData.foldMode === mode;
       btn.classList.toggle("is-active", isSelected);
       btn.setAttribute("aria-pressed", String(isSelected));
       btn.textContent = t(labelKey);
@@ -494,9 +491,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if (lastData.foldMode === mode) return;
     lastData = { ...lastData, foldMode: mode };
     if (layoutMode === "closed" || foldButtons.length === 0) return;
-    const activeNormalized = mode === "detailed" ? "standard" : mode;
     for (const btn of foldButtons) {
-      const isSelected = btn.dataset.foldMode === activeNormalized;
+      const isSelected = btn.dataset.foldMode === mode;
       btn.classList.toggle("is-active", isSelected);
       btn.setAttribute("aria-pressed", String(isSelected));
     }

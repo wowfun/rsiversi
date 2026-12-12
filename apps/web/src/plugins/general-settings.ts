@@ -5,7 +5,7 @@ import { PERMISSION_PRESETS, confirmFullAccess } from "../features/composer/perm
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
-import type { ComposerKeys, DisplayPreferences } from "../models/client-preferences.ts";
+import { TRANSCRIPT_VIEWS, type ComposerKeys, type DisplayPreferences } from "../models/client-preferences.ts";
 
 function applyLabel(el: HTMLElement, key: string) {
   const version = key === "settings.clientVersion" && el.ownerDocument.documentElement.dataset.rsiVersion;
@@ -443,12 +443,8 @@ function buildDisplaySelectField<K extends keyof DisplayPreferences>(
 
 function transcriptViewRows(host: HTMLElement, controller: WorkbenchController) {
   const doc = host.ownerDocument;
-  const viewRow = buildDisplaySelectField(doc, "transcript_view", "settings.transcript.title", "settings.transcript.description", [
-    ["compact", "settings.transcript.compact"],
-    ["standard", "settings.transcript.standard"],
-    ["detailed", "settings.transcript.detailed"],
-    ["verbose", "settings.transcript.verbose"],
-  ], controller);
+  const viewRow = buildDisplaySelectField(doc, "transcript_view", "settings.transcript.title",
+    "settings.transcript.description", TRANSCRIPT_VIEWS, controller);
   const collapseRow = buildDisplaySelectField(doc, "collapse_timing", "settings.collapse.title", "settings.collapse.description", [
     ["completion", "settings.collapse.completion"],
     ["next-input", "settings.collapse.nextInput"],

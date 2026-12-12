@@ -710,7 +710,7 @@ test("process folding switches Compact <-> Standard <-> Verbose in-place without
     const initialBody = getBody();
     assert.ok(initialBody, "assistant entry body must be mounted");
     assert.ok(getFold()?.querySelector(".rsi-turn-fold-preview"), "standard mode shows reasoning preview on fold row");
-    assert.equal(getDetails(), null, "folded standard mode hides inline reasoning details");
+    assert(!getDetails(), "folded standard mode hides inline reasoning details");
 
     // Manually expand turn in Standard mode -> details mounted closed (open === false), body preserved.
     getFold().querySelector("button.rsi-turn-fold-toggle").click();
@@ -731,12 +731,15 @@ test("process folding switches Compact <-> Standard <-> Verbose in-place without
     assert.ok(getDetails());
     assert.equal(getDetails().open, false, "Verbose -> Standard must collapse reasoning disclosure back to false");
 
-    // Switch Standard -> Compact: details removed in-place without replacing .rsi-entry-body!
+    // The open group still offers its reasoning, without a preview on the fold row.
     controller.preferences.setDisplay("transcript_view", "compact");
     assert.strictEqual(getBody(), initialBody, "Standard -> Compact must preserve .rsi-entry-body DOM node");
-    assert.equal(getDetails(), null, "compact mode removes reasoning disclosure");
+    assert.equal(getDetails()?.open, false);
+    assert(!getFold()?.querySelector(".rsi-turn-fold-preview"));
+    getFold().querySelector("button").click();
+    assert(!getDetails(), "closing the Compact group hides the reasoning body");
 
-    // Switch Compact -> Verbose: details recreated open === true in-place!
+    // Verbose ignores the manual collapse.
     controller.preferences.setDisplay("transcript_view", "verbose");
     assert.strictEqual(getBody(), initialBody, "Compact -> Verbose must preserve .rsi-entry-body DOM node");
     assert.ok(getDetails());
@@ -784,9 +787,13 @@ test("SessionPanel.setFoldMode updates buttons in-place preserving element ident
   );
   const compactBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="compact"]');
   const standardBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="standard"]');
+  const detailedBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="detailed"]');
   const verboseBtn = panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="verbose"]');
-  assert.ok(compactBtn && standardBtn && verboseBtn);
+  assert.ok(compactBtn && standardBtn && detailedBtn && verboseBtn);
   assert.equal(standardBtn.getAttribute("aria-pressed"), "true");
+  panelCtrl.setFoldMode("detailed");
+  assert.equal(detailedBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(standardBtn.getAttribute("aria-pressed"), "false");
 
   panelCtrl.setFoldMode("verbose");
   assert.strictEqual(panelCtrl.panel.querySelector('.rsi-fold-mode-btn[data-fold-mode="verbose"]'), verboseBtn);
