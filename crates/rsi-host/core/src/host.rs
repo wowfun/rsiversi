@@ -52,16 +52,7 @@ pub struct HostProfileEditPreview {
     /// Exact resolved enabled factories in proposed executable order.
     pub leaves: Vec<HostProfilePreviewLeaf>,
     /// Captured native source identities, including the prospective root bytes.
-    pub sources: Vec<HostProfileSourceFingerprint>,
-}
-
-/// One native source fingerprint captured by pure compilation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HostProfileSourceFingerprint {
-    /// Exact canonical source path.
-    pub path: std::path::PathBuf,
-    /// SHA-256 of the bytes evaluated at that path.
-    pub sha256: [u8; 32],
+    pub sources: Vec<rsi_meta_profile::ProfileFileSource>,
 }
 
 pub(crate) const PROFILE_PLUGIN_ID: &str = "rsi.meta.profile";
@@ -267,7 +258,7 @@ impl Host {
             origins,
             source_digest: candidate.source_digest().to_owned(),
             source_paths: candidate.watch_paths().to_vec(),
-            leaves: self.resolve_preview_leaves(&candidate)?,
+            leaves: self.resolve_preview_leaves(&candidate, None)?,
         })
     }
 
@@ -279,6 +270,19 @@ impl Host {
         contents: &[u8],
     ) -> Result<HostProfileEditPreview> {
         self.edit_preview(path.into(), contents, None)
+    }
+
+    /// Checks captured includes under this Host's frozen limits. The writer owns the root comparison.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn edit_includes_unchanged(
+        &self,
+        root: &std::path::Path,
+        preview: &HostProfileEditPreview,
+    ) -> bool {
+        preview
+            .sources
+            .iter()
+            .all(|file| file.requested == root || file.unchanged(&self.limits.profile))
     }
 
     /// Prepares the enabled candidate without activating plugins or writing sources.
@@ -316,30 +320,7 @@ impl Host {
         let compiler = ProfileCompiler::new(self.environment.clone(), self.limits.profile.clone());
         let previous = compiler.compile(&program).ok();
         let candidate = compiler.preview_file_edit(&program, contents)?;
-        let leaves = self.resolve_preview_leaves(&candidate)?;
-        if let Some(runtime) = runtime {
-            for leaf in candidate.leaves() {
-                let factory = self.catalog.resolve(leaf.plugin())?;
-                // Meta bounds preparation, contains plugin panics and drops the
-                // resulting proof; there is no activation or namespace mutation.
-                drop(runtime.prepare(factory, leaf.config().clone())?);
-            }
-        }
-        let sources = candidate
-            .watch_paths()
-            .iter()
-            .map(|path| {
-                let sha256 = candidate.source_fingerprint(path).ok_or_else(|| {
-                    rsi_meta_profile::ProfileError::Source {
-                        message: "compiled native source has no fingerprint".to_owned(),
-                    }
-                })?;
-                Ok(HostProfileSourceFingerprint {
-                    path: path.clone(),
-                    sha256: *sha256,
-                })
-            })
-            .collect::<rsi_meta_profile::Result<Vec<_>>>()?;
+        let leaves = self.resolve_preview_leaves(&candidate, runtime)?;
         Ok(HostProfileEditPreview {
             changes: previous
                 .as_ref()
@@ -347,7 +328,7 @@ impl Host {
             previous: previous.map(|previous| previous.snapshot()),
             proposed: candidate.snapshot(),
             leaves,
-            sources,
+            sources: candidate.into_file_sources(),
         })
     }
 
@@ -360,6 +341,7 @@ impl Host {
     fn resolve_preview_leaves(
         &self,
         candidate: &rsi_meta_profile::ProfileCandidate,
+        runtime: Option<&Runtime>,
     ) -> Result<Vec<HostProfilePreviewLeaf>> {
         let mut leaves = Vec::with_capacity(candidate.leaves().len());
         for leaf in candidate.leaves() {
@@ -369,6 +351,9 @@ impl Host {
                 plugin_id: leaf.plugin().as_str().to_owned(),
                 identity: resolved.identity().clone(),
             });
+            if let Some(runtime) = runtime {
+                drop(runtime.prepare(resolved, leaf.config().clone())?);
+            }
         }
         Ok(leaves)
     }

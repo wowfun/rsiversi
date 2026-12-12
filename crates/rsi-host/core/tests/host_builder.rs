@@ -447,6 +447,25 @@ fn accepted_and_rejected_factory_destructors_are_contained() {
 }
 
 #[test]
+fn edit_preview_keeps_each_requested_include_even_when_destinations_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root.toml");
+    std::fs::create_dir(dir.path().join("nested")).unwrap();
+    std::fs::write(&root, "broken").unwrap();
+    std::fs::write(dir.path().join("dep.toml"), "format = 1\n").unwrap();
+    let proposed = b"format=1\n[[steps]]\nkind='include'\npath='dep.toml'\n[[steps]]\nkind='include'\npath='nested/../dep.toml'\n";
+    let host = HostBuilder::without_paths("inputs").build().unwrap();
+    let preview = host.preview_file_edit(&root, proposed).unwrap();
+    assert!(preview.previous.is_none());
+    assert_eq!(preview.sources.len(), 3);
+    assert!(host.edit_includes_unchanged(&root, &preview));
+    std::fs::write(&root, "format=1").unwrap();
+    assert!(host.edit_includes_unchanged(&root, &preview));
+    std::fs::write(dir.path().join("dep.toml"), "format = 1 # changed").unwrap();
+    assert!(!host.edit_includes_unchanged(&root, &preview));
+}
+
+#[test]
 fn edit_preview_resolves_the_frozen_catalog_and_can_repair_invalid_source_without_prepare() {
     #[derive(Debug)]
     struct NeverPrepare;

@@ -261,6 +261,15 @@ fn source_observation_can_be_disabled_without_disabling_explicit_reload() {
         after.source_fingerprint(&child_identity)
     );
     assert!(after.watch_paths().is_empty());
+    let old = before.into_file_sources();
+    let current = after.into_file_sources();
+    assert_eq!(old.len(), 2);
+    let limits = ProfileLimits::default();
+    assert_eq!(
+        old.iter().filter(|file| !file.unchanged(&limits)).count(),
+        1
+    );
+    assert!(current.iter().all(|file| file.unchanged(&limits)));
 }
 
 #[test]

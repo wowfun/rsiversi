@@ -64,8 +64,14 @@ impl ProfileCatalog {
         if proposed.len() > MAXIMUM_PROFILE_DOCUMENT_BYTES {
             return Err(ProfileEditError::TooLarge);
         }
-        let mut edit = match ProfileEdit::review(host, path.clone(), directory, original, proposed)
-        {
+        let edit = match ProfileEdit::review(
+            host,
+            path.clone(),
+            directory,
+            original,
+            proposed,
+            Some(runtime),
+        ) {
             Ok(edit) => edit,
             Err(error @ ProfileEditError::Preview(_)) => {
                 // The compiler may reject a missing patch target before it has a proposed tree.
@@ -110,19 +116,15 @@ impl ProfileCatalog {
         if let (HostLeafEdit::Enabled(true), Some(parent)) = (change, blocked) {
             return Err(ProfileEditError::DisabledAncestor(parent.into()));
         }
-        let prepared = host.prepare_file_edit(runtime, &path, edit.proposed_source())?;
-        if prepared != edit.effective {
-            return Err(ProfileEditError::Conflict);
-        }
         if let HostLeafEdit::Configuration(value) = change
-            && !prepared
+            && !edit
+                .effective
                 .leaves
                 .iter()
                 .any(|leaf| leaf.instance_id == instance)
         {
             host.prepare_configuration(runtime, &plugin, value.clone())?;
         }
-        edit.prepared = true;
         Ok(edit)
     }
 }

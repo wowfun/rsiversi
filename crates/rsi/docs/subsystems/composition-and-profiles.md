@@ -107,10 +107,11 @@ Application Profile or resident Session. Preparation proves configuration
 acceptance, not successful runtime activation.
 
 `commit_once` acquires a nonblocking cooperative lock on the opened parent
-directory, verifies that directory identity, the original root digest, and all
-captured prospective source fingerprints against the same frozen Host, then
-stages a private sibling, syncs it and atomically replaces only the selected root
-through its directory handle. Symlink components and special files are rejected.
+directory, verifies the parent and original root, and stages a private sibling.
+After syncing it, the writer rechecks the parent, original root and all
+prospective include paths and bytes against the frozen Host preview before
+atomically replacing only the selected root through its directory handle.
+Symlink components and special files are rejected.
 Conflicts require a fresh preview; the edit value cannot be replayed or retargeted.
 The review digest binds the native parent directory identity as well as source,
 dependencies and frozen composition, including when a retained proposal is reconstructed.

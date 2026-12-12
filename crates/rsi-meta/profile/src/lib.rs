@@ -676,6 +676,39 @@ impl CandidateLeaf {
     }
 }
 
+/// One native file dependency of a compiled program.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProfileFileSource {
+    /// Path passed to the bounded reader, before resolution.
+    pub requested: PathBuf,
+    /// Canonical destination returned by that reader.
+    pub path: PathBuf,
+    /// Digest of the exact bytes evaluated at this destination.
+    pub sha256: [u8; 32],
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl ProfileFileSource {
+    /// Reopens the original request with the frozen compiler's limits.
+    pub fn unchanged(&self, limits: &ProfileLimits) -> bool {
+        file_matches(&self.requested, &self.path, &self.sha256, limits)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn file_matches(
+    requested: &Path,
+    path: &Path,
+    fingerprint: &[u8; 32],
+    limits: &ProfileLimits,
+) -> bool {
+    let Ok((canonical, bytes)) = read_profile_source(requested, limits.maximum_document_bytes)
+    else {
+        return false;
+    };
+    canonical == path && Sha256::digest(bytes).as_slice() == fingerprint
+}
+
 /// Pure compiled candidate before factory resolution or Runtime preparation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProfileCandidate {
@@ -690,6 +723,18 @@ pub struct ProfileCandidate {
 }
 
 impl ProfileCandidate {
+    /// Moves out the captured native inputs without retaining the tree or its configuration.
+    pub fn into_file_sources(self) -> Vec<ProfileFileSource> {
+        self.source_paths
+            .into_iter()
+            .map(|(requested, path)| ProfileFileSource {
+                sha256: self.source_fingerprints[&path],
+                requested,
+                path,
+            })
+            .collect()
+    }
+
     /// Enabled plugin leaves in executable tree order.
     pub fn leaves(&self) -> &[CandidateLeaf] {
         &self.leaves
@@ -746,23 +791,15 @@ impl ProfileCompiler {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            if candidate.source_paths.is_empty() {
-                return Ok(false);
-            }
-            for (path, expected_path) in &candidate.source_paths {
-                let Ok((canonical, bytes)) =
-                    read_profile_source(path, self.limits.maximum_document_bytes)
-                else {
-                    return Ok(false);
-                };
-                let digest: [u8; 32] = Sha256::digest(bytes).into();
-                if &canonical != expected_path
-                    || candidate.source_fingerprints.get(&canonical) != Some(&digest)
-                {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
+            Ok(!candidate.source_paths.is_empty()
+                && candidate.source_paths.iter().all(|(requested, path)| {
+                    file_matches(
+                        requested,
+                        path,
+                        &candidate.source_fingerprints[path],
+                        &self.limits,
+                    )
+                }))
         }
     }
     /// Creates a compiler without touching sources.

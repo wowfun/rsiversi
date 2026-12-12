@@ -155,7 +155,7 @@ impl<'host> ProfileEdit<'host> {
         let parent = path.parent().ok_or(ProfileEditError::InvalidSource)?;
         let directory = open_edit_directory(parent)?;
         let original = read_root(&directory, &path)?;
-        Self::review(host, path, directory, original, contents.to_vec())
+        Self::review(host, path, directory, original, contents.to_vec(), None)
     }
 
     fn review(
@@ -164,10 +164,14 @@ impl<'host> ProfileEdit<'host> {
         directory: EditDirectory,
         original: RootFile,
         proposed: Vec<u8>,
+        runtime: Option<&rsi_meta::Runtime>,
     ) -> Result<Self, ProfileEditError> {
         #[cfg(windows)]
         let directory_identity = directory.version()?.identity;
-        let effective = host.preview_file_edit(&path, &proposed)?;
+        let effective = match runtime {
+            Some(runtime) => host.prepare_file_edit(runtime, &path, &proposed)?,
+            None => host.preview_file_edit(&path, &proposed)?,
+        };
         let mut review = Sha256::new();
         super::hash_component(&mut review, b"domain", b"rsi.profile.edit.v2");
         super::hash_path(&mut review, b"path", &path);
@@ -208,17 +212,13 @@ impl<'host> ProfileEdit<'host> {
             proposed,
             effective,
             review_digest: hex::encode(review.finalize()),
-            prepared: false,
+            prepared: runtime.is_some(),
         };
         edit.check_root()?;
         // The compiled root must be the exact selected source, not a redirected path.
-        let root = edit
-            .effective
-            .sources
-            .iter()
-            .find(|source| same_compiled_root_path(&source.path, &edit.path))
-            .ok_or(ProfileEditError::Conflict)?;
-        if root.sha256 != sha256(&edit.proposed) {
+        if !edit.effective.sources.iter().any(|source| {
+            source.requested == edit.path && same_compiled_root_path(&source.path, &edit.path)
+        }) {
             return Err(ProfileEditError::Conflict);
         }
         Ok(edit)
@@ -263,22 +263,24 @@ impl<'host> ProfileEdit<'host> {
         let _lock = self.acquire_writer_lock()?;
         #[cfg_attr(windows, allow(unused_variables))]
         let mode = self.check_root()?;
-        self.check_dependencies()?;
-        let mut staged = Staged::create(&self.directory)?;
-        {
-            let file = staged.file.as_mut().expect("fresh staged file handle");
-            #[cfg(unix)]
-            file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
-            file.write_all(&self.proposed)?;
-            file.sync_all()?;
-        }
+        let (mut staged, mut file) = Staged::create(&self.directory)?;
+        #[cfg(unix)]
+        file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
+        file.write_all(&self.proposed)?;
+        file.sync_all()?;
         #[cfg(windows)]
         let staged_id = {
-            let file = staged.file.take().expect("staged file handle");
-            file_stamp(&file)?.file_id
+            let id = file_stamp(&file)?.file_id;
+            drop(file);
+            id
         };
         self.check_root()?;
-        self.check_dependencies()?;
+        if !self
+            .host
+            .edit_includes_unchanged(&self.path, &self.effective)
+        {
+            return Err(ProfileEditError::Conflict);
+        }
         let target_name = self
             .path
             .file_name()
@@ -297,7 +299,7 @@ impl<'host> ProfileEdit<'host> {
         // No fallible operation after publication may pretend the source was unwritten.
         let directory_synced = self.directory.sync_all().is_ok();
         #[cfg(unix)]
-        let stamp = staged.file.as_ref().and_then(|file| file_stamp(file).ok());
+        let stamp = file_stamp(&file).ok();
         #[cfg(windows)]
         let stamp = open_root(&self.directory, &self.path)
             .ok()
@@ -366,22 +368,6 @@ impl<'host> ProfileEdit<'host> {
         }
         Ok(current.mode)
     }
-
-    fn check_dependencies(&self) -> Result<(), ProfileEditError> {
-        let current = self
-            .host
-            .preview_file_edit(&self.path, &self.proposed)
-            .map_err(|_| ProfileEditError::Conflict)?;
-        if current.sources != self.effective.sources || current.proposed != self.effective.proposed
-        {
-            return Err(ProfileEditError::Conflict);
-        }
-        Ok(())
-    }
-}
-
-fn sha256(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
 }
 
 #[cfg(unix)]
@@ -494,12 +480,11 @@ fn read_root(directory: &EditDirectory, path: &Path) -> Result<RootFile, Profile
 struct Staged<'directory> {
     directory: &'directory EditDirectory,
     name: String,
-    file: Option<File>,
     published: bool,
 }
 
 impl<'directory> Staged<'directory> {
-    fn create(directory: &'directory EditDirectory) -> Result<Self, ProfileEditError> {
+    fn create(directory: &'directory EditDirectory) -> Result<(Self, File), ProfileEditError> {
         let mut random = [0; 16];
         getrandom::fill(&mut random)
             .map_err(|_| std::io::Error::other("temporary name entropy unavailable"))?;
@@ -518,18 +503,19 @@ impl<'directory> Staged<'directory> {
             directory,
             Path::new(&name),
         )?;
-        Ok(Self {
-            directory,
-            name,
-            file: Some(file),
-            published: false,
-        })
+        Ok((
+            Self {
+                directory,
+                name,
+                published: false,
+            },
+            file,
+        ))
     }
 }
 
 impl Drop for Staged<'_> {
     fn drop(&mut self) {
-        drop(self.file.take());
         if !self.published {
             #[cfg(unix)]
             let _ = rustix::fs::unlinkat(self.directory, &self.name, rustix::fs::AtFlags::empty());

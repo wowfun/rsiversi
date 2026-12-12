@@ -140,6 +140,10 @@ An invalid prior source has no comparison tree; it does not prevent previewing a
 valid repair. An unresolved proposed enabled factory rejects preview. This method
 performs no factory preparation, activation or write. Its caller owns the source
 transaction and must recheck captured inputs before committing a reviewed edit.
+The frozen Host can check the captured transitive includes through the native
+Profile reader. This check performs no compilation, factory resolution or
+preparation. The caller separately verifies the root through its directory
+handle because the captured root digest describes the proposed bytes.
 
 `Host::prepare_file_edit` additionally prepares every enabled proposed leaf
 through an explicitly supplied Runtime, using the same compiled candidate and

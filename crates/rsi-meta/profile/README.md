@@ -85,6 +85,11 @@ file watcher; manual reload rechecks the same immutable program.
 The source-file limit counts distinct canonical inputs. A repeated include
 still executes in order and contributes its bytes on each read. Native
 observation uses those same input identities once each, in sorted order.
+An edit can consume its compiled candidate to retain each distinct requested
+file path, its canonical destination and the digest of the evaluated bytes.
+Rechecking a file follows the same bounded reader and verifies both the
+destination and its bytes. Two requests resolving to the same file still
+need independent path checks. This evidence is local to the frozen program.
 
 Native embedders can select `ProfileProgram::with_source_watch(false)` to compile
 a file and its includes without starting either source-observation worker. Explicit reload

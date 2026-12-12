@@ -12,14 +12,13 @@ mod paths;
 pub use builder::{HostBuilder, HostLimits};
 pub use error::{HostError, Result};
 pub use host::{
-    Host, HostProfileEditPreview, HostProfilePreview, HostProfilePreviewLeaf,
-    HostProfileSourceFingerprint, RunningHost,
+    Host, HostProfileEditPreview, HostProfilePreview, HostProfilePreviewLeaf, RunningHost,
 };
 pub use paths::HostPaths;
 pub use rsi_meta_profile::{
     Profile, ProfileBootstrap, ProfileBundle, ProfileControl, ProfileControlContract, ProfileEntry,
-    ProfileError, ProfileFragment, ProfileGroup, ProfileHealth, ProfileInput, ProfileInstanceState,
-    ProfileInstanceStatus, ProfileLimits, ProfileNode, ProfilePatch, ProfileProgram,
-    ProfileSnapshot, ProfileStatus, ProfileStep, ProfileTargetStatus, ProfileUpdateHandle,
-    ProfileUpdateTicket, ReloadOutcome, SnapshotNode, WatcherHealth,
+    ProfileError, ProfileFileSource, ProfileFragment, ProfileGroup, ProfileHealth, ProfileInput,
+    ProfileInstanceState, ProfileInstanceStatus, ProfileLimits, ProfileNode, ProfilePatch,
+    ProfileProgram, ProfileSnapshot, ProfileStatus, ProfileStep, ProfileTargetStatus,
+    ProfileUpdateHandle, ProfileUpdateTicket, ReloadOutcome, SnapshotNode, WatcherHealth,
 };
