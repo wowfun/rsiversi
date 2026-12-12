@@ -177,10 +177,16 @@ Multi-tab live terminals address `session/terminal-shells/1/read`,
 `session/terminal-output/4/stream` under `rsi-session-api` v60; local-only
 `Open in` queries `directory-picker/apps/1/read` and launches via
 `directory-picker/open-app/1/mutation` under `rsi-directory-picker-api` v6.
-Workspace file browsing, mutations (`files/{create,write,rename,delete}/1/mutation`),
-and live change streams (`files/watch/1/stream`) address `rsi-session-files` v11;
-`files/delete/1/mutation` is strictly single-shot and never auto-replays when a
-transport receipt is lost (`outcome_unknown`). Live `files/watch/1/stream`
+Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),
+and live change streams (`files/watch/1/stream`) address `rsi-session-files` v12.
+Each Files pane binds its requests and subscriptions to the Session it
+mounted with. Each operation returns its receipt or rejects with the original
+failure. The pane presents that result locally, without an error handoff
+through shared conversation state. File content is encoded directly from
+the byte array for upload. The client
+checks the returned Session and operation-specific file identities against
+the submitted change. A lost or mismatched receipt leaves the outcome unknown
+without an automatic retry. Live `files/watch/1/stream`
 subscriptions return workspace-relative text paths. The tree, file body and preview
 use exact byte-path locators. Image selections in Files use the workspace-relative
 image read with the same content and size checks as transcript images. Rename, creation, deletion and native opening use

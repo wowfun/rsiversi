@@ -34,7 +34,7 @@ import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations } from "../models/session-observations.ts";
 import { renderReviewLines } from "./review-lines.ts";
-import { mountWorkspaceFiles, type WorkspaceFileSelection, type WorkspaceFilesMutationHost } from "./workspace-files.ts";
+import { mountWorkspaceFiles, type WorkspaceFileSelection } from "./workspace-files.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
 import {
   isSidebarBrowserEnabled,
@@ -2774,48 +2774,6 @@ export function mountWorkbenchApp(
       delete readPane.offerFileManager;
     }
   }
-  function buildWorkspaceFilesHost(sessionId: string): WorkspaceFilesMutationHost {
-    return {
-      canMutate() {
-        const snapshot = controller.store.getSnapshot();
-        if (!controller.localSessionWorkspace) {
-          return { allowed: false, reasonKey: "files.sshMutationUnsupported" };
-        }
-        if (snapshot.sandboxMode === "read-only") {
-          return { allowed: false, reasonKey: "files.readOnlyMutation" };
-        }
-        return { allowed: true };
-      },
-      createEntry: async (path, kind, createParents) => {
-        const receipt = await controller.createWorkspaceEntry(path, kind, {
-          createParents,
-          sessionId,
-        });
-        if (!receipt) {
-          throw new Error(controller.store.getSnapshot().lastError ?? "Create failed");
-        }
-        return receipt;
-      },
-      renameEntry: async (from, to, replace) => {
-        const receipt = await controller.renameWorkspaceEntry(from, to, {
-          replace,
-          sessionId,
-        });
-        if (!receipt) {
-          throw new Error(controller.store.getSnapshot().lastError ?? "Rename failed");
-        }
-        return receipt;
-      },
-      deleteEntry: (path, recursive) =>
-        controller.deleteWorkspaceEntry(path, { recursive, sessionId }),
-      watchFiles: (path, onChanges) =>
-        controller.localSessionWorkspace
-          ? controller.watchWorkspaceFiles(path, { sessionId, onChanges })
-          : () => {},
-      transfers: fileTransfers,
-    };
-  }
-
   function closeAndForgetBrowserTab(id: string) {
     const entry = mountedBrowsers.get(id);
     if (entry) {
@@ -3069,9 +3027,9 @@ export function mountWorkbenchApp(
       const filesPane = mountWorkspaceFiles(
         container,
         dummyClose,
-        controller.mux,
+        controller,
         state.activeSessionId,
-        buildWorkspaceFilesHost(state.activeSessionId),
+        fileTransfers,
       );
       secondaryDispose = filesPane.dispose;
       return;
@@ -3266,9 +3224,9 @@ export function mountWorkbenchApp(
           ...mountWorkspaceFiles(
             content,
             closeBtn,
-            controller.mux,
+            controller,
             sessionId,
-            buildWorkspaceFilesHost(sessionId),
+            fileTransfers,
             fileOnMount,
           ),
         };

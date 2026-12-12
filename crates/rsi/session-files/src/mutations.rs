@@ -8,14 +8,10 @@ use rsi_files_native_fs::{
 };
 use rsi_files_protocol::MAXIMUM_FILE_PATH_BYTES;
 use serde::{Deserialize, Serialize};
-use std::{
-    ffi::OsStr,
-    io::Write as _,
-    path::Path,
-};
+use std::{ffi::OsStr, io::Write as _, path::Path};
 use tokio_util::sync::CancellationToken;
 
-/// Maximum raw file bytes accepted by `files/create/1` and `files/write/1`.
+/// Maximum raw file bytes accepted by `files/create/2` and `files/write/2`.
 pub const MAXIMUM_WRITE_FILE_BYTES: usize = crate::MAXIMUM_PREVIEW_BYTES;
 
 /// Maximum encoded base64 payload bytes for `MAXIMUM_WRITE_FILE_BYTES`.
@@ -108,7 +104,7 @@ pub enum SessionFilesMutationError {
     Api(#[from] rsi_api_protocol::ApiError),
 }
 
-/// Request payload for `files/create/1`.
+/// Request payload for `files/create/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateFileRequest {
@@ -124,7 +120,7 @@ pub struct CreateFileRequest {
     pub content_base64: Option<String>,
 }
 
-/// Request payload for `files/write/1`.
+/// Request payload for `files/write/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WriteFileRequest {
@@ -140,7 +136,7 @@ pub struct WriteFileRequest {
     pub expected_version: Option<String>,
 }
 
-/// Request payload for `files/rename/1`.
+/// Request payload for `files/rename/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenameEntryRequest {
@@ -153,7 +149,7 @@ pub struct RenameEntryRequest {
     pub replace: bool,
 }
 
-/// Request payload for `files/delete/1`.
+/// Request payload for `files/delete/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteEntryRequest {
@@ -164,7 +160,7 @@ pub struct DeleteEntryRequest {
     pub recursive: bool,
 }
 
-/// Receipt returned by `files/create/1` and `files/write/1`.
+/// Receipt returned by `files/create/2` and `files/write/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileMutationReceipt {
@@ -178,7 +174,7 @@ pub struct FileMutationReceipt {
     pub bytes: u64,
 }
 
-/// Receipt returned by `files/rename/1`.
+/// Receipt returned by `files/rename/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenameEntryReceipt {
@@ -192,7 +188,7 @@ pub struct RenameEntryReceipt {
     pub version: Option<String>,
 }
 
-/// Receipt returned by `files/delete/1`.
+/// Receipt returned by `files/delete/2`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteEntryReceipt {
@@ -200,14 +196,14 @@ pub struct DeleteEntryReceipt {
     pub path: String,
 }
 
-/// Validates a `/`-separated workspace-relative path and returns its normal path segments.
+/// Validates a `/`-separated workspace-relative path.
 pub(crate) fn validate_workspace_relative_path(
     path: &str,
     allow_empty: bool,
-) -> std::result::Result<Vec<&str>, FilesMutationError> {
+) -> std::result::Result<(), FilesMutationError> {
     if path.is_empty() {
         return if allow_empty {
-            Ok(Vec::new())
+            Ok(())
         } else {
             Err(FilesMutationError::Invalid {
                 message: "workspace path must not be empty".into(),
@@ -226,7 +222,9 @@ pub(crate) fn validate_workspace_relative_path(
     }
     if path.starts_with('/')
         || path.starts_with('\\')
-        || (path.len() >= 2 && path.as_bytes()[0].is_ascii_alphabetic() && path.as_bytes()[1] == b':')
+        || (path.len() >= 2
+            && path.as_bytes()[0].is_ascii_alphabetic()
+            && path.as_bytes()[1] == b':')
     {
         return Err(FilesMutationError::OutsideWorkspace);
     }
@@ -235,7 +233,6 @@ pub(crate) fn validate_workspace_relative_path(
             message: "workspace path must use `/` separators".into(),
         });
     }
-    let mut segments = Vec::new();
     for segment in path.split('/') {
         if segment == ".." {
             return Err(FilesMutationError::OutsideWorkspace);
@@ -245,15 +242,14 @@ pub(crate) fn validate_workspace_relative_path(
                 message: "workspace path contains empty or `.` segment".into(),
             });
         }
-        segments.push(segment);
     }
-    Ok(segments)
+    Ok(())
 }
 
 pub(crate) fn validate_create_request(
     request: &CreateFileRequest,
 ) -> std::result::Result<(), FilesMutationError> {
-    let _ = validate_workspace_relative_path(&request.path, false)?;
+    validate_workspace_relative_path(&request.path, false)?;
     if let Some(encoded) = &request.content_base64 {
         if request.kind != CreateEntryKind::File {
             return Err(FilesMutationError::Invalid {
@@ -272,7 +268,7 @@ pub(crate) fn validate_create_request(
 pub(crate) fn validate_write_request(
     request: &WriteFileRequest,
 ) -> std::result::Result<(), FilesMutationError> {
-    let _ = validate_workspace_relative_path(&request.path, false)?;
+    validate_workspace_relative_path(&request.path, false)?;
     if request.content_base64.len() > MAXIMUM_WRITE_BASE64_BYTES {
         return Err(FilesMutationError::TooLarge {
             maximum: MAXIMUM_WRITE_FILE_BYTES,
@@ -284,8 +280,8 @@ pub(crate) fn validate_write_request(
 pub(crate) fn validate_rename_request(
     request: &RenameEntryRequest,
 ) -> std::result::Result<(), FilesMutationError> {
-    let _ = validate_workspace_relative_path(&request.from, false)?;
-    let _ = validate_workspace_relative_path(&request.to, false)?;
+    validate_workspace_relative_path(&request.from, false)?;
+    validate_workspace_relative_path(&request.to, false)?;
     if request.from == request.to {
         return Err(FilesMutationError::Invalid {
             message: "rename source and destination must differ".into(),
@@ -304,16 +300,10 @@ pub(crate) fn validate_rename_request(
 pub(crate) fn validate_delete_request(
     request: &DeleteEntryRequest,
 ) -> std::result::Result<(), FilesMutationError> {
-    let _ = validate_workspace_relative_path(&request.path, false)?;
-    Ok(())
+    validate_workspace_relative_path(&request.path, false)
 }
 
 fn decode_bounded_base64(encoded: &str) -> std::result::Result<Vec<u8>, FilesMutationError> {
-    if encoded.len() > MAXIMUM_WRITE_BASE64_BYTES {
-        return Err(FilesMutationError::TooLarge {
-            maximum: MAXIMUM_WRITE_FILE_BYTES,
-        });
-    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded.as_bytes())
         .map_err(|_| FilesMutationError::Invalid {
@@ -327,7 +317,7 @@ fn decode_bounded_base64(encoded: &str) -> std::result::Result<Vec<u8>, FilesMut
     Ok(bytes)
 }
 
-fn map_io_error(error: &std::io::Error) -> FilesMutationError {
+pub(crate) fn map_io_error(error: &std::io::Error) -> FilesMutationError {
     if is_link_rejection(error) {
         return FilesMutationError::SymlinkRejected;
     }
@@ -350,14 +340,20 @@ fn open_workspace_root(root: &Path) -> std::result::Result<Directory, FilesMutat
     open_absolute_directory_no_follow(root).map_err(|error| map_io_error(&error))
 }
 
+fn entry_parts(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
 fn descend_parent_dir(
-    root: &Directory,
-    parent_segments: &[&str],
+    mut current: Directory,
+    parent: &str,
     create_parents: bool,
     cancel: &CancellationToken,
 ) -> std::result::Result<Directory, FilesMutationError> {
-    let mut current = root.try_clone().map_err(|error| map_io_error(&error))?;
-    for segment in parent_segments {
+    if parent.is_empty() {
+        return Ok(current);
+    }
+    for segment in parent.split('/') {
         if cancel.is_cancelled() {
             return Err(FilesMutationError::Cancelled);
         }
@@ -423,7 +419,7 @@ fn stage_and_publish_file(
         .map_err(|error| map_io_error(&error))?;
     let mut guard = StagedTempGuard {
         parent,
-        tmp_name: tmp_name.clone(),
+        tmp_name,
         armed: true,
     };
     for chunk in content.chunks(128 * 1024) {
@@ -442,7 +438,7 @@ fn stage_and_publish_file(
     }
     parent
         .move_workspace_child(
-            Path::new(&tmp_name),
+            Path::new(&guard.tmp_name),
             parent,
             Path::new(leaf),
             EntryKind::File,
@@ -452,28 +448,25 @@ fn stage_and_publish_file(
     guard.armed = false;
     parent.sync_all().map_err(|error| map_io_error(&error))?;
 
-    let opened =
-        open_relative_file_no_follow(parent, Path::new(leaf)).map_err(|error| map_io_error(&error))?;
+    let opened = open_relative_file_no_follow(parent, Path::new(leaf))
+        .map_err(|error| map_io_error(&error))?;
     let stamp = file_stamp(&opened).map_err(|error| map_io_error(&error))?;
     Ok(stamp_version(&stamp))
 }
 
 pub(crate) fn execute_create(
     root_path: &Path,
-    request: &CreateFileRequest,
+    request: CreateFileRequest,
     cancel: &CancellationToken,
 ) -> std::result::Result<FileMutationReceipt, FilesMutationError> {
-    validate_create_request(request)?;
-    let segments = validate_workspace_relative_path(&request.path, false)?;
-    let (leaf, parent_segments) = segments.split_last().ok_or_else(|| FilesMutationError::Invalid {
-        message: "workspace path must not be empty".into(),
-    })?;
+    validate_create_request(&request)?;
+    let (parent_segments, leaf) = entry_parts(&request.path);
     let content = match &request.content_base64 {
         Some(encoded) => decode_bounded_base64(encoded)?,
         None => Vec::new(),
     };
     let root = open_workspace_root(root_path)?;
-    let parent = descend_parent_dir(&root, parent_segments, request.create_parents, cancel)?;
+    let parent = descend_parent_dir(root, parent_segments, request.create_parents, cancel)?;
     match parent.child_kind(Path::new(leaf)) {
         Ok(EntryKind::Link) => return Err(FilesMutationError::SymlinkRejected),
         Ok(_) => return Err(FilesMutationError::AlreadyExists),
@@ -485,15 +478,14 @@ pub(crate) fn execute_create(
             if cancel.is_cancelled() {
                 return Err(FilesMutationError::Cancelled);
             }
-            let _created = create_directory_no_follow(&parent, OsStr::new(leaf)).map_err(|err| {
-                match err {
+            let _created =
+                create_directory_no_follow(&parent, OsStr::new(leaf)).map_err(|err| match err {
                     DirectoryCreationError::NotCreated(io_err)
                     | DirectoryCreationError::Created(io_err) => map_io_error(&io_err),
-                }
-            })?;
+                })?;
             parent.sync_all().map_err(|error| map_io_error(&error))?;
             Ok(FileMutationReceipt {
-                path: request.path.clone(),
+                path: request.path,
                 kind: CreateEntryKind::Directory,
                 version: None,
                 bytes: 0,
@@ -502,7 +494,7 @@ pub(crate) fn execute_create(
         CreateEntryKind::File => {
             let version = stage_and_publish_file(&parent, leaf, &content, false, cancel)?;
             Ok(FileMutationReceipt {
-                path: request.path.clone(),
+                path: request.path,
                 kind: CreateEntryKind::File,
                 version: Some(version),
                 bytes: content.len() as u64,
@@ -513,17 +505,14 @@ pub(crate) fn execute_create(
 
 pub(crate) fn execute_write(
     root_path: &Path,
-    request: &WriteFileRequest,
+    request: WriteFileRequest,
     cancel: &CancellationToken,
 ) -> std::result::Result<FileMutationReceipt, FilesMutationError> {
-    validate_write_request(request)?;
-    let segments = validate_workspace_relative_path(&request.path, false)?;
-    let (leaf, parent_segments) = segments.split_last().ok_or_else(|| FilesMutationError::Invalid {
-        message: "workspace path must not be empty".into(),
-    })?;
+    validate_write_request(&request)?;
+    let (parent_segments, leaf) = entry_parts(&request.path);
     let content = decode_bounded_base64(&request.content_base64)?;
     let root = open_workspace_root(root_path)?;
-    let parent = descend_parent_dir(&root, parent_segments, request.create_parents, cancel)?;
+    let parent = descend_parent_dir(root, parent_segments, request.create_parents, cancel)?;
     match parent.child_kind(Path::new(leaf)) {
         Ok(EntryKind::Link) => return Err(FilesMutationError::SymlinkRejected),
         Ok(EntryKind::Directory | EntryKind::Other) => {
@@ -533,8 +522,9 @@ pub(crate) fn execute_write(
             if let Some(expected) = &request.expected_version {
                 let current_file = open_relative_file_no_follow(&parent, Path::new(leaf))
                     .map_err(|error| map_io_error(&error))?;
-                let current_version =
-                    stamp_version(&file_stamp(&current_file).map_err(|error| map_io_error(&error))?);
+                let current_version = stamp_version(
+                    &file_stamp(&current_file).map_err(|error| map_io_error(&error))?,
+                );
                 if &current_version != expected {
                     return Err(FilesMutationError::VersionMismatch {
                         current_version: Some(current_version),
@@ -553,7 +543,7 @@ pub(crate) fn execute_write(
     }
     let version = stage_and_publish_file(&parent, leaf, &content, true, cancel)?;
     Ok(FileMutationReceipt {
-        path: request.path.clone(),
+        path: request.path,
         kind: CreateEntryKind::File,
         version: Some(version),
         bytes: content.len() as u64,
@@ -562,27 +552,18 @@ pub(crate) fn execute_write(
 
 pub(crate) fn execute_rename(
     root_path: &Path,
-    request: &RenameEntryRequest,
+    request: RenameEntryRequest,
     cancel: &CancellationToken,
 ) -> std::result::Result<RenameEntryReceipt, FilesMutationError> {
-    validate_rename_request(request)?;
-    let from_segments = validate_workspace_relative_path(&request.from, false)?;
-    let to_segments = validate_workspace_relative_path(&request.to, false)?;
-    let (from_leaf, from_parents) =
-        from_segments
-            .split_last()
-            .ok_or_else(|| FilesMutationError::Invalid {
-                message: "rename source path must not be empty".into(),
-            })?;
-    let (to_leaf, to_parents) =
-        to_segments
-            .split_last()
-            .ok_or_else(|| FilesMutationError::Invalid {
-                message: "rename destination path must not be empty".into(),
-            })?;
-
+    validate_rename_request(&request)?;
+    let (from_parents, from_leaf) = entry_parts(&request.from);
+    let (to_parents, to_leaf) = entry_parts(&request.to);
     let root = open_workspace_root(root_path)?;
-    let from_dir = descend_parent_dir(&root, from_parents, false, cancel)?;
+    let other_root = (from_parents != to_parents)
+        .then(|| root.try_clone())
+        .transpose()
+        .map_err(|error| map_io_error(&error))?;
+    let from_dir = descend_parent_dir(root, from_parents, false, cancel)?;
     let src_kind = match from_dir.child_kind(Path::new(from_leaf)) {
         Ok(EntryKind::Link) => return Err(FilesMutationError::SymlinkRejected),
         Ok(EntryKind::File) => EntryKind::File,
@@ -594,7 +575,10 @@ pub(crate) fn execute_rename(
         }
         Err(error) => return Err(map_io_error(&error)),
     };
-    let to_dir = descend_parent_dir(&root, to_parents, false, cancel)?;
+    let destination = other_root
+        .map(|dir| descend_parent_dir(dir, to_parents, false, cancel))
+        .transpose()?;
+    let to_dir = destination.as_ref().unwrap_or(&from_dir);
     match to_dir.child_kind(Path::new(to_leaf)) {
         Ok(EntryKind::Link) => return Err(FilesMutationError::SymlinkRejected),
         Ok(_) if !request.replace => return Err(FilesMutationError::AlreadyExists),
@@ -615,18 +599,18 @@ pub(crate) fn execute_rename(
     from_dir
         .move_workspace_child(
             Path::new(from_leaf),
-            &to_dir,
+            to_dir,
             Path::new(to_leaf),
             src_kind,
             request.replace,
         )
         .map_err(|error| map_io_error(&error))?;
     from_dir.sync_all().map_err(|error| map_io_error(&error))?;
-    if from_parents != to_parents {
+    if destination.is_some() {
         to_dir.sync_all().map_err(|error| map_io_error(&error))?;
     }
     let (kind, version) = if src_kind == EntryKind::File {
-        let opened = open_relative_file_no_follow(&to_dir, Path::new(to_leaf))
+        let opened = open_relative_file_no_follow(to_dir, Path::new(to_leaf))
             .map_err(|error| map_io_error(&error))?;
         let stamp = file_stamp(&opened).map_err(|error| map_io_error(&error))?;
         (CreateEntryKind::File, Some(stamp_version(&stamp)))
@@ -634,8 +618,8 @@ pub(crate) fn execute_rename(
         (CreateEntryKind::Directory, None)
     };
     Ok(RenameEntryReceipt {
-        from: request.from.clone(),
-        to: request.to.clone(),
+        from: request.from,
+        to: request.to,
         kind,
         version,
     })
@@ -643,16 +627,13 @@ pub(crate) fn execute_rename(
 
 pub(crate) fn execute_delete(
     root_path: &Path,
-    request: &DeleteEntryRequest,
+    request: DeleteEntryRequest,
     cancel: &CancellationToken,
 ) -> std::result::Result<DeleteEntryReceipt, FilesMutationError> {
-    validate_delete_request(request)?;
-    let segments = validate_workspace_relative_path(&request.path, false)?;
-    let (leaf, parent_segments) = segments.split_last().ok_or_else(|| FilesMutationError::Invalid {
-        message: "delete path must not be empty".into(),
-    })?;
+    validate_delete_request(&request)?;
+    let (parent_segments, leaf) = entry_parts(&request.path);
     let root = open_workspace_root(root_path)?;
-    let parent = descend_parent_dir(&root, parent_segments, false, cancel)?;
+    let parent = descend_parent_dir(root, parent_segments, false, cancel)?;
     if cancel.is_cancelled() {
         return Err(FilesMutationError::Cancelled);
     }
@@ -671,9 +652,7 @@ pub(crate) fn execute_delete(
                 #[cfg(windows)]
                 remove_child_tree_no_follow(&parent, OsStr::new(leaf))
                     .map_err(|error| map_io_error(&error))?;
-                return Ok(DeleteEntryReceipt {
-                    path: request.path.clone(),
-                });
+                return Ok(DeleteEntryReceipt { path: request.path });
             }
             parent
                 .remove_empty_directory(Path::new(leaf))
@@ -687,7 +666,5 @@ pub(crate) fn execute_delete(
         Err(error) => return Err(map_io_error(&error)),
     }
     parent.sync_all().map_err(|error| map_io_error(&error))?;
-    Ok(DeleteEntryReceipt {
-        path: request.path.clone(),
-    })
+    Ok(DeleteEntryReceipt { path: request.path })
 }

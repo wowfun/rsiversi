@@ -1,14 +1,12 @@
 use crate::display_read::{DisplayHandler, DisplayKind};
 use crate::mutations::{
-    CreateFileRequest, DeleteEntryRequest, FilesMutationError, RenameEntryRequest,
-    SessionFilesMutationError, WriteFileRequest, execute_create, execute_delete, execute_rename,
-    execute_write, validate_create_request, validate_delete_request, validate_rename_request,
-    validate_write_request,
+    FileMutationReceipt, FilesMutationError, SessionFilesMutationError, execute_create,
+    execute_delete, execute_rename, execute_write,
 };
 use crate::wire::{self, FilesOperation, Input, Reply, Request};
 use crate::workspace_watch::{
-    MAXIMUM_WATCH_QUEUE_EVENTS, WatchEventKind, WatchFileEvent, WatchFilesFrame,
-    WatchFilesRequest, WatchHub, diff_snapshots, scan_watched_snapshot, validate_watch_request,
+    WatchEventKind, WatchFileEvent, WatchFilesFrame, WatchFilesRequest, WatchHub,
+    validate_watch_request,
 };
 use crate::{
     SessionFilesError,
@@ -28,12 +26,7 @@ use rsi_files_protocol::{FilesBinding, FilesCaller, FilesError};
 use rsi_sandbox::SandboxMode;
 use rsi_session_protocol::{SessionError, SessionReads};
 use serde::{Serialize, de::DeserializeOwned};
-use std::{
-    future::Future,
-    path::PathBuf,
-    sync::{Arc, atomic::Ordering},
-    time::Duration,
-};
+use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const MAXIMUM_MUTATION_JOBS: usize = 4;
@@ -214,41 +207,47 @@ fn map_access_error(error: SessionFilesError) -> SessionFilesMutationError {
     }
 }
 
-fn finite_mutation<I, O, V, F, N>(
+fn changed(receipt: &FileMutationReceipt) -> [WatchFileEvent; 1] {
+    [WatchFileEvent {
+        path: receipt.path.clone(),
+        kind: WatchEventKind::Changed,
+        version: receipt.version.clone(),
+    }]
+}
+
+fn finite_mutation<I, O, F, N, const CHANGES: usize>(
     services: Services,
-    validate: V,
     work: F,
     notify: N,
 ) -> Arc<dyn ApiHandler>
 where
-    I: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
-    O: Clone + Serialize + Send + 'static,
-    V: Fn(&I) -> std::result::Result<(), FilesMutationError> + Clone + Send + Sync + 'static,
-    F: Fn(&std::path::Path, &I, &CancellationToken) -> std::result::Result<O, FilesMutationError>
+    I: DeserializeOwned + Send + 'static,
+    O: Serialize + Send + 'static,
+    F: Fn(&std::path::Path, I, &CancellationToken) -> std::result::Result<O, FilesMutationError>
         + Clone
         + Send
         + Sync
         + 'static,
-    N: Fn(&O) -> Vec<WatchFileEvent> + Clone + Send + Sync + 'static,
+    N: Fn(&O) -> [WatchFileEvent; CHANGES] + Clone + Send + Sync + 'static,
 {
     json_handler(move |context, request: Request<I>| {
         let services = services.clone();
-        let validate = validate.clone();
         let work = work.clone();
         let notify = notify.clone();
         async move {
-            let scratch = services
-                .scratch
-                .clone()
-                .acquire_many_owned(u32::try_from(SCRATCH_BYTES).expect("bounded Files scratch"))
-                .await
-                .map_err(|_| ApiError::ShuttingDown)?;
             let revoked = match &context.origin {
                 CallOrigin::Device(device) => device.revoked.clone(),
                 CallOrigin::Local => CancellationToken::new(),
             };
             let operation = async {
-                validate(&request.input)?;
+                let scratch = services
+                    .scratch
+                    .clone()
+                    .acquire_many_owned(
+                        u32::try_from(SCRATCH_BYTES).expect("bounded Files scratch"),
+                    )
+                    .await
+                    .map_err(|_| ApiError::ShuttingDown)?;
                 let (lease, execution, _binding) = services
                     .access(&context.origin, &request.target)
                     .await
@@ -259,41 +258,35 @@ where
                 if *execution.binding().location() != ExecutionLocation::Local {
                     return Err(FilesMutationError::UnsupportedTarget.into());
                 }
-                let _job = services
+                let job = services
                     .mutation_jobs
                     .clone()
                     .acquire_owned()
                     .await
-                    .map_err(|_| SessionFilesMutationError::Mutation(FilesMutationError::Cancelled))?;
+                    .map_err(|_| {
+                        SessionFilesMutationError::Mutation(FilesMutationError::Cancelled)
+                    })?;
                 let root_path = PathBuf::from(lease.header().canonical_cwd());
-                let canonical_cwd = lease.header().canonical_cwd().to_owned();
                 let cancellation = context.retiring.child_token();
                 let _on_drop = cancellation.clone().drop_guard();
-                let input = request.input.clone();
-                let worker_cancel = cancellation.clone();
-                let work_fn = work.clone();
-                let mut blocking = tokio::task::spawn_blocking(move || {
-                    work_fn(&root_path, &input, &worker_cancel)
+                let blocking = tokio::task::spawn_blocking(move || {
+                    let _job = job;
+                    work(&root_path, request.input, &cancellation)
                 });
                 let result = tokio::select! {
                     biased;
-                    () = revoked.cancelled() => {
-                        cancellation.cancel();
-                        return Err(SessionFilesMutationError::Api(ApiError::Unauthorized));
-                    }
-                    () = lease.fence().retired() => {
-                        cancellation.cancel();
-                        return Err(FilesMutationError::Cancelled.into());
-                    }
-                    joined = &mut blocking => {
-                        joined.map_err(|_| FilesMutationError::OutcomeUnknown)??
-                    }
+                    () = lease.fence().retired() => return Err(FilesMutationError::Cancelled.into()),
+                    joined = blocking => joined.map_err(|_| FilesMutationError::OutcomeUnknown)??,
                 };
-                let events = notify(&result);
-                services.watch_hub.notify_local(&canonical_cwd, &events);
-                Ok::<_, SessionFilesMutationError>(Reply {
-                    request,
-                    body: result,
+                services
+                    .watch_hub
+                    .notify_local(lease.header().canonical_cwd(), || notify(&result));
+                Ok::<_, SessionFilesMutationError>(Admitted {
+                    value: wire::MutationReply {
+                        target: request.target,
+                        body: result,
+                    },
+                    _scratch: scratch,
                 })
             };
             tokio::select! {
@@ -301,7 +294,7 @@ where
                 () = revoked.cancelled() => Err(ApiError::Unauthorized),
                 () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
                 value = operation => match value {
-                    Ok(value) => Ok(Ok(Admitted { value, _scratch: scratch })),
+                    Ok(value) => Ok(Ok(value)),
                     Err(SessionFilesMutationError::Mutation(error)) => Ok(Err(error)),
                     Err(SessionFilesMutationError::Api(error)) => Err(error),
                 },
@@ -356,179 +349,70 @@ impl ApiHandler for WatchHandler {
             ));
         }
 
-        let canonical_cwd = lease.header().canonical_cwd().to_owned();
-        let watch_path = request.input.path.clone();
         let mut registration = self
             .0
             .watch_hub
-            .subscribe(&canonical_cwd, watch_path.clone());
-
-        let initial = {
-            let root = PathBuf::from(&canonical_cwd);
-            let wp = watch_path.clone();
-            let _job = self
-                .0
-                .mutation_jobs
+            .subscribe(lease.header().canonical_cwd(), request.input.path);
+        let jobs = self.0.mutation_jobs.clone();
+        let retiring = context.retiring.clone();
+        let fence = lease.fence().clone();
+        let initial = async {
+            let job = jobs
                 .clone()
                 .acquire_owned()
                 .await
                 .map_err(|_| ApiError::ShuttingDown)?;
-            match tokio::task::spawn_blocking(move || scan_watched_snapshot(&root, &wp))
+            match registration
+                .scan(job)
                 .await
                 .map_err(|_| ApiError::Backend("workspace watch scan task panicked".into()))?
             {
-                Ok(snapshot) => snapshot,
-                Err(err) => return Err(ApiError::Domain(budget.encode(&err, maximum)?)),
+                Ok(snapshot) => Ok(snapshot),
+                Err(err) => Err(ApiError::Domain(budget.encode(&err, maximum)?)),
             }
         };
-
-        let jobs = self.0.mutation_jobs.clone();
-        let retiring = context.retiring.clone();
-        let fence = lease.fence().clone();
+        let mut baseline = tokio::select! {
+            biased;
+            () = revoked.cancelled() => return Err(ApiError::Unauthorized),
+            () = fence.retired() => return Err(ApiError::ShuttingDown),
+            () = retiring.cancelled() => return Err(ApiError::ShuttingDown),
+            result = initial => result?,
+        };
         Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
             let _lease = lease;
             let _execution = execution;
-            let mut prev_entries = initial.entries;
-            let ready = WatchFilesFrame::Ready {
-                path: watch_path.clone(),
-                version: initial.target_version,
-            };
-            yield ApiMessage {
-                json: budget.encode(&ready, maximum)?,
-                binary: None,
-            };
-            if initial.truncated {
-                let overflow_frame = WatchFilesFrame::Changes {
-                    events: Vec::new(),
-                    rescan_required: true,
+            let mut ticks = tokio::time::interval(WATCH_SCAN_INTERVAL);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticks.tick().await;
+            let mut ready = Some(registration.ready(&baseline));
+            let mut incomplete = baseline.truncated;
+            loop {
+                let next = async {
+                    if let Some(frame) = ready.take() { return Some(frame); }
+                    if std::mem::take(&mut incomplete) { return Some(WatchFilesFrame::rescan()); }
+                    registration.changes(&mut baseline, &jobs, &mut ticks).await
                 };
+                let frame = tokio::select! {
+                    biased;
+                    () = revoked.cancelled() => break,
+                    () = fence.retired() => break,
+                    () = retiring.cancelled() => break,
+                    frame = next => frame,
+                };
+                let Some(frame) = frame else { break };
                 yield ApiMessage {
-                    json: budget.encode(&overflow_frame, maximum)?,
+                    json: match budget.encode(&frame, maximum) {
+                        Err(ApiError::Invalid(_)) if matches!(frame, WatchFilesFrame::Changes { .. }) =>
+                            budget.encode(&WatchFilesFrame::rescan(), maximum)?,
+                        result => result?,
+                    },
                     binary: None,
                 };
-            }
-            let mut interval = tokio::time::interval(WATCH_SCAN_INTERVAL);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            interval.tick().await;
-
-            loop {
-                tokio::select! {
-                    biased;
-                    () = revoked.cancelled() => {
-                        break;
-                    }
-                    () = fence.retired() => {
-                        break;
-                    }
-                    () = retiring.cancelled() => {
-                        break;
-                    }
-                    () = registration.overflow_notify.notified() => {
-                        let mut events = Vec::new();
-                        while events.len() < MAXIMUM_WATCH_QUEUE_EVENTS {
-                            match registration.rx.try_recv() {
-                                Ok(ev) => {
-                                    apply_event_to_snapshot(&mut prev_entries, &ev);
-                                    events.push(ev);
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        let rescan_required = registration.overflowed.swap(false, Ordering::AcqRel);
-                        if !events.is_empty() || rescan_required {
-                            let frame = WatchFilesFrame::Changes {
-                                events,
-                                rescan_required,
-                            };
-                            yield ApiMessage {
-                                json: budget.encode(&frame, maximum)?,
-                                binary: None,
-                            };
-                        }
-                    }
-                    maybe_event = registration.rx.recv() => {
-                        let Some(first) = maybe_event else {
-                            break;
-                        };
-                        let mut events = Vec::with_capacity(8);
-                        apply_event_to_snapshot(&mut prev_entries, &first);
-                        events.push(first);
-                        while events.len() < MAXIMUM_WATCH_QUEUE_EVENTS {
-                            match registration.rx.try_recv() {
-                                Ok(ev) => {
-                                    apply_event_to_snapshot(&mut prev_entries, &ev);
-                                    events.push(ev);
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                        let rescan_required = registration.overflowed.swap(false, Ordering::AcqRel);
-                        let frame = WatchFilesFrame::Changes {
-                            events,
-                            rescan_required,
-                        };
-                        yield ApiMessage {
-                            json: budget.encode(&frame, maximum)?,
-                            binary: None,
-                        };
-                    }
-                    _ = interval.tick() => {
-                        let Ok(_permit) = jobs.clone().try_acquire_owned() else {
-                            continue;
-                        };
-                        let root = PathBuf::from(&canonical_cwd);
-                        let wp = watch_path.clone();
-                        let scanned = tokio::task::spawn_blocking(move || scan_watched_snapshot(&root, &wp)).await;
-                        let Ok(Ok(next)) = scanned else {
-                            let frame = WatchFilesFrame::Changes {
-                                events: Vec::new(),
-                                rescan_required: true,
-                            };
-                            yield ApiMessage {
-                                json: budget.encode(&frame, maximum)?,
-                                binary: None,
-                            };
-                            continue;
-                        };
-                        let (events, diff_overflow) = diff_snapshots(&prev_entries, &next.entries);
-                        prev_entries = next.entries;
-                        let hub_overflow = registration.overflowed.swap(false, Ordering::AcqRel);
-                        let rescan_required = diff_overflow || next.truncated || hub_overflow;
-                        if !events.is_empty() || rescan_required {
-                            let frame = WatchFilesFrame::Changes {
-                                events,
-                                rescan_required,
-                            };
-                            yield ApiMessage {
-                                json: budget.encode(&frame, maximum)?,
-                                binary: None,
-                            };
-                        }
-                    }
-                }
             }
         })))
     }
 }
 
-fn apply_event_to_snapshot(
-    entries: &mut std::collections::BTreeMap<String, String>,
-    event: &WatchFileEvent,
-) {
-    match event.kind {
-        WatchEventKind::Changed => {
-            entries.insert(
-                event.path.clone(),
-                event.version.clone().unwrap_or_else(|| "dir".into()),
-            );
-        }
-        WatchEventKind::Removed => {
-            entries.remove(&event.path);
-            let prefix = format!("{}/", event.path);
-            entries.retain(|key, _| !key.starts_with(&prefix));
-        }
-    }
-}
 fn finite_workspace_query<I, O, F, Fut>(services: Services, call: F) -> Arc<dyn ApiHandler>
 where
     I: Input + Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
@@ -746,70 +630,38 @@ impl SessionFilesApi {
             ),
             (
                 FilesOperation::Create,
-                finite_mutation(
-                    services.clone(),
-                    validate_create_request,
-                    |root, req: &CreateFileRequest, cancel| execute_create(root, req, cancel),
-                    |receipt| {
-                        vec![WatchFileEvent {
-                            path: receipt.path.clone(),
-                            kind: WatchEventKind::Changed,
-                            version: receipt.version.clone(),
-                        }]
-                    },
-                ),
+                finite_mutation(services.clone(), execute_create, changed),
             ),
             (
                 FilesOperation::Write,
-                finite_mutation(
-                    services.clone(),
-                    validate_write_request,
-                    |root, req: &WriteFileRequest, cancel| execute_write(root, req, cancel),
-                    |receipt| {
-                        vec![WatchFileEvent {
-                            path: receipt.path.clone(),
-                            kind: WatchEventKind::Changed,
-                            version: receipt.version.clone(),
-                        }]
-                    },
-                ),
+                finite_mutation(services.clone(), execute_write, changed),
             ),
             (
                 FilesOperation::Rename,
-                finite_mutation(
-                    services.clone(),
-                    validate_rename_request,
-                    |root, req: &RenameEntryRequest, cancel| execute_rename(root, req, cancel),
-                    |receipt| {
-                        vec![
-                            WatchFileEvent {
-                                path: receipt.from.clone(),
-                                kind: WatchEventKind::Removed,
-                                version: None,
-                            },
-                            WatchFileEvent {
-                                path: receipt.to.clone(),
-                                kind: WatchEventKind::Changed,
-                                version: receipt.version.clone(),
-                            },
-                        ]
-                    },
-                ),
+                finite_mutation(services.clone(), execute_rename, |receipt| {
+                    [
+                        WatchFileEvent {
+                            path: receipt.from.clone(),
+                            kind: WatchEventKind::Removed,
+                            version: None,
+                        },
+                        WatchFileEvent {
+                            path: receipt.to.clone(),
+                            kind: WatchEventKind::Changed,
+                            version: receipt.version.clone(),
+                        },
+                    ]
+                }),
             ),
             (
                 FilesOperation::Delete,
-                finite_mutation(
-                    services.clone(),
-                    validate_delete_request,
-                    |root, req: &DeleteEntryRequest, cancel| execute_delete(root, req, cancel),
-                    |receipt| {
-                        vec![WatchFileEvent {
-                            path: receipt.path.clone(),
-                            kind: WatchEventKind::Removed,
-                            version: None,
-                        }]
-                    },
-                ),
+                finite_mutation(services.clone(), execute_delete, |receipt| {
+                    [WatchFileEvent {
+                        path: receipt.path.clone(),
+                        kind: WatchEventKind::Removed,
+                        version: None,
+                    }]
+                }),
             ),
             (
                 FilesOperation::Watch,

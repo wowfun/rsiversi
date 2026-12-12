@@ -68,6 +68,8 @@ try {
   await cards.getByRole('button', {name:/Handoff notes/}).press('Enter');
   const viewer = page.locator('.rsi-file-viewer');
   await viewer.frameLocator('iframe').getByText('Edited after shutdown.', {exact:true}).waitFor();
+  await writeFile(notes, 'Updated while open.');
+  await viewer.frameLocator('iframe').getByText('Updated while open.', {exact:true}).waitFor();
   await cards.getByRole('button', {name:/Review diagram/}).click();
   const image = viewer.frameLocator('iframe').locator('img').first();
   await image.waitFor();
@@ -88,7 +90,7 @@ try {
   if (live) assert.equal(service.provider.requests.length,0);
   await writeFile(join(report,'result.json'), JSON.stringify({ok:true,browser:browser.version(),declared,
     ...(live && {model:fixture.model,mock_requests:service.provider.requests.length}),
-    changedTextAfterRestart:true,workspaceImageWidth:8,missingFileReported:true,sha256:await paired.sha256()},null,2));
+    changedTextAfterRestart:true,externalEditWhileOpen:true,workspaceImageWidth:8,missingFileReported:true,sha256:await paired.sha256()},null,2));
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error),errors:[]});
   throw error;

@@ -5,7 +5,7 @@ import {
   type BoundedPreviewTask,
 } from "../kernel/dockkit.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
+import { MuxCallError } from "../kernel/mux-client.ts";
 import { createFileTypeIcon } from "../primitives/file-type-icon.ts";
 import { createVirtualList, type VirtualListController } from "../primitives/virtual-list.ts";
 import {
@@ -15,15 +15,9 @@ import {
   type FileActionItem,
 } from "../features/files/file-actions.ts";
 import { workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
-import { createFileTransferManager, type FileTransferManager } from "../features/files/file-drag.ts";
-import {
-  completeWorkspacePaths,
-  DIRECTORY_PICKER_API,
-  FILES_API,
-  type WorkspaceDeleteResult,
-  type WorkspaceFileMutationReceipt,
-  type WorkspaceFileWatchEvent,
-} from "../models/session-store.ts";
+import type { FileTransferManager } from "../features/files/file-drag.ts";
+import { DIRECTORY_PICKER_API, type WorkbenchController } from "../models/session-store.ts";
+import { completeWorkspacePaths, FILES_API, workspaceFiles } from "../models/workspace-files.ts";
 import { mountOpenInAppButton, type OpenInAppControl } from "../features/open-in-app/open-in-app.ts";
 
 export interface WorkspaceFileSelection {
@@ -52,26 +46,6 @@ interface TreePage {
   truncated: boolean;
 }
 
-export interface WorkspaceFilesMutationHost {
-  readonly canMutate: () => { allowed: boolean; reasonKey?: string };
-  readonly createEntry: (
-    path: string,
-    kind: "file" | "directory",
-    createParents?: boolean,
-  ) => Promise<WorkspaceFileMutationReceipt | null>;
-  readonly renameEntry: (
-    from: string,
-    to: string,
-    replace?: boolean,
-  ) => Promise<{ from: string; to: string; kind: "file" | "directory"; version: string | null } | null>;
-  readonly deleteEntry: (path: string, recursive?: boolean) => Promise<WorkspaceDeleteResult>;
-  readonly watchFiles?: (
-    path: string,
-    onChanges: (events: WorkspaceFileWatchEvent[], rescanRequired: boolean) => void,
-  ) => () => void;
-  readonly transfers?: FileTransferManager;
-}
-
 const BINARY_PREVIEW_FORMATS = new Set(["csv", "tsv", "xls", "xlsx", "docx", "pptx", "pdf"]);
 const SHEET_WORKER_FORMATS = new Set(["csv", "tsv", "xls"]);
 
@@ -85,25 +59,24 @@ function parentDirOf(relPath: string): string {
   return idx >= 0 ? relPath.slice(0, idx) : "";
 }
 
-function joinRelPath(parent: string, leaf: string): string {
-  const cleanLeaf = leaf.trim().replace(/^\/+/, "");
-  if (!parent) return cleanLeaf;
-  return `${parent.replace(/\/+$/, "")}/${cleanLeaf}`;
-}
-
 export function mountWorkspaceFiles(
   content: HTMLElement,
   closeInspector: HTMLButtonElement,
-  mux: MuxClient,
+  controller: WorkbenchController,
   target: string,
-  host?: WorkspaceFilesMutationHost,
+  transfers: FileTransferManager,
   initialFile?: WorkspaceFileSelection,
 ) {
   const doc = content.ownerDocument;
   const lifetime = new AbortController();
   const contextMenu = createFileContextMenu(doc);
-  const ownedTransfers = host?.transfers ? null : createFileTransferManager();
-  const transfers = host?.transfers ?? ownedTransfers!;
+  const {mux} = controller;
+  const files = workspaceFiles(mux, target);
+
+  function mutationBlock() {
+    if (!controller.localSessionWorkspace) return "files.sshMutationUnsupported";
+    if (controller.store.getSnapshot().sandboxMode === "read-only") return "files.readOnlyMutation";
+  }
 
   const tree = doc.createElement("nav");
   tree.id = "rsi-file-navigator";
@@ -180,6 +153,7 @@ export function mountWorkspaceFiles(
   }
   let localWorkspaceRoot: string | null = null;
   let watchRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopWatch: (() => void) | undefined;
   const viewerPool = createViewerLruPool<string, CachedPreview>(2);
   const transferredPoolKeys = new Set<string>();
   const directoryLists: VirtualListController<TreeEntry, "tree">[] = [];
@@ -289,7 +263,10 @@ export function mountWorkspaceFiles(
   ensureWarmFrame();
 
   function showNavigator(show: boolean) {
-    if (show && !reloaders.has("")) directory(browse, "");
+    if (show && !reloaders.has("")) {
+      watch("");
+      directory(browse, "");
+    }
     tree.hidden = !show;
     toggle.setAttribute("aria-expanded", String(show));
     layout.classList.toggle("is-browsing", show);
@@ -363,26 +340,14 @@ export function mountWorkspaceFiles(
     });
     inlinePrompt.onsubmit = async event => {
       event.preventDefault();
-      if (!host) return;
       confirmBtn.disabled = true;
       showActionStatus("");
       try {
-        const res = await host.deleteEntry(relPath, isDirectory);
+        await files.deleteEntry(relPath, isDirectory);
         closeInlinePrompt();
-        if (res.ok) {
-          viewerPool.delete(pathKey);
-          if (selected?.path === pathKey) {
-            closePreviewPane();
-          }
-          await refreshDirectories(new Set([parentDirOf(relPath)]));
-        } else if (res.outcomeUnknown) {
-          showActionStatus(t("files.deleteUnknown"));
-          await refreshAllDirectories();
-        } else {
-          showActionStatus(
-            `${t("files.actionFailed")} ${res.errorCode ?? ""}`.trim(),
-          );
-        }
+        viewerPool.delete(pathKey);
+        if (selected?.path === pathKey) closePreviewPane();
+        await refreshDirectories(new Set([parentDirOf(relPath)]));
       } catch (error) {
         closeInlinePrompt();
         const isUnknown =
@@ -435,7 +400,7 @@ export function mountWorkspaceFiles(
 
   function buildActionsForEntry(entry: TreeEntry): FileActionItem[] {
     const items: FileActionItem[] = [];
-    const mutPolicy = host?.canMutate() ?? { allowed: false, reasonKey: "files.readOnlyMutation" };
+    const blocked = Boolean(mutationBlock());
 
     if (entry.kind === "file") {
       items.push({
@@ -468,46 +433,20 @@ export function mountWorkspaceFiles(
     }
 
     const path = workspacePathText(entry.path);
-    if (host && path !== null) {
+    if (path !== null) {
       const parent = entry.kind === "directory" ? path : parentDirOf(path);
-      items.push({
-        id: "new-file",
-        label: t("files.newFile"),
-        disabled: !mutPolicy.allowed,
-        onSelect: () => {
-          showNavigator(true);
-          openInlinePrompt(
-            t("files.namePrompt"),
-            parent ? `${parent}/` : "",
-            t("files.newFile"),
-            async value => {
-              await host.createEntry(joinRelPath("", value), "file", true);
-              await refreshDirectories(new Set(["", parent, parentDirOf(value)]));
-            },
-          );
-        },
-      });
-      items.push({
-        id: "new-folder",
-        label: t("files.newFolder"),
-        disabled: !mutPolicy.allowed,
-        onSelect: () => {
-          showNavigator(true);
-          openInlinePrompt(
-            t("files.namePrompt"),
-            parent ? `${parent}/` : "",
-            t("files.newFolder"),
-            async value => {
-              await host.createEntry(joinRelPath("", value), "directory", true);
-              await refreshDirectories(new Set(["", parent, parentDirOf(value)]));
-            },
-          );
-        },
-      });
+      for (const kind of ["file", "directory"] as const) {
+        items.push({
+          id: kind === "file" ? "new-file" : "new-folder",
+          label: t(kind === "file" ? "files.newFile" : "files.newFolder"),
+          disabled: blocked,
+          onSelect: () => promptCreate(kind, parent),
+        });
+      }
       items.push({
         id: "rename",
         label: t("files.rename"),
-        disabled: !mutPolicy.allowed,
+        disabled: blocked,
         onSelect: () => {
           showNavigator(true);
           openInlinePrompt(
@@ -515,7 +454,7 @@ export function mountWorkspaceFiles(
             path,
             t("files.rename"),
             async value => {
-              await host.renameEntry(path, value, false);
+              await files.renameEntry(path, value);
               viewerPool.delete(entry.path);
               if (selected?.path === entry.path) closePreviewPane();
               await refreshDirectories(new Set(["", parent, parentDirOf(value)]));
@@ -526,7 +465,7 @@ export function mountWorkspaceFiles(
       items.push({
         id: "delete",
         label: t("files.delete"),
-        disabled: !mutPolicy.allowed,
+        disabled: blocked,
         danger: true,
         onSelect: () => {
           showNavigator(true);
@@ -537,31 +476,27 @@ export function mountWorkspaceFiles(
     return items;
   }
 
-  function triggerToolbarCreate(kind: "file" | "directory") {
-    if (!host) return;
-    const policy = host.canMutate();
-    if (!policy.allowed) {
-      showActionStatus(t(policy.reasonKey ?? "files.readOnlyMutation"));
+  function promptCreate(kind: "file" | "directory", parent = "") {
+    const reason = mutationBlock();
+    if (reason) {
+      showActionStatus(t(reason));
       return;
     }
+    showNavigator(true);
     showActionStatus("");
     openInlinePrompt(
       t("files.namePrompt"),
-      "",
+      parent ? parent + "/" : "",
       t(kind === "file" ? "files.newFile" : "files.newFolder"),
       async value => {
-        await host.createEntry(joinRelPath("", value), kind, true);
-        await refreshDirectories(new Set(["", parentDirOf(value)]));
+        await files.createEntry(value, kind, {createParents: true});
+        await refreshDirectories(new Set([parent, parentDirOf(value)]));
       },
     );
   }
 
-  newFileBtn.addEventListener("click", () => triggerToolbarCreate("file"));
-  newFolderBtn.addEventListener("click", () => triggerToolbarCreate("directory"));
-  if (!host) {
-    newFileBtn.hidden = true;
-    newFolderBtn.hidden = true;
-  }
+  newFileBtn.addEventListener("click", () => promptCreate("file"));
+  newFolderBtn.addEventListener("click", () => promptCreate("directory"));
 
   previewActionsBtn.addEventListener("click", () => {
     if (!selected) return;
@@ -741,6 +676,7 @@ export function mountWorkspaceFiles(
       viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
     const needsReveal = !replacing || viewerWasHidden;
     const sameFile = selected?.path === file.path;
+    if (!sameFile && !reloaders.has("")) watch(workspacePathText(file.path) ?? "");
     selected?.button?.removeAttribute("aria-current");
     selected = file;
     if (!file.button) activePreview = undefined;
@@ -1029,53 +965,48 @@ export function mountWorkspaceFiles(
     showNavigator(false);
     void open(initialFile);
   } else {
-    directory(browse, "");
+    showNavigator(true);
   }
 
-  // Start bounded live workspace watch for local sessions.
-  let stopWatch: (() => void) | undefined;
-  if (host?.watchFiles) {
+  function watch(path: string) {
+    if (!controller.localSessionWorkspace) return;
+    stopWatch?.();
+    clearTimeout(watchRefreshTimer);
+    watchRefreshTimer = undefined;
     let pendingFullRescan = false;
-    let dirtyDirs = new Set<string>();
-    let dirtyPaths = new Set<string>();
+    const dirtyDirs = new Set<string>();
+    const dirtyPaths = new Set<string>();
     const flushWatch = () => {
       watchRefreshTimer = undefined;
       if (lifetime.signal.aborted) return;
-      const full = pendingFullRescan;
-      pendingFullRescan = false;
-      const dirs = dirtyDirs;
-      const paths = dirtyPaths;
-      dirtyDirs = new Set();
-      dirtyPaths = new Set();
-      if (full) {
+      if (pendingFullRescan) {
         viewerPool.clear();
         void refreshAllDirectories();
-        if (selected && !viewer.hidden) {
-          void open(selected, true);
-        }
-        return;
+      } else {
+        for (const p of dirtyPaths) viewerPool.delete(p);
+        if (dirtyDirs.size > 0) void refreshDirectories(dirtyDirs);
       }
-      for (const p of paths) viewerPool.delete(p);
-      if (dirs.size > 0) void refreshDirectories(dirs);
-      if (selected && !viewer.hidden && paths.has(selected.path)) {
+      if (selected && !viewer.hidden && (pendingFullRescan || dirtyPaths.has(selected.path))) {
         void open(selected, true);
       }
+      pendingFullRescan = false;
+      dirtyDirs.clear();
+      dirtyPaths.clear();
     };
-    stopWatch = host.watchFiles("", (events, rescanRequired) => {
+    stopWatch = files.watch(path, {onChanges(events, rescanRequired) {
       if (lifetime.signal.aborted) return;
       if (rescanRequired) {
         pendingFullRescan = true;
-      } else {
+      } else if (!pendingFullRescan) {
         for (const ev of events) {
-          dirtyPaths.add(workspacePathHex(ev.path));
-          dirtyDirs.add(parentDirOf(ev.path));
-          dirtyDirs.add("");
+          dirtyPaths.add(workspacePathHex(path || ev.path));
+          if (!path) dirtyDirs.add(parentDirOf(ev.path));
         }
       }
       if (!watchRefreshTimer) {
         watchRefreshTimer = setTimeout(flushWatch, 120);
       }
-    });
+    }});
   }
 
   let pendingSearch: ReturnType<typeof setTimeout> | undefined;
@@ -1191,7 +1122,6 @@ export function mountWorkspaceFiles(
       lookup?.abort();
       contextMenu.dispose();
       transfers.cancel();
-      ownedTransfers?.dispose();
       openInApp?.dispose();
       openInApp = undefined;
       lifetime.abort();

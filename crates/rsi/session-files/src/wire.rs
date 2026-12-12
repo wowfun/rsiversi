@@ -63,10 +63,10 @@ impl FilesOperation {
             Self::Tree => ("tree", 1),
             Self::Search => ("search", 1),
             Self::CompleteReference => ("complete-reference", 1),
-            Self::Create => ("create", 1),
-            Self::Write => ("write", 1),
-            Self::Rename => ("rename", 1),
-            Self::Delete => ("delete", 1),
+            Self::Create => ("create", 2),
+            Self::Write => ("write", 2),
+            Self::Rename => ("rename", 2),
+            Self::Delete => ("delete", 2),
             Self::Watch => ("watch", 1),
         };
         let (class, effect) = match self {
@@ -115,6 +115,13 @@ pub(super) struct Request<T> {
 #[serde(deny_unknown_fields)]
 pub(super) struct Reply<I, O> {
     pub request: Request<I>,
+    pub body: O,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MutationReply<O> {
+    pub target: SessionId,
     pub body: O,
 }
 

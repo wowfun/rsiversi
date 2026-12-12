@@ -123,40 +123,59 @@ directory applies its own ignore files once, with the last applicable rule winni
 Glob matching compares literal endings directly. Wildcards match the remaining
 prefix under the same slash, Unicode and anchoring rules.
 
-Version-1 workspace mutation and watch operations (`files/create/1`,
-`files/write/1`, `files/rename/1`, `files/delete/1`, and `files/watch/1`) are
+Workspace mutation and watch operations (`files/create/2`,
+`files/write/2`, `files/rename/2`, `files/delete/2`, and `files/watch/1`) are
 registered on the authenticated endpoint only; the private embedded `LocalReads`
 adapter remains strictly read-only. Every operation verifies live `SessionReadLease`
 and `ExecutionLease` grants before filesystem I/O, returns `UnsupportedTarget`
 for non-local (`SSH`) sessions so same-named SSH paths never touch the Host's
 local disk, and terminates immediately if the Session retires or the device is
-revoked:
+revoked.
 
-- `files/create/1` (`Data` / `Mutation`): creates a new workspace-relative
+Workspace mutations return `{target, body}`. The receipt contains the affected
+path (both endpoints for rename), the entry kind and regular-file version
+where applicable, and the byte count for create and write. The payload travels
+once, in the request. Clients check the Session and receipt against their
+operation. A missing or mismatched success receipt leaves the outcome unknown.
+No mutation is automatically replayed after dispatch. An admitted worker
+retains its job slot until the filesystem operation returns, including when
+the caller disconnects.
+
+- `files/create/2` (`Data` / `Mutation`): creates a new workspace-relative
   regular file (`<= 16 MiB`) or directory via handle-relative `rsi-files-native-fs`
   primitives without symlink traversal. Refuses `SandboxMode::ReadOnly` sessions
   with `ReadOnly`, rejects symlink ancestors/targets with `SymlinkRejected`, and
   fails closed with `AlreadyExists` if the destination already exists.
-- `files/write/1` (`Data` / `Mutation`): atomically stages and publishes a
+- `files/write/2` (`Data` / `Mutation`): atomically stages and publishes a
   workspace-relative regular file (`<= 16 MiB`) inside its retained parent
   directory handle, optionally enforcing `expected_version` against the opened
   `FileStamp`-derived opaque version token (`VersionMismatch` if changed).
   It includes the complete native modification and status-change timestamps,
   opened file identity and length.
   Refuses `SandboxMode::ReadOnly` sessions, symlinks, and non-regular targets.
-- `files/rename/1` (`Data` / `Mutation`): atomically moves/renames a
+- `files/rename/2` (`Data` / `Mutation`): atomically moves/renames a
   workspace-relative regular file or directory across retained parent directory
   handles (`move_workspace_child`, default `replace = false`), rejecting
   `SandboxMode::ReadOnly`, symlinks at any source, destination, or ancestor
   component, and directory self/descendant cycles.
-- `files/delete/1` (`Data` / `Mutation`): removes a workspace-relative regular
+- `files/delete/2` (`Data` / `Mutation`): removes a workspace-relative regular
   file or directory (`remove_child` / `remove_empty_directory` /
   `remove_child_tree_no_follow` when `recursive = true`), rejecting
-  `SandboxMode::ReadOnly`, workspace root deletion, and symlink targets. Clients
-  never automatically replay `files/delete/1` on `outcome_unknown` or lost
-  transport receipts.
+  `SandboxMode::ReadOnly`, workspace root deletion, and symlink targets.
 - `files/watch/1` (`Subscription` / `Stream`): emits an initial `Ready` frame
   followed by coalesced `Changes` frames covering in-process mutations and
   handle-confined external filesystem updates under the watched workspace path.
   Event delivery is bounded (`128` queued events, `2,048` scanned entries);
   overflow sets `rescan_required = true` so consumers refresh explicitly.
+  A scan bounds enumeration as it reads entries. It holds directory cursors
+  only for the current descent. A partial scan cannot establish removals.
+  Descendants that disappear or are inaccessible during enumeration are
+  skipped. Removing a watched file's parent invalidates the file, which
+  remains observable if recreated. Local publications respect the same
+  snapshot limit as external changes.
+  A regular-file watch observes just the target. The baseline and successive
+  scans compare opened-file stamps and encode versions only for publication
+  or comparison with a local mutation receipt. A subscriber owns its queue
+  and releases its registration when the stream ends. Queue overflow signals
+  a refresh through the same channel as changes. A change batch that would
+  exceed the response bound also reports a required refresh.

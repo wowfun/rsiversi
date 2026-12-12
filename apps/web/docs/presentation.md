@@ -482,7 +482,10 @@ cache of at most 2 bounded decoded previews (`PREVIEW_DECODE_BOUNDS`) speeds up
 rapid switching between recently inspected files; replacing or closing a preview
 clears the active iframe (`about:blank`), evicting a closed file from the LRU so
 reopening re-reads fresh bytes from the Host, and image previews revoke their
-object URLs on load, error, or unload. Directories exceeding 160 loaded entries
+object URLs on load, error, or unload. A direct file preview watches its file
+without opening a workspace tree. Opening the navigator switches to workspace
+updates. Changes to unrelated files leave the current preview alone.
+Directories exceeding 160 loaded entries
 virtualize their visible rows. A preview can
 show the same directory tree alongside it. The tree retains its expansion and
 scroll position and marks the selected file. On narrow panes the tree covers

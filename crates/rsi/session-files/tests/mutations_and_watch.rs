@@ -13,9 +13,9 @@ use rsi_agent_session_protocol::{
 };
 use rsi_api::ApiRegistry;
 use rsi_api_protocol::{
-    ApiClient, ApiDispatch, ApiError, ApiOutput, AuthenticatedDevice, ByteBudget, CallOrigin,
-    ConnectionDescription, DeviceId, EndpointId, HostEpoch, OperationCatalog, OperationClass,
-    OperationKey, OperationSpec, RetainedBytes,
+    ApiClient, ApiDispatch, ApiError, ApiMessage, ApiOutput, AuthenticatedDevice, ByteBudget,
+    CallOrigin, ConnectionDescription, DeviceId, EndpointId, HostEpoch, OperationCatalog,
+    OperationClass, OperationKey, OperationSpec, RetainedBytes,
 };
 use rsi_execution::{
     ExecutionAdmission, ExecutionLease, ExecutionLocation, ExecutionOperation, ExecutionProvider,
@@ -28,9 +28,7 @@ use rsi_session_files::{
     SessionFilesApi, SessionFilesClient, SessionFilesMutationError, WatchEventKind,
     WatchFilesFrame, WatchFilesRequest, WriteFileRequest,
 };
-use rsi_session_protocol::{
-    SessionError, SessionLifecycle, SessionReadLease, SessionReads,
-};
+use rsi_session_protocol::{SessionError, SessionLifecycle, SessionReadLease, SessionReads};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -67,11 +65,7 @@ struct TestResolver {
 impl TestResolver {
     fn new() -> Self {
         let local_files = Arc::new(LocalFiles::new().expect("local files"));
-        let local = metadata::provider_with_files(
-            ExecutionLocation::Local,
-            local_files.clone(),
-            0,
-        );
+        let local = metadata::provider_with_files(ExecutionLocation::Local, local_files.clone(), 0);
         let ssh = metadata::provider_with_files(
             ExecutionLocation::Ssh {
                 target: ExecutionTargetId::parse("11111111111111111111111111111111").unwrap(),
@@ -264,7 +258,9 @@ impl ApiClient for DirectApiClient {
         operation: &OperationSpec,
         input: RetainedBytes,
     ) -> rsi_api_protocol::Result<ApiOutput> {
-        let invocation = self.dispatch.admit(&operation.call(), self.origin.clone())?;
+        let invocation = self
+            .dispatch
+            .admit(&operation.call(), self.origin.clone())?;
         invocation.invoke(input).await
     }
 }
@@ -297,7 +293,8 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
 
     let (rw_session, _rw_life) = reads.insert("sess-rw", &root, SandboxMode::WorkspaceWrite, false);
     let (ro_session, _ro_life) = reads.insert("sess-ro", &root, SandboxMode::ReadOnly, false);
-    let (ssh_session, _ssh_life) = reads.insert("sess-ssh", &root, SandboxMode::WorkspaceWrite, true);
+    let (ssh_session, _ssh_life) =
+        reads.insert("sess-ssh", &root, SandboxMode::WorkspaceWrite, true);
 
     let client = SessionFilesClient::new(Arc::new(DirectApiClient::new(
         registry.clone(),
@@ -352,7 +349,10 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
             .await
             .unwrap_err(),
     ] {
-        assert_eq!(err, SessionFilesMutationError::Mutation(FilesMutationError::ReadOnly));
+        assert_eq!(
+            err,
+            SessionFilesMutationError::Mutation(FilesMutationError::ReadOnly)
+        );
     }
     assert!(!workspace.path().join("ro.txt").exists());
 
@@ -375,7 +375,12 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
     assert!(!workspace.path().join("ssh-isolated.txt").exists());
     assert!(matches!(
         client
-            .watch_files(ssh_session.clone(), WatchFilesRequest { path: String::new() })
+            .watch_files(
+                ssh_session.clone(),
+                WatchFilesRequest {
+                    path: String::new()
+                }
+            )
             .await,
         Err(SessionFilesMutationError::Mutation(
             FilesMutationError::UnsupportedTarget
@@ -570,6 +575,67 @@ async fn create_write_rename_delete_enforce_sandbox_confinement_and_ssh_isolatio
 }
 
 #[tokio::test]
+async fn published_file_receipts_fit_even_when_the_upload_exceeds_the_response_limit() {
+    let workspace = tempfile::tempdir().unwrap();
+    let registry = Arc::new(ApiRegistry::new(rsi_meta::Execution::native(
+        tokio::runtime::Handle::current(),
+    )));
+    let reads = Arc::new(TestReads::default());
+    let api = SessionFilesApi::register(
+        registry.as_ref(),
+        reads.clone(),
+        Arc::new(TestResolver::new()),
+    )
+    .unwrap();
+    let (session, _life) = reads.insert(
+        "sess-upload",
+        &canonical_root(&workspace),
+        SandboxMode::WorkspaceWrite,
+        false,
+    );
+    let client =
+        SessionFilesClient::new(Arc::new(DirectApiClient::new(registry, CallOrigin::Local)));
+    let path = "uploaded.bin";
+    let original = vec![42; 64 * 1024];
+    let created = client
+        .create_entry(
+            session.clone(),
+            CreateFileRequest {
+                path: path.into(),
+                kind: CreateEntryKind::File,
+                create_parents: false,
+                content_base64: Some(b64(&original)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.bytes, original.len() as u64);
+    assert_eq!(
+        std::fs::read(workspace.path().join(path)).unwrap(),
+        original
+    );
+    let replacement = vec![43; 128 * 1024];
+    let written = client
+        .write_file(
+            session,
+            WriteFileRequest {
+                path: path.into(),
+                content_base64: b64(&replacement),
+                create_parents: false,
+                expected_version: created.version,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(written.bytes, replacement.len() as u64);
+    assert_eq!(
+        std::fs::read(workspace.path().join(path)).unwrap(),
+        replacement
+    );
+    api.close().await;
+}
+
+#[tokio::test]
 async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_overflow() {
     let workspace = tempfile::tempdir().unwrap();
     let root = canonical_root(&workspace);
@@ -581,7 +647,8 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
     let resolver = Arc::new(TestResolver::new());
     let api = SessionFilesApi::register(registry.as_ref(), reads.clone(), resolver).unwrap();
 
-    let (rw_session, _rw_life) = reads.insert("sess-watch", &root, SandboxMode::WorkspaceWrite, false);
+    let (rw_session, _rw_life) =
+        reads.insert("sess-watch", &root, SandboxMode::WorkspaceWrite, false);
     let (ro_session, _ro_life) = reads.insert("sess-watch-ro", &root, SandboxMode::ReadOnly, false);
 
     let revoked = CancellationToken::new();
@@ -600,7 +667,12 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
 
     // Read-only Session is allowed to watch.
     let mut stream = watcher_client
-        .watch_files(ro_session.clone(), WatchFilesRequest { path: String::new() })
+        .watch_files(
+            ro_session.clone(),
+            WatchFilesRequest {
+                path: String::new(),
+            },
+        )
         .await
         .unwrap();
     let ready = tokio::time::timeout(Duration::from_secs(2), stream.next())
@@ -634,9 +706,11 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
             rescan_required,
         } => {
             assert!(!rescan_required);
-            assert!(events
-                .iter()
-                .any(|e| e.path == "live.txt" && e.kind == WatchEventKind::Changed));
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.path == "live.txt" && e.kind == WatchEventKind::Changed)
+            );
         }
         other => panic!("expected Changes frame, got {other:?}"),
     }
@@ -657,7 +731,10 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
             break;
         }
     }
-    assert!(saw_rescan, "expected rescan_required: true after >128 file burst");
+    assert!(
+        saw_rescan,
+        "expected rescan_required: true after >128 file burst"
+    );
 
     // Mid-stream device revocation terminates watch immediately.
     revoked.cancel();
@@ -677,14 +754,15 @@ async fn watch_streams_live_updates_stops_on_revocation_and_marks_rescan_on_over
 }
 
 #[derive(Debug)]
-struct OutcomeUnknownDeleteApi {
+struct DeleteReceiptApi {
+    wrong_path: bool,
     calls: Arc<AtomicUsize>,
     description: Arc<ConnectionDescription>,
     budget: ByteBudget,
 }
 
 #[async_trait]
-impl ApiClient for OutcomeUnknownDeleteApi {
+impl ApiClient for DeleteReceiptApi {
     fn description(&self) -> &ConnectionDescription {
         &self.description
     }
@@ -703,35 +781,49 @@ impl ApiClient for OutcomeUnknownDeleteApi {
         _input: RetainedBytes,
     ) -> rsi_api_protocol::Result<ApiOutput> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.wrong_path {
+            return Ok(ApiOutput::Reply(ApiMessage {
+                json: self.budget.encode(
+                    &serde_json::json!({
+                        "target":"sess-del","body":{"path":"other.txt"}
+                    }),
+                    4096,
+                )?,
+                binary: None,
+            }));
+        }
         Err(ApiError::OutcomeUnknown)
     }
 }
 
 #[tokio::test]
-async fn delete_entry_never_replays_when_receipt_is_lost() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let client = SessionFilesClient::new(Arc::new(OutcomeUnknownDeleteApi {
-        calls: calls.clone(),
-        description: Arc::new(ConnectionDescription {
-            endpoint_id: EndpointId::from_bytes([3; 16]),
-            host_epoch: HostEpoch::from_bytes([4; 16]),
-            wire_version: 2,
-        }),
-        budget: ByteBudget::new(1024 * 1024).unwrap(),
-    }));
-    let err = client
-        .delete_entry(
-            SessionId::new("sess-del").unwrap(),
-            DeleteEntryRequest {
-                path: "important.txt".into(),
-                recursive: false,
-            },
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(
-        err,
-        SessionFilesMutationError::Mutation(FilesMutationError::OutcomeUnknown)
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+async fn delete_entry_never_replays_when_receipt_is_lost_or_mismatched() {
+    for wrong_path in [true, false] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let client = SessionFilesClient::new(Arc::new(DeleteReceiptApi {
+            wrong_path,
+            calls: calls.clone(),
+            description: Arc::new(ConnectionDescription {
+                endpoint_id: EndpointId::from_bytes([3; 16]),
+                host_epoch: HostEpoch::from_bytes([4; 16]),
+                wire_version: 2,
+            }),
+            budget: ByteBudget::new(1024 * 1024).unwrap(),
+        }));
+        let err = client
+            .delete_entry(
+                SessionId::new("sess-del").unwrap(),
+                DeleteEntryRequest {
+                    path: "important.txt".into(),
+                    recursive: false,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            SessionFilesMutationError::Mutation(FilesMutationError::OutcomeUnknown)
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
 }

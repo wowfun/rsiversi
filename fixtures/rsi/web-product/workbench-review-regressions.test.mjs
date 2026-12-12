@@ -532,6 +532,11 @@ const mockMux = {
     return {};
   },
   subscribe(path, req, handlers) {
+    if (path.includes('/files/watch/')) {
+      const watches = window.__E2E__.fileWatches ??= new Set();
+      watches.add(req);
+      return () => watches.delete(req);
+    }
     if (path.includes("session/terminal-output/4/stream")) {
       queueMicrotask(() => handlers.onEnd?.());
       return () => {};
@@ -3549,7 +3554,12 @@ async function checkToolResults(page, locale) {
       entry.req?.input === new TextEncoder().encode('Notes/笔记 1.txt').toHex()));
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(entry => entry.path.includes('/files/tree/')).length),beforeTree);
     assert.equal(await page.locator('#rsi-inspector .rsi-file-viewer iframe').count(),1);
+    const watching = () => page.evaluate(() => Array.from(window.__E2E__.fileWatches, r => r.input.path));
+    assert.deepEqual(await watching(), ['Notes/笔记 1.txt']);
+    await page.locator('#rsi-inspector [aria-controls="rsi-file-navigator"]').click();
+    assert.deepEqual(await watching(), ['']);
     await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
+    assert.deepEqual(await watching(), []);
 
   } finally {
     page.off('request', observe);

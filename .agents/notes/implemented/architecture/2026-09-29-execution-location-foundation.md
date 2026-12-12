@@ -113,6 +113,13 @@ endpoint-token translation. Provider counters are local to independent processes
 so sharing their raw tokens would let another provider occupy an unrelated owner's
 correlation value. Endpoint-owned identities separate routing from provider naming
 without adding provider identity or authority to the wire.
+
+Workspace writes have no open-file token to translate. The response carries
+the Session and the affected entry identities. Echoing the entire write
+input can exhaust reply capacity after a successful filesystem change.
+Raising reply budgets or hashing the upload would charge every caller
+for correlating a request that already has a transport operation and
+specific target. Uncertain writes require reconciliation at the target.
 Duplex supervisor recovery retains the native child and unfinished pipe joins
 together. Waking waiters alone cannot justify releasing the confined plan: the
 resource receipt comes from actual reaping and joins. A failed recovery fences
