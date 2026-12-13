@@ -96,16 +96,16 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
         let settled = &mut mutated.index.settled_messages[0];
         match case {
             0 => settled.message_id = "different".into(),
-            1 => settled.message_source = "application".into(),
+            1 => settled.message_source = Some(AgentMessageSourceKind::Application),
             2 => settled.root_session_id = "foreign".into(),
-            3 => settled.target = MessageTarget::NextStep,
+            3 => settled.target = Some(MessageTarget::NextStep),
             4 => settled.accepted_control_seq = 3,
-            5 => settled.delivery = "next_step".into(),
-            6 => settled.bound_turn_id = Some("other-turn".into()),
+            5 => settled.delivery = Some(MessageDelivery::NextStep),
+            6 => settled.bound_turn_id = Some(TurnId::new("other-turn").unwrap()),
             7 => settled.accepted_timestamp_ms = 9,
-            8 => settled.queue_slot_id = "different".into(),
-            9 => settled.queue_timestamp_ms = 9,
-            10 => settled.queue_control_seq = 1,
+            8 => settled.queue_slot_id = Some("different".into()),
+            9 => settled.queue_timestamp_ms = Some(9),
+            10 => settled.queue_control_seq = Some(1),
             11 => settled.has_turn_options = true,
             _ => settled.settled_control_seq = 2,
         }
@@ -337,4 +337,74 @@ async fn summary_observes_pending_step_order_without_materializing_bodies() {
         summary.pending_count, 1,
         "next-Turn input does not resume a waiting Tool"
     );
+}
+
+#[tokio::test]
+async fn slot_reads_use_the_selected_pending_or_settled_row_once() {
+    static READS: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event {
+            let sql = statement.sql();
+            if sql.contains("FROM store_records") && !sql.contains("FROM sessions") {
+                READS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    let (_root, store, id) = validation_mailbox().await;
+    let slot = |name| rsi_agent_session_protocol::QueueSlotId::new(name).unwrap();
+    store.read_queue_slot(&id, &slot("missing")).await.unwrap();
+    trace_readers(&store, TraceEventCodes::SQLITE_TRACE_STMT, Some(count));
+    let mut reads = Vec::new();
+    for name in ["pending", "discarded"] {
+        let entry = store
+            .read_queue_slot(&id, &slot(name))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.message.message_id.as_str(), name);
+        assert_eq!(entry.queue_slot.id, slot(name));
+        assert_eq!(
+            matches!(entry.state, StoreAgentMessageState::Pending),
+            name == "pending"
+        );
+        reads.push(READS.swap(0, Ordering::Relaxed));
+    }
+    assert_eq!(reads, [1, 1]);
+}
+
+#[tokio::test]
+async fn slot_lookup_crosses_fact_only_pages_and_skips_older_settlements() {
+    use crate::session_index_pages::{
+        SessionIndexPage, encode_index_page, latest_settled_for_slot,
+    };
+
+    let (_root, store, id) = validation_mailbox().await;
+    let mut writer = store.test_catalog().writer.lock().unwrap();
+    let db = writer.as_mut().unwrap();
+    let mut index = session_log::load_live_session_log_state(db, &id)
+        .unwrap()
+        .index;
+    let mut page = SessionIndexPage {
+        settled_messages: std::mem::take(&mut index.settled_messages),
+        ..Default::default()
+    };
+    for bounds in [(0, 0, 1, 3), (1, 1, 0, 0)] {
+        db.execute(
+            "INSERT INTO session_index_pages VALUES (?1, ?2, ?3)",
+            params![
+                id.as_str(),
+                i64::try_from(index.page_count).unwrap(),
+                encode_index_page(bounds, &page).unwrap()
+            ],
+        )
+        .unwrap();
+        index.page_count += 1;
+        index.page_bounds.push(bounds);
+        page.settled_messages.clear();
+    }
+    index.base_control_seq = 3;
+    let latest = |after| latest_settled_for_slot(db, &id, &index, "discarded", after).unwrap();
+    assert_eq!(latest(0).unwrap().accepted_control_seq, 2);
+    assert!(latest(2).is_none());
+    assert!(latest(3).is_none());
 }

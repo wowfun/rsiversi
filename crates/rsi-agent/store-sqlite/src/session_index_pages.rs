@@ -1307,21 +1307,18 @@ pub(super) fn command_stage_exists(
     Ok(exists)
 }
 
-pub(super) fn find_settled_message(
+pub(super) fn find_settled_message<'a>(
     connection: &Connection,
     session_id: &SessionId,
-    index: &SessionIndex,
+    index: &'a SessionIndex,
     message_id: &str,
-) -> Result<Option<SettledMessageEntry>> {
+) -> Result<Option<Cow<'a, SettledMessageEntry>>> {
     if let Some(entry) = index
         .settled_messages
         .iter()
         .find(|entry| entry.message_id == message_id)
     {
-        return Ok(Some(entry.clone()));
-    }
-    if index.page_count == 0 {
-        return Ok(None);
+        return Ok(Some(Cow::Borrowed(entry)));
     }
     let mut found = None;
     stream_index_pages(
@@ -1332,10 +1329,10 @@ pub(super) fn find_settled_message(
         |_, _, page| {
             if let Some(entry) = page
                 .settled_messages
-                .iter()
+                .into_iter()
                 .find(|entry| entry.message_id == message_id)
             {
-                found = Some(entry.clone());
+                found = Some(Cow::Owned(entry));
                 return Ok(ControlFlow::Break(()));
             }
             Ok(ControlFlow::Continue(()))
@@ -1344,19 +1341,24 @@ pub(super) fn find_settled_message(
     Ok(found)
 }
 
-pub(super) fn latest_settled_for_slot(
+pub(super) fn latest_settled_for_slot<'a>(
     connection: &Connection,
     session_id: &SessionId,
-    index: &SessionIndex,
+    index: &'a SessionIndex,
     slot_id: &str,
-) -> Result<Option<SettledMessageEntry>> {
-    let mut best: Option<SettledMessageEntry> = index
+    after: u64,
+) -> Result<Option<Cow<'a, SettledMessageEntry>>> {
+    let mut best = index
         .settled_messages
         .iter()
-        .filter(|entry| entry.queue_slot_id == slot_id)
+        .filter(|entry| entry.accepted_control_seq > after && entry.queue_slot_id() == slot_id)
         .max_by_key(|entry| entry.accepted_control_seq)
-        .cloned();
-    if index.page_count == 0 {
+        .map(Cow::Borrowed);
+    let mut latest = best
+        .as_ref()
+        .map_or(after, |entry| entry.accepted_control_seq);
+    // A spilled settlement cannot precede its acceptance.
+    if latest >= index.base_control_seq {
         return Ok(best);
     }
     stream_index_pages(
@@ -1364,21 +1366,23 @@ pub(super) fn latest_settled_for_slot(
         session_id,
         index.page_count,
         true,
-        |_, _, page| {
+        |_, bounds, page| {
             if let Some(candidate) = page
                 .settled_messages
-                .iter()
-                .filter(|entry| entry.queue_slot_id == slot_id)
+                .into_iter()
+                .filter(|entry| {
+                    entry.accepted_control_seq > latest && entry.queue_slot_id() == slot_id
+                })
                 .max_by_key(|entry| entry.accepted_control_seq)
             {
-                if best
-                    .as_ref()
-                    .is_none_or(|b| candidate.accepted_control_seq > b.accepted_control_seq)
-                {
-                    best = Some(candidate.clone());
-                }
+                latest = candidate.accepted_control_seq;
+                best = Some(Cow::Owned(candidate));
             }
-            Ok(ControlFlow::Continue(()))
+            Ok(if bounds.2 != 0 && latest >= bounds.2 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
         },
     )?;
     Ok(best)

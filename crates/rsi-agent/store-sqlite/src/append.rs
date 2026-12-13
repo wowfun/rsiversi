@@ -16,6 +16,7 @@ use super::{
     StoreFactTurnRole, StoreSessionWatermarks, Transaction, TurnId, encode_json, optional_text,
     params, read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
+use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -740,12 +741,12 @@ impl ControlIndexer<'_, '_> {
             m: message.message_id.to_string(),
             ac: self.record.seq(),
             r: root_session_id.to_string(),
-            src: message_source_name(&message.source).to_owned(),
+            src: message.source.kind(),
             cmd: command_key,
             rc: ready.then_some(slot.control_seq),
             rt: ready.then_some(slot.timestamp_ms),
-            d: message_delivery_name(delivery).to_owned(),
-            bt: bound_turn_id.map(ToString::to_string),
+            d: delivery,
+            bt: bound_turn_id.cloned(),
             at: self.record.timestamp_ms(),
             qs: slot.id.to_string(),
             qt: slot.timestamp_ms,
@@ -1085,84 +1086,86 @@ impl ControlIndexer<'_, '_> {
     }
 }
 
-pub(super) struct PendingRowData {
-    pub message_id: String,
-    pub accepted_control_seq: u64,
-    pub accepted_timestamp_ms: u64,
-    pub delivery: String,
-    pub bound_turn_id: Option<String>,
-    pub queue_slot_id: String,
-    pub queue_timestamp_ms: u64,
-    pub queue_control_seq: u64,
-    pub root_session_id: String,
-    pub message_source: String,
-    pub has_turn_options: bool,
-    pub target: MessageTarget,
-}
-
-impl PendingRowData {
+impl PendingMessageRecord {
     fn into_settled(
         self,
         settled_control_seq: u64,
         discarded_reason: Option<MessageDiscardReason>,
     ) -> SettledMessageEntry {
         SettledMessageEntry {
-            message_id: self.message_id,
-            accepted_control_seq: self.accepted_control_seq,
-            accepted_timestamp_ms: self.accepted_timestamp_ms,
-            delivery: self.delivery,
-            bound_turn_id: self.bound_turn_id,
-            queue_slot_id: self.queue_slot_id,
-            queue_timestamp_ms: self.queue_timestamp_ms,
-            queue_control_seq: self.queue_control_seq,
-            root_session_id: self.root_session_id,
-            message_source: self.message_source,
-            has_turn_options: self.has_turn_options,
-            target: self.target,
+            queue_slot_id: (self.qs != self.m).then_some(self.qs),
+            message_id: self.m,
+            accepted_control_seq: self.ac,
+            accepted_timestamp_ms: self.at,
+            delivery: (self.d != MessageDelivery::NextTurn).then_some(self.d),
+            bound_turn_id: self.bt,
+            queue_timestamp_ms: (self.qt != self.at).then_some(self.qt),
+            queue_control_seq: (self.qc != self.ac).then_some(self.qc),
+            root_session_id: self.r,
+            message_source: (self.src != AgentMessageSourceKind::Human).then_some(self.src),
+            has_turn_options: self.o,
+            target: (self.rc.is_none()).then_some(MessageTarget::NextStep),
             settled_control_seq,
             discarded_reason,
         }
     }
 }
 
-pub(super) fn read_pending_row_from_record(record: PendingMessageRecord) -> PendingRowData {
-    PendingRowData {
-        message_id: record.m,
-        accepted_control_seq: record.ac,
-        accepted_timestamp_ms: record.at,
-        delivery: record.d,
-        bound_turn_id: record.bt,
-        queue_slot_id: record.qs,
-        queue_timestamp_ms: record.qt,
-        queue_control_seq: record.qc,
-        root_session_id: record.r,
-        message_source: record.src,
-        has_turn_options: record.o,
-        target: mailbox_target(record.rc.is_some()),
-    }
-}
-
-pub(super) fn read_pending_row_from_sql(row: &rusqlite::Row<'_>) -> Result<PendingRowData> {
-    let raw = optional_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES).map_err(sql_error)?;
-    let record = PendingMessageRecord::decode(raw.as_deref())?;
-    Ok(read_pending_row_from_record(record))
+pub(super) fn read_pending_row_from_sql(row: &rusqlite::Row<'_>) -> Result<PendingMessageRecord> {
+    let raw = super::text::optional_borrowed_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES)
+        .map_err(sql_error)?;
+    PendingMessageRecord::decode(raw)
 }
 
 pub(super) const PENDING_MESSAGE_PAYLOAD_EXPR: &str =
     "CASE WHEN octet_length(payload) <= 16384 THEN payload END";
 
+pub(super) fn pending_for_slot(
+    connection: &Connection,
+    session_id: &SessionId,
+    slot: &str,
+) -> Result<Option<PendingMessageRecord>> {
+    let mut stmt = connection
+        .prepare_cached(
+            "SELECT CASE WHEN octet_length(payload) <= ?3 THEN payload END
+         FROM store_records
+         WHERE substr(record_key, 1, 3) = 'pm:'
+           AND json_extract(payload, '$.s') = ?1
+           AND json_extract(payload, '$.qs') = ?2
+         ORDER BY json_extract(payload, '$.ac') DESC LIMIT 1",
+        )
+        .map_err(sql_error)?;
+    let mut rows = stmt
+        .query(params![
+            session_id.as_str(),
+            slot,
+            i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded pending message payload")
+        ])
+        .map_err(sql_error)?;
+    rows.next()
+        .map_err(sql_error)?
+        .map(read_pending_row_from_sql)
+        .transpose()
+}
+
 pub(super) fn read_pending_row(
     connection: &Connection,
     session_id: &SessionId,
     message_id: &MessageId,
-) -> Result<Option<PendingRowData>> {
+) -> Result<Option<PendingMessageRecord>> {
     let key = pm_key(session_id.as_str(), message_id.as_str());
     let mut stmt = connection
-        .prepare_cached(&format!(
-            "SELECT {PENDING_MESSAGE_PAYLOAD_EXPR} FROM store_records WHERE record_key = ?1"
-        ))
+        .prepare_cached(
+            "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
+             FROM store_records WHERE record_key = ?1",
+        )
         .map_err(sql_error)?;
-    let mut rows = stmt.query([&key]).map_err(sql_error)?;
+    let mut rows = stmt
+        .query(params![
+            key,
+            i64::try_from(MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded pending message payload")
+        ])
+        .map_err(sql_error)?;
     rows.next()
         .map_err(sql_error)?
         .map(read_pending_row_from_sql)
@@ -1223,7 +1226,7 @@ pub(super) fn decode_pending_message_from_row(
     session_id: &SessionId,
     state: &SessionLogState,
     staged: &[AgentControlRecord],
-    row: &PendingRowData,
+    row: &PendingMessageRecord,
 ) -> Result<StoreAgentMessage> {
     let acceptance = read_control_from_state_or_staged(
         root,
@@ -1231,23 +1234,20 @@ pub(super) fn decode_pending_message_from_row(
         session_id,
         state,
         staged,
-        row.accepted_control_seq,
+        row.ac,
         MAXIMUM_SESSION_FACT_BYTES,
     )?;
     build_store_agent_message(
         acceptance.into_owned(),
-        &row.message_id,
-        row.accepted_control_seq,
-        row.accepted_timestamp_ms,
-        &row.delivery,
-        row.bound_turn_id.as_deref(),
-        &row.queue_slot_id,
-        row.queue_timestamp_ms,
-        row.queue_control_seq,
-        &row.root_session_id,
-        &row.message_source,
-        row.has_turn_options,
-        row.target,
+        &row.m,
+        row.ac,
+        row.at,
+        &row.qs,
+        row.qt,
+        row.qc,
+        row.src,
+        row.o,
+        mailbox_target(row.rc.is_some()),
         StoreAgentMessageState::Pending,
     )
 }
@@ -1313,15 +1313,12 @@ pub(super) fn decode_settled_message(
         &entry.message_id,
         entry.accepted_control_seq,
         entry.accepted_timestamp_ms,
-        &entry.delivery,
-        entry.bound_turn_id.as_deref(),
-        &entry.queue_slot_id,
-        entry.queue_timestamp_ms,
-        entry.queue_control_seq,
-        &entry.root_session_id,
-        &entry.message_source,
+        entry.queue_slot_id(),
+        entry.queue_timestamp_ms(),
+        entry.queue_control_seq(),
+        entry.message_source(),
         entry.has_turn_options,
-        entry.target,
+        entry.target(),
         msg_state,
     )
 }
@@ -1332,13 +1329,10 @@ fn build_store_agent_message(
     message_id: &str,
     accepted_control_seq: u64,
     accepted_timestamp_ms: u64,
-    delivery: &str,
-    bound_turn_id: Option<&str>,
     queue_slot_id: &str,
     queue_timestamp_ms: u64,
     queue_control_seq: u64,
-    root_session_id: &str,
-    message_source: &str,
+    message_source: AgentMessageSourceKind,
     has_turn_options: bool,
     target: MessageTarget,
     state: StoreAgentMessageState,
@@ -1350,7 +1344,14 @@ fn build_store_agent_message(
             "mailbox acceptance coordinates differ from its control".into(),
         ));
     }
-    let AgentControlRecordBody::MessageAccepted { message, .. } = acceptance.into_body() else {
+    let AgentControlRecordBody::MessageAccepted {
+        message,
+        delivery,
+        bound_turn_id,
+        root_session_id,
+        ..
+    } = acceptance.into_body()
+    else {
         return Err(StoreError::Corrupt(
             "mailbox acceptance is not a message control".into(),
         ));
@@ -1368,7 +1369,7 @@ fn build_store_agent_message(
             "Agent message exceeds mailbox byte capacity".into(),
         ));
     }
-    if message_source != message_source_name(&message.source) {
+    if message_source != message.source.kind() {
         return Err(StoreError::Corrupt(
             "mailbox source discriminator differs from its typed message".into(),
         ));
@@ -1387,21 +1388,12 @@ fn build_store_agent_message(
             timestamp_ms: queue_timestamp_ms,
             control_seq: queue_control_seq,
         },
-        delivery: match delivery {
-            "next_turn" => rsi_agent_session_protocol::MessageDelivery::NextTurn,
-            "next_step" => rsi_agent_session_protocol::MessageDelivery::NextStep,
-            "steer" => rsi_agent_session_protocol::MessageDelivery::Steer,
-            _ => return Err(StoreError::Corrupt("invalid message delivery".into())),
-        },
-        bound_turn_id: bound_turn_id
-            .map(TurnId::new)
-            .transpose()
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        delivery,
+        bound_turn_id,
         accepted_timestamp_ms,
         message,
         encoded_message_bytes,
-        root_session_id: SessionId::new(root_session_id)
-            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+        root_session_id,
         target,
         wake_required: target == MessageTarget::NextTurn,
         accepted_control_seq,
@@ -1463,34 +1455,7 @@ pub(super) const fn mailbox_target(ready: bool) -> MessageTarget {
     }
 }
 
-pub(super) const fn message_delivery_name(
-    delivery: rsi_agent_session_protocol::MessageDelivery,
-) -> &'static str {
-    use rsi_agent_session_protocol::MessageDelivery;
-    match delivery {
-        MessageDelivery::NextTurn => "next_turn",
-        MessageDelivery::NextStep => "next_step",
-        MessageDelivery::Steer => "steer",
-    }
-}
-
-pub(super) const fn message_source_name(source: &AgentMessageSource) -> &'static str {
-    use rsi_agent_session_protocol::AgentMessageSourceKind;
-    match source.kind() {
-        AgentMessageSourceKind::Command => "command",
-        AgentMessageSourceKind::Program => "program",
-        AgentMessageSourceKind::Continuation => "continuation",
-        AgentMessageSourceKind::Human => "human",
-        AgentMessageSourceKind::Application => "application",
-        AgentMessageSourceKind::Agent => "agent",
-        AgentMessageSourceKind::Completion => "completion",
-    }
-}
-
-pub(super) fn decode_message_source(
-    bytes: &[u8],
-) -> Result<rsi_agent_session_protocol::AgentMessageSourceKind> {
-    use rsi_agent_session_protocol::AgentMessageSourceKind;
+pub(super) fn decode_message_source(bytes: &[u8]) -> Result<AgentMessageSourceKind> {
     Ok(match bytes {
         b"command" => AgentMessageSourceKind::Command,
         b"program" => AgentMessageSourceKind::Program,

@@ -166,7 +166,7 @@ their device and inode on Unix.
 Schema 71 maps every durable recovery and scheduling state 1-to-1 across five
 `STRICT` tables (`18` columns total):
 - `sessions` (`7` cols, `WITHOUT ROWID`): `(session_id, coordinates_key, created_at_ms, last_activity_ms, header_json, meta_json, log_blob)`. `coordinates_key` uses compact canonical JSON (`{"l":"L"|"S:<target>","p":"<path>"}`) so index entries stay inline on 512-byte SQLite pages; `header_json` stays a direct bounded column for SQLite `BYTELENARG` size checks; `meta_json` (`<= 8 KiB`) stores compact JSON scalars (`fs`, `cs`, `lb`, `ls`, `p`, `t`, `ds`, `wd`, `ck`) so metadata, activity, readiness and checkpoint-head queries never touch `log_blob`.
-- `session_index_pages` (`3` cols, `WITHOUT ROWID`): `(session_id, page_seq, page_blob)` with `FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE RESTRICT`. Each `page_blob` begins with a 32-byte little-endian `[first_fact_seq, end_fact_seq, first_control_seq, end_control_seq]` header mirrored in `SessionIndex.page_bounds` so historical Fact/control seeks resolve in `O(log P)` in memory followed by a primary-key point lookup. Settled-message index entries omit redundant default/equal queue metadata fields on write and reconstruct them on read.
+- `session_index_pages` (`3` cols, `WITHOUT ROWID`): `(session_id, page_seq, page_blob)` with `FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE RESTRICT`. Each `page_blob` begins with a 32-byte little-endian `[first_fact_seq, end_fact_seq, first_control_seq, end_control_seq]` header mirrored in `SessionIndex.page_bounds` so historical Fact/control seeks resolve in `O(log P)` in memory followed by a primary-key point lookup.
 - `reference_edges` (`3` cols, `WITHOUT ROWID`): `(source_key, target_key, target_bytes)` plus `incoming_references(target_key, source_key)`. `source_key` encodes `{session_id}\x01{h|f|c}{seq:016x}` (using ASCII `0x01` / `char(1)` with `0x02` / `char(2)` exclusive upper bound so SQLite `substr()`/`instr()` never truncate on NUL); `target_key` encodes `0:{target_session_id}` (session) or `1:{sha256}` (CAS), preserving session-before-CAS lexical ordering and prefix-bounded session deletion.
 - `cas_objects` (`3` cols, with `rowid`): `(generation, sha256, byte_len)`, preserving `rowid`-cursor pagination (including negative rowids) and SQLite `BYTELENARG` checks on `octet_length(sha256)` during offline CAS inspection.
 - `store_records` (`2` cols, `WITHOUT ROWID`): `(record_key, payload)` storing active cross-Session scheduling and maintenance records under fixed 3-byte kind prefixes (`ot:` open turns, `pm:` pending messages, `an:` agent nodes, `aa:` active activations, `dh:` domain heads, `ap:` active programs, `po:` purge operations, `st:` session tombstones, `fr:` pending file reclamations, `cd:` CAS deletions) with dedicated partial/expression indexes (`WHERE substr(record_key, 1, 3) = '...'`) enforcing every uniqueness constraint and O(page) cursor seek without `TEMP B-TREE` sorts. Every `payload` read bounds `octet_length(payload)` in SQL before decoding; purge deletes Session-owned edges, pages and `store_records` rows before deleting the `sessions` row, and cold/offline validation checks that no orphaned `store_records` rows exist.
@@ -199,7 +199,14 @@ against control replay.
 The Store uses the [Session Header](../session-protocol/README.md) with separate
 history provenance and Agent execution ownership. A mailbox row retains routing, lifecycle and acceptance
 coordinates. Body reads follow the indexed acceptance to its canonical control
-in the same snapshot. Typed decoding transfers the accepted message.
+in the same snapshot. Typed decoding transfers the accepted message, delivery,
+bound Turn and root Session from that control. Cold and offline replay check
+the projected routing fields. The protocol defines promotion eligibility.
+Pending and settled rows use the protocol source and delivery enums with
+their existing JSON tags. Settled entries keep overrides in the same
+compact form in memory and on disk. Omitted values are resolved from the
+acceptance when read. A slot read compares the latest pending and settled
+acceptances, then materializes the selected row without looking it up again.
 Metadata-only queue inspection and summary queries do not decode control bodies.
 A latest conversation read shares the inspection query over the pending-message
 index in the same read transaction as the tail. Older pages skip that query.

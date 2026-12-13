@@ -1141,14 +1141,6 @@ pub(super) fn validate_indexed_message(
             "Agent message exceeds mailbox byte capacity".into(),
         ));
     }
-    let command_key = match &expected.message.source {
-        AgentMessageSource::Command { source } => Some(format!(
-            "{}:{}",
-            source.request_id.as_str(),
-            source.invocation_sha256
-        )),
-        _ => None,
-    };
     let expected_has_options =
         expected.message.options != rsi_agent_session_protocol::MessageOptions::default();
     if matches!(expected.state, StoreAgentMessageState::Pending) {
@@ -1161,42 +1153,30 @@ pub(super) fn validate_indexed_message(
                 ))
             })
             .unzip();
-        let raw = {
-            let mut stmt = connection
-                .prepare_cached(
-                    "SELECT CASE WHEN octet_length(payload) <= ?2 THEN payload END
-                     FROM store_records WHERE record_key = ?1",
-                )
-                .map_err(sql_error)?;
-            stmt.query_row(
-                params![
-                    catalog_records::pm_key(
-                        session_id.as_str(),
-                        expected.message.message_id.as_str(),
-                    ),
-                    i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
-                        .expect("bounded pending message payload")
-                ],
-                |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-            )
-            .optional()
-            .map_err(sql_error)?
+        let rec =
+            super::append::read_pending_row(connection, session_id, &expected.message.message_id)?
+                .ok_or_else(|| {
+                    StoreError::Corrupt(
+                        "mailbox pending index projection differs from canonical controls".into(),
+                    )
+                })?;
+        let command_key = match &expected.message.source {
+            AgentMessageSource::Command { source } => Some(format!(
+                "{}:{}",
+                source.request_id.as_str(),
+                source.invocation_sha256
+            )),
+            _ => None,
         };
-        let Some(raw) = raw else {
-            return Err(StoreError::Corrupt(
-                "mailbox pending index projection differs from canonical controls".into(),
-            ));
-        };
-        let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
         let matches = rec.s == session_id.as_str()
             && rec.m == expected.message.message_id.as_str()
-            && rec.src == super::append::message_source_name(&expected.message.source)
+            && rec.src == expected.message.source.kind()
             && rec.r == expected.root_session_id.as_str()
             && rec.rc == seq
             && rec.rt == timestamp
             && rec.ac == expected.accepted_control_seq
-            && rec.d == super::append::message_delivery_name(expected.delivery)
-            && rec.bt.as_deref() == expected.bound_turn_id.as_ref().map(TurnId::as_str)
+            && rec.d == expected.delivery
+            && rec.bt == expected.bound_turn_id
             && rec.at == expected.accepted_timestamp_ms
             && rec.qs == expected.queue_slot.id.as_str()
             && rec.qt == expected.queue_slot.timestamp_ms
@@ -1237,37 +1217,32 @@ pub(super) fn validate_indexed_message(
         .ok_or_else(|| {
             StoreError::Corrupt("canonical mailbox control has no indexed settled message".into())
         })?;
-    let expected_settled = match &expected.state {
-        StoreAgentMessageState::Pending => unreachable!(),
-        StoreAgentMessageState::Claimed { .. } => (None, None),
-        StoreAgentMessageState::Discarded {
-            reason,
-            control_seq,
-        } => (Some(*control_seq), Some(*reason)),
-    };
     let state_matches = match (&expected.state, settled.discarded_reason) {
         (StoreAgentMessageState::Claimed { .. }, None) => {
             settled.settled_control_seq > settled.accepted_control_seq
                 && settled.settled_control_seq <= state.control_seq
         }
-        (StoreAgentMessageState::Discarded { .. }, Some(reason)) => {
-            Some(settled.settled_control_seq) == expected_settled.0
-                && Some(reason) == expected_settled.1
-        }
+        (
+            StoreAgentMessageState::Discarded {
+                reason,
+                control_seq,
+            },
+            Some(stored),
+        ) => settled.settled_control_seq == *control_seq && stored == *reason,
         _ => false,
     };
     if !state_matches
         || settled.accepted_control_seq != expected.accepted_control_seq
         || settled.accepted_timestamp_ms != expected.accepted_timestamp_ms
-        || settled.delivery != super::append::message_delivery_name(expected.delivery)
-        || settled.bound_turn_id.as_deref() != expected.bound_turn_id.as_ref().map(TurnId::as_str)
-        || settled.queue_slot_id != expected.queue_slot.id.as_str()
-        || settled.queue_timestamp_ms != expected.queue_slot.timestamp_ms
-        || settled.queue_control_seq != expected.queue_slot.control_seq
+        || settled.delivery() != expected.delivery
+        || settled.bound_turn_id != expected.bound_turn_id
+        || settled.queue_slot_id() != expected.queue_slot.id.as_str()
+        || settled.queue_timestamp_ms() != expected.queue_slot.timestamp_ms
+        || settled.queue_control_seq() != expected.queue_slot.control_seq
         || settled.root_session_id != expected.root_session_id.as_str()
-        || settled.message_source != super::append::message_source_name(&expected.message.source)
+        || settled.message_source() != expected.message.source.kind()
         || settled.has_turn_options != expected_has_options
-        || settled.target != expected.target
+        || settled.target() != expected.target
     {
         return Err(StoreError::Corrupt(
             "mailbox settled projection differs from canonical controls".into(),

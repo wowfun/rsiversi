@@ -5,6 +5,7 @@ use super::{
     Connection, MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES, OptionalExtension, Result, StoreError,
     params, sql_error,
 };
+use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery, TurnId};
 use serde::{Deserialize, Serialize};
 
 pub(super) const MAXIMUM_SESSION_META_BYTES: usize = 16 * 1024;
@@ -385,16 +386,16 @@ pub(super) struct PendingMessageRecord {
     pub m: String,
     pub ac: u64,
     pub r: String,
-    pub src: String,
+    pub src: AgentMessageSourceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rc: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rt: Option<u64>,
-    pub d: String,
+    pub d: MessageDelivery,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bt: Option<String>,
+    pub bt: Option<TurnId>,
     pub at: u64,
     pub qs: String,
     pub qt: u64,
@@ -403,6 +404,10 @@ pub(super) struct PendingMessageRecord {
 }
 
 impl PendingMessageRecord {
+    pub(super) fn permits_promotion(&self) -> bool {
+        rsi_agent_store_protocol::message_permits_promotion(self.src, self.d, self.bt.as_ref())
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         if self.s.is_empty()
             || self.s.len() > 256
@@ -410,13 +415,9 @@ impl PendingMessageRecord {
             || self.m.len() > 256
             || self.r.is_empty()
             || self.r.len() > 256
-            || self.src.is_empty()
-            || self.src.len() > 16
             || self.cmd.as_ref().is_some_and(|v| v.len() > 256)
-            || self.bt.as_ref().is_some_and(|v| v.len() > 256)
             || self.qs.is_empty()
             || self.qs.len() > 256
-            || !matches!(self.d.as_str(), "next_turn" | "next_step" | "steer")
             || self.ac == 0
             || self.at == 0
             || self.qt == 0

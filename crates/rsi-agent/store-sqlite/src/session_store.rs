@@ -4,8 +4,9 @@ use super::session_index_pages::{
     turn_contains_model_effect, visit_control_metas_forward, visit_fact_metas_backward,
     visit_fact_metas_forward,
 };
-use super::session_log::{self, SettledMessageEntry};
+use super::session_log;
 use super::*;
+use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery};
 use rsi_agent_store_protocol::{MailboxRead, admit_page_record};
 use std::ops::ControlFlow;
 
@@ -92,7 +93,7 @@ fn read_pending_metadata(
     connection: &Connection,
     session_id: &SessionId,
 ) -> Result<Vec<rsi_agent_store_protocol::StorePendingMessage>> {
-    use rsi_agent_session_protocol::{MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery};
+    use rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES;
     use rsi_agent_store_protocol::StorePendingMessage;
     let mut statement = connection
         .prepare_cached(
@@ -118,8 +119,7 @@ fn read_pending_metadata(
     for row in rows {
         let raw = row.map_err(sql_error)?;
         let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
-        let permits_promotion = matches!(rec.src.as_str(), "completion" | "program")
-            || (rec.d == "steer" && rec.bt.is_some());
+        let permits_promotion = rec.permits_promotion();
         pending.push(StorePendingMessage {
             queue_slot: rsi_agent_session_protocol::QueueSlot {
                 id: rsi_agent_session_protocol::QueueSlotId::new(rec.qs)
@@ -127,23 +127,14 @@ fn read_pending_metadata(
                 timestamp_ms: rec.qt,
                 control_seq: rec.qc,
             },
-            source_kind: crate::append::decode_message_source(rec.src.as_bytes())?,
+            source_kind: rec.src,
             has_turn_options: rec.o,
             permits_promotion,
             message_id: MessageId::new(rec.m)
                 .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-            delivery: match rec.d.as_str() {
-                "next_turn" => MessageDelivery::NextTurn,
-                "next_step" => MessageDelivery::NextStep,
-                "steer" => MessageDelivery::Steer,
-                _ => return Err(StoreError::Corrupt("invalid inspected delivery".into())),
-            },
+            delivery: rec.d,
             target: super::append::mailbox_target(rec.rc.is_some()),
-            bound_turn_id: rec
-                .bt
-                .map(TurnId::new)
-                .transpose()
-                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+            bound_turn_id: rec.bt,
             accepted_control_seq: rec.ac,
         });
     }
@@ -1223,51 +1214,36 @@ impl SessionStore for SqliteStore {
                     .transaction_with_behavior(TransactionBehavior::Deferred)
                     .map_err(sql_error)?;
                 let state = session_log::load_live_session_log_state(&transaction, &session)?;
-                let pending_hit: Option<(String, u64)> = transaction
-                    .query_row(
-                        "SELECT json_extract(payload, '$.m'), json_extract(payload, '$.ac')
-                         FROM store_records
-                         WHERE substr(record_key, 1, 3) = 'pm:'
-                           AND json_extract(payload, '$.s') = ?1
-                           AND json_extract(payload, '$.qs') = ?2
-                         ORDER BY json_extract(payload, '$.ac') DESC LIMIT 1",
-                        params![session.as_str(), slot.as_str()],
-                        |row| Ok((bounded_text(row, 0, 256)?, row.get::<_, i64>(1)?)),
-                    )
-                    .optional()
-                    .map_err(sql_error)?
-                    .map(|(id, seq)| Ok((id, decode_u64("slot acceptance", seq)?)))
-                    .transpose()?;
-                let settled_hit: Option<SettledMessageEntry> =
-                    latest_settled_for_slot(&transaction, &session, &state.index, slot.as_str())?;
-
-                let chosen_id = match (pending_hit, settled_hit.as_ref()) {
-                    (Some((pid, pseq)), Some(settled)) => {
-                        if pseq >= settled.accepted_control_seq {
-                            Some(pid)
-                        } else {
-                            Some(settled.message_id.clone())
-                        }
-                    }
-                    (Some((pid, _)), None) => Some(pid),
-                    (None, Some(settled)) => Some(settled.message_id.clone()),
-                    (None, None) => None,
-                };
-
-                let entry = match chosen_id {
-                    Some(id) => {
-                        let msg_id = MessageId::new(id)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-                        append::read_message_in_state(
-                            &root,
-                            &transaction,
-                            &session,
-                            &state,
-                            &[],
-                            &msg_id,
-                        )?
-                    }
-                    None => None,
+                let pending = append::pending_for_slot(&transaction, &session, slot.as_str())?;
+                let after = pending.as_ref().map_or(0, |row| row.ac);
+                let entry = match latest_settled_for_slot(
+                    &transaction,
+                    &session,
+                    &state.index,
+                    slot.as_str(),
+                    after,
+                )? {
+                    Some(row) => Some(append::decode_settled_message(
+                        &root,
+                        &transaction,
+                        &session,
+                        &state,
+                        &[],
+                        &row,
+                    )?),
+                    None => pending
+                        .as_ref()
+                        .map(|row| {
+                            append::decode_pending_message_from_row(
+                                &root,
+                                &transaction,
+                                &session,
+                                &state,
+                                &[],
+                                row,
+                            )
+                        })
+                        .transpose()?,
                 };
                 transaction.commit().map_err(sql_error)?;
                 Ok(entry)
@@ -3297,20 +3273,26 @@ impl SessionStore for SqliteStore {
                 .optional()
                 .map_err(sql_error)?
                 .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-            let inbox_paused = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?.p;
-            let state = session_log::load_any_session_log_state(&transaction, &session_id)?;
-            let durable_fact_seq = state.durable_seq;
-            let durable_control_seq = state.control_seq;
-            let selected = match &query {
-                MailboxRead::WithMessage(id) => {
-                    append::read_message_in_state(&root, &transaction, &session_id, &state, &[], id)?
-                }
-                MailboxRead::All => None,
-            };
-            let pending_rows: Vec<append::PendingRowData> = {
-                let mut stmt = transaction
-                    .prepare(&format!(
-                        "SELECT {} FROM store_records
+                let inbox_paused =
+                    catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?.p;
+                let state = session_log::load_any_session_log_state(&transaction, &session_id)?;
+                let durable_fact_seq = state.durable_seq;
+                let durable_control_seq = state.control_seq;
+                let selected = match &query {
+                    MailboxRead::WithMessage(id) => append::read_message_in_state(
+                        &root,
+                        &transaction,
+                        &session_id,
+                        &state,
+                        &[],
+                        id,
+                    )?,
+                    MailboxRead::All => None,
+                };
+                let pending_rows: Vec<catalog_records::PendingMessageRecord> = {
+                    let mut stmt = transaction
+                        .prepare(&format!(
+                            "SELECT {} FROM store_records
                          WHERE substr(record_key, 1, 3) = 'pm:'
                            AND json_extract(payload, '$.s') = ?1
                          ORDER BY json_extract(payload, '$.ac')",
@@ -3418,70 +3400,66 @@ impl SessionStore for SqliteStore {
                      WHERE substr(record_key, 1, 3) = 'pm:'
                        AND json_extract(payload, '$.s') = ?1
                      ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
-                    append::PENDING_MESSAGE_PAYLOAD_EXPR
-                ))
-                .map_err(sql_error)?;
-            let rows = statement
-                .query_map(
-                    params![
-                        session_id.as_str(),
-                        i64::try_from(
-                            rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
-                        )
-                        .expect("pending-message overflow probe fits SQLite INTEGER"),
-                    ],
-                    |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-                )
-                .map_err(sql_error)?;
-            let mut pending_count = 0_usize;
-            let mut injected_commands = 0_usize;
-            let mut first_pending_step_source = None;
-            let mut pending_promotable_message_ids = Vec::new();
-            let mut pending_continuation_ids = Vec::new();
-            for row in rows {
-                let raw = row.map_err(sql_error)?;
-                let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
-                pending_count += 1;
-                if rec.rc.is_none() {
-                    if first_pending_step_source.is_none() {
-                        first_pending_step_source =
-                            Some(crate::append::decode_message_source(rec.src.as_bytes())?);
+                        append::PENDING_MESSAGE_PAYLOAD_EXPR
+                    ))
+                    .map_err(sql_error)?;
+                let rows = statement
+                    .query_map(
+                        params![
+                            session_id.as_str(),
+                            i64::try_from(
+                                rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
+                            )
+                            .expect("pending-message overflow probe fits SQLite INTEGER"),
+                        ],
+                        |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
+                    )
+                    .map_err(sql_error)?;
+                let mut pending_count = 0_usize;
+                let mut injected_commands = 0_usize;
+                let mut first_pending_step_source = None;
+                let mut pending_promotable_message_ids = Vec::new();
+                let mut pending_continuation_ids = Vec::new();
+                for row in rows {
+                    let raw = row.map_err(sql_error)?;
+                    let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
+                    pending_count += 1;
+                    if rec.rc.is_none() {
+                        first_pending_step_source.get_or_insert(rec.src);
+                        if rec.src == AgentMessageSourceKind::Command
+                            && rec.d == MessageDelivery::NextStep
+                        {
+                            injected_commands += 1;
+                        }
                     }
-                    if rec.src == "command" && rec.d == "next_step" {
-                        injected_commands += 1;
+                    if rec.src == AgentMessageSourceKind::Continuation {
+                        pending_continuation_ids.push(
+                            MessageId::new(rec.m)
+                                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                        );
+                    } else if rec.rc.is_none() && rec.permits_promotion() {
+                        pending_promotable_message_ids.push(
+                            MessageId::new(rec.m)
+                                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                        );
                     }
                 }
-                if rec.src == "continuation" {
-                    pending_continuation_ids.push(
-                        MessageId::new(rec.m)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                    );
-                } else if rec.rc.is_none()
-                    && (matches!(rec.src.as_str(), "completion" | "program")
-                        || (rec.d == "steer" && rec.bt.is_some()))
-                {
-                    pending_promotable_message_ids.push(
-                        MessageId::new(rec.m)
-                            .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                    );
-                }
-            }
-            let summary = StoreAgentMailboxSummary {
-                inbox_paused: meta.p,
-                injected_commands,
-                first_pending_step_source,
-                pending_count,
-                pending_promotable_message_ids,
-                pending_continuation_ids,
-                durable_control_seq: meta.cs,
-                durable_fact_seq: meta.fs,
-            };
-            summary.validate()?;
-            drop(statement);
-            transaction.commit().map_err(sql_error)?;
-            Ok(summary)
-        })
-        .await;
+                let summary = StoreAgentMailboxSummary {
+                    inbox_paused: meta.p,
+                    injected_commands,
+                    first_pending_step_source,
+                    pending_count,
+                    pending_promotable_message_ids,
+                    pending_continuation_ids,
+                    durable_control_seq: meta.cs,
+                    durable_fact_seq: meta.fs,
+                };
+                summary.validate()?;
+                drop(statement);
+                transaction.commit().map_err(sql_error)?;
+                Ok(summary)
+            })
+            .await;
         match result {
             Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
                 Ok(blank_summary())

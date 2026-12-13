@@ -123,7 +123,10 @@ async fn matching_oversized_turn_indexes_fail_before_owned_materialization() {
     let offline = SqliteStore::verify(root.path());
     ENABLED.store(false, Ordering::SeqCst);
     let offline_allocations = LARGE.swap(0, Ordering::SeqCst);
-    assert!(matches!(offline, Err(StoreError::Corrupt(_))));
+    assert!(
+        matches!(offline, Err(StoreError::Corrupt(_))),
+        "offline index check returned {offline:?}"
+    );
     assert_eq!(
         offline_allocations, 0,
         "offline audit allocated corrupt indexed text"

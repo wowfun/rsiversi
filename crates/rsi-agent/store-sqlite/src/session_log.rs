@@ -15,7 +15,9 @@ use super::{
 };
 use records::{FrameRecord, iter_frame_records};
 pub(super) use records::{RawLogRecord, fact_line};
-use rsi_agent_session_protocol::{MessageDiscardReason, MessageTarget};
+use rsi_agent_session_protocol::{
+    AgentMessageSourceKind, MessageDelivery, MessageDiscardReason, MessageTarget,
+};
 use rsi_agent_store_protocol::StoreProgramHead;
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind};
 use serde::{Deserialize, Serialize};
@@ -168,105 +170,51 @@ pub(super) struct IndexedTurn {
 
 /// Settled (claimed or discarded) mailbox entry retained per session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "SettledMessageEntryWire", into = "SettledMessageEntryWire")]
 pub(super) struct SettledMessageEntry {
     pub message_id: String,
     pub accepted_control_seq: u64,
     pub accepted_timestamp_ms: u64,
-    pub delivery: String,
-    pub bound_turn_id: Option<String>,
-    pub queue_slot_id: String,
-    pub queue_timestamp_ms: u64,
-    pub queue_control_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<MessageDelivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_turn_id: Option<TurnId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_slot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_timestamp_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_control_seq: Option<u64>,
     pub root_session_id: String,
-    pub message_source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_source: Option<AgentMessageSourceKind>,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub has_turn_options: bool,
-    pub target: MessageTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<MessageTarget>,
     pub settled_control_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discarded_reason: Option<MessageDiscardReason>,
 }
 
-fn is_default_delivery(value: &Option<String>) -> bool {
-    value.is_none()
-}
-
-#[derive(Serialize, Deserialize)]
-struct SettledMessageEntryWire {
-    message_id: String,
-    accepted_control_seq: u64,
-    accepted_timestamp_ms: u64,
-    #[serde(default, skip_serializing_if = "is_default_delivery")]
-    delivery: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    bound_turn_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    queue_slot_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    queue_timestamp_ms: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    queue_control_seq: Option<u64>,
-    root_session_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    message_source: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    has_turn_options: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    target: Option<MessageTarget>,
-    settled_control_seq: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    discarded_reason: Option<MessageDiscardReason>,
-}
-
-impl From<SettledMessageEntry> for SettledMessageEntryWire {
-    fn from(entry: SettledMessageEntry) -> Self {
-        let queue_slot_id = (entry.queue_slot_id != entry.message_id).then_some(entry.queue_slot_id);
-        let queue_timestamp_ms =
-            (entry.queue_timestamp_ms != entry.accepted_timestamp_ms).then_some(entry.queue_timestamp_ms);
-        let queue_control_seq =
-            (entry.queue_control_seq != entry.accepted_control_seq).then_some(entry.queue_control_seq);
-        let delivery = (entry.delivery != "next_turn").then_some(entry.delivery);
-        let message_source = (entry.message_source != "human").then_some(entry.message_source);
-        let target = (entry.target != MessageTarget::NextTurn).then_some(entry.target);
-        Self {
-            message_id: entry.message_id,
-            accepted_control_seq: entry.accepted_control_seq,
-            accepted_timestamp_ms: entry.accepted_timestamp_ms,
-            delivery,
-            bound_turn_id: entry.bound_turn_id,
-            queue_slot_id,
-            queue_timestamp_ms,
-            queue_control_seq,
-            root_session_id: entry.root_session_id,
-            message_source,
-            has_turn_options: entry.has_turn_options,
-            target,
-            settled_control_seq: entry.settled_control_seq,
-            discarded_reason: entry.discarded_reason,
-        }
+impl SettledMessageEntry {
+    pub fn delivery(&self) -> MessageDelivery {
+        self.delivery.unwrap_or(MessageDelivery::NextTurn)
     }
-}
-
-impl From<SettledMessageEntryWire> for SettledMessageEntry {
-    fn from(wire: SettledMessageEntryWire) -> Self {
-        let queue_slot_id = wire.queue_slot_id.unwrap_or_else(|| wire.message_id.clone());
-        let queue_timestamp_ms = wire.queue_timestamp_ms.unwrap_or(wire.accepted_timestamp_ms);
-        let queue_control_seq = wire.queue_control_seq.unwrap_or(wire.accepted_control_seq);
-        Self {
-            message_id: wire.message_id,
-            accepted_control_seq: wire.accepted_control_seq,
-            accepted_timestamp_ms: wire.accepted_timestamp_ms,
-            delivery: wire.delivery.unwrap_or_else(|| "next_turn".to_owned()),
-            bound_turn_id: wire.bound_turn_id,
-            queue_slot_id,
-            queue_timestamp_ms,
-            queue_control_seq,
-            root_session_id: wire.root_session_id,
-            message_source: wire.message_source.unwrap_or_else(|| "human".to_owned()),
-            has_turn_options: wire.has_turn_options,
-            target: wire.target.unwrap_or(MessageTarget::NextTurn),
-            settled_control_seq: wire.settled_control_seq,
-            discarded_reason: wire.discarded_reason,
-        }
+    pub fn queue_slot_id(&self) -> &str {
+        self.queue_slot_id.as_deref().unwrap_or(&self.message_id)
+    }
+    pub fn queue_timestamp_ms(&self) -> u64 {
+        self.queue_timestamp_ms
+            .unwrap_or(self.accepted_timestamp_ms)
+    }
+    pub fn queue_control_seq(&self) -> u64 {
+        self.queue_control_seq.unwrap_or(self.accepted_control_seq)
+    }
+    pub fn message_source(&self) -> AgentMessageSourceKind {
+        self.message_source.unwrap_or(AgentMessageSourceKind::Human)
+    }
+    pub fn target(&self) -> MessageTarget {
+        self.target.unwrap_or(MessageTarget::NextTurn)
     }
 }
 
