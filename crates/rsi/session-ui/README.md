@@ -46,9 +46,12 @@ the cached projection directly. Goal shows durable phase, allocated
 rounds, model report and process-local driving separately. When the stopping
 reason repeats the model's report, the card shows the text once with the report's
 source Turn. A distinct controller reason and a model claim both remain visible.
-An explicit completion
-names the Host owner, a Session participant or the plugin that made the decision. Create requires an
-explicit positive round cap; Pause leaves claimed work running, Cancel targets
+An explicit completion names the Host owner, a Session participant or the
+plugin that made the decision. Goal buttons bind the displayed revision
+and action. Rendering never mints request identities. Invoking a valid form
+allocates the control identity and, on creation, the new Goal identity.
+Create requires a positive whole-number round cap. Pause leaves claimed work
+running, Cancel targets
 the automatic round, and Resume never resets allocations. An active, armed Goal
 offers Pause. A paused or disarmed Goal with an unallocated round offers
 Resume. A participant can mark an active, paused or blocked Goal complete while its

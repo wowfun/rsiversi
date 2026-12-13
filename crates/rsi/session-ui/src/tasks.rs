@@ -71,15 +71,15 @@ fn identity() -> Result<DomainRequestId> {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum GoalInput {
     Create {
-        request: DomainRequestId,
-        id: DomainRequestId,
         revision: CommandRevision,
     },
     Control {
-        request: GoalControl,
+        revision: CommandRevision,
+        action: Control,
     },
     Reconcile,
 }
+
 fn goal_button(label: &str, input: GoalInput) -> UiElement {
     UiElement::Button {
         action: "goal".into(),
@@ -89,26 +89,28 @@ fn goal_button(label: &str, input: GoalInput) -> UiElement {
 }
 async fn goal_view(controller: &SessionController) -> Result<UiView> {
     let cache = controller.projection_changes().borrow().clone();
-    let live = controller.goal_changes().borrow().clone();
-    let control = controller.goal_control_changes().borrow().clone();
     let mut elements = Vec::new();
-    if let rsi_client::GoalControlState::Rejected {
-        request_id,
-        diagnostic,
-    } = &control
-    {
-        elements.push(text(format!(
-            "Goal control rejected. Request {request_id}: {diagnostic}"
-        )));
-    }
-    let armed = match live {
+    let pending = match &*controller.goal_control_changes().borrow() {
+        rsi_client::GoalControlState::Pending(request) => Some(request.request_id.clone()),
+        rsi_client::GoalControlState::Rejected {
+            request_id,
+            diagnostic,
+        } => {
+            elements.push(text(format!(
+                "Goal control rejected. Request {request_id}: {diagnostic}"
+            )));
+            None
+        }
+        rsi_client::GoalControlState::Idle => None,
+    };
+    let armed = match &*controller.goal_changes().borrow() {
         Some(Ok(live)) => {
             elements.push(field(
                 "Current driving",
                 if live.armed { "Armed" } else { "Disarmed" },
             ));
             elements.push(field("Driver", format!("{:?}", live.stage)));
-            if let Some(detail) = live.detail {
+            if let Some(detail) = &live.detail {
                 elements.push(text(detail));
             }
             live.available.then_some(live.armed)
@@ -164,28 +166,28 @@ async fn goal_view(controller: &SessionController) -> Result<UiView> {
         }
         goal_evidence(&mut elements, goal);
     }
-    if let rsi_client::GoalControlState::Pending(pending) = &control {
-        elements.push(text(format!("Control outcome is unresolved. Request {}. Check its receipt before sending another control.", pending.request_id)));
+    if let Some(request) = pending {
+        elements.push(text(format!("Control outcome is unresolved. Request {request}. Check its receipt before sending another control.")));
         elements.push(goal_button("Check control result", GoalInput::Reconcile));
-        return Ok(view("Goal", elements));
+    } else if let Some(armed) = armed {
+        let goal = state.goal.as_ref();
+        let owner = goal.is_some_and(|goal| goal.phase != GoalPhase::Completed)
+            && controller.is_host_owner().await.unwrap_or(false);
+        goal_actions(&mut elements, goal, revision, armed, owner);
     }
-    let Some(armed) = armed else {
-        return Ok(view("Goal", elements));
-    };
-    if let Some(goal) = &state.goal {
-        let mut control = |label: &str, action| -> Result<()> {
-            elements.push(goal_button(
-                label,
-                GoalInput::Control {
-                    request: GoalControl {
-                        published_at_ms: None,
-                        request_id: identity()?,
-                        expected_revision: revision,
-                        action,
-                    },
-                },
-            ));
-            Ok(())
+    Ok(view("Goal", elements))
+}
+
+fn goal_actions(
+    elements: &mut Vec<UiElement>,
+    goal: Option<&rsi_agent_goal::Goal>,
+    revision: CommandRevision,
+    armed: bool,
+    owner: bool,
+) {
+    if let Some(goal) = goal {
+        let mut control = |label: &str, action| {
+            elements.push(goal_button(label, GoalInput::Control { revision, action }));
         };
         if goal.phase != GoalPhase::Completed {
             if goal.phase == GoalPhase::Active && armed {
@@ -194,16 +196,15 @@ async fn goal_view(controller: &SessionController) -> Result<UiView> {
                     Control::Pause {
                         id: goal.id.clone(),
                     },
-                )?;
+                );
             } else if goal.has_round_capacity() {
                 control(
                     "Resume Goal",
                     Control::Resume {
                         id: goal.id.clone(),
                     },
-                )?;
+                );
             }
-            let owner = controller.is_host_owner().await.unwrap_or(false);
             control(
                 "Mark complete",
                 Control::Complete {
@@ -214,14 +215,14 @@ async fn goal_view(controller: &SessionController) -> Result<UiView> {
                         rsi_agent_goal::GoalCompleter::Participant
                     },
                 },
-            )?;
+            );
             if owner {
                 control(
                     "Cancel automatic round",
                     Control::Cancel {
                         id: goal.id.clone(),
                     },
-                )?;
+                );
             }
         }
         control(
@@ -229,13 +230,9 @@ async fn goal_view(controller: &SessionController) -> Result<UiView> {
             Control::Clear {
                 id: goal.id.clone(),
             },
-        )?;
+        );
     }
-    if state
-        .goal
-        .as_ref()
-        .is_none_or(|goal| goal.phase == GoalPhase::Completed)
-    {
+    if goal.is_none_or(|goal| goal.phase == GoalPhase::Completed) {
         for (name, label, multiline) in [
             ("objective", "Goal objective", true),
             ("constraints", "Constraints", true),
@@ -251,14 +248,58 @@ async fn goal_view(controller: &SessionController) -> Result<UiView> {
         elements.push(text("Enter a positive round cap. Allocations are charged before execution and are not refunded. This allowance covers automatic parent Turns."));
         elements.push(goal_button(
             "Create and start Goal",
-            GoalInput::Create {
-                request: identity()?,
-                id: identity()?,
-                revision,
-            },
+            GoalInput::Create { revision },
         ));
     }
-    Ok(view("Goal", elements))
+}
+
+// Receipt checks reuse the controller's pending request.
+fn goal_request(mut input: ActionInput) -> Result<Option<GoalControl>> {
+    let choice: GoalInput = serde_json::from_value(input.value).map_err(invalid)?;
+    if input
+        .fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "objective" | "constraints" | "rounds"))
+    {
+        return Err(invalid("Unexpected Goal form field"));
+    }
+    let (expected_revision, action) = match choice {
+        GoalInput::Reconcile => {
+            if !input.fields.is_empty() {
+                return Err(invalid("Receipt checking accepts no fields"));
+            }
+            return Ok(None);
+        }
+        GoalInput::Control { revision, action } => (revision, action),
+        GoalInput::Create { revision } => {
+            let mut field = |name: &str| {
+                input.fields.remove(name).ok_or_else(|| {
+                    invalid("Goal creation requires objective, constraints and rounds")
+                })
+            };
+            let objective = field("objective")?;
+            let constraints = field("constraints")?;
+            let rounds = field("rounds")?
+                .trim()
+                .parse::<std::num::NonZeroU64>()
+                .map_err(|_| invalid("Maximum automatic rounds must be a positive integer"))?;
+            (
+                revision,
+                Control::Create {
+                    id: identity()?,
+                    objective,
+                    constraints,
+                    max_rounds: Some(rounds.get()),
+                },
+            )
+        }
+    };
+    Ok(Some(GoalControl {
+        published_at_ms: None,
+        request_id: identity()?,
+        expected_revision,
+        action,
+    }))
 }
 
 #[derive(Debug)]
@@ -271,67 +312,13 @@ impl UiAction for GoalAction {
     ) -> BoxFuture<'static, Result<UiView>> {
         Box::pin(async move {
             let controller = controller(target.context())?;
-            let mut control_requested = false;
-            let result: Result<_> = async {
-                let request: GoalInput = serde_json::from_value(input.value).map_err(invalid)?;
-                match request {
-                    GoalInput::Reconcile => {
-                        if !input.fields.is_empty() {
-                            return Err(invalid("Receipt checking accepts no fields"));
-                        }
-                        control_requested = true;
-                        controller.reconcile_goal().await
-                    }
-                    GoalInput::Control { request } => {
-                        if input.fields.keys().any(|key| {
-                            !["objective", "constraints", "rounds"].contains(&key.as_str())
-                        }) {
-                            return Err(invalid("Unexpected Goal form field"));
-                        }
-                        control_requested = true;
-                        controller.control_goal(request).await
-                    }
-                    GoalInput::Create {
-                        request,
-                        id,
-                        revision,
-                    } => {
-                        if input.fields.len() != 3
-                            || input.fields.keys().any(|key| {
-                                !["objective", "constraints", "rounds"].contains(&key.as_str())
-                            })
-                        {
-                            return Err(invalid(
-                                "Goal creation requires objective, constraints and rounds",
-                            ));
-                        }
-                        let rounds = input.fields["rounds"].trim();
-                        let max_rounds = rounds
-                            .parse::<u64>()
-                            .ok()
-                            .filter(|value| *value > 0 && value.to_string() == rounds)
-                            .ok_or_else(|| {
-                                invalid("Maximum automatic rounds must be a positive integer")
-                            })?;
-                        control_requested = true;
-                        controller
-                            .control_goal(GoalControl {
-                                published_at_ms: None,
-                                request_id: request,
-                                expected_revision: revision,
-                                action: Control::Create {
-                                    id,
-                                    objective: input.fields["objective"].clone(),
-                                    constraints: input.fields["constraints"].clone(),
-                                    max_rounds: Some(max_rounds),
-                                },
-                            })
-                            .await
-                    }
-                }
-                .map_err(invalid)
-            }
-            .await;
+            let request = goal_request(input);
+            let control_requested = request.is_ok();
+            let result = match request {
+                Ok(Some(request)) => controller.control_goal(request).await.map_err(invalid),
+                Ok(None) => controller.reconcile_goal().await.map_err(invalid),
+                Err(error) => Err(error),
+            };
             let mut result_view = goal_view(&controller).await?;
             if let Err(error) = result
                 && (!control_requested
@@ -445,6 +432,52 @@ mod goal_card_tests {
     use super::*;
     use rsi_agent_goal::{GoalReport, GoalReportKind, RoundOutcome, RoundSettlement};
     use rsi_agent_session_protocol::TurnId;
+
+    #[test]
+    fn goal_forms_allocate_identities_only_on_submission_and_preserve_the_revision() {
+        let revision = CommandRevision::Draft { revision: 7 };
+        let render = || {
+            let mut elements = Vec::new();
+            goal_actions(&mut elements, None, revision, false, false);
+            let UiElement::Button { value, .. } = elements.pop().unwrap() else {
+                panic!()
+            };
+            value
+        };
+        let value = render();
+        assert_eq!(value, render());
+        assert_eq!(
+            value,
+            serde_json::json!({"kind":"create","revision":revision})
+        );
+        let form = |rounds: &str| ActionInput {
+            value: value.clone(),
+            fields: [
+                ("objective".into(), "Investigate".into()),
+                ("constraints".into(), String::new()),
+                ("rounds".into(), rounds.into()),
+            ]
+            .into(),
+        };
+        let first = goal_request(form("02")).unwrap().unwrap();
+        let second = goal_request(form("2")).unwrap().unwrap();
+        assert_eq!(first.expected_revision, revision);
+        assert_ne!(first.request_id, second.request_id);
+        assert!(
+            matches!(first.action, Control::Create { max_rounds:Some(2), objective, .. } if objective == "Investigate")
+        );
+        for bad in ["0", "-1", "", "3.5", "18446744073709551616"] {
+            assert!(goal_request(form(bad)).is_err());
+        }
+        let mut missing = form("2");
+        missing.fields.remove("constraints");
+        assert!(goal_request(missing).is_err());
+        let reconcile = ActionInput {
+            value: serde_json::json!({"kind":"reconcile"}),
+            fields: std::collections::BTreeMap::new(),
+        };
+        assert!(goal_request(reconcile).unwrap().is_none());
+    }
 
     #[test]
     fn the_card_displays_each_reason_once_and_keeps_the_model_report_source() {
