@@ -1,5 +1,10 @@
 # rsi-agent-session-protocol
 
+For ephemeral comparisons within one process, `transient_digest` streams a
+typed value's Rust `Hash` representation into SHA-256. These bytes never cross
+a process or persistence boundary. Durable identities keep their specified
+encodings.
+
 A single plain-text message between agents, including the first delegated task,
 uses the same nonempty, safe UTF-8 bound as an agent mailbox text block
 (`MAXIMUM_AGENT_MESSAGE_BYTES`). Direct human and application messages use the

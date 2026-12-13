@@ -28,7 +28,7 @@ pub enum ScheduleRule {
 }
 
 /// Recurrence retained after the first UTC deadline has been resolved.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum Recurrence {
@@ -43,7 +43,7 @@ pub enum Recurrence {
     Cron(Box<crate::CronSchedule>),
 }
 /// Durable reminder. Active intent alone never authorizes a timer.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct Reminder {
@@ -66,7 +66,7 @@ pub struct Reminder {
     pub last_delivery: Option<ReminderDelivery>,
 }
 /// Receipt retained with the reminder rule in its atomic mailbox publication.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ReminderDelivery {

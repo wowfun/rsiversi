@@ -255,7 +255,7 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
         id: before.id.clone(),
     };
     let service = running.session_service().unwrap();
-    set_archived(&running, true).await;
+    set_archived(&running, "schedule-restart", true).await;
     assert!(
         service
             .run_scheduled_task(task())
@@ -264,7 +264,7 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
             .to_string()
             .contains("archived")
     );
-    set_archived(&running, false).await;
+    set_archived(&running, "schedule-restart", false).await;
     assert!(service.run_scheduled_task(task()).await.unwrap());
     tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified())
         .await
@@ -436,7 +436,23 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
         };
         assert_eq!(actual, index);
         assert_eq!(sessions.len(), size);
+        if index == 1 {
+            set_archived(&running, sessions[0].position.session_id.as_str(), true).await;
+        }
     }
+    assert!(matches!(
+        changes.next().await.unwrap().unwrap(),
+        ScheduleCatalogUpdate::Complete { pages: 2 }
+    ));
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ScheduleCatalogUpdate::Page { index: 1, sessions } = changed else {
+        panic!("only the archived group should be republished");
+    };
+    assert!(sessions[0].archived);
     assert!(matches!(
         changes.next().await.unwrap().unwrap(),
         ScheduleCatalogUpdate::Complete { pages: 2 }
@@ -461,16 +477,16 @@ fn disable_navigation(profile: &std::path::Path) {
         .unwrap();
 }
 
-async fn set_archived(running: &RunningRsi, archived: bool) {
+async fn set_archived(running: &RunningRsi, session: &str, archived: bool) {
     let receipt = super::navigation::wire(
         running,
         rsi_api_protocol::CallOrigin::Local,
         rsi_navigation_api::NavigationOperation::Archive,
-        serde_json::json!({"session":"schedule-restart","action":if archived { "archive" } else { "restore" }}),
+        serde_json::json!({"session":session,"action":if archived { "archive" } else { "restore" }}),
     )
     .await
     .unwrap();
-    assert_eq!(receipt["session"], "schedule-restart");
+    assert_eq!(receipt["session"], session);
     assert_eq!(receipt["metadata"]["archived"], archived);
 }
 
@@ -556,7 +572,7 @@ async fn overdue_delivery_after_restart(target: RestartTarget) {
     assert!(catalog.next.is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     if !matches!(target, RestartTarget::Active) {
-        set_archived(&running, true).await;
+        set_archived(&running, "schedule-restart", true).await;
         let update = tokio::time::timeout(std::time::Duration::from_secs(3), changes.next())
             .await
             .unwrap()
@@ -611,7 +627,7 @@ async fn overdue_delivery_after_restart(target: RestartTarget) {
                 .is_err(),
             "archived Session received its due model request"
         );
-        set_archived(&restarted, false).await;
+        set_archived(&restarted, "schedule-restart", false).await;
     }
     tokio::time::timeout(std::time::Duration::from_secs(10), delivered.notified())
         .await

@@ -453,6 +453,11 @@ source pages per request and returns an opaque continuation for the last scanned
 row, including an empty visible page. A Schedule observer advances a private
 Store position within each pass and uses the delivery watch from that pass.
 Only paginated caller requests enter the continuation table.
+For each page of nonempty groups the observer compares a
+[transient digest](../../rsi-agent/session-protocol/README.md) of the visible
+fields, including delivery holds and archive state. Calendar rules contribute
+their expression and zone. The observer encodes no JSON for comparison and
+keeps no prompts from completed pages.
 Cursor ownership and bounds belong to the
 [Session protocol](../session-protocol/README.md).
 The service moves Store-validated Header/activity rows through visibility filtering

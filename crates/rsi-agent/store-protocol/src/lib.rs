@@ -1881,7 +1881,7 @@ impl StoreSessionPage {
 }
 
 /// Exact cursor for creation-time-descending session enumeration.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoreRecentSessionCursor {
     /// Durable creation timestamp in Unix milliseconds.

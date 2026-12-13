@@ -236,10 +236,7 @@ impl LocalSessionService {
                     let pages = service.catalog_pages(archived, holds.as_ref());
                     futures_util::pin_mut!(pages);
                     while let Some(sessions) = pages.try_next().await? {
-                        let mut hash = Sha256::new();
-                        serde_json::to_writer(&mut hash, &sessions)
-                            .map_err(|reason| SessionError::Backend(reason.to_string()))?;
-                        let digest = hash.finalize().into();
+                        let digest = rsi_agent_session_protocol::transient_digest(&sessions);
                         let index = count;
                         count = count.checked_add(1).ok_or(SessionError::Capacity)?;
                         if digests.get(index as usize) == Some(&digest) { continue; }

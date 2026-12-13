@@ -591,7 +591,7 @@ pub struct ScheduledTaskId {
     pub id: rsi_agent_session_protocol::DomainRequestId,
 }
 /// Current reminders in one caller-visible Session, at its observed control cut.
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduledSession {
     /// Public identity and immutable creation time for page ordering.
@@ -604,7 +604,7 @@ pub struct ScheduledSession {
     pub reminders: Vec<ScheduledReminder>,
 }
 /// Retained rule and the current admission state of its task actions.
-#[derive(Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Hash, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduledReminder {
     /// Durable reminder in its linked Session.

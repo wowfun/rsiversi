@@ -118,7 +118,9 @@ registration only after outstanding calls from the preceding request settle.
 An exact model call can be rejected while another call is active: recording a
 refusal starts no effect and consumes only that unconsumed source identity.
 The original source, call name, arguments and registration-owner checks still
-apply. Rejection cannot close an already admitted execution or authorize a new
+apply. Argument comparison uses the [Session protocol](../session-protocol/README.md)
+transient digest of the parsed value, preserving array order and ignoring object
+key order. Rejection cannot close an already admitted execution or authorize a new
 model request while any sibling effect remains active.
 
 Fork baseline preparation captures the domain state at the Store's immutable

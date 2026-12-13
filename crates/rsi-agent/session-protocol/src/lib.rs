@@ -17,6 +17,25 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use thiserror::Error;
 
+/// Computes a process-local comparison digest without encoding the value.
+/// Rust hash inputs are not stable across builds or architectures.
+pub fn transient_digest(value: &(impl std::hash::Hash + ?Sized)) -> [u8; 32] {
+    use std::hash::Hasher;
+    struct Fingerprint(Sha256);
+    impl Hasher for Fingerprint {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.update(bytes);
+        }
+        fn finish(&self) -> u64 {
+            let digest = self.0.clone().finalize();
+            u64::from_le_bytes(digest[..8].try_into().expect("eight digest bytes"))
+        }
+    }
+    let mut state = Fingerprint(Sha256::new());
+    value.hash(&mut state);
+    state.0.finalize().into()
+}
+
 /// Maximum concurrent nonterminal Turns in one Session.
 pub const MAXIMUM_LIVE_TURNS: usize = 256;
 

@@ -1,7 +1,7 @@
 //! Bounded source proofs; ordinary model prose never enters this state.
 
 use super::*;
-use rsi_agent_session_protocol::{ModelAttemptLog, ModelSelection};
+use rsi_agent_session_protocol::{ModelAttemptLog, ModelSelection, transient_digest};
 use rsi_ai_protocol::{ModelRef, ToolCallKind};
 
 #[derive(Clone)]
@@ -18,26 +18,6 @@ struct Call {
     name: Arc<str>,
     // Malformed model JSON can be superseded but cannot authorize any call.
     arguments: Option<[u8; 32]>,
-}
-
-// This fingerprint is never persisted. Both admission and recovery recompute it
-// with the same typed Value hash, which sorts object keys under preserve_order.
-fn argument_digest(value: &serde_json::Value) -> [u8; 32] {
-    use sha2::Digest;
-    use std::hash::{Hash, Hasher};
-    struct Fingerprint(sha2::Sha256);
-    impl Hasher for Fingerprint {
-        fn write(&mut self, bytes: &[u8]) {
-            self.0.update(bytes);
-        }
-        fn finish(&self) -> u64 {
-            let digest = self.0.clone().finalize();
-            u64::from_le_bytes(digest[..8].try_into().expect("eight digest bytes"))
-        }
-    }
-    let mut state = Fingerprint(sha2::Sha256::new());
-    value.hash(&mut state);
-    state.0.finalize().into()
 }
 
 fn invalid(message: &str) -> TurnError {
@@ -90,7 +70,7 @@ impl ToolSource {
             };
             let proof = Call {
                 name: Arc::from(call.name),
-                arguments: value.as_ref().map(argument_digest),
+                arguments: value.as_ref().map(transient_digest),
             };
             if calls.insert(Arc::from(call.id), proof).is_some() {
                 return Err(invalid("duplicate call ID"));
@@ -159,7 +139,7 @@ impl ToolSource {
         if call.name.as_ref() != name
             || call
                 .arguments
-                .is_none_or(|expected| expected != argument_digest(arguments))
+                .is_none_or(|expected| expected != transient_digest(arguments))
         {
             return Err(invalid("call name or arguments disagree"));
         }
@@ -512,9 +492,9 @@ pub(super) mod tests {
             serde_json::from_str(r#"{"z":1,"a":{"y":2,"x":[3,4]}}"#).unwrap();
         let b: serde_json::Value =
             serde_json::from_str(r#"{"a":{"x":[3,4],"y":2},"z":1}"#).unwrap();
-        assert_eq!(argument_digest(&a), argument_digest(&b));
+        assert_eq!(transient_digest(&a), transient_digest(&b));
         let changed: serde_json::Value =
             serde_json::from_str(r#"{"a":{"x":[4,3],"y":2},"z":1}"#).unwrap();
-        assert_ne!(argument_digest(&a), argument_digest(&changed));
+        assert_ne!(transient_digest(&a), transient_digest(&changed));
     }
 }

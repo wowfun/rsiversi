@@ -6,7 +6,7 @@ use jiff::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Hash, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 struct CronSpec {
@@ -25,6 +25,12 @@ pub struct CronSchedule {
     calendar: Calendar,
     #[serde(skip)]
     zone: TimeZone,
+}
+
+impl std::hash::Hash for CronSchedule {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.spec.hash(state);
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
