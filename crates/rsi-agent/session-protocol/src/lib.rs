@@ -1466,7 +1466,7 @@ impl FrozenFilePolicy {
 #[serde(deny_unknown_fields)]
 pub struct FrozenAgentSettings {
     settings_id: String,
-    system_prompt: String,
+    system_prompt: std::sync::Arc<str>,
     default_model: ModelRef,
     default_reasoning_effort: Option<rsi_ai_protocol::ReasoningEffortId>,
     sandbox: FrozenFilePolicy,
@@ -1485,7 +1485,7 @@ impl<'de> Deserialize<'de> for FrozenAgentSettings {
         #[serde(deny_unknown_fields)]
         struct WireSettings {
             settings_id: String,
-            system_prompt: String,
+            system_prompt: std::sync::Arc<str>,
             default_model: ModelRef,
             default_reasoning_effort: Option<rsi_ai_protocol::ReasoningEffortId>,
             sandbox: FrozenFilePolicy,
@@ -1517,7 +1517,7 @@ impl FrozenAgentSettings {
     /// Creates bounded immutable Agent settings without resolved secrets.
     pub fn new(
         settings_id: impl Into<String>,
-        system_prompt: impl Into<String>,
+        system_prompt: impl Into<std::sync::Arc<str>>,
         default_model: ModelRef,
         sandbox: SandboxMode,
         require_approval: bool,
@@ -1642,13 +1642,6 @@ impl FrozenAgentSettings {
     pub const fn require_approval(&self) -> bool {
         self.require_approval
     }
-
-    /// Returns the lowercase SHA-256 of the canonical redacted settings.
-    pub fn fingerprint(&self) -> Result<String> {
-        let bytes =
-            serde_json::to_vec(self).map_err(|error| SessionError::Encoding(error.to_string()))?;
-        Ok(hex::encode(Sha256::digest(bytes)))
-    }
 }
 
 /// Immutable product-owned protection identity; this data conveys no live authority.
@@ -1708,18 +1701,8 @@ impl<'de> Deserialize<'de> for SessionProtectionScope {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct CachedFingerprint(std::sync::OnceLock<String>);
-
-impl Clone for CachedFingerprint {
-    fn clone(&self) -> Self {
-        let next = std::sync::OnceLock::new();
-        if let Some(value) = self.0.get() {
-            let _ = next.set(value.clone());
-        }
-        Self(next)
-    }
-}
 
 impl PartialEq for CachedFingerprint {
     fn eq(&self, _other: &Self) -> bool {
@@ -2370,9 +2353,10 @@ impl SessionHeader {
         if let Some(cached) = self.cached_fingerprint.0.get() {
             return Ok(cached.clone());
         }
-        let bytes =
-            serde_json::to_vec(self).map_err(|error| SessionError::Encoding(error.to_string()))?;
-        let digest = hex::encode(Sha256::digest(bytes));
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, self)
+            .map_err(|error| SessionError::Encoding(error.to_string()))?;
+        let digest = hex::encode(hash.finalize());
         let _ = self.cached_fingerprint.0.set(digest.clone());
         Ok(digest)
     }
@@ -3689,6 +3673,14 @@ mod fingerprint_cache_tests {
 
         let cloned = header.clone();
         assert_eq!(cloned, header);
+        assert!(std::ptr::eq(
+            header.settings().system_prompt(),
+            cloned.settings().system_prompt(),
+        ));
+        let restored: SessionHeader =
+            serde_json::from_slice(&serde_json::to_vec(&header).unwrap()).unwrap();
+        assert_eq!(restored, header);
+        assert_eq!(restored.fingerprint().unwrap(), expected);
         assert_eq!(cloned.cached_fingerprint.0.get(), Some(&expected));
         assert_eq!(cloned.fingerprint().unwrap(), expected);
 

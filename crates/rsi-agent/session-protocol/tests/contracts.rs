@@ -845,15 +845,13 @@ fn escaped_header_respects_its_framing_bound_after_preset_changes() {
 }
 
 #[test]
-fn settings_fingerprint_is_canonical_and_secrets_have_no_field() {
-    let left = settings();
-    let round_trip: FrozenAgentSettings =
-        serde_json::from_value(serde_json::to_value(&left).unwrap()).unwrap();
-    assert_eq!(
-        left.fingerprint().unwrap(),
-        round_trip.fingerprint().unwrap()
-    );
-    let value = serde_json::to_value(left).unwrap();
+fn settings_round_trip_preserves_canonical_bytes_and_excludes_secrets() {
+    let original = settings();
+    let bytes = serde_json::to_vec(&original).unwrap();
+    let round_trip: FrozenAgentSettings = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(original, round_trip);
+    assert_eq!(serde_json::to_vec(&round_trip).unwrap(), bytes);
+    let value = serde_json::to_value(round_trip).unwrap();
     assert!(value.get("credential").is_none());
     assert!(value.get("secret").is_none());
 }

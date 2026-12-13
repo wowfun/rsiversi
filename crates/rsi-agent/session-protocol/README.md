@@ -47,6 +47,13 @@ A Session is before its first Turn while its local Fact watermark is zero and
 its inherited history contains no Turns. Queued input changes the control
 watermark independently.
 
+Frozen settings share immutable system prompt text across clones, including
+Headers restored from one compact template. The wire value stays a UTF-8
+string. Independently decoded settings own independent text. A Header's
+fingerprint covers its exact canonical JSON and excludes the in-memory cache.
+The first computation streams into the digest. Changes to any Header field
+invalidate its cached value.
+
 An ordinary Session freezes its creation-time file policy in the Header.
 The `sandbox` field carries either the configured sandbox mode or the selected
 permission preset with its resolved sandbox and approval policy. This keeps a
