@@ -736,7 +736,7 @@ export function mountWorkbenchApp(
     const summaryItem = state.sessions.find(item => item.sessionId === state.activeSessionId);
     const activeWs = state.workspaces.find(w => w.id === state.activeWorkspaceId);
     const location = summaryItem?.workspaceCoordinates?.location ?? activeWs?.location ?? { kind: "local" as const };
-    const cwd = summaryItem?.cwd || state.activeWorkspace || activeWs?.path || "/";
+    const cwd = summaryItem?.cwd || state.activeWorkspace?.path || activeWs?.path || "/";
     sessionPanel.update({
       sessionId: state.activeSessionId,
       viewMode: state.viewMode,
@@ -2785,15 +2785,15 @@ export function mountWorkbenchApp(
       previewLabel.textContent = t("empty.preview");
       heroMark.element.hidden = previewLabel.hidden = Boolean(state.activeSessionId);
       const activeWs = state.workspaces.find(ws => ws.id === state.activeWorkspaceId);
-      emptyWorkspace.textContent = activeWs ? displayWorkspaceName(activeWs) : state.activeWorkspace;
-      emptyWorkspace.title = state.activeWorkspace;
+      emptyWorkspace.textContent = activeWs ? displayWorkspaceName(activeWs) : state.activeWorkspace?.path ?? "";
+      emptyWorkspace.title = state.activeWorkspace?.path ?? "";
       chooseWorkspace.textContent = t("workspace.choose");
       emptyWorkspace.hidden = !state.activeSessionId;
       chooseWorkspace.hidden = Boolean(state.activeSessionId || state.workspaces.length);
       workspaceChip.hidden = Boolean(state.activeSessionId || !state.workspaces.length);
       if (!workspaceChip.hidden) {
         blankWorkspace.value = state.activeWorkspaceId ?? "";
-        blankWorkspace.title = state.activeWorkspace;
+        blankWorkspace.title = state.activeWorkspace?.path ?? "";
       }
       if (!emptyPlaceholderEl.parentElement) transcript.append(emptyPlaceholderEl);
     } else {

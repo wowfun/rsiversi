@@ -890,7 +890,9 @@ test("attached submissions use only the session ID across draft promotion", asyn
   assert.equal(attachmentCount(), 0);
 });
 
-async function verifyFirstSend(openNewSession) {
+async function verifyFirstSend(openNewSession, location = {kind:"local"}) {
+  const coordinates = {location, path:"/ws/checkout"};
+  const observed = [];
   const calls = [];
   const creation = Promise.withResolvers();
   const history = Promise.withResolvers();
@@ -906,7 +908,7 @@ async function verifyFirstSend(openNewSession) {
       if (op === "create") {
         id = request.session_id;
         await creation.promise;
-        return {creation:request, draft:{revision:0, header:{session_id:id, creation_cwd:"/ws"}}};
+        return {creation:request, draft:{revision:0, header:{session_id:id, coordinates, creation_cwd:"/ws"}}};
       }
       if (op === "submit") {
         assert.equal(request.target, id);
@@ -921,13 +923,22 @@ async function verifyFirstSend(openNewSession) {
       return {body:null};
     },
   });
-  controller.store.setState(s => ({...s, activeWorkspaceId:"ws"}));
+  const ws = {id:"ws", name:"Workspace", location, path:"/ws"};
+  controller.store.setState(s => ({...s, workspaces:[ws], activeWorkspaceId:"ws", activeWorkspace:ws}));
+  const stop = controller.store.subscribe(() => {
+    const state = controller.store.getSnapshot();
+    if (state.activeSessionId && !observed.length) {
+      observed.push([state.activeSessionId, controller.localSessionWorkspace, state.activeWorkspace]);
+    }
+  });
   const draft = controller.store.getSnapshot().draft;
   const opening = openNewSession ? controller.startNewSession("ws") : undefined;
   const sending = controller.submitPrompt("First message");
   creation.resolve();
   await opening;
   await reading.promise;
+  stop();
+  assert.deepEqual(observed, [[id, location.kind === "local" ? "/ws/checkout" : undefined, coordinates]]);
   assert.deepEqual(calls, ["create", "submit", "conversation-history"]);
   assert.equal(controller.store.getSnapshot().draft, draft);
   assert.deepEqual(controller.store.getSnapshot().entries.map(row => row.text), ["First message"]);
@@ -943,6 +954,9 @@ async function verifyFirstSend(openNewSession) {
 test("a new composer submits by ID before opening history and keeps its message visible until history arrives", () => verifyFirstSend(false));
 test("a first send during New Session joins the pending creation and opens history once", () => verifyFirstSend(true));
 
+test("an SSH first send never offers the remote checkout to local applications", () =>
+  verifyFirstSend(false, {kind:"ssh", target:"build"}));
+
 test("leaving a pending New Session keeps the edited draft with its workspace", async () => {
   const creation = Promise.withResolvers();
   const controller = new WorkbenchController({
@@ -950,7 +964,7 @@ test("leaving a pending New Session keeps the edited draft with its workspace", 
     async call(path, request) {
       assert.match(path, /session\/create\//);
       await creation.promise;
-      return {creation:request, draft:{revision:0, header:{session_id:request.session_id, creation_cwd:"/a"}}};
+      return {creation:request, draft:{revision:0, header:{session_id:request.session_id, coordinates:{location:{kind:"local"},path:"/a"}}}};
     },
   });
   controller.refreshWorkspacePlugins = async () => {};
@@ -962,6 +976,7 @@ test("leaving a pending New Session keeps the edited draft with its workspace", 
   controller.selectWorkspace("b", "blank");
   creation.resolve();
   await opening;
+  assert.equal(controller.localSessionWorkspace, undefined);
   assert.equal(controller.store.getSnapshot().activeWorkspaceId, "b");
   assert.equal(controller.store.getSnapshot().draft.text, "");
   controller.selectWorkspace("a", "blank");
@@ -1641,6 +1656,41 @@ test("creating a draft keeps the requested identity and the Header's directory",
   assert.equal(row.draftKind,"local");
   assert.equal(row.workspaceId,"origin");
   assert.equal(row.cwd,"/origin/nested");
+});
+
+test("workspace selection uses a ready history page without publishing an intermediate directory", async t => {
+  const calls = [];
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {}, close() {},
+    async call(path, request) {
+      if (!path.includes("/conversation-history/")) return {body:null};
+      calls.push(request);
+      return {target:request.target, body:{
+        durable_seq:1, durable_control_seq:0, running:false,
+        entries:[{id:"restored",role:"user",text:"hello",fact_seq:1}],
+      }};
+    },
+  });
+  t.after(() => controller.dispose());
+  controller.refreshWorkspacePlugins = async () => {};
+  const workspace = {id:"ws",name:"Selected",path:"/root",location:{kind:"local"}};
+  const coordinates = {location:workspace.location,path:"/root/checkout"};
+  controller.store.setState(s => ({...s,workspaces:[workspace], sessions:[{
+    sessionId:"listed",title:null,cwd:"/root",workspaceId:"ws",workspaceCoordinates:coordinates,
+  }]}));
+  controller.prefetchSessionHistory("listed");
+  await new Promise(resolve => setImmediate(resolve));
+  const selections = [];
+  const stop = controller.store.subscribe(() => {
+    const state = controller.store.getSnapshot();
+    selections.push([state.activeSessionId,state.historyLoaded,controller.localSessionWorkspace]);
+  });
+  controller.selectWorkspace("ws");
+  stop();
+  assert.deepEqual(selections, [["listed",true,"/root/checkout"]]);
+  assert.equal(controller.store.getSnapshot().entries[0].text, "hello");
+  assert.equal(calls.length, 1);
+  assert.equal("include_coordinates" in calls[0].input, false);
 });
 
 test("opening history rejects an unrelated reply before mounting data or subscribing", async () => {

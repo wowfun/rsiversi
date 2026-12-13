@@ -156,6 +156,22 @@ export function sameWorkspace(ws: WorkspaceItem, coordinates: WorkspaceCoordinat
     : coordinates.location.kind === "ssh" && ws.location.target === coordinates.location.target);
 }
 
+function sessionWorkspace(
+  state: WorkbenchModelState,
+  item: SessionSummaryItem | undefined,
+  coordinates = item?.workspaceCoordinates,
+  workspaces = state.workspaces,
+) {
+  const registered = item?.workspaceId
+    ? workspaces.find(w => w.id === item.workspaceId)
+    : workspaces.find(w => sameWorkspace(w, coordinates));
+  const id = registered?.id ?? null;
+  return {
+    activeWorkspaceId: id, activeWorkspace: coordinates,
+    ...(id !== state.activeWorkspaceId ? emptyWorkspacePlugins(registered) : {}),
+  };
+}
+
 export type UiElementWire =
   | { kind: "text"; text: string }
   | { kind: "code"; text: string }
@@ -415,7 +431,7 @@ export interface WorkbenchModelState {
   connected: boolean;
   workspaces: WorkspaceItem[];
   activeWorkspaceId: string | null;
-  activeWorkspace: string;
+  activeWorkspace?: WorkspaceCoordinates;
   sessions: SessionSummaryItem[];
   recentNext: object | null;
   recentError: string | null;
@@ -840,7 +856,6 @@ export class WorkbenchController {
     connected: false,
     workspaces: [],
     activeWorkspaceId: null,
-    activeWorkspace: "/",
     sessions: [],
     recentNext: null,
     recentError: null,
@@ -886,7 +901,6 @@ export class WorkbenchController {
   #directoryRevision?: string | null;
   #localDrafts = new Map<string, SessionSummaryItem>();
   #workspaceRead?: Promise<void>;
-  #attachedWorkspace?: WorkspaceCoordinates;
   readonly #turnUsage = new TurnUsageWindow();
   #rootSession = false;
   canOfferAction(turn: string) { return this.#rootSession && this.#turnUsage.answered(turn); }
@@ -1296,7 +1310,10 @@ export class WorkbenchController {
         workspaces = [...merged.values()];
       }
       if (state.activeSessionId) {
-        this.#syncWorkspaceForSession(state.activeSessionId, workspaces);
+        const item = state.sessions.find(row => row.sessionId === state.activeSessionId);
+        const workspace = sessionWorkspace(state, item, state.activeWorkspace, workspaces);
+        this.store.setState(s => ({...s, workspaces, ...workspace}));
+        if (workspace.activeWorkspaceId !== state.activeWorkspaceId) this.#watchWorkspacePlugins();
         return;
       }
       const selected = workspaces.find(w => w.id === state.activeWorkspaceId) ?? workspaces[0];
@@ -1306,7 +1323,7 @@ export class WorkbenchController {
         ...s,
         workspaces,
         activeWorkspaceId: selected.id,
-        activeWorkspace: selected.path,
+        activeWorkspace: selected,
         draft: this.#selectComposer(`workspace:${selected.id}`),
         ...(changed ? emptyWorkspacePlugins(selected) : {}),
       }));
@@ -1324,8 +1341,8 @@ export class WorkbenchController {
   }
 
   get localSessionWorkspace(): string | undefined {
-    const workspace = this.#attachedWorkspace;
-    return workspace?.location.kind === "local" ? workspace.path : undefined;
+    const {activeSessionId, activeWorkspace} = this.store.getSnapshot();
+    return activeSessionId && activeWorkspace?.location.kind === "local" ? activeWorkspace.path : undefined;
   }
 
   async registerWorkspace(location: WorkspaceLocation, path: string): Promise<string> {
@@ -1341,56 +1358,51 @@ export class WorkbenchController {
   }
 
   selectWorkspace(workspaceId: string | null, conversation: "recent" | "blank" = "recent"): void {
-    this.#clearPrefetchedHistory();
     const snap = this.store.getSnapshot();
     const ws = snap.workspaces.find(w => w.id === workspaceId);
     if (!ws && workspaceId !== null) return;
-    const wsChanged = workspaceId !== snap.activeWorkspaceId;
-    const workspace = {
-      activeWorkspaceId: workspaceId,
-      activeWorkspace: ws?.path ?? "",
-      ...(wsChanged ? emptyWorkspacePlugins(ws) : {}),
-    };
     const matching = ws && conversation === "recent" && snap.sessions.find(s =>
       s.workspaceId ? s.workspaceId === ws.id : sameWorkspace(ws, s.workspaceCoordinates),
     );
     if (matching) {
-      this.store.setState(s => ({ ...s, ...workspace }));
       void this.selectSession(matching.sessionId);
-    } else {
-      this.#selectionSeq += 1;
-      this.#disposeSessionStreams();
-      this.#attachedWorkspace = undefined;
-      this.#clearTerminals();
-      const unassigned = !snap.activeSessionId && !snap.activeWorkspaceId ? snap.draft : undefined;
-      const draft = this.#selectComposer(`workspace:${workspaceId ?? ""}`, unassigned);
-      this.store.setState(s => ({
-        ...s,
-        ...workspace,
-        activeSessionId: null,
-        queue: emptyQueue,
-        lastTerminalTurn: undefined,
-        reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
-        activeSummary: undefined,
-        terminalCatalog: null,
-        terminalTabs: [],
-        activeTerminalKey: null,
-        draft,
-        lastError: draft.error,
-        historyLoaded: false,
-        activeSessionRunning: false,
-        sessionModelSelection: null,
-        sessionModelUnavailableReason: null,
-        turnModelOverride: null,
-        entries: [],
-        inheritedEntries: [], earlierHistoryBefore: null,
-        loadingEarlierHistory: false,
-        liveEntries: [],
-        liveSurfaces: [],
-        approvals: [],
-        questions: [],
-      }));
+      return;
     }
+    this.#clearPrefetchedHistory();
+    const wsChanged = workspaceId !== snap.activeWorkspaceId;
+    this.#selectionSeq += 1;
+    this.#disposeSessionStreams();
+    this.#clearTerminals();
+    const unassigned = !snap.activeSessionId && !snap.activeWorkspaceId ? snap.draft : undefined;
+    const draft = this.#selectComposer(`workspace:${workspaceId ?? ""}`, unassigned);
+    this.store.setState(s => ({
+      ...s,
+      activeWorkspaceId: workspaceId,
+      activeWorkspace: ws,
+      ...(wsChanged ? emptyWorkspacePlugins(ws) : {}),
+      activeSessionId: null,
+      queue: emptyQueue,
+      lastTerminalTurn: undefined,
+      reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
+      activeSummary: undefined,
+      terminalCatalog: null,
+      terminalTabs: [],
+      activeTerminalKey: null,
+      draft,
+      lastError: draft.error,
+      historyLoaded: false,
+      activeSessionRunning: false,
+      sessionModelSelection: null,
+      sessionModelUnavailableReason: null,
+      turnModelOverride: null,
+      entries: [],
+      inheritedEntries: [], earlierHistoryBefore: null,
+      loadingEarlierHistory: false,
+      liveEntries: [],
+      liveSurfaces: [],
+      approvals: [],
+      questions: [],
+    }));
     if (wsChanged) this.#watchWorkspacePlugins();
   }
 
@@ -1609,7 +1621,10 @@ export class WorkbenchController {
       this.store.setState(s => ({
         ...s,
         sessions: [draftItem, ...s.sessions.filter(i => i.sessionId !== sessionId)],
-        ...(draft && {activeSessionId:sessionId, lastTerminalTurn:undefined, activeSummary:draftItem, draft}),
+        ...(draft && {
+          activeSessionId:sessionId, activeWorkspace:header.coordinates,
+          lastTerminalTurn:undefined, activeSummary:draftItem, draft,
+        }),
       }));
       if (!inherit && selection === this.#selectionSeq) await this.selectSession(sessionId);
       return sessionId;
@@ -1657,33 +1672,6 @@ export class WorkbenchController {
     }
   }
 
-  #syncWorkspaceForSession(
-    sessionId: string,
-    workspaces = this.store.getSnapshot().workspaces,
-  ): void {
-    const snap = this.store.getSnapshot();
-    const item = snap.sessions.find(i => i.sessionId === sessionId);
-    const coords = this.#attachedWorkspace ?? item?.workspaceCoordinates;
-    const matchedWs = item?.workspaceId
-      ? workspaces.find(w => w.id === item.workspaceId)
-      : workspaces.find(w => sameWorkspace(w, coords));
-    const targetWsId = matchedWs?.id ?? null;
-    this.#attachedWorkspace = coords ?? matchedWs;
-    const targetWsPath = this.#attachedWorkspace?.path ?? "";
-    const changed = targetWsId !== snap.activeWorkspaceId;
-    if (!changed && targetWsPath === snap.activeWorkspace && workspaces === snap.workspaces) {
-      return;
-    }
-    this.store.setState(s => ({
-      ...s,
-      workspaces,
-      activeWorkspaceId: targetWsId,
-      activeWorkspace: targetWsPath,
-      ...(changed ? emptyWorkspacePlugins(matchedWs) : {}),
-    }));
-    if (changed) this.#watchWorkspacePlugins();
-  }
-
   #clearPrefetchedHistory(): void {
     const prefetched = this.#prefetchedHistory;
     if (!prefetched) return;
@@ -1699,11 +1687,7 @@ export class WorkbenchController {
     if (this.#prefetchedHistory?.sessionId === sessionId) return;
     this.#clearPrefetchedHistory();
     const item = snap.sessions.find(i => i.sessionId === sessionId);
-    const coords = item?.workspaceCoordinates;
-    const matchedWs = item?.workspaceId
-      ? snap.workspaces.find(w => w.id === item.workspaceId)
-      : snap.workspaces.find(w => sameWorkspace(w, coords));
-    const includeCoordinates = !(coords ?? matchedWs);
+    const includeCoordinates = !item?.workspaceCoordinates;
     const abort = new AbortController();
     const timer = setTimeout(() => {
       if (this.#prefetchedHistory?.abort === abort) {
@@ -1764,199 +1748,105 @@ export class WorkbenchController {
     const liveDecoder = new ModelLiveDecoder();
     const reconciler = new LiveTurnReconciler();
 
-    if (sessionId !== this.store.getSnapshot().activeSessionId) {
-      this.#clearTerminals();
-      this.#attachedWorkspace = undefined;
-    }
-    const preSnap = this.store.getSnapshot();
-    const preItem = preSnap.sessions.find(i => i.sessionId === sessionId);
-    const preCoords = this.#attachedWorkspace ?? preItem?.workspaceCoordinates;
-    const preMatchedWs = preItem?.workspaceId
-      ? preSnap.workspaces.find(w => w.id === preItem.workspaceId)
-      : preSnap.workspaces.find(w => sameWorkspace(w, preCoords));
-    const preTargetWsId = preMatchedWs?.id ?? null;
-    this.#attachedWorkspace = preCoords ?? preMatchedWs;
-    const preTargetWsPath = this.#attachedWorkspace?.path ?? "";
-    const preWsChanged = preTargetWsId !== preSnap.activeWorkspaceId;
-
+    const snap = this.store.getSnapshot();
+    const sameSession = sessionId === snap.activeSessionId;
+    if (!sameSession) this.#clearTerminals();
+    const item = snap.sessions.find(row => row.sessionId === sessionId);
+    const coordinates = (sameSession ? snap.activeWorkspace : undefined) ?? item?.workspaceCoordinates;
     const draft = this.#selectComposer(`session:${sessionId}`);
-    const bindingPending = sessionId === preSnap.activeSessionId && !preSnap.historyLoaded;
+    const bindingPending = sameSession && !snap.historyLoaded;
 
-    // Dispatch the history read immediately before updating the store (or reuse
-    // an already-resolved / in-flight prefetch) so the Host RPC overlaps with
-    // synchronous selection UI updates.
-    const needsCoordinates = !this.#attachedWorkspace;
+    // Start the read before notifying the view. A completed prefetch opens in one update.
     const prefetched = this.#prefetchedHistory;
-    const canUsePrefetch = Boolean(
-      prefetched &&
-        prefetched.sessionId === sessionId &&
-        (!needsCoordinates || prefetched.includeCoordinates),
-    );
-
-    let page: HistoryPageSnapshot;
-    const entries: ConversationEntry[] = [];
-    let running = false;
-
-    if (canUsePrefetch && prefetched!.resolvedPage && !bindingPending) {
-      // Single synchronous store commit when the prefetched page is already ready.
+    let ready: HistoryPageSnapshot | undefined;
+    let read: Promise<HistoryPageSnapshot>;
+    if (prefetched?.sessionId === sessionId && (coordinates || prefetched.includeCoordinates)) {
       this.#prefetchedHistory = undefined;
-      clearTimeout(prefetched!.timer);
-      page = prefetched!.resolvedPage;
-      this.#includePageUsage(page);
-      for (const effectId of page.settledEffects) reconciler.markDurableSettled(effectId);
-      for (const item of page.entries) entries.push(item.entry);
-      running = page.running;
-      const { durableControlSeq } = page;
-      if (durableControlSeq > 0) this.#observeControlRevision(durableControlSeq);
-      let finalWsId = preTargetWsId;
-      let finalWsPath = preTargetWsPath;
-      let finalMatchedWs = preMatchedWs;
-      if (page.coordinates) {
-        this.#attachedWorkspace = page.coordinates;
-        finalMatchedWs = preItem?.workspaceId
-          ? preSnap.workspaces.find(w => w.id === preItem.workspaceId)
-          : preSnap.workspaces.find(w => sameWorkspace(w, page.coordinates));
-        finalWsId = finalMatchedWs?.id ?? null;
-        finalWsPath = page.coordinates.path ?? finalMatchedWs?.path ?? "";
-      }
-      const wsChanged = finalWsId !== preSnap.activeWorkspaceId;
-      this.#durableTurnRunning = running;
-      this.store.setState(s => ({
-        ...s,
-        activeSessionId: sessionId,
-        activeWorkspaceId: finalWsId,
-        activeWorkspace: finalWsPath,
-        ...(wsChanged ? emptyWorkspacePlugins(finalMatchedWs) : {}),
-        reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
-        activeSummary: typeof selection === "string"
-          ? s.sessions.find(row => row.sessionId === sessionId) ?? (s.activeSessionId === sessionId ? s.activeSummary : undefined)
-          : selection,
-        draft,
-        lastError: draft.error,
-        activeSessionRunning: running,
-        queue: page.queue,
-        lastTerminalTurn: page.lastTerminalTurn,
-        historyLoaded: true,
-        sessionModelSelection: null,
-        sessionModelUnavailableReason: null,
-        turnModelOverride: null,
-        entries,
-        inheritedEntries: [],
-        earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
-        loadingEarlierHistory: false,
-        liveEntries: [],
-        liveSurfaces: [],
-        approvals: [],
-        questions: [],
-        terminalCatalog: s.activeSessionId === sessionId ? s.terminalCatalog : null,
-        terminalTabs: s.activeSessionId === sessionId ? s.terminalTabs : [],
-        activeTerminalKey: this.#activeTerminalKey,
-      }));
-      if (wsChanged) this.#watchWorkspacePlugins();
+      clearTimeout(prefetched.timer);
+      if (!bindingPending) ready = prefetched.resolvedPage;
+      if (!ready) attachAbort.signal.addEventListener("abort", () => prefetched.abort.abort(), {once:true});
+      read = prefetched.promise;
     } else {
-      let pagePromise: Promise<HistoryPageSnapshot>;
-      if (canUsePrefetch && prefetched) {
-        this.#prefetchedHistory = undefined;
-        clearTimeout(prefetched.timer);
-        attachAbort.signal.addEventListener("abort", () => prefetched.abort.abort(), { once: true });
-        pagePromise = prefetched.promise;
-      } else {
-        this.#clearPrefetchedHistory();
-        pagePromise = this.#readHistoryPage(sessionId, null, needsCoordinates, attachAbort.signal);
-      }
+      this.#clearPrefetchedHistory();
+      read = this.#readHistoryPage(sessionId, null, !coordinates, attachAbort.signal);
+    }
 
-      this.store.setState(s => ({
-        ...s,
-        activeSessionId: sessionId,
-        activeWorkspaceId: preTargetWsId,
-        activeWorkspace: preTargetWsPath,
-        ...(preWsChanged ? emptyWorkspacePlugins(preMatchedWs) : {}),
-        reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
-        activeSummary: typeof selection === "string"
-          ? s.sessions.find(row => row.sessionId === sessionId) ?? (s.activeSessionId === sessionId ? s.activeSummary : undefined)
-          : selection,
-        draft,
-        lastError: draft.error,
+    const history = (page: HistoryPageSnapshot) => {
+      const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
+      this.#includePageUsage(page);
+      for (const id of page.settledEffects) reconciler.markDurableSettled(id);
+      if (page.durableControlSeq > 0) this.#observeControlRevision(page.durableControlSeq);
+      const entries = page.entries.map(({entry, messageId}) => {
+        if (pending?.length && messageId) {
+          const index = pending.findIndex(row => row.id === `optimistic-${messageId}`);
+          if (index >= 0) pending.splice(index, 1);
+        }
+        return entry;
+      });
+      let running = page.running;
+      if (pending?.length) {
+        for (const row of pending) {
+          if (!page.queue.items.some(item => row.id === `optimistic-${item.message_id}`)) entries.push(row);
+        }
+        running ||= this.store.getSnapshot().activeSessionRunning;
+      }
+      this.#durableTurnRunning = running;
+      return {
+        historyLoaded: true, entries, queue: page.queue,
+        earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
+        activeSessionRunning: running, lastTerminalTurn: page.lastTerminalTurn,
+      };
+    };
+
+    const workspace = sessionWorkspace(snap, item, ready?.coordinates ?? coordinates);
+    const loaded = ready && history(ready);
+    this.store.setState(s => ({
+      ...s,
+      ...workspace,
+      activeSessionId: sessionId,
+      activeSummary: typeof selection === "string"
+        ? item ?? (sameSession ? s.activeSummary : undefined)
+        : selection,
+      draft,
+      lastError: draft.error,
+      ...(loaded ?? {
         activeSessionRunning: bindingPending && s.activeSessionRunning,
         lastTerminalTurn: undefined,
         historyLoaded: false,
-        sessionModelSelection: null,
-        sessionModelUnavailableReason: null,
-        turnModelOverride: bindingPending ? s.turnModelOverride : null,
         queue: emptyQueue,
         entries: bindingPending ? s.entries : [],
-        inheritedEntries: [], earlierHistoryBefore: null,
-        loadingEarlierHistory: false,
-        liveEntries: [],
-        liveSurfaces: [],
-        approvals: [],
-        questions: [],
-        terminalCatalog: s.activeSessionId === sessionId ? s.terminalCatalog : null,
-        terminalTabs: s.activeSessionId === sessionId ? s.terminalTabs : [],
-        activeTerminalKey: this.#activeTerminalKey,
-      }));
-      if (preWsChanged) this.#watchWorkspacePlugins();
+        earlierHistoryBefore: null,
+      }),
+      reviewStatus: "idle", reviewTurn: undefined, reviewPage: undefined, reviewFile: null, reviewFiles: [], reviewHunks: [],
+      sessionModelSelection: null,
+      sessionModelUnavailableReason: null,
+      turnModelOverride: bindingPending ? s.turnModelOverride : null,
+      inheritedEntries: [], loadingEarlierHistory: false,
+      liveEntries: [], liveSurfaces: [], approvals: [], questions: [],
+      terminalCatalog: sameSession ? s.terminalCatalog : null,
+      terminalTabs: sameSession ? s.terminalTabs : [],
+      activeTerminalKey: this.#activeTerminalKey,
+    }));
+    if (workspace.activeWorkspaceId !== snap.activeWorkspaceId) this.#watchWorkspacePlugins();
 
+    let page = ready;
+    if (!page) {
       try {
-        page = await pagePromise;
+        page = await read;
         if (seq !== this.#selectionSeq) return;
-        const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
-        this.#includePageUsage(page);
-        for (const effectId of page.settledEffects) reconciler.markDurableSettled(effectId);
-        for (const item of page.entries) {
-          entries.push(item.entry);
-          if (pending?.length && item.messageId) {
-            const index = pending.findIndex(row => row.id === `optimistic-${item.messageId}`);
-            if (index >= 0) pending.splice(index, 1);
-          }
-        }
-        running = page.running;
-        if (pending?.length) {
-          for (const row of pending) {
-            if (!page.queue.items.some(item => row.id === `optimistic-${item.message_id}`)) entries.push(row);
-          }
-          running ||= this.store.getSnapshot().activeSessionRunning;
-        }
-      } catch (err) {
+        const contents = history(page);
+        const current = this.store.getSnapshot();
+        const resolved = page.coordinates && sessionWorkspace(
+          current, current.sessions.find(row => row.sessionId === sessionId), page.coordinates,
+        );
+        this.store.setState(s => ({...s, ...resolved, ...contents}));
+        if (resolved && resolved.activeWorkspaceId !== current.activeWorkspaceId) this.#watchWorkspacePlugins();
+      } catch (error) {
         if (seq === this.#selectionSeq) this.store.setState(s => ({
-          ...s, lastError: err instanceof Error ? err.message : String(err),
+          ...s, lastError: error instanceof Error ? error.message : String(error),
         }));
         return;
       }
-      const { durableControlSeq } = page;
-      if (durableControlSeq > 0) this.#observeControlRevision(durableControlSeq);
-      let postWsChanged = false;
-      let postWsPatch: Partial<WorkbenchModelState> = {};
-      if (page.coordinates) {
-        this.#attachedWorkspace = page.coordinates;
-        const snap = this.store.getSnapshot();
-        const item = snap.sessions.find(i => i.sessionId === sessionId);
-        const matchedWs = item?.workspaceId
-          ? snap.workspaces.find(w => w.id === item.workspaceId)
-          : snap.workspaces.find(w => sameWorkspace(w, page.coordinates));
-        const targetWsId = matchedWs?.id ?? null;
-        const targetWsPath = page.coordinates.path ?? matchedWs?.path ?? "";
-        postWsChanged = targetWsId !== snap.activeWorkspaceId;
-        if (postWsChanged || targetWsPath !== snap.activeWorkspace) {
-          postWsPatch = {
-            activeWorkspaceId: targetWsId,
-            activeWorkspace: targetWsPath,
-            ...(postWsChanged ? emptyWorkspacePlugins(matchedWs) : {}),
-          };
-        }
-      }
-      this.#durableTurnRunning = running;
-      this.store.setState(s => ({
-        ...s,
-        ...postWsPatch,
-        historyLoaded: true,
-        entries,
-        earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
-        activeSessionRunning: running,
-        queue: page.queue,
-        lastTerminalTurn: page.lastTerminalTurn,
-      }));
-      if (postWsChanged) this.#watchWorkspacePlugins();
     }
     const { durableSeq, durableControlSeq } = page;
     for (const intent of page.unmatchedToolIntents) this.#toolIntentsByEffect.set(intent.effect_id, intent);
@@ -3002,7 +2892,7 @@ export class WorkbenchController {
       this.store.setState(s => ({...s, ...empty, reviewStatus:"ready"}));
       return;
     }
-    const workspace = this.#attachedWorkspace;
+    const workspace = snap.activeWorkspace;
     if (!workspace) return;
     const read = new AbortController();
     this.#reviewRead = read;

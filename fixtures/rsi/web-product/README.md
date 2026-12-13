@@ -16,6 +16,9 @@ isolated temporary Service Host homes in Chromium.
   with a keyboard. It also retries a failed first Discover read and checks
   that focus reaches the source disclosure. The live fixture expands the
   same Host disclosure before paging.
+  The browser test opens a new Session in a nested working directory. Its
+  topbar launches that directory with the shared local application catalog
+  before any reload.
 
 - Browser pairing uses fresh, isolated browser contexts and the running
   Host. A private clipboard substitute checks the copied Web origin both

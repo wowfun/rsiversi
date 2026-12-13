@@ -59,7 +59,7 @@ test("late registry pages bind a searched Session only to its attached execution
     await controller.refreshWorkspaces();
     const state = controller.store.getSnapshot();
     assert.equal(state.activeWorkspaceId, null);
-    assert.equal(state.activeWorkspace, "/repo");
+    assert.deepEqual(state.activeWorkspace, {location:{kind:"ssh",target:"other"},path:"/repo"});
     assert.equal(state.workspacePluginsSupported, false);
     assert.deepEqual(scans, []);
     assert.deepEqual(attachmentReads, []);

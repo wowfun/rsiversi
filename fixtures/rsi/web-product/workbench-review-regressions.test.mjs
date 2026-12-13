@@ -332,6 +332,12 @@ const mockMux = {
     if (path.endsWith("/mcp-configuration/status/1/read")) return {
       settings_pending: false, fresh_ready: true, fresh_error: null, servers: [],
     };
+    if (path.endsWith("/session/create/12/mutation")) {
+      return {creation:req,draft:{revision:0,header:{
+        session_id:req.session_id,agent_preset_id:req.agent_preset_id,
+        coordinates:{location:{kind:"local"},path:"/repo/a/checkout"},
+      }}};
+    }
     if (path.endsWith("/directory-picker/apps/1/read")) return [
       {id:"file-manager",label:"Explorer",category:"file_manager"},
       {id:"vscode",label:"VS Code",category:"editor"},
@@ -2960,9 +2966,17 @@ window.__E2E__ = {
     assert.equal(await blankWorkspace.inputValue(), wsB);
     assert.equal(await blankWorkspace.evaluate(el => el === document.activeElement), true);
 
+    await page.evaluate(() => window.__E2E__.controller.startNewSession(window.__E2E__.wsA));
+    await workspaceOpen.waitFor({timeout:3000});
+    assert.match(await workspaceOpen.getAttribute('aria-label'), /VS Code/);
+    await workspaceOpen.click();
+    assert.deepEqual((await appLaunches()).at(-1), {app_id:'vscode',path:'/repo/a/checkout'});
+    assert.equal(await catalogReads(), 1);
+    await page.evaluate(() => window.__E2E__.controller.selectWorkspace(null, "blank"));
+
     await page.evaluate(() => window.__E2E__.controller.store.setState(state => ({
       ...state, workspaces: [], sessions: [], entries: [], liveEntries: [],
-      activeSessionId: null, historyLoaded: null, activeWorkspaceId: null, activeWorkspace: "/",
+      activeSessionId: null, historyLoaded: null, activeWorkspaceId: null, activeWorkspace: undefined,
     })));
     const choose = page.locator('[data-action="choose-workspace"]');
     await page.setViewportSize({ width: 390, height: 844 });

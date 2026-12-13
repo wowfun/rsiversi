@@ -251,8 +251,15 @@ Close uses the Host's idempotent creation key. A failed or missing
 receipt keeps the original attachment and reports the error. A late
 reply cannot remove a new attachment for the same key.
 
-Local-only
-`Open in` queries `directory-picker/apps/1/read` once per workbench. Both
+The workbench publishes the selected Session and its execution coordinates
+in one update, including first submission before history loads. Workspace
+membership uses a separate registration ID. A Session's execution location
+and path come from its Header or the matching Session projection. The
+creation directory is only a label. Changing selection discards the previous
+Session's coordinates. Delayed replies cannot redirect actions in another
+Session. File and review actions use these same coordinates.
+
+`Open in` is local only. It queries `directory-picker/apps/1/read` once per workbench. Both
 `directory-picker/open-app/1/mutation` and workspace
 `directory-picker/reveal/1/mutation` use `rsi-directory-picker-api` v7.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),

@@ -1346,7 +1346,7 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
     ...s,
     workspaces: [{ id: "ws_1", name: "main", path: "/workspace/main", location: { kind: "local" } }],
     activeWorkspaceId: "ws_1",
-    activeWorkspace: "/workspace/main",
+    activeWorkspace: {location:{kind:"local"}, path:"/workspace/main"},
     sessions: sessions3000,
     recentNext: "cursor-next-page",
   }));

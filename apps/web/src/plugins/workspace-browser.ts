@@ -324,7 +324,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         rows = [{
           sessionId: activeSessionId,
           workspaceId: activeWorkspaceId ?? undefined,
-          cwd: activeWorkspace,
+          cwd: activeWorkspace?.path ?? "",
           title: activeSummary?.title ?? null,
           draftKind: activeSummary?.draftKind,
           attention: false,
@@ -447,7 +447,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     for (const item of sessions) append(item);
     if (activeSessionId && !currentListed && !activeSummary?.archived) append({
       sessionId:activeSessionId,
-      workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace,
+      workspaceId:activeWorkspaceId ?? undefined, cwd:activeWorkspace?.path ?? "",
       title:activeSummary?.title ?? null, draftKind:activeSummary?.draftKind, attention:false,
     });
     lastSelected = activeSessionId;
