@@ -1,7 +1,7 @@
 use rsi_api_protocol::measure_json;
 use rsi_directory_picker_api::{
-    CreateRequest, Created, Entry, Failure, ListRequest, Listing, MAXIMUM_ENTRIES, MAXIMUM_NAME,
-    MAXIMUM_PATH, MAXIMUM_REPLY, Result, validate_name, validate_path,
+    CreateRequest, Created, Entry, Failure, ListRequest, Listing, MAXIMUM_ENTRIES, MAXIMUM_PATH,
+    MAXIMUM_REPLY, Result, validate_path,
 };
 use rsi_files_native_fs::{
     Directory as Dir, create_directory_no_follow, open_absolute_directory_no_follow,
@@ -127,19 +127,39 @@ mod windows_tests {
     }
 
     #[test]
-    fn selected_names_must_fit_the_utf8_reply_boundary() {
+    fn long_utf8_drive_names_do_not_hide_siblings() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir(root.path().join("界".repeat(86))).unwrap();
-        assert_eq!(
-            list(
-                ListRequest { path: None },
+        let existing = "界".repeat(86);
+        let created = "录".repeat(100);
+        std::fs::create_dir(root.path().join("alpha")).unwrap();
+        std::fs::create_dir(root.path().join(&existing)).unwrap();
+        let request = ListRequest { path: None };
+        let read = || {
+            let value = list(
+                request.clone(),
                 Some(root.path().into()),
-                CancellationToken::new()
+                CancellationToken::new(),
             )
-            .unwrap_err(),
-            Failure::Invalid
-        );
+            .unwrap();
+            value.validate(&request).unwrap();
+            assert!(!value.unrepresentable);
+            value
+        };
+        let original = read();
+        assert_eq!(original.entries[0].name, "alpha");
+        assert_eq!(original.entries[1].name, existing);
+        let request = CreateRequest {
+            parent: original.path,
+            name: created.clone(),
+        };
+        create(request.clone(), CancellationToken::new())
+            .unwrap()
+            .validate(&request)
+            .unwrap();
+        assert!(root.path().join(&created).is_dir());
+        assert!(read().entries.iter().any(|entry| entry.name == created));
     }
+
     #[test]
     fn trailing_separators_keep_the_same_directory_and_drive_root() {
         let root = tempfile::tempdir().unwrap();
@@ -255,9 +275,7 @@ pub(super) fn list(
     home: Option<PathBuf>,
     stop: CancellationToken,
 ) -> Result<Listing> {
-    if let Some(path) = &request.path {
-        validate_path(path)?;
-    }
+    request.validate()?;
     let requested = request
         .path
         .as_deref()
@@ -312,9 +330,6 @@ pub(super) fn list(
             listing.truncated = true;
             break;
         }
-        if row.name.len() > MAXIMUM_NAME {
-            return Err(Failure::Invalid);
-        }
         listing.entries.push(row);
     }
     Ok(listing)
@@ -339,6 +354,11 @@ fn window(
             listing.unrepresentable = true;
             continue;
         };
+        #[cfg(unix)]
+        if name.len() > rsi_directory_picker_api::MAXIMUM_NAME {
+            listing.unrepresentable = true;
+            continue;
+        }
         #[cfg(windows)]
         if !entry.is_valid_component() {
             continue;
@@ -383,8 +403,7 @@ fn window(
 }
 #[allow(clippy::needless_pass_by_value)] // Same task-owned cancellation lifetime as list.
 pub(super) fn create(request: CreateRequest, stop: CancellationToken) -> Result<Created> {
-    validate_path(&request.parent)?;
-    validate_name(&request.name)?;
+    request.validate()?;
     let canonical = physical(Path::new(&request.parent), &stop)?;
     let parent = path_text(&canonical)?;
     let result = canonical.join(&request.name);

@@ -285,7 +285,7 @@ Session. File and review actions use these same coordinates.
 on demand. The first Settings dialog checks `settings-document/1/read` without
 enumerating apps. Both reads are shared within the workbench. These reads
 and the `open-app/1`, `reveal/1` and `open-settings/1` mutations
-share [Directory Picker v8](../../../crates/rsi/directory-picker-api/README.md).
+share [Directory Picker v9](../../../crates/rsi/directory-picker-api/README.md).
 A Settings handoff sends null, never a client path, and shares the pending
 desktop action with workspace launches. It does not change the saved launcher.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),

@@ -19,7 +19,7 @@ pub const MAXIMUM_REPLY: usize = 2 * 1024 * 1024;
 pub const MAXIMUM_ENTRIES: usize = 1000;
 /// Maximum UTF-8 path bytes.
 pub const MAXIMUM_PATH: usize = 16 * 1024;
-/// Maximum UTF-8 bytes in a selectable directory name.
+/// Component limit in Unix UTF-8 bytes or Windows UTF-16 code units.
 pub const MAXIMUM_NAME: usize = 255;
 /// Known domain failures, distinct from transport uncertainty.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,7 +168,7 @@ pub struct Listing {
     pub entries: Vec<Entry>,
     /// Entry or encoded-byte bound omitted further entries.
     pub truncated: bool,
-    /// Non-UTF-8 directory names or targets were skipped.
+    /// The directory contained names or targets outside the response format.
     pub unrepresentable: bool,
 }
 /// Explicit single-level creation request.
@@ -210,16 +210,33 @@ pub fn validate_path(path: &str) -> Result<()> {
         Ok(())
     }
 }
-/// Validates exactly one creation name before mutation.
-pub fn validate_name(name: &str) -> Result<()> {
-    if name.is_empty()
-        || name.len() > MAXIMUM_NAME
-        || matches!(name, "." | "..")
-        || name.contains(['/', '\\', '\0'])
-    {
-        Err(Failure::Invalid)
-    } else {
-        Ok(())
+impl ListRequest {
+    /// Checks the optional path before accessing the selected location.
+    pub fn validate(&self) -> Result<()> {
+        self.path.as_deref().map_or(Ok(()), validate_path)
+    }
+}
+
+// UTF-8 is at least as long as UTF-16 in code units. Only longer drive names
+// need the second count, and it can stop at the first excess unit.
+fn name_fits(parent: &str, name: &str) -> bool {
+    name.len() <= MAXIMUM_NAME
+        || (!parent.starts_with('/') && name.encode_utf16().nth(MAXIMUM_NAME).is_none())
+}
+
+impl CreateRequest {
+    /// Validates one parent and exactly one creation name before mutation.
+    pub fn validate(&self) -> Result<()> {
+        validate_path(&self.parent)?;
+        if self.name.is_empty()
+            || !name_fits(&self.parent, &self.name)
+            || matches!(self.name.as_str(), "." | "..")
+            || self.name.contains(['/', '\\', '\0'])
+        {
+            Err(Failure::Invalid)
+        } else {
+            Ok(())
+        }
     }
 }
 /// Canonical reply components, excluding the Unix or Windows drive root.
@@ -269,7 +286,7 @@ impl Listing {
         for entry in &self.entries {
             // Unix filenames may include backslashes; only creation forbids them.
             if entry.name.is_empty()
-                || entry.name.len() > MAXIMUM_NAME
+                || !name_fits(&self.path, &entry.name)
                 || entry.name.contains(['/', '\0'])
                 || matches!(entry.name.as_str(), "." | "..")
                 || entry.hidden != entry.name.starts_with('.')
@@ -441,9 +458,7 @@ impl Client {
         location: ExecutionLocation,
         request: ListRequest,
     ) -> rsi_api_protocol::Result<Result<Listing>> {
-        if let Some(path) = &request.path
-            && let Err(error) = validate_path(path)
-        {
+        if let Err(error) = request.validate() {
             return Ok(Err(error));
         }
         let result: Result<Listing> = self
@@ -468,9 +483,7 @@ impl Client {
         location: ExecutionLocation,
         request: CreateRequest,
     ) -> rsi_api_protocol::Result<Result<Created>> {
-        if let Err(error) =
-            validate_path(&request.parent).and_then(|()| validate_name(&request.name))
-        {
+        if let Err(error) = request.validate() {
             return Ok(Err(error));
         }
         let result: Result<Created> = self
@@ -621,7 +634,47 @@ mod tests {
         assert_eq!(value.validate(&request), Err(Failure::Invalid));
     }
     #[test]
+    fn component_limits_follow_the_target_parent() {
+        let request = ListRequest { path: None };
+        for (parent, valid, invalid) in [
+            ("/", "界".repeat(85), "界".repeat(86)),
+            ("D:/", "界".repeat(255), "界".repeat(256)),
+            ("C:/", format!("{}a", "🎨".repeat(127)), "🎨".repeat(128)),
+        ] {
+            for (name, expected) in [(valid, Ok(())), (invalid, Err(Failure::Invalid))] {
+                let create = CreateRequest {
+                    parent: parent.into(),
+                    name: name.clone(),
+                };
+                assert_eq!(create.validate(), expected);
+                let value = Listing {
+                    path: parent.into(),
+                    entries: vec![Entry {
+                        path: format!("{parent}{name}"),
+                        name,
+                        hidden: false,
+                        symlink: false,
+                    }],
+                    requested: None,
+                    home: None,
+                    breadcrumbs: vec![],
+                    truncated: false,
+                    unrepresentable: false,
+                };
+                assert_eq!(value.validate(&request), expected);
+            }
+        }
+    }
+
+    #[test]
     fn creation_names_never_allow_multiple_components_or_empty_targets() {
+        let validate_name = |name: &str| {
+            CreateRequest {
+                parent: "/".into(),
+                name: name.into(),
+            }
+            .validate()
+        };
         for name in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
             assert_eq!(validate_name(name), Err(Failure::Invalid));
         }

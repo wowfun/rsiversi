@@ -19,6 +19,8 @@ try {
   const browseRoot = join(service.workspace, 'picker');
   await mkdir(join(browseRoot, 'Alpha'), {recursive:true});
   await mkdir(join(browseRoot, '子目录', 'Leaf'), {recursive:true});
+  const longName = '界'.repeat(process.platform === 'win32' ? 100 : 85);
+  await mkdir(join(browseRoot, longName));
   const opener = page.locator('[data-action="add-workspace"]');
   await opener.click();
   const picker = page.getByRole('dialog');
@@ -34,7 +36,7 @@ try {
   const child = picker.getByRole('button', {name:'子目录',exact:true});
   await child.waitFor();
   const names = picker.locator('.rsi-directory-list button');
-  assert.deepEqual(await names.allTextContents(), ['Alpha','子目录']);
+  assert.deepEqual(await names.allTextContents(), ['Alpha','子目录',longName]);
   const physicalRoot = await pathField.inputValue();
   await child.click();
   await picker.getByRole('button', {name:'Leaf',exact:true}).waitFor();
@@ -45,6 +47,18 @@ try {
   assert(await pathField.evaluate(el => el === document.activeElement));
   assert.equal(await picker.getByRole('status').innerText(), '');
   await page.screenshot({path:join(report,'browse.png')});
+  await page.setViewportSize({width:390,height:844});
+  const wide = picker.getByRole('button', {name:longName,exact:true});
+  await wide.scrollIntoViewIfNeeded();
+  assert(await wide.evaluate(button => {
+    const list = button.parentElement;
+    return list.scrollWidth <= list.clientWidth && button.scrollHeight <= button.clientHeight;
+  }));
+  await picker.screenshot({path:join(report,'browse-narrow.png')});
+  await wide.press('Enter');
+  await page.waitForFunction(expected => document.querySelector('[name="directory"]')?.value === expected,
+    physicalRoot + '/' + longName);
+  await page.setViewportSize({width:1440,height:900});
   await page.keyboard.press('Escape');
   await picker.waitFor({state:'hidden'});
   assert(await opener.evaluate(el => el === document.activeElement));

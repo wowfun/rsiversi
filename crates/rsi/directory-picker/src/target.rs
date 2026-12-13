@@ -29,12 +29,9 @@ pub(super) enum Request {
 }
 impl Request {
     fn validate(&self) -> Result<()> {
-        use rsi_directory_picker_api::{validate_name, validate_path};
         match self {
-            Self::List(request) => request.path.as_deref().map_or(Ok(()), validate_path),
-            Self::Create(request) => {
-                validate_path(&request.parent).and_then(|()| validate_name(&request.name))
-            }
+            Self::List(request) => request.validate(),
+            Self::Create(request) => request.validate(),
         }
     }
 }
@@ -70,7 +67,6 @@ pub fn maybe_run_directory_picker_helper(arguments: &[OsString]) -> Option<u8> {
             return Err(Failure::Invalid);
         }
         let request: Request = serde_json::from_slice(&bytes).map_err(|_| Failure::Invalid)?;
-        request.validate()?;
         let stop = CancellationToken::new();
         match request {
             Request::List(request) => {

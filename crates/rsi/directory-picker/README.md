@@ -7,7 +7,9 @@ ambient browser or worker paths. Local listing and creation hold a Configuration
 or modify Host filesystem state beyond registration. SSH requests instead resolve
 one current caller ExecutionLease before any target I/O. A reserved immutable
 `directory_picker` helper entry accepts only bounded list or single-level create
-requests, runs the same native directory-handle code, and returns validated replies.
+requests and returns validated replies. The Host checks the request before
+launch. The native list and create operations check the decoded input once on
+the target, using the same validation as direct local calls.
 It uses the target account home and an empty child environment except that home;
 no Service home, environment, credentials, Session or Agent state is transferred.
 The fixed entry runs with explicit DangerFullAccess because picker authority covers
@@ -23,7 +25,9 @@ selected child acquires its own directory authority. Enumeration and single mkdi
 Files mechanics. Creating holds the parent handle and verifies its identity against
 the returned physical path. Replacement after a successful mkdir reports an
 unknown outcome; no rollback can safely delete that name. Entries with names or
-resolved targets that cannot be expressed as UTF-8 are skipped with a notice.
+resolved targets outside the [picker bounds](../directory-picker-api/README.md)
+are skipped with a notice. Windows enumeration already checks the native
+component length before it emits the UTF-8 name.
 Windows uses shared fixed-local-NTFS, no-reparse directory handles with volume/file
 identity checks before and after enumeration or creation. Replies normalize drive
 roots to uppercase and separators to forward slashes, removing trailing separators
