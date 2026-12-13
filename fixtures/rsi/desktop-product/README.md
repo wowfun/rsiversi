@@ -313,7 +313,8 @@ it through the conversation menu.
 
 `--workflows` requires explicit `RSI_TEST_NODE=/absolute/node`. It enables the
 shipped Runtime leaf in the private Host, selects the built-in Workflow preset
-and verifies an actual Node result plus frozen script through native WebKit input.
+and opens the completed run in the conversation. The native controls read
+the actual Node result and frozen script before and after a requested restart.
 Its provider remains deterministic and keyless.
 `python3 fixtures/rsi/desktop-product/test_workflow.py` checks the isolated Host
 profile edit, including whitespace around an empty steps array, without WebKit.

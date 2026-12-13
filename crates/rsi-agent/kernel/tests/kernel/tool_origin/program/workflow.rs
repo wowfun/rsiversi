@@ -431,6 +431,38 @@ async fn workflow_detaches_and_routes_128_initial_completions_without_parent_mai
             .unwrap();
         assert_eq!(completed.receipt.ordinal, ordinal);
         assert_eq!(completed.receipt.outcome, ProgramOutcome::Completed);
+        if ordinal == 17 {
+            let fragment = f
+                .kernel
+                .read_session_program(
+                    f.root.session_id(),
+                    &f.run.descriptor().run_id,
+                    ProgramRead {
+                        children_offset: 17,
+                        script: true,
+                        ..ProgramRead::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(fragment.overview.children, 17);
+            assert!(fragment.children.is_empty() && fragment.next_children_offset.is_none());
+            assert!(fragment.script.is_some() && fragment.result.is_none());
+            assert!(
+                f.kernel
+                    .read_session_program(
+                        f.root.session_id(),
+                        &f.run.descriptor().run_id,
+                        ProgramRead {
+                            children_offset: 15,
+                            script: true,
+                            ..ProgramRead::default()
+                        },
+                    )
+                    .await
+                    .is_err()
+            );
+        }
         assert_eq!(
             f.store
                 .read_agent_mailbox_summary(f.root.session_id())

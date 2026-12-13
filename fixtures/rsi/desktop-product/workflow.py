@@ -17,38 +17,68 @@ def configure(config, host):
     (config/'settings.json').write_text(json.dumps(settings))
 
 
+PROMPT = 'WORKFLOW_DESKTOP'
+SCRIPT = "await workflow.phase('Native Desktop'); return {total:6 * 7};"
+TOOL = '.rsi-tool-result[data-tool-name="run_workflow"]'
+
+
 def provider_reply(body):
-    messages=body.get('messages',[])
+    messages = body.get('messages', [])
     index = current_input(messages)
-    if index<0 or 'WORKFLOW_DESKTOP' not in str(messages[index].get('content','')): return None
-    if any(message['role']=='tool' for message in messages[index+1:]): return None
-    script="await workflow.phase('Native Desktop',{pid:process.pid}); return {total:42};"
-    return {'tool_calls':[{'index':0,'id':'desktop-workflow','type':'function','function':{'name':'run_workflow','arguments':json.dumps({'script':script,'background':True})}}]}
+    if index < 0 or PROMPT not in str(messages[index].get('content', '')):
+        return None
+    if any(message['role'] == 'tool' for message in messages[index+1:]):
+        return None
+    arguments = {'script': SCRIPT, 'background': True}
+    return {'tool_calls': [{'index': 0, 'id': 'desktop-workflow', 'type': 'function',
+                            'function': {'name': 'run_workflow', 'arguments': json.dumps(arguments)}}]}
 
 
-def resource_button(script, click, until, label):
-    item=until(lambda: script('const b=[...document.querySelectorAll(".resource-content button")].find(b=>b.textContent===arguments[0]&&!b.disabled&&b.getBoundingClientRect().width>0&&b.getBoundingClientRect().height>0);if(b)b.scrollIntoView({block:"center"});return b||null',[label]))
-    click(item)
+def inspect(script, click, until, screenshot, report, phase):
+    fold = '.rsi-turn-fold-toggle[aria-expanded="false"]'
+    if phase == 'first':
+        approval = '.rsi-interaction-card[data-approval-id]'
+        until(lambda: script("""
+            return document.querySelector(arguments[0])?.textContent.includes('run_workflow') ||
+                (document.querySelector('[data-action="stop-turn"]')?.hidden &&
+                 document.querySelector('.rsi-entry-assistant'));
+        """, [approval]))
+        if script('return !!document.querySelector(arguments[0])', [approval]):
+            click(approval + ' [data-action="approve-tool"]')
+    until(lambda: script("""
+        return document.querySelector('[data-action="stop-turn"]')?.hidden &&
+            !!document.querySelector(arguments[0]);
+    """, [TOOL + ', ' + fold]))
+    if not script('return !!document.querySelector(arguments[0])', [TOOL]):
+        click(fold)
+    click(TOOL + ' > summary')
+    section = TOOL + ' .rsi-workflow-detail '
+    until(lambda: script('return !!document.querySelector(arguments[0])', [section + '[data-workflow-part="result"]']))
 
+    assert script("""
+        const rows = [...document.querySelectorAll(arguments[0])].map(el => el.textContent).filter(Boolean);
+        return rows.length === 1 && rows[0] === 'Native Desktop · Completed';
+    """, [section + '> p']), 'Unexpected progress text for a title-only phase'
 
-def verify(script, button, click, fill, until, screenshot, report):
-    button('Verbose')
-    fill('textarea[aria-label="Main message"]','WORKFLOW_DESKTOP')
-    button('Send')
-    until(lambda: script('return document.querySelector(".pane-status")?.textContent==="Completed"&&document.querySelector(".transcript")?.textContent.includes("run_workflow")'))
-    button('Toggle resources')
-    until(lambda: script('return [...document.querySelectorAll("button")].some(b=>b.textContent==="Workflows")'))
-    button('Workflows')
-    until(lambda: script('return [...document.querySelectorAll(".resource-content button")].some(b=>b.textContent==="Open workflow")'))
-    resource_button(script, click, until, 'Open workflow')
-    until(lambda: script('return document.querySelector(".resource-content")?.textContent.includes("Completed")&&[...document.querySelectorAll(".resource-content button")].some(b=>b.textContent==="Read result")'))
-    resource_button(script, click, until, 'Read result')
-    until(lambda: script('return document.querySelector(".resource-content")?.textContent.includes(\'"total":42\')'))
-    screenshot('workflow-result-native.png')
-    resource_button(script, click, until, 'Read frozen script')
-    until(lambda: script('return document.querySelector(".resource-content")?.textContent.includes("workflow.phase")'))
-    screenshot('workflow-script-native.png')
-    assert script('const e=document.querySelector(".resource-content");return e.scrollWidth<=e.clientWidth+1')
-    (report/'workflow.json').write_text(json.dumps({'ok':True,'actualNode':True,'nativeBridge':True,'result':42,'frozenScript':True},indent=2))
-    button('Toggle resources')
-    button('Standard')
+    def read(kind):
+        part = section + f'[data-workflow-part="{kind}"]'
+        click(part + ' summary')
+        pre = part + ' pre'
+        value = until(lambda: script('return document.querySelector(arguments[0])?.textContent', [pre]))
+        assert script("""
+            const el = document.querySelector(arguments[0]);
+            el.scrollIntoView({block:'center'});
+            return [el,document.documentElement].every(node => node.scrollWidth <= node.clientWidth + 1);
+        """, [pre])
+        screenshot(f'workflow-{kind}-{phase}.png')
+        click(part + ' summary')
+        until(lambda: script('return !document.querySelector(arguments[0])', [pre]))
+        return value
+
+    result = json.loads(read('result'))
+    assert result == {'total': 42}
+    assert read('script') == SCRIPT
+    click(TOOL + ' > summary')
+    (report / f'workflow-{phase}.json').write_text(json.dumps({
+        'status': 'passed', 'phase': phase, 'result': result, 'frozen_script_matches': True,
+    }, indent=2))

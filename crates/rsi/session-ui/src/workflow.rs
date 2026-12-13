@@ -274,65 +274,38 @@ fn fragment_elements(
     script: Option<rsi_session_protocol::WorkflowResultFragment>,
     result: Option<rsi_session_protocol::WorkflowResultFragment>,
 ) {
+    let page = |script_offset, result_offset| Input::Detail {
+        request: WorkflowRead {
+            run_id: run.run_id.clone(),
+            expected_control_seq: Some(run.control_seq),
+            children_offset: run.children,
+            script_offset,
+            result_offset,
+        },
+    };
+    if (script.is_some() || result.is_some()) && run.children > 0 {
+        elements.push(button(
+            "Show children",
+            Input::Detail {
+                request: child_request(run.run_id.clone(), run.control_seq, 1),
+            },
+        ));
+    }
     if let Some(script) = script {
         elements.push(field("Frozen script", script.fragment));
         if let Some(offset) = script.next_offset {
-            elements.push(button(
-                "Next script page",
-                Input::Detail {
-                    request: WorkflowRead {
-                        run_id: run.run_id.clone(),
-                        expected_control_seq: Some(run.control_seq),
-                        children_offset: 0,
-                        result_offset: None,
-                        script_offset: Some(offset),
-                    },
-                },
-            ));
+            elements.push(button("Next script page", page(Some(offset), None)));
         }
     } else {
-        elements.push(button(
-            "Read frozen script",
-            Input::Detail {
-                request: WorkflowRead {
-                    run_id: run.run_id.clone(),
-                    expected_control_seq: Some(run.control_seq),
-                    children_offset: 0,
-                    result_offset: None,
-                    script_offset: Some(0),
-                },
-            },
-        ));
+        elements.push(button("Read frozen script", page(Some(0), None)));
     }
     if let Some(result) = result {
         elements.push(field("Result", result.fragment));
         if let Some(offset) = result.next_offset {
-            elements.push(button(
-                "Next result page",
-                Input::Detail {
-                    request: WorkflowRead {
-                        run_id: run.run_id.clone(),
-                        expected_control_seq: Some(run.control_seq),
-                        children_offset: 0,
-                        result_offset: Some(offset),
-                        script_offset: None,
-                    },
-                },
-            ));
+            elements.push(button("Next result page", page(None, Some(offset))));
         }
     } else if run.result_ref.is_some() {
-        elements.push(button(
-            "Read result",
-            Input::Detail {
-                request: WorkflowRead {
-                    run_id: run.run_id.clone(),
-                    expected_control_seq: Some(run.control_seq),
-                    children_offset: 0,
-                    result_offset: Some(0),
-                    script_offset: None,
-                },
-            },
-        ));
+        elements.push(button("Read result", page(None, Some(0))));
     }
 }
 #[derive(Debug)]

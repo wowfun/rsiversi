@@ -19,9 +19,17 @@ export interface WorkflowRun {
   orphaned: boolean;
   cancelling: boolean;
   control_seq: string;
+  children: number;
+  result_ref: object | null;
 }
 
+interface Fragment {
+  fragment: string;
+  next_offset: number | null;
+}
 interface WorkflowDetail {
+  result: Fragment | null;
+  script: Fragment | null;
   run: WorkflowRun;
   children: {ordinal:number; session_id:string; receipt:{outcome:Outcome} | null}[];
   next_children_offset: number | null;
@@ -33,7 +41,7 @@ export function workflowStatus(run: WorkflowRun) {
 }
 
 export function mountWorkflowRun(host: HTMLElement, mux: MuxClient, target: string, runId: string,
-  openChild: OpenChildChat, updateSummary?: (run: WorkflowRun) => void) {
+  openChild: OpenChildChat, options: {updateSummary?: (run: WorkflowRun) => void; inlineResult?: boolean} = {}) {
   const doc = host.ownerDocument;
   const region = doc.createElement("div");
   region.className = "rsi-workflow-detail";
@@ -51,11 +59,75 @@ export function mountWorkflowRun(host: HTMLElement, mux: MuxClient, target: stri
   }
   more.textContent = t("workflow.moreChildren");
   refresh.textContent = t("tasks.refresh");
-  region.append(summary, progress, children, notice, more, refresh);
+  const sources = doc.createElement("div");
+  region.append(summary, progress, children, more, sources, notice, refresh);
   host.append(region);
-  const scope = new AbortController();
+  let scope = new AbortController();
   let revision: string | null = null;
   let next: number | null = null;
+
+  function read(signal: AbortSignal, children_offset: number, expected_control_seq: string | null,
+    result_offset: number | null = null, script_offset: number | null = null) {
+    return mux.call<{body:WorkflowDetail}>(`/api/v2/${SESSION_API}/session/read-workflow/2/read`,
+      {target, input:{run_id:runId, expected_control_seq, children_offset, result_offset, script_offset}}, signal);
+  }
+
+  function disclosure(run: WorkflowRun, kind: "result" | "script") {
+    const view = doc.createElement("details");
+    view.dataset.workflowPart = kind;
+    const label = doc.createElement("summary");
+    label.textContent = t("workflow." + kind);
+    const content = doc.createElement("div");
+    view.append(label, content);
+    let pending: AbortController | undefined;
+    view.ontoggle = () => {
+      if (!view.open) {
+        pending?.abort();
+        view.removeAttribute("aria-busy");
+        content.replaceChildren();
+        return;
+      }
+      pending = new AbortController();
+      const signal = AbortSignal.any([scope.signal, pending.signal]);
+      const text = doc.createElement("pre");
+      text.className = "rsi-workflow-value";
+      text.tabIndex = 0;
+      const status = doc.createElement("p");
+      status.setAttribute("role", "status");
+      const extend = doc.createElement("button");
+      extend.type = "button";
+      extend.className = "rsi-btn";
+      extend.textContent = t("workflow.more");
+      extend.hidden = true;
+      content.append(status, text, extend);
+      async function append(offset: number) {
+        const restore = doc.activeElement === extend;
+        extend.disabled = true;
+        view.setAttribute("aria-busy", "true");
+        status.textContent = t("files.loading");
+        try {
+          const {body} = await read(signal, run.children, run.control_seq,
+            kind === "result" ? offset : null, kind === "script" ? offset : null);
+          if (signal.aborted) return;
+          const {fragment, next_offset} = body[kind]!;
+          text.append(fragment);
+          status.textContent = "";
+          extend.hidden = next_offset === null;
+          if (next_offset !== null) extend.onclick = () => void append(next_offset);
+        } catch (error) {
+          if (signal.aborted) return;
+          status.textContent = error instanceof Error ? error.message : String(error);
+          refresh.hidden = false;
+        } finally {
+          if (!signal.aborted) view.removeAttribute("aria-busy");
+          extend.disabled = false;
+          if (restore && doc.activeElement === doc.body) (extend.hidden ? text : extend).focus();
+        }
+      }
+      void append(0);
+    };
+    return view;
+  }
 
   async function load(offset: number) {
     const paging = offset > 0;
@@ -63,16 +135,17 @@ export function mountWorkflowRun(host: HTMLElement, mux: MuxClient, target: stri
     more.disabled = refresh.disabled = true;
     region.setAttribute("aria-busy", "true");
     try {
-      const {body} = await mux.call<{body:WorkflowDetail}>(
-        `/api/v2/${SESSION_API}/session/read-workflow/2/read`,
-        {target, input:{run_id:runId, expected_control_seq:paging ? revision : null, children_offset:offset,
-          result_offset:null, script_offset:null}}, scope.signal);
+      const {body} = await read(scope.signal, offset, paging ? revision : null);
       if (scope.signal.aborted) return;
       const {run} = body;
-      if (updateSummary) updateSummary(run);
+      if (options.updateSummary) options.updateSummary(run);
       else summary.textContent = [run.phase, workflowStatus(run)].filter(Boolean).join(" · ");
       progress.textContent = [run.progress, run.outcome?.message].filter(Boolean).join("\n");
-      if (!paging) children.replaceChildren();
+      if (!paging) {
+        children.replaceChildren();
+        if (run.result_ref && !options.inlineResult) sources.append(disclosure(run, "result"));
+        sources.append(disclosure(run, "script"));
+      }
       for (const child of body.children) {
         const row = doc.createElement("li");
         const title = doc.createElement("button");
@@ -108,7 +181,12 @@ export function mountWorkflowRun(host: HTMLElement, mux: MuxClient, target: stri
     }
   }
   more.onclick = () => { if (next !== null) void load(next); };
-  refresh.onclick = () => void load(0);
+  refresh.onclick = () => {
+    scope.abort();
+    scope = new AbortController();
+    sources.replaceChildren();
+    void load(0);
+  };
   void load(0);
   return () => { scope.abort(); region.remove(); };
 }
@@ -125,8 +203,9 @@ export function registerWorkflowRun(slots: SlotRegistry, mux: MuxClient, openChi
           text:String(context.props?.text ?? "")}));
         return;
       }
-      const dispose = mountWorkflowRun(host, mux, context.sessionId, run.run_id, openChild);
-      if (value?.value !== undefined && value.value !== null) {
+      const inlineResult = value?.value !== undefined && value.value !== null;
+      const dispose = mountWorkflowRun(host, mux, context.sessionId, run.run_id, openChild, {inlineResult});
+      if (inlineResult) {
         const output = host.ownerDocument.createElement("pre");
         output.className = "rsi-workflow-value";
         output.textContent = typeof value.value === "string" ? value.value : JSON.stringify(value.value, null, 2);

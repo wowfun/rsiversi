@@ -72,8 +72,8 @@ if args.profiles and not args.profile_probe:
     parser.error('--profiles requires --profile-probe for explicit Local grant setup')
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
-if (args.queue or args.plan_review or args.typed_results or args.attention) and args.live_env_file:
-    parser.error('queue, plan review, typed results and attention require their deterministic provider responses')
+if (args.queue or args.plan_review or args.typed_results or args.attention or args.workflows) and args.live_env_file:
+    parser.error('queue, plan review, typed results, attention and workflows require their deterministic provider responses')
 if args.tasks and (args.live_env_file or args.close_timeout):
     parser.error('task mechanisms require the ordinary deterministic product scenario')
 if args.dock and not args.terminals:
@@ -534,7 +534,8 @@ try:
         elif args.workspace_review:
             prompt_text = 'REVIEW_PATCH'
         elif args.workflows:
-            prompt_text = 'WORKFLOW_DESKTOP'
+            from workflow import PROMPT
+            prompt_text = PROMPT
         elif args.external:
             prompt_text = 'start an external delegation'
         enter('textarea[name="prompt"]', prompt_text)
@@ -585,7 +586,11 @@ try:
                 phase = 'typed-result-approval'
                 from typed_results import approve, inspect as inspect_typed
                 approve(script, click, until)
-            elif not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks)):
+            elif args.workflows:
+                phase = 'workflow'
+                from workflow import inspect as inspect_workflow
+                inspect_workflow(script, click, until, screenshot, args.report, 'first')
+            elif not any((args.workspace_review, args.external, args.queue, args.tasks)):
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
     geometry = script("return {overflow: document.documentElement.scrollWidth - innerWidth, origin: location.origin}")
@@ -809,6 +814,9 @@ try:
             assert script("""return document.querySelector('textarea[name="prompt"]').value === '' &&
                 !document.querySelector('.rsi-transcript').textContent.includes(arguments[0])""", [unsent])
         screenshot('restarted.png')
+        if args.workflows:
+            phase = 'workflow-after-restart'
+            inspect_workflow(script, click, until, screenshot, args.report, 'restart')
         if args.typed_results:
             phase = 'typed-after-restart'
             inspect_typed(script, click, until, screenshot, args.report, requests, 'restart')

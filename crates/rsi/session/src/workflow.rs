@@ -256,7 +256,7 @@ fn fragment_page(
         MAXIMUM_WORKFLOW_FRAGMENT_BYTES,
         "",
         |end| WorkflowResultFragment {
-            sha256: binding.sha256.clone(),
+            sha256: binding.sha256.as_str(),
             offset,
             next_offset: (end < source.len()).then_some(end),
             fragment: &source[offset..end],

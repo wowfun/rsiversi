@@ -138,6 +138,8 @@ displayed canonical revision, so navigation needs only its selected child page
 and rejects a stale snapshot instead of silently recapturing a newer revision.
 The surface displays coarse Host readiness separately from captured Session tools
 and plan state, finite child receipts, frozen script/result pages and user cancel.
+A fragment request omits child rows and keeps navigation back to the children
+at the displayed revision.
 Orphaned runs require startup recovery. The cancellation receipt confirms acceptance;
 the current run snapshot alone labels cleanup as pending until its canonical
 terminal outcome. Child navigation reuses the Session

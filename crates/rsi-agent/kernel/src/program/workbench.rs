@@ -95,11 +95,6 @@ impl AgentKernel {
         request: rsi_agent_turn_protocol::ProgramRead,
     ) -> TurnResult<ProgramDetails> {
         let page_size = rsi_agent_turn_protocol::PROGRAM_CHILD_PAGE_SIZE;
-        if request.children_offset > rsi_agent_session_protocol::MAXIMUM_PROGRAM_CHILDREN as usize
-            || !request.children_offset.is_multiple_of(page_size)
-        {
-            return Err(invalid("invalid workflow child cursor"));
-        }
         let mut reservation = self
             .inner
             .program_bytes
@@ -112,15 +107,19 @@ impl AgentKernel {
         {
             return Err(invalid("workflow revision changed; refresh details"));
         }
-        if request.children_offset > state.children.len() {
-            return Err(invalid("child cursor exceeds run"));
+        let omit_children =
+            (request.script || request.result) && request.children_offset == state.children.len();
+        if request.children_offset > state.children.len()
+            || (!omit_children && !request.children_offset.is_multiple_of(page_size))
+        {
+            return Err(invalid("invalid workflow child cursor"));
         }
         let end = (request.children_offset + page_size).min(state.children.len());
         let children = state
             .children
             .iter()
             .skip(request.children_offset)
-            .take(page_size)
+            .take(end - request.children_offset)
             .map(|(ordinal, child)| ProgramChildView {
                 ordinal: *ordinal,
                 session_id: child.session_id.clone(),

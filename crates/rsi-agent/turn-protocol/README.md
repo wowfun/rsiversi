@@ -662,7 +662,10 @@ The final clone retains the admission; these snapshot bounds are separate from
 the canonical run-record and CAS body limits.
 
 Local workbench detail reads capture one canonical run revision, then clone only
-the requested child page (at most 16 entries). Optional script and result bodies
+the requested child page (at most 16 entries). Child pages start at multiples
+of 16. A script or result reader can instead supply the exact child count as
+its offset to omit the rows, including a final partial page. The Kernel checks
+the offset against the selected revision. Optional script and result bodies
 are authenticated against that same snapshot and retain separate CAS admission.
 A supplied revision must match before CAS reads; lifecycle changes after the
 snapshot do not mix newer references into its reply. Live owners refresh their

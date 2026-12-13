@@ -728,11 +728,18 @@ The Tasks inspector reads workflow runs for the selected Session. The list
 shows each recorded outcome or current phase and offers continuation and
 retry. Expanding a run in Tasks or a recorded workflow call in Chat reads the
 same Session-owned detail view. It shows the phase, progress and admitted child
-Sessions in order. Each row shows the localized child number and its outcome.
+Sessions in order. A phase without a progress value shows just the phase
+and status. Each row shows the localized child number and its outcome.
 Activating the number opens the exact child using its recorded Session ID. Opening another
 child page uses the revision displayed by the current page and places keyboard
 focus on the first new child's button. A stale page
 can be refreshed from the start. A collapsed row sends no detail request.
+The recorded result and frozen script open independently as literal text.
+A result already displayed inline has no second viewer. Opening a disclosure
+requests just its first fragment at that revision, without child rows. Load
+more follows the returned byte offset. Closing releases the read and text
+without taking keyboard focus off the summary.
+Neither view executes the script.
 Closing the inspector or switching Sessions releases its reads and rows.
 When the root projects [Team](../../../crates/rsi-agent/team/README.md), the
 model menu shows the saved Agent teamwork mode and an expandable setting.

@@ -5,36 +5,20 @@ from pathlib import Path
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
-from workflow import configure, resource_button
+from workflow import PROMPT, SCRIPT, configure, provider_reply
 
 
 class WorkflowControlTest(unittest.TestCase):
-    def test_pending_detail_read_must_settle_before_one_native_click(self):
-        control = {'element-6066-11e4-a52e-4f735466cecf': 'result'}
-        script = Mock(side_effect=[None, control])
-        click = Mock()
-
-        def until(check):
-            self.assertIsNone(check(), 'the pending detail has no enabled control')
-            click.assert_not_called()
-            return check()
-
-        resource_button(script, click, until, 'Read result')
-        click.assert_called_once_with(control)
-
-    def test_missing_control_times_out_without_dispatch(self):
-        script = Mock(return_value=None)
-        click = Mock()
-
-        def until(check):
-            self.assertIsNone(check())
-            raise TimeoutError('no ready control')
-
-        with self.assertRaises(TimeoutError):
-            resource_button(script, click, until, 'Read result')
-        click.assert_not_called()
+    def test_run_contains_the_frozen_script_and_starts_only_once(self):
+        messages = [{'role': 'user', 'content': PROMPT}]
+        reply = provider_reply({'messages': messages})
+        call, = reply['tool_calls']
+        self.assertEqual(json.loads(call['function']['arguments']), {'script': SCRIPT, 'background': True})
+        messages.extend([{'role': 'assistant', 'tool_calls': [call]},
+                         {'role': 'tool', 'tool_call_id': call['id'], 'content': '{}'}])
+        self.assertIsNone(provider_reply({'messages': messages}))
 
 
 class WorkflowConfigurationTest(unittest.TestCase):

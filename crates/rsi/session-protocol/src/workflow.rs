@@ -201,9 +201,11 @@ impl WorkflowRead {
             .script_offset
             .is_some_and(|o| o > rsi_agent_session_protocol::MAXIMUM_PROGRAM_SCRIPT_BYTES)
             || self.children_offset > rsi_agent_session_protocol::MAXIMUM_PROGRAM_CHILDREN as usize
-            || !self
-                .children_offset
-                .is_multiple_of(WORKFLOW_CHILD_PAGE_SIZE)
+            || (self.script_offset.is_none()
+                && self.result_offset.is_none()
+                && !self
+                    .children_offset
+                    .is_multiple_of(WORKFLOW_CHILD_PAGE_SIZE))
             || self
                 .result_offset
                 .is_some_and(|o| o > rsi_agent_session_protocol::MAXIMUM_PROGRAM_RESULT_BYTES)
@@ -224,7 +226,7 @@ impl WorkflowRead {
 #[serde(deny_unknown_fields)]
 #[allow(missing_docs)]
 pub struct WorkflowResultFragment<F = String> {
-    pub sha256: String,
+    pub sha256: F,
     pub offset: usize,
     pub next_offset: Option<usize>,
     pub fragment: F,
@@ -262,6 +264,10 @@ impl WorkflowDetail {
             || self.children_offset != request.children_offset
             || self.children.len() > WORKFLOW_CHILD_PAGE_SIZE
             || self.children_offset > self.run.children
+            || (!self.children.is_empty()
+                && !self
+                    .children_offset
+                    .is_multiple_of(WORKFLOW_CHILD_PAGE_SIZE))
             || self.children.len()
                 != (self.run.children - self.children_offset).min(WORKFLOW_CHILD_PAGE_SIZE)
         {
@@ -499,7 +505,7 @@ mod tests {
     fn workflow_fragments_reject_stale_revision_digest_and_nonadvancing_pages() {
         let row = overview();
         let session = row.session_id.clone();
-        let request = WorkflowRead {
+        let mut request = WorkflowRead {
             run_id: row.run_id.clone(),
             expected_control_seq: Some(5),
             children_offset: 0,
@@ -519,6 +525,11 @@ mod tests {
             }),
             script: None,
         };
+        detail.validate(&session, &request).unwrap();
+        detail.run.children = 17;
+        detail.run.settled_children = 17;
+        request.children_offset = 17;
+        detail.children_offset = 17;
         detail.validate(&session, &request).unwrap();
         detail.run.control_seq = 6;
         assert!(detail.validate(&session, &request).is_err());

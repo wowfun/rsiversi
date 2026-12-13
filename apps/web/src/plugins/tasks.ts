@@ -75,7 +75,7 @@ export function mountTasks(root: HTMLElement, mux: MuxClient, roster: SessionObs
             if (opened?.row === details) closeRun();
           } else if (!read.signal.aborted && details.isConnected && opened?.row !== details) {
             closeRun();
-            opened = {row:details, dispose:mountWorkflowRun(details, mux, target, run.run_id, openChild, update)};
+            opened = {row:details, dispose:mountWorkflowRun(details, mux, target, run.run_id, openChild, {updateSummary:update})};
           }
         };
         row.append(details);

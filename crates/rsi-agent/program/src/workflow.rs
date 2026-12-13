@@ -316,6 +316,24 @@ struct AgentArguments {
     #[serde(default)]
     output_schema: Option<Value>,
 }
+fn progress_text(mut args: Value, phase: bool) -> Result<(Option<String>, String), ProgramError> {
+    let name = if phase {
+        let Some(Value::String(name)) = args.get_mut("name") else {
+            return Err("phase requires a name".into());
+        };
+        Some(std::mem::take(name))
+    } else {
+        None
+    };
+    let message = match args.get_mut("value") {
+        Some(Value::String(text)) => std::mem::take(text),
+        Some(value) => serde_json::to_string(value).map_err(|error| error.to_string())?,
+        None if phase => String::new(),
+        None => "null".into(),
+    };
+    Ok((name, message))
+}
+
 #[async_trait]
 impl ProgramRpc for WorkflowRpc {
     fn definitions(&self) -> Value {
@@ -367,22 +385,7 @@ impl ProgramRpc for WorkflowRpc {
                 )
             }
             "phase" | "log" => {
-                let phase = if method == "phase" {
-                    Some(
-                        args.get("name")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| "phase requires a name".to_owned())?
-                            .to_owned(),
-                    )
-                } else {
-                    None
-                };
-                let value = args.get("value").cloned().unwrap_or(Value::Null);
-                let message = if let Value::String(text) = value {
-                    text
-                } else {
-                    serde_json::to_string(&value).map_err(|e| e.to_string())?
-                };
+                let (phase, message) = progress_text(args, method == "phase")?;
                 self.0
                     .progress(phase, message)
                     .await
@@ -397,6 +400,31 @@ impl ProgramRpc for WorkflowRpc {
 // Retire Jobs before publishing terminal state; attempt both even if either fails.
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn title_only_phase_clears_progress_but_explicit_values_remain_literal() {
+        assert_eq!(
+            progress_text(json!({"name":"Review"}), true).unwrap(),
+            (Some("Review".into()), String::new())
+        );
+        for (value, expected) in [
+            (Value::Null, "null"),
+            (json!("  已完成  "), "  已完成  "),
+            (json!({"rows":2}), r#"{"rows":2}"#),
+        ] {
+            assert_eq!(
+                progress_text(json!({"name":"Review","value":value}), true)
+                    .unwrap()
+                    .1,
+                expected
+            );
+            assert_eq!(
+                progress_text(json!({"value":value}), false).unwrap(),
+                (None, expected.into())
+            );
+        }
+        assert!(progress_text(json!({"value":42}), true).is_err());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn acknowledged_detach_refusal_returns_without_joining_run_completion() {
         for error in [

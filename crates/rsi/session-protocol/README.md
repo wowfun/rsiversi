@@ -618,11 +618,13 @@ watermark; the page returns that seed, and every continuation preserves it. This
 avoids reading a full inspection before the first page. History cursors, each run’s acceptance and current control sequences, and detail
 revision cursors encode u64 values as canonical decimal strings. A browser can
 use the displayed run revision for a continuation without losing precision.
+Fragment-only reads use the displayed child count as the end cursor, yielding
+no child rows under the [Program contract](../../rsi-agent/turn-protocol/README.md).
 Script and result fragments contain at most a 16 KiB JSON envelope;
 CAS authentication belongs to the trusted Session service, without range proofs.
 
 Workflow CAS-page sizing and transmission use the same `WorkflowResultFragment`
-DTO, borrowing the fragment during measurement and owning it only after admission.
+DTO, borrowing both the digest and fragment during measurement and owning them only after admission.
 
 Workflow Runtime sources provide a cheap applied-supply check for preset admission.
 Only readiness queries and refused admission collect the complete desired/applied

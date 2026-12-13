@@ -79,7 +79,10 @@ decoders share that contract.
 Scripts call `await workflow.agent({message, output_schema?})`, sequential
 `workflow.pipeline([async value => ...], input)`, concurrent
 `workflow.parallel([async () => ...])`, and awaited `workflow.phase(name, value)` /
-`workflow.log(value)`. Agent replies carry exact initial settlement metadata and
+`workflow.log(value)`. The second argument to `phase` is optional. A title
+alone clears the previous progress text. Explicit strings remain literal
+and other supplied values, including null, use JSON text.
+Agent replies carry exact initial settlement metadata and
 the complete verified structured value, or a bounded public reply when no schema
 was requested. These calls cannot change the run's model, permission or fork
 boundary. A registered, disabled plan-policy domain is required for creation;

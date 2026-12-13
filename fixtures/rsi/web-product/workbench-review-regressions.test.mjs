@@ -449,8 +449,11 @@ const mockMux = {
     }
     if (path.endsWith("/session/read-workflow/2/read")) {
       const {run_id, children_offset, expected_control_seq, result_offset, script_offset} = req.input;
-      if (run_id !== "run-1" || req.target !== "sess_a" || result_offset !== null || script_offset !== null ||
-          (children_offset === 0 ? expected_control_seq !== null : children_offset !== 16 || expected_control_seq !== "9007199254740993")) {
+      const blob = result_offset !== null || script_offset !== null;
+      const requested = blob ? children_offset === 17 && (result_offset === null || script_offset === null)
+        : children_offset === 0 || children_offset === 16;
+      if (run_id !== "run-1" || req.target !== "sess_a" || !requested ||
+          expected_control_seq !== (children_offset ? "9007199254740993" : null)) {
         throw new Error("Invalid workflow page coordinates");
       }
       if (window.__E2E__.holdWorkflowPage) {
@@ -460,8 +463,16 @@ const mockMux = {
         }, {once:true}));
       }
       if (children_offset && window.__E2E__.staleWorkflow) throw new Error("Workflow revision changed");
-      return {target:req.target,body:{run:{session_id:req.target,run_id,phase:"Review notes",progress:"Checked the notes",
-        started:true,outcome:{status:"completed"},control_seq:"9007199254740993"},
+      const run = {session_id:req.target,run_id,phase:"Review notes",progress:"Checked the notes",children:17,
+        started:true,outcome:{status:"completed"},control_seq:"9007199254740993",result_ref:{bytes:15},script_ref:{bytes:20}};
+      if (blob) {
+        if (result_offset !== null && result_offset !== 0 && result_offset !== 3) throw new Error("Expected UTF-8 byte offset");
+        const result = result_offset === null ? null : {offset:result_offset,
+          next_offset:result_offset ? null : 3, fragment:result_offset ? " <em>ok</em>" : "界"};
+        const script = script_offset === null ? null : {offset:0, next_offset:null, fragment:'return "<b>safe</b>"'};
+        return {target:req.target,body:{run,children:[],children_offset,next_children_offset:null,result,script}};
+      }
+      return {target:req.target,body:{run,result:null,script:null,
         children:Array.from({length:children_offset ? 1 : 16},(_,i) => ({ordinal:children_offset+i+1,
           session_id:"sess_child_"+(children_offset+i+1),receipt:{outcome:{status:"completed"}}})),
         children_offset,next_children_offset:children_offset ? null : 16}};
@@ -1813,7 +1824,32 @@ window.__E2E__ = {
     await childButton(16).waitFor();
     assert.doesNotMatch(await workflowDetail.innerText(), /sess_child_/);
     assert.equal(await readCount(), beforeOpen + 1);
-    await page.evaluate(() => { window.__E2E__.staleWorkflow = true; });
+    const result = workflowDetail.locator('[data-workflow-part="result"]');
+    const script = workflowDetail.locator('[data-workflow-part="script"]');
+    await result.locator('summary').press('Enter');
+    await result.getByRole('button',{name:locale === 'en' ? 'Load more':'加载更多'}).click();
+    assert.equal(await result.locator('pre').textContent(),'界 <em>ok</em>');
+    assert.equal(await result.locator('em').count(),0);
+    assert.equal(await readCount(), beforeOpen + 3);
+    await script.locator('summary').press('Enter');
+    await script.getByText('return "<b>safe</b>"',{exact:true}).waitFor();
+    assert.equal(await script.locator('b').count(),0);
+    assert.equal(await workflowDetail.locator('li').count(),16);
+    assert.equal(await readCount(), beforeOpen + 4);
+    await result.locator('summary').press('Space');
+    await result.locator('pre').waitFor({state:'detached'});
+    assert.equal(await result.locator('summary').evaluate(el => el === document.activeElement),true);
+    assert.equal(await script.locator('pre').isVisible(),true);
+    await page.evaluate(() => { window.__E2E__.holdWorkflowPage = true; });
+    await result.locator('summary').press('Enter');
+    await workflowDetail.locator('[data-workflow-part="result"][aria-busy]').waitFor();
+    await result.locator('summary').press('Space');
+    await page.waitForFunction(() => window.__E2E__.workflowReadAborted);
+    await page.evaluate(() => {
+      window.__E2E__.workflowReadAborted = false;
+      window.__E2E__.holdWorkflowPage = false;
+      window.__E2E__.staleWorkflow = true;
+    });
     const nextChildren = workflowDetail.getByRole('button', {name:locale === 'en' ? 'More children' : '更多子会话'});
     await nextChildren.click();
     await workflowDetail.getByText('Workflow revision changed').waitFor();
@@ -3928,12 +3964,14 @@ async function checkToolResults(page, locale) {
     await close(9);
     assert.deepEqual(JSON.parse(await (await open(10)).innerText()),{answer:42});
     await close(10);
-    await details(8).locator('summary').press('Enter');
+    await details(8).locator(':scope > summary').press('Enter');
     await details(8).getByText('Checked the notes').waitFor();
     assert.equal(await details(8).locator('.rsi-workflow-value').textContent(),'42');
     assert.equal(await details(8).locator('li').count(),16);
+    assert.equal(await details(8).locator('[data-workflow-part="result"]').count(),0);
+    assert.equal(await details(8).locator('[data-workflow-part="script"]').count(),1);
     if (process.env.RSI_WEB_REPORT) {
-      await details(8).locator('summary').evaluate(el => el.scrollIntoView({block:'start'}));
+      await details(8).locator(':scope > summary').evaluate(el => el.scrollIntoView({block:'start'}));
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'workflow-detail-'+locale+'.png')});
     }
     await page.evaluate(() => { window.__E2E__.childPaneProbe = true; });
@@ -3968,7 +4006,7 @@ async function checkToolResults(page, locale) {
     await closePane.click();
     await page.waitForFunction(() => window.__E2E__.childHistoryAborted);
     await page.evaluate(() => { window.__E2E__.holdChildHistory = false; window.__E2E__.childPaneProbe = false; });
-    await details(8).locator('summary').press('Space');
+    await details(8).locator(':scope > summary').press('Space');
     await details(8).locator('.rsi-workflow-detail').waitFor({state:'detached'});
     assert.deepEqual(external, []);
     await page.evaluate(() => {

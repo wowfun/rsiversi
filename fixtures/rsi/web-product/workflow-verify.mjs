@@ -91,7 +91,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const call = page.locator('details[data-tool-name="run_workflow"]');
     const fold = page.locator('[data-action="toggle-turn-fold"][aria-expanded="false"]');
     if (!await call.isVisible() && await fold.count()) await fold.last().click();
-    await call.locator('summary').press('Enter');
+    await call.locator(':scope > summary').press('Enter');
     const detail = call.locator('.rsi-workflow-detail');
     await detail.locator('li').nth(1).waitFor();
     const record = await rsiApi(page, protocols.session, 'session', 'read-workflow', 2, 'read',
@@ -131,7 +131,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       await page.locator('#rsi-inspector .rsi-dock-header').getByRole('button', { name: 'Close', exact: true }).click();
     }
     assert.deepEqual(childValues.toSorted((a, b) => a - b), [19, 23]);
-    await call.locator('summary').press('Space');
+    await call.locator(':scope > summary').press('Space');
     await chooseConversationAction(page, '[data-dock-tab="tasks"]');
     const workflows = page.getByRole('region', { name: 'Conversation workflows' });
     await workflows.getByText('Completed', { exact: true }).waitFor();
