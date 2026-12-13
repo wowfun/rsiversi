@@ -55,7 +55,7 @@
   --rsi-code-font-size: 11px;
   --rsi-terminal-font-size: 13px;
   --rsi-system-fonts: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --rsi-mono-fonts: "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei";
+  --rsi-mono-fonts: "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei", monospace;
   --rsi-brand-fonts: "Montserrat", var(--rsi-system-fonts);
   --rsi-text-font: var(--rsi-system-fonts);
   --rsi-code-font: var(--rsi-mono-fonts);
