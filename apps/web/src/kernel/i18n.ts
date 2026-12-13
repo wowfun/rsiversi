@@ -882,7 +882,8 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.terminalFontFamily": "Terminal font",
     "settings.defaultFont": "Default",
     "settings.fontListHelp": "Separate font names with commas. Leave empty to use the default.",
-    "settings.profile": "Writable Host Profile",
+    "settings.profile": "Profile",
+    "plugins.readOnly": "These settings are read-only.",
     "settings.noProfile": "No writable Host Profile available on this connection.",
     "plugins.moreProfiles": "More profiles",
     "plugins.moreLeaves": "More leaves",
@@ -890,7 +891,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "plugins.profileSaved": "Profile saved.",
     "plugins.saveRejected": "The Host rejected the change. Review the current profile.",
     "plugins.saveUnconfirmed": "The Host could not confirm the change. Review the current profile.",
-    "settings.save": "Apply Leaf Changes",
+    "settings.save": "Save changes",
     "settings.cancel": "Cancel",
     "settings.close": "Close",
     "status.connected": "Connected",
@@ -1991,7 +1992,8 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "settings.terminalFontFamily": "终端字体",
     "settings.defaultFont": "默认",
     "settings.fontListHelp": "多个字体用英文逗号分隔，留空使用默认字体。",
-    "settings.profile": "可写宿主配置集 (Host Profile)",
+    "settings.profile": "配置集",
+    "plugins.readOnly": "当前列出的设置为只读。",
     "settings.noProfile": "当前连接无可用的可写 Host Profile。",
     "plugins.moreProfiles": "更多配置档案",
     "plugins.moreLeaves": "更多插件项",
@@ -1999,7 +2001,7 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "plugins.profileSaved": "配置已保存。",
     "plugins.saveRejected": "主机拒绝了此次更改。请查看当前配置。",
     "plugins.saveUnconfirmed": "主机未能确认此次更改。请查看当前配置。",
-    "settings.save": "应用配置项开关",
+    "settings.save": "保存更改",
     "settings.cancel": "取消",
     "settings.close": "关闭",
     "status.connected": "已连接",
@@ -2259,6 +2261,10 @@ export function t(key: string, params?: Record<string, string | number>): string
   return template.replace(/\{(\w+)\}/g, (_, k: string) =>
     Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : `{${k}}`,
   );
+}
+
+export function profileApplication(application: string, synced: boolean) {
+  return t("card.runtime." + application) + (synced ? "" : " " + t("card.unsynced"));
 }
 
 export function turnFailureReason(code: string): string {

@@ -179,16 +179,17 @@ and waits for that attachment, so later draft/restart checks use the same Sessio
 Install `fixtures/rsi/acp` dependencies first; this scenario requires Node.
 
 
-`--profiles --profile-probe /absolute/profile-leaf-probe` exercises the managed
-Desktop Device principal, single-leaf preparation, reviewed source publication,
-and current-source refresh through the shared Worker. It verifies the last change
-result within the live document and rereads the disabled leaf after reopening
-Settings, without treating that observation as a recovered completion receipt. It requires denied
-source changes and no Local grant editor before the fixture's Local API probe
-grants that exact Device, leaf and operation. Build the probe from the same source
-checkout with `cargo build --locked -p rsi-cli --example profile-leaf-probe`, then
-pass `target/debug/examples/profile-leaf-probe` as an absolute path.
-Its editable user Profile is separate from the running service source.
+With `--profiles --profile-probe /absolute/profile-leaf-probe` the managed
+WebKitGTK Device opens Plugins and selects an editable Host Profile. The
+checkbox starts disabled. A [Local probe](../profile-management/README.md)
+grants only this Device the right to disable one leaf. Staging the change
+leaves the source untouched and Save accessible while the list scrolls.
+Saving must update both the source and the catalog. Its visible receipt
+identifies the inactive Profile. After revocation the change remains visible and read-only when
+the panel reopens and, with `--restart`, in a fresh window. The fixture
+keeps the editable Profile separate from the running service and checks
+the same published conversation across restart.
+
 `--attention` exercises a real question and a shell approval through the
 active Desktop composer with a deterministic provider on WebKitGTK and WebView2.
 It checks the submitted answer, the exact Bash or PowerShell command before

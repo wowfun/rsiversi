@@ -1,5 +1,5 @@
 import type { CopyText } from "../features/conversation/copy-button.ts";
-import { localeStore, t } from "../kernel/i18n.ts";
+import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
 import { ActionDecisions, CardIssue, PAGE_SLOTS, reviewPlugin, type PageSlot } from "../models/action-decisions.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import type { LeafPreview } from "../models/setup-store.ts";
@@ -206,7 +206,7 @@ export function createActionCards(panes: HTMLElement, controller: WorkbenchContr
         } else if (action.kind === "plugin") {
           if (state?.phase === "enabled" || state?.phase === "disabled") {
             status.textContent = t(state.phase === "enabled" ? "card.enabled" : "card.disabled", {plugin:action.name})
-              + " " + t("card.runtime." + state.application) + (state.synced ? "" : " " + t("card.unsynced"));
+              + " " + profileApplication(state.application, state.synced);
           } else status.textContent = action.name;
           const undo = state?.phase === "enabled" ? state : undefined;
           if (!state || undo?.version) {

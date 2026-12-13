@@ -1,4 +1,4 @@
-import { localeStore, t } from "../kernel/i18n.ts";
+import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
 import type { ProfileCatalogPage, SetupController } from "../models/setup-store.ts";
 
 export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
@@ -71,12 +71,17 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
 
   const profiles = pager("plugins.moreProfiles");
   const pages = pager("plugins.moreLeaves");
-  leaves.append(rows, empty, pages.message, pages.button, save);
-  panel.append(label, profiles.message, profiles.button, leaves, status);
-  let statusKey = "";
-  function tell(key: string) {
-    statusKey = key;
-    status.textContent = key && t(key);
+  leaves.append(rows, empty, pages.message, pages.button);
+  const footer = doc.createElement("footer");
+  footer.append(status, save);
+  panel.append(label, profiles.message, profiles.button, leaves, footer);
+  let feedback: (() => string) | undefined;
+  function showStatus() {
+    status.textContent = feedback?.() ?? (save.hidden && rows.hasChildNodes() ? t("plugins.readOnly") : "");
+  }
+  function tell(message?: () => string) {
+    feedback = message;
+    showStatus();
   }
 
   function readLeaves(after: string | null) {
@@ -91,7 +96,9 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
         box.dataset.leaf = target.leaf;
         box.checked = enabled;
         box.disabled = !allowed.includes(enabled ? "disable" : "enable");
+        if (!box.disabled) save.hidden = false;
         box.onchange = () => {
+          tell();
           if (box.checked === enabled) changed.delete(target);
           else changed.set(target, box.checked);
           save.disabled = !changed.size;
@@ -100,7 +107,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
         rows.append(row);
       }
       empty.hidden = rows.hasChildNodes();
-      save.hidden = !rows.querySelector("input:enabled");
+      showStatus();
     }, readLeaves);
   }
   function selectProfile() {
@@ -114,7 +121,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
     pages.button.hidden = true;
     readLeaves(null);
   }
-  select.onchange = () => { tell(""); selectProfile(); };
+  select.onchange = () => { selectProfile(); tell(); };
 
   function readProfiles(after: string | null) {
     const signal = lifetime.signal;
@@ -127,29 +134,33 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
       label.hidden = !select.options.length;
       if (!after) {
         if (select.value) selectProfile();
-        else tell("settings.noProfile");
+        else tell(() => t("settings.noProfile"));
       }
     }, readProfiles);
   }
 
   save.onclick = async () => {
-    leaves.disabled = true;
-    select.disabled = true;
+    leaves.disabled = select.disabled = save.disabled = true;
+    tell(() => t("pluginSettings.saving"));
     const signal = selection.signal;
     try {
+      let synced = true;
+      let application = "";
       for (const [target, enabled] of changed) {
         const outcome = await setup.setProfileLeaf(target, enabled, signal);
         if (signal.aborted) return;
         if (outcome.state !== "saved") {
-          tell(outcome.state === "failed" ? "plugins.saveRejected" : "plugins.saveUnconfirmed");
+          tell(() => t(outcome.state === "failed" ? "plugins.saveRejected" : "plugins.saveUnconfirmed"));
           return;
         }
+        application = outcome.application;
+        synced &&= outcome.directory_synced;
       }
-      tell("plugins.profileSaved");
+      tell(() => t("plugins.profileSaved") + " " + profileApplication(application, synced));
     } catch (error) {
       if (!signal.aborted) {
-        statusKey = "";
-        status.textContent = error instanceof Error ? error.message : String(error);
+        const detail = error instanceof Error ? error.message : String(error);
+        tell(() => detail);
       }
     } finally {
       if (!signal.aborted) {
@@ -165,7 +176,7 @@ export function mountPluginProfile(panel: HTMLElement, setup: SetupController) {
     leaves.setAttribute("aria-label", t("plugins.profile"));
     save.textContent = t("settings.save");
     empty.textContent = t("plugins.noLeaves");
-    if (statusKey) tell(statusKey);
+    showStatus();
     profiles.labels();
     pages.labels();
   }

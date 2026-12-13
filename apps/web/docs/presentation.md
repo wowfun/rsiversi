@@ -1014,8 +1014,13 @@ Workspace shows the selected workspace's
 plugin declarations and approval controls. Host profile loads the editable
 profile and its leaves when selected. More profiles and leaves are loaded on
 request. Selecting a profile retires the previous leaf read and its edits.
-Saving uses the selected leaves' exact targets and the Host epoch from each
-preview. The editor rereads the source after a partial or uncertain save.
+Only granted changes are editable. A list with no available edits reports
+read-only access. When the list scrolls, its selector and save controls stay
+in view. Saving uses each selected leaf's exact target and the Host epoch
+from its preview. Feedback beside Save distinguishes source publication from
+activation on the Host and warns when directory sync is unconfirmed. The
+editor reads the source again after saving, including partial or uncertain
+results. A new edit clears the previous result.
 Returning to the conversation preserves
 its draft and open inspector. The sidebar Settings action and keyboard shortcut open General with Preferences
 (language, appearance, font size), Chat experience (default session permission,

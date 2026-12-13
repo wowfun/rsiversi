@@ -519,7 +519,7 @@ try:
 
     live_result = None
     submitted_text = None
-    if secret or not any((args.profiles, args.language, args.automation_fixture)):
+    if secret or not (args.language or args.automation_fixture):
         phase = 'conversation'
         prompt_text = '桌面首次对话：请确认收到。'
         if secret:
@@ -628,6 +628,11 @@ try:
         phase = 'typed-after-reload'
         reload_conversation()
         inspect_typed(script, click, until, screenshot, args.report, requests, 'reload')
+    if args.profiles:
+        phase = 'host-profile'
+        import profiles
+        device = profiles.caller_device(async_script, daemon_metadata['host_epoch'])
+        profiles.verify(script, click, until, screenshot, editable_source, args.report, args.profile_probe, env, device)
     if args.queue:
         phase = 'queued-message'
         from queue_scenario import verify as verify_queue
@@ -825,6 +830,11 @@ try:
             assert script("""return document.querySelector('textarea[name="prompt"]').value === '' &&
                 !document.querySelector('.rsi-transcript').textContent.includes(arguments[0])""", [unsent])
         screenshot('restarted.png')
+        if args.profiles:
+            phase = 'host-profile-after-restart'
+            profiles.inspect(script, click, until, enabled=False)
+            screenshot('profile-restarted.png')
+            click('[data-action=close-plugins]')
         if args.workflows:
             phase = 'workflow-after-restart'
             inspect_workflow(script, click, until, screenshot, args.report, 'restart')

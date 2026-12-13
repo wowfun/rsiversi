@@ -6,7 +6,7 @@ that exact deployment over the public Unix client. It derives the deployment
 gate through the Service Host owner's `local_compatibility_key`; same-UID transport authentication
 remains enforced by the owner. It never opens the grant database or source editor.
 Its stdin accepts one bounded catalog or grant operation and stdout returns the
-typed result. Browser tests read the domain Device from the public Profile caller
+typed result. Browser tests read the authenticated Device from the connection caller
 projection and use the probe to grant that exact shared browser owner. Bearer
 credentials keep their independent Device identity; configuration authority alone
 does not grant source changes.
@@ -23,6 +23,6 @@ refresh after reconnect, stale source, grant revocation, and a narrow viewport.
 Completed results are client-local observations, not reconnect recovery evidence.
 The browser fixture enters Profile management through the shared Settings window
 and reconnects through the document's Disconnect command.
-The Linux desktop fixture uses the same Local probe to grant its managed Device
-one exact source operation, then consumes the source UI through the shared Worker.
+The [Linux Desktop fixture](../desktop-product/README.md) uses the same Local probe to grant and revoke
+one exact source operation for its managed Device in the Plugins workspace.
 All default evidence uses isolated user state and a deterministic provider.

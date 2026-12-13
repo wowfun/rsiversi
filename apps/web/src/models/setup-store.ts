@@ -192,6 +192,7 @@ export interface LeafPreview {
 }
 
 export type LeafOutcome =
+  | {state:"pending" | "unknown"}
   | {state:"saved"; version: string | null; directory_synced: boolean; application: string}
   | {state:"failed"; failure:{kind: string}};
 

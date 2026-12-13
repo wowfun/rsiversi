@@ -366,7 +366,8 @@ const mockMux = {
         const name = req.after ? "second" : "first";
         const leaf = req.profile + "-" + name;
         const target = {root:wsA, profile:req.profile, leaf};
-        page.leaves = [{target, plugin:"rsi.fixture", enabled:window.__E2E__.savedLeaf === leaf, allowed:["enable","disable"]}];
+        const allowed = req.after ? ["enable", "disable"] : [];
+        page.leaves = [{target, plugin:"rsi.fixture", enabled:window.__E2E__.savedLeaf === leaf, allowed}];
         page.next = req.after ? null : leaf;
       }
       return page;
@@ -4998,7 +4999,11 @@ async function checkPlugins(page, locale, compact) {
     const profile = main.getByRole('combobox');
     await page.waitForFunction(() => typeof window.__E2E__.finishAlpha === 'function', undefined, {timeout:5000});
     await profile.selectOption('beta', {timeout:5000});
-    await page.locator('[data-leaf="beta-first"]').waitFor();
+    const firstLeaf = page.locator('[data-leaf="beta-first"]');
+    await firstLeaf.waitFor();
+    assert(await firstLeaf.isDisabled());
+    const feedback = page.locator('#rsi-plugins-profile footer [role=status]');
+    assert.match(await feedback.innerText(), /read-only|只读/);
     await page.evaluate(() => window.__E2E__.finishAlpha());
     await main.getByRole('button', {name:locale === 'en' ? 'More profiles' : '更多配置档案'}).click();
     await profile.getByRole('option', {name:'omega', exact:true}).waitFor({state:'attached'});
@@ -5006,11 +5011,17 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await page.locator('[data-leaf="alpha-first"]').count(), 0);
     await main.getByRole('button', {name:locale === 'en' ? 'More leaves' : '更多插件项'}).click();
     await page.locator('[data-leaf="beta-second"]').check();
+    assert.equal(await feedback.innerText(), '');
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `profile-${locale}-${compact ? "touch" : "desktop"}.png`)});
     }
     await main.locator('[data-action="apply-profile-leaves"]').click();
     await page.waitForFunction(() => window.__E2E__.savedLeaf === 'beta-second');
+    await feedback.filter({hasText:/Applied\.|已生效/}).waitFor();
+    assert(await feedback.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
     const profileCalls = await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('profile-leaves/')));
     assert.deepEqual(profileCalls.filter(c => c.path.includes('/catalog/') && !c.req.profile).map(c => c.req.after), [null,'beta']);
     const committed = profileCalls.find(c => c.path.includes('/commit/'));
