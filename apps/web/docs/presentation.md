@@ -1059,6 +1059,12 @@ hit targets at least 44 CSS pixels tall with four CSS pixels between them.
 The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the Installed page. Arrow keys stay within the settings
 tabs. Plugins also opens a main-panel workspace from the sidebar or rail.
+On a compact screen Plugins can open the navigation drawer in place.
+Closing the drawer returns focus to its toggle. Back still returns to the
+conversation. Neither scrolling a long list nor resizing the window hides
+Back. The heading describes what can be installed and configured. All five
+tabs remain directly reachable, with distinct selected and focused states.
+Touch controls in the header provide 44 CSS pixels in each dimension.
 Installed leads with built-in settings. Each row names its control and
 describes what the user can change. Host plugin status is a disclosure.
 Opening Plugins or a settings page does not query the Host inventory.
@@ -1100,7 +1106,8 @@ selection exposes no tools. A bearer token is sent separately to the saved
 credential slot. Removing a server leaves its stored credential intact.
 Local diagnostics has an explicit switch and Clear action, and describes
 the [short-lived, local record](runtime.md#local-diagnostics).
-Connectors lists configured OAuth servers. Start a connection to receive
+Connectors groups configured OAuth servers under MCP with a direct route
+to their settings. Start a connection to receive
 a browser link to open on the host computer. Leaving the workspace cancels
 pending authorization. The page reports cancellation, expiry and loss of
 access. Refresh tools contacts only the selected, enabled server and uses

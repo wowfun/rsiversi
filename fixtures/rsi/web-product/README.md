@@ -17,7 +17,9 @@ isolated temporary Service Host homes in Chromium.
   disclosure, tab and page boundaries while retaining ordinary fields.
   It covers the six Installed settings pages,
   including stale drafts, live scope reads, explicit HTTP MCP refresh and
-  in-memory diagnostics. Its isolated loopback server advertises a tool
+  in-memory diagnostics. The search toggles are read and changed only after
+  the accepted settings are visible. An unsaved toggle survives opening and
+  closing the compact navigation drawer. Its isolated loopback server advertises a tool
   without receiving model or application credentials.
   The browser interaction test checks that Host plugin inventory is requested
   only when the status disclosure opens, retains its page and remains usable

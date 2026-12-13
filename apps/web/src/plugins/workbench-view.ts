@@ -1105,7 +1105,7 @@ export function mountWorkbenchApp(
     workspaceBrowser.updateSelection();
     renderRightDock();
     const close = () => showConversation(true);
-    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, close)
+    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, navigationToggle(false), close)
       : mountScheduleWorkspace(panelArea, controller, navigationToggle(false), close, startDraftWith, id => {
         showConversation();
         void controller.selectSession(id);

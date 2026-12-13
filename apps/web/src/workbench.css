@@ -3978,35 +3978,62 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-schedule-search input, .rsi-schedule-editor :is(input, textarea, select) { font-size: 16px; }
   .rsi-schedule-editor :is(input, select) { min-height: 44px; }
 }
-.rsi-plugins > header, .rsi-plugins-tabs, .rsi-plugins-content > section, .rsi-plugin-notice {
+.rsi-plugins > header, .rsi-plugins-content > section, .rsi-plugin-notice {
   width: min(100%, 1040px);
   margin-inline: auto;
-  padding-inline: clamp(16px, 4vw, 40px);
+  padding-inline: clamp(20px, 4vw, 40px);
 }
-.rsi-plugins > header { display: flex; align-items: center; gap: 12px; padding-block: 16px 10px; }
-.rsi-plugins > header button { display: grid; place-items: center; width: 36px; height: 36px; }
-.rsi-plugins h1 { margin: 0; font-size: 1.4rem; font-weight: 500; }
-.rsi-plugins h2 { margin: 0 0 12px; font-size: 1.05rem; font-weight: 500; }
-.rsi-plugins-tabs { display: flex; gap: 18px; overflow-x: auto; flex: none; border-bottom: 1px solid var(--rsi-border); }
+.rsi-plugins > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding-top: 28px;
+}
+.rsi-plugins > header > button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; }
+.rsi-plugins > header [data-action="toggle-navigation"] { display: none; }
+.rsi-plugins > header [data-action="close-plugins"] { grid-area: 1 / 2 / 3; align-self: start; }
+.rsi-plugins h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 500; }
+.rsi-plugins > header p { margin: 4px 0 0; color: var(--rsi-text-muted); font-size: 13px; line-height: 20px; }
+.rsi-plugins h2 { margin: 0 0 12px; font-size: 1rem; line-height: 20px; font-weight: 500; }
+.rsi-plugins-tabs {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  gap: 0 12px;
+  margin-top: 11px;
+}
 .rsi-plugins-tabs button {
-  flex: none;
-  white-space: nowrap;
-  padding: 10px 2px;
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 4px;
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-radius: 6px;
   background: transparent;
   color: var(--rsi-text-muted);
   font: inherit;
   cursor: pointer;
 }
-.rsi-plugins-tabs button[aria-selected="true"] { border-color: var(--rsi-accent); color: var(--rsi-text); }
+.rsi-plugins-tabs button:hover { background: var(--rsi-hover-bg); }
+.rsi-plugins-tabs button[aria-selected="true"] { color: var(--rsi-text); font-weight: 500; }
+.rsi-plugins-tabs button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px 5px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--rsi-accent);
+}
+.rsi-plugins-tabs button:focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: -2px; }
 .rsi-plugins-content { min-height: 0; flex: 1; }
-.rsi-plugins-content > section { height: 100%; padding-block: 20px; overflow: auto; }
+.rsi-plugins-content > section { height: 100%; padding-block: 27px 48px; overflow: auto; }
 .rsi-plugins .rsi-card-header { gap: 12px; padding-block: 10px; border-bottom: 1px solid var(--rsi-border); }
 .rsi-plugins .rsi-card-header > :first-child { min-width: 0; overflow-wrap: anywhere; }
 .rsi-plugins .rsi-composer-group { flex-wrap: wrap; }
 .rsi-plugins .rsi-leaf-toggle { padding-block: 8px; }
-.rsi-plugin-shortcuts { display: grid; gap: 4px; margin-bottom: 24px; }
+.rsi-plugin-shortcuts { display: grid; gap: 6px; margin-bottom: 24px; }
 .rsi-plugin-shortcuts button {
   display: grid;
   grid-template-columns: auto 1fr auto;
@@ -4110,22 +4137,27 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-market summary { font-weight: 500; cursor: pointer; overflow-wrap: anywhere; }
 .rsi-market-header:has(~ .rsi-market .rsi-market-intro:not([hidden]) + details:not([open])),
 .rsi-market-intro:has(+ details[open]) { display: none; }
-.rsi-market-intro { text-align: center; padding-block-start: clamp(28px, 10vh, 100px); }
-.rsi-market-intro .rsi-icon { width: 32px; height: 32px; color: var(--rsi-accent); margin-bottom: 20px; }
-.rsi-market-intro p { margin: 8px 0 16px; }
+.rsi-market-intro { text-align: center; padding-block-start: clamp(20px, 7vh, 54px); }
+.rsi-market-intro .rsi-icon { display: block; margin: 0 auto 24px; width: 32px; height: 32px; color: var(--rsi-accent); }
+.rsi-market-intro h2 { margin: 0; }
+.rsi-market-intro p { margin: 8px 0; font-size: 13px; line-height: 20px; }
 .rsi-market-intro:not([hidden]) + details:not([open]) {
   width: fit-content;
   margin-inline: auto;
-  border-radius: 7px;
-  background: var(--rsi-text);
-  color: var(--rsi-surface);
+  background: transparent;
   padding: 0;
 }
 .rsi-market-intro:not([hidden]) + details:not([open]) summary {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 14px;
+  min-height: 44px;
+  padding: 0 16px;
+  font-size: 13px;
+  border-block: 7px solid transparent;
+  border-radius: 8px / 14px;
+  background: var(--rsi-text) padding-box;
+  color: var(--rsi-surface);
 }
 .rsi-market-intro:not([hidden]) + details:not([open]) summary::before { content: "+"; }
 .rsi-market form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 12px; margin-top: 14px; }
@@ -4152,6 +4184,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-market-review dt { color: var(--rsi-text-muted); font-size: .9rem; margin: 10px 0 2px; }
 .rsi-market-review dd { font: .9rem/1.45 monospace; margin: 0; }
 .rsi-market-review footer { justify-content: end; }
+.rsi-connector-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+.rsi-connector-header h2 { margin: 0; }
+.rsi-connector-header + [role="status"] { color: var(--rsi-text-muted); }
 .rsi-connector { border-bottom: 1px solid var(--rsi-border); padding-block: 12px; overflow-wrap: anywhere; }
 .rsi-connector summary { cursor: pointer; font-weight: 500; padding-block: 8px; }
 .rsi-connector p { margin: 12px 0; }
@@ -4160,12 +4195,26 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-connector .rsi-inline-row { padding-bottom: 6px; }
 @media (max-width: 620px) {
   .rsi-market form { grid-template-columns: minmax(0, 1fr); }
-  .rsi-plugins-tabs { gap: 2px 8px; flex-wrap: wrap; font-size: .93rem; }
+  .rsi-plugins-tabs { width: 100%; gap: 0; }
+  .rsi-plugins-tabs button { flex: auto; font-size: 13px; }
   .rsi-market input, .rsi-plugin-field .rsi-input { font-size: 16px; }
+}
+@media (width < 768px) {
+  .rsi-plugins > header { padding-top: 0; grid-template-rows: 48px auto; }
+  .rsi-plugins > header [data-action="toggle-navigation"] { display: grid; justify-self: start; margin-inline-start: -12px; }
+  .rsi-pane-left:not([hidden]) ~ .rsi-plugins [data-action="toggle-navigation"] { visibility: hidden; }
+  .rsi-plugins > header [data-action="close-plugins"] { grid-area: 1 / 2; align-self: center; margin-inline-end: -8px; }
+  .rsi-plugins h1, .rsi-plugins > header p { grid-column: 1 / -1; }
+  .rsi-plugins h1 { margin-top: 28px; }
+}
+@media (max-height: 560px) {
+  .rsi-plugins > header p { display: none; }
+  .rsi-plugins h1, .rsi-plugins-tabs { margin-top: 4px; }
+  .rsi-plugins-content > section { padding-top: 12px; }
 }
 @media (pointer: coarse) {
   .rsi-plugins :is(button, select, .rsi-plugin-toggle, summary) { min-height: 44px; }
-  .rsi-plugins > header button { min-width: 44px; }
+  .rsi-plugins > header > button { min-width: 44px; }
 }
 
 /* Batch E3.2: Topbar actions, reading-width handles, SessionPanel, folding, turn rail, virtual sessions, rich composer, lightbox */

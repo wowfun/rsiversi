@@ -5259,6 +5259,32 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await inventoryReads(), unopened);
     const settings = main.locator('[data-settings-page]');
     assert.equal(await settings.count(), 6);
+    const toggle = main.locator('[data-action="toggle-navigation"]');
+    if (compact) {
+      const original = page.viewportSize();
+      for (const width of [320, 390, 767]) {
+        await page.setViewportSize({width, height:844});
+        assert(await toggle.isVisible(), 'Plugins must let a user reach the navigation drawer');
+        const size = await main.locator('header button:visible').evaluateAll(buttons =>
+          buttons.map(button => {
+            const bounds = button.getBoundingClientRect();
+            return bounds.width >= 44 && bounds.height >= 44 &&
+              button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+          }));
+        assert.deepEqual(size, Array(7).fill(true));
+        assert(await main.getByRole('tablist').evaluate(list => list.scrollWidth <= list.clientWidth + 1));
+      }
+      await page.setViewportSize({width:768,height:844});
+      assert(await toggle.isHidden());
+      await page.setViewportSize(original);
+      await toggle.tap();
+      const drawer = page.locator('#rsi-navigation');
+      const dismiss = drawer.locator('[data-action="toggle-navigation"]');
+      assert(await dismiss.evaluate(btn => btn === document.activeElement));
+      await dismiss.tap();
+      assert(await toggle.evaluate(btn => btn === document.activeElement));
+      assert.equal(await inventoryReads(), unopened);
+    } else assert(await toggle.isHidden());
     assert(await settings.evaluateAll(buttons => buttons.every(button => {
       const description = document.getElementById(button.getAttribute('aria-describedby'));
       return description?.innerText.trim() && button.clientWidth >= button.scrollWidth - 1;

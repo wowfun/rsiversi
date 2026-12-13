@@ -11,10 +11,9 @@ export function mountConnectors(panel: HTMLElement, mux: MuxClient, configure: (
   const { signal } = lifetime;
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
-  status.textContent = t("plugin.state.loading");
-  const { button: action } = pluginControls(doc);
-  const configureButton = action(t("connector.configure"), configure);
-  panel.append(configureButton, status);
+  const { button: action, element } = pluginControls(doc);
+  const header = element("header", "", "rsi-connector-header");
+  header.append(element("h2", t("connector.servers")), action(t("connector.configure"), configure));
 
   function button(key: string, run: () => void, style = "") {
     return action(t(key), run, style);
@@ -155,7 +154,7 @@ export function mountConnectors(panel: HTMLElement, mux: MuxClient, configure: (
   }
 
   async function load() {
-    panel.replaceChildren(configureButton, status);
+    panel.replaceChildren(header, status);
     status.textContent = t("plugin.state.loading");
     try {
       const snapshot = await readSettings<{servers: HttpServer[]}>(mux, "rsi.mcp", signal);
@@ -170,7 +169,7 @@ export function mountConnectors(panel: HTMLElement, mux: MuxClient, configure: (
     } catch (error) {
       if (signal.aborted) return;
       showError(error, status);
-      panel.replaceChildren(configureButton, status, button("feedback.retry", load));
+      panel.replaceChildren(header, status, button("feedback.retry", load));
     }
   }
   void load();

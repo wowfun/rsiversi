@@ -120,6 +120,7 @@ async function exercise(locale) {
   await capture('subagent-phone');
   await back();
   await open('search');
+  await input('web_fetch').waitFor();
   await input('web_fetch').setChecked(!zh);
   await input('web_search').setChecked(!zh);
   await save();
@@ -145,6 +146,11 @@ async function exercise(locale) {
   const hidden = await unsaved();
   phase = locale + ' switching tabs with unsaved settings';
   await input('web_fetch').setChecked(zh);
+  const toggle = page.locator('.rsi-plugins [data-action="toggle-navigation"]');
+  await toggle.click();
+  await page.locator('#rsi-navigation [data-action="toggle-navigation"]').click();
+  assert(await toggle.evaluate(btn => document.activeElement === btn));
+  assert.equal(await input('web_fetch').isChecked(), zh);
   const installed = page.locator('[data-plugin-tab=installed]');
   await installed.press('ArrowRight');
   assert(await input('secret').evaluate(el => el.value.length > 0));
