@@ -10,6 +10,7 @@ import { chromium } from 'playwright';
 import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
 import { chooseConversationAction, launchBrowserOptions } from './workbench-browser.mjs';
 import { checkServiceExtensions } from './service-extensions-browser.mjs';
+import { checkTurnOutline } from './turn-outline-browser.mjs';
 import { checkActionCards } from './action-cards-browser.mjs';
 
 const fixtureDir = dirname(fileURLToPath(import.meta.url));
@@ -969,6 +970,7 @@ window.__E2E__ = {
     await checkStreamingMarkdown(page);
     await checkCodeBlockLayout(page);
     await checkReadingColumn(page);
+    await checkTurnOutline(page, locale);
     await checkAnswerActions(page, locale);
     await checkBrandSlots(context, serverOrigin, locale);
     await checkSidebarPanels(context, serverOrigin, locale);

@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import {join} from 'node:path';
+
+export async function checkTurnOutline(page, locale) {
+  const initial = page.viewportSize();
+  const nav = page.locator('.rsi-turn-rail');
+  const mark = number => nav.locator('[data-turn-number="' + number + '"]');
+  const capture = async name => {
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({
+      path:join(process.env.RSI_WEB_REPORT, 'outline-' + name + '-' + locale + '.png'),
+    });
+  };
+  try {
+    await page.setViewportSize({width:1920, height:670});
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      const entries = Array.from({length:200}, (_, i) => [
+        {id:'question-' + i, factSeq:2*i+1, role:'user', text:'Question ' + (i+1)},
+        {id:'reply-' + i, factSeq:2*i+2, role:'assistant', text:('Answer ' + (i+1) + '\n\n').repeat(i < 32 ? 24 : 1)},
+      ]).flat();
+      controller.store.setState(s => ({...s, entries}));
+    });
+    await nav.waitFor();
+    assert.equal(await nav.getAttribute('data-turn-count'), '200');
+    await capture('wide');
+    const bounds = await nav.evaluate(el => {
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      const rail = el.getBoundingClientRect();
+      return {
+        gap:box('.rsi-width-handle[data-side="left"]').left - rail.right,
+        bottom:box('.rsi-transcript-area').bottom - rail.bottom,
+        top:rail.top - box('.rsi-transcript-area').top,
+        marks:el.querySelectorAll('button').length,
+      };
+    });
+    assert(bounds.gap >= 8 && bounds.top >= 0 && bounds.bottom >= 0 && bounds.marks <= 60, JSON.stringify(bounds));
+    const tabStop = nav.locator('button[tabindex="0"]');
+    assert.equal(await tabStop.count(), 1);
+    await tabStop.focus();
+    for (const [key, number] of [['End',200], ['ArrowUp',199], ['Home',1], ['ArrowDown',2]]) {
+      await page.keyboard.press(key);
+      assert.equal(await mark(number).evaluate(el => el === document.activeElement), true);
+      assert.equal(await tabStop.count(), 1);
+    }
+    await mark(28).focus();
+    await page.keyboard.press('Enter');
+    const row = page.locator('.rsi-transcript [data-entry-id="question-27"]');
+    await row.waitFor();
+    const drift = await page.evaluate(async () => {
+      const list = document.querySelector('.rsi-transcript');
+      // Allow the initial ResizeObserver delivery, then require a stable landing.
+      await new Promise(requestAnimationFrame);
+      const offsets = [];
+      for (let i = 0; i < 4; i++) {
+        await new Promise(requestAnimationFrame);
+        const row = list.querySelector('[data-entry-id="question-27"]');
+        offsets.push(row?.getBoundingClientRect().top - list.getBoundingClientRect().top);
+      }
+      return offsets;
+    });
+    assert(drift.every(y => Math.abs(y) < 3), JSON.stringify(drift));
+    assert.equal(await mark(28).getAttribute('aria-current'), 'true');
+    await mark(28).focus();
+    await page.locator('.rsi-turn-rail-tooltip').getByText('Question 28', {exact:true}).waitFor();
+    await capture('jump');
+    assert.equal(await nav.locator('[aria-describedby]').count(), 1);
+    await page.keyboard.press('Escape');
+    assert.equal(await mark(28).evaluate(el => el === document.activeElement), true);
+    assert.equal(await nav.locator('[aria-describedby]').count(), 0);
+    assert.equal(await page.locator('.rsi-turn-rail-tooltip').isVisible(), false);
+    await page.keyboard.press('ArrowUp');
+    await page.locator('.rsi-turn-rail-tooltip').getByText('Question 27', {exact:true}).waitFor();
+    await page.setViewportSize({width:1440, height:560});
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const handle = page.locator('.rsi-width-handle[data-side="left"]');
+    await nav.waitFor({state:'hidden'});
+    await capture('docked');
+    assert.equal(await page.locator('.rsi-turn-rail-tooltip').isVisible(), false);
+    assert.equal(await nav.getAttribute('data-turn-count'), '200');
+    await handle.press('End');
+    await nav.waitFor();
+    const expanded = await nav.boundingBox();
+    assert(expanded.x + expanded.width + 8 <= (await handle.boundingBox()).x);
+    await capture('adjusted');
+    await handle.press('Delete');
+    await nav.waitFor({state:'hidden'});
+  } finally {
+    await page.setViewportSize(initial);
+  }
+}

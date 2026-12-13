@@ -47,7 +47,7 @@ export interface TurnTail {
 }
 
 export type FoldedChatItem =
-  | {kind: "action-card"; key: string; card: ActionCard}
+  | {kind: "action-card"; key: string; turnNumber: number; card: ActionCard}
   | {kind: "turn-tail"; key: string; tail: TurnTail}
   | {kind: "tool-fold"; key: string; turnNumber: number; count: number; expanded: boolean}
   | {
@@ -338,7 +338,7 @@ export function projectFoldedChatItems(
             break;
           }
         }
-        items.push({kind:"action-card", key:"card:" + card.answer, card});
+        items.push({kind:"action-card", key:"card:" + card.answer, turnNumber:turn.turnNumber, card});
       }
     }
     if (running || !turn.turnId) continue;

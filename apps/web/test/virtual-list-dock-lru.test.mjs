@@ -196,6 +196,19 @@ test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items wit
   assert.equal(spacerHeightForRange(off, h, 1, 2), 70);
   assert.equal(spacerHeightForRange(off, h, 0, 3), 50 + 70 + 90 + 2 * 16);
 
+  // A long reply above a jump may grow by more than the entire overscan.
+  const jumped = vlist.scrollToKey("row-200", "start");
+  assert.ok(jumped);
+  assert.equal(scrollPort.scrollTop, 200 * 116);
+  assert.equal(vlist.isPinnedToEnd(), false);
+  vlist.measureKey("row-199", 1800);
+  assert.equal(scrollPort.scrollTop, 200 * 116 + 1700);
+  assert.equal(vlist.itemAtViewportOffset(24), items480[200]);
+  assert.equal(vlist.itemAtViewportOffset(116), items480[201]);
+  assert.equal(vlist.getMountedElement("row-200"), jumped);
+  vlist.measureKey("row-199", 100);
+  assert.equal(vlist.getMountedElement("row-200"), jumped);
+
   // Dynamic height update above viewport compensates scrollTop cleanly.
   scrollPort.scrollTop = 20_000;
   scrollPort.dispatch("scroll");

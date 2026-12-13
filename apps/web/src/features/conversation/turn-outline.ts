@@ -38,6 +38,7 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
   nav.append(viewport);
 
   const tooltip = doc.createElement("div");
+  tooltip.id = "rsi-turn-preview";
   tooltip.className = "rsi-turn-rail-tooltip";
   tooltip.setAttribute("role", "tooltip");
   tooltip.hidden = true;
@@ -47,13 +48,24 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
   tooltipReply.className = "rsi-turn-rail-reply";
   tooltip.append(tooltipPrompt, tooltipReply);
 
+  const gutter = doc.createElement("div");
+  gutter.className = "rsi-turn-gutter";
+  gutter.append(nav, tooltip);
+
   let turns: readonly AssembledTurn[] = [];
   let activeTurn = 1;
   let visible = false;
-  let hoveredIndex = -1;
+  let previewIndex = -1;
   let focusedIndex = -1;
   let scrollRaf: number | null = null;
   const mountedMarks = new Map<number, HTMLButtonElement>();
+  let tabStop: HTMLButtonElement | undefined;
+  function setTabStop(button: HTMLButtonElement | undefined) {
+    if (tabStop === button) return;
+    if (tabStop) tabStop.tabIndex = -1;
+    tabStop = button;
+    if (button) button.tabIndex = 0;
+  }
 
   function refreshLabels(): void {
     nav.setAttribute("aria-label", t("turnRail.label"));
@@ -66,7 +78,8 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
   refreshLabels();
 
   function hideTooltip(): void {
-    hoveredIndex = -1;
+    mountedMarks.get(previewIndex)?.removeAttribute("aria-describedby");
+    previewIndex = -1;
     tooltip.hidden = true;
   }
 
@@ -75,6 +88,11 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     if (!turn) {
       hideTooltip();
       return;
+    }
+    if (previewIndex !== index) {
+      mountedMarks.get(previewIndex)?.removeAttribute("aria-describedby");
+      previewIndex = index;
+      button.setAttribute("aria-describedby", tooltip.id);
     }
     tooltipPrompt.textContent = turn.promptSnippet || t("turnRail.turn", { turn: turn.turnNumber });
     tooltipReply.textContent = turn.replySnippet;
@@ -96,81 +114,93 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
         for (const btn of mountedMarks.values()) btn.remove();
         mountedMarks.clear();
       }
-      nav.remove();
-      tooltip.remove();
+      focusedIndex = -1;
+      setTabStop(undefined);
+      gutter.remove();
       return;
     }
-    if (!nav.isConnected) stage.append(nav, tooltip);
+    if (!gutter.isConnected) stage.append(gutter);
 
     const totalHeight = turns.length * TURN_RAIL_PITCH_PX;
     spacer.style.height = `${totalHeight}px`;
 
-    const viewHeight = viewport.clientHeight || Math.min(totalHeight, TURN_RAIL_MAX_HEIGHT_PX);
-    const scrollTop = viewport.scrollTop || 0;
-    const first = Math.max(0, Math.floor(scrollTop / TURN_RAIL_PITCH_PX) - TURN_RAIL_OVERSCAN);
-    const last = Math.min(
-      turns.length - 1,
-      Math.ceil((scrollTop + viewHeight) / TURN_RAIL_PITCH_PX) + TURN_RAIL_OVERSCAN,
-    );
-
-    const keep = new Set<number>();
-    for (let i = first; i <= last; i++) keep.add(i);
-    if (focusedIndex >= 0 && focusedIndex < turns.length) {
-      keep.add(focusedIndex);
-      if (focusedIndex > 0) keep.add(focusedIndex - 1);
-      if (focusedIndex + 1 < turns.length) keep.add(focusedIndex + 1);
-    }
+    const start = Math.floor((viewport.scrollTop || 0) / TURN_RAIL_PITCH_PX);
+    const first = Math.max(0, start - TURN_RAIL_OVERSCAN);
+    const end = Math.min(turns.length, start + TURN_RAIL_MAX_HEIGHT_PX / TURN_RAIL_PITCH_PX + TURN_RAIL_OVERSCAN);
 
     for (const [idx, btn] of mountedMarks) {
-      if (!keep.has(idx)) {
-        btn.remove();
-        mountedMarks.delete(idx);
-      }
+      if (idx < turns.length && (idx === focusedIndex || (idx >= first && idx < end))) continue;
+      if (idx === previewIndex) hideTooltip();
+      if (idx === focusedIndex) focusedIndex = -1;
+      btn.remove();
+      mountedMarks.delete(idx);
     }
 
-    for (const idx of keep) {
+    for (let idx = first; idx < end; idx++) {
+      if (mountedMarks.has(idx)) continue;
       const turn = turns[idx]!;
-      let btn = mountedMarks.get(idx);
-      if (!btn) {
-        btn = doc.createElement("button");
-        btn.type = "button";
-        btn.className = "rsi-turn-rail-mark";
-        btn.addEventListener("click", () => {
-          const current = turns[idx];
-          if (current) onJumpToTurn(current);
-        });
-        btn.addEventListener("pointerenter", () => {
-          hoveredIndex = idx;
-          showTooltip(idx, btn!);
-        });
-        btn.addEventListener("pointerleave", () => {
-          if (hoveredIndex === idx) hideTooltip();
-        });
-        btn.addEventListener("focus", () => {
-          focusedIndex = idx;
-          showTooltip(idx, btn!);
-        });
-        btn.addEventListener("blur", () => {
-          if (focusedIndex === idx) {
-            focusedIndex = -1;
-            hideTooltip();
-          }
-        });
-        spacer.append(btn);
-        mountedMarks.set(idx, btn);
-      }
+      const btn = doc.createElement("button");
+      btn.tabIndex = -1;
+      btn.type = "button";
+      btn.className = "rsi-turn-rail-mark";
+      btn.addEventListener("click", () => {
+        const current = turns[idx];
+        if (current) onJumpToTurn(current);
+      });
+      btn.addEventListener("pointerenter", () => showTooltip(idx, btn));
+      btn.addEventListener("pointerleave", () => {
+        if (previewIndex === idx) hideTooltip();
+      });
+      btn.addEventListener("focus", () => {
+        focusedIndex = idx;
+        setTabStop(btn);
+        showTooltip(idx, btn);
+      });
+      btn.addEventListener("blur", () => {
+        if (focusedIndex === idx) {
+          focusedIndex = -1;
+          if (previewIndex === idx) hideTooltip();
+        }
+      });
+      spacer.append(btn);
+      mountedMarks.set(idx, btn);
       btn.dataset.turnNumber = String(turn.turnNumber);
       btn.style.top = `${idx * TURN_RAIL_PITCH_PX}px`;
       btn.setAttribute("aria-label", t("turnRail.jump", { turn: turn.turnNumber }));
-      const isCurrent = turn.turnNumber === activeTurn;
-      btn.classList.toggle("is-active", isCurrent);
-      if (isCurrent) {
-        btn.setAttribute("aria-current", "true");
-      } else {
-        btn.removeAttribute("aria-current");
-      }
+      if (turn.turnNumber === activeTurn) btn.setAttribute("aria-current", "true");
+    }
+    setTabStop(mountedMarks.get(focusedIndex) ?? mountedMarks.get(activeTurn - 1) ?? mountedMarks.get(start));
+  }
+
+  function reveal(index: number) {
+    const y = index * TURN_RAIL_PITCH_PX;
+    const height = viewport.clientHeight;
+    if (height && (y < viewport.scrollTop || y + TURN_RAIL_PITCH_PX > viewport.scrollTop + height)) {
+      viewport.scrollTop = Math.max(0, y - (height - TURN_RAIL_PITCH_PX) / 2);
+      renderWindow();
     }
   }
+
+  nav.addEventListener("keydown", event => {
+    if (focusedIndex < 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === "Escape" && previewIndex >= 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      hideTooltip();
+      return;
+    }
+    let index = focusedIndex;
+    switch (event.key) {
+      case "ArrowUp": index = Math.max(0, index - 1); break;
+      case "ArrowDown": index = Math.min(turns.length - 1, index + 1); break;
+      case "Home": index = 0; break;
+      case "End": index = turns.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    reveal(index);
+    mountedMarks.get(index)?.focus({preventScroll:true});
+  });
 
   viewport.addEventListener("scroll", () => {
     if (typeof requestAnimationFrame !== "function") {
@@ -190,27 +220,29 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
     update(nextTurns, nextStageWidth, nextActive) {
       const show = nextActive && nextTurns.length >= 2 && nextStageWidth > TURN_RAIL_MIN_WIDTH_PX;
       if (nextTurns === turns && show === visible) return;
-      visible = show;
-      nav.dataset.turnCount = String(nextTurns.length);
+      const resized = turns.length !== nextTurns.length || visible !== show;
       turns = nextTurns;
-      if (activeTurn > turns.length && turns.length > 0) {
-        activeTurn = turns.length;
+      if (resized) {
+        visible = show;
+        nav.dataset.turnCount = String(turns.length);
+        if (activeTurn > turns.length) {
+          activeTurn = Math.max(1, turns.length);
+          mountedMarks.get(activeTurn - 1)?.setAttribute("aria-current", "true");
+        }
+        renderWindow();
       }
-      renderWindow();
+      const button = mountedMarks.get(previewIndex);
+      if (button) showTooltip(previewIndex, button);
     },
     setActiveTurn(turnNumber) {
       if (activeTurn === turnNumber) return;
+      mountedMarks.get(activeTurn - 1)?.removeAttribute("aria-current");
       activeTurn = turnNumber;
-      for (const [idx, btn] of mountedMarks) {
-        const turn = turns[idx];
-        const isCurrent = turn?.turnNumber === activeTurn;
-        btn.classList.toggle("is-active", isCurrent);
-        if (isCurrent) {
-          btn.setAttribute("aria-current", "true");
-        } else {
-          btn.removeAttribute("aria-current");
-        }
-      }
+      if (!visible) return;
+      if (focusedIndex < 0 && previewIndex < 0) reveal(activeTurn - 1);
+      const current = mountedMarks.get(activeTurn - 1);
+      current?.setAttribute("aria-current", "true");
+      if (current && focusedIndex < 0) setTabStop(current);
     },
     getVisibleMarkCount: () => mountedMarks.size,
     refreshLabels,
@@ -220,8 +252,7 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
         scrollRaf = null;
       }
       mountedMarks.clear();
-      nav.remove();
-      tooltip.remove();
+      gutter.remove();
     },
   };
 }

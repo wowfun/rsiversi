@@ -1300,6 +1300,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 16px var(--rsi-chat-end) 16px var(--rsi-chat-start);
   margin-inline-end: 2px;
   scrollbar-gutter: stable;
@@ -4776,22 +4777,34 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   color: var(--rsi-text-muted);
 }
 
+.rsi-turn-gutter {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--rsi-chat-start);
+  container: turn-gutter / inline-size;
+  z-index: 6;
+  pointer-events: none;
+}
 .rsi-turn-rail {
   position: absolute;
   top: 50%;
-  right: calc(var(--rsi-chat-end-inset, 0px) + 8px);
+  left: 8px;
   transform: translateY(-50%);
-  z-index: 6;
   width: 24px;
-  max-height: 420px;
+  max-height: min(420px, max(0px, 100% - 32px));
+  pointer-events: auto;
   display: flex;
   flex-direction: column;
 }
 .rsi-turn-rail[hidden] { display: none; }
 .rsi-turn-rail-viewport {
   overflow-y: auto;
-  max-height: 420px;
+  overscroll-behavior: contain;
   scrollbar-width: none;
+}
+/* 8px edge, 24px marks, 8px gap, then the width handle's 40px inset. */
+@container turn-gutter (width < 80px) {
+  .rsi-turn-rail, .rsi-turn-rail-tooltip { display: none; }
 }
 .rsi-turn-rail-viewport::-webkit-scrollbar { display: none; }
 .rsi-turn-rail-spacer {
@@ -4819,16 +4832,17 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   background: var(--rsi-border);
   transition: width 120ms ease, background-color 120ms ease;
 }
-.rsi-turn-rail-mark:is(:hover, :focus-visible, .is-active)::after {
+.rsi-turn-rail-mark:is(:hover, :focus-visible, [aria-current])::after {
   width: 18px;
   background: var(--rsi-accent);
 }
 .rsi-turn-rail-tooltip {
   position: absolute;
-  right: calc(var(--rsi-chat-end-inset, 0px) + 38px);
+  left: 40px;
   z-index: 16;
   width: 240px;
-  max-width: calc(100% - 64px);
+  max-height: calc(100% - 24px);
+  overflow: hidden;
   padding: 8px 10px;
   border: 1px solid var(--rsi-border);
   border-radius: 10px;

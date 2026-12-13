@@ -530,6 +530,7 @@ export function mountWorkbenchApp(
       sessionPanel.resize(width, reading);
       const state = controller.store.getSnapshot();
       turnOutline.update(lastDurableTurns, width, Boolean(state.activeSessionId) && state.viewMode === "chat");
+      scheduleActiveTurn();
     },
   });
 
@@ -553,70 +554,34 @@ export function mountWorkbenchApp(
   });
 
   const statistics = createUsageControls(doc, slots, sessionPanel.contextMeterPill);
-  const jumpToTurn = (turn: AssembledTurn) => {
-    const existing = transcript.querySelector<HTMLElement>(
-      `[data-entry-id="${CSS.escape(turn.anchorEntryId)}"]`,
-    );
-    if (existing) {
-      existing.scrollIntoView?.({ block: "start", behavior: "auto" });
-      turnOutline.setActiveTurn(turn.turnNumber);
-      return;
-    }
-    const maxScroll = Math.max(0, transcript.scrollHeight - transcript.clientHeight);
-    if (lastDurableTurns.length > 1 && maxScroll > 0) {
-      const ratio = (turn.turnNumber - 1) / Math.max(1, lastDurableTurns.length - 1);
-      transcript.scrollTop = Math.round(ratio * maxScroll);
-      turnOutline.setActiveTurn(turn.turnNumber);
-      if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => {
-          const mounted = transcript.querySelector<HTMLElement>(
-            `[data-entry-id="${CSS.escape(turn.anchorEntryId)}"]`,
-          );
-          mounted?.scrollIntoView?.({ block: "start", behavior: "auto" });
-        });
-      }
-    }
-  };
-
+  const transcriptArea = doc.createElement("div");
+  transcriptArea.className = "rsi-transcript-area";
   const turnOutline = createTurnOutlineRail({
     doc,
-    stage: conversationBody,
-    onJumpToTurn: jumpToTurn,
+    stage: transcriptArea,
+    onJumpToTurn(turn) {
+      durableRows.scrollToKey(turn.anchorEntryId, "start") ?? durableRows.scrollToKey(`fold:${turn.turnKey}`, "start");
+    },
   });
 
   let turnScrollRaf: number | null = null;
   const syncActiveTurnFromScroll = () => {
-    if (lastDurableTurns.length < 2 || controller.store.getSnapshot().viewMode !== "chat") return;
-    const tRect = typeof transcript.getBoundingClientRect === "function"
-      ? transcript.getBoundingClientRect()
-      : null;
-    if (!tRect || tRect.height <= 0) return;
-    const nodes = transcript.querySelectorAll<HTMLElement>("[data-turn-number]");
-    let found: number | null = null;
-    for (const node of nodes) {
-      const nRect = node.getBoundingClientRect();
-      if (nRect.bottom >= tRect.top + 24) {
-        const num = Number.parseInt(node.dataset.turnNumber ?? "", 10);
-        if (Number.isFinite(num) && num >= 1) {
-          found = num;
-          break;
-        }
-      }
-    }
-    if (found !== null) turnOutline.setActiveTurn(found);
+    if (!turnOutline.nav.offsetWidth) return;
+    const row = durableRows.itemAtViewportOffset(24);
+    if (row) turnOutline.setActiveTurn(row.kind === "turn-tail" ? row.tail.turnNumber : row.turnNumber);
   };
-  transcript.addEventListener("scroll", () => {
-    if (lastDurableTurns.length < 2 || controller.store.getSnapshot().viewMode !== "chat") return;
+  const scheduleActiveTurn = () => {
+    if (turnOutline.nav.hidden || turnScrollRaf !== null) return;
     if (typeof requestAnimationFrame !== "function") {
       syncActiveTurnFromScroll();
       return;
     }
-    if (turnScrollRaf !== null) return;
     turnScrollRaf = requestAnimationFrame(() => {
       turnScrollRaf = null;
       syncActiveTurnFromScroll();
     });
-  }, { passive: true });
+  };
+  transcript.addEventListener("scroll", scheduleActiveTurn, { passive: true });
 
   const quotePreview = createQuotePreviewController({
     doc,
@@ -717,8 +682,6 @@ export function mountWorkbenchApp(
     promptInput,
     composerControls,
   );
-  const transcriptArea = doc.createElement("div");
-  transcriptArea.className = "rsi-transcript-area";
   transcriptArea.append(transcript, sessionPanel.panel);
   conversationBody.append(transcriptArea, readingWidth.leftHandle, readingWidth.rightHandle,
     surfaceStrip, interactionZone, inputDock, composerForm, statistics.dock, statistics.popup);
@@ -2676,6 +2639,8 @@ export function mountWorkbenchApp(
         return visible;
       },
       getTurns: () => lastTurns,
+      scrollToKey: virtualList.scrollToKey,
+      itemAtViewportOffset: virtualList.itemAtViewportOffset,
       captureAnchor: () => virtualList.captureAnchor(),
       isVirtualized: () => virtualList.isVirtualized(),
       isPinnedToEnd: () => virtualList.isPinnedToEnd(),

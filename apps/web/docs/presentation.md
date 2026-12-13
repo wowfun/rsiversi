@@ -362,7 +362,10 @@ the list with dynamic per-mode measured heights and exact flex-gap spacer math
 so only the visible viewport window plus overscan mounts at a time. Opening a
 conversation or switching views near the bottom synchronously mounts the tail
 window at the scroll bottom; switching views or prepending earlier history in
-the middle preserves the top visible anchor row and pixel offset. Pointer hover, keyboard focus, or primary-button
+the middle preserves the top visible anchor row and pixel offset. A keyed
+jump aligns its row to the viewport start when there is enough content below
+it. Changes to estimated heights above the anchor move the render window and
+scroll position together so the destination stays mounted. Pointer hover, keyboard focus, or primary-button
 `pointerdown` on an unselected sidebar conversation may warm a single bounded
 in-flight history page request without mutating selection or UI state until the
 click commits. Rows holding
@@ -1235,11 +1238,17 @@ message, its work stays in the running layout under On next message.
 A user message inside an already running Turn retains its position and the
 surrounding steps stay visible.
 When an active Chat
-conversation has at least two turns and stage width exceeds `900px`, a
-virtualized `10px`-pitch right **Turn-outline rail** (`.rsi-turn-rail`, shifted
-inward by `--rsi-chat-end-inset`) tracks the visible active turn
-(`aria-current="true"`), previews prompt/reply snippets on hover or focus, and
-jumps to any turn on click.
+conversation has at least two turns and stage width exceeds 900px, the
+turn outline uses the left margin of the transcript. It needs 80px to keep its
+buttons clear of the reading width handle. It never covers the composer or
+message actions. A narrower margin hides the controls and their preview
+without discarding the loaded turn count.
+
+The outline keeps a virtualized 10px pitch and tracks the active turn with
+`aria-current`. Hover or keyboard focus previews the prompt and reply. The
+arrow keys, Home and End move within a single tab stop. Escape dismisses the
+preview without moving focus. Enter or a click jumps
+to the turn's actual row, even when messages above it have different heights.
 
 View options in the directory header offers the other grouping and Refresh
 at every directory size. The sidebar supports workspace-grouped (default)
