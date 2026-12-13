@@ -1223,6 +1223,10 @@ choice remains visible.
 
 ## Conversation Reading Width, Session Panel, Process Folding & Rich Composer
 
+Imported messages identify their source. A missing answer leaves the question
+alone. The reader explains an omitted reply without offering rating or
+execution controls. Archive text cannot supply an action card.
+
 Active Chat conversations mount dual-side reading-width drag handles
 (`[data-action="resize-reading-width"]`, `data-side="left" | "right"`) inside
 the conversation stage margins (`CONTENT_MIN = 640`, `CONTENT_EDGE_BUDGET = 176`,

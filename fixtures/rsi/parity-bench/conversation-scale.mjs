@@ -617,7 +617,7 @@ default = "low"
           const deadline = performance.now() + 30_000;
           let settled = false;
           while (performance.now() < deadline) {
-            const hist = await callSession('history', 10, 'read', {
+            const hist = await callSession('history', 11, 'read', {
               target: sessionId,
               input: { before: null, limit: 16 },
             });

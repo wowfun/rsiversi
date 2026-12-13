@@ -283,6 +283,7 @@ fn title(fact: &SessionFact) -> String {
         return tool.title();
     }
     match fact.body() {
+        SessionFactBody::ImportedExchange { .. } => "Imported exchange".into(),
         SessionFactBody::InputMessageClaimed { .. } | SessionFactBody::TurnAccepted { .. } => {
             "Input claimed".into()
         }
@@ -327,7 +328,22 @@ fn read_fields<R>(
                     }),
             );
         }
-        SessionFactBody::TurnAccepted { .. } => &[FactField::TurnInput],
+        SessionFactBody::ImportedExchange {
+            reply: rsi_agent_session_protocol::ImportedReply::Answer { reasoning, .. },
+            ..
+        } => {
+            let mut fields = std::iter::once(FactField::TurnInput)
+                .chain(
+                    reasoning
+                        .as_ref()
+                        .map(|_| FactField::ModelReasoning { index: 0 }),
+                )
+                .chain([FactField::ModelText { index: 0 }]);
+            return read(&mut fields);
+        }
+        SessionFactBody::TurnAccepted { .. } | SessionFactBody::ImportedExchange { .. } => {
+            &[FactField::TurnInput]
+        }
         SessionFactBody::ModelAttemptSettled { attempt, .. } => {
             let fields = attempt.events().filter_map(|event| {
                 let (_, LanguageEvent::ContentStarted { index, content }) = event.ok()? else {

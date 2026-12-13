@@ -6,7 +6,9 @@ use rsi_agent_store_protocol::{
 };
 use rsi_ai_protocol::{ContentDelta, ContentStart, LanguageEvent};
 use rsi_conversation::{InputPart, ModelPreviewState};
-use rsi_session_protocol::{InheritedCursor, InheritedMessage, InheritedPage, InheritedRole};
+use rsi_session_protocol::{
+    ImportedRow, InheritedCursor, InheritedMessage, InheritedPage, InheritedRole,
+};
 
 const PAGE_FACTS: usize = 32;
 const DISPLAY_BYTES: usize = 64 * 1024;
@@ -75,7 +77,38 @@ pub(super) async fn read(
     };
     let mut messages = Vec::new();
     for fact in &page.facts {
-        if let Some(message) =
+        if let SessionFactBody::ImportedExchange {
+            question, reply, ..
+        } = fact.body()
+        {
+            let mut push = |kind: ImportedRow, text: &str, reasoning: &str| {
+                let mut entry = InheritedMessage {
+                    seq: fact.seq(),
+                    role: if kind == ImportedRow::Question {
+                        InheritedRole::User
+                    } else {
+                        InheritedRole::Assistant
+                    },
+                    text: String::new(),
+                    reasoning: String::new(),
+                    truncated: false,
+                    imported: Some(kind),
+                    is_error: kind.notice().is_some(),
+                };
+                entry.truncated = append_part(&mut entry.text, text);
+                entry.truncated |= append_part(&mut entry.reasoning, reasoning);
+                messages.push(entry);
+            };
+            push(ImportedRow::Question, question, "");
+            if let Some(kind) = ImportedRow::reply(reply) {
+                match reply {
+                    rsi_agent_session_protocol::ImportedReply::Answer { text, reasoning } => {
+                        push(kind, text, reasoning.as_deref().unwrap_or_default())
+                    }
+                    _ => push(kind, kind.notice().expect("omitted reply"), ""),
+                }
+            }
+        } else if let Some(message) =
             message(store, id, origin.resolved_after_seq, fact, &page.facts).await?
         {
             messages.push(message);
@@ -209,6 +242,7 @@ async fn message(
                 text,
                 reasoning,
                 role,
+                imported: None,
                 truncated,
                 is_error,
             },

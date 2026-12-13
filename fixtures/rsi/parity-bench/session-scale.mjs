@@ -373,7 +373,7 @@ async function seedNativeSessionsInPage(page, workspaceId, specs, concurrency = 
         await runWave(wave, async item => {
           const deadline = performance.now() + 60_000;
           while (performance.now() < deadline) {
-            const hist = await callSession('history', 10, 'read', {
+            const hist = await callSession('history', 11, 'read', {
               target: item.id,
               input: { before: null, limit: 16 },
             });

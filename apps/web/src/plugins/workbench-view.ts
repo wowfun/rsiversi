@@ -2009,7 +2009,10 @@ export function mountWorkbenchApp(
     const limit = 160;
     let prefix: string;
     let continued: boolean;
-    if (entry.role === "user") {
+    if (entry.imported && entry.isError) {
+      prefix = t(`history.${entry.imported}`);
+      continued = false;
+    } else if (entry.role === "user") {
       if (row.hydrated) {
         // The mask renderer keeps the literal prefix before the first credential in a text node.
         const first = article.querySelector(".rsi-entry-body")?.firstChild;
@@ -2036,7 +2039,8 @@ export function mountWorkbenchApp(
       prefix = source.slice(0, limit);
       continued = source.length > limit;
     }
-    toggle.firstElementChild!.textContent = t(`trajectory.${entry.role}`);
+    const role = t(`trajectory.${entry.role}`);
+    toggle.firstElementChild!.textContent = entry.imported ? `${role} · ${t("history.imported")}` : role;
     toggle.lastElementChild!.textContent = prefix.replace(/[\uD800-\uDBFF]$/u, "").replace(/\s+/gu, " ").trim() + (continued ? "…" : "");
     article.prepend(toggle);
   };
@@ -2127,6 +2131,12 @@ export function mountWorkbenchApp(
     article.replaceChildren();
 
     row.detailsEl = undefined;
+    if (entry.imported === "question" && viewMode === "chat") {
+      const label = doc.createElement("small");
+      label.className = "rsi-imported-source";
+      label.textContent = t("history.imported");
+      article.append(label);
+    }
     if (entry.reasoning && (viewMode === "trajectory" || showReasoning)) {
       const details = reasoningBlock(entry.reasoning);
       row.reasoningDisplayView = controller.preferences.displayStore.getSnapshot().transcript_view;
@@ -2160,7 +2170,7 @@ export function mountWorkbenchApp(
       } else {
         renderUserMessage(body, entry.text);
       }
-      if (viewMode === "chat") {
+      if (viewMode === "chat" && !entry.imported) {
         const seenThumbs = new Set<string>();
         for (const match of entry.text.matchAll(/\[([^\]\r\n]+)\]/g)) {
           const name = match[1]!;
@@ -2193,6 +2203,8 @@ export function mountWorkbenchApp(
       row.tool.element.open = toolWasOpen;
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
+    } else if (entry.imported && entry.isError) {
+      body.textContent = t(`history.${entry.imported}`);
     } else {
       renderSafeMarkdown(body, displayText ?? entry.text, copyText);
     }
@@ -2206,11 +2218,11 @@ export function mountWorkbenchApp(
       article.appendChild(renderHistoricalSurfaceEntry(doc, entry.historicalSurface));
     }
 
-    if (entry.role === "assistant" && !entry.streaming) {
+    if (entry.role === "assistant" && !entry.streaming && !(entry.imported && entry.isError)) {
       const actions = doc.createElement("div");
       actions.className = "rsi-entry-actions";
       actions.append(copyButton(doc, "message", () => entry.text, copyText));
-      if (entry.factSeq && controller.store.getSnapshot().activeSessionId) {
+      if (!entry.imported && entry.factSeq && controller.store.getSnapshot().activeSessionId) {
         for (const [rating, glyph, label] of [
           ["positive", "thumb-up", "feedback.helpful"],
           ["negative", "thumb-down", "feedback.unhelpful"],
@@ -2223,7 +2235,7 @@ export function mountWorkbenchApp(
       }
 
       const turnId = entry.turnId;
-      if (turnId) {
+      if (turnId && !entry.imported) {
         const forkBtn = messageAction("fork", t("view.fork"), () => void controller.forkThroughTurn(turnId));
         forkBtn.dataset.action = "fork-turn";
         actions.appendChild(forkBtn);

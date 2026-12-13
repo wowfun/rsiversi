@@ -94,19 +94,31 @@ impl LocalSessionService {
         }))
     }
 }
+pub(super) fn credential_is_host_owner(
+    origin: &rsi_api_protocol::CallOrigin,
+    slot: Option<&'static str>,
+    context: Option<&rsi_meta::Context>,
+) -> Result<bool> {
+    if matches!(origin, rsi_api_protocol::CallOrigin::Local) {
+        return Ok(true);
+    }
+    let Some((slot, devices)) = slot.zip(context.and_then(
+        rsi_meta::Context::lookup_local::<rsi_api_protocol::DeviceAdministrationContract>,
+    )) else {
+        return Ok(false);
+    };
+    devices
+        .owns_managed_slot(slot, origin)
+        .map_err(SessionError::Api)
+}
+
 impl LocalSessionHandle {
     pub(super) fn credential_is_host_owner(&self) -> Result<bool> {
-        if matches!(self.origin, rsi_api_protocol::CallOrigin::Local) {
-            return Ok(true);
-        }
-        let Some((slot, devices)) = self.browser_slot.zip(self.plugin_context.as_ref().and_then(
-            rsi_meta::Context::lookup_local::<rsi_api_protocol::DeviceAdministrationContract>,
-        )) else {
-            return Ok(false);
-        };
-        devices
-            .owns_managed_slot(slot, &self.origin)
-            .map_err(SessionError::Api)
+        credential_is_host_owner(
+            &self.origin,
+            self.browser_slot,
+            self.plugin_context.as_ref(),
+        )
     }
 
     pub(super) fn require_host_owner(&self) -> Result<()> {

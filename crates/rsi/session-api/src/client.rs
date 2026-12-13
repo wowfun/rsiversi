@@ -393,6 +393,17 @@ impl SessionService for SessionClient {
         }
         Ok(self.handle(header, Some(created.draft.revision)))
     }
+    async fn chat_import_limits(
+        &self,
+    ) -> rsi_session_protocol::Result<Option<rsi_session_protocol::ChatImportLimits>> {
+        self.state.call(Operation::ChatImportLimits, &()).await
+    }
+    async fn import_chat(
+        &self,
+        request: rsi_session_protocol::ChatImport,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::ChatImported> {
+        self.state.call(Operation::ImportChat, &request).await
+    }
     async fn open_workspace(
         &self,
         request: rsi_session_protocol::OpenWorkspaceConversation,

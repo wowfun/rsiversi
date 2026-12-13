@@ -76,7 +76,7 @@ const parsed = new WeakMap<ConversationEntry, ActionCard | null>();
 
 /** A settled entry is immutable across subsequent deltas, folding and virtual row recycling. */
 export function proposedAction(entry: ConversationEntry): ActionCard | undefined {
-  if (entry.role !== "assistant" || entry.streaming || entry.isError || entry.previewOnly || !entry.factSeq) return;
+  if (entry.role !== "assistant" || entry.imported || entry.streaming || entry.isError || entry.previewOnly || !entry.factSeq) return;
   let card = parsed.get(entry);
   if (card === undefined) {
     card = /action-card/i.test(entry.text) ? parse(entry.text, entry.factSeq) ?? null : null;

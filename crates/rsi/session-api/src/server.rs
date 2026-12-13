@@ -112,6 +112,13 @@ fn register_root_operations(
         root!(CasGcStatus, |owner, id: String| owner
             .cas_gc_status(&id)
             .await),
+        root!(ChatImportLimits, |owner, _input: ()| owner
+            .chat_import_limits()
+            .await),
+        root!(
+            ImportChat,
+            |owner, request: rsi_session_protocol::ChatImport| owner.import_chat(request).await
+        ),
         root!(
             WorkspaceConversation,
             |owner, request: OpenWorkspaceConversation| {

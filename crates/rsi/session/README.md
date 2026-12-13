@@ -1,5 +1,15 @@
 # rsi-session
 
+The Host owner can import into a registered workspace under its execution
+admission. The Session owner resolves the current default preset, settings
+and generation exactly as for a new conversation and commits the complete
+[historical prefix](../../rsi-agent/store-protocol/README.md) with its Header.
+There is no intermediate blank, persisted ZIP, prompt submission, model
+invocation or tool replay. After commit, [Navigation](../navigation/README.md)
+enrolls the new identity. A failed enrollment returns the saved identity
+with `enrolled` false. Callers must stop on this result or an uncertain
+write and never replay a mutation automatically.
+
 File submission resolves the optional file reader at admission time, so a
 Profile-installed namespace can become available after the Session service
 starts. The selected reader verifies the immutable object before mailbox

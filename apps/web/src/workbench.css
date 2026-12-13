@@ -1717,6 +1717,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   max-width: min(calc(var(--rsi-reading-width) * 0.702), 82%);
 }
 
+.rsi-imported-source {
+  display: block;
+  margin-block-end: 4px;
+  color: var(--rsi-text-muted);
+  text-align: end;
+}
 .rsi-entry-body { font-size: var(--rsi-font-size); }
 .rsi-entry-assistant .rsi-entry-body {
   line-height: calc(1em + 10px);

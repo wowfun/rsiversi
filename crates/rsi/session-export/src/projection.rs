@@ -31,6 +31,22 @@ pub(super) fn records(
                     }
                 }
                 _ if effect.is_some() => {}
+                SessionFactBody::ImportedExchange { asked_at_ms,question,reply,.. } => {
+                    let seq=fact.seq().to_string();
+                    yield json!({"session_id":id,"seq":seq,"role":"user","imported":"question","timestamp_ms":asked_at_ms,"text":question});
+                    if let Some(kind)=rsi_session_protocol::ImportedRow::reply(reply) {
+                        let mut row=json!({"session_id":id,"seq":seq,"role":"assistant","imported":kind,"timestamp_ms":fact.timestamp_ms()});
+                        if let rsi_agent_session_protocol::ImportedReply::Answer {text,reasoning:thought}=reply {
+                            row["text"]=json!(text);
+                            if reasoning && let Some(thought)=thought {
+                                row["reasoning"]=json!(thought);
+                            }
+                        } else {
+                            row["text"]=json!(kind.notice());
+                        }
+                        yield row;
+                    }
+                }
                 _ if fact.claimed_input_count() > 0 => claims.observe(fact),
                 SessionFactBody::StepInputsPrepared { decision, .. } => {
                     let mut offset = 0;
@@ -214,6 +230,11 @@ impl Markdown {
             out.push_str(&render_value(&record, false)?);
             out.push_str("</details>\n\n");
         } else if let Some(text) = record["text"].as_str() {
+            if let Some(thought) = record["reasoning"].as_str() {
+                out.push_str("Reasoning:\n\n");
+                out.push_str(thought);
+                out.push_str("\n\n");
+            }
             out.push_str(text);
             out.push_str("\n\n");
         } else {

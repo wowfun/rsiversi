@@ -1,5 +1,8 @@
 # rsi-session-tree-ui
 
+An [imported exchange](../../rsi-agent/session-protocol/README.md)
+has a single history row and no executable Turn or Tool target.
+
 This ordinary UI contribution owns the read-only Agent tree inspector shared by
 Web and TUI. Its `rsi.session.tree.ui` factory registers a surface and closed read
 actions with the existing UI registry. The actual surface's SessionController

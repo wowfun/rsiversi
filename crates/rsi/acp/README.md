@@ -1,5 +1,8 @@
 # rsi-acp-agent
 
+Load replays [imported questions and completed answers](../../rsi-agent/session-protocol/README.md)
+as user and agent text chunks. Reasoning and excluded answers stay private.
+
 Local attachments begin with this package's strict hello codec: a four-byte
 big-endian JSON byte length, then at most 4096 JSON bytes. The hello carries the
 Host epoch and this package's generated interface description; only afterward

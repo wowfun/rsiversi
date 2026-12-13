@@ -614,3 +614,121 @@ async fn history_observed_epoch_replacement_rejects_old_candidates_but_keeps_fro
     daemon.shutdown().await;
     provider.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn imported_history_resumes_from_the_saved_workspace_without_running_its_replies() {
+    use rsi_agent_session_protocol::ImportedReply;
+    use rsi_session_protocol::{
+        ChatExchange, ChatImport,
+        export::{ExportEvent, ExportFormat, ExportOptions},
+    };
+    let (endpoint, requests, provider) = capturing_provider().await;
+    let fixture = fixture(&endpoint);
+    let boot = || RunningRsi::boot(composition(fixture.paths.clone()), &fixture.profile);
+    let host = boot().await.unwrap();
+    let workspace = host
+        .workspace_registry()
+        .unwrap()
+        .get_or_create(&fixture.workspace)
+        .await
+        .unwrap()
+        .id;
+    let service = host.session_service().unwrap();
+    assert_eq!(
+        service
+            .chat_import_limits()
+            .await
+            .unwrap()
+            .unwrap()
+            .max_sessions,
+        1000
+    );
+    let make = || ChatImport {
+        workspace_id: workspace.clone(),
+        created_at_ms: 10,
+        title: Some("Imported conversation 这是一个来自归档的标题".into()),
+        exchanges: vec![
+            ChatExchange {
+                asked_at_ms: 11,
+                ended_at_ms: 13,
+                question: "ARCHIVE_QUESTION".into(),
+                reply: ImportedReply::Answer {
+                    text: "ARCHIVE_ANSWER".into(),
+                    reasoning: Some("PRIVATE_THOUGHT".into()),
+                },
+            },
+            ChatExchange {
+                asked_at_ms: 14,
+                ended_at_ms: 17,
+                question: "ARCHIVE_NEXT".into(),
+                reply: ImportedReply::Unfinished {},
+            },
+        ],
+    };
+    let saved = service.import_chat(make()).await.unwrap();
+    assert!(saved.enrolled);
+    assert_ne!(
+        service.import_chat(make()).await.unwrap().session_id,
+        saved.session_id
+    );
+    assert!(requests.lock().unwrap().is_empty());
+    drop(service);
+    assert!(host.shutdown().await.is_clean());
+    let host = boot().await.unwrap();
+    let handle = host
+        .session_service()
+        .unwrap()
+        .attach(&saved.session_id)
+        .await
+        .unwrap();
+    let page = handle.conversation_history_before(None, 16).await.unwrap();
+    assert!(!page.running && page.turn_usage.is_empty());
+    assert_eq!((page.durable_seq, page.durable_control_seq), (2, 1));
+    assert_eq!(page.entries.len(), 4);
+    assert_eq!(
+        page.entries[1].reasoning.as_deref(),
+        Some("PRIVATE_THOUGHT")
+    );
+    assert!(page.entries[3].is_error);
+    for format in [ExportFormat::Markdown, ExportFormat::Json] {
+        for include in ["m", "r"] {
+            let mut options = ExportOptions {
+                format,
+                ..Default::default()
+            };
+            options.select(include).unwrap();
+            let mut export = handle.export(options).await.unwrap();
+            let mut text = String::new();
+            while let Some(item) = export.next().await {
+                if let ExportEvent::Chunk { text: chunk, .. } = item.unwrap() {
+                    text.push_str(&chunk)
+                }
+            }
+            assert!(text.contains("ARCHIVE_QUESTION") && text.contains("ARCHIVE_ANSWER"));
+            assert_eq!(text.contains("PRIVATE_THOUGHT"), include == "r");
+            assert!(!text.contains("effect_id"));
+        }
+    }
+    run_message_with_text_to_terminal(&handle, "continue-import", "NEW_REQUEST").await;
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let messages = requests[0]["messages"].to_string();
+        let mut rest = messages.as_str();
+        for marker in [
+            "ARCHIVE_QUESTION",
+            "ARCHIVE_ANSWER",
+            "ARCHIVE_NEXT",
+            "NEW_REQUEST",
+        ] {
+            rest = rest
+                .split_once(marker)
+                .expect("imported context in order")
+                .1;
+        }
+        assert!(!messages.contains("PRIVATE_THOUGHT"));
+        assert!(!messages.contains("original reply"));
+    }
+    assert!(host.shutdown().await.is_clean());
+    provider.abort();
+}

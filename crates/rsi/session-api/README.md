@@ -1,5 +1,14 @@
 # rsi-session-api
 
+Credential-scoped `chat-import-limits` v1 takes null and returns the
+[import limits](../session-protocol/README.md) or null for a non-owner.
+`import-chat` v1 is a credential-scoped Data mutation with the same ownership
+check. One normalized conversation fits a single language request's byte
+ceiling and the Store's atomic Fact count. Only the local operator and
+the actual managed owner credential qualify. A paired device, including
+one with configuration access, and a Session-scoped plugin cannot import.
+The Host receives no archive, filesystem path or external execution target.
+
 The credential-scoped `workspace-conversation` mutation opens an eligible
 member or creates a shared blank in the named registration. It returns the
 chosen Header so the client can address the actual Session in its next request.
@@ -142,8 +151,8 @@ the batch's Command provenance, first-Step delivery, identity and ordering.
 read-summary v1. Create admits an optional fork selection before an accepted Turn
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
-`history` v10 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v8 accepts a
+`history` v11 accepts a Session ID and optional cursor and returns the
+authoritative raw `SessionFact` page. `conversation-history` v9 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
 projection (`entries` with assembled visible text, reasoning, tool results and
@@ -186,9 +195,12 @@ Both pages return the
 durable Fact and control watermarks together so observation can resume directly
 after that snapshot, and skip Header decoding when neither workspace coordinates
 nor fork inheritance inspection is required. The child-targeted
-`inherited-history` operation returns a bounded page of display messages and its
+`inherited-history` v2 operation returns a bounded page of display messages and its
 earlier cursor. Each cursor addresses an interval selected by the child Header.
-Both forms use the caller's Session authority.
+Both forms use the caller's Session authority. The optional `imported`
+field identifies a [historical question, answer or omission](../session-protocol/README.md).
+The two roles can share a Fact sequence. Inherited messages are identified
+by source, sequence and role.
 Submit v8, message-status v4 and cancel v5 address the Session by ID.
 They use the caller's scoped Session service and echo that ID. Read-message is v7;
 discard-draft-inputs is v2 and mutate-queue is v3.

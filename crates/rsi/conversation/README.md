@@ -1,5 +1,10 @@
 # rsi-conversation
 
+[Imported exchanges](../../rsi-agent/session-protocol/README.md) expose
+the question as Turn input, the original answer as assistant text and
+optional reasoning as readable reasoning, each at block zero. These source
+coordinates identify text only.
+
 Entered runtime context carries the explicit participant label `Runtime context`.
 Labels follow typed provenance; identical human text remains human input.
 For application-authored inputs, the recorded source kind identifies the

@@ -1,5 +1,9 @@
 # rsi-terminal-ui
 
+The transcript groups [imported text](../conversation/README.md)
+by Fact, labels its source and uses the ordinary bounded text windows.
+No local model activity is inferred from archive contents.
+
 Linked scene capture and restore share immutable parsed Markdown documents for
 the exact source revision and width. Portable encoding retains the same value
 shape and performs the same source-map, character and capacity validation on

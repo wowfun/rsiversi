@@ -137,6 +137,8 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
         Operation::RunScheduledTask,
         Operation::Create,
         Operation::WorkspaceConversation,
+        Operation::ChatImportLimits,
+        Operation::ImportChat,
         Operation::Recent,
         Operation::ReadSummary,
         Operation::TeamTask,

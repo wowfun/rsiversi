@@ -60,6 +60,8 @@ pub enum Operation {
     TerminalInput,
     Create,
     WorkspaceConversation,
+    ChatImportLimits,
+    ImportChat,
     Attach,
     ReadSummary,
     Recent,
@@ -128,7 +130,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 82] = [
+    pub const ALL: [Self; 84] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -147,6 +149,8 @@ impl Operation {
         Self::TerminalInput,
         Self::Create,
         Self::WorkspaceConversation,
+        Self::ChatImportLimits,
+        Self::ImportChat,
         Self::Attach,
         Self::ReadSummary,
         Self::Recent,
@@ -238,6 +242,14 @@ impl Operation {
             Self::TerminalInput => ("terminal-input", Data, Mutation, 512 * 1024, 8192),
             Self::TerminalOutput => ("terminal-output", Subscription, Read, 8192, 512 * 1024),
             Self::Create => ("create", Data, Mutation, 8192, DRAFT_REPLY + 8192),
+            Self::ChatImportLimits => ("chat-import-limits", Control, Read, 16, 4096),
+            Self::ImportChat => (
+                "import-chat",
+                Data,
+                Mutation,
+                rsi_session_protocol::MAXIMUM_CHAT_IMPORT_BYTES,
+                8192,
+            ),
             Self::WorkspaceConversation => {
                 ("workspace-conversation", Data, Mutation, 8192, HEADER_REPLY)
             }
@@ -362,6 +374,8 @@ impl Operation {
                 self,
                 Self::Cancel
                     | Self::WorkspaceConversation
+                    | Self::ChatImportLimits
+                    | Self::ImportChat
                     | Self::CancelWorkflow
                     | Self::GoalControl
                     | Self::StopBackgroundJob
@@ -385,14 +399,15 @@ impl Operation {
     #[allow(clippy::match_same_arms)]
     const fn version(self) -> u16 {
         match self {
-            Self::ConversationHistory => 8,
+            Self::ConversationHistory => 9,
+            Self::InheritedHistory => 2,
             Self::Cancel | Self::ModelObserve | Self::SurfaceObserve | Self::TerminalOutput => 5,
             Self::Terminal | Self::MessageStatus => 4,
             Self::Create => 12,
             Self::ScheduledTasks | Self::ScheduledTasksObserve => 4,
             Self::Recent => 11,
             Self::Inspect | Self::DraftSnapshot | Self::SelectPreset | Self::Observe => 10,
-            Self::History => 10,
+            Self::History => 11,
             Self::ListWorkflows => 3,
             Self::Submit => 8,
             Self::ReadMessage => 7,
@@ -739,6 +754,8 @@ mod setup_tests {
             Operation::SelectPreset,
             Operation::SelectPublishedPreset,
             Operation::WorkspaceConversation,
+            Operation::ChatImportLimits,
+            Operation::ImportChat,
             Operation::Compact,
         ] {
             assert_eq!(
@@ -771,7 +788,7 @@ mod setup_tests {
     }
     #[test]
     fn closed_review_operations_advertise_the_new_wire_version() {
-        assert_eq!(Operation::ConversationHistory.spec().id.version(), 8);
+        assert_eq!(Operation::ConversationHistory.spec().id.version(), 9);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 5);
         assert_eq!(Operation::SurfaceObserve.spec().id.version(), 5);
         assert_eq!(Operation::ListWorkflows.spec().id.version(), 3);

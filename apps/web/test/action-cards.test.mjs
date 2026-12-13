@@ -15,7 +15,7 @@ const card = text => proposedAction(entry(text));
 const policy = {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"};
 
 test("only an assistant answer offers an action and Copy retains the exact source", () => {
-  for (const extra of [{streaming:true},{isError:true},{role:"user"},{role:"tool"},{previewOnly:true},{factSeq:undefined}]) {
+  for (const extra of [{streaming:true},{isError:true},{role:"user"},{role:"tool"},{previewOnly:true},{imported:"answer"},{factSeq:undefined}]) {
     assert.equal(proposedAction(entry(offer, extra)), undefined);
   }
   for (const bad of [null, {title:""}, {title:" "}, {brief:""}, {details:[]}, {action:10}]) {

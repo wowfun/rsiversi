@@ -47,7 +47,7 @@ mod conversation_history;
 pub use conversation_history::{
     ConversationEntryRole, ConversationEntryView, ConversationHistoryPage, ConversationQueuedInput,
     ConversationSubcall, ConversationToolIntentView, ConversationTurnEnd, ConversationTurnUsage,
-    project_conversation_window, project_history_page,
+    ImportedRow, project_conversation_window, project_history_page,
 };
 mod source;
 pub use source::{SessionSource, SessionSourceContract, SessionSourceLease};
@@ -192,6 +192,59 @@ pub struct CreateSession {
     /// Optional immutable completed-history selection for an independent draft.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<ForkDraft>,
+}
+
+/// Limits for the owner choosing conversations from a local archive.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImportLimits {
+    /// Most successful conversations selected from one archive.
+    pub max_sessions: usize,
+    /// Maximum complete exchanges in one atomic write.
+    pub max_exchanges: usize,
+    /// Maximum encoded title length.
+    pub max_title_bytes: usize,
+}
+
+/// Largest normalized import request, in encoded bytes.
+pub const MAXIMUM_CHAT_IMPORT_BYTES: usize = rsi_ai_protocol::MAX_REQUEST_BYTES;
+
+/// One inert conversation from a user-selected archive.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImport {
+    /// Exact target registration.
+    pub workspace_id: WorkspaceId,
+    /// Original creation time.
+    pub created_at_ms: u64,
+    /// Original normalized title when available.
+    pub title: Option<String>,
+    /// Active branch in chronological order.
+    pub exchanges: Vec<ChatExchange>,
+}
+
+/// Question and its original response, without execution authority.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatExchange {
+    /// Question time in Unix milliseconds.
+    pub asked_at_ms: u64,
+    /// Last event time in this exchange.
+    pub ended_at_ms: u64,
+    /// Original visible user input.
+    pub question: String,
+    /// Completed answer or disposition.
+    pub reply: rsi_agent_session_protocol::ImportedReply,
+}
+
+/// Durable result of one imported conversation.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatImported {
+    /// Fresh server-issued identity, including when enrollment failed.
+    pub session_id: SessionId,
+    /// Whether the destination still accepted the Session after commit.
+    pub enrolled: bool,
 }
 
 /// Opens a conversation in a registered workspace, reusing an eligible member.
@@ -531,6 +584,9 @@ pub struct InheritedMessage {
     pub seq: u64,
     /// Presentation role.
     pub role: InheritedRole,
+    /// Optional source in the parent archive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ImportedRow>,
     /// Rendered text window.
     pub text: String,
     /// Readable model reasoning for Trajectory.
@@ -1376,6 +1432,14 @@ pub trait SessionService: fmt::Debug + Send + Sync + 'static {
     async fn read_summary(&self, session_id: &SessionId) -> Result<SessionSummary>;
     /// Creates one unpublished draft handle after rejecting a durable identity collision.
     async fn create(&self, request: CreateSession) -> Result<Arc<dyn SessionHandle>>;
+    /// Returns the archive limits only when the actual credential is the Host owner.
+    async fn chat_import_limits(&self) -> Result<Option<ChatImportLimits>> {
+        Ok(None)
+    }
+    /// Persists a complete archived conversation as a new root without executing it.
+    async fn import_chat(&self, _request: ChatImport) -> Result<ChatImported> {
+        Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
+    }
     /// Opens an unstarted member or enrolls a newly created conversation.
     async fn open_workspace(
         &self,

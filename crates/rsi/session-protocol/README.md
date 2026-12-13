@@ -1,5 +1,20 @@
 # rsi-session-protocol
 
+Conversation history shows an [imported exchange](../../rsi-agent/session-protocol/README.md)
+as a user row and its historical answer or omission notice. Both share
+the source Fact. They have no model effect, rating target or usage. A
+missing reply leaves only the user row. The optional `imported` value
+is `question`, `answer`, `unfinished`, `template` or `empty`. Inherited
+previews use the same provenance and the usual display window.
+
+Chat import takes one normalized conversation and the chosen workspace ID.
+The Host assigns a fresh Session ID for every successful request. The reply
+identifies the durable Session and whether it joined the requested workspace.
+A missing membership leaves it available through global navigation.
+The service advertises per-archive selection and per-conversation admission
+limits only to the Host owner. The [Store](../../rsi-agent/store-protocol/README.md)
+owns the atomic creation and chronology rules.
+
 The preset view reports the active Agent preset and its editable predecessor.
 
 The attached Session also exposes `plugin_records`, `read_plugin_record_segment`,

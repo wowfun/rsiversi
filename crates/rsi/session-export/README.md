@@ -1,5 +1,9 @@
 # rsi-session-export
 
+[Imported exchanges](../../rsi-agent/session-protocol/README.md) keep their
+question, reply disposition and available answer, including readable
+reasoning only on request. They supply no provider diagnostics.
+
 Session export reads one immutable Header, its accepted durable Fact watermark,
 and its exact inherited intervals. `All` follows the immutable ancestor selection;
 `Last(n)` and `None` stop that chain, matching Context. It never resumes execution,

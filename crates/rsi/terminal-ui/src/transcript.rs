@@ -718,6 +718,40 @@ impl Transcript {
 
     #[allow(clippy::too_many_lines)] // One exhaustive projection owns the supported Fact payload fields.
     fn project(&mut self, fact: &SessionFact) {
+        if let SessionFactBody::ImportedExchange {
+            question, reply, ..
+        } = fact.body()
+        {
+            let seq = fact.seq();
+            let mut add = |role: Role, title: &str, field, text: &str| {
+                let index = self.block_index(format!("imported-{seq}-{role:?}"), title, role, seq);
+                self.blocks[index].completed = true;
+                self.add_piece(index, Piece::new(Source { seq, field }, text, 0, WINDOW));
+            };
+            add(
+                Role::User,
+                "Imported question",
+                FactField::TurnInput,
+                question,
+            );
+            if let rsi_agent_session_protocol::ImportedReply::Answer { text, reasoning } = reply {
+                if let Some(thought) = reasoning {
+                    add(
+                        Role::Reasoning,
+                        "Imported reasoning",
+                        FactField::ModelReasoning { index: 0 },
+                        thought,
+                    );
+                }
+                add(
+                    Role::Assistant,
+                    "Imported answer",
+                    FactField::ModelText { index: 0 },
+                    text,
+                );
+            }
+            return;
+        }
         let admitted = if let SessionFactBody::ModelStarted { effect_id, .. } = fact.body() {
             self.live_model.started(fact.seq(), effect_id)
         } else {
@@ -1331,6 +1365,41 @@ pub fn json_window(value: &impl serde::Serialize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_sources_keep_separate_text_windows_at_one_sequence() {
+        let fact = SessionFact::new(
+            1,
+            2,
+            SessionFactBody::ImportedExchange {
+                asked_at_ms: 1,
+                title: None,
+                question: "Question".into(),
+                reply: rsi_agent_session_protocol::ImportedReply::Answer {
+                    text: "Answer".into(),
+                    reasoning: Some("Thought".into()),
+                },
+            },
+        )
+        .unwrap();
+        let mut transcript = Transcript::default();
+        transcript.apply_history(&fact);
+        transcript.apply_history(&fact);
+        assert_eq!(transcript.blocks.len(), 3);
+        for (block, expected) in transcript
+            .blocks
+            .iter()
+            .zip(["Question", "Thought", "Answer"])
+        {
+            assert_eq!(block.text(), expected);
+            assert!(block.completed && block.request_key.is_none());
+            let piece = &block.pieces[0];
+            assert_eq!(
+                Transcript::window(&fact, piece.source, 0).unwrap().text,
+                expected
+            );
+        }
+    }
 
     #[test]
     #[allow(clippy::too_many_lines)] // One lifecycle crosses live updates, settlement and restored viewport.

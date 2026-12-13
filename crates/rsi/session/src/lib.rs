@@ -537,22 +537,11 @@ impl LocalSessionService {
             }
         };
         let _admission = self.admit(request.coordinates.location())?;
-        let agent_preset_id = match request.agent_preset_id {
-            Some(id) => id,
-            None => self
-                .composition
-                .default_preset_id()
-                .await
-                .map_err(|error| SessionError::Backend(error.to_string()))?,
-        };
-        workflow::require_preset(self.workflow.as_deref(), &agent_preset_id)?;
+        let agent_preset_id = self.workspace_preset(request.agent_preset_id).await?;
         let settings = match &self.frozen {
             Some((header, _)) => header.settings().clone(),
             None => self.settings.current()?,
         };
-        settings
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
         let session_id = request.session_id;
         match self.store.session_summary(&session_id).await {
             Ok(_) => {
@@ -816,6 +805,25 @@ impl SessionService for LocalSessionService {
         self.attach_local(session_id)
             .await
             .map(|handle| handle as Arc<dyn SessionHandle>)
+    }
+    async fn chat_import_limits(&self) -> Result<Option<rsi_session_protocol::ChatImportLimits>> {
+        self.check_origin()?;
+        Ok(access::credential_is_host_owner(
+            &self.origin,
+            self.browser_slot,
+            self.plugin_context.as_ref(),
+        )?
+        .then_some(rsi_session_protocol::ChatImportLimits {
+            max_sessions: 1000,
+            max_exchanges: rsi_agent_store_protocol::MAXIMUM_STORE_BATCH_FACTS,
+            max_title_bytes: rsi_agent_session_protocol::MAXIMUM_IMPORTED_TITLE_BYTES,
+        }))
+    }
+    async fn import_chat(
+        &self,
+        request: rsi_session_protocol::ChatImport,
+    ) -> Result<rsi_session_protocol::ChatImported> {
+        self.import_conversation(request).await
     }
     async fn open_workspace(
         &self,

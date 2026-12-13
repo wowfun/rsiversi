@@ -2,8 +2,8 @@
 
 use crate::SessionHistoryPage;
 use rsi_agent_session_protocol::{
-    AgentMessageContent, EffectId, InputMessageSource, ModelEventPurpose, SessionFactBody,
-    ToolOrigin, TurnId,
+    AgentMessageContent, EffectId, ImportedReply, InputMessageSource, ModelEventPurpose,
+    SessionFactBody, ToolOrigin, TurnId,
 };
 use rsi_ai_protocol::TokenUsage;
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,44 @@ pub struct ConversationSubcall {
     pub ordinal: u32,
 }
 
+/// Read-only source of an imported row, independent of local model execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportedRow {
+    /// The user's original question.
+    Question,
+    /// A completed answer.
+    Answer,
+    /// The original generation did not finish.
+    Unfinished,
+    /// The source returned only a template.
+    Template,
+    /// No readable content was available.
+    Empty,
+}
+
+impl ImportedRow {
+    /// A question without a reply stands on its own.
+    pub const fn reply(reply: &ImportedReply) -> Option<Self> {
+        match reply {
+            ImportedReply::Answer { .. } => Some(Self::Answer),
+            ImportedReply::Missing {} => None,
+            ImportedReply::Unfinished {} => Some(Self::Unfinished),
+            ImportedReply::Template {} => Some(Self::Template),
+            ImportedReply::Empty {} => Some(Self::Empty),
+        }
+    }
+    /// English fallback for readers without localized notices.
+    pub const fn notice(self) -> Option<&'static str> {
+        match self {
+            Self::Question | Self::Answer => None,
+            Self::Unfinished => Some("The original reply did not finish."),
+            Self::Template => Some("The original reply contained only a template."),
+            Self::Empty => Some("The original reply was empty."),
+        }
+    }
+}
+
 /// One projected visible conversation entry derived from durable Session Facts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +77,9 @@ pub struct ConversationEntryView {
     pub id: String,
     /// Display role.
     pub role: ConversationEntryRole,
+    /// Historical source when this is not a local interaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<ImportedRow>,
     /// Owning Turn identifier when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
@@ -308,6 +349,7 @@ impl ConversationEntryView {
         Self {
             id,
             role,
+            imported: None,
             fact_seq: Some(seq),
             intent_seq: None,
             turn_id: Some(turn.as_str().to_owned()),
@@ -523,6 +565,37 @@ impl ConversationHistoryPage {
             let seq = fact.seq();
             let ms = fact.timestamp_ms();
             match fact.into_body() {
+                SessionFactBody::ImportedExchange {
+                    asked_at_ms,
+                    question,
+                    reply,
+                    ..
+                } => {
+                    let turn = TurnId::imported(seq);
+                    self.entries.push(ConversationEntryView {
+                        imported: Some(ImportedRow::Question),
+                        ..ConversationEntryView::user(&turn, seq, asked_at_ms, question)
+                    });
+                    if let Some(source) = ImportedRow::reply(&reply) {
+                        let (text, reasoning) = match reply {
+                            ImportedReply::Answer { text, reasoning } => (text, reasoning),
+                            _ => (source.notice().expect("omitted reply").to_owned(), None),
+                        };
+                        self.entries.push(ConversationEntryView {
+                            imported: Some(source),
+                            timestamp_ms: Some(ms),
+                            text,
+                            reasoning,
+                            is_error: source != ImportedRow::Answer,
+                            ..ConversationEntryView::at(
+                                format!("imported-{seq}"),
+                                ConversationEntryRole::Assistant,
+                                &turn,
+                                seq,
+                            )
+                        });
+                    }
+                }
                 SessionFactBody::TurnAccepted { turn_id, text, .. } => {
                     self.running = true;
                     if !text.is_empty() {
@@ -626,6 +699,51 @@ mod tests {
     use rsi_agent_session_protocol::{ModelAttemptLog, SessionFact, TurnOutcome};
     use rsi_tools_protocol::{ToolContent, ToolProgramRole, ToolResult, ToolResultIdentity};
     use serde_json::json;
+
+    #[test]
+    fn imported_rows_share_a_fact_but_never_a_model_effect_or_usage() {
+        let facts = [
+            ImportedReply::Answer {
+                text: "answer".into(),
+                reasoning: Some("thought".into()),
+            },
+            ImportedReply::Missing {},
+            ImportedReply::Unfinished {},
+            ImportedReply::Empty {},
+            ImportedReply::Template {},
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, reply)| {
+            let seq = i as u64 + 1;
+            SessionFact::new(
+                seq,
+                seq * 2,
+                SessionFactBody::ImportedExchange {
+                    asked_at_ms: seq * 2 - 1,
+                    title: None,
+                    question: format!("question {seq}"),
+                    reply,
+                },
+            )
+            .unwrap()
+        })
+        .collect();
+        let page = project_facts(true, 1, 6, 5, None, facts);
+        assert!(!page.running && page.turn_usage.is_empty() && page.settled_effects.is_empty());
+        let rows = page.entries;
+        assert_eq!(rows.len(), 9);
+        assert!(rows.iter().all(|entry| entry.effect_id.is_none()));
+        assert_eq!(rows[0].timestamp_ms, Some(1));
+        assert_eq!(rows[1].timestamp_ms, Some(2));
+        assert_eq!(rows[0].fact_seq, rows[1].fact_seq);
+        assert_ne!(rows[0].id, rows[1].id);
+        assert_eq!(rows[1].reasoning.as_deref(), Some("thought"));
+        assert_eq!(rows[2].text, "question 2");
+        assert_eq!(rows[3].text, "question 3");
+        assert_eq!(rows[4].imported, Some(ImportedRow::Unfinished));
+        assert_eq!(rows.iter().filter(|entry| entry.is_error).count(), 3);
+    }
 
     #[test]
     fn page_accounts_for_invisible_attempts_and_preserves_unknown_buckets() {

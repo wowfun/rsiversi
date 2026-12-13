@@ -272,7 +272,9 @@ export interface SavedAnswerFeedback {
 }
 
 type InheritedCursor = {interval: number; before: number | null};
+type ImportedRow = "question" | "answer" | "unfinished" | "template" | "empty";
 type InheritedMessage = {
+  imported?: ImportedRow;
   seq: number; role: "user" | "assistant" | "tool"; text: string;
   reasoning?: string; truncated?: boolean; is_error?: boolean;
 };
@@ -289,6 +291,7 @@ export interface RecordedToolResult {
 }
 
 export interface ConversationEntry {
+  imported?: ImportedRow;
   id: string;
   role: "user" | "assistant" | "tool" | "system";
   timestampMs?: number;
@@ -485,7 +488,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/68";
+export const SESSION_API = "rsi-session-api/69";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -2118,6 +2121,7 @@ export class WorkbenchController {
     type WireEntry = {
       id: string;
       role: "user" | "assistant" | "tool";
+      imported?: ImportedRow;
       turn_id?: string;
       effect_id?: string;
       subcall?: ConversationSubcall;
@@ -2153,7 +2157,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/8/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/9/read`,
       {
         target: sessionId,
         input: {
@@ -2198,6 +2202,7 @@ export class WorkbenchController {
         entry: {
           id: row.id,
           role: row.role,
+          ...(row.imported && { imported:row.imported }),
           text: row.text,
           ...(row.turn_id !== undefined && { turnId: row.turn_id }),
           ...(row.effect_id !== undefined && { effectId: row.effect_id }),
@@ -2238,7 +2243,7 @@ export class WorkbenchController {
         const cursor = earlierHistoryBefore;
         type Page = {source:string | null; messages:InheritedMessage[]; earlier:InheritedCursor | null};
         const reply = await this.mux.call<{target:typeof target; body:Page}>(
-          `/api/v2/${SESSION_API}/session/inherited-history/1/read`, {target, input:cursor});
+          `/api/v2/${SESSION_API}/session/inherited-history/2/read`, {target, input:cursor});
         if (selection !== this.#selectionSeq) return;
         if (reply.target !== activeSessionId) {
           throw Error("Inherited history target mismatch");
@@ -2250,7 +2255,7 @@ export class WorkbenchController {
             earlier.before > 0 && (cursor.before === null || earlier.before < cursor.before))
         ))) throw Error("Invalid inherited history page");
         const entries: ConversationEntry[] = messages.map(row => ({
-          id:`inherited-${source}-${row.seq}`, role:row.role, text:row.text,
+          id:`inherited-${source}-${row.seq}-${row.role}`, role:row.role, text:row.text, imported:row.imported,
           reasoning:row.reasoning, isError:row.is_error, previewOnly:row.truncated,
         }));
         this.store.setState(s => ({...s, inheritedEntries:entries.concat(s.inheritedEntries),

@@ -316,7 +316,29 @@ pub fn select_field(fact: &SessionFact, source: SourceRef) -> Option<FieldValue<
                 _ => return None,
             }
         }
-        (SessionFactBody::TurnAccepted { text, .. }, FactField::TurnInput) => text,
+        (
+            SessionFactBody::TurnAccepted { text, .. }
+            | SessionFactBody::ImportedExchange { question: text, .. },
+            FactField::TurnInput,
+        ) => text,
+        (
+            SessionFactBody::ImportedExchange {
+                reply: rsi_agent_session_protocol::ImportedReply::Answer { text, .. },
+                ..
+            },
+            FactField::ModelText { index: 0 },
+        ) => text,
+        (
+            SessionFactBody::ImportedExchange {
+                reply:
+                    rsi_agent_session_protocol::ImportedReply::Answer {
+                        reasoning: Some(text),
+                        ..
+                    },
+                ..
+            },
+            FactField::ModelReasoning { index: 0 },
+        ) => text,
         (
             SessionFactBody::ModelIntent { snapshot, .. }
             | SessionFactBody::ImageIntent { snapshot, .. },

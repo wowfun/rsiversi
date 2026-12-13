@@ -69,6 +69,14 @@ pub(super) async fn fact_update(
     replay: bool,
 ) -> Result<(), Failure> {
     match fact.body() {
+        SessionFactBody::ImportedExchange {
+            question, reply, ..
+        } if replay => {
+            text(id, peer, "user_message_chunk", question).await?;
+            if let rsi_agent_session_protocol::ImportedReply::Answer { text: answer, .. } = reply {
+                text(id, peer, "agent_message_chunk", answer).await?;
+            }
+        }
         SessionFactBody::TurnAccepted { text: input, .. } if replay => {
             text(id, peer, "user_message_chunk", input).await?;
         }
