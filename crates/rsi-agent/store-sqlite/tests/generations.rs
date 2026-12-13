@@ -640,6 +640,19 @@ async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_inte
     let page = store.read_facts(&id, 0, 3, 8192).await.unwrap();
     assert_eq!(page.facts.len(), 2);
     assert_eq!(page.facts[1].body(), exchange(2, 4).body());
+    let chat = store
+        .read_conversation_facts_before(&id, 0, 3, 8192)
+        .await
+        .unwrap();
+    let search = store
+        .read_history_fact_windows(&[(id.clone(), 0)], 3, 8192)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap()
+        .unwrap();
+    assert_eq!(chat.facts, page.facts);
+    assert_eq!(search.facts, page.facts);
     store
         .append(AppendBatch {
             session_id: id.clone(),

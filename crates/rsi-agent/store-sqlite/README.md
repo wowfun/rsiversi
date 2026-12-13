@@ -10,6 +10,8 @@ indexed Session read supplies both expected-sequence comparisons. A newly
 admitted Header starts with empty stream positions. The same transaction indexes
 only the durable references declared by the typed Header, Fact or control.
 
+Conversation and reference windows both retain imported exchanges.
+The shared selector reads the body type directly from the canonical frame.
 Backward conversation windows keep the small `ModelStarted` Facts alongside
 Turn boundaries and settled attempts. Internal preparation snapshots and Step
 records can be skipped without changing page cursors or attempt counts.

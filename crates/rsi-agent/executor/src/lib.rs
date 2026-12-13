@@ -748,6 +748,7 @@ fn scan_turn(
             | SessionFactBody::TurnTerminal { .. }
             | SessionFactBody::ToolContextsClaimed { .. }
             | SessionFactBody::StepInputsPrepared { .. }
+            | SessionFactBody::ImportedExchange { .. }
             | SessionFactBody::ManualCompaction { .. }
             | SessionFactBody::ContextCompactionInstalled { .. }
             | SessionFactBody::PluginContextCompacted { .. }

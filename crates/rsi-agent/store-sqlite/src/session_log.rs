@@ -2325,24 +2325,6 @@ fn decode_logical_fact(
     Ok(fact)
 }
 
-fn is_conversation_relevant_body(body: &[u8]) -> bool {
-    const PREFIXES: &[&[u8]] = &[
-        br#"{"type":"turn_accepted""#,
-        br#"{"type":"message_turn_accepted""#,
-        br#"{"type":"input_message_claimed""#,
-        br#"{"type":"model_started""#,
-        br#"{"type":"model_attempt_settled""#,
-        br#"{"type":"tool_intent""#,
-        br#"{"type":"tool_result""#,
-        br#"{"type":"turn_terminal""#,
-    ];
-    let trimmed = body
-        .iter()
-        .position(|byte| !byte.is_ascii_whitespace())
-        .map_or(body, |index| &body[index..]);
-    PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix))
-}
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum FactReadMode {
     All,
@@ -2350,19 +2332,31 @@ enum FactReadMode {
     HistoryReferenceOnly,
 }
 
-fn is_history_reference_body(body: &[u8]) -> bool {
-    const PREFIXES: &[&[u8]] = &[
-        br#"{"type":"turn_accepted""#,
-        br#"{"type":"image_requested""#,
-        br#"{"type":"input_message_claimed""#,
-        br#"{"type":"model_attempt_settled""#,
-        br#"{"type":"tool_result""#,
-    ];
-    let trimmed = body
-        .iter()
-        .position(|byte| !byte.is_ascii_whitespace())
-        .map_or(body, |index| &body[index..]);
-    PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix))
+impl FactReadMode {
+    fn includes(self, body: &[u8]) -> bool {
+        if self == Self::All {
+            return true;
+        }
+        let Some(tag) = body
+            .trim_ascii_start()
+            .strip_prefix(br#"{"type":""#)
+            .and_then(|bytes| memchr::memchr(b'"', bytes).map(|end| &bytes[..end]))
+        else {
+            return true;
+        };
+        match tag {
+            b"turn_accepted"
+            | b"imported_exchange"
+            | b"input_message_claimed"
+            | b"model_attempt_settled"
+            | b"tool_result" => true,
+            b"image_requested" => self == Self::HistoryReferenceOnly,
+            b"message_turn_accepted" | b"model_started" | b"tool_intent" | b"turn_terminal" => {
+                self == Self::ConversationOnly
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Materializes an ordered slice of pre-admitted Fact sequences, decompressing each touched
@@ -2515,17 +2509,7 @@ fn read_facts_admitted_mode(
             if record.fact_watermark.is_none()
                 && let Some(&meta) = wanted.get(&seq)
             {
-                let skip_struct = meta.acceptance_control_seq().is_none()
-                    && match mode {
-                        FactReadMode::All => false,
-                        FactReadMode::ConversationOnly => {
-                            !is_conversation_relevant_body(record.body)
-                        }
-                        FactReadMode::HistoryReferenceOnly => {
-                            !is_history_reference_body(record.body)
-                        }
-                    };
-                if skip_struct {
+                if meta.acceptance_control_seq().is_none() && !mode.includes(record.body) {
                     if record.line_bytes != meta.logical_bytes() + 3 {
                         return Err(StoreError::Corrupt(
                             "indexed Fact length differs from its frame".into(),

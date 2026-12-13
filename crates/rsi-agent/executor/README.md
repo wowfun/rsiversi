@@ -1,5 +1,9 @@
 # rsi-agent-executor
 
+Recovery scans ignore [imported exchanges](../session-protocol/README.md).
+Context projects their visible text. These Facts cannot supply a Turn's
+policy, pending effect or conclusion.
+
 A trusted plugin's regional summary uses the running executor's original Turn
 claim and selected builder. An independent summary does not replace the chat's
 live assistant stream or consume its pending tool results. Recovery continues
