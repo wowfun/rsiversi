@@ -1,45 +1,77 @@
-"""Native question and approval navigation through actual desktop controls."""
+"""Submit answers and inspect prepared commands in the native workbench."""
 import json
+
 from provider_input import current_input
 
+PROMPT = 'desktop attention question'
+APPROVAL = 'desktop attention approval'
+QUESTION = 'Desktop attention exact question'
+COMMAND = "printf '%s-%s\\n' attention approved"
 
-def provider_reply(body):
+
+def provider_reply(body, receipt):
     messages = body.get('messages', [])
     index = current_input(messages)
-    if index < 0 or any(m['role']=='tool' for m in messages[index+1:]):
+    if index < 0:
         return None
     prompt = str(messages[index].get('content', ''))
-    if 'desktop attention question' in prompt:
-        name, arguments = 'ask_user', {'questions':[{'id':'choice','prompt':'Desktop attention exact question','options':['Teal','Blue']}]}
-    elif 'desktop attention approval' in prompt:
-        name, arguments = 'bash', {'command':"printf 'attention-approved\\n'"}
+    if PROMPT in prompt:
+        name, arguments = 'ask_user', {'questions': [{'id': 'choice', 'prompt': QUESTION, 'options': ['Teal', 'Blue']}]}
+        expected = 'Teal'
+    elif APPROVAL in prompt:
+        name, arguments = 'bash', {'command': COMMAND}
+        expected = 'attention-approved'
     else:
         return None
-    return {'tool_calls':[{'index':0,'id':f'desktop-attention-{index}','type':'function','function':{'name':name,'arguments':json.dumps(arguments)}}]}
+    call = f'desktop-attention-{name}'
+    for message in messages[index + 1:]:
+        if message['role'] == 'tool':
+            receipt['returned'] = message.get('tool_call_id') == call and expected in str(message.get('content', ''))
+            return None
+    receipt['call'] = name
+    return {'tool_calls': [{'index': 0, 'id': call, 'type': 'function',
+                            'function': {'name': name, 'arguments': json.dumps(arguments)}}]}
 
 
-def verify(script, button, fill, until, screenshot, report):
-    button('Navigation options'); button('Needs attention')
-    fill('textarea[aria-label="Main message"]', 'desktop attention question')
-    button('Send')
-    # require_approval covers ask_user itself before its question can be published.
-    until(lambda: script(r'return [...document.querySelectorAll(".attention-navigation button")].some(e=>e.textContent==="Review permission 1")'))
-    button('Review permission 1')
-    button('Allow once')
-    until(lambda: script(r'return [...document.querySelectorAll(".attention-navigation button")].some(e=>e.textContent==="Answer question 1")'))
-    button('Answer question 1')
-    until(lambda: script(r'return document.querySelector(".resource-content")?.textContent.includes("Desktop attention exact question")'))
+def verify(script, click, enter, until, screenshot, report, requests):
+    approval = '.rsi-interaction-card[data-approval-id]'
+    question = 'form.rsi-interaction-card[data-question-id]'
+
+    def approve(tool):
+        until(lambda: script("""
+            const cards = document.querySelectorAll(arguments[0]);
+            return cards.length === 1 && cards[0].textContent.includes(arguments[1]);
+        """, [approval, tool]))
+        if tool == 'bash':
+            assert script('return JSON.parse(document.querySelector(arguments[0]).textContent).command',
+                          [approval + ' pre']) == COMMAND
+            screenshot('attention-native-approval.png')
+        click(approval + ' [data-action="approve-tool"]')
+
+    def settled(turn):
+        until(lambda: script("""
+            return document.querySelector('[data-action="stop-turn"]')?.hidden &&
+                !document.querySelector('.rsi-interaction-card') &&
+                [...document.querySelectorAll('.rsi-entry-assistant')].filter(
+                  el => el.textContent.includes("Desktop conversation verified.")).length === arguments[0];
+        """, [turn]))
+        assert len(requests) == turn * 2 and requests[-1].get('returned'), requests
+
+    approve('ask_user')
+    until(lambda: script('return !!document.querySelector(arguments[0])',
+                         [question + f' input[aria-label="{QUESTION}"]']))
+    click(question + ' .rsi-composer-group button')
+    assert script('return document.querySelector(arguments[0]).value', [question + ' input']) == 'Teal'
     screenshot('attention-native-question.png')
-    button('Teal')
-    button('Send answers')
-    until(lambda: script(r'return ![...document.querySelectorAll(".resource-content")].some(e=>e.textContent.includes("Desktop attention exact question"))&&document.querySelector(".pane-status")?.textContent==="Completed"'))
-    fill('textarea[aria-label="Main message"]', 'desktop attention approval')
-    button('Send')
-    until(lambda: script(r'return [...document.querySelectorAll(".attention-navigation button")].some(e=>e.textContent==="Review permission 1")'))
-    button('Review permission 1')
-    until(lambda: script(r'return document.querySelector(".resource-content")?.textContent.includes("attention-approved")'))
-    screenshot('attention-native-approval.png')
-    button('Allow once')
-    until(lambda: script(r'return document.querySelector(".pane-status")?.textContent==="Completed"'))
-    until(lambda: script(r'return ![...document.querySelectorAll(".attention-navigation button")].some(e=>/^(Answer question|Review permission)/.test(e.textContent))'))
-    (report / 'attention.json').write_text(json.dumps({'status':'passed','native_question_exact_navigation':True,'native_approval_exact_navigation':True,'settled_requests_removed':True},indent=2))
+    click(question + ' button[type="submit"]')
+    settled(1)
+
+    enter('textarea[name="prompt"]', APPROVAL)
+    click('[data-action="send-prompt"]')
+    approve('bash')
+    settled(2)
+    (report / 'attention.json').write_text(json.dumps({
+        'status': 'passed', 'provider_requests': len(requests), 'calls': [r['call'] for r in requests if 'call' in r],
+        'answer_returned': requests[1]['returned'], 'command_output_returned': requests[3]['returned'],
+        'settled_requests_removed': True,
+    }, indent=2))

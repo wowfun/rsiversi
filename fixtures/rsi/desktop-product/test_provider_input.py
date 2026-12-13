@@ -43,7 +43,8 @@ class ProviderInputTest(unittest.TestCase):
 
     def test_actual_routes_keep_current_input_and_do_not_repeat_tools(self):
         for route, prompt, expected in [
-            (attention, 'desktop attention question', 'ask_user'),
+            (lambda body: attention(body, {}), 'desktop attention question', 'ask_user'),
+            (lambda body: attention(body, {}), 'desktop attention approval', 'bash'),
             (external, 'start an external delegation', 'external_agent'),
             (workflow, 'WORKFLOW_DESKTOP', 'run_workflow'),
             (workspace_review, 'REVIEW_PATCH', 'apply_patch'),

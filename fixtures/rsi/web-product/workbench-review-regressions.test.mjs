@@ -938,6 +938,7 @@ window.__E2E__ = {
       source.handlers.onItem({target:source.req.target, body:{approvals:[], questions:[]}});
     });
     await checkToolApproval(page, locale);
+    await checkPendingQuestion(page, locale);
     await checkClosedReview(page, locale);
     await checkToolResults(page, locale);
     await checkWorkDetails(page, locale);
@@ -5012,6 +5013,38 @@ async function checkToolApproval(page, locale) {
   await page.evaluate(() => window.__E2E__.controller.clearError());
 }
 
+async function checkPendingQuestion(page, locale) {
+  await page.evaluate(() => {
+    const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
+    source.handlers.onItem({target: source.req.target, body: {approvals: [], questions: [
+      {id:"choices",turn_id:"question-turn",session_id:source.req.target, questions:[
+        {id:"color",prompt:"Accent color",options:["Teal","Blue"]},
+        {id:"notes",prompt:"Describe the effect",options:[]},
+      ]},
+    ]}});
+  });
+  const card = page.locator('form[data-question-id="choices"]');
+  const choice = card.getByRole('button',{name:'Teal',exact:true});
+  const notes = card.getByRole('textbox',{name:'Describe the effect',exact:true});
+  await choice.click();
+  await notes.fill('  Quiet · 柔和  ');
+  const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.req?.input?.id === "choices" &&
+    x.path.includes("/session/answer-question/")).map(x => x.req.input.answer));
+  await card.evaluate(form => { form.requestSubmit(); form.requestSubmit(); });
+  assert.deepEqual(await calls(), [{answers:['Teal','  Quiet · 柔和  ']}]);
+  assert.equal(await card.getAttribute('aria-busy'),'true');
+  assert.equal(await card.locator('input:enabled, button:enabled').count(),0);
+  await page.evaluate(() => window.__E2E__.settleReview("reject"));
+  await card.locator('input:enabled').first().waitFor();
+  assert.equal(await card.getAttribute('aria-busy'), null);
+  assert.equal(await notes.inputValue(), '  Quiet · 柔和  ');
+  await page.evaluate(() => window.__E2E__.controller.clearError());
+  await notes.press('Enter');
+  assert.equal((await calls()).length,2);
+  await page.evaluate(() => window.__E2E__.settleReview(true));
+  await card.waitFor({state:'detached'});
+}
+
 async function checkClosedReview(page, locale) {
   const plan = "Release notes\n\n<em>Check every heading.</em>\n" + "界".repeat(200);
   const original = await page.evaluate(() => {
@@ -5057,7 +5090,7 @@ async function checkClosedReview(page, locale) {
   }
   assert.equal(await feedback.inputValue(), "  Keep examples. 界  ");
   await feedback.press('Enter');
-  assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c=>c.path.includes("/answer-question/")).length), 0);
+  assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c=>c.path.includes("/answer-question/") && c.req.input.id === "review").length), 0);
   const revise = card.getByRole('button',{name:'Revise'});
   await revise.click();
   assert.equal(await revise.isDisabled(), true);

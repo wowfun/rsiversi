@@ -441,7 +441,10 @@ and placement when the Session panel is open or the reading width changes.
 Long documents scroll within the card. Answers and decision buttons wrap
 within the visible column and keep the same controls across a resize.
 Switching conversations scopes outstanding answers to their original Session.
-Ordinary questions preserve the operator's nonblank answers verbatim. A closed
+Ordinary questions preserve the operator's nonblank answers verbatim.
+Choosing an option fills the editable answer. A pending submission locks the
+answers, suggestions and submit button together. A failed send restores the
+editable answers so the operator can retry. A closed
 review displays the complete submitted text, its offered decisions and optional
 feedback. Only an explicit decision sends the displayed binding and choice ID.
 While it is being sent the choices are disabled. A rejected answer leaves the

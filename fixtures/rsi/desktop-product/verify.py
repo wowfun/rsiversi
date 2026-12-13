@@ -72,8 +72,8 @@ if args.profiles and not args.profile_probe:
     parser.error('--profiles requires --profile-probe for explicit Local grant setup')
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
-if (args.queue or args.plan_review or args.typed_results) and args.live_env_file:
-    parser.error('queue, plan review and typed results require their deterministic provider responses')
+if (args.queue or args.plan_review or args.typed_results or args.attention) and args.live_env_file:
+    parser.error('queue, plan review, typed results and attention require their deterministic provider responses')
 if args.tasks and (args.live_env_file or args.close_timeout):
     parser.error('task mechanisms require the ordinary deterministic product scenario')
 if args.dock and not args.terminals:
@@ -151,7 +151,7 @@ class Provider(BaseHTTPRequestHandler):
             delegation = typed_reply(body, request)
         elif args.attention:
             from attention import provider_reply as attention_reply
-            delegation = attention_reply(body)
+            delegation = attention_reply(body, request)
         elif args.external:
             from external import provider_reply as external_reply
             delegation = external_reply(body)
@@ -525,6 +525,9 @@ try:
             phase = 'enter-plan-mode'
             from plan_review import enter_mode
             prompt_text = enter_mode(script, click, enter, until, requests)
+        elif args.attention:
+            from attention import PROMPT
+            prompt_text = PROMPT
         elif args.typed_results:
             from typed_results import PROMPT
             prompt_text = PROMPT
@@ -574,11 +577,15 @@ try:
                 phase = 'plan-review'
                 from plan_review import verify as verify_plan
                 verify_plan(script, click, enter, until, screenshot, args.report, requests, resize_window)
+            elif args.attention:
+                phase = 'attention'
+                from attention import verify as verify_attention
+                verify_attention(script, click, enter, until, screenshot, args.report, requests)
             elif args.typed_results:
                 phase = 'typed-result-approval'
                 from typed_results import approve, inspect as inspect_typed
                 approve(script, click, until)
-            elif not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks, args.attention)):
+            elif not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks)):
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
     geometry = script("return {overflow: document.documentElement.scrollWidth - innerWidth, origin: location.origin}")

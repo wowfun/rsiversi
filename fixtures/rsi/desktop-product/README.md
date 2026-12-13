@@ -180,8 +180,9 @@ grants that exact Device, leaf and operation. Build the probe from the same sour
 checkout with `cargo build --locked -p rsi-cli --example profile-leaf-probe`, then
 pass `target/debug/examples/profile-leaf-probe` as an absolute path.
 Its editable user Profile is separate from the running service source.
-`--attention` exercises exact native question and approval navigation, settlement,
-and removal from Needs attention with a deterministic provider.
+`--attention` exercises a real question and a shell approval through the
+active Desktop composer with a deterministic provider. It checks the submitted
+answer, one approved command, and removal of both settled cards.
 
 `--typed-results` executes the real `host_profile` catalog Tool and opens its
 recorded `rsi.profile-leaves` version 2 result through the native bridge.

@@ -1,6 +1,19 @@
 import { reviewChoiceLabel, sandboxLabels, t } from "../kernel/i18n.ts";
 import type { PendingApprovalItem, PendingQuestionItem, WorkbenchController } from "../models/session-store.ts";
 
+async function sendDecision(card: HTMLElement, controls: HTMLFieldSetElement, send: () => Promise<boolean>) {
+  if (controls.disabled) return;
+  const doc = card.ownerDocument;
+  const focused = doc.activeElement;
+  controls.disabled = true;
+  card.setAttribute("aria-busy", "true");
+  if (!await send() && card.isConnected) {
+    controls.disabled = false;
+    card.removeAttribute("aria-busy");
+    if (doc.activeElement === doc.body && focused instanceof HTMLElement && controls.contains(focused)) focused.focus();
+  }
+}
+
 function approvalCard(doc: Document, controller: WorkbenchController, approval: PendingApprovalItem) {
   const card = doc.createElement("div");
   card.className = "rsi-interaction-card";
@@ -42,15 +55,7 @@ function approvalCard(doc: Document, controller: WorkbenchController, approval: 
     button.className = allow ? "rsi-btn rsi-btn-primary" : "rsi-btn rsi-btn-danger";
     button.dataset.action = allow ? "approve-tool" : "deny-tool";
     button.dataset.label = allow ? "approval.approve" : "approval.deny";
-    button.addEventListener("click", async () => {
-      bar.disabled = true;
-      card.setAttribute("aria-busy", "true");
-      try { await controller.answerApproval(approval, allow); }
-      finally {
-        bar.disabled = false;
-        card.removeAttribute("aria-busy");
-      }
-    });
+    button.addEventListener("click", () => sendDecision(card, bar, () => controller.answerApproval(approval, allow)));
     bar.append(button);
   }
   card.append(bar);
@@ -61,7 +66,9 @@ function questionCard(doc: Document, controller: WorkbenchController, question: 
   const form = doc.createElement("form");
   form.className = "rsi-interaction-card";
   form.dataset.questionId = question.id;
-  form.append(doc.createElement("strong"));
+  const controls = doc.createElement("fieldset");
+  controls.className = "rsi-review-controls";
+  form.append(doc.createElement("strong"), controls);
   const inputs = question.questions.map(item => {
     const field = doc.createElement("div");
     field.className = "rsi-field";
@@ -86,16 +93,18 @@ function questionCard(doc: Document, controller: WorkbenchController, question: 
       field.append(options);
     }
     field.append(input);
-    form.append(field);
+    controls.append(field);
     return input;
   });
   const submit = doc.createElement("button");
   submit.type = "submit";
   submit.className = "rsi-btn rsi-btn-primary";
-  form.append(submit);
+  controls.append(submit);
   form.addEventListener("submit", event => {
     event.preventDefault();
-    void controller.answerQuestion(question.id, {answers: inputs.map(input => input.value)});
+    void sendDecision(form, controls, () => controller.answerQuestion(question.id, {
+      answers: inputs.map(input => input.value),
+    }));
   });
   return form;
 }
@@ -125,18 +134,10 @@ function reviewCard(doc: Document, controller: WorkbenchController, question: Pe
     const button = doc.createElement("button");
     button.type = "button";
     button.className = "rsi-btn";
-    button.addEventListener("click", async () => {
-      controls.disabled = true;
-      card.setAttribute("aria-busy", "true");
-      const accepted = await controller.answerQuestion(question.id, {
+    button.addEventListener("click", () => sendDecision(card, controls, () =>
+      controller.answerQuestion(question.id, {
         answers: [], review: {binding:review.binding, choice_id:choice.id, feedback:feedback.value.trim() ? feedback.value : null},
-      });
-      if (!accepted && card.isConnected) {
-        controls.disabled = false;
-        card.removeAttribute("aria-busy");
-        if (doc.activeElement === doc.body) button.focus();
-      }
-    });
+      })));
     choices.append(button);
   }
   controls.append(label, choices);
