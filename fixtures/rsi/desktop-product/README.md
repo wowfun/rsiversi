@@ -242,8 +242,8 @@ The separate opt-in `csp_engine.py --policy PATH --assets DIRECTORY --report PAT
 probe runs under Xvfb with system Python, PyGObject and WebKit2 4.1 GI.
 It serves the same local viewer and recorded policy on loopback, rebinding the
 ancestor to the test origin. It exercises a same-origin parent, a foreign parent
-and a foreign parent with the ancestor restriction removed. It uses the actual
-paint signal to distinguish a running viewer from a refused frame. These cases
+and a foreign parent with the ancestor restriction removed. A test-only WebKit
+observer checks that the opaque child renders the exact probe text. These cases
 measure engine enforcement independently of Tauri.
 
 Native close scenarios send WM_DELETE_WINDOW on their isolated Xvfb display using

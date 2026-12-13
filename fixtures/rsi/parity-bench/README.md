@@ -284,9 +284,21 @@ POSIX PTY), which `terminal_throughput.py` surfaces under `diagnostics`
 from the formal `passed` gate.
 
 Use `--file-preview --binary PATH --assets DIRECTORY` to measure paired
-document-preview and diff rendering latency across seven independently gated
-sub-modes (`unified_diff`, `split_diff`, `pdf`, `xlsx`, `docx`, `markdown`, and
-`code`) in both products against the same deterministic staged workspace corpus.
+document-preview and diff rendering latency across independently gated
+sub-modes (`unified_diff`, `split_diff`, `pdf`, `xlsx`, `csv`, `docx`, `pptx`,
+`markdown`, `code`, `html` and `png`) against the same deterministic workspace.
+The fixture measures from the captured click to a browser frame with the
+expected content. It observes the opaque viewer from inside the test browser.
+The two documents share a timestamp origin through `performance.timeOrigin`.
+Automation round trips and subsequent content checks are outside the interval.
+Preview errors and loading notices cannot complete a sample. Readback checks
+compare every cell on both worksheets and in the CSV, including empty
+fields, using in-page selection and copy without the OS clipboard. The
+fixture compares the six document pages and two slides, static HTML and
+all decoded image pixels. After timing, it reopens each measured PDF and
+checks the rendered canvas and text of all 900 pages. It compares text
+in page order, ignoring whitespace and generated list markers, without
+claiming identical font layout or rasterization.
 Each sub-mode records five timed samples after warm-up, verifies rendered
 work-equivalence assertions, and must independently meet the 10× feature target.
 A separate instrumented pass observes the workspace directory tree and

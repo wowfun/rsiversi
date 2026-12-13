@@ -53,8 +53,7 @@ parent = """<!doctype html><body><script>
 const frame = document.createElement('iframe');
 frame.sandbox = 'allow-scripts';
 addEventListener('message', e => {
-    if (e.source === frame.contentWindow && e.data?.type === 'rsi-preview-painted' &&
-        e.data.name === 'probe.txt') document.title = e.origin === 'null' ? 'painted' : 'wrong-origin';
+    if (e.source === frame.contentWindow && e.data === 'probe-rendered') document.title = e.origin === 'null' ? 'painted' : 'wrong-origin';
 });
 frame.onload = () => {
     frame.contentWindow.postMessage({name:'probe.txt', mime:'text/plain',
@@ -92,6 +91,16 @@ def run_case(server, name):
 
 window = Gtk.Window()
 view = WebKit2.WebView.new_with_context(WebKit2.WebContext.new_ephemeral())
+view.get_user_content_manager().add_script(WebKit2.UserScript.new("""
+    if (window !== top && location.pathname.startsWith('/viewer/')) {
+        const observer = new MutationObserver(() => {
+            if (document.querySelector('pre')?.textContent !== 'local viewer') return;
+            observer.disconnect();
+            parent.postMessage('probe-rendered', '*');
+        });
+        observer.observe(document.body, {childList: true, subtree: true});
+    }
+""", WebKit2.UserContentInjectedFrames.ALL_FRAMES, WebKit2.UserScriptInjectionTime.END, None, None))
 window.add(view)
 window.show_all()
 with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as local, ThreadingHTTPServer(('127.0.0.1', 0), Handler) as foreign:

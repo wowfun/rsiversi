@@ -66,6 +66,14 @@ try {
   await chooseConversationAction(page, '[data-dock-tab="files"]');
   const nav = page.locator('#rsi-file-navigator');
   const dormantFrames = await page.locator('.rsi-file-viewer iframe').count();
+  await page.evaluate(() => {
+    window.previewMessages = 0;
+    addEventListener('message', event => {
+      if (event.source === document.querySelector('.rsi-file-viewer iframe')?.contentWindow) {
+        window.previewMessages++;
+      }
+    });
+  });
   const toolbar = [];
   for (const name of ['New file', 'New folder']) {
     const action = nav.getByRole('button', {name, exact:true});
@@ -112,24 +120,23 @@ try {
   assert.equal(await readFile(join(service.workspace, renamed), 'utf8'), 'Updated notes.');
   const toggle = page.getByRole('button', {name:'File navigator',exact:true});
   const reads = documentReads;
-  async function show(name) {
+  async function show(name, first) {
     if (!await nav.isVisible()) await toggle.click();
     await nav.getByRole('button', {name,exact:true}).click();
-    await page.locator('.rsi-file-viewer[data-preview-painted="' + name + '"]').waitFor();
+    await waitUntil(() => viewer.locator('pre').evaluate(
+      (el, expected) => el.textContent.charAt(0) === expected, first,
+    ), 'rendered ' + name);
   }
-  for (const name of ['A','B','A','C','A','B']) {
-    await show(name + '.txt');
-    assert.equal(await viewer.locator('pre').evaluate(el => el.textContent[0]), name);
-  }
+  for (const name of ['A','B','A','C','A','B']) await show(name + '.txt', name);
   const largeReads = documentReads - reads;
   assert.equal(largeReads,4, 'A and B are hot, C evicts B after A is reused');
-  await show('empty.txt');
-  assert.equal(await viewer.locator('pre').textContent(), '');
-  await show('B.txt');
+  await show('empty.txt', '');
+  await show('B.txt', 'B');
+  assert.equal(await page.evaluate(() => window.previewMessages), 0);
   const beforeClose = documentReads;
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   await writeFile(join(service.workspace, 'B.txt'), 'Reopened.');
-  await show('B.txt');
+  await show('B.txt', 'R');
   assert.equal(await viewer.locator('pre').textContent(), 'Reopened.');
   assert.equal(documentReads - beforeClose,1);
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();

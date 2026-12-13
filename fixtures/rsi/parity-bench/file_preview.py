@@ -13,9 +13,13 @@ SUB_MODES = (
     "split_diff",
     "pdf",
     "xlsx",
+    "csv",
     "docx",
+    "pptx",
     "markdown",
     "code",
+    "html",
+    "png",
 )
 
 

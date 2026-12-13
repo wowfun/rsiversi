@@ -89,8 +89,8 @@ try {
     assert.equal(await raw.getAttribute('title'), 'path_hex:ff2f706c6f742e737667');
     assert.equal(await raw.locator('..').locator('[data-action="open-in-app"]').count(),0);
     await raw.click();
-    await page.locator('.rsi-file-viewer[data-preview-painted="plot.svg"]').waitFor();
-    await waitUntil(() => image.evaluate(el => el.complete && el.naturalWidth === 8), 'image under byte-path directory');
+    await waitUntil(() => image.evaluate(el => el.alt === 'plot.svg' && el.complete && el.naturalWidth === 8),
+      'image under byte-path directory');
   }
   await unlink(diagram);
   await cards.getByRole('button', {name:/Review diagram/}).click();

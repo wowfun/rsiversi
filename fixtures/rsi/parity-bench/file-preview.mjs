@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { startService, fixtureReply } from '../web-product/service.mjs';
+import { png } from '../web-product/png.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import {
   chooseConversationAction,
@@ -24,6 +25,8 @@ import { observeBrowserOperations, readBrowserCalls } from './browser-operations
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const { strToU8, zipSync, zlibSync } = createRequire(new URL('../../../apps/web/package.json', import.meta.url))('fflate');
 
+const officeArchive = entries => zipSync(entries, { mtime: new Date(2000, 0, 1) });
+
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
 const ceremonyOnly = process.argv.includes('--ceremony');
 const captureScreenshots = process.argv.includes('--screenshots');
@@ -35,6 +38,22 @@ const HOLD_PROMPT = 'UI Goal hold for diff capture';
 const DIFF_SENTINEL = 'DIFF_VERIFIED_MARKER';
 
 /* ---------- Deterministic Multi-Format Corpus Builders ---------- */
+
+function pdfCells(roundIdx, p, r) {
+  const base = (p + 1) * 100 + r * 3 + roundIdx;
+  return [
+    `R${String(r + 1).padStart(2, '0')}`,
+    `sys-${p + 1}-${r + 1}`,
+    `${base}ms`,
+    `${base + 9}ms`,
+    `${base + 21}ms`,
+    `${(r * 1.3).toFixed(1)}%`,
+    `${base * 4}KB`,
+    `g${r % 12}`,
+    `q=${base % 97}`,
+    `OK-R${roundIdx}`,
+  ];
+}
 
 function buildSamplePdf(roundIdx, pageCount = 900) {
   const chunks = [];
@@ -98,19 +117,7 @@ function buildSamplePdf(roundIdx, pageCount = 900) {
           ops.push(`0.97 0.98 0.99 rg 24 ${(y - 1.8).toFixed(1)} 564 8.6 re f`);
         }
         ops.push(`0.85 0.88 0.92 RG 0.3 w 24 ${(y - 1.8).toFixed(1)} m 588 ${(y - 1.8).toFixed(1)} l S`);
-        const base = (p + 1) * 100 + r * 3 + roundIdx;
-        const cells = [
-          `R${String(r + 1).padStart(2, '0')}`,
-          `sys-${p + 1}-${r + 1}`,
-          `${base}ms`,
-          `${base + 9}ms`,
-          `${base + 21}ms`,
-          `${(r * 1.3).toFixed(1)}%`,
-          `${base * 4}KB`,
-          `g${r % 12}`,
-          `q=${base % 97}`,
-          `OK-R${roundIdx}`,
-        ];
+        const cells = pdfCells(roundIdx, p, r);
         for (let c = 0; c < 10; c++) {
           ops.push(`0.12 0.14 0.18 rg BT /F1 6.2 Tf ${colX[c]} ${y.toFixed(1)} Td (${cells[c]}) Tj ET`);
         }
@@ -148,39 +155,40 @@ function buildSamplePdf(roundIdx, pageCount = 900) {
   return out;
 }
 
+function workbook(round) {
+  const metrics = [
+    ['Metric', 'Region', 'Q1', 'Q2', 'Q3', 'Q4', 'Total', 'Delta', 'Owner', 'Notes'],
+    [`XLSX_ROUND_${round}`, 'Core', 110, 120, 130, 140, 500, 12.5, 'Bench', 'Cached formula check'],
+  ];
+  for (let r = 3; r <= 300; r++) {
+    const base = r * 3 + round;
+    metrics.push([
+      `KPI-${String(r).padStart(3, '0')}`, r % 2 === 0 ? 'North' : 'South',
+      base, base + 4, base + 9, base + 15, base * 4 + 28, (r % 17) * 0.5, `Team-${r % 5}`, `Sample row ${r}`,
+    ]);
+  }
+  return [metrics, [['Archive', 'Round'], ['Snapshot', round]]];
+}
+
+function sheetXml(rows, metrics) {
+  return rows.map((row, r) => {
+    const cells = row.map((value, c) => {
+      const ref = String.fromCharCode(65 + c) + (r + 1);
+      const style = !r || (metrics && (ref === 'A2' || ref === 'G2')) ? ' s="1"' : '';
+      const start = `<c r="${ref}"${style}`;
+      if (typeof value === 'string') return `${start} t="inlineStr"><is><t>${value}</t></is></c>`;
+      const formula = ref === 'G2' ? '<f>SUM(C2:F2)</f>' : '';
+      return `${start}>${formula}<v>${value}</v></c>`;
+    });
+    return `<row r="${r + 1}">${cells.join('')}</row>`;
+  }).join('');
+}
+
 function buildSampleXlsx(roundIdx) {
   const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-  const cols = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
-  const sheet1Rows = [
-    `<row r="1">${['Metric', 'Region', 'Q1', 'Q2', 'Q3', 'Q4', 'Total', 'Delta', 'Owner', 'Notes']
-      .map((h, idx) => `<c r="${cols[idx]}1" s="1" t="inlineStr"><is><t>${h}</t></is></c>`)
-      .join('')}</row>`,
-    `<row r="2"><c r="A2" s="1" t="inlineStr"><is><t>XLSX_ROUND_${roundIdx}</t></is></c>` +
-      `<c r="B2" t="inlineStr"><is><t>Core</t></is></c>` +
-      `<c r="C2"><v>110</v></c><c r="D2"><v>120</v></c><c r="E2"><v>130</v></c><c r="F2"><v>140</v></c>` +
-      `<c r="G2" s="1"><f>SUM(C2:F2)</f><v>500</v></c><c r="H2"><v>12.5</v></c>` +
-      `<c r="I2" t="inlineStr"><is><t>Bench</t></is></c><c r="J2" t="inlineStr"><is><t>Cached formula check</t></is></c></row>`,
-  ];
-  for (let r = 3; r <= 300; r++) {
-    const base = r * 3 + roundIdx;
-    sheet1Rows.push(
-      `<row r="${r}">` +
-        `<c r="A${r}" t="inlineStr"><is><t>KPI-${String(r).padStart(3, '0')}</t></is></c>` +
-        `<c r="B${r}" t="inlineStr"><is><t>${r % 2 === 0 ? 'North' : 'South'}</t></is></c>` +
-        `<c r="C${r}"><v>${base}</v></c><c r="D${r}"><v>${base + 4}</v></c>` +
-        `<c r="E${r}"><v>${base + 9}</v></c><c r="F${r}"><v>${base + 15}</v></c>` +
-        `<c r="G${r}"><v>${base * 4 + 28}</v></c><c r="H${r}"><v>${(r % 17) * 0.5}</v></c>` +
-        `<c r="I${r}" t="inlineStr"><is><t>Team-${r % 5}</t></is></c>` +
-        `<c r="J${r}" t="inlineStr"><is><t>Sample row ${r}</t></is></c>` +
-      `</row>`,
-    );
-  }
-  const sheet2Rows = [
-    `<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Archive</t></is></c><c r="B1" s="1" t="inlineStr"><is><t>Round</t></is></c></row>`,
-    `<row r="2"><c r="A2" t="inlineStr"><is><t>Snapshot</t></is></c><c r="B2"><v>${roundIdx}</v></c></row>`,
-  ];
-  return zipSync({
+  const [metrics, archive] = workbook(roundIdx);
+  return officeArchive({
     '[Content_Types].xml': strToU8(
       '<?xml version="1.0" encoding="UTF-8"?>' +
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -225,10 +233,10 @@ function buildSampleXlsx(roundIdx) {
         '</cellXfs></styleSheet>',
     ),
     'xl/worksheets/sheet1.xml': strToU8(
-      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${main}"><sheetData>${sheet1Rows.join('')}</sheetData></worksheet>`,
+      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${main}"><sheetData>${sheetXml(metrics, true)}</sheetData></worksheet>`,
     ),
     'xl/worksheets/sheet2.xml': strToU8(
-      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${main}"><sheetData>${sheet2Rows.join('')}</sheetData></worksheet>`,
+      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${main}"><sheetData>${sheetXml(archive, false)}</sheetData></worksheet>`,
     ),
   });
 }
@@ -268,7 +276,7 @@ function buildSampleDocx(roundIdx) {
       parts.push(`<w:tbl>${tblRows.join('')}</w:tbl>`);
     }
   }
-  return zipSync({
+  return officeArchive({
     '[Content_Types].xml': strToU8(
       '<?xml version="1.0" encoding="UTF-8"?>' +
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
@@ -531,16 +539,84 @@ function runGit(workspace, args) {
   });
 }
 
+
+function buildSamplePptx(round) {
+  const ppt = 'http://schemas.openxmlformats.org/presentationml/2006/main';
+  const drawing = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const rel = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const relationships = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  const slides = [1, 2];
+  const parts = {
+    '[Content_Types].xml': strToU8(
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+      slides.map(n => `<Override PartName="/ppt/slides/slide${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`).join('') +
+      '</Types>',
+    ),
+    '_rels/.rels': strToU8(`<Relationships xmlns="${relationships}"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="ppt/presentation.xml"/></Relationships>`),
+    'ppt/presentation.xml': strToU8(
+      `<p:presentation xmlns:p="${ppt}" xmlns:r="${rel}"><p:sldIdLst>` +
+      slides.map(n => `<p:sldId id="${255 + n}" r:id="rId${n}"/>`).join('') +
+      '</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>',
+    ),
+    'ppt/_rels/presentation.xml.rels': strToU8(
+      `<Relationships xmlns="${relationships}">` +
+      slides.map(n => `<Relationship Id="rId${n}" Type="${rel}/slide" Target="slides/slide${n}.xml"/>`).join('') +
+      '</Relationships>',
+    ),
+  };
+  for (const n of slides) {
+    parts[`ppt/slides/slide${n}.xml`] = strToU8(
+      `<p:sld xmlns:p="${ppt}" xmlns:a="${drawing}"><p:cSld><p:spTree>` +
+      '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>' +
+      '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>' +
+      '<p:spPr><a:xfrm><a:off x="600000" y="800000"/><a:ext cx="10000000" cy="1600000"/></a:xfrm>' +
+      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>' +
+      `<a:p><a:r><a:rPr sz="2400"/><a:t>PPTX_ROUND_${round}_SLIDE_${n}</a:t></a:r></a:p>` +
+      '</p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+    );
+  }
+  return officeArchive(parts);
+}
+
+const imageColor = round => [20 + round, 117, 156, 255];
+const formatSpecs = [
+  { mode: 'pdf', file: i => `report-${i}.pdf`, build: buildSamplePdf, arg: i => `PDF_BENCH_ROUND_${i}_PAGE_1` },
+  { mode: 'xlsx', file: i => `metrics-${i}.xlsx`, build: buildSampleXlsx, arg: () => 'Metric' },
+  {
+    mode: 'csv', file: i => `region-${i}.csv`,
+    build: i => `"CSV_ROUND_${i}, North",Amount\r\nSummary,${420 + i}\r\n`,
+    arg: i => `CSV_ROUND_${i}, North`,
+  },
+  { mode: 'docx', file: i => `spec-${i}.docx`, build: buildSampleDocx, arg: i => `DOCX_ROUND_${i}` },
+  { mode: 'pptx', file: i => `slides-${i}.pptx`, build: buildSamplePptx, arg: i => `PPTX_ROUND_${i}_SLIDE_1` },
+  { mode: 'markdown', file: i => `guide-${i}.md`, build: buildSampleMarkdown, arg: i => `MD_ROUND_${i}` },
+  { mode: 'code', file: i => `engine-${i}.ts`, build: buildSampleCode, arg: i => `CODE_ROUND_${i}` },
+  {
+    mode: 'html', file: i => `summary-${i}.html`,
+    build: i => `<!doctype html><h1>HTML_ROUND_${i}</h1><table><tr><td>Local report ${i}</td></tr></table>`,
+    arg: i => `HTML_ROUND_${i}`,
+  },
+  { mode: 'png', file: i => `tile-${i}.png`, build: i => png(96, 54, imageColor(i)), arg: imageColor },
+];
+
+function previewMeasurements() {
+  const modes = ['unified_diff', 'split_diff', ...formatSpecs.map(spec => spec.mode)];
+  return {
+    samples: Object.fromEntries(modes.map(mode => [mode, []])),
+    workEquivalent: Object.fromEntries(modes.map(mode => [mode, true])),
+  };
+}
+
+
 async function stageWorkspaceFixtures(workspace) {
   await mkdir(workspace, { recursive: true });
   await writeFile(join(workspace, 'a-diff-target.ts'), buildDiffBaseSource(), 'utf8');
   await writeFile(join(workspace, 'card.txt'), 'before\n', 'utf8');
   for (let i = 0; i < ROUNDS; i++) {
-    await writeFile(join(workspace, `report-${i}.pdf`), buildSamplePdf(i, 900));
-    await writeFile(join(workspace, `metrics-${i}.xlsx`), buildSampleXlsx(i));
-    await writeFile(join(workspace, `spec-${i}.docx`), buildSampleDocx(i));
-    await writeFile(join(workspace, `guide-${i}.md`), buildSampleMarkdown(i), 'utf8');
-    await writeFile(join(workspace, `engine-${i}.ts`), buildSampleCode(i), 'utf8');
+    for (const spec of formatSpecs) await writeFile(join(workspace, spec.file(i)), spec.build(i));
   }
   runGit(workspace, ['init']);
   runGit(workspace, ['config', 'user.email', 'bench@example.invalid']);
@@ -554,7 +630,179 @@ function mutateDiffTargetSync(workspace) {
   writeFileSync(join(workspace, 'a-diff-target.ts'), buildDiffMutatedSource(), 'utf8');
 }
 
-/* ---------- Ceremony Instrumentation Helpers (Separated Pass Only) ---------- */
+// Playwright injects the clock only into the benchmark. The frame can outlive
+// the selected file. Match the payload name and translate both clocks to epoch
+// time so waiting for the driver or a new iframe never contributes to latency.
+function installNativePreviewClock() {
+  if (window === top) {
+    document.addEventListener('click', () => {
+      window.__previewClick = performance.timeOrigin + performance.now();
+    }, true);
+    return;
+  }
+  if (location.pathname !== '/preview-local.html') return;
+  addEventListener('message', event => {
+    if (event.source !== parent || !event.data?.name) return;
+    const { name } = event.data;
+    const check = () => {
+      const image = document.querySelector('img.preview-image');
+      const ready = document.querySelector(
+        '[data-page-index="1"][data-rendered="1"] canvas, .ooxml-page, [role="gridcell"], ' +
+        'article.md-body pre code, pre.code-pre[data-highlighted]',
+      ) || document.querySelector('.html-sandbox-host')?.shadowRoot.querySelector('h1') ||
+        (image?.complete && image.naturalWidth > 0);
+      if (ready) {
+        window.__previewFrame = { name, at: performance.timeOrigin + performance.now() };
+      } else {
+        requestAnimationFrame(check);
+      }
+    };
+    requestAnimationFrame(check);
+  });
+}
+
+async function nativePreviewElapsed(page, filename) {
+  const started = await page.evaluate(() => window.__previewClick);
+  const host = await page.locator('.rsi-file-viewer iframe:visible').elementHandle();
+  const frame = await host.contentFrame();
+  const end = await frame.waitForFunction(
+    name => window.__previewFrame?.name === name && window.__previewFrame.at,
+    filename,
+  );
+  const elapsed = await end.jsonValue() - started;
+  assert(elapsed > 0, 'preview must follow the click');
+  return elapsed;
+}
+
+async function nativeCells(grid) {
+  return grid.evaluate(el => {
+    el.focus();
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', ctrlKey: true, shiftKey: true }));
+    const clipboardData = new DataTransfer();
+    el.dispatchEvent(new ClipboardEvent('copy', { clipboardData, bubbles: true, cancelable: true }));
+    return clipboardData.getData('text/plain');
+  });
+}
+
+async function referenceCells(root) {
+  return root.evaluate(async el => {
+    // FortuneSheet materializes a table to copy a selection. Read that table,
+    // suppressing both real clipboard commands inside this isolated document.
+    el.querySelector('.luckysheet-cell-input').focus();
+    document.execCommand = () => false;
+    try {
+      for (const key of ['a', 'c']) {
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+          key, code: 'Key' + key.toUpperCase(), ctrlKey: true, bubbles: true, cancelable: true,
+        }));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
+      return [...el.querySelectorAll('#fortune-copy-content tr')]
+        .map(row => [...row.cells].map(cell => cell.textContent).join('\t')).join('\n');
+    } finally {
+      delete document.execCommand;
+    }
+  });
+}
+
+async function verifySheet(container, mode, round) {
+  const native = product === 'native';
+  const read = native ? () => nativeCells(container.getByRole('grid')) : () => referenceCells(container);
+  if (mode === 'csv') return await read() === `CSV_ROUND_${round}, North\tAmount\nSummary\t${420 + round}\n\t`;
+  if (!native && await container.locator('[data-excel-formula-warning]').count() !== 1) return false;
+  const tabs = container.locator(native ? 'select option' : '.luckysheet-sheets-item-name');
+  if ((await tabs.allTextContents()).join('|') !== 'Metrics|Archive') return false;
+  const [first, second] = workbook(round);
+  const tsv = rows => rows.map(row => row.join('\t')).join('\n');
+  if (await read() !== tsv(first)) return false;
+  if (native) await container.getByRole('combobox').selectOption({label: 'Archive'});
+  else {
+    await tabs.last().click();
+    await container.locator('.fortune-fx-input').filter({hasText: 'Archive'}).waitFor();
+  }
+  return await read() === tsv(second);
+}
+
+function expectedPages(mode, round) {
+  if (mode === 'pptx') return [1, 2].map(n => `PPTX_ROUND_${round}_SLIDE_${n}`);
+  if (mode === 'docx') {
+    return Array.from({length: 6}, (_, i) => {
+      const page = i + 1;
+      let text = `Specification Section ${page} — DOCX_ROUND_${round}` +
+        `Summary: Deterministic multi-page document fixture for round ${round}, page ${page}.`;
+      for (let item = 1; item <= 4; item++) {
+        text += `Requirement ${page}.${item}: verify zero-copy parsing and paginated viewport layout.`;
+      }
+      if (page === 1) {
+        text += 'ComponentTargetBudgetStatus';
+        for (let r = 1; r <= 12; r++) text += `Module-${r}10x${r * 12} KBPASS`;
+      }
+      return text;
+    });
+  }
+  return Array.from({length: 900}, (_, p) => {
+    const title = `PDF_BENCH_ROUND_${round}_PAGE_${p + 1}`;
+    if (p >= 3) return title + ' Appendix Clause';
+    let text = title + ' Engineering Telemetry & Architecture Manual';
+    for (let r = 0; r < 72; r++) text += pdfCells(round, p, r).join('');
+    return text;
+  });
+}
+
+async function verifyPages(root, mode, round) {
+  const expected = expectedPages(mode, round);
+  return root.evaluate(async (doc, { mode, expected }) => {
+    const normalize = text => text.replace(/[\s•]+/gu, '');
+    const reference = doc.hasAttribute('data-pdf-preview');
+    const pdf = mode === 'pdf';
+    const pages = doc.querySelectorAll(reference ? '[data-pdf-page]' : '.ooxml-page');
+    const count = reference || !pdf ? pages.length : Number(doc.dataset.totalPages);
+    if (count !== expected.length) return false;
+    const nextPage = document.querySelector('[aria-label="Next page"]');
+    for (let i = 0; i < count; i++) {
+      let text;
+      if (reference) {
+        // The reference rasterizes pages as they intersect the scrollport.
+        const page = pages[i];
+        page.scrollIntoView({block: 'center', behavior: 'instant'});
+        const deadline = performance.now() + 15_000;
+        while (!page.querySelector('[data-document-zoom-surface]:not([hidden]) canvas')?.width) {
+          if (performance.now() >= deadline) return false;
+          await new Promise(resolve => requestAnimationFrame(resolve));
+        }
+        text = page.querySelector('[data-pdf-text]').textContent;
+      } else if (pdf) {
+        // The native viewer recycles off-screen page shells.
+        if (i) nextPage.click();
+        const page = doc.querySelector(`[data-page-index="${i + 1}"][data-rendered="1"]`);
+        if (!page?.querySelector('canvas')?.width) return false;
+        text = page.querySelector('.pdf-text-layer').textContent;
+      } else {
+        text = pages[i].textContent;
+        if (mode === 'pptx') text = text.replace(/^Slide \d+/, '');
+      }
+      if (normalize(text) !== normalize(expected[i])) return false;
+    }
+    return true;
+  }, { mode, expected });
+}
+
+async function validPixels(image, round) {
+  return image.evaluate(async (img, expected) => {
+    await img.decode();
+    if (img.naturalWidth !== 96 || img.naturalHeight !== 54) return false;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const pixels = ctx.getImageData(0, 0, 96, 54).data;
+    return pixels.every((v, i) => v === expected[i % 4]);
+  }, imageColor(round));
+}
+
+async function validHtml(content, round) {
+  return await content.locator('h1').textContent() === `HTML_ROUND_${round}` &&
+    await content.locator('td').textContent() === `Local report ${round}`;
+}
 
 async function armInBrowserTimer(page, kind, arg) {
   await page.evaluate(
@@ -563,6 +811,15 @@ async function armInBrowserTimer(page, kind, arg) {
         const onClick = () => {
           const start = performance.now();
           const deadline = start + 60_000;
+          let htmlLoaded = false;
+          if (kind === 'ref-html') {
+            const loaded = event => {
+              if (!event.target.matches?.('iframe[data-html-preview]')) return;
+              htmlLoaded = true;
+              document.removeEventListener('load', loaded, true);
+            };
+            document.addEventListener('load', loaded, true);
+          }
           function check() {
             try {
               let ready = false;
@@ -576,8 +833,6 @@ async function armInBrowserTimer(page, kind, arg) {
                     el.querySelector('.rsi-diff-split-row .rsi-diff-add') &&
                     (el.textContent || '').includes(arg),
                 );
-              } else if (kind === 'native-file') {
-                ready = document.querySelector('.rsi-file-viewer')?.dataset.previewPainted === arg;
               } else if (kind === 'ref-split-diff') {
                 const el = document.querySelector('[data-changes-review] [data-review-view="split"] [data-diff-side="right"]');
                 ready = Boolean(el && (el.textContent || '').includes(arg));
@@ -605,19 +860,18 @@ async function armInBrowserTimer(page, kind, arg) {
                     Math.abs(c1.width - expectedW) <= 2 &&
                     (el.textContent || '').includes(arg),
                 );
-              } else if (kind === 'ref-xlsx') {
+              } else if (kind === 'ref-xlsx' || kind === 'ref-csv') {
                 const el = document.querySelector('[data-excel-preview]');
-                const canvas = el?.querySelector('canvas');
-                ready = Boolean(canvas && canvas.width > 0 && (el.textContent || '').includes('Metrics'));
-              } else if (kind === 'ref-docx') {
-                const failed = document.querySelector('[data-textpreview-failed]');
-                if (failed) {
-                  reject(new Error(`Reference office preview failed: ${failed.textContent}`));
-                  return;
-                }
-                const el = document.querySelector('[data-pdf-preview]');
-                const canvas = el?.querySelector('canvas');
-                ready = Boolean(canvas && canvas.width > 0);
+                ready = el?.querySelector('canvas')?.width > 0 && el.querySelector('.fortune-fx-input')?.textContent === arg;
+              } else if (kind === 'ref-docx' || kind === 'ref-pptx') {
+                if (document.querySelector('[data-textpreview-failed]')) throw new Error(`${kind} conversion failed`);
+                const first = document.querySelector('[data-pdf-page="1"] [data-document-zoom-surface]:not([hidden])');
+                ready = first?.querySelector('canvas')?.width > 0 && first.querySelector('[data-pdf-text]')?.textContent.includes(arg);
+              } else if (kind === 'ref-html') {
+                ready = htmlLoaded;
+              } else if (kind === 'ref-png') {
+                const img = document.querySelector('[data-image-preview] [data-document-zoom-surface]:not([hidden]) img');
+                ready = img?.complete && img.naturalWidth > 0;
               } else if (kind === 'ref-markdown') {
                 const el = document.querySelector('[data-document-markdown]');
                 const fm = el?.querySelector('[data-document-frontmatter]');
@@ -674,23 +928,12 @@ async function waitNativeFormatReady(page, mode, roundIdx) {
     }, `PDF_BENCH_ROUND_${roundIdx}_PAGE_1`);
     return check.ok;
   }
-  if (mode === 'xlsx') {
-    const grid = frame.getByRole('grid');
-    await grid.waitFor({ state: 'visible' });
-    await grid.getByRole('gridcell', { name: `XLSX_ROUND_${roundIdx}`, exact: true }).waitFor({ state: 'visible' });
-    const hasFormula = await frame.locator('select option').allTextContents();
-    return hasFormula.includes('Metrics');
+  if (mode === 'csv' || mode === 'xlsx') return verifySheet(frame, mode, roundIdx);
+  if (mode === 'pptx' || mode === 'docx') {
+    return verifyPages(frame.locator(`[data-preview-format="${mode}"]`), mode, roundIdx);
   }
-  if (mode === 'docx') {
-    await frame.locator('[data-preview-format="docx"] [data-page-index="6"]').waitFor({ state: 'attached' });
-    const check = await frame.locator('[data-preview-format="docx"]').evaluate((root, expected) => {
-      const pages = root.querySelectorAll('.ooxml-page').length;
-      const hasTable = Boolean(root.querySelector('table'));
-      const text = root.textContent || '';
-      return pages === 6 && hasTable && text.includes(expected);
-    }, `DOCX_ROUND_${roundIdx}`);
-    return check;
-  }
+  if (mode === 'html') return validHtml(frame.locator('.html-sandbox-host'), roundIdx);
+  if (mode === 'png') return validPixels(frame.locator('img.preview-image'), roundIdx);
   if (mode === 'markdown') {
     await frame.locator('article.md-body .md-frontmatter table').waitFor({ state: 'visible' });
     const check = await frame.locator('article.md-body').evaluate((root, expected) => {
@@ -740,6 +983,7 @@ async function runNative(page) {
   let failure;
   try {
     await stageWorkspaceFixtures(service.workspace);
+    if (!ceremonyOnly) await page.addInitScript(installNativePreviewClock);
     await connectWithLocalLaunch(page, service.launchUrl);
     const workspace = await registerWorkspace(page, service.workspace);
     await page.reload();
@@ -803,24 +1047,7 @@ async function runNative(page) {
     await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
     await page.locator('#rsi-inspector').waitFor({ state: 'hidden' });
 
-    const samples = {
-      unified_diff: [],
-      split_diff: [],
-      pdf: [],
-      xlsx: [],
-      docx: [],
-      markdown: [],
-      code: [],
-    };
-    const workEquivalent = {
-      unified_diff: true,
-      split_diff: true,
-      pdf: true,
-      xlsx: true,
-      docx: true,
-      markdown: true,
-      code: true,
-    };
+    const { samples, workEquivalent } = previewMeasurements();
 
     const inspector = page.locator('#rsi-inspector');
     const closeInspector = inspector.locator('[data-action="close-inspector"]');
@@ -885,40 +1112,38 @@ async function runNative(page) {
       await inspector.waitFor({ state: 'hidden' });
     }
 
-    // 2. Five Document Preview Formats (interleaved per round so viewerPool(2) never caches)
+    // Interleave formats with a distinct file per round in both products.
     await chooseConversationAction(page, 'button[data-dock-tab="files"]');
     const panel = page.locator('.rsi-file-preview');
     const closePreview = panel.getByRole('button', { name: 'Close file preview', exact: true });
     await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
-
-    const formatSpecs = [
-      { mode: 'pdf', file: i => `report-${i}.pdf` },
-      { mode: 'xlsx', file: i => `metrics-${i}.xlsx` },
-      { mode: 'docx', file: i => `spec-${i}.docx` },
-      { mode: 'markdown', file: i => `guide-${i}.md` },
-      { mode: 'code', file: i => `engine-${i}.ts` },
-    ];
 
     for (let i = 0; i < ROUNDS; i++) {
       for (const spec of formatSpecs) {
         const filename = spec.file(i);
         const btn = panel.getByRole('button', { name: filename, exact: true });
         await btn.waitFor({ state: 'visible' });
-        await armInBrowserTimer(page, 'native-file', filename);
         await btn.click();
-        const elapsed = await page.evaluate(() => window.__previewSampleMs);
+        const elapsed = await nativePreviewElapsed(page, filename);
+        if (captureScreenshots && i === ROUNDS - 1) {
+          await page.screenshot({ path: join(report, `${spec.mode}.png`) });
+        }
         const ok = await waitNativeFormatReady(page, spec.mode, i);
         if (i >= WARMUP) {
           samples[spec.mode].push(elapsed);
           workEquivalent[spec.mode] &&= ok;
         }
-        if (captureScreenshots && i === ROUNDS - 1) {
-          await page.screenshot({ path: join(report, `${spec.mode}.png`) });
-        }
         await closePreview.click();
         await page.locator('#rsi-file-navigator').waitFor({ state: 'visible' });
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
       }
+    }
+
+    for (let i = WARMUP; i < ROUNDS; i++) {
+      await panel.getByRole('button', {name: `report-${i}.pdf`, exact: true}).click();
+      const pdf = panel.frameLocator('iframe').locator('[data-preview-format="pdf"]');
+      workEquivalent.pdf &&= await verifyPages(pdf, 'pdf', i);
+      await closePreview.click();
     }
 
     return { samples_ms: samples, work_equivalent: workEquivalent };
@@ -984,38 +1209,12 @@ async function waitReferenceFormatReady(page, mode, roundIdx) {
     );
     return true;
   }
-  if (mode === 'xlsx') {
-    const root = page.locator('[data-excel-preview]').first();
-    await root.waitFor({ state: 'visible', timeout: 45_000 });
-    await page.waitForFunction(
-      () => {
-        const el = document.querySelector('[data-excel-preview]');
-        if (!el) return false;
-        const canvas = el.querySelector('canvas');
-        return Boolean(canvas && canvas.width > 0 && (el.textContent || '').includes('Metrics'));
-      },
-      null,
-      { timeout: 45_000 },
-    );
-    return (await root.locator('[data-excel-formula-warning]').count()) > 0;
+  if (mode === 'xlsx' || mode === 'csv') return verifySheet(page.locator('[data-excel-preview]'), mode, roundIdx);
+  if (mode === 'docx' || mode === 'pptx') {
+    return verifyPages(page.locator('[data-pdf-preview]'), mode, roundIdx);
   }
-  if (mode === 'docx') {
-    const root = page.locator('[data-pdf-preview]').first();
-    await root.waitFor({ state: 'visible', timeout: 60_000 });
-    await page.waitForFunction(
-      () => {
-        const failed = document.querySelector('[data-textpreview-failed]');
-        if (failed) throw new Error(`Reference office preview failed: ${failed.textContent}`);
-        const el = document.querySelector('[data-pdf-preview]');
-        if (!el) return false;
-        const canvas = el.querySelector('canvas');
-        return Boolean(canvas && canvas.width > 0);
-      },
-      null,
-      { timeout: 60_000 },
-    );
-    return true;
-  }
+  if (mode === 'html') return validHtml(page.frameLocator('iframe[data-html-preview]'), roundIdx);
+  if (mode === 'png') return validPixels(page.locator('[data-image-preview] img'), roundIdx);
   if (mode === 'markdown') {
     const root = page.locator('[data-document-markdown]').first();
     await root.waitFor({ state: 'visible', timeout: 30_000 });
@@ -1209,24 +1408,7 @@ async function runReference(page) {
     const changedCardBtn = page.locator('[data-changed-files] button').first();
     await changedCardBtn.waitFor({ state: 'visible', timeout: 30_000 });
 
-    const samples = {
-      unified_diff: [],
-      split_diff: [],
-      pdf: [],
-      xlsx: [],
-      docx: [],
-      markdown: [],
-      code: [],
-    };
-    const workEquivalent = {
-      unified_diff: true,
-      split_diff: true,
-      pdf: true,
-      xlsx: true,
-      docx: true,
-      markdown: true,
-      code: true,
-    };
+    const { samples, workEquivalent } = previewMeasurements();
 
     // 1. Unified & Split Diff (in-browser click-to-paint timing)
     for (let i = 0; i < ROUNDS; i++) {
@@ -1266,36 +1448,34 @@ async function runReference(page) {
       await page.locator('[data-changes-review]').waitFor({ state: 'detached' });
     }
 
-    // 2. Five Document Preview Formats (interleaved per round, in-browser click-to-paint timing)
-    const formatSpecs = [
-      { mode: 'pdf', timerKind: 'ref-pdf', arg: i => `PDF_BENCH_ROUND_${i}_PAGE_1`, file: i => `report-${i}.pdf` },
-      { mode: 'xlsx', timerKind: 'ref-xlsx', arg: () => 'Metrics', file: i => `metrics-${i}.xlsx` },
-      { mode: 'docx', timerKind: 'ref-docx', arg: i => `DOCX_ROUND_${i}`, file: i => `spec-${i}.docx` },
-      { mode: 'markdown', timerKind: 'ref-markdown', arg: i => `MD_ROUND_${i}`, file: i => `guide-${i}.md` },
-      { mode: 'code', timerKind: 'ref-code', arg: i => `CODE_ROUND_${i}`, file: i => `engine-${i}.ts` },
-    ];
-
     for (let i = 0; i < ROUNDS; i++) {
       for (const spec of formatSpecs) {
         const filesBody = await ensureReferenceFilesTree(page);
         const filename = spec.file(i);
         const entry = filesBody.getByText(filename, { exact: true }).first();
         await entry.waitFor({ state: 'visible' });
-        await armInBrowserTimer(page, spec.timerKind, spec.arg(i));
+        await armInBrowserTimer(page, 'ref-' + spec.mode, spec.arg(i));
         await entry.click();
         const elapsed = await page.evaluate(() => window.__previewSampleMs);
+        if (captureScreenshots && i === ROUNDS - 1) {
+          await page.screenshot({ path: join(report, `${spec.mode}.png`) });
+        }
         const ok = await waitReferenceFormatReady(page, spec.mode, i);
         if (i >= WARMUP) {
           samples[spec.mode].push(elapsed);
           workEquivalent[spec.mode] &&= ok;
         }
-        if (captureScreenshots && i === ROUNDS - 1) {
-          await page.screenshot({ path: join(report, `${spec.mode}.png`) });
-        }
         await closeReferenceActiveTab(page);
         await page.locator('[data-textpreview-path]').waitFor({ state: 'detached' }).catch(() => {});
         await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
       }
+    }
+
+    for (let i = WARMUP; i < ROUNDS; i++) {
+      const files = await ensureReferenceFilesTree(page);
+      await files.getByText(`report-${i}.pdf`, {exact: true}).first().click();
+      workEquivalent.pdf &&= await verifyPages(page.locator('[data-pdf-preview]'), 'pdf', i);
+      await closeReferenceActiveTab(page);
     }
 
     return { samples_ms: samples, work_equivalent: workEquivalent };

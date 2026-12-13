@@ -4,7 +4,6 @@ import { readDocx, readPptx } from "./openxml-doc.js";
 import { readPdf } from "./pdf-parser.js";
 import { MAX_SHEET_CELLS } from "./workbook-layout.js";
 
-let currentPreviewName = "";
 let docAbort = new AbortController();
 let activeCleanups = [];
 let pooledPdfCanvas = null;
@@ -26,19 +25,11 @@ function resetPreviewState() {
   document.body.replaceChildren();
 }
 
-function notifyPainted() {
-  if (docAbort.signal.aborted) return;
-  try {
-    parent.postMessage({ type: "rsi-preview-painted", name: currentPreviewName }, "*");
-  } catch {}
-}
-
 function mountErrorNotice(error, strings) {
   const reason = ["large", "encoding"].includes(error?.message) ? error.message : "invalid";
   const notice = node("p", "notice", strings[reason] ?? strings.invalid);
   notice.setAttribute("role", "status");
   document.body.replaceChildren(notice);
-  notifyPainted();
 }
 
 const labels = {
@@ -341,7 +332,6 @@ function mountCode(text, name, strings) {
   stage.append(pre);
   shell.append(bar, stage);
   document.body.replaceChildren(shell);
-  notifyPainted();
 }
 
 function mountDiff(text, name, strings) {
@@ -470,7 +460,6 @@ function mountDiff(text, name, strings) {
   shell.append(bar, stage);
   document.body.replaceChildren(shell);
   render();
-  notifyPainted();
 }
 
 /* ---------- Markdown + YAML Frontmatter ---------- */
@@ -690,7 +679,6 @@ function mountMarkdown(text, strings) {
   shell.append(bar, stage);
   document.body.replaceChildren(shell);
   render();
-  notifyPainted();
 }
 
 /* ---------- Sandboxed HTML Preview ---------- */
@@ -743,7 +731,6 @@ function mountHtml(text, strings) {
   shell.append(bar, stage);
   document.body.replaceChildren(shell);
   render();
-  notifyPainted();
 }
 
 /* ---------- Image / SVG Preview with ZoomControls (25%-400%) & Grab/Grabbing Pan ---------- */
@@ -818,7 +805,6 @@ function mountImage(bytes, mime, name, strings) {
 
   shell.append(bar, stage);
   document.body.replaceChildren(shell);
-  notifyPainted();
 }
 
 /* ---------- Native Zero-WASM PDF Renderer (Canvas + Selectable Text Layer + Rotation + Zoom) ---------- */
@@ -1142,7 +1128,6 @@ function mountPdf(docData, strings) {
   shell.append(bar, stage);
   renderPages();
   document.body.replaceChildren(shell);
-  notifyPainted();
 }
 
 /* ---------- Direct OOXML (.docx / .pptx) Paginated Renderer ---------- */
@@ -1272,7 +1257,6 @@ function mountOoxmlDoc(docData, strings) {
 
   shell.append(bar, stage);
   document.body.replaceChildren(shell);
-  notifyPainted();
 }
 
 /* ---------- Spreadsheet ---------- */
@@ -1528,7 +1512,6 @@ function mountSheet(sheets, strings) {
     { signal: docAbort.signal },
   );
   display(0);
-  notifyPainted();
 }
 
 function openWorkerSheet(bytes, parser, format, strings) {
@@ -1551,7 +1534,6 @@ function openWorkerSheet(bytes, parser, format, strings) {
     if (closed) return;
     close();
     notice.textContent = strings[reason] ?? strings.invalid;
-    notifyPainted();
   }
   try {
     worker = new Worker(url, { name: "preview-parser" });
@@ -1572,7 +1554,6 @@ if (window !== window.top) {
   window.addEventListener("message", function receive(event) {
     if (event.source !== parent) return;
     if (event.data?.type === "reset") {
-      currentPreviewName = "";
       resetPreviewState();
       return;
     }
@@ -1588,7 +1569,6 @@ if (window !== window.top) {
     if (pathKey !== undefined && received) frameByteCache.set(pathKey, received);
     resetPreviewState();
     const { mime, name, locale, parser, format } = event.data;
-    currentPreviewName = name || "";
     document.documentElement.lang = locale === "zh-CN" ? locale : "en";
     const strings = labels[document.documentElement.lang];
     const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";

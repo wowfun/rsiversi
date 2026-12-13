@@ -190,20 +190,6 @@ export function mountWorkspaceFiles(
     return watch?.ready;
   }
 
-  doc.defaultView?.addEventListener(
-    "message",
-    event => {
-      if (
-        event.data?.type === "rsi-preview-painted" &&
-        displayed === selected?.path && viewerFrame &&
-        event.source === viewerFrame.frame.contentWindow && event.data.name === selected?.name
-      ) {
-        viewer.dataset.previewPainted = event.data.name;
-      }
-    },
-    { signal: lifetime.signal },
-  );
-
   function showActionStatus(message: string) {
     if (!message) {
       actionStatus.hidden = true;
@@ -239,7 +225,6 @@ export function mountWorkspaceFiles(
 
   function resetActivePreview() {
     previewStatus.hidden = true;
-    delete viewer.dataset.previewPainted;
     if (viewerFrame?.html) teardownFrame();
     else if (viewerFrame && displayed) {
       viewerFrame.frame.hidden = true;
@@ -707,7 +692,6 @@ export function mountWorkspaceFiles(
       return;
     }
     readTask?.abort();
-    delete viewer.dataset.previewPainted;
     if (viewerFrame?.html) teardownFrame();
     const {path, name} = file;
     heading.textContent = name;

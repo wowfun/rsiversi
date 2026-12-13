@@ -33,12 +33,14 @@ class FilePreviewGateTest(unittest.TestCase):
             self.assertGreaterEqual(report["ratios"][mode], 10.0)
 
     def test_single_sub_mode_below_10x_fails_whole_gate(self):
-        runs, ceremony_runs = _passing_inputs()
-        runs["native"]["samples_ms"]["docx"] = [10.0, 10.0, 10.0, 10.0, 10.0]
-        runs["reference"]["samples_ms"]["docx"] = [99.0, 99.0, 99.0, 99.0, 99.0]
-        report = evaluate_report(runs, ceremony_runs, platform="linux")
-        self.assertFalse(report["sub_modes_passed"]["docx"])
-        self.assertFalse(report["passed"])
+        for mode in ("csv", "docx", "pptx", "html", "png"):
+            with self.subTest(mode=mode):
+                runs, ceremony_runs = _passing_inputs()
+                runs["native"]["samples_ms"][mode] = [10.0] * 5
+                runs["reference"]["samples_ms"][mode] = [99.0] * 5
+                report = evaluate_report(runs, ceremony_runs, platform="linux")
+                self.assertFalse(report["sub_modes_passed"][mode])
+                self.assertFalse(report["passed"])
 
     def test_work_equivalence_failure_fails_whole_gate(self):
         runs, ceremony_runs = _passing_inputs()

@@ -148,6 +148,9 @@ and enforce the complete client composition contract:
     document and its selection. The parent sends the current scheme when
     showing a file and a theme-only message to each open preview on a
     scheme change, without reading or resending file data.
+    Preview messages flow from the pane to the frame. Rendering, loading
+    and error feedback belong to the viewer. The parent keeps no parallel
+    copy of the viewer's rendering state.
     Authored HTML and paper surfaces keep their own content colors.
     The pane removes the frame on
     dispose or session switch, binds `file-drag` gesture tokens with

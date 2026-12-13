@@ -6,13 +6,10 @@ import json
 @contextmanager
 def preview(name, script, click, until, frame):
     click(f'[data-file-name="{name}"]')
-    element = until(lambda: script("""
-        const viewer = document.querySelector('.rsi-file-viewer');
-        return viewer?.dataset.previewPainted === arguments[0] &&
-            viewer.querySelector('iframe:not([hidden])');
-    """, [name]))
+    element = until(lambda: script("return document.querySelector('.rsi-file-viewer iframe:not([hidden])')"))
     frame(element)
     try:
+        until(lambda: script("return !!document.querySelector('.preview-bar')"))
         assert script("""
             if (window.origin !== 'null' || window.__RSI_DESKTOP_INVOKE__ || window.__TAURI__) return false;
             try { void parent.__RSI_DESKTOP_INVOKE__; } catch (error) { return error.name === 'SecurityError'; }
