@@ -173,9 +173,16 @@ fn replay_session_controls(
         ));
     }
 
-    validate_turn_index(connection, session_id, &state)?;
+    let indexed_terminals = validate_turn_index(connection, session_id, &state)?;
     validate_session_lineage(connection, header)?;
-    let controls = validate_agent_indexes_observed(root, connection, &session, &state, observer)?;
+    let controls = validate_agent_indexes_observed(
+        root,
+        connection,
+        &session,
+        &state,
+        indexed_terminals,
+        observer,
+    )?;
     Ok((controls, state))
 }
 
@@ -421,58 +428,15 @@ pub(super) fn indexed_working_directory(
     .map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
-pub(super) fn validate_turn_index(
+fn validate_turn_index(
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
-) -> Result<()> {
-    let mut seen_turn_ids = BTreeSet::new();
-    let mut seen_accepted = BTreeSet::new();
-    let mut seen_terminal = BTreeSet::new();
-    let mut seen_terminal_ctrl = BTreeSet::new();
-    let mut expected_open = Vec::new();
+) -> Result<u64> {
+    use super::text::borrowed_text;
 
-    for turn in &state.index.turns {
-        TurnId::new(&turn.turn_id).map_err(|error| StoreError::Corrupt(error.to_string()))?;
-        if turn.accepted_seq == 0
-            || turn.accepted_seq > state.durable_seq
-            || !seen_turn_ids.insert(turn.turn_id.as_str())
-            || !seen_accepted.insert(turn.accepted_seq)
-        {
-            return Err(StoreError::Corrupt(
-                "turn index contains duplicate or out-of-range acceptance".into(),
-            ));
-        }
-        match (turn.terminal_seq, turn.terminal_control_seq) {
-            (None, None) => {
-                expected_open.push((turn.accepted_seq, turn.turn_id.clone()));
-            }
-            (Some(tseq), Some(cseq)) => {
-                if tseq <= turn.accepted_seq
-                    || tseq > state.durable_seq
-                    || cseq == 0
-                    || cseq > state.control_seq
-                    || !seen_terminal.insert(tseq)
-                    || !seen_terminal_ctrl.insert(cseq)
-                {
-                    return Err(StoreError::Corrupt(
-                        "turn index contains invalid terminal coordinates".into(),
-                    ));
-                }
-            }
-            _ => {
-                return Err(StoreError::Corrupt(
-                    "turn index has incomplete terminal fields".into(),
-                ));
-            }
-        }
-    }
-    expected_open.sort_unstable_by_key(|(seq, _)| *seq);
-
-    let (ot_lo, ot_hi) = catalog_records::session_prefix_bounds(
-        catalog_records::OT_PREFIX,
-        session_id.as_str(),
-    );
+    let (ot_lo, ot_hi) =
+        catalog_records::session_prefix_bounds(catalog_records::OT_PREFIX, session_id.as_str());
     let mut stmt = connection
         .prepare_cached(
             "SELECT record_key, payload FROM store_records
@@ -480,39 +444,50 @@ pub(super) fn validate_turn_index(
              ORDER BY record_key",
         )
         .map_err(sql_error)?;
-    let actual_open: Vec<(u64, String)> = stmt
-        .query_map(params![ot_lo, ot_hi], |row| {
-            Ok((bounded_text(row, 0, 520)?, bounded_text(row, 1, 256)?))
-        })
-        .map_err(sql_error)?
-        .map(|row| {
-            let (key, id) = row.map_err(sql_error)?;
-            let (key_session, seq) = catalog_records::parse_ot_key(&key)?;
-            if key_session != session_id.as_str() {
-                return Err(StoreError::Corrupt(
-                    "open_turns record key session mismatch".into(),
-                ));
-            }
-            Ok((seq, id))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if actual_open != expected_open {
-        return Err(StoreError::Corrupt(
-            "open_turns table disagrees with session_index".into(),
-        ));
-    }
-
-    let mut seen_accepted_fact = vec![false; state.index.turns.len()];
-    let mut seen_terminal_fact = vec![false; state.index.turns.len()];
-    let mut command_seqs = BTreeSet::new();
-    for cmd in &state.index.command_facts {
-        if cmd.seq == 0 || cmd.seq > state.durable_seq || !command_seqs.insert(cmd.seq) {
+    let mut open = stmt.query(params![ot_lo, ot_hi]).map_err(sql_error)?;
+    let open_mismatch =
+        || StoreError::Corrupt("open_turns table disagrees with session_index".into());
+    let mut seen_turn_ids = BTreeSet::new();
+    let mut indexed_terminals = 0;
+    for turn in &state.index.turns {
+        rsi_agent_session_protocol::validate_identifier("turn", &turn.turn_id)
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        if !(1..=state.durable_seq).contains(&turn.accepted_seq)
+            || !seen_turn_ids.insert(turn.turn_id.as_str())
+        {
             return Err(StoreError::Corrupt(
-                "command Fact index sequence out of range or duplicated".into(),
+                "turn index contains duplicate or out-of-range acceptance".into(),
             ));
         }
+        match (turn.terminal_seq, turn.terminal_control_seq) {
+            (None, None) => {
+                let row = open.next().map_err(sql_error)?.ok_or_else(open_mismatch)?;
+                let key = borrowed_text(row, 0, 520).map_err(sql_error)?;
+                if catalog_records::parse_ot_key(key)? != (session_id.as_str(), turn.accepted_seq)
+                    || borrowed_text(row, 1, 256).map_err(sql_error)? != turn.turn_id
+                {
+                    return Err(open_mismatch());
+                }
+            }
+            (Some(tseq), Some(cseq))
+                if tseq > turn.accepted_seq && (1..=state.control_seq).contains(&cseq) =>
+            {
+                indexed_terminals += 1
+            }
+            _ => {
+                return Err(StoreError::Corrupt(
+                    "turn index contains invalid terminal coordinates".into(),
+                ));
+            }
+        }
+    }
+    if open.next().map_err(sql_error)?.is_some() {
+        return Err(open_mismatch());
     }
 
+    let mut commands = state.index.command_facts.iter();
+    let mut accepted = 0;
+    let mut terminals = 0;
     let mut seq = 0_u64;
     for meta in state
         .index
@@ -536,11 +511,6 @@ pub(super) fn validate_turn_index(
         }
         match meta.turn_ord() {
             Some(ord) => {
-                if command_seqs.contains(&seq) {
-                    return Err(StoreError::Corrupt(
-                        "command Fact carries a Turn ordinal".into(),
-                    ));
-                }
                 let turn = state.index.turns.get(ord).ok_or_else(|| {
                     StoreError::Corrupt("Fact Turn ordinal exceeds turn index".into())
                 })?;
@@ -550,7 +520,12 @@ pub(super) fn validate_turn_index(
                     ));
                 }
                 if seq == turn.accepted_seq {
-                    seen_accepted_fact[ord] = true;
+                    if ord != accepted {
+                        return Err(StoreError::Corrupt(
+                            "turn index is not in acceptance order".into(),
+                        ));
+                    }
+                    accepted += 1;
                 }
                 if let Some(tseq) = turn.terminal_seq {
                     if seq > tseq {
@@ -559,28 +534,31 @@ pub(super) fn validate_turn_index(
                         ));
                     }
                     if seq == tseq {
-                        seen_terminal_fact[ord] = true;
+                        terminals += 1;
                     }
                 }
             }
             None => {
-                if !command_seqs.contains(&seq) {
+                if commands.next().map(|cmd| cmd.seq) != Some(seq) {
                     return Err(StoreError::Corrupt(
-                        "turnless Fact is missing from command_facts".into(),
+                        "turnless Fact disagrees with command_facts".into(),
                     ));
                 }
             }
         }
     }
-
-    for (ord, turn) in state.index.turns.iter().enumerate() {
-        if !seen_accepted_fact[ord] || (turn.terminal_seq.is_some() && !seen_terminal_fact[ord]) {
-            return Err(StoreError::Corrupt(
-                "turn index boundary Fact is absent from Fact metadata".into(),
-            ));
-        }
+    if commands.next().is_some() {
+        return Err(StoreError::Corrupt(
+            "command_facts has extra entries".into(),
+        ));
     }
-    Ok(())
+    // Each contiguous Fact sequence can witness only its own ordinal's boundary.
+    if accepted != state.index.turns.len() || terminals != indexed_terminals {
+        return Err(StoreError::Corrupt(
+            "turn index boundary Fact is absent from Fact metadata".into(),
+        ));
+    }
+    Ok(indexed_terminals)
 }
 
 pub(super) fn validate_database(root: &Path, connection: &Connection) -> Result<()> {
@@ -1598,24 +1576,24 @@ fn validate_canonical_facts(
 
     let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
     let mut prompt_title = None;
-    let mut next_sequence = 1_u64;
     let mut previous_command = None;
-    let mut observed_commands = Vec::new();
+    let mut commands = state.index.command_facts.iter();
     let mut observed_turn_effects: BTreeMap<usize, BTreeMap<String, u8>> = BTreeMap::new();
-    let mut observed_conv_intents = Vec::new();
-    let mut observed_comp_intents = Vec::new();
+    let mut conversation = state.index.conversation_intents.iter();
+    let mut compaction = state.index.compaction_intents.iter();
+    let intent_mismatch = || {
+        StoreError::Corrupt("model intent purpose index differs from canonical Fact stream".into())
+    };
+    let command_mismatch =
+        || StoreError::Corrupt("command_facts index differs from canonical Fact stream".into());
 
-    session_log::stream_merged_facts(root, connection, session_id, state, |fact| {
+    session_log::stream_merged_facts(root, connection, session_id, state, |fact, turn_ord| {
         observer.checkpoint()?;
-        if fact.seq() != next_sequence {
-            return Err(StoreError::Corrupt(
-                "session Fact sequence differs from its contiguous durable row".into(),
-            ));
-        }
-        if let Some((role, turn_id)) = rsi_agent_store_protocol::store_fact_turn_role(fact.body()) {
-            let (turn_ord, turn) = state.index.find_turn(turn_id.as_str()).ok_or_else(|| {
-                StoreError::Corrupt("canonical Fact references unindexed Turn".into())
-            })?;
+        if let (Some(turn_ord), Some((role, _))) = (
+            turn_ord,
+            rsi_agent_store_protocol::store_fact_turn_role(fact.body()),
+        ) {
+            let turn = &state.index.turns[turn_ord];
             match role {
                 StoreFactTurnRole::Acceptance if turn.accepted_seq != fact.seq() => {
                     return Err(StoreError::Corrupt(
@@ -1652,8 +1630,12 @@ fn validate_canonical_facts(
             }
         }
         match session_log::intent_purpose(fact.body()) {
-            Some("conversation") => observed_conv_intents.push(fact.seq()),
-            Some("context_compaction") => observed_comp_intents.push(fact.seq()),
+            Some("conversation") if conversation.next() != Some(&fact.seq()) => {
+                return Err(intent_mismatch());
+            }
+            Some("context_compaction") if compaction.next() != Some(&fact.seq()) => {
+                return Err(intent_mismatch());
+            }
             _ => {}
         }
         previous_command = match fact.body() {
@@ -1683,12 +1665,14 @@ fn validate_canonical_facts(
                         "invalid standalone compaction boundary".into(),
                     ));
                 }
-                observed_commands.push(session_log::IndexedCommandFact {
-                    command_id: command_id.to_string(),
-                    stage: event.stage().to_owned(),
-                    effect_id: effect_id.to_string(),
-                    seq: fact.seq(),
-                });
+                let command = commands.next().ok_or_else(command_mismatch)?;
+                if command.seq != fact.seq()
+                    || command.command_id != command_id.as_str()
+                    || command.stage != event.stage()
+                    || command.effect_id != effect_id.as_str()
+                {
+                    return Err(command_mismatch());
+                }
                 Some((command_id.clone(), effect_id.clone(), event.stage()))
             }
             _ => None,
@@ -1698,27 +1682,13 @@ fn validate_canonical_facts(
             prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
         }
         activity.observe_fact(&fact);
-        next_sequence = next_sequence.checked_add(1).ok_or_else(|| {
-            StoreError::Corrupt("session Fact sequence overflowed during audit".into())
-        })?;
         Ok(())
     })?;
-    if next_sequence - 1 != state.durable_seq {
-        return Err(StoreError::Corrupt(
-            "session Fact stream length differs from durable_seq".into(),
-        ));
+    if commands.next().is_some() {
+        return Err(command_mismatch());
     }
-    if observed_commands != state.index.command_facts {
-        return Err(StoreError::Corrupt(
-            "command_facts index differs from canonical Fact stream".into(),
-        ));
-    }
-    if observed_conv_intents != state.index.conversation_intents
-        || observed_comp_intents != state.index.compaction_intents
-    {
-        return Err(StoreError::Corrupt(
-            "model intent purpose index differs from canonical Fact stream".into(),
-        ));
+    if conversation.next().is_some() || compaction.next().is_some() {
+        return Err(intent_mismatch());
     }
     for (ord, turn) in state.index.turns.iter().enumerate() {
         let observed = observed_turn_effects.remove(&ord).unwrap_or_default();
@@ -1748,6 +1718,7 @@ fn validate_agent_indexes_observed(
     connection: &Connection,
     session: &StoreRecentSession,
     state: &SessionLogState,
+    indexed_terminals: u64,
     observer: &mut impl CanonicalObserver,
 ) -> Result<ControlReplaySummary> {
     let header = &session.header;
@@ -1955,12 +1926,6 @@ fn validate_agent_indexes_observed(
             "last settlement sequence differs from canonical controls".into(),
         ));
     }
-    let indexed_terminals = state
-        .index
-        .turns
-        .iter()
-        .filter(|turn| turn.terminal_seq.is_some())
-        .count() as u64;
     if terminals != indexed_terminals {
         return Err(StoreError::Corrupt(
             "terminal index has no unique canonical control marker".into(),
@@ -1994,8 +1959,11 @@ fn validate_terminal_control(index: &SessionIndex, record: &AgentControlRecord) 
     else {
         return Ok(false);
     };
-    let matches = index.find_turn(turn_id.as_str()).is_some_and(|(_, turn)| {
-        turn.terminal_seq == Some(*terminal_fact_seq)
+    let (meta, _) = index.locate_fact(*terminal_fact_seq)?;
+    let matches = meta.turn_ord().is_some_and(|ord| {
+        let turn = &index.turns[ord];
+        turn.turn_id == turn_id.as_str()
+            && turn.terminal_seq == Some(*terminal_fact_seq)
             && turn.terminal_control_seq == Some(record.seq())
     });
     if !matches {

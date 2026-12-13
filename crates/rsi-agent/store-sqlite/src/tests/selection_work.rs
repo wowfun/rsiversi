@@ -74,6 +74,33 @@ async fn completed_history(store: &SqliteStore, count: u64) -> (SessionId, TurnI
 }
 
 #[tokio::test]
+async fn cold_validation_rejects_reordered_turns_even_with_matching_fact_ordinals() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (id, _) = completed_history(&store, 2).await;
+    drop(store);
+
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    super::log_tamper::mutate_index(&db, &id, |index| {
+        index.turns.swap(0, 1);
+        for meta in index
+            .segments
+            .iter_mut()
+            .flat_map(|segment| &mut segment.facts)
+            .chain(&mut index.tail.facts)
+        {
+            if meta.1 <= 1 {
+                meta.1 ^= 1;
+            }
+        }
+    });
+    assert!(matches!(
+        crate::validation::validate_session(root.path(), &db, &id),
+        Err(StoreError::Corrupt(message)) if message.contains("turn index")
+    ));
+}
+
+#[tokio::test]
 async fn warm_fork_selection_work_does_not_grow_with_unselected_history() {
     let _measurement = MEASUREMENT.lock().await;
     let mut work = Vec::new();
@@ -232,7 +259,7 @@ async fn waiting_selection_work_and_pagination_ignore_unrelated_activations() {
         let connection = &readers.last().unwrap().1;
         for sql in [
             session_store::LIST_WAITING_ACTIVATIONS_FIRST_SQL,
-            LIST_WAITING_ACTIVATIONS_AFTER_SQL,
+            session_store::LIST_WAITING_ACTIVATIONS_AFTER_SQL,
         ] {
             let mut plan = connection
                 .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
@@ -643,7 +670,10 @@ async fn ready_root_pages_seek_past_duplicates_with_and_without_statistics() {
                 .last_mut()
                 .unwrap()
                 .1
-                .prepare(&format!("EXPLAIN QUERY PLAN {LIST_READY_ROOTS_AFTER_SQL}"))
+                .prepare(&format!(
+                    "EXPLAIN QUERY PLAN {}",
+                    session_store::LIST_READY_ROOTS_AFTER_SQL
+                ))
                 .unwrap()
                 .query_map(params!["a-root", 1_i64], |row| row.get::<_, String>(3))
                 .unwrap()

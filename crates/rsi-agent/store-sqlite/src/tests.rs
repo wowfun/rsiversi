@@ -635,11 +635,11 @@ fn integrity_check_reports_the_actual_bounded_sqlite_failure() {
 }
 
 #[path = "tests/settlement.rs"]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod settlement;
 
 #[path = "tests/selection_work.rs"]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod selection_work;
 
 #[path = "tests/ready_metadata.rs"]

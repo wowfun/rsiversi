@@ -2974,7 +2974,7 @@ pub(super) fn stream_merged_facts(
     connection: &Connection,
     session_id: &SessionId,
     state: &SessionLogState,
-    mut visit: impl FnMut(SessionFact) -> Result<()>,
+    mut visit: impl FnMut(SessionFact, Option<usize>) -> Result<()>,
 ) -> Result<()> {
     let mut log_file: Option<(File, u64)> = None;
     let mut cache = PagedIndexCache::default();
@@ -3036,7 +3036,7 @@ fn decode_streamed_fact_frame(
     raw: &[u8],
     first_seq: u64,
     metas: &[FactEntryMeta],
-    visit: &mut impl FnMut(SessionFact) -> Result<()>,
+    visit: &mut impl FnMut(SessionFact, Option<usize>) -> Result<()>,
 ) -> Result<()> {
     let mut controls = FrameControls::default();
     let mut cursor = 0_usize;
@@ -3087,7 +3087,7 @@ fn decode_streamed_fact_frame(
                 record,
                 acceptance_json,
             )?;
-            visit(fact)?;
+            visit(fact, meta.turn_ord())?;
         }
         Ok(())
     })?;

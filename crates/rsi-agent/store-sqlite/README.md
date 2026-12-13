@@ -24,10 +24,12 @@ the requested sources, validating cold sessions in place with cached statements.
 over syntax-checked non-reference Facts and materializes the bodies used by history.
 The durable index and frame readers check coordinate coverage and record lengths before
 delivering either a projection or a canonical window.
-Header reads and recent-session lists use the stored watermarks. Session validation
-compares control positions and terminal markers with the replayed controls.
-Offline verification replays the Fact records and checks their sequence,
-turn boundaries and derived indexes. A structurally valid edit to unindexed
+Header reads and recent-session lists use the stored watermarks. Turn ordinals
+follow acceptance order, independently of terminal order. Session validation
+checks the open Turn rows in that order, walks Fact metadata for acceptance,
+terminal and command coverage, and matches each terminal control through its
+Fact's Turn ordinal. Offline verification reuses each decoded Fact's checked
+ordinal to verify Turn boundaries and derived indexes in sequence. A structurally valid edit to unindexed
 message text can pass this audit.
 
 Domain reads batch the distinct canonical control positions in one bounded SQL
