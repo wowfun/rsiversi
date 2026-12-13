@@ -12,6 +12,19 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 pub(super) type Result<T> = std::result::Result<T, OmissionKind>;
+const FAST_IMPORT: &[&str] = &[
+    // These imports only construct bare objects. A remote name need not be
+    // checkout-safe on the Windows host that stores the comparison.
+    #[cfg(windows)]
+    "-c",
+    #[cfg(windows)]
+    "core.protectNTFS=false",
+    "-c",
+    "fastimport.unpackLimit=0",
+    "fast-import",
+    "--quiet",
+    "--done",
+];
 const FILE_BYTES: usize = 4 * 1024 * 1024;
 const CAPTURE_BYTES: usize = 128 * 1024 * 1024;
 const INTERVAL_SCRATCH: usize = 512 * 1024 * 1024;
@@ -122,8 +135,14 @@ impl Capture {
         self.excluded.insert(path);
         self.omit(reason);
     }
-    fn known(&self, path: &str) -> bool {
-        !self.excluded.contains(path) && (self.listed_complete || self.files.contains_key(path))
+    fn changes<'a>(&'a self, other: &'a Self) -> impl Iterator<Item = (&'a str, &'a str, u32)> {
+        self.files.iter().filter_map(move |(path, file)| {
+            let changed = match other.files.get(path) {
+                Some(peer) => peer != file,
+                None => other.listed_complete && !other.excluded.contains(path),
+            };
+            changed.then_some((path.as_str(), file.0.as_str(), file.1))
+        })
     }
 }
 #[derive(Default)]
@@ -210,10 +229,6 @@ impl Git {
             environment.push((
                 "GIT_DIR".into(),
                 scratch.join("repository").into_os_string(),
-            ));
-            environment.push((
-                "GIT_INDEX_FILE".into(),
-                scratch.join("index").into_os_string(),
             ));
             environment.push(("HOME".into(), scratch.as_os_str().to_owned()));
         }
@@ -501,13 +516,7 @@ impl Git {
             &["hash-object", "-w", "--stdin"]
         } else {
             batch.input.extend_from_slice(b"done\n");
-            &[
-                "-c",
-                "fastimport.unpackLimit=0",
-                "fast-import",
-                "--quiet",
-                "--done",
-            ]
+            FAST_IMPORT
         };
         let result = self
             .run(
@@ -544,49 +553,42 @@ impl Git {
             }
         }
     }
-    async fn tree(
+    async fn tree<'a>(
         &self,
         scratch: &Scratch,
-        files: &BTreeMap<String, (String, u32)>,
-        included: &BTreeSet<String>,
+        files: impl Iterator<Item = (&'a str, &'a str, u32)>,
         stop: &CancellationToken,
     ) -> Result<String> {
-        self.run(
-            scratch.path(),
-            Some(scratch.path()),
-            &["read-tree", "--empty"],
-            vec![],
-            stop,
-        )
-        .await?;
-        let mut entries = Vec::new();
-        for (path, (oid, mode)) in files {
-            if included.contains(path) {
-                entries.extend_from_slice(format!("{mode:o} {oid}\t{path}\0").as_bytes());
+        use std::io::Write as _;
+        // Read the root tree inside the import, then drop the temporary ref.
+        let mut input = b"commit refs/heads/snapshot\ncommitter Review <review@example.invalid> 0 +0000\ndata 0\n\n".to_vec();
+        for (path, oid, mode) in files {
+            write!(input, "M {mode:o} {oid} \"").expect("Vec write");
+            for byte in path.bytes() {
+                match byte {
+                    b'"' => input.extend_from_slice(b"\\\""),
+                    b'\n' => input.extend_from_slice(b"\\n"),
+                    b'\r' => input.extend_from_slice(b"\\r"),
+                    _ => input.push(byte),
+                }
             }
+            input.extend_from_slice(b"\"\n");
         }
-        if entries.len() > FILE_BYTES {
-            return Err(OmissionKind::Limit);
-        }
-        self.run(
-            scratch.path(),
-            Some(scratch.path()),
-            &["update-index", "-z", "--index-info"],
-            entries,
-            stop,
-        )
-        .await?;
-        object_id(
-            &self
-                .run(
-                    scratch.path(),
-                    Some(scratch.path()),
-                    &["write-tree"],
-                    vec![],
-                    stop,
-                )
-                .await?,
-        )
+        input.extend_from_slice(b"ls \"\"\n\nreset refs/heads/snapshot\n\ndone\n");
+        let output = self
+            .run(
+                scratch.path(),
+                Some(scratch.path()),
+                FAST_IMPORT,
+                input,
+                stop,
+            )
+            .await?;
+        let id = output
+            .strip_prefix(b"040000 tree ")
+            .and_then(|line| line.strip_suffix(b"\t\n"))
+            .ok_or(OmissionKind::Git)?;
+        object_id(id)
     }
     pub async fn compare(
         &self,
@@ -598,20 +600,13 @@ impl Git {
         if stop.is_cancelled() {
             return Err(OmissionKind::Deadline);
         }
-        let included: BTreeSet<_> = before
-            .files
-            .keys()
-            .chain(after.files.keys())
-            .filter(|p| {
-                before.known(p) && after.known(p) && before.files.get(*p) != after.files.get(*p)
-            })
-            .cloned()
-            .collect();
-        if included.is_empty() {
+        let mut old = before.changes(after).peekable();
+        let mut new = after.changes(before).peekable();
+        if old.peek().is_none() && new.peek().is_none() {
             return Ok(None);
         }
-        let old = self.tree(scratch, &before.files, &included, stop).await?;
-        let new = self.tree(scratch, &after.files, &included, stop).await?;
+        let old = self.tree(scratch, old, stop).await?;
+        let new = self.tree(scratch, new, stop).await?;
         let bytes = self
             .run(
                 scratch.path(),
@@ -864,6 +859,33 @@ mod batch_tests {
         assert_eq!(large.input.as_ptr(), address);
         assert_eq!(large.input.len(), rsi_process::MAXIMUM_PROCESS_STDIN_BYTES);
         assert!(large.needs_flush(0));
+    }
+
+    #[test]
+    fn changes_distinguish_mode_changes_absence_and_incomplete_inventory() {
+        let mut current = Capture::default();
+        for path in ["excluded", "mode", "new", "same"] {
+            current
+                .files
+                .insert(path.to_owned(), ("oid".into(), 0o100_755));
+        }
+        let mut peer = Capture::default();
+        peer.files.insert("mode".into(), ("oid".into(), 0o100_644));
+        peer.files.insert("same".into(), ("oid".into(), 0o100_755));
+        peer.excluded.insert("excluded".into());
+        assert_eq!(
+            current.changes(&peer).collect::<Vec<_>>(),
+            [("mode", "oid", 0o100_755)]
+        );
+        assert_eq!(
+            peer.changes(&current).collect::<Vec<_>>(),
+            [("mode", "oid", 0o100_644)]
+        );
+        peer.listed_complete = true;
+        assert_eq!(
+            current.changes(&peer).collect::<Vec<_>>(),
+            [("mode", "oid", 0o100_755), ("new", "oid", 0o100_755)]
+        );
     }
 
     #[test]
@@ -1305,6 +1327,31 @@ mod windows_tests {
         assert!(patch.contains("-before"), "unexpected patch:\n{patch}");
         assert!(patch.contains("+after"), "unexpected patch:\n{patch}");
 
+        // A Linux target can supply a valid path that has no NTFS spelling.
+        let name = "路径/ \"script\"\n\ndeleteall\ndone";
+        let empty = Capture {
+            listed_complete: true,
+            ..Capture::default()
+        };
+        let mut remote = Capture {
+            listed_complete: true,
+            ..Capture::default()
+        };
+        remote
+            .files
+            .insert(name.to_owned(), before.files["hello.txt"].clone());
+        let foreign = git
+            .compare(&scratch, &empty, &remote, &stop)
+            .await
+            .unwrap()
+            .expect("compare remote filename");
+        assert_eq!(foreign.files[0].path, name);
+        assert!(
+            git.diff(&scratch, &foreign, &foreign.files[0], &stop)
+                .await
+                .unwrap()
+                .contains("+before")
+        );
         drop((comparison, before, after, scratch, git));
         tasks.close();
         tasks.wait().await;

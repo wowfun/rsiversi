@@ -30,9 +30,9 @@ their omission reason. The source is a bounded
 repo bundle of validated relative names, versioned bytes and executable flags.
 No target Git objects, refs, config or index are imported into Local scratch. Existing dirty bytes are part of the baseline. Git executes only through
 Process and Sandbox with a fixed environment, disabled hooks/config helpers and no
-external filters. Listing reads the user's index; snapshots write a separate private
-index and object database. No user index, refs, objects or worktree writes are
-performed. On Unix and remote targets, Git inventory uses the ReadOnly source-reader
+external filters. Listing reads the user's index. Snapshot objects exist
+only in a private bare repository. No user index, refs, objects or worktree
+writes are performed. On Unix and remote targets, Git inventory uses the ReadOnly source-reader
 view so repository ancestors remain visible; on native Windows, local inventory uses
 ReadOnly pipe confinement (`WindowsAclReadOnly`), which keeps repository ancestors
 readable without mounting a private `/tmp` view. Files reads use the same lease's generation-bound,
@@ -98,6 +98,18 @@ every excluded file under its omission reason. Private blob marks never name
 worktree paths or refs; no user filters or index writes are involved. Repository
 ignore files apply to listing; ambient global Git configuration is intentionally
 excluded from the fixed execution environment.
+
+The comparison selects a path from one capture when the other side has a
+different blob or mode, or confirms absence. An excluded or unlisted path in
+a partial inventory does not establish absence. With no changes there is no
+tree work. Otherwise each side writes a single fast-import stream of quoted
+names, modes and object IDs. It reads the root tree ID and resets its private
+branch in that stream. No working index, checkout or branch survives. The
+short-lived store contains Git's tree and commit objects until scratch removal.
+On Windows only this bare tree import accepts names outside NTFS checkout
+rules so that e.g. a Linux SSH filename containing quotes is preserved. No
+source command, checkout policy or filesystem open uses this setting. A
+failed tree import is a Git omission, never proof of a clean workspace.
 
 Each retained comparison keeps the last patch returned by Git (at most
 4 MiB), keyed by the file's position in the immutable comparison. Authorized

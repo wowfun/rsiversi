@@ -266,11 +266,24 @@ async fn scenario(native: bool) {
         .await
         .unwrap();
     assert!(after.omissions.is_empty(), "{:?}", after.omissions);
+    let before_trees = process_calls.load(std::sync::atomic::Ordering::Relaxed);
     let comparison = git
         .compare(&scratch, &before, &after, &stop)
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(
+        process_calls.load(std::sync::atomic::Ordering::Relaxed) - before_trees,
+        3,
+        "two private tree streams and one diff"
+    );
+    assert!(!scratch.path().join("index").exists());
+    assert!(
+        !scratch
+            .path()
+            .join("repository/refs/heads/snapshot")
+            .exists()
+    );
     assert_eq!(comparison.files.len(), 4, "{:?}", comparison.files);
     let file = comparison
         .files
@@ -381,6 +394,28 @@ async fn scenario(native: bool) {
             .map(|f| f.path.as_str())
             .collect::<Vec<_>>(),
         ["large.txt", "z1", "z2", "z3"]
+    );
+    // A filename cannot start another fast-import command.
+    let nested = workspace.join("目录");
+    std::fs::create_dir(&nested).unwrap();
+    let hostile = " \"q\"\r\n\ndeleteall\ndone\n";
+    std::fs::write(nested.join(hostile), "new\n").unwrap();
+    let unusual = git
+        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .await
+        .unwrap();
+    let current = git
+        .compare(&scratch, &boundary, &unusual, &stop)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.files.len(), 1);
+    assert_eq!(current.files[0].path, format!("目录/{hostile}"));
+    assert!(
+        git.diff(&scratch, &current, &current.files[0], &stop)
+            .await
+            .unwrap()
+            .contains("+new\n")
     );
     let cancelled = CancellationToken::new();
     cancelled.cancel();
