@@ -1,5 +1,6 @@
 use super::*;
-use rsi_agent_session_protocol::{EffectId, TurnId};
+use rsi_agent_session_protocol::{EffectId, SessionFactBody, TurnId};
+use rsi_conversation::FactField;
 use rsi_tools_protocol::{ToolResult, ToolResultIdentity};
 use serde_json::json;
 fn facts() -> (Entry, SessionFact, SessionFact) {

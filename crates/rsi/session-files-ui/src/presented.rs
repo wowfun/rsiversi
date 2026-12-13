@@ -3,12 +3,13 @@ use crate::{
     browser::{Operation, Request},
 };
 use futures_util::future::BoxFuture;
-use rsi_agent_session_protocol::{SessionFact, SessionFactBody};
+use rsi_agent_session_protocol::SessionFact;
 use rsi_client::SessionControllerContract;
-use rsi_conversation::{BlockIdentity, FactField, SourceRef, ToolValuePath};
+use rsi_conversation::{SourceRef, ToolValuePath};
 use rsi_files_protocol::RelativePath;
 use rsi_files_tools::{MAXIMUM_PRESENTED_FILES_BYTES, PresentedFilesV1};
 use rsi_meta::Context;
+use rsi_session_protocol::RecordedToolRead;
 use rsi_ui::{
     ActionInput, ActionTarget, BlockInput, BlockRenderer, Result, SurfaceRenderer, UiAction,
     UiElement, UiError, UiModel, UiView,
@@ -80,17 +81,11 @@ pub(crate) struct Entry {
     pub index: usize,
 }
 impl Entry {
-    pub(crate) fn validate(&self) -> Result<()> {
-        if self.intent.field != FactField::ToolArguments
-            || self.result.field != FactField::ToolValue
-            || self.intent.seq == 0
-            || self.intent.seq >= self.result.seq
-            || self.result.seq == u64::MAX
-            || self.index >= 8
-        {
-            return Err(unavailable());
+    pub(crate) fn tool(&self) -> RecordedToolRead {
+        RecordedToolRead {
+            intent: self.intent,
+            result: self.result,
         }
-        Ok(())
     }
 }
 fn unavailable() -> UiError {
@@ -102,26 +97,11 @@ pub(crate) fn resolve(
     intents: &[SessionFact],
     results: &[SessionFact],
 ) -> Result<RelativePath> {
-    entry.validate()?;
-    let [intent] = intents else {
-        return Err(unavailable());
-    };
-    let [result] = results else {
-        return Err(unavailable());
-    };
-    if intent.seq() != entry.intent.seq || result.seq() != entry.result.seq {
-        return Err(unavailable());
-    }
-    if !matches!(intent.body(), SessionFactBody::ToolIntent { name, .. } if name == "present") {
-        return Err(unavailable());
-    }
-    let SessionFactBody::ToolResult { result: value, .. } = result.body() else {
-        return Err(unavailable());
-    };
-    if value.is_error
-        || BlockIdentity::tool(intent).map(BlockIdentity::key)
-            != BlockIdentity::tool(result).map(BlockIdentity::key)
-    {
+    let (name, _, value) = entry
+        .tool()
+        .resolve(intents, results)
+        .map_err(|_| unavailable())?;
+    if name != "present" || value.is_error {
         return Err(unavailable());
     }
     let files = PresentedFilesV1::decode(value.value.get("presented").ok_or_else(unavailable)?)
@@ -158,7 +138,6 @@ impl BlockRenderer for Renderer {
             result,
             index: 0,
         };
-        entry.validate()?;
         Ok(Some(Arc::new(Card(entry))))
     }
 }
@@ -265,7 +244,6 @@ impl Open {
             return Err(unavailable());
         }
         let entry: Entry = serde_json::from_value(input.value).map_err(|_| unavailable())?;
-        entry.validate()?;
         let revision = browser
             .state
             .lock()
@@ -286,7 +264,9 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsi_agent_session_protocol::SessionFactBody;
     use rsi_agent_session_protocol::{EffectId, TurnId};
+    use rsi_conversation::FactField;
     use rsi_tools_protocol::{ToolResult, ToolResultIdentity};
     use serde_json::json;
     fn identity(owner: &str, invoke: &str, call: &str, digest: char) -> ToolResultIdentity {
@@ -463,6 +443,6 @@ mod tests {
         assert!(resolve(&entry, &[], &[valid]).is_err());
         let mut invalid = entry;
         invalid.result.seq = u64::MAX;
-        assert!(invalid.validate().is_err());
+        assert!(invalid.tool().cursors().is_err());
     }
 }

@@ -1,12 +1,10 @@
 use super::{Result, SessionError, SessionId, SessionStore, map_store_error};
 use rsi_agent_composition_protocol::ToolOutputCatalog;
-use rsi_agent_session_protocol::{
-    AgentControlRecordBody, MAXIMUM_FACTS_PER_READ, SessionFact, SessionFactBody,
-};
+use rsi_agent_session_protocol::{AgentControlRecordBody, MAXIMUM_FACTS_PER_READ};
 use rsi_agent_store_protocol::{
     MAXIMUM_STORE_CONTROL_PAGE_BYTES, MAXIMUM_STORE_FACT_PAGE_BYTES, StoreControlPage,
 };
-use rsi_conversation::{FactField, FieldWindow};
+use rsi_conversation::FieldWindow;
 use rsi_session_protocol::{RecordedToolContract, RecordedToolRead, RecordedToolResult};
 use rsi_tools_protocol::{ToolOutputDeclaration, ToolResult};
 
@@ -19,18 +17,11 @@ pub(super) async fn read(
     session: &SessionId,
     entry: RecordedToolRead,
 ) -> Result<RecordedToolResult> {
-    if entry.intent.field != FactField::ToolArguments
-        || entry.result.field != FactField::ToolValue
-        || entry.intent.seq == 0
-        || entry.intent.seq >= entry.result.seq
-        || entry.result.seq == u64::MAX
-    {
-        return Err(unavailable());
-    }
+    let (intent_before, result_before) = entry.cursors()?;
     let fact = |seq| store.read_facts_before(session, seq, 1, MAXIMUM_STORE_FACT_PAGE_BYTES);
-    let intent = fact(entry.intent.seq + 1).await.map_err(map_store_error)?;
-    let page = fact(entry.result.seq + 1).await.map_err(map_store_error)?;
-    let (name, result) = resolve(&entry, &intent.facts, &page.facts)?;
+    let intent = fact(intent_before).await.map_err(map_store_error)?;
+    let page = fact(result_before).await.map_err(map_store_error)?;
+    let (name, _, result) = entry.resolve(&intent.facts, &page.facts)?;
     let contract = if result.is_error {
         RecordedToolContract::Error
     } else {
@@ -50,43 +41,6 @@ pub(super) async fn read(
         }
     };
     Ok(preview(contract, result))
-}
-
-fn resolve<'a>(
-    entry: &RecordedToolRead,
-    intent: &'a [SessionFact],
-    result: &'a [SessionFact],
-) -> Result<(&'a str, &'a ToolResult)> {
-    let ([intent], [result]) = (intent, result) else {
-        return Err(unavailable());
-    };
-    let SessionFactBody::ToolIntent {
-        name,
-        turn_id,
-        effect_id,
-        identity,
-        ..
-    } = intent.body()
-    else {
-        return Err(unavailable());
-    };
-    let SessionFactBody::ToolResult {
-        turn_id: turn,
-        effect_id: effect,
-        identity: owner,
-        result: value,
-        ..
-    } = result.body()
-    else {
-        return Err(unavailable());
-    };
-    if intent.seq() != entry.intent.seq
-        || result.seq() != entry.result.seq
-        || (turn_id, effect_id, identity) != (turn, effect, owner)
-    {
-        return Err(unavailable());
-    }
-    Ok((name, value))
 }
 
 fn preview(contract: RecordedToolContract, result: &ToolResult) -> RecordedToolResult {
@@ -195,7 +149,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsi_conversation::SourceRef;
+    use rsi_agent_session_protocol::{SessionFact, SessionFactBody};
+    use rsi_conversation::{FactField, SourceRef};
     use rsi_tools_protocol::{ToolOutputDeclaration, ToolResult};
     use serde_json::json;
 
@@ -400,7 +355,9 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                resolve(&entry, std::slice::from_ref(&intent), &[result]).is_ok(),
+                entry
+                    .resolve(std::slice::from_ref(&intent), &[result])
+                    .is_ok(),
                 valid
             );
         }

@@ -191,17 +191,16 @@ impl Browser {
             }
             Operation::Open { path, kind } => (path, kind),
             Operation::Presented { entry } => {
-                entry.validate()?;
+                if entry.index >= 8 {
+                    return Err(UiError::Invalid("Invalid presented file index".into()));
+                }
                 let session = self.controller.session_handle();
-                let intent = session
-                    .history_before(entry.intent.seq.checked_add(1), 1)
+                let (intent, result) = entry
+                    .tool()
+                    .facts(session.as_ref())
                     .await
                     .map_err(|error| UiError::Action(error.to_string()))?;
-                let result = session
-                    .history_before(entry.result.seq.checked_add(1), 1)
-                    .await
-                    .map_err(|error| UiError::Action(error.to_string()))?;
-                let path = crate::presented::resolve(&entry, &intent.facts, &result.facts)?;
+                let path = crate::presented::resolve(&entry, &intent, &result)?;
                 (path, FileKind::File)
             }
             Operation::Page { offset, hex } => {

@@ -3,9 +3,9 @@ use super::{
     Result, Serialize, SourceRef, SurfaceRenderer, UiAction, UiElement, UiError, UiView,
     controller,
 };
-use rsi_agent_session_protocol::{SessionFact, SessionFactBody};
-use rsi_conversation::{BlockIdentity, FactField};
+use rsi_agent_session_protocol::SessionFact;
 use rsi_retrieval_protocol::{RetrievalOperation, RetrievalResult};
+use rsi_session_protocol::RecordedToolRead;
 use rsi_ui::UiModel;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -20,18 +20,11 @@ fn unavailable() -> UiError {
     UiError::Invalid("This recorded web source is unavailable".into())
 }
 impl Entry {
-    fn validate(&self) -> Result<()> {
-        if self.intent.field != FactField::ToolArguments
-            || self.result.field != FactField::ToolValue
-            || self.intent.seq == 0
-            || self.intent.seq >= self.result.seq
-            || self.result.seq == u64::MAX
-            || self.index >= 10
-            || self.offset > rsi_retrieval_protocol::MAX_TEXT
-        {
-            return Err(unavailable());
+    fn tool(&self) -> RecordedToolRead {
+        RecordedToolRead {
+            intent: self.intent,
+            result: self.result,
         }
-        Ok(())
     }
 }
 fn resolve(
@@ -39,33 +32,17 @@ fn resolve(
     intents: &[SessionFact],
     results: &[SessionFact],
 ) -> Result<RetrievalResult> {
-    entry.validate()?;
-    let ([intent], [result]) = (intents, results) else {
-        return Err(unavailable());
-    };
-    if intent.seq() != entry.intent.seq
-        || result.seq() != entry.result.seq
-        || BlockIdentity::tool(intent).map(BlockIdentity::key)
-            != BlockIdentity::tool(result).map(BlockIdentity::key)
-    {
-        return Err(unavailable());
-    }
-    let SessionFactBody::ToolIntent {
-        name, arguments, ..
-    } = intent.body()
-    else {
-        return Err(unavailable());
-    };
-    let SessionFactBody::ToolResult { result, .. } = result.body() else {
-        return Err(unavailable());
-    };
+    let (name, arguments, result) = entry
+        .tool()
+        .resolve(intents, results)
+        .map_err(|_| unavailable())?;
     if result.is_error {
         return Err(unavailable());
     }
     let value: RetrievalResult =
-        serde_json::from_value(result.value.clone()).map_err(|_| unavailable())?;
+        RetrievalResult::deserialize(&result.value).map_err(|_| unavailable())?;
     value.validate().map_err(|_| unavailable())?;
-    let field = match (name.as_str(), value.operation) {
+    let field = match (name, value.operation) {
         ("web_fetch", RetrievalOperation::Fetch) => "url",
         ("web_search", RetrievalOperation::Search) => "query",
         _ => return Err(unavailable()),
@@ -76,23 +53,16 @@ fn resolve(
     Ok(value)
 }
 async fn recorded(target: &Context, entry: &Entry) -> Result<RetrievalResult> {
-    entry.validate()?;
-    let controller = controller(target)?;
-    let session = target
-        .lookup_local::<rsi_session_protocol::SessionContract>()
-        .ok_or(UiError::Retired)?
-        .attach(controller.session_id())
+    if entry.index >= 10 || entry.offset > rsi_retrieval_protocol::MAX_TEXT {
+        return Err(unavailable());
+    }
+    let session = controller(target)?.session_handle();
+    let (intent, result) = entry
+        .tool()
+        .facts(session.as_ref())
         .await
         .map_err(|error| UiError::Action(error.to_string()))?;
-    let intent = session
-        .history_before(entry.intent.seq.checked_add(1), 1)
-        .await
-        .map_err(|error| UiError::Action(error.to_string()))?;
-    let result = session
-        .history_before(entry.result.seq.checked_add(1), 1)
-        .await
-        .map_err(|error| UiError::Action(error.to_string()))?;
-    resolve(entry, &intent.facts, &result.facts)
+    resolve(entry, &intent, &result)
 }
 #[derive(Debug)]
 pub(super) struct Renderer;
@@ -123,7 +93,6 @@ impl BlockRenderer for Renderer {
             index: 0,
             offset: 0,
         };
-        entry.validate()?;
         Ok(Some(Arc::new(Card(entry))))
     }
 }
@@ -240,7 +209,6 @@ impl UiAction for Read {
                 return Err(unavailable());
             }
             let entry: Entry = serde_json::from_value(input.value).map_err(|_| unavailable())?;
-            entry.validate()?;
             let result = tokio::select! {biased;
                 ()=target.cancelled()=>return Err(UiError::Retired),
                 ()=target.view_closed()=>return Err(UiError::Retired),

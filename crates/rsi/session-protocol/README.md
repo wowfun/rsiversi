@@ -70,7 +70,10 @@ local Facts remain. Filtering every row still advances that cursor.
 
 One finite `SessionHandle::recorded_tool` read pairs the exact Tool argument and result
 source coordinates in one attached Session. Turn, effect and retained identity
-must agree. The initial generation covers its own append. Later generation
+must agree. Read-only consumers use the same coordinate check before
+fetching the pair and the same typed identity comparison when joining it.
+A matching pair conveys no permission to access the underlying workspace
+or retrieve a URL. The initial generation covers its own append. Later generation
 publications govern subsequent intents, carrying unchanged declarations
 forward. A successful value is interpreted only against its declaration at
 the intent. Opaque results, unavailable declarations, mismatches and Tool

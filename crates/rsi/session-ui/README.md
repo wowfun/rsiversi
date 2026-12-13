@@ -108,13 +108,14 @@ Its `SessionTargetClient` retains this binding's trusted origin and permits only
 the controller's Session. Portable presentation children consume this explicit
 facet; neither the UI source nor a presentation identity selects a global API.
 `web_fetch` and `web_search` additionally contribute a recorded-source card.
-It checks the exact intent/result sequences and full Tool identity, the request
-and result operation, and the bounded retrieval DTO. Previews and text paging
+It uses the [Session pair](../session-protocol/README.md) and checks the
+request, result operation and bounded retrieval DTO. Previews and text paging
 read only those durable Facts. Neither model content nor a card can initiate
 network retrieval; URLs remain plain attributed text for explicit user use.
 
-Completed Tool details read the [recorded Session result](../session-protocol/README.md)
-through the controller's existing Session handle. Contract fields and bounded JSON previews render as literal data.
+Tool output references, recorded sources and completed Tool details use the
+controller's existing Session handle. Contract fields and bounded JSON previews
+render as literal data.
 
 Exported Session UI children bind their Session service to the actual API origin
 before controller activation. Source consumers also receive a server-only bound

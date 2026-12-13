@@ -150,15 +150,8 @@ impl UiAction for ReadReferences {
                 return Err(UiError::Invalid("invalid output reference page".into()));
             }
             let read = async {
-                let controller = controller(target.context())?;
-                let session = target
-                    .context()
-                    .lookup_local::<rsi_session_protocol::SessionContract>()
-                    .ok_or(UiError::Retired)?
-                    .attach(controller.session_id())
-                    .await
-                    .map_err(|e| UiError::Action(e.to_string()))?;
-                let page = session
+                let page = controller(target.context())?
+                    .session_handle()
                     .history_before(Some(request.source.seq + 1), 1)
                     .await
                     .map_err(|e| UiError::Action(e.to_string()))?;

@@ -2,8 +2,8 @@
 
 Successful `present` Tool blocks also expose recorded file cards. Their actions
 contain only intent/result sequence coordinates and a file index. The renderer
-reads durable Facts and validates the exact Tool identity and result format;
-opening then uses the current human Files binding. File declarations preserve
+uses the [Session pair](../session-protocol/README.md), then checks the
+presenting Tool and declaration format. Opening uses the current human Files binding. File declarations preserve
 paths and descriptions, not historical bytes or Tool execution authority.
 
 An ordinary UI contribution supplies a workspace browser over Session Files.
