@@ -1267,6 +1267,10 @@ async fn privileged_application_uses_actual_turn_mode_and_keeps_independent_appr
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn executor_persists_intent_and_start_before_model_and_tool_io() {
+    use SessionFactBody::{
+        ModelIntent, ModelStarted, ToolIntent, ToolResult, ToolStarted, TurnTerminal,
+    };
+
     let stack = BaseStack::activate().await;
     let tool_calls = Arc::new(AtomicUsize::new(0));
     let tools = Arc::clone(&stack.tool_registrar);
@@ -1312,38 +1316,29 @@ async fn executor_persists_intent_and_start_before_model_and_tool_io() {
         .read_facts(&submitted.session_id, 0, 64, FACT_PAGE_BYTES)
         .await
         .unwrap();
-    let kinds = page
-        .facts
-        .iter()
-        .map(|fact| fact_kind(fact.body()))
-        .collect::<Vec<_>>();
     assert!(page.facts.iter().any(|fact| matches!(
         fact.body(),
-        SessionFactBody::ToolIntent {
+        ToolIntent {
             approval: Some(approval),
             ..
         } if approval.decision == ApprovalDecision::AllowOnce
     )));
     assert!(page.facts.iter().any(|fact| matches!(
         fact.body(),
-        SessionFactBody::ToolResult { result, .. } if result.enforcement.len() == 1
+        ToolResult { result, .. } if result.enforcement.len() == 1
     )));
-    assert!(
-        kinds
-            .windows(2)
-            .any(|pair| pair == ["model_intent", "model_started"])
-    );
-    assert!(
-        kinds
-            .windows(2)
-            .any(|pair| pair == ["tool_intent", "tool_started"])
-    );
-    assert!(
-        kinds
-            .windows(2)
-            .any(|pair| pair == ["tool_started", "tool_result"])
-    );
-    assert_eq!(kinds.last(), Some(&"terminal"));
+    let adjacent = || {
+        page.facts
+            .array_windows()
+            .map(|[a, b]| (a.body(), b.body()))
+    };
+    assert!(adjacent().any(|pair| matches!(pair, (ModelIntent { .. }, ModelStarted { .. }))));
+    assert!(adjacent().any(|pair| matches!(pair, (ToolIntent { .. }, ToolStarted { .. }))));
+    assert!(adjacent().any(|pair| matches!(pair, (ToolStarted { .. }, ToolResult { .. }))));
+    assert!(matches!(
+        page.facts.last().unwrap().body(),
+        TurnTerminal { .. }
+    ));
     {
         let requests = fixture.requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
@@ -2123,16 +2118,16 @@ async fn model_tool_loop_keeps_independent_attempt_settlements() {
         .read_facts(&submitted.session_id, 0, 64, FACT_PAGE_BYTES)
         .await
         .unwrap();
-    let kinds = page
-        .facts
-        .iter()
-        .map(|fact| fact_kind(fact.body()))
-        .collect::<Vec<_>>();
-    assert!(kinds.ends_with(&["step_ended", "terminal"]));
+    let [end, terminal] = page.facts.last_chunk().unwrap();
+    assert!(matches!(end.body(), SessionFactBody::StepEnded { .. }));
+    assert!(matches!(
+        terminal.body(),
+        SessionFactBody::TurnTerminal { .. }
+    ));
     assert_eq!(
-        kinds
+        page.facts
             .iter()
-            .filter(|kind| **kind == "model_attempt_settled")
+            .filter(|fact| matches!(fact.body(), SessionFactBody::ModelAttemptSettled { .. }))
             .count(),
         2
     );
@@ -2331,37 +2326,6 @@ async fn successful_tool_result_retires_the_retained_identity_after_terminal_dur
     drop(tool_lease);
     drop(tools);
     stack.dispose(language_fiber, executor_fiber).await;
-}
-
-fn fact_kind(body: &SessionFactBody) -> &'static str {
-    match body {
-        SessionFactBody::TurnAccepted { .. } => "accepted",
-        SessionFactBody::MessageTurnAccepted { .. } => "message_accepted",
-        SessionFactBody::StepStarted { .. } => "step_started",
-        SessionFactBody::InputMessageClaimed { .. } => "input_message_claimed",
-        SessionFactBody::ToolContextsClaimed { .. } => "tool_contexts_claimed",
-        SessionFactBody::StepEnded { .. } => "step_ended",
-        SessionFactBody::WorkspaceTouched { .. } => "workspace_touched",
-        SessionFactBody::ImageRequested { .. } => "image_requested",
-        SessionFactBody::ModelIntent { .. } => "model_intent",
-        SessionFactBody::ModelStarted { .. } => "model_started",
-        SessionFactBody::ModelAttemptSettled { .. } => "model_attempt_settled",
-        SessionFactBody::ImageIntent { .. } => "image_intent",
-        SessionFactBody::ImageStarted { .. } => "image_started",
-        SessionFactBody::ImageOutput { .. } => "image_output",
-        SessionFactBody::ToolIntent { .. } => "tool_intent",
-        SessionFactBody::ToolRejected { .. } => "tool_rejected",
-        SessionFactBody::ToolStarted { .. } => "tool_started",
-        SessionFactBody::ToolResult { .. } => "tool_result",
-        SessionFactBody::TurnTerminal { .. } => "terminal",
-        SessionFactBody::CancelRequested { .. } => "cancel",
-        SessionFactBody::ToolCallsSuperseded { .. } => "tool_calls_superseded",
-        SessionFactBody::StepPrepared { .. } => "step_tools_selected",
-        SessionFactBody::ManualCompaction { .. } => "manual_compaction",
-        SessionFactBody::ContextCompactionInstalled { .. } => "context_compaction_installed",
-        SessionFactBody::PluginContextCompacted { .. } => "plugin_context_compacted",
-        SessionFactBody::StepInputsPrepared { .. } => "step_inputs_prepared",
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

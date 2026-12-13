@@ -45,6 +45,8 @@ Instruction-update tests preserve unchanged guidance across a checkpoint,
 replace and explicitly clear it, and prevent inheritance across Step boundaries.
 The executor proves repeated model/Tool rounds publish the text once while
 retaining each round's explicit Tool capture; retries use the admitted assembly.
+The end-to-end Tool scenarios check adjacent intent and start Facts before
+I/O, separate settlements for each model attempt and the terminal sequence.
 Workflow settlement tests drive the production observation loop and terminal
 cleanup, including runtime retirement with a still-pending Program result.
 Paused-clock tests bound both queued and admitted observation commands, preserve

@@ -211,6 +211,6 @@ async fn registering_current_preferences_keeps_inherited_fields_out_of_storage()
         .root()
         .lookup_local::<rsi_settings_protocol::SettingsProviderContract>()
         .unwrap();
-    assert_eq!(provider.load().await.unwrap()[NAMESPACE], sparse);
+    assert_eq!(*provider.load().await.unwrap()[NAMESPACE], sparse);
     assert!(runtime.shutdown().await.is_clean());
 }
