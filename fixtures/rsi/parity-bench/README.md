@@ -251,15 +251,19 @@ Chromium startup through creation of the same blank page. The report compares it
 median to one fiftieth of each reference milestone. Operating-system file caches
 are shared across runs.
 
-Use `--browser-operations` with the same release inputs to count calls made
-in the top-level workbench document during that workflow. Each milestone
-reports its own interval. The first interval covers the final authenticated
-document from initialization. A launcher document replaced during navigation,
-workers, frames and Host processes are outside these counters. The report
-keeps individual platform API counts and records unavailable APIs as null.
-These instrumented runs have no elapsed-time acceptance result.
+Use `--browser-operations` with the same release inputs to count browser
+API calls between milestones. The first interval begins at initialization
+of the authenticated workbench. Each diagnostic read resets the current
+main document and samples its live child frames and dedicated workers
+separately. Reports contain counts only, without URLs, arguments or results.
+Unavailable APIs are null. A child that cannot be sampled is `unknown`.
+Each realm checks one known call per available JSON, text, URI and Base64
+operation before counting application calls. Other API counts are observations
+only. No instrumented run contributes an elapsed-time acceptance result.
 
-Instrumented workloads report observed top-document API calls as diagnostics.
+Browser coverage remains partial. Replaced documents, detached frames,
+dedicated worker startup before attachment, terminated workers, shared and
+service workers, runtime internals and Host operations remain unknown.
 Formal lifecycle counts include the Host, frames, workers and native operations.
 Only `lifecycle_totals` from complete instrumentation enter the formal grid.
 A missing cell is `unknown` and fails the ceremony gate. Raw browser API observations alone cannot establish a lifecycle total.
@@ -271,7 +275,7 @@ products. Each product runs an identical workspace-staged PTY emitter inside its
 live interactive shell so OS shell prompts do not skew the rendered viewport.
 Both `1 MiB` and `5 MiB` sub-modes are independently gated against the 10×
 feature target (five timed samples after warm-up) and must produce identical
-final visible screen lines across both products. A separate pass records top-document API calls. After receiving `"quit"` (outside all timed bursts),
+final visible screen lines across both products. A separate pass records browser API calls. After receiving `"quit"` (outside all timed bursts),
 the staged PTY emitter writes `driver-timings.json` with per-sample in-driver
 `stdout.write` durations (`WriteConsoleW` on Windows ConPTY or `write(1)` on
 POSIX PTY), which `terminal_throughput.py` surfaces under `diagnostics`

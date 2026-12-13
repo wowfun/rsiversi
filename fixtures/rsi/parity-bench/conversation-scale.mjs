@@ -21,7 +21,7 @@ import {
   launchShell,
   seedReferenceCorpus,
 } from './shell-process.mjs';
-import { instrumentBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 import { matchesStreamContent } from './stream-content.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 
@@ -535,10 +535,8 @@ default = "low"
       locale: 'en',
       viewport: { width: 1440, height: 900 },
     });
-    if (ceremonyOnly) {
-      await context.addInitScript(instrumentBrowserOperations, true);
-    }
     const page = await context.newPage();
+    if (ceremonyOnly) await observeBrowserOperations(page);
     page.setDefaultTimeout(120_000);
 
     await connectWithLocalLaunch(page, service.launchUrl);
@@ -954,10 +952,8 @@ async function runReference(corpus, streamPayloads) {
       locale: 'en',
       viewport: { width: 1440, height: 900 },
     });
-    if (ceremonyOnly) {
-      await context.addInitScript(instrumentBrowserOperations, true);
-    }
     const page = await context.newPage();
+    if (ceremonyOnly) await observeBrowserOperations(page);
     page.setDefaultTimeout(120_000);
 
     await page.goto(link, { waitUntil: 'domcontentloaded' });

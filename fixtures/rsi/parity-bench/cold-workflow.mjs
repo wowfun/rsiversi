@@ -10,7 +10,7 @@ import { startService, waitUntil } from '../web-product/service.mjs';
 import { liveTurnTerminal } from '../web-product/evidence.mjs';
 import { chooseConversationAction, launchBrowserOptions, readSessionHistory, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
-import { instrumentBrowserOperations } from './browser-operations.mjs';
+import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
 import { browserPid, pageHeapBytes, workbenchPageOptions } from './browser-memory.mjs';
@@ -23,17 +23,13 @@ const times = {};
 const operations = process.argv.includes('--browser-operations') ? {} : null;
 const measuringMemory = process.argv.includes('--active-web-memory');
 let memory;
-let probe;
 let service, provider, shell, browser, page, session, workspace, started;
 let phase = 'preparation';
 
 async function openBrowser(ticket) {
   browser = await chromium.launch(launchBrowserOptions());
   page = await browser.newPage(workbenchPageOptions);
-  if (operations && phase === 'auth') {
-    await page.addInitScript(instrumentBrowserOperations);
-    probe = await page.context().newCDPSession(page);
-  }
+  if (operations && phase === 'auth') await observeBrowserOperations(page);
   await page.goto(ticket, {waitUntil:'domcontentloaded'}).catch(e => { throw Error('Workbench navigation failed (' + e.name + ')'); });
   if (native) {
     await waitForWorkbench(page);
@@ -78,12 +74,8 @@ async function submit(text) {
 async function mark(stage) {
   if (!operations) {
     times[stage] = performance.now() - started;
-  } else if (probe) {
-    const {result, exceptionDetails} = await probe.send('Runtime.evaluate', {
-      expression: 'window.__rsiBenchmarkReadCalls()', returnByValue:true,
-    });
-    assert(!exceptionDetails && result.value, 'browser operation counters must be available');
-    operations[stage] = result.value;
+  } else if (stage !== 'launch_link') {
+    operations[stage] = await readBrowserCalls(page);
   }
 }
 const launchReference = () => launchShell({ product, home, reference,

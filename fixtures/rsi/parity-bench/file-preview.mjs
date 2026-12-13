@@ -19,7 +19,7 @@ import {
 } from '../web-product/workbench-browser.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
-import { instrumentBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const { strToU8, zipSync, zlibSync } = createRequire(new URL('../../../apps/web/package.json', import.meta.url))('fflate');
@@ -1317,10 +1317,8 @@ try {
     locale: 'en',
     viewport: { width: 1440, height: 900 },
   });
-  if (ceremonyOnly) {
-    await context.addInitScript(instrumentBrowserOperations, true);
-  }
   const page = await context.newPage();
+  if (ceremonyOnly) await observeBrowserOperations(page);
   page.setDefaultTimeout(45_000);
   const evidence = product === 'native' ? await runNative(page) : await runReference(page);
   await writeFile(

@@ -1,8 +1,6 @@
-/** Installed in the measured document before its application scripts run. */
-export function instrumentBrowserOperations(includeTransportCalls = false) {
-  if (window !== window.top) return;
+function instrumentBrowserOperations() {
   const calls = {};
-  function count(owner, method, name) {
+  function count(owner, method, name = method) {
     const original = owner?.[method];
     if (typeof original !== 'function') {
       calls[name] = null;
@@ -19,24 +17,53 @@ export function instrumentBrowserOperations(includeTransportCalls = false) {
   count(TextEncoder.prototype, 'encode', 'TextEncoder.encode');
   count(TextEncoder.prototype, 'encodeInto', 'TextEncoder.encodeInto');
   count(TextDecoder.prototype, 'decode', 'TextDecoder.decode');
+  for (const name of ['atob', 'btoa', 'encodeURI', 'decodeURI', 'encodeURIComponent', 'decodeURIComponent']) {
+    count(globalThis, name);
+  }
+
+  const text = JSON.parse(JSON.stringify('界'));
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(text);
+  encoder.encodeInto?.(text, bytes);
+  new TextDecoder().decode(bytes);
+  decodeURI(encodeURI(text));
+  decodeURIComponent(encodeURIComponent(text));
+  atob(btoa('x'));
+  for (const name of Object.keys(calls)) {
+    if (calls[name] === null) continue;
+    if (calls[name] !== 1) throw Error('Browser probe calibration failed for ' + name);
+    calls[name] = 0;
+  }
+
   count(globalThis.SubtleCrypto?.prototype, 'digest', 'SubtleCrypto.digest');
   count(globalThis.LockManager?.prototype, 'request', 'LockManager.request');
-  count(Storage.prototype, 'setItem', 'Storage.setItem');
+  count(globalThis.Storage?.prototype, 'setItem', 'Storage.setItem');
   count(globalThis.IDBFactory?.prototype, 'open', 'IDBFactory.open');
   count(WebSocket.prototype, 'send', 'WebSocket.send');
-  if (includeTransportCalls) {
-    count(globalThis, 'atob', 'atob');
-    count(globalThis, 'btoa', 'btoa');
-    count(globalThis, 'fetch', 'fetch');
-  }
-  Object.defineProperty(window, '__rsiBenchmarkReadCalls', {value() {
+  count(globalThis, 'fetch');
+  Object.defineProperty(globalThis, '__rsiBenchmarkReadCalls', {value() {
     const interval = {...calls};
     for (const key of Object.keys(calls)) if (calls[key] !== null) calls[key] = 0;
     return interval;
   }});
 }
 
-/** Read and reset the current top-document interval. */
-export function readBrowserCalls(page) {
-  return page.evaluate(() => window.__rsiBenchmarkReadCalls());
+export async function observeBrowserOperations(page) {
+  await page.addInitScript(instrumentBrowserOperations);
+  page.on('worker', worker => {
+    // Workers can close before evaluation. An absent probe reads as unknown.
+    worker.evaluate(instrumentBrowserOperations).catch(() => {});
+  });
+}
+
+export async function readBrowserCalls(page) {
+  const main = page.mainFrame();
+  const sample = realm => realm.evaluate(() => globalThis.__rsiBenchmarkReadCalls());
+  const children = realms => Promise.all(realms.map(realm => sample(realm).catch(() => 'unknown')));
+  const [document, frames, workers] = await Promise.all([
+    sample(main),
+    children(page.frames().filter(frame => frame !== main)),
+    children(page.workers()),
+  ]);
+  return {document, frames, workers};
 }

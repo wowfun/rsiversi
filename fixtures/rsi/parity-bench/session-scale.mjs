@@ -24,7 +24,7 @@ import {
   seedReferenceCorpus,
 } from './shell-process.mjs';
 import { hydrateNativeDirectory, measureSearch, openNewestSession, verifyFlatListOrder, openSearchMatch } from './session-scale-browser.mjs';
-import { instrumentBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 
@@ -453,10 +453,8 @@ max_output_reserve_tokens = 16384
       locale: 'en',
       viewport: { width: 1440, height: 900 },
     });
-    if (ceremonyOnly) {
-      await context.addInitScript(instrumentBrowserOperations, true);
-    }
     const page = await context.newPage();
+    if (ceremonyOnly) await observeBrowserOperations(page);
     page.setDefaultTimeout(120_000);
 
     await connectWithLocalLaunch(page, service.launchUrl);
@@ -637,10 +635,8 @@ ${winAcpEnv}`,
       locale: 'en',
       viewport: { width: 1440, height: 900 },
     });
-    if (ceremonyOnly) {
-      await context.addInitScript(instrumentBrowserOperations, true);
-    }
     const page = await context.newPage();
+    if (ceremonyOnly) await observeBrowserOperations(page);
     page.setDefaultTimeout(120_000);
 
     await connectWithLocalLaunch(page, service.launchUrl);
@@ -912,10 +908,8 @@ async function openReferenceDirectory(browser, link, sessions) {
     locale: 'en',
     viewport: { width: 1440, height: 900 },
   });
-  if (ceremonyOnly) {
-    await context.addInitScript(instrumentBrowserOperations, true);
-  }
   const page = await context.newPage();
+  if (ceremonyOnly) await observeBrowserOperations(page);
   page.setDefaultTimeout(120_000);
   await page.goto(link, { waitUntil: 'domcontentloaded' });
   await page.locator('[data-composer-input][contenteditable="true"]').waitFor();

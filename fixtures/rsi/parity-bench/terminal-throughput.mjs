@@ -16,7 +16,7 @@ import {
 import { messagesProvider } from './messages-provider.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
-import { instrumentBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, report] = process.argv.slice(2);
@@ -493,10 +493,8 @@ try {
     locale: 'en',
     viewport: { width: 1440, height: 900 },
   });
-  if (ceremonyOnly) {
-    await context.addInitScript(instrumentBrowserOperations, true);
-  }
   const page = await context.newPage();
+  if (ceremonyOnly) await observeBrowserOperations(page);
   page.setDefaultTimeout(45_000);
   const evidence = product === 'native' ? await runNative(page) : await runReference(page);
   await writeFile(
