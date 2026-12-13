@@ -1,5 +1,5 @@
 use super::{LocalSessionService, Result, SessionError, map_store_error, map_turn_error};
-use futures_util::{StreamExt as _, TryStreamExt as _};
+use futures_util::StreamExt as _;
 use rsi_session_protocol::{
     RecentSessionCursor, SCHEDULE_CATALOG_PAGE_SIZE, ScheduleCatalogStream, ScheduleCatalogUpdate,
     ScheduledSession,
@@ -162,37 +162,6 @@ impl LocalSessionService {
         })
     }
 
-    /// Page boundaries depend only on visible, nonempty groups. A hidden Store
-    /// cursor or a retained empty Schedule state cannot displace visible rows.
-    fn catalog_pages<'a>(
-        &'a self,
-        archived: Option<rsi_navigation::ArchivedSessions>,
-        holds: Option<&'a DeliveryWatch>,
-    ) -> impl futures_util::Stream<Item = Result<Vec<ScheduledSession>>> + 'a {
-        async_stream::try_stream! {
-            let mut cursor = None;
-            let mut groups = Vec::new();
-            loop {
-                let (sessions, next) = self.scan_recent(
-                    cursor,
-                    SCHEDULE_CATALOG_PAGE_SIZE,
-                    Some(rsi_agent_schedule::SCHEDULE_DOMAIN),
-                    |summary| self.scheduled_session(summary, archived.as_ref(), holds),
-                ).await?;
-                for group in sessions {
-                    if group.reminders.is_empty() { continue; }
-                    groups.push(group);
-                    if groups.len() == SCHEDULE_CATALOG_PAGE_SIZE {
-                        yield std::mem::take(&mut groups);
-                    }
-                }
-                cursor = next;
-                if cursor.is_none() { break; }
-            }
-            if !groups.is_empty() { yield groups; }
-        }
-    }
-
     pub(super) fn observe_catalog(&self) -> Result<ScheduleCatalogStream> {
         self.check_origin()?;
         let mut schedule_edits = self
@@ -232,14 +201,20 @@ impl LocalSessionService {
                 let mut holds = controller.as_ref().map(|owner| owner.delivery_holds());
                 let mut archive_changes = navigation.as_ref().map(|owner| owner.archive_changes());
                 let archived = navigation.as_ref().map(|owner| owner.archived_sessions());
-                {
-                    let pages = service.catalog_pages(archived, holds.as_ref());
-                    futures_util::pin_mut!(pages);
-                    while let Some(sessions) = pages.try_next().await? {
-                        let digest = rsi_agent_session_protocol::transient_digest(&sessions);
-                        let index = count;
-                        count = count.checked_add(1).ok_or(SessionError::Capacity)?;
-                        if digests.get(index as usize) == Some(&digest) { continue; }
+                let mut cursor = None;
+                loop {
+                    let (sessions, next) = service.scan_recent(
+                        super::access::RecentStart::Observer(cursor),
+                        SCHEDULE_CATALOG_PAGE_SIZE,
+                        Some(rsi_agent_schedule::SCHEDULE_DOMAIN),
+                        |summary| service.scheduled_session(summary, archived.as_ref(), holds.as_ref()),
+                        |group| !group.reminders.is_empty(),
+                    ).await?;
+                    if sessions.is_empty() { break; }
+                    let digest = rsi_agent_session_protocol::transient_digest(&sessions);
+                    let index = count;
+                    count = count.checked_add(1).ok_or(SessionError::Capacity)?;
+                    if digests.get(index as usize) != Some(&digest) {
                         if let Some(slot) = digests.get_mut(index as usize) {
                             *slot = digest;
                         } else {
@@ -248,6 +223,8 @@ impl LocalSessionService {
                         changed = true;
                         yield ScheduleCatalogUpdate::Page { index, sessions };
                     }
+                    cursor = next;
+                    if cursor.is_none() { break; }
                 }
                 if changed || digests.len() != count as usize {
                     digests.truncate(count as usize);

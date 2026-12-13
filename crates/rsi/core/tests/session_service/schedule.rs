@@ -421,8 +421,13 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
         run_message_to_terminal(&handle, "create-task").await;
     }
     let service = running.session_service().unwrap();
-    let mut cursors = Vec::new();
-    for _ in 0..8 {
+    let first = service.scheduled_tasks(None).await.unwrap();
+    let task = rsi_session_protocol::ScheduledTaskId {
+        session_id: first.sessions[0].position.session_id.clone(),
+        id: first.sessions[0].reminders[0].rule.id.clone(),
+    };
+    let mut cursors = vec![first.next.unwrap()];
+    for _ in 1..8 {
         cursors.push(service.scheduled_tasks(None).await.unwrap().next.unwrap());
     }
     let mut changes = service.observe_scheduled_tasks().await.unwrap();
@@ -462,6 +467,22 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
         assert_eq!(last.sessions.len(), 1);
         assert!(last.next.is_none());
     }
+    // An empty domain on the first Store page must pull in the last group.
+    assert!(service.delete_scheduled_task(task).await.unwrap());
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ScheduleCatalogUpdate::Page { index: 0, sessions } = changed else {
+        panic!("expected the joined page");
+    };
+    assert_eq!(sessions.len(), SCHEDULE_CATALOG_PAGE_SIZE);
+    assert!(sessions.last().unwrap().archived);
+    assert!(matches!(
+        changes.next().await.unwrap().unwrap(),
+        ScheduleCatalogUpdate::Complete { pages: 1 }
+    ));
     drop(changes);
     assert!(running.shutdown().await.is_clean());
     provider.abort();

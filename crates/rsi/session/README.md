@@ -452,7 +452,10 @@ Recent listing scans at most 128
 source pages per request and returns an opaque continuation for the last scanned
 row, including an empty visible page. A Schedule observer advances a private
 Store position within each pass and uses the delivery watch from that pass.
-Only paginated caller requests enter the continuation table.
+A caller's visibility admission precedes any cursor lookup. Only paginated
+caller requests enter the continuation table. Observation fills each logical
+page directly, keeping the protection leases for every emitted group through
+the final authorization check even when empty groups span several Store reads.
 For each page of nonempty groups the observer compares a
 [transient digest](../../rsi-agent/session-protocol/README.md) of the visible
 fields, including delivery holds and archive state. Calendar rules contribute

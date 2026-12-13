@@ -199,6 +199,11 @@ pub(super) fn require_native(location: &rsi_workspace_protocol::ExecutionLocatio
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
     }
 }
+pub(super) enum RecentStart<'a> {
+    Page(Option<&'a super::RecentSessionCursor>),
+    Observer(Option<StoreRecentSessionCursor>),
+}
+
 impl LocalSessionService {
     pub(super) fn visibility(&self) -> Result<rsi_execution::ExecutionVisibility> {
         self.check_origin()?;
@@ -224,15 +229,14 @@ impl LocalSessionService {
     where
         F: Future<Output = Result<T>> + Send,
     {
-        let cursor = match after {
-            Some(after) => Some(
-                self.cursor_book()?
-                    .read(&self.origin, after, edited_domain)?,
-            ),
-            None => None,
-        };
         let (sessions, next) = self
-            .scan_recent(cursor, limit, edited_domain, project)
+            .scan_recent(
+                RecentStart::Page(after),
+                limit,
+                edited_domain,
+                project,
+                |_| true,
+            )
             .await?;
         let next = match next {
             Some(cut) => {
@@ -263,18 +267,28 @@ impl LocalSessionService {
 
     pub(super) async fn scan_recent<T, F>(
         &self,
-        mut cursor: Option<StoreRecentSessionCursor>,
+        start: RecentStart<'_>,
         limit: usize,
         edited_domain: Option<&'static str>,
         mut project: impl FnMut(super::SessionSummary) -> F + Send,
+        include: fn(&T) -> bool,
     ) -> Result<(Vec<T>, Option<StoreRecentSessionCursor>)>
     where
         F: Future<Output = Result<T>> + Send,
     {
         let visibility = self.visibility()?;
+        let (mut cursor, mut remaining) = match start {
+            RecentStart::Page(after) => {
+                let cut = after
+                    .map(|token| self.cursor_book()?.read(&self.origin, token, edited_domain))
+                    .transpose()?;
+                (cut, Some(128))
+            }
+            RecentStart::Observer(cut) => (cut, None),
+        };
         let mut sessions = Vec::new();
         let mut leases = Vec::new();
-        for _ in 0..128 {
+        loop {
             let page = self
                 .store
                 .list_recent_sessions(
@@ -292,25 +306,33 @@ impl LocalSessionService {
                 None
             };
             for (index, row) in page.sessions.into_iter().enumerate() {
-                match self.protect_header(&row.header) {
-                    Ok(lease) => {
-                        leases.extend(lease);
-                        if sessions.len() + 1 == limit && index + 1 < count {
-                            cursor = Some(row.cursor());
-                        }
-                        sessions.push(project(row).await?);
-                    }
-                    Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized)) => {}
+                let lease = match self.protect_header(&row.header) {
+                    Ok(lease) => lease,
+                    Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized)) => continue,
                     Err(_) => {
                         return Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable));
                     }
+                };
+                let last = (sessions.len() + 1 == limit && index + 1 < count).then(|| row.cursor());
+                let item = project(row).await?;
+                if !include(&item) {
+                    continue;
                 }
-                if sessions.len() == limit {
+                leases.extend(lease);
+                sessions.push(item);
+                if last.is_some() {
+                    cursor = last;
                     break;
                 }
             }
             if sessions.len() == limit || cursor.is_none() {
                 break;
+            }
+            if let Some(pages) = &mut remaining {
+                *pages -= 1;
+                if *pages == 0 {
+                    break;
+                }
             }
         }
         self.check_origin()?;
