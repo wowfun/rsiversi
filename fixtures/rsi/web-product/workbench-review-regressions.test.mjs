@@ -2148,13 +2148,23 @@ window.__E2E__ = {
     await readyFile.waitFor();
     assert.ok(await readyFile.evaluate(el => el === document.activeElement));
     const compare = async summary => page.evaluate(async value => {
-      window.__E2E__.reviewSummary = value;
+      // A settled capture is immutable. A different outcome comes from a new capture.
+      window.__E2E__.reviewSummary = {id:"interval-"+window.__E2E__.rpcLog.length, ...value};
       const start = window.__E2E__.rpcLog.length;
       await window.__E2E__.controller.loadDiffReview();
       return window.__E2E__.rpcLog.slice(start).filter(call => call.path.includes('/workspace_review/')).map(call => call.req.operation);
     }, summary);
     const reviewRequests = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
       call.path.includes('/workspace_review/')).length);
+    const reopened = await page.evaluate(async () => {
+      const {controller,rpcLog} = window.__E2E__;
+      const start = rpcLog.length;
+      const hunks = controller.store.getSnapshot().reviewHunks;
+      await controller.loadDiffReview();
+      return {operations:rpcLog.slice(start).filter(call => call.path.includes('/workspace_review/'))
+        .map(call => call.req.operation), same:hunks === controller.store.getSnapshot().reviewHunks};
+    });
+    assert.deepEqual(reopened, {operations:["latest"],same:true});
     const beforeMount = await reviewRequests();
     await page.locator('[data-dock-strip-tab="review"]').press("Enter");
     assert.equal(await reviewRequests(), beforeMount, "reactivating Review keeps the existing page");
@@ -2293,6 +2303,7 @@ window.__E2E__ = {
     assert.equal(await reviewFile.locator("option").count(),2);
 
     await page.evaluate(() => {
+      window.__E2E__.reviewSummary = {id:"large-patch"};
       window.__E2E__.largeReview = {counts:{added:10000,removed:0},text:"@@ -0,0 +1,10000 @@\n" +
         Array.from({length:10000}, (_, i) => "+line " + (i + 1) + "\n").join("")};
     });
@@ -2374,6 +2385,7 @@ window.__E2E__ = {
     await diffRow.filter({hasText:"+++ one.txt"}).waitFor();
     assert.equal(await reviewRequests(), pageReads + 3);
     await page.evaluate(async () => {
+      window.__E2E__.reviewSummary = {id:"many-hunks"};
       window.__E2E__.largeReview = {counts:{added:180,removed:0},text:Array.from({length:180}, (_, i) =>
         "@@ -0,0 +" + (i+1) + " @@\n+fragment " + (i+1) + "\n").join("")};
       await window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"});
@@ -2393,6 +2405,7 @@ window.__E2E__ = {
     async function openDiffReplacement(count) {
       await page.evaluate(async n => {
         const rows = prefix => Array.from({length:n}, (_, i) => prefix + (i + 1) + "\n").join("");
+        window.__E2E__.reviewSummary = {id:"paired-patch-"+n};
         window.__E2E__.largeReview = {counts:{added:n,removed:n},text:`@@ -1,${n} +1,${n} @@\n` + rows("-before ") + rows("+after ")};
         await window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"});
       }, count);

@@ -2966,7 +2966,9 @@ export class WorkbenchController {
         const latest = items[0];
         if (read.signal.aborted) return;
         if (!latest) { status("ready"); return; }
-        page = {...latest, scope, offset:0, previous:[], next:null};
+        page = action.kind === "open" && snap.reviewStatus === "ready" &&
+          current?.id === latest.id && current.offset === 0
+          ? current : {...latest, scope, offset:0, previous:[], next:null};
         if (latest.phase === "pending") {
           const reviewFile = action.kind === "open" ? action.path ?? null : snap.reviewFile;
           this.store.setState(s => ({...s, ...empty, reviewStatus:"pending", reviewPage:page, reviewFile}));
@@ -2997,8 +2999,9 @@ export class WorkbenchController {
       }
       const requestedPath = action.kind === "open" || action.kind === "select" ? action.path : undefined;
       const target = requestedPath ?? files[0]?.path ?? null;
-      const parser = new StreamingDiffParser();
-      if (target) {
+      let hunks = snap.reviewHunks;
+      if (target && (page !== current || target !== snap.reviewFile)) {
+        const parser = new StreamingDiffParser();
         let offset = 0;
         for (;;) {
           const diff = await call<{kind:"expired"} | {kind:"diff"; text:string; has_more:boolean; next_offset:number}>(
@@ -3011,9 +3014,10 @@ export class WorkbenchController {
           }
           offset = diff.next_offset;
         }
+        hunks = parser.finish();
       }
       if (!read.signal.aborted) this.store.setState(s => ({...s, reviewStatus:"ready", reviewTurn, reviewPage:page,
-        reviewFiles:files, reviewFile:target, reviewHunks:parser.finish()}));
+        reviewFiles:files, reviewFile:target, reviewHunks:target ? hunks : []}));
     } catch {
       status("failed");
     }

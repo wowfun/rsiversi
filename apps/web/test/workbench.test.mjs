@@ -2100,11 +2100,24 @@ test("review file paging keeps the chosen capture and pending reads return immed
   interval = "newer";
   await controller.loadDiffReview({kind:"open",path:"first"});
   assert.deepEqual(calls.slice(-3).map(([op,id])=>[op,id]),[["latest",undefined],["files","newer"],["diff","newer"]]);
+  const {reviewHunks, reviewFiles} = controller.store.getSnapshot();
+  calls.length = 0;
+  await controller.loadDiffReview();
+  assert.deepEqual(calls.map(([op])=>op), ["latest"]);
+  assert.equal(controller.store.getSnapshot().reviewHunks, reviewHunks);
+  assert.equal(controller.store.getSnapshot().reviewFiles, reviewFiles);
+  calls.length = 0;
+  await controller.loadDiffReview({kind:"open",path:"third"});
+  assert.deepEqual(calls.map(([op])=>op), ["latest","diff"]);
+  assert.equal(controller.store.getSnapshot().reviewFile,"third");
+  assert.equal(controller.store.getSnapshot().reviewFiles, reviewFiles);
+  calls.length = 0;
+  interval = "running";
   pending = true;
   await controller.loadDiffReview();
   assert.equal(controller.store.getSnapshot().reviewStatus,"pending");
   assert.equal(controller.store.getSnapshot().reviewFiles.length,0);
-  assert.equal(calls.length,12);
+  assert.deepEqual(calls.map(([op])=>op), ["latest"]);
 });
 
 test("a workspace change resumes only its pending review and preserves the requested file", async () => {

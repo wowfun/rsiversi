@@ -239,7 +239,11 @@ keeps the requested Turn selected for retry and cannot show another Turn's
 files or patch.
 The changed-file picker and its page controls retain the selected comparison.
 Opening a file from a session action resolves the current comparison, including
-when that file also appeared in an earlier one.
+when that file also appeared in an earlier one. An explicit reopen always
+asks the Host for the authorized latest summary. If the same completed
+comparison is still selected, it reuses the loaded first page and the
+selected file's parsed patch when applicable. A different file needs its
+own patch. Failed, expired and pending reads carry no reusable content.
 When a focused control disappears, focus follows the loading status and
 returns to the file picker when results arrive. The close control remains
 reachable through refreshes.
