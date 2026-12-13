@@ -6,6 +6,8 @@ use rsi_session_protocol::{
 };
 use sha2::{Digest, Sha256};
 
+type DeliveryWatch = tokio::sync::watch::Receiver<rsi_agent_schedule::DeliveryHolds>;
+
 impl LocalSessionService {
     pub(super) async fn edit_reminder(
         &self,
@@ -98,84 +100,93 @@ impl LocalSessionService {
         after: Option<&RecentSessionCursor>,
         archived: Option<&rsi_navigation::ArchivedSessions>,
     ) -> Result<rsi_session_protocol::ScheduleCatalogPage> {
-        use rsi_agent_schedule::{SCHEDULE_DOMAIN, ScheduleState};
+        use rsi_agent_schedule::SCHEDULE_DOMAIN;
         let controller = self
             .schedule_controller()
             .map(|owner| owner.delivery_holds());
         let (sessions, next) = self
             .visible_recent(
                 after,
-                rsi_session_protocol::SCHEDULE_CATALOG_PAGE_SIZE,
+                SCHEDULE_CATALOG_PAGE_SIZE,
                 Some(SCHEDULE_DOMAIN),
-                |summary| {
-                    let holds = &controller;
-                    async move {
-                        let position = summary.cursor();
-                        let page = self
-                            .store
-                            .read_domain_states(
-                                &position.session_id,
-                                Some(summary.durable_control_seq),
-                                Some(SCHEDULE_DOMAIN),
-                            )
-                            .await
-                            .map_err(map_store_error)?;
-                        let row = page.states.into_iter().next().ok_or_else(|| {
-                            SessionError::Backend(
-                                "scheduled domain is absent at its catalog cut".into(),
-                            )
-                        })?;
-                        let state = ScheduleState::from_snapshot(&row.snapshot)
-                            .map_err(SessionError::Backend)?;
-                        let exhausted = state.exhausted();
-                        let holds = holds.as_ref().map(|rx| rx.borrow());
-                        let held = holds
-                            .as_ref()
-                            .and_then(|sessions| sessions.get(&position.session_id));
-                        let reminders = state
-                            .reminders
-                            .into_iter()
-                            .map(|rule| rsi_session_protocol::ScheduledReminder {
-                                executing: held.is_some_and(|ids| ids.contains(&rule.id))
-                                    || state.reservation.as_ref().is_some_and(|last| {
-                                        !last.settled && last.reminder_id == rule.id
-                                    }),
-                                rule,
-                            })
-                            .collect();
-                        Ok(rsi_session_protocol::ScheduledSession {
-                            archived: archived
-                                .is_some_and(|ids| ids.contains(&position.session_id)),
-                            position,
-                            exhausted,
-                            reminders,
-                        })
-                    }
-                },
+                |summary| self.scheduled_session(summary, archived, controller.as_ref()),
+                |group| group.position.clone(),
             )
             .await?;
         Ok(rsi_session_protocol::ScheduleCatalogPage { sessions, next })
     }
 
+    async fn scheduled_session(
+        &self,
+        summary: super::SessionSummary,
+        archived: Option<&rsi_navigation::ArchivedSessions>,
+        holds: Option<&DeliveryWatch>,
+    ) -> Result<ScheduledSession> {
+        use rsi_agent_schedule::{SCHEDULE_DOMAIN, ScheduleState};
+        let position = summary.cursor();
+        let page = self
+            .store
+            .read_domain_states(
+                &position.session_id,
+                Some(summary.durable_control_seq),
+                Some(SCHEDULE_DOMAIN),
+            )
+            .await
+            .map_err(map_store_error)?;
+        let row = page.states.into_iter().next().ok_or_else(|| {
+            SessionError::Backend("scheduled domain is absent at its catalog cut".into())
+        })?;
+        let state = ScheduleState::from_snapshot(&row.snapshot).map_err(SessionError::Backend)?;
+        let exhausted = state.exhausted();
+        let holds = holds.map(|rx| rx.borrow());
+        let held = holds
+            .as_ref()
+            .and_then(|sessions| sessions.get(&position.session_id));
+        let reminders = state
+            .reminders
+            .into_iter()
+            .map(|rule| rsi_session_protocol::ScheduledReminder {
+                executing: held.is_some_and(|ids| ids.contains(&rule.id))
+                    || state
+                        .reservation
+                        .as_ref()
+                        .is_some_and(|last| !last.settled && last.reminder_id == rule.id),
+                rule,
+            })
+            .collect();
+        Ok(rsi_session_protocol::ScheduledSession {
+            archived: archived.is_some_and(|ids| ids.contains(&position.session_id)),
+            position,
+            exhausted,
+            reminders,
+        })
+    }
+
     /// Page boundaries depend only on visible, nonempty groups. A hidden Store
     /// cursor or a retained empty Schedule state cannot displace visible rows.
-    fn catalog_pages(
-        &self,
+    fn catalog_pages<'a>(
+        &'a self,
         archived: Option<rsi_navigation::ArchivedSessions>,
-    ) -> impl futures_util::Stream<Item = Result<Vec<ScheduledSession>>> + '_ {
+        holds: Option<&'a DeliveryWatch>,
+    ) -> impl futures_util::Stream<Item = Result<Vec<ScheduledSession>>> + 'a {
         async_stream::try_stream! {
             let mut cursor = None;
             let mut groups = Vec::new();
             loop {
-                let page = self.catalog_page(cursor.as_ref(), archived.as_ref()).await?;
-                for group in page.sessions {
+                let (sessions, next) = self.scan_recent(
+                    cursor,
+                    SCHEDULE_CATALOG_PAGE_SIZE,
+                    Some(rsi_agent_schedule::SCHEDULE_DOMAIN),
+                    |summary| self.scheduled_session(summary, archived.as_ref(), holds),
+                ).await?;
+                for group in sessions {
                     if group.reminders.is_empty() { continue; }
                     groups.push(group);
                     if groups.len() == SCHEDULE_CATALOG_PAGE_SIZE {
                         yield std::mem::take(&mut groups);
                     }
                 }
-                cursor = page.next;
+                cursor = next;
                 if cursor.is_none() { break; }
             }
             if !groups.is_empty() { yield groups; }
@@ -221,23 +232,25 @@ impl LocalSessionService {
                 let mut holds = controller.as_ref().map(|owner| owner.delivery_holds());
                 let mut archive_changes = navigation.as_ref().map(|owner| owner.archive_changes());
                 let archived = navigation.as_ref().map(|owner| owner.archived_sessions());
-                let pages = service.catalog_pages(archived);
-                futures_util::pin_mut!(pages);
-                while let Some(sessions) = pages.try_next().await? {
-                    let mut hash = Sha256::new();
-                    serde_json::to_writer(&mut hash, &sessions)
-                        .map_err(|reason| SessionError::Backend(reason.to_string()))?;
-                    let digest = hash.finalize().into();
-                    let index = count;
-                    count = count.checked_add(1).ok_or(SessionError::Capacity)?;
-                    if digests.get(index as usize) == Some(&digest) { continue; }
-                    if let Some(slot) = digests.get_mut(index as usize) {
-                        *slot = digest;
-                    } else {
-                        digests.push(digest);
+                {
+                    let pages = service.catalog_pages(archived, holds.as_ref());
+                    futures_util::pin_mut!(pages);
+                    while let Some(sessions) = pages.try_next().await? {
+                        let mut hash = Sha256::new();
+                        serde_json::to_writer(&mut hash, &sessions)
+                            .map_err(|reason| SessionError::Backend(reason.to_string()))?;
+                        let digest = hash.finalize().into();
+                        let index = count;
+                        count = count.checked_add(1).ok_or(SessionError::Capacity)?;
+                        if digests.get(index as usize) == Some(&digest) { continue; }
+                        if let Some(slot) = digests.get_mut(index as usize) {
+                            *slot = digest;
+                        } else {
+                            digests.push(digest);
+                        }
+                        changed = true;
+                        yield ScheduleCatalogUpdate::Page { index, sessions };
                     }
-                    changed = true;
-                    yield ScheduleCatalogUpdate::Page { index, sessions };
                 }
                 if changed || digests.len() != count as usize {
                     digests.truncate(count as usize);

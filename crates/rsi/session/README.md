@@ -450,7 +450,10 @@ the pin. Session validates the Header/preset binding, not the issuer's product
 policy; possession of this in-process port is not granted by serialized callers.
 Recent listing scans at most 128
 source pages per request and returns an opaque continuation for the last scanned
-row, including an empty visible page. Cursor ownership and bounds belong to the
+row, including an empty visible page. A Schedule observer advances a private
+Store position within each pass and uses the delivery watch from that pass.
+Only paginated caller requests enter the continuation table.
+Cursor ownership and bounds belong to the
 [Session protocol](../session-protocol/README.md).
 The service moves Store-validated Header/activity rows through visibility filtering
 without reconstructing summaries, revalidating Store ordering or querying their

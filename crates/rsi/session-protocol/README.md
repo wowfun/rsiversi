@@ -682,7 +682,9 @@ The Host automation catalog pages through Sessions with edited Schedule state,
 including closed Sessions. It reads canonical reminder data without attaching
 the Session or creating an execution lease. Each published group is bound to a
 currently visible execution location and an authorized Header. Its public cursor
-is scoped to the catalog and caller. Active, paused and consumed reminders are
+is scoped to the catalog and caller. Background observation consumes no public
+continuation slots and does not depend on their expiry.
+Active, paused and consumed reminders are
 included. Each group reports whether its target Session is archived under the
 current navigation owner. Without that owner, the target is eligible for delivery.
 Deleted tasks disappear from the catalog. An unsettled occurrence identifies its

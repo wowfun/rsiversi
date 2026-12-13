@@ -387,6 +387,70 @@ async fn operator_run_calls_the_model_after_the_automatic_allowance_is_spent() {
     provider.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn observing_schedule_pages_preserves_every_public_continuation() {
+    use rsi_session_protocol::{SCHEDULE_CATALOG_PAGE_SIZE, ScheduleCatalogUpdate};
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(|Json(body): Json<serde_json::Value>| async move {
+            if body["messages"].as_array().unwrap().last().unwrap()["role"] == "user" {
+                response(Some((
+                    "task",
+                    "schedule_create",
+                    serde_json::json!({
+                        "prompt":"Check schedule", "rule":{"kind":"after","delay_ms":60000}
+                    }),
+                )))
+            } else {
+                response(None)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
+    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    select_clock_profile(&fixture);
+    let running = RunningRsi::boot(
+        composition_with_clock(&fixture, ManualClock::new()),
+        &fixture.profile,
+    )
+    .await
+    .unwrap();
+    for i in 0..=SCHEDULE_CATALOG_PAGE_SIZE {
+        let handle = create(&running, &fixture, &format!("schedule-page-{i}")).await;
+        run_message_to_terminal(&handle, "create-task").await;
+    }
+    let service = running.session_service().unwrap();
+    let mut cursors = Vec::new();
+    for _ in 0..8 {
+        cursors.push(service.scheduled_tasks(None).await.unwrap().next.unwrap());
+    }
+    let mut changes = service.observe_scheduled_tasks().await.unwrap();
+    for (index, size) in [(0, SCHEDULE_CATALOG_PAGE_SIZE), (1, 1)] {
+        let ScheduleCatalogUpdate::Page {
+            index: actual,
+            sessions,
+        } = changes.next().await.unwrap().unwrap()
+        else {
+            panic!("expected schedule page {index}");
+        };
+        assert_eq!(actual, index);
+        assert_eq!(sessions.len(), size);
+    }
+    assert!(matches!(
+        changes.next().await.unwrap().unwrap(),
+        ScheduleCatalogUpdate::Complete { pages: 2 }
+    ));
+    for cursor in cursors {
+        let last = service.scheduled_tasks(Some(&cursor)).await.unwrap();
+        assert_eq!(last.sessions.len(), 1);
+        assert!(last.next.is_none());
+    }
+    drop(changes);
+    assert!(running.shutdown().await.is_clean());
+    provider.abort();
+}
+
 fn disable_navigation(profile: &std::path::Path) {
     use std::io::Write as _;
     std::fs::OpenOptions::new()

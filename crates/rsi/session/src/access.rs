@@ -1,5 +1,7 @@
 //! Caller-bound Session access, independent of draft identity and execution residency.
-use super::{Arc, LocalSessionHandle, LocalSessionService, Result, SessionError};
+use super::{
+    Arc, LocalSessionHandle, LocalSessionService, Result, SessionError, StoreRecentSessionCursor,
+};
 
 impl LocalSessionService {
     /// Installed policy providers expose generation reads for catalog invalidation.
@@ -216,25 +218,62 @@ impl LocalSessionService {
         after: Option<&super::RecentSessionCursor>,
         limit: usize,
         edited_domain: Option<&'static str>,
-        mut project: impl FnMut(super::SessionSummary) -> F + Send,
+        project: impl FnMut(super::SessionSummary) -> F + Send,
+        position: fn(&T) -> StoreRecentSessionCursor,
     ) -> Result<(Vec<T>, Option<super::RecentSessionCursor>)>
     where
         F: Future<Output = Result<T>> + Send,
     {
-        let visibility = self.visibility()?;
-        let mut cursor = match after {
+        let cursor = match after {
             Some(after) => Some(
-                self.recent_cursors
-                    .lock()
-                    .map_err(|_| SessionError::Backend("recent cursors unavailable".into()))?
+                self.cursor_book()?
                     .read(&self.origin, after, edited_domain)?,
             ),
             None => None,
         };
+        let (sessions, next) = self
+            .scan_recent(cursor, limit, edited_domain, project)
+            .await?;
+        let next = match next {
+            Some(cut) => {
+                let visible = sessions
+                    .last()
+                    .map(position)
+                    .or_else(|| after.and_then(|a| a.after.clone()));
+                Some(
+                    self.cursor_book()?
+                        .issue(&self.origin, cut, visible, after, edited_domain)?,
+                )
+            }
+            None => {
+                if let Some(after) = after {
+                    self.cursor_book()?.retire(&self.origin, after);
+                }
+                None
+            }
+        };
+        Ok((sessions, next))
+    }
+
+    fn cursor_book(&self) -> Result<std::sync::MutexGuard<'_, RecentCursors>> {
+        self.recent_cursors
+            .lock()
+            .map_err(|_| SessionError::Backend("recent cursors unavailable".into()))
+    }
+
+    pub(super) async fn scan_recent<T, F>(
+        &self,
+        mut cursor: Option<StoreRecentSessionCursor>,
+        limit: usize,
+        edited_domain: Option<&'static str>,
+        mut project: impl FnMut(super::SessionSummary) -> F + Send,
+    ) -> Result<(Vec<T>, Option<StoreRecentSessionCursor>)>
+    where
+        F: Future<Output = Result<T>> + Send,
+    {
+        let visibility = self.visibility()?;
         let mut sessions = Vec::new();
         let mut leases = Vec::new();
-        let mut visible = after.and_then(|cut| cut.after.clone());
-        let mut more = false;
         for _ in 0..128 {
             let page = self
                 .store
@@ -246,17 +285,19 @@ impl LocalSessionService {
                 )
                 .await
                 .map_err(super::map_store_error)?;
-            more = page.has_more;
-            if page.sessions.is_empty() {
-                break;
-            }
             let count = page.sessions.len();
+            cursor = if page.has_more {
+                page.sessions.last().map(super::SessionSummary::cursor)
+            } else {
+                None
+            };
             for (index, row) in page.sessions.into_iter().enumerate() {
-                cursor = Some(row.cursor());
                 match self.protect_header(&row.header) {
                     Ok(lease) => {
                         leases.extend(lease);
-                        visible.clone_from(&cursor);
+                        if sessions.len() + 1 == limit && index + 1 < count {
+                            cursor = Some(row.cursor());
+                        }
                         sessions.push(project(row).await?);
                     }
                     Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized)) => {}
@@ -265,11 +306,10 @@ impl LocalSessionService {
                     }
                 }
                 if sessions.len() == limit {
-                    more |= index + 1 < count;
                     break;
                 }
             }
-            if sessions.len() == limit || !more {
+            if sessions.len() == limit || cursor.is_none() {
                 break;
             }
         }
@@ -280,28 +320,7 @@ impl LocalSessionService {
         {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
         }
-        let mut book = self
-            .recent_cursors
-            .lock()
-            .map_err(|_| SessionError::Backend("recent cursors unavailable".into()))?;
-        let next =
-            if more {
-                Some(book.issue(
-                    &self.origin,
-                    cursor.ok_or_else(|| {
-                        SessionError::Backend("recent scan did not advance".into())
-                    })?,
-                    visible,
-                    after,
-                    edited_domain,
-                )?)
-            } else {
-                if let Some(after) = after {
-                    book.retire(&self.origin, after);
-                }
-                None
-            };
-        Ok((sessions, next))
+        Ok((sessions, cursor))
     }
 }
 impl LocalSessionHandle {
@@ -407,17 +426,17 @@ pub(super) struct RecentCursors {
     cuts: std::collections::VecDeque<RecentCut>,
 }
 struct RecentCut {
-    principal: String,
+    principal: Option<rsi_api_protocol::DeviceId>,
     edited_domain: Option<&'static str>,
     issued: super::RecentSessionCursor,
     cut: super::StoreRecentSessionCursor,
     expires: tokio::time::Instant,
 }
 impl RecentCursors {
-    fn principal(origin: &rsi_api_protocol::CallOrigin) -> String {
+    fn principal(origin: &rsi_api_protocol::CallOrigin) -> Option<&rsi_api_protocol::DeviceId> {
         match origin {
-            rsi_api_protocol::CallOrigin::Local => "local".into(),
-            rsi_api_protocol::CallOrigin::Device(d) => format!("device:{}", d.id.as_str()),
+            rsi_api_protocol::CallOrigin::Local => None,
+            rsi_api_protocol::CallOrigin::Device(d) => Some(&d.id),
         }
     }
     fn read(
@@ -427,16 +446,24 @@ impl RecentCursors {
         edited_domain: Option<&str>,
     ) -> Result<super::StoreRecentSessionCursor> {
         cursor.validate()?;
+        let index = self.lookup(origin, cursor, edited_domain)?;
+        Ok(self.cuts[index].cut.clone())
+    }
+    fn lookup(
+        &self,
+        origin: &rsi_api_protocol::CallOrigin,
+        cursor: &super::RecentSessionCursor,
+        edited_domain: Option<&str>,
+    ) -> Result<usize> {
         let principal = Self::principal(origin);
         self.cuts
             .iter()
-            .find(|c| {
-                c.principal == principal
+            .position(|c| {
+                c.principal.as_ref() == principal
                     && c.edited_domain == edited_domain
                     && &c.issued == cursor
                     && c.expires > tokio::time::Instant::now()
             })
-            .map(|c| c.cut.clone())
             .ok_or_else(|| {
                 SessionError::Invalid(
                     "recent cursor expired or belongs to another caller; refresh explicitly".into(),
@@ -450,7 +477,7 @@ impl RecentCursors {
     ) {
         let principal = Self::principal(origin);
         self.cuts
-            .retain(|cut| cut.principal != principal || &cut.issued != cursor);
+            .retain(|cut| cut.principal.as_ref() != principal || &cut.issued != cursor);
     }
     fn issue(
         &mut self,
@@ -462,18 +489,21 @@ impl RecentCursors {
     ) -> Result<super::RecentSessionCursor> {
         let now = tokio::time::Instant::now();
         self.cuts.retain(|c| c.expires > now);
-        if let Some(cursor) = predecessor {
-            self.read(origin, cursor, edited_domain)?;
-        }
         let principal = Self::principal(origin);
-        let own = self
-            .cuts
-            .iter()
-            .filter(|c| c.principal == principal)
-            .count();
-        if self.cuts.len() == 128 && own == 0 {
-            return Err(SessionError::Capacity);
-        }
+        let replace = if let Some(cursor) = predecessor {
+            Some(self.lookup(origin, cursor, edited_domain)?)
+        } else {
+            let mut own = self
+                .cuts
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.principal.as_ref() == principal);
+            match own.next() {
+                Some((first, _)) if self.cuts.len() == 128 || 1 + own.count() >= 8 => Some(first),
+                None if self.cuts.len() == 128 => return Err(SessionError::Capacity),
+                _ => None,
+            }
+        };
         let mut entropy = [0u8; 16];
         getrandom::fill(&mut entropy)
             .map_err(|_| SessionError::Backend("cursor entropy unavailable".into()))?;
@@ -481,18 +511,11 @@ impl RecentCursors {
             token: hex::encode(entropy),
             after: visible,
         };
-        if let Some(cursor) = predecessor {
-            self.retire(origin, cursor);
-        } else if own >= 8 || self.cuts.len() == 128 {
-            let index = self
-                .cuts
-                .iter()
-                .position(|c| c.principal == principal)
-                .expect("caller owns a cut");
+        if let Some(index) = replace {
             self.cuts.remove(index);
         }
         self.cuts.push_back(RecentCut {
-            principal,
+            principal: principal.cloned(),
             edited_domain,
             issued: issued.clone(),
             cut,

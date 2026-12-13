@@ -835,7 +835,13 @@ impl SessionService for LocalSessionService {
             )));
         }
         let (sessions, next) = self
-            .visible_recent(after, limit, None, |row| std::future::ready(Ok(row)))
+            .visible_recent(
+                after,
+                limit,
+                None,
+                |row| std::future::ready(Ok(row)),
+                SessionSummary::cursor,
+            )
             .await?;
         Ok(RecentSessionPage {
             sessions,
