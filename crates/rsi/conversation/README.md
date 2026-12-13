@@ -111,6 +111,10 @@ because the old numeric index matches. Missing fields are unavailable, including
 a text field targeting an image. Model errors use their display text; structured
 arguments, results, rejection and outcome details use pretty JSON.
 
+A `FieldWindow` carries the text and byte coordinates together across a
+bounded Session reply. Decoded coordinates describe the display window and
+confer no authority to read further data.
+
 Windows contain at most 256 KiB of raw UTF-8, with actual start/end byte offsets
 and a continuation flag. A start inside a code point advances to the next boundary;
 the end never splits a code point. JSON is serialized through a bounded skipping

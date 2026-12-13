@@ -55,20 +55,45 @@ impl ToolOutputCatalog {
         else {
             return Ok(None);
         };
+        Ok(Some(
+            Self::deserialize(Self::saved_value(snapshot)?).map_err(|_| Self::invalid_saved())?,
+        ))
+    }
+
+    /// Decodes only one declaration for read-only presentation of a saved result.
+    ///
+    /// # Errors
+    /// Rejects an unknown Domain codec, a non-object catalog or an invalid selected declaration.
+    pub fn recorded_declaration(
+        snapshot: &DomainSnapshot,
+        name: &str,
+    ) -> Result<Option<ToolOutputDeclaration>> {
+        Self::saved_value(snapshot)?
+            .as_object()
+            .ok_or_else(Self::invalid_saved)?
+            .get(name)
+            .map(ToolOutputDeclaration::deserialize)
+            .transpose()
+            .map_err(|_| Self::invalid_saved())
+    }
+
+    fn saved_value(snapshot: &DomainSnapshot) -> Result<&serde_json::Value> {
+        let identity = Self::identity();
         if snapshot.identity() != &identity {
             return Err(AgentCompositionError::UnsupportedSeedCodec {
                 stored: snapshot.identity().clone(),
                 expected: identity,
             });
         }
-        let catalog: Self =
-            serde_json::from_value(snapshot.state().value().clone()).map_err(|_| {
-                DomainError::InvalidState {
-                    domain: identity.id().into(),
-                    reason: "invalid saved tool output declarations".into(),
-                }
-            })?;
-        Ok(Some(catalog))
+        Ok(snapshot.state().value())
+    }
+
+    fn invalid_saved() -> AgentCompositionError {
+        DomainError::InvalidState {
+            domain: Self::identity().id().into(),
+            reason: "invalid saved tool output declarations".into(),
+        }
+        .into()
     }
 
     /// Looks up the exact `ToolIntent` name; no provider or current registry is consulted.
@@ -122,3 +147,34 @@ rsi_persistence_testkit::payload_contract!(
         samples
     }
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsi_agent_session_protocol::DomainStateValue;
+    use serde_json::json;
+
+    #[test]
+    fn inspection_checks_only_the_named_declaration_but_recovery_checks_the_catalog() {
+        let output =
+            ToolOutputDeclaration::new("fixture.echo", 1, json!({"type":"number"})).unwrap();
+        let state =
+            DomainStateValue::new(json!({"echo":output,"broken":{"schema_digest":"invalid"}}))
+                .unwrap();
+        let saved = DomainSnapshot::new(ToolOutputCatalog::identity(), state.clone());
+        assert_eq!(
+            ToolOutputCatalog::recorded_declaration(&saved, "echo").unwrap(),
+            Some(output)
+        );
+        assert!(
+            ToolOutputCatalog::recorded_declaration(&saved, "other")
+                .unwrap()
+                .is_none()
+        );
+        assert!(ToolOutputCatalog::recorded_declaration(&saved, "broken").is_err());
+        assert!(ToolOutputCatalog::from_baseline(&[saved]).is_err());
+        let future =
+            DomainSnapshot::new(DomainIdentity::new("rsi.tools.outputs", 2).unwrap(), state);
+        assert!(ToolOutputCatalog::recorded_declaration(&future, "echo").is_err());
+    }
+}

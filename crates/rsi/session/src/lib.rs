@@ -40,6 +40,7 @@ mod maintenance;
 mod plugin;
 mod projections;
 mod reads;
+mod recorded_tool;
 mod references;
 mod resources;
 mod schedule_catalog;
@@ -2657,6 +2658,17 @@ impl SessionHandle for LocalSessionHandle {
             inherited::read(self.store.as_ref(), &header, cursor).await
         })
         .await
+    }
+
+    async fn recorded_tool(
+        &self,
+        request: rsi_session_protocol::RecordedToolRead,
+    ) -> Result<rsi_session_protocol::RecordedToolResult> {
+        self.read_until_retired(async {
+            let _admission = self.admit()?;
+            let _activity = self.begin_read()?;
+            recorded_tool::read(self.store.as_ref(), self.session_id(), request).await
+        }).await
     }
 
     async fn history_before(

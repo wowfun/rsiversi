@@ -74,6 +74,7 @@ pub enum Operation {
     SelectModel,
     ModelSelection,
     MessageFeedback,
+    ToolResult,
     ChangeMessageFeedback,
     PluginRecords,
     PluginRecordSegment,
@@ -126,7 +127,7 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 80] = [
+    pub const ALL: [Self; 81] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
@@ -158,6 +159,7 @@ impl Operation {
         Self::SelectModel,
         Self::ModelSelection,
         Self::MessageFeedback,
+        Self::ToolResult,
         Self::ChangeMessageFeedback,
         Self::PluginRecords,
         Self::PluginRecordSegment,
@@ -254,6 +256,7 @@ impl Operation {
             Self::PrepareApplicationCommands => {
                 ("prepare-application-commands", Data, Mutation, 8192, 8192)
             }
+            Self::ToolResult => ("tool-result", Data, Read, 8192, 256 * 1024),
             Self::MessageFeedback => ("message-feedback", Data, Read, 8192, 65536),
             Self::ChangeMessageFeedback => {
                 ("change-message-feedback", Data, Mutation, 65536, 65536)
@@ -379,7 +382,7 @@ impl Operation {
     #[allow(clippy::match_same_arms)]
     const fn version(self) -> u16 {
         match self {
-            Self::ConversationHistory => 6,
+            Self::ConversationHistory => 7,
             Self::Cancel | Self::ModelObserve | Self::SurfaceObserve | Self::TerminalOutput => 5,
             Self::Terminal | Self::MessageStatus => 4,
             Self::Create => 12,
@@ -765,7 +768,7 @@ mod setup_tests {
     }
     #[test]
     fn closed_review_operations_advertise_the_new_wire_version() {
-        assert_eq!(Operation::ConversationHistory.spec().id.version(), 6);
+        assert_eq!(Operation::ConversationHistory.spec().id.version(), 7);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 5);
         assert_eq!(Operation::SurfaceObserve.spec().id.version(), 5);
         assert_eq!(Operation::ListWorkflows.spec().id.version(), 3);

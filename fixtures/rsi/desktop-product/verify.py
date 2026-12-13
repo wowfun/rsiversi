@@ -72,8 +72,8 @@ if args.profiles and not args.profile_probe:
     parser.error('--profiles requires --profile-probe for explicit Local grant setup')
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
-if (args.queue or args.plan_review) and args.live_env_file:
-    parser.error('queue and plan review require their deterministic provider responses')
+if (args.queue or args.plan_review or args.typed_results) and args.live_env_file:
+    parser.error('queue, plan review and typed results require their deterministic provider responses')
 if args.tasks and (args.live_env_file or args.close_timeout):
     parser.error('task mechanisms require the ordinary deterministic product scenario')
 if args.dock and not args.terminals:
@@ -148,7 +148,7 @@ class Provider(BaseHTTPRequestHandler):
             delegation = review_reply(body)
         elif args.typed_results:
             from typed_results import provider_reply as typed_reply
-            delegation = typed_reply(body)
+            delegation = typed_reply(body, request)
         elif args.attention:
             from attention import provider_reply as attention_reply
             delegation = attention_reply(body)
@@ -525,6 +525,9 @@ try:
             phase = 'enter-plan-mode'
             from plan_review import enter_mode
             prompt_text = enter_mode(script, click, enter, until, requests)
+        elif args.typed_results:
+            from typed_results import PROMPT
+            prompt_text = PROMPT
         elif args.workspace_review:
             prompt_text = 'REVIEW_PATCH'
         elif args.workflows:
@@ -571,6 +574,10 @@ try:
                 phase = 'plan-review'
                 from plan_review import verify as verify_plan
                 verify_plan(script, click, enter, until, screenshot, args.report, requests, resize_window)
+            elif args.typed_results:
+                phase = 'typed-result-approval'
+                from typed_results import approve, inspect as inspect_typed
+                approve(script, click, until)
             elif not any((args.workspace_review, args.workflows, args.external, args.queue, args.tasks, args.attention)):
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
@@ -592,6 +599,12 @@ try:
         call('POST', root + '/refresh', {})
         reopen_conversation()
 
+    if args.typed_results:
+        phase = 'typed-recorded'
+        inspect_typed(script, click, until, screenshot, args.report, requests, 'first')
+        phase = 'typed-after-reload'
+        reload_conversation()
+        inspect_typed(script, click, until, screenshot, args.report, requests, 'reload')
     if args.queue:
         phase = 'queued-message'
         from queue_scenario import verify as verify_queue
@@ -789,6 +802,9 @@ try:
             assert script("""return document.querySelector('textarea[name="prompt"]').value === '' &&
                 !document.querySelector('.rsi-transcript').textContent.includes(arguments[0])""", [unsent])
         screenshot('restarted.png')
+        if args.typed_results:
+            phase = 'typed-after-restart'
+            inspect_typed(script, click, until, screenshot, args.report, requests, 'restart')
         if args.action_cards:
             phase = 'undo-page'
             check(script, click, until, screenshot, reopened=True)

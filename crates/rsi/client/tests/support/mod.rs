@@ -227,6 +227,12 @@ impl SessionHandle for Handle {
             already_terminal: false,
         })
     }
+    async fn recorded_tool(
+        &self,
+        _: rsi_session_protocol::RecordedToolRead,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::RecordedToolResult> {
+        unreachable!("unexpected historical Tool read")
+    }
     async fn history_before(
         &self,
         before: Option<u64>,

@@ -3810,6 +3810,12 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   border-radius: 6px;
   background: var(--rsi-surface-muted);
 }
+.rsi-tool-result:has(> .rsi-recorded-result[open] pre) .rsi-tool-preview { display: none; }
+.rsi-recorded-result { color: var(--rsi-text-muted); font-size: 0.9375em; }
+.rsi-recorded-result[open] { color: inherit; }
+.rsi-recorded-result dl { margin: 0; }
+.rsi-recorded-result dt { font-weight: 600; }
+.rsi-recorded-result dd { margin: 0 0 6px; white-space: pre-wrap; }
 .rsi-tool-output li + li, .rsi-tool-output a + p { margin-block-start: 4px; }
 
 .rsi-panel-list button[aria-current="page"] { background: var(--rsi-surface-muted); }

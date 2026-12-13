@@ -654,6 +654,20 @@ const mockMux = {
         last_context:{input_tokens:100, description:{profile:{context_window_tokens:8192}}},
       }}};
     }
+    if (path.endsWith("/session/tool-result/1/read")) {
+      const mode = window.__E2E__.toolReadMode;
+      if (mode === "fail") throw Error("No longer attached");
+      if (mode === "hold") {
+        await new Promise(resolve => signal.addEventListener("abort", () => {
+          window.__E2E__.toolReadAborted++; resolve();
+        }, {once:true}));
+      }
+      const contract = mode === "matched"
+        ? {kind:"matched", id:"fixture.report", version:3, fields:[["Answer","42"]]}
+        : {kind:"mismatch"};
+      const text = mode === "hold" ? "discard stale reply" : JSON.stringify({answer:42, note:"中文 <script>literal</script>"});
+      return {target:req.target,body:{contract,raw:{text,more:mode === "matched"}}};
+    }
     if (path.endsWith("/session/inspect/10/read") && window.__E2E__?.childPaneProbe) {
       if (req.target !== "sess_a") throw Error("Incorrect parent read");
       return {target:req.target,body:{tree:{descendants:window.__E2E__.childRemoved ? [] : [
@@ -661,7 +675,7 @@ const mockMux = {
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
       ]}}};
     }
-    if (path.includes("session/conversation-history/6") && req.target === "sess_child_1") {
+    if (path.includes("session/conversation-history/7") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -674,7 +688,7 @@ const mockMux = {
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
         next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/6")) {
+    if (path.includes("session/conversation-history/7")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
@@ -3842,16 +3856,16 @@ async function checkToolResults(page, locale) {
   const observe = request => { if (new URL(request.url()).hostname === 'fixture.invalid') external.push(request.url()); };
   page.on('request', observe);
   const zh = locale !== 'en';
-  const details = i => page.locator('[data-entry-id="tool-sample-'+i+'"] details');
+  const details = i => page.locator('[data-entry-id="tool-sample-'+i+'"] .rsi-tool-result');
   const open = async i => {
     await details(i).locator('summary').press('Enter');
-    const output = details(i).locator('.rsi-tool-output');
+    const output = details(i).locator(':scope > div .rsi-tool-output');
     await output.waitFor();
     return output;
   };
   const close = async i => {
-    await details(i).locator('summary').press('Space');
-    await details(i).locator('.rsi-tool-output').waitFor({state:'detached'});
+    await details(i).locator(':scope > summary').press('Space');
+    await details(i).locator(':scope > div .rsi-tool-output').waitFor({state:'detached'});
   };
   try {
     assert.equal(await page.locator('.rsi-tool-output').count(), 0);
@@ -3956,6 +3970,56 @@ async function checkToolResults(page, locale) {
     await details(8).locator('summary').press('Space');
     await details(8).locator('.rsi-workflow-detail').waitFor({state:'detached'});
     assert.deepEqual(external, []);
+    await page.evaluate(() => {
+      const state = window.__E2E__;
+      state.toolReadMode = 'matched';
+      state.toolReadAborted = 0;
+      state.controller.store.setState(s => ({...s, entries:[{...s.entries[10], intentSeq:9}]}));
+    });
+    const recorded = details(10).locator('.rsi-recorded-result');
+    const raw = recorded.locator('summary');
+    const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.path.endsWith('/tool-result/1/read')));
+    await open(10);
+    assert.equal((await calls()).length,0);
+    assert.equal(await raw.innerText(), zh ? '原始结果' : 'Raw result');
+    await raw.press('Enter');
+    await recorded.locator('pre').waitFor();
+    assert.deepEqual((await calls()).map(x => x.req), [{target:'sess_a', input:{
+      intent:{seq:'9',field:{kind:'tool_arguments'}}, result:{seq:'11',field:{kind:'tool_value'}},
+    }}]);
+    assert.match(await recorded.innerText(), /fixture\.report.*3/);
+    assert.equal(await recorded.locator('dt').textContent(),'Answer');
+    assert.equal(await recorded.locator('pre').textContent(),'{"answer":42,"note":"中文 <script>literal</script>"}');
+    assert.equal(await details(10).locator('.rsi-tool-preview').isVisible(),false);
+    assert.equal(await recorded.locator('script').count(),0);
+    assert.match(await recorded.innerText(), /16 KiB/);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'recorded-tool-'+locale+'.png')});
+    await raw.press('Space');
+    await recorded.locator('pre').waitFor({state:'detached'});
+    await page.evaluate(() => { window.__E2E__.toolReadMode = 'mismatch'; });
+    await raw.press('Enter');
+    await recorded.locator('pre').waitFor();
+    assert.match(await recorded.innerText(), zh ? /不匹配/ : /differs from/);
+    await raw.press('Space');
+    await recorded.locator('pre').waitFor({state:'detached'});
+    await page.evaluate(() => { window.__E2E__.toolReadMode = 'fail'; });
+    await raw.press('Enter');
+    await recorded.getByText(zh ? /重新展开/ : /Reopen to retry/).waitFor();
+    assert.equal(await details(10).locator('.rsi-tool-preview').isVisible(),true);
+    await raw.press('Space');
+    await recorded.locator('[role="status"]').waitFor({state:'detached'});
+    await page.evaluate(() => { window.__E2E__.toolReadMode = 'hold'; });
+    for (const [i, action] of ['inner','outer','unmount'].entries()) {
+      if (action === 'unmount') await open(10);
+      await raw.press('Enter');
+      await recorded.locator('[role="status"]').waitFor();
+      if (action === 'inner') await raw.press('Space');
+      else if (action === 'outer') await close(10);
+      else await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s, entries:[]})));
+      await page.waitForFunction(n => window.__E2E__.toolReadAborted === n,i + 1);
+      assert.equal(await page.getByText('discard stale reply').count(),0);
+    }
+    assert.equal((await calls()).length,6);
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       const entry = (id, toolName, subcall, path) => ({id, effectId:id, turnId:'nested-turn', role:'tool',

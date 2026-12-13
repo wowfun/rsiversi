@@ -2212,7 +2212,8 @@ export function mountWorkbenchApp(
       actions.append(copyButton(doc, "message", () => entry.text, copyText));
       article.append(actions);
     } else if (entry.role === "tool") {
-      row.tool = createToolDisclosure(doc, entry, composition.handles["tool.call.toolview"]);
+      row.tool = createToolDisclosure(doc, entry,
+        composition.handles["tool.call.toolview"], controller.recordedToolFor(entry));
       row.tool.element.open = toolWasOpen;
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });

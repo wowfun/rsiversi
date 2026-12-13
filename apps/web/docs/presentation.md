@@ -322,8 +322,13 @@ page. Searches keep their coverage notes, patch results
 display only the recorded hunks, Web results show the recorded sources, and
 Todo results list their declared states. A successful `report_result` disclosure
 shows the submitted JSON object. An unknown tool retains its textual
-or structured result. These recorded outputs require no follow-up read. A
-workflow locator can open the Session-owned run detail described under Tasks. The session-scoped `tool.call.toolview` outlet selects by recorded tool
+or structured result. These recorded outputs require no follow-up read.
+For a paired local Tool, opening Raw result requests a literal preview and
+the declaration that applied at invocation time. The view marks truncated
+output and shows contract mismatches. A successful disclosure temporarily
+replaces the generic preview to avoid showing the same JSON twice. Tool-specific
+views and plugin output stay in place. A failed lookup leaves the ordinary
+result readable. Closing the disclosure or changing Sessions releases the read. A workflow locator can open the Session-owned run detail described under Tasks. The session-scoped `tool.call.toolview` outlet selects by recorded tool
 name while the disclosure is expanded and mounted. Closing or unmounting the
 row releases the view. Assistant summaries use the visible Markdown text, including
 link labels and code, in one line. A user-message summary ends at its first masked value.

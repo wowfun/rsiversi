@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::Write;
 
 /// Maximum retained raw source bytes in one field window.
@@ -16,7 +16,8 @@ pub enum WindowError {
 }
 
 /// Raw UTF-8 window; source offsets precede renderer filtering or formatting.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FieldWindow {
     /// Complete code points only.
     pub text: String,

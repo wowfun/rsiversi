@@ -1141,6 +1141,12 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<rsi_session_protocol::InheritedPage> {
         self.call(Operation::InheritedHistory, &cursor).await
     }
+    async fn recorded_tool(
+        &self,
+        request: rsi_session_protocol::RecordedToolRead,
+    ) -> rsi_session_protocol::Result<rsi_session_protocol::RecordedToolResult> {
+        self.call(Operation::ToolResult, &request).await
+    }
     async fn history_before(
         &self,
         before: Option<u64>,

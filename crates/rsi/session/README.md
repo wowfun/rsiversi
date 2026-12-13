@@ -69,6 +69,12 @@ resolution retains its owners and returns Capacity without revealing another
 caller's operation identity.
 Draft and attached handles share the captured immutable Header with their
 readers. First publication retains that Header for the attached handle.
+The [recorded Tool result](../session-protocol/README.md) is a finite read.
+It reads only the two named Facts, then follows bounded control pages up to
+the intent's generation cut. It subscribes to no live stream, consumes no
+observer capacity and skips the catalog for Tool errors. The declaration
+resolver reads only the named Tool in the selected generation.
+
 Derived conversation tail reads (`conversation_history_before`) project visible
 user, assistant (text + reasoning), and tool entries in one pass over the
 selected backward page without re-encoding `ModelAttemptSettled` chunks or

@@ -119,6 +119,16 @@ subscriptions to the authenticated `ApiContext.origin`. It never falls through t
 the unscoped Local Session service. Handles recheck location Use for new operations;
 stream frames recheck before publication without retaining draft or composition pins.
 
+`tool-result` v1 reads a [recorded Tool result](../session-protocol/README.md)
+from the authenticated Session. The input carries `intent` and `result`
+source references with positive decimal sequence strings and the respective
+`tool_arguments` and `tool_value` fields. The 8 KiB request and 256 KiB
+response bounds include the Session envelope. Replies distinguish matched,
+opaque, unavailable, mismatched and error results. A match includes the
+recorded contract ID and version and at most 16 fields with 128-byte source
+labels and 1,024-byte JSON previews. The raw JSON window includes at most
+16 KiB and reports truncation.
+
 The durable format follows the [Agent Session protocol](../../rsi-agent/session-protocol/README.md).
 API operations negotiate their own versions:
 create v12; recent v11; inspect, draft-snapshot and select-preset v10;
@@ -129,7 +139,7 @@ read-summary v1. Create admits an optional fork selection before an accepted Tur
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
 `history` v10 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v6 accepts a
+authoritative raw `SessionFact` page. `conversation-history` v7 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
 projection (`entries` with assembled visible text, reasoning, tool results and
@@ -143,9 +153,9 @@ Omission ends local pagination. For a latest page, optional
 [conversation queue](../session-protocol/README.md) at those watermarks.
 Omission means empty and unpaused. Earlier pages never replace the current
 queue. Tool result entries carry the
-original typed outcome. A Program subcall also carries the coordinator effect
+original typed outcome and the intent Fact sequence when paired. A Program subcall also carries the coordinator effect
 ID and admission ordinal recorded on its intent. An intent awaiting a later
-result contributes its effect ID, Tool name, optional subcall origin and
+result contributes its sequence, effect ID, Tool name, optional subcall origin and
 optional historical surface summary. A client can
 pair that metadata with a result from a later page or the live observation.
 The projection's `is_root` flag identifies a Session without an execution

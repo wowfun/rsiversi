@@ -215,6 +215,22 @@ async fn fixture() -> (Arc<Remote>, SessionClient, Arc<dyn SessionHandle>) {
 }
 
 #[tokio::test]
+async fn recorded_tool_is_a_single_attached_read() {
+    let (remote, _, handle) = fixture().await;
+    let request = serde_json::from_value(json!({
+        "intent":{"seq":"3","field":{"kind":"tool_arguments"}},
+        "result":{"seq":"5","field":{"kind":"tool_value"}}
+    })).unwrap();
+    remote.reply(&envelope(json!({
+        "contract":{"kind":"opaque"},
+        "raw":{"text":"42","start":0,"end":2,"more":false}
+    })));
+    let result = handle.recorded_tool(request).await.unwrap();
+    assert_eq!(result.raw.text, "42");
+    assert_eq!(remote.calls.load(Ordering::SeqCst), 2); // attach and one finite read
+}
+
+#[tokio::test]
 async fn repeated_header_reads_share_the_attached_snapshot() {
     let (remote, _, handle) = fixture().await;
     let first = handle.header().await.unwrap();
@@ -258,7 +274,9 @@ async fn summary_reads_keep_one_cut_and_reject_foreign_or_inconsistent_metadata(
     assert_eq!(remote.output.used(), 0);
 }
 fn envelope(body: Value) -> Value {
-    json!({"target":"session","body":body})
+    let mut reply = json!({"target":"session"});
+    reply["body"] = body;
+    reply
 }
 fn submit() -> SubmitInput {
     SubmitInput {
@@ -754,7 +772,7 @@ fn session_proxy_keeps_local_call_versions_without_constructor_admission() {
         (Operation::Submit, 8),
         (Operation::Observe, 10),
         (Operation::History, 10),
-        (Operation::ConversationHistory, 6),
+        (Operation::ConversationHistory, 7),
         (Operation::InheritedHistory, 1),
         (Operation::ReadMessage, 7),
         (Operation::ReadSummary, 1),

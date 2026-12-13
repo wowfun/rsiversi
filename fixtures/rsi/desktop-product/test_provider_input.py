@@ -45,7 +45,6 @@ class ProviderInputTest(unittest.TestCase):
         for route, prompt, expected in [
             (attention, 'desktop attention question', 'ask_user'),
             (external, 'start an external delegation', 'external_agent'),
-            (typed_results, 'desktop typed profile catalog', 'host_profile'),
             (workflow, 'WORKFLOW_DESKTOP', 'run_workflow'),
             (workspace_review, 'REVIEW_PATCH', 'apply_patch'),
         ]:
@@ -57,6 +56,22 @@ class ProviderInputTest(unittest.TestCase):
                              {'role': 'tool', 'tool_call_id': 'review', 'content': '{}'},
                              {'role': 'user', 'content': 'Updated runtime context'}]
                 self.assertIsNone(route({'messages': messages}))
+
+    def test_catalog_receipt_requires_the_original_call(self):
+        messages = self.messages('desktop typed profile catalog')
+        receipt = {}
+        body = {'messages': messages}
+        reply = typed_results(body, receipt)
+        self.assertEqual(receipt, {'call': 'host_profile'})
+        call = reply['tool_calls'][0]
+        self.assertEqual(call['function']['name'], 'host_profile')
+        messages += [{'role': 'assistant', 'tool_calls': [call]},
+                     {'role': 'tool', 'tool_call_id': 'other', 'content': '{}'}]
+        self.assertIsNone(typed_results(body, receipt))
+        self.assertFalse(receipt['catalog_returned'])
+        messages[-1]['tool_call_id'] = call['id']
+        self.assertIsNone(typed_results(body, receipt))
+        self.assertTrue(receipt['catalog_returned'])
 
     def test_review_uses_the_saved_plan_and_records_only_observed_outcomes(self):
         messages = self.messages(PROMPT)

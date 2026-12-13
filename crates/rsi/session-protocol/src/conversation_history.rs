@@ -48,6 +48,9 @@ pub struct ConversationEntryView {
     /// Authoritative local Fact sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fact_seq: Option<u64>,
+    /// Exact paired Tool intent, when present on this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent_seq: Option<u64>,
     /// Fact timestamp in Unix milliseconds for user and assistant entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp_ms: Option<u64>,
@@ -83,6 +86,8 @@ pub struct ConversationEntryView {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationToolIntentView {
+    /// Exact Tool intent Fact sequence.
+    pub intent_seq: u64,
     /// Tool effect identifier.
     pub effect_id: String,
     /// Registered Tool name.
@@ -298,6 +303,7 @@ impl ConversationEntryView {
             id,
             role,
             fact_seq: Some(seq),
+            intent_seq: None,
             turn_id: Some(turn.as_str().to_owned()),
             effect_id: None,
             timestamp_ms: None,
@@ -403,13 +409,19 @@ fn claimed_text(content: Vec<AgentMessageContent>) -> (String, Option<String>) {
 }
 
 struct ToolIntent {
+    intent_seq: u64,
     name: String,
     historical_surface: Option<serde_json::Value>,
     subcall: Option<ConversationSubcall>,
 }
 
 impl ToolIntent {
-    fn new(name: String, arguments: &serde_json::Value, origin: ToolOrigin) -> Self {
+    fn new(
+        intent_seq: u64,
+        name: String,
+        arguments: &serde_json::Value,
+        origin: ToolOrigin,
+    ) -> Self {
         let subcall = match origin {
             ToolOrigin::Program {
                 parent_effect_id,
@@ -426,6 +438,7 @@ impl ToolIntent {
             None
         };
         Self {
+            intent_seq,
             name,
             historical_surface,
             subcall,
@@ -439,16 +452,17 @@ impl ToolIntent {
         effect: &EffectId,
         result: rsi_tools_protocol::ToolResult,
     ) -> ConversationEntryView {
-        let Self {
-            name,
-            historical_surface,
-            subcall,
-        } = intent.unwrap_or_else(|| Self {
-            name: "tool".into(),
-            historical_surface: None,
-            subcall: None,
-        });
+        let (intent_seq, name, historical_surface, subcall) = match intent {
+            Some(intent) => (
+                Some(intent.intent_seq),
+                intent.name,
+                intent.historical_surface,
+                intent.subcall,
+            ),
+            None => (None, "tool".into(), None, None),
+        };
         ConversationEntryView {
+            intent_seq,
             effect_id: Some(effect.as_str().to_owned()),
             tool_name: Some(name),
             subcall,
@@ -554,7 +568,7 @@ impl ConversationHistoryPage {
                     origin,
                     ..
                 } => {
-                    tool_intents.insert(effect_id, ToolIntent::new(name, &arguments, origin));
+                    tool_intents.insert(effect_id, ToolIntent::new(seq, name, &arguments, origin));
                 }
                 SessionFactBody::ToolResult {
                     turn_id,
@@ -570,10 +584,10 @@ impl ConversationHistoryPage {
                 SessionFactBody::TurnTerminal {
                     turn_id, outcome, ..
                 } => {
-                    self.running = false;
-                    self.last_terminal_turn = Some(turn_id.as_str().to_owned());
                     use ConversationTurnEnd as End;
                     use rsi_agent_session_protocol::TurnOutcome;
+                    self.running = false;
+                    self.last_terminal_turn = Some(turn_id.as_str().to_owned());
                     self.turn_usage.entry(turn_id).or_default().end = Some(match outcome {
                         TurnOutcome::Completed => End::Completed { at_ms: ms },
                         TurnOutcome::Blocked => End::Blocked,
@@ -590,6 +604,7 @@ impl ConversationHistoryPage {
         self.unmatched_tool_intents = tool_intents
             .into_iter()
             .map(|(effect_id, intent)| ConversationToolIntentView {
+                intent_seq: intent.intent_seq,
                 effect_id: effect_id.as_str().to_owned(),
                 name: intent.name,
                 subcall: intent.subcall,
@@ -837,6 +852,7 @@ mod tests {
                 ordinal,
             })
         };
+        assert_eq!((entry.intent_seq, entry.fact_seq), (Some(1), Some(3)));
         assert_eq!(entry.subcall, origin(1));
         assert!(entry.is_error);
         assert_eq!(entry.tool_name.as_deref(), Some("read_file"));
@@ -846,6 +862,7 @@ mod tests {
         let [pending] = page.unmatched_tool_intents.as_slice() else {
             panic!("expected one intent")
         };
+        assert_eq!(pending.intent_seq, 2);
         assert_eq!(pending.effect_id, "b");
         assert_eq!(pending.subcall, origin(2));
         assert_eq!(

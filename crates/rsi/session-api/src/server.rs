@@ -343,6 +343,12 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
             }
         ),
         add!(
+            ToolResult,
+            |owner, request: rsi_session_protocol::RecordedToolRead| async move {
+                owner.recorded_tool(request).await
+            }
+        ),
+        add!(
             MessageFeedback,
             |owner, message: std::num::NonZeroU64| async move { owner.message_feedback(message).await }
         ),

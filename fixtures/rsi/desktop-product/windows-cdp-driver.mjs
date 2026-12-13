@@ -196,6 +196,48 @@ async function verifySession(page) {
       { timeout: waitMs },
     );
   };
+  const typed = {};
+  async function inspectTool(phase) {
+    const tool = page.locator('.rsi-tool-result[data-tool-name="host_profile"]');
+    const fold = page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]');
+    await tool.or(fold).first().waitFor();
+    if (!await tool.isVisible()) await fold.click();
+    await tool.locator(':scope > summary').click();
+    const preview = tool.locator('.rsi-tool-preview');
+    await preview.waitFor();
+    const raw = tool.locator('.rsi-recorded-result');
+    await raw.locator('summary').click();
+    await raw.locator('pre').waitFor();
+    await preview.waitFor({state:'hidden'});
+    typed[phase] = await raw.evaluate(result => {
+      const pre = result.querySelector('pre');
+      const payload = JSON.parse(pre.textContent);
+      result.scrollIntoView({block:'center'});
+      return {
+        locale:document.documentElement.lang,
+        contract:result.querySelector('[role=status]').textContent,
+        operation:payload.operation,
+        leaves:Array.isArray(payload.data?.leaves),
+        fits:[result,pre,document.documentElement].every(el => el.scrollWidth <= el.clientWidth + 1),
+      };
+    });
+    await page.screenshot({path:join(reportDir, 'typed-recorded-' + phase + '.png')});
+    await raw.locator('summary').click();
+    await preview.waitFor();
+    await tool.locator(':scope > summary').click();
+    await raw.waitFor({state:'detached'});
+  }
+
+  async function reopenConversation() {
+    await page.locator('.rsi-workspace-group').first().waitFor();
+    for (const group of await page.locator('[data-action="toggle-workspace"][aria-expanded="false"]').all()) {
+      await group.click();
+    }
+    await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
+    await page.locator('.rsi-entry-user .rsi-entry-body').filter({hasText:promptText}).first().waitFor();
+    await waitForReply();
+  }
+
   let sessionId = sessionIdArg;
   let sandboxSlice = null;
   let clipboard = null;
@@ -206,12 +248,23 @@ async function verifySession(page) {
     await page.locator('.rsi-workspace-picker').waitFor({ state: 'detached', timeout: 20000 });
 
     await page.locator('[data-action="new-session"]').click();
-    await page.waitForFunction(() => Boolean(document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId), { timeout: 20000 });
-    sessionId = await page.evaluate(() => document.querySelector('.rsi-session-item.is-active')?.dataset.sessionId || '');
+    const selected = page.locator('.rsi-session-item.is-active[data-session-id]');
+    await selected.waitFor();
 
     await page.locator('textarea[name="prompt"]').fill(promptText);
     await page.locator('[data-action="send-prompt"]').click();
+    if (opts.typedResults) {
+      const approval = page.locator('.rsi-interaction-card[data-approval-id]').filter({hasText:'host_profile'});
+      await approval.locator('[data-action="approve-tool"]').click();
+    }
     await waitForReply();
+    sessionId = await selected.getAttribute('data-session-id');
+    if (opts.typedResults) {
+      await inspectTool('first');
+      await page.reload();
+      await reopenConversation();
+      await inspectTool('reload');
+    }
     await page.screenshot({ path: join(reportDir, 'conversation.png') });
     if (opts.export) {
       for (const target of [null, join(reportDir, 'native-export.md')]) {
@@ -381,34 +434,8 @@ async function verifySession(page) {
     if (expectedOrigin && origin !== expectedOrigin) {
       throw new Error(`Origin changed across Desktop restart: ${origin} !== ${expectedOrigin}`);
     }
-    await page.waitForFunction(() => document.querySelectorAll('.rsi-workspace-group, .rsi-session-item').length > 0, { timeout: 20000 });
-    await page.evaluate(() => {
-      for (const btn of document.querySelectorAll('.rsi-workspace-group button[aria-expanded="false"]')) {
-        btn.click();
-      }
-    });
-    try {
-      await page.waitForFunction(
-        (sid) => [...document.querySelectorAll('.rsi-session-item')].some((el) => el.dataset.sessionId === sid),
-        sessionId,
-        { timeout: 25000 },
-      );
-    } catch (err) {
-      const diag = await page.evaluate(() => ({
-        url: location.href,
-        workspaces: [...document.querySelectorAll('.rsi-workspace-group')].map((el) => el.textContent?.slice(0, 80)),
-        sessions: [...document.querySelectorAll('.rsi-session-item')].map((el) => ({ id: el.dataset.sessionId, text: el.textContent })),
-        errors: [...document.querySelectorAll('.rsi-error-banner:not([hidden])')].map((el) => el.textContent),
-      }));
-      throw new Error(`Reopen session ${sessionId} not found: ${JSON.stringify(diag)} (${err.message})`);
-    }
-    await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
-    await page.waitForFunction(
-      (needle) => [...document.querySelectorAll('.rsi-entry-user .rsi-entry-body')].some((el) => (el.textContent || '').includes(needle)),
-      promptText,
-      { timeout: 25000 },
-    );
-    await waitForReply();
+    await reopenConversation();
+    if (opts.typedResults) await inspectTool('restart');
     await page.screenshot({ path: join(reportDir, 'restarted.png') });
     if (opts.actionCards) await checkActionCard(page,true);
     await page.keyboard.press('Control+Alt+KeyY');
@@ -451,6 +478,7 @@ async function verifySession(page) {
     retired,
     geometry,
     negotiated,
+    ...(opts.typedResults && {typed}),
     sandboxSlice,
     clipboard,
     ...(mode === 'reopen' && { savedText: true, savedReply: true, searchShortcut: 'Mod+Alt+KeyY' }),

@@ -266,6 +266,12 @@ export interface ConversationSubcall {
   ordinal: number;
 }
 
+export interface RecordedToolResult {
+  contract: {kind:"matched"; id:string; version:number; fields:[string,string][]}
+    | {kind:"error" | "opaque" | "mismatch" | "unavailable"};
+  raw: {text:string; more:boolean};
+}
+
 export interface ConversationEntry {
   id: string;
   role: "user" | "assistant" | "tool" | "system";
@@ -274,6 +280,7 @@ export interface ConversationEntry {
   effectId?: string;
   subcall?: ConversationSubcall;
   factSeq?: number;
+  intentSeq?: number;
   previewOnly?: boolean;
   feedbackVersion?: number;
   text: string;
@@ -447,7 +454,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/65";
+export const SESSION_API = "rsi-session-api/66";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -489,6 +496,7 @@ function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummar
 }
 
 interface ToolIntentSummary {
+  intent_seq: number;
   name: string;
   subcall?: ConversationSubcall;
   historical_surface?: HistoricalSurfaceSummary;
@@ -576,6 +584,7 @@ function projectConversationFact(
     const name = String(factBody.name ?? "tool");
     const origin = factBody.origin as ({kind: "model"} | ({kind: "program"} & ConversationSubcall)) | undefined;
     toolIntentsByEffect.set(factBody.effect_id, {
+      intent_seq: seq,
       name,
       ...(origin?.kind === "program" && {subcall: {parent_effect_id: origin.parent_effect_id, ordinal: origin.ordinal}}),
       historical_surface: name === "ui_mount" ? extractHistoricalSurfaceSummary(factBody.arguments) : undefined,
@@ -597,6 +606,7 @@ function projectConversationFact(
       turnId,
       effectId,
       factSeq: seq,
+      intentSeq: intent?.intent_seq,
       toolName,
       subcall: intent?.subcall,
       historicalSurface,
@@ -2192,6 +2202,7 @@ export class WorkbenchController {
       effect_id?: string;
       subcall?: ConversationSubcall;
       fact_seq?: number;
+      intent_seq?: number;
       timestamp_ms?: number;
       message_id?: string;
       text: string;
@@ -2222,7 +2233,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/6/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/7/read`,
       {
         target: sessionId,
         input: {
@@ -2272,6 +2283,7 @@ export class WorkbenchController {
           ...(row.effect_id !== undefined && { effectId: row.effect_id }),
           ...(row.subcall !== undefined && { subcall: row.subcall }),
           ...(row.fact_seq !== undefined && { factSeq: row.fact_seq }),
+          ...(row.intent_seq !== undefined && { intentSeq: row.intent_seq }),
           ...(row.timestamp_ms !== undefined && { timestampMs: row.timestamp_ms }),
           ...(row.prompt_text !== undefined && { promptText: row.prompt_text }),
           ...(row.reasoning !== undefined && { reasoning: row.reasoning }),
@@ -2339,7 +2351,7 @@ export class WorkbenchController {
               intents.delete(intent.effect_id);
               const toolName = entry.toolName && entry.toolName !== "tool" ? entry.toolName : intent.name;
               const historicalSurface = entry.historicalSurface ?? (!entry.isError ? intent.historical_surface : undefined);
-              return { ...entry, toolName, historicalSurface, subcall: intent.subcall };
+              return { ...entry, toolName, historicalSurface, intentSeq: intent.intent_seq, subcall: intent.subcall };
             }));
         for (const [id, intent] of intents) this.#toolIntentsByEffect.set(id, intent);
         return {
@@ -2898,6 +2910,23 @@ export class WorkbenchController {
     } catch {
       return [];
     }
+  }
+
+  recordedToolFor({ intentSeq, factSeq }: ConversationEntry) {
+    const target = this.store.getSnapshot().activeSessionId;
+    if (!target || !intentSeq || !factSeq) return;
+    return async (signal: AbortSignal) => {
+      const attachment = this.#attachAbort?.signal;
+      const { body } = await this.mux.call<{ body: RecordedToolResult }>(
+        `/api/v2/${SESSION_API}/session/tool-result/1/read`,
+        { target, input: {
+          intent: {seq: String(intentSeq), field: {kind: "tool_arguments"}},
+          result: {seq: String(factSeq), field: {kind: "tool_value"}},
+        } },
+        attachment ? AbortSignal.any([signal, attachment]) : signal,
+      );
+      return body;
+    };
   }
 
   feedbackFor({ id, factSeq }: Pick<ConversationEntry, "id" | "factSeq">) {

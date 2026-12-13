@@ -1,6 +1,6 @@
 import { t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
-import type { ConversationEntry } from "../../models/session-store.ts";
+import type { ConversationEntry, RecordedToolResult } from "../../models/session-store.ts";
 import { sanitizeLinkHref } from "../../plugins/markdown.ts";
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -28,7 +28,10 @@ export function renderToolOutput(doc: Document, entry: Pick<ConversationEntry, "
   };
   switch (entry.toolName) {
     case "report_result": {
-      if (value && !entry.isError && !result?.is_error) text("pre", JSON.stringify(value, null, 2));
+      if (value && !entry.isError && !result?.is_error) {
+        body.classList.add("rsi-tool-preview");
+        text("pre", JSON.stringify(value, null, 2));
+      }
       break;
     }
     case "bash":
@@ -124,11 +127,78 @@ export function renderToolOutput(doc: Document, entry: Pick<ConversationEntry, "
       break;
     }
   }
-  if (!body.hasChildNodes()) text("pre", recordedText() || entry.text || JSON.stringify(result ?? {}, null, 2));
+  if (!body.hasChildNodes()) {
+    body.classList.add("rsi-tool-preview");
+    text("pre", recordedText() || entry.text || JSON.stringify(result ?? {}, null, 2));
+  }
   return body;
 }
 
-export function createToolDisclosure(doc: Document, entry: ConversationEntry, owner?: SlotAuthorityHandle) {
+type ReadRecordedTool = (signal: AbortSignal) => Promise<RecordedToolResult>;
+
+function recordedResult(doc: Document, read: ReadRecordedTool) {
+  const element = doc.createElement("details");
+  element.className = "rsi-recorded-result";
+  const summary = doc.createElement("summary");
+  summary.textContent = t("tool.raw");
+  const body = doc.createElement("div");
+  body.className = "rsi-tool-output";
+  element.append(summary, body);
+  let request: AbortController | undefined;
+  const clear = () => {
+    request?.abort();
+    request = undefined;
+    body.replaceChildren();
+  };
+  element.ontoggle = async () => {
+    if (!element.open) return clear();
+    if (request) return;
+    request = new AbortController();
+    const {signal} = request;
+    const status = doc.createElement("p");
+    status.setAttribute("role", "status");
+    status.textContent = t("tool.raw.loading");
+    body.append(status);
+    try {
+      const {contract,raw} = await read(signal);
+      if (signal.aborted) return;
+      status.textContent = contract.kind === "matched"
+        ? t("tool.raw.matched", {id:contract.id, version:contract.version})
+        : t("tool.raw." + contract.kind);
+      if (raw.more && contract.kind === "matched" && contract.fields.length) {
+        const fields = doc.createElement("dl");
+        for (const [label,value] of contract.fields) {
+          const title = doc.createElement("dt");
+          title.textContent = label;
+          const field = doc.createElement("dd");
+          field.textContent = value;
+          fields.append(title,field);
+        }
+        body.append(fields);
+      }
+      const json = doc.createElement("pre");
+      json.textContent = raw.text;
+      json.tabIndex = 0;
+      json.setAttribute("aria-label", t("tool.raw"));
+      body.append(json);
+      if (raw.more) {
+        const note = doc.createElement("p");
+        note.textContent = t("tool.raw.shortened");
+        body.append(note);
+      }
+    } catch {
+      if (!signal.aborted) status.textContent = t("tool.raw.failed");
+    }
+  };
+  return {element, dispose() { element.ontoggle = null; clear(); element.remove(); }};
+}
+
+export function createToolDisclosure(
+  doc: Document,
+  entry: ConversationEntry,
+  owner?: SlotAuthorityHandle,
+  read?: ReadRecordedTool,
+) {
   const element = doc.createElement("details");
   element.className = "rsi-tool-result";
   const name = entry.toolName ?? "tool";
@@ -163,6 +233,7 @@ export function createToolDisclosure(doc: Document, entry: ConversationEntry, ow
   const output = doc.createElement("div");
   element.append(summary, output);
   let outlet: SlotOutletController | undefined;
+  let raw: ReturnType<typeof recordedResult> | undefined;
   let mounted = false;
   function sync() {
     if (element.open && mounted) {
@@ -175,7 +246,13 @@ export function createToolDisclosure(doc: Document, entry: ConversationEntry, ow
         fallback,
       });
       else output.append(fallback());
+      if (read) {
+        raw = recordedResult(doc, read);
+        element.append(raw.element);
+      }
     } else {
+      raw?.dispose();
+      raw = undefined;
       outlet?.dispose();
       outlet = undefined;
       if (output.hasChildNodes()) output.replaceChildren();

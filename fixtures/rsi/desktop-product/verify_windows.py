@@ -49,6 +49,7 @@ def main():
     parser.add_argument('--live-model')
     parser.add_argument('--restart', action='store_true')
     parser.add_argument('--action-cards', action='store_true')
+    parser.add_argument('--typed-results', action='store_true')
     memory_mode = parser.add_mutually_exclusive_group()
     memory_mode.add_argument('--idle-memory', action='store_true')
     memory_mode.add_argument('--active-memory', action='store_true')
@@ -60,6 +61,11 @@ def main():
 
     if bool(args.live_env_file) != bool(args.live_model):
         parser.error('live mode requires both --live-env-file and --live-model')
+
+    if args.typed_results:
+        if args.live_env_file:
+            parser.error('typed results require the deterministic catalog provider')
+        from typed_results import PROMPT, check as check_typed, provider_reply
 
     secret = read_deepseek_key(args.live_env_file) if args.live_env_file else None
     limits = live_limits() if args.live_env_file else None
@@ -91,6 +97,11 @@ def main():
                 from action_cards import FENCE
                 delta['choices'][0]['delta']['content'] += FENCE
             done = {'choices': [{'delta': {}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 20, 'completion_tokens': 12}}
+            if args.typed_results:
+                proposal = provider_reply(body, requests[-1])
+                if proposal:
+                    delta['choices'][0]['delta'] = {'role': 'assistant', **proposal}
+                    done['choices'][0]['finish_reason'] = 'tool_calls'
             self.wfile.write(('data: ' + json.dumps(delta) + '\n\ndata: ' + json.dumps(done) + '\n\ndata: [DONE]\n\n').encode())
 
     provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
@@ -194,6 +205,8 @@ def main():
             child_env['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'--remote-debugging-port={cdp_port} --remote-allow-origins=*'
             desktop_proc = subprocess.Popen([str(args.binary.resolve()), *desktop_args], env=child_env, stdout=desktop_log, stderr=subprocess.STDOUT)
             prompt_text = live_prompt(args.action_cards) if secret else 'Windows桌面首次对话：请确认收到。'
+            if args.typed_results:
+                prompt_text = PROMPT
             expected_reply = LIVE_MARKER if secret else 'Desktop conversation verified.'
             picked_dir = (dirs['workspace'] / 'picked-dir').resolve()
             if mode == 'first' and args.sandbox_slice:
@@ -217,6 +230,7 @@ def main():
                 'prompt': prompt_text,
                 'expected': expected_reply,
                 'actionCards': args.action_cards,
+                'typedResults': args.typed_results,
                 'restart': args.restart,
                 'live': bool(secret),
                 'sandboxSlice': bool(args.sandbox_slice and mode == 'first'),
@@ -233,7 +247,11 @@ def main():
             if mode == 'first' and args.export:
                 from session_export import check_saved
                 check_saved(args.report, prompt_text)
-            return json.loads(out.strip().splitlines()[-1])
+            result = json.loads(out.strip().splitlines()[-1])
+            if args.typed_results:
+                for inspection in (['first', 'reload'] if mode == 'first' else ['restart']):
+                    check_typed(result['typed'][inspection], args.report, requests, inspection)
+            return result
 
         phase = 'first-session'
         if args.idle_memory or active_workspace:

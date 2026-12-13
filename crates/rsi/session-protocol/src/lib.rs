@@ -41,6 +41,8 @@ pub use model_selection::{
 };
 pub use reads::{SessionReadContract, SessionReadFence, SessionReadLease, SessionReads};
 
+mod recorded_tool;
+pub use recorded_tool::{RecordedToolContract, RecordedToolRead, RecordedToolResult};
 mod conversation_history;
 pub use conversation_history::{
     ConversationEntryRole, ConversationEntryView, ConversationHistoryPage, ConversationQueuedInput,
@@ -1105,6 +1107,8 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
     async fn wait_idle(&self) -> Result<()> {
         Err(SessionError::NotFound("Session idle waiting".into()))
     }
+    /// Resolves one recorded invocation and its declaration in this Session.
+    async fn recorded_tool(&self, request: RecordedToolRead) -> Result<RecordedToolResult>;
     /// Reads one bounded backward history page.
     async fn history_before(
         &self,

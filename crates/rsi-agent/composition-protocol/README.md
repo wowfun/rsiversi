@@ -1,5 +1,11 @@
 # rsi-agent-composition-protocol
 
+The [output catalog](../composition/README.md) has two read boundaries.
+Recovery validates the complete baseline, including aggregate limits.
+Read-only inspection of a saved result checks the catalog codec and the
+declaration at the exact Tool name. It never materializes other Tools or
+treats this lookup as validation of a complete generation.
+
 Draft readers, command callbacks and first-publication attempts share the
 immutable Header of the selected preset. A successful preset change installs a
 new Header and outstanding readers retain the one they captured.

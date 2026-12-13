@@ -110,16 +110,8 @@ and result operation, and the bounded retrieval DTO. Previews and text paging
 read only those durable Facts. Neither model content nor a card can initiate
 network retrieval; URLs remain plain attributed text for explicit user use.
 
-Completed Tool details offer a recorded result-contract view. The action checks
-the exact intent/result identity, reads generation Domain publications through
-the intent's historical Fact cut, and
-interprets the canonical value using its saved output declaration.
-The initial generation also applies to Facts in its own committing append;
-later adoption controls precede the intents they govern. Unchanged declarations
-carry forward across generation deltas. This performs no current-catalog lookup
-or plugin activation. Missing declarations display
-opaque JSON; unavailable codecs, mismatches and tool-owned errors retain raw
-result access. Text previews remain bounded and render as literal data.
+Completed Tool details read the [recorded Session result](../session-protocol/README.md)
+through the controller's existing Session handle. Contract fields and bounded JSON previews render as literal data.
 
 Exported Session UI children bind their Session service to the actual API origin
 before controller activation. Source consumers also receive a server-only bound

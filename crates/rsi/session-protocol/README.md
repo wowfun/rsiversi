@@ -68,6 +68,15 @@ does not expose a copy of any queued message body. The projected page's
 optional `next_before_seq` is the earliest scanned Fact sequence when earlier
 local Facts remain. Filtering every row still advances that cursor.
 
+One finite `SessionHandle::recorded_tool` read pairs the exact Tool argument and result
+source coordinates in one attached Session. Turn, effect and retained identity
+must agree. The initial generation covers its own append. Later generation
+publications govern subsequent intents, carrying unchanged declarations
+forward. A successful value is interpreted only against its declaration at
+the intent. Opaque results, unavailable declarations, mismatches and Tool
+errors keep their raw JSON. The read uses no current catalog, plugin execution
+or new persistent state.
+
 For local Turn evidence the page carries the acceptance timestamp and the
 terminal outcome when their Facts fall in the window. A normal completion
 includes its recorded end time. Other outcomes carry just the classification.

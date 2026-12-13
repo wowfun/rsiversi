@@ -343,7 +343,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/65/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/66/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -385,7 +385,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     assert.equal(client.diagnostics, undefined);
     client.diagnostics = new LocalDiagnostics();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/65/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/66/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -1656,7 +1656,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/conversation-history\/6\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/7\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -1809,8 +1809,8 @@ test("live tool results retain intent metadata from the opening and earlier hist
       const opening = input.before === null;
       return {target,body:{entries:[],durable_seq:3,durable_control_seq:0,running:true,
         next_before_seq:opening ? 2 : null, unmatched_tool_intents:opening
-          ? [{effect_id:"mount",name:"ui_mount",historical_surface:surface}]
-          : [{effect_id:"read",name:"read_file",subcall:{parent_effect_id:"parent",ordinal:7}}]}};
+          ? [{intent_seq:3,effect_id:"mount",name:"ui_mount",historical_surface:surface}]
+          : [{intent_seq:1,effect_id:"read",name:"read_file",subcall:{parent_effect_id:"parent",ordinal:7}}]}};
     },
   });
   await controller.selectSession("cross-cut");
@@ -1820,10 +1820,55 @@ test("live tool results retain intent metadata from the opening and earlier hist
       result:{value:null,content:[],is_error:false}}}});
   }
   const [read,mount] = controller.store.getSnapshot().entries;
+  assert.deepEqual([read.intentSeq,mount.intentSeq], [1,3]);
   assert.deepEqual(read.subcall, {parent_effect_id:"parent", ordinal:7});
   assert.equal(read.toolName, "read_file");
   assert.equal(mount.toolName, "ui_mount");
   assert.deepEqual(mount.historicalSurface, surface);
+  controller.dispose();
+});
+
+test("recorded value reads bind the paired local facts and stop at the attachment boundary", async () => {
+  let observe;
+  const calls = [];
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {},
+    subscribe(path, request, handlers) {
+      if (path.includes("/session/observe/")) observe = handlers.onItem;
+      return () => {};
+    },
+    async call(path, request, signal) {
+      if (path.includes("/session/tool-result/")) {
+        calls.push({path,request,signal});
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), {once:true}));
+      }
+      if (path.includes("/session/conversation-history/")) return {target:request.target, body:{
+        durable_seq:3,durable_control_seq:1,running:true,entries:[
+          {role:"tool", id:"tool-3", text:"", fact_seq:3, intent_seq:1, tool_name:"echo"},
+        ],
+      }};
+      return {};
+    },
+  });
+  await controller.selectSession("first");
+  observe({body:{kind:"fact",fact:{seq:4,type:"tool_intent",turn_id:"t",effect_id:"e",name:"echo"}}});
+  observe({body:{kind:"fact",fact:{seq:5,type:"tool_result",turn_id:"t",effect_id:"e",result:{value:32}}}});
+  const [history,live] = controller.store.getSnapshot().entries;
+  assert.equal(controller.recordedToolFor({factSeq:3}), undefined);
+  assert.deepEqual([history.intentSeq, live.intentSeq], [1,4]);
+  assert.equal(calls.length, 0);
+  const pending = [history, live].map(entry =>
+    assert.rejects(controller.recordedToolFor(entry)(new AbortController().signal), {name:"AbortError"}));
+  assert.deepEqual(calls.map(({request}) => request), [[1,3],[4,5]].map(([intent,result]) => ({
+    target:"first",input:{
+      intent:{seq:String(intent),field:{kind:"tool_arguments"}},
+      result:{seq:String(result),field:{kind:"tool_value"}},
+    },
+  })));
+  assert.ok(calls.every(item => item.path.endsWith("/session/tool-result/1/read")));
+  await controller.selectSession("second");
+  assert.ok(calls.every(item => item.signal.aborted));
+  await Promise.all(pending);
   controller.dispose();
 });
 
@@ -1859,12 +1904,13 @@ test("earlier history joins split turns and tools without losing a concurrent li
   ]}));
   finishEarlier({target:bound, body: {durable_control_seq:0, durable_seq:6, running:false, entries:[
     {id:"user-1", role:"user", turn_id:"turn-a", fact_seq:1, text:"original prompt"},
-  ], unmatched_tool_intents:[{effect_id:"effect-a", name:"read_file", subcall:{parent_effect_id:"parent",ordinal:2}}]}});
+  ], unmatched_tool_intents:[{intent_seq:2,effect_id:"effect-a", name:"read_file", subcall:{parent_effect_id:"parent",ordinal:2}}]}});
   await pending;
   assert.deepEqual(controller.store.getSnapshot().entries.find(entry => entry.effectId === "effect-a").subcall, {parent_effect_id:"parent",ordinal:2});
   const state = controller.store.getSnapshot();
   assert.deepEqual(state.entries.map(e => e.id), ["user-1","user-3","tool-4","new-turn"]);
   assert.equal(state.entries[1].text, "newer claim");
+  assert.equal(state.entries[2].intentSeq, 2);
   assert.equal(state.entries[2].toolName, "read_file");
   assert.equal(state.activeSessionRunning, true);
   assert.equal(state.earlierHistoryBefore, null);

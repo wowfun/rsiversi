@@ -184,7 +184,11 @@ Its editable user Profile is separate from the running service source.
 and removal from Needs attention with a deterministic provider.
 
 `--typed-results` executes the real `host_profile` catalog Tool and opens its
-recorded `rsi.profile-leaves` version 2 result through the native bridge. Portable
+recorded `rsi.profile-leaves` version 2 result through the native bridge.
+On WebKitGTK and WebView2 it checks the canonical catalog response, opens
+it again after a document refresh and, with `--restart`, checks it after a
+native restart. No subsequent inspection should submit another invocation
+or require approval. The generic preview returns on collapse. Portable
 addon execution and the independently linked addon are covered by their own
 fixtures; this scenario establishes the desktop recorded-contract presentation.
 
