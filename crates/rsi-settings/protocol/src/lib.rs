@@ -29,6 +29,14 @@ pub const MAXIMUM_SETTINGS_SECTION_BYTES: usize = 4 * 1024 * 1024;
 #[serde(try_from = "Value")]
 pub struct SettingsSection(Arc<Value>);
 
+impl SettingsSection {
+    /// Takes the JSON value, copying only if other readers still hold it.
+    #[must_use]
+    pub fn into_value(self) -> Value {
+        Arc::unwrap_or_clone(self.0)
+    }
+}
+
 impl TryFrom<Value> for SettingsSection {
     type Error = SettingsError;
 
@@ -197,12 +205,12 @@ pub struct SettingsSpec {
 /// Opaque identity of one namespace registration, distinct across service restarts.
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize)]
 #[serde(transparent)]
-pub struct SettingsScopeId(String);
+pub struct SettingsScopeId(Arc<str>);
 
 impl SettingsScopeId {
     /// Validates an external registration identity.
-    pub fn parse(value: impl Into<String>) -> Result<Self> {
-        let value = value.into();
+    pub fn parse(value: impl AsRef<str>) -> Result<Self> {
+        let value = value.as_ref();
         if value.len() != 32
             || !value
                 .bytes()
@@ -212,7 +220,7 @@ impl SettingsScopeId {
                 "settings scope identity must be 32 lowercase hex digits".into(),
             ));
         }
-        Ok(Self(value))
+        Ok(Self(Arc::from(value)))
     }
     /// Borrows the exact opaque identity.
     pub fn as_str(&self) -> &str {
@@ -247,7 +255,7 @@ pub struct SettingsSnapshot {
     /// Monotonic revision of this namespace's raw user section.
     pub revision: u64,
     /// Frozen resolved value.
-    pub value: Value,
+    pub value: SettingsSection,
 }
 
 impl SettingsSnapshot {

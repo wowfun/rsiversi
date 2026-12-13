@@ -97,7 +97,7 @@ async fn service_preset_settings_select_future_headers_through_the_actual_api_sc
     assert_eq!(header.agent_preset_id().as_str(), "standard");
     let snapshot = settings.read("rsi.agent-presets").await.unwrap();
     assert_eq!(initial.version, snapshot.version());
-    let mut replacement = snapshot.value;
+    let mut replacement = snapshot.value.into_value();
     replacement["default"] = json!("alternate");
     settings
         .replace("rsi.agent-presets", &initial.version, replacement)

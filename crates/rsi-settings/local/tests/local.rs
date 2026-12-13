@@ -210,7 +210,7 @@ async fn local_write_preserves_unloaded_namespaces_and_detects_external_change()
         registration.scope.replace(1, json!({"value":4})).await,
         Err(SettingsError::ConcurrentDocumentChange)
     );
-    assert_eq!(registration.scope.get().unwrap().value, json!({"value":2}));
+    assert_eq!(*registration.scope.get().unwrap().value, json!({"value":2}));
 
     drop(registration);
     drop(settings);

@@ -772,7 +772,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
 
     let approvals = settings1.scope(rsi_workspace_plugins::NAMESPACE).unwrap();
     let before = approvals.get().unwrap();
-    let mut disabled = before.value.clone();
+    let mut disabled = (*before.value).clone();
     let key = rsi_workspace_plugins::approval_key(&ws_id, "latency_chart");
     disabled["approvals"][key]["enabled"] = json!(false);
     let committed = approvals.replace(before.revision, disabled).await.unwrap();
@@ -796,7 +796,7 @@ async fn graduation_delivery_hash_mtime_spoof_interrupted_stage_non_owner_403_an
         since.elapsed()
     );
     approvals
-        .replace(committed.revision, before.value)
+        .replace(committed.revision, before.value.into_value())
         .await
         .unwrap();
 

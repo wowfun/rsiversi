@@ -231,7 +231,7 @@ async fn field_assignment_preserves_inheritance_and_replaces_one_user_property()
         .await
         .unwrap();
     assert_eq!(
-        updated.value,
+        *updated.value,
         json!({"enabled":true,"keep":true,"selected":{"new":7},"optional":null})
     );
     assert!(matches!(
@@ -371,7 +371,7 @@ async fn native_file_and_namespace_api_preserve_cas_last_good_state_and_scope_id
     ));
     assert_eq!(access.read("ui").await.unwrap(), updated);
     let cleared = access.clear("ui", &updated.version()).await.unwrap();
-    assert_eq!(cleared.value, json!({"enabled":true}));
+    assert_eq!(*cleared.value, json!({"enabled":true}));
     assert_eq!(cleared.revision, 2);
     assert_eq!(observed.try_next().await.unwrap().unwrap(), cleared);
     drop(registration.lease);
@@ -455,9 +455,9 @@ async fn malformed_success_after_real_file_commit_is_unknown_and_the_write_remai
         ));
         let current = registration.scope.get().unwrap();
         assert_eq!(current.revision, 1);
-        assert_eq!(current.value, json!({"enabled":false}));
+        assert_eq!(*current.value, json!({"enabled":false}));
         let document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(document["ui"], current.value);
+        assert_eq!(document["ui"], *current.value);
         drop(registration.lease);
         assert!(server.shutdown().await.is_clean());
     }

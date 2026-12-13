@@ -54,7 +54,7 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     let client = Client::new(daemon.connection.api_client());
     let settings = daemon.running.settings_access().unwrap();
     let current = settings.read("rsi.agent").await.unwrap();
-    let mut value = current.value.clone();
+    let mut value = (*current.value).clone();
     value["sandbox"] = "danger-full-access".into();
     value["require_approval"] = true.into();
     settings

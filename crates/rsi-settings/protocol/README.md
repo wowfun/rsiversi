@@ -8,7 +8,9 @@ Consumers may request an exact active namespace scope. Lookup does not register
 a namespace or reveal unregistered raw document sections. A returned scope keeps
 its original registration identity: retirement makes it stale even if a new
 owner registers the same name. Reads and CAS writes share the owner's validator
-and last committed value.
+and last committed value. Snapshots retain the immutable resolved section at
+the returned revision. A consumer that needs mutable JSON takes an owned copy
+without changing other snapshots or the registry.
 
 A `SettingsSection` owns one immutable JSON value. Construction and decoding
 admit its encoded size once. Documents and provider CAS share these sections

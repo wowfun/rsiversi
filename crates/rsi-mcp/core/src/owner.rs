@@ -9,8 +9,8 @@ use rsi_meta::{
 use rsi_process::DuplexProcessContract;
 use rsi_sandbox::SandboxContract;
 use rsi_settings_protocol::{
-    SettingsApply, SettingsContract, SettingsError, SettingsMetadata, SettingsScope, SettingsSpec,
-    ValidateWith,
+    SettingsApply, SettingsContract, SettingsError, SettingsMetadata, SettingsScope,
+    SettingsSection, SettingsSpec, ValidateWith,
 };
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -51,7 +51,7 @@ pub struct McpOwner {
     stdio: Vec<ServerConfig>,
     remote: Mutex<Vec<SshServer>>,
     remote_pending: AtomicBool,
-    applied: Mutex<Option<Value>>,
+    applied: Mutex<Option<SettingsSection>>,
     refresh: Semaphore,
     stop: CancellationToken,
     tasks: TaskTracker,

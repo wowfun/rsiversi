@@ -63,12 +63,14 @@ mod appearance_tests {
         let mut snapshot = SettingsSnapshot {
             scope_id: rsi_settings_protocol::SettingsScopeId::parse("a".repeat(32)).unwrap(),
             revision: 3,
-            value: serde_json::json!({"appearance":{"theme":"dark","text_font_family":"O'Brien & Sons <Mono>"}}),
+            value: serde_json::json!({"appearance":{"theme":"dark","text_font_family":"O'Brien & Sons <Mono>"}}).try_into().unwrap(),
         };
         let tag = preferences_tag(&snapshot);
         assert!(tag.contains("O&#39;Brien &amp; Sons &lt;Mono>"));
         assert!(tag.ends_with(" data-theme=\"dark\""));
-        snapshot.value["appearance"]["theme"] = "system".into();
+        snapshot.value = serde_json::json!({"appearance":{"theme":"system"}})
+            .try_into()
+            .unwrap();
         assert!(!preferences_tag(&snapshot).contains(" data-theme="));
     }
 }

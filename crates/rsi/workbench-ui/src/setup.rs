@@ -276,7 +276,7 @@ impl SetupFeature {
         }
         state.view.ticket = rsi_ui::fresh_identity("setup")?;
         state.agent_version = Some(version);
-        state.view.agent = snapshot.value;
+        state.view.agent = snapshot.value.into_value();
         state.view.default_model_description = description;
         state.view.diagnostic = None;
         Ok(true)
@@ -535,8 +535,8 @@ impl SetupFeature {
         state.view.providers = providers;
         state.agent_version = agent.as_ref().map(SettingsSnapshot::version);
         state.presets_version = presets.as_ref().map(SettingsSnapshot::version);
-        state.view.agent = agent.map_or(Value::Null, |snapshot| snapshot.value);
-        state.view.presets = presets.map_or(Value::Null, |snapshot| snapshot.value);
+        state.view.agent = agent.map_or(Value::Null, |snapshot| snapshot.value.into_value());
+        state.view.presets = presets.map_or(Value::Null, |snapshot| snapshot.value.into_value());
         Ok(())
     }
     async fn credential_status(&self, provider: ProviderKind, slot: String) -> Result<()> {

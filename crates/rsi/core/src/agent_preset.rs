@@ -412,7 +412,7 @@ fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
 
 fn read_settings(scope: &dyn SettingsScope) -> rsi_settings_protocol::Result<SettingsWire> {
     let snapshot = scope.get()?;
-    serde_json::from_value(snapshot.value)
+    SettingsWire::deserialize(&*snapshot.value)
         .map_err(|error| SettingsError::InvalidInput(error.to_string()))
 }
 

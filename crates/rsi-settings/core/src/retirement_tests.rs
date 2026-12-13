@@ -184,7 +184,7 @@ fn registration_validator_can_withdraw_a_dependency_and_cannot_publish_a_stale_r
             );
         } else {
             assert_eq!(
-                result.unwrap().scope.get().unwrap().value,
+                *result.unwrap().scope.get().unwrap().value,
                 serde_json::json!({})
             );
         }

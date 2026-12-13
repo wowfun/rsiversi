@@ -768,7 +768,7 @@ mod tests {
             Ok(SettingsSnapshot {
                 scope_id: SettingsScopeId::parse("a".repeat(32)).unwrap(),
                 revision: 0,
-                value: self.0.clone(),
+                value: self.0.clone().try_into()?,
             })
         }
         async fn list(

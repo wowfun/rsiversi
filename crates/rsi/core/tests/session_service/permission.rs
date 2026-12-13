@@ -87,7 +87,7 @@ async fn selected_permission_is_committed_once_and_restored_from_the_session_sto
             .is_none()
     );
     settings
-        .replace("rsi.agent", &applied.version(), before.value)
+        .replace("rsi.agent", &applied.version(), before.value.into_value())
         .await
         .unwrap();
     assert_eq!(

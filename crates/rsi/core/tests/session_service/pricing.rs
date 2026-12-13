@@ -57,7 +57,7 @@ async fn configured_prices_freeze_at_creation_and_are_copied_into_actual_intents
         .unwrap();
     let settings = running.settings_access().unwrap();
     let current = settings.read("rsi.agent").await.unwrap();
-    let mut value = current.value.clone();
+    let mut value = (*current.value).clone();
     value["pricing"] = serde_json::json!([{"model":{"deployment":prepared.deployment_id,"model":prepared.model}, "endpoint_fingerprint":prepared.endpoint_fingerprint, "currency":"USD", "input_nanos":100, "output_nanos":200}]);
     settings
         .replace("rsi.agent", &current.version(), value)
@@ -89,7 +89,7 @@ async fn configured_prices_freeze_at_creation_and_are_copied_into_actual_intents
         );
     }
     let current = settings.read("rsi.agent").await.unwrap();
-    let mut value = current.value.clone();
+    let mut value = (*current.value).clone();
     value["pricing"][0]["input_nanos"] = serde_json::json!(1_000);
     settings
         .replace("rsi.agent", &current.version(), value)

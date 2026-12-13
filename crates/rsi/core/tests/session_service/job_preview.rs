@@ -149,7 +149,7 @@ async fn job_session(
 ) -> Arc<dyn rsi_session_protocol::SessionHandle> {
     let settings = daemon.running.settings_access().unwrap();
     let current = settings.read("rsi.agent").await.unwrap();
-    let mut value = current.value.clone();
+    let mut value = (*current.value).clone();
     value["sandbox"] = serde_json::json!("danger-full-access");
     value["require_approval"] = serde_json::json!(true);
     settings

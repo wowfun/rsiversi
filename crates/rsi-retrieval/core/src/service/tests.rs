@@ -20,7 +20,8 @@ impl SettingsScope for SettingsFixture {
             value: self
                 .0
                 .clone()
-                .ok_or_else(|| rsi_settings_protocol::SettingsError::Corrupt("fixture".into()))?,
+                .ok_or_else(|| rsi_settings_protocol::SettingsError::Corrupt("fixture".into()))?
+                .try_into()?,
         })
     }
     async fn replace(

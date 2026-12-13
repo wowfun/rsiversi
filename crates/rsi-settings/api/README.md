@@ -12,7 +12,8 @@ Ordinary endpoint and client plugins expose the registered-namespace
 They do not expose registration, validators, raw documents or unregistered
 sections. Namespaces and section values retain their protocol-owned bounds.
 Finite requests and snapshots use at most 8 MiB including envelope metadata;
-the actual section remains limited to 4 MiB. The authenticated `settings/observe/1`
+snapshot decoding applies the 4 MiB section limit on both finite and streaming
+responses. The authenticated `settings/observe/1`
 subscription carries one snapshot per item. All finite operations use the Data lane.
 
 All three writes carry both registration identity and revision. Successful

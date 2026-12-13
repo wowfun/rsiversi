@@ -16,7 +16,9 @@ and its raw snapshot. Migration holds a namespace reservation through publicatio
 value changed by a concurrent namespace generation returns `StaleRegistration`.
 Revision exhaustion is rejected before durable write admission.
 An asynchronous namespace read takes its registered identity, revision and
-resolved value together from the registry. Only a pending publication needs
+resolved section together from the registry. Reads, observers and commit
+receipts share the immutable registration identity and resolved section, so producing a snapshot under the lock
+does not copy its contents. Only a pending publication needs
 write ownership and a provider read.
 
 Validation and definite prepublication failures leave the value and revision

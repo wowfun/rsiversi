@@ -133,7 +133,7 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
         .lookup_local::<SettingsAccessContract>()
         .unwrap();
     let actual = access.read("rsi.mcp").await.unwrap();
-    assert_eq!(actual.value, json!({"servers":[]}));
+    assert_eq!(*actual.value, json!({"servers":[]}));
     let description = access.describe("rsi.mcp").await.unwrap();
     let description = serde_json::to_string(&description).unwrap();
     for private_value in ["local-program", "local-cwd", "private-launch-argument"] {

@@ -165,7 +165,7 @@ impl NamespaceState {
         SettingsSnapshot {
             scope_id: self.scope_id.clone(),
             revision: self.revision,
-            value: (*self.resolved).clone(),
+            value: self.resolved.clone(),
         }
     }
 

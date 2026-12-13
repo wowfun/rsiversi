@@ -37,19 +37,11 @@ impl SettingsClient {
         .await
         .map_err(SettingsError::Api)?
         .map_err(|failure| failure.into_error(namespace, expected))?;
-        let malformed = || {
-            SettingsError::Api(if expected.is_some() {
-                ApiError::OutcomeUnknown
-            } else {
-                ApiError::Invalid("invalid Settings snapshot".into())
-            })
-        };
-        validate_section(&snapshot.value).map_err(|_| malformed())?;
         if expected.is_some_and(|version| {
             snapshot.scope_id != version.scope_id
                 || Some(snapshot.revision) != version.revision.checked_add(1)
         }) {
-            return Err(malformed());
+            return Err(SettingsError::Api(ApiError::OutcomeUnknown));
         }
         Ok(snapshot)
     }
@@ -133,10 +125,7 @@ impl SettingsAccess for SettingsClient {
             if item.binary.is_some() {
                 return Err(malformed());
             }
-            let snapshot: SettingsSnapshot =
-                serde_json::from_slice(item.json.as_bytes()).map_err(|_| malformed())?;
-            validate_section(&snapshot.value).map_err(|_| malformed())?;
-            Ok(snapshot)
+            serde_json::from_slice(item.json.as_bytes()).map_err(|_| malformed())
         });
         Ok(Box::pin(snapshots))
     }

@@ -2116,7 +2116,8 @@ impl SubagentLimits {
         let saved = scope
             .get()
             .map_err(|error| TurnError::Invariant(error.to_string()))?;
-        serde_json::from_value(saved.value).map_err(|error| TurnError::Invariant(error.to_string()))
+        serde::Deserialize::deserialize(&*saved.value)
+            .map_err(|error| TurnError::Invariant(error.to_string()))
     }
 
     fn child_path(

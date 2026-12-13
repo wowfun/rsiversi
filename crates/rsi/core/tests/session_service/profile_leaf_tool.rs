@@ -77,7 +77,7 @@ async fn profile_tool_uses_turn_authority_with_stateless_reviews_and_direct_resu
             .unwrap();
     let settings = running.settings_access().unwrap();
     let current = settings.read("rsi.agent").await.unwrap();
-    let mut value = current.value.clone();
+    let mut value = (*current.value).clone();
     value["sandbox"] = json!("danger-full-access");
     value["require_approval"] = json!(false);
     settings
@@ -172,7 +172,7 @@ async fn profile_tool_uses_turn_authority_with_stateless_reviews_and_direct_resu
     );
 
     let current = settings.read("rsi.agent").await.unwrap();
-    let mut value = current.value.clone();
+    let mut value = (*current.value).clone();
     value["sandbox"] = json!("read-only");
     settings
         .replace("rsi.agent", &current.version(), value)

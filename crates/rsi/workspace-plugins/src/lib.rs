@@ -147,7 +147,7 @@ pub fn settings_spec() -> SettingsSpec {
             sensitive_fields: vec![],
         },
         validator: Arc::new(ValidateWith(|value: &Value| {
-            let parsed: WorkspacePluginsSettings = serde_json::from_value(value.clone())
+            let parsed = WorkspacePluginsSettings::deserialize(value)
                 .map_err(|e| SettingsError::InvalidInput(e.to_string()))?;
             parsed.validate()
         })),
@@ -196,10 +196,12 @@ impl WorkspacePlugins {
 
     fn current_settings(&self) -> Result<WorkspacePluginsSettings, WorkspacePluginDomainError> {
         let snap = self.settings_scope.get().map_err(settings_unavailable)?;
-        serde_json::from_value(snap.value).map_err(|e| WorkspacePluginDomainError {
-            code: "settings_corrupt".into(),
-            message: e.to_string(),
-            content_sha256: None,
+        WorkspacePluginsSettings::deserialize(&*snap.value).map_err(|e| {
+            WorkspacePluginDomainError {
+                code: "settings_corrupt".into(),
+                message: e.to_string(),
+                content_sha256: None,
+            }
         })
     }
 

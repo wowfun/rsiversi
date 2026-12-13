@@ -41,7 +41,7 @@ fn shared_sections_preserve_json_identity_and_cannot_bypass_the_limit() {
     ] {
         let section = SettingsSection::try_from(value.clone()).unwrap();
         let second = section.clone();
-        assert!(std::ptr::eq(&*section, &*second));
+        assert!(std::ptr::eq(&raw const *section, &raw const *second));
         assert_eq!(serde_json::to_value(&section).unwrap(), value);
         assert_eq!(
             serde_json::from_value::<SettingsSection>(value).unwrap(),

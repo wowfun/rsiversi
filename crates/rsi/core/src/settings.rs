@@ -24,20 +24,25 @@ struct Service {
 
 impl AgentSettingsSource for Service {
     fn current(&self) -> rsi_session_protocol::Result<FrozenAgentSettings> {
-        let mut snapshot = self
+        let snapshot = self
             .scope
             .get()
             .map_err(|error| SessionError::Backend(error.to_string()))?;
-        if snapshot.value.get("default_model").is_none() {
-            return Err(SessionError::SetupRequired);
-        }
-        if let Some(fields) = snapshot.value.as_object_mut()
-            && let Some(permission) = fields.remove("permission_default")
-        {
-            fields.insert("sandbox".into(), permission);
-        }
-        serde_json::from_value(snapshot.value)
-            .map_err(|error| SessionError::Backend(error.to_string()))
+        let fields = snapshot
+            .value
+            .as_object()
+            .filter(|fields| fields.contains_key("default_model"))
+            .ok_or(SessionError::SetupRequired)?;
+        // A selected permission replaces the sandbox field in a frozen session.
+        let settings = fields.iter().filter_map(|(key, value)| match key.as_str() {
+            "permission_default" => None,
+            "sandbox" => Some(("sandbox", fields.get("permission_default").unwrap_or(value))),
+            key => Some((key, value)),
+        });
+        serde::Deserialize::deserialize(
+            serde::de::value::MapDeserializer::<_, serde_json::Error>::new(settings),
+        )
+        .map_err(|error| SessionError::Backend(error.to_string()))
     }
 }
 
@@ -213,7 +218,7 @@ fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
         #[serde(rename = "require_approval")]
         _require_approval: bool,
     }
-    let config: Configuration = serde_json::from_value(value.clone())
+    let config: Configuration = serde::Deserialize::deserialize(value)
         .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
     if let Some(permission) = config.permission_default {
         permission
@@ -444,6 +449,16 @@ mod tests {
             defaults.current().unwrap().default_model().model(),
             "selected"
         );
+        let configured = scope.replace(1, json!({
+            "default_model":{"deployment":"fixture","model":"selected"},
+            "permission_default":{"preset":"read-only","sandbox":"read-only","approval":"ask"}
+        })).await.unwrap();
+        assert_eq!(
+            defaults.current().unwrap().permission().unwrap().preset,
+            "read-only"
+        );
+        assert_eq!(configured.value["sandbox"], "workspace-write");
+        assert_eq!(scope.get().unwrap(), configured);
         assert_eq!(fiber.snapshot().state, rsi_meta::FiberState::Active);
         assert!(runtime.shutdown().await.is_clean());
     }

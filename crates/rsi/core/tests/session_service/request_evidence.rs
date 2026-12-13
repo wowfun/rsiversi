@@ -378,7 +378,7 @@ async fn request_evidence_above_former_turn_budget_is_retained_and_dispatches_on
         .unwrap();
     let settings = running.settings_access().unwrap();
     let current = settings.read("rsi.agent").await.unwrap();
-    let mut value = current.value.clone();
+    let mut value = (*current.value).clone();
     value["system_prompt"] = serde_json::json!("fixture ".repeat(4096));
     settings
         .replace("rsi.agent", &current.version(), value)

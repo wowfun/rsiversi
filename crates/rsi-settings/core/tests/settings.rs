@@ -214,7 +214,7 @@ async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
         })
         .unwrap();
     assert_eq!(
-        registration.scope.get().unwrap().value,
+        *registration.scope.get().unwrap().value,
         json!({
             "model":"stored",
             "nested":{"default":true,"base":true,"user":true},
@@ -222,6 +222,7 @@ async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
         })
     );
     assert_eq!(registration.scope.wait_for_revision(None).await.unwrap(), 0);
+    let before = registration.scope.get().unwrap();
     let mut change = registration.scope.wait_for_revision(Some(0));
     tokio::select! { biased;
         result = &mut change => panic!("woke before commit: {result:?}"),
@@ -233,6 +234,21 @@ async fn merge_revision_cas_and_lease_staleness_are_one_contract() {
         .await
         .unwrap();
     let projected = settings.scope("agent").unwrap();
+    let published = projected.get().unwrap();
+    assert!(std::ptr::eq(
+        &raw const *updated.value,
+        &raw const *published.value
+    ));
+    assert!(std::ptr::eq(
+        before.scope_id.as_str(),
+        updated.scope_id.as_str()
+    ));
+    let mut edited = published.value.into_value();
+    edited["model"] = json!("local");
+    assert_eq!(updated.value["model"], "next");
+    assert_eq!(projected.get().unwrap().value["model"], "next");
+    assert_eq!(before.value["model"], "stored");
+    assert_eq!(before.revision, 0);
     assert_eq!(change.await.unwrap(), updated.revision);
     assert_eq!(
         projected.wait_for_revision(Some(0)).await.unwrap(),
@@ -334,14 +350,14 @@ async fn cancelling_a_caller_after_durable_commit_cannot_split_live_and_raw_stat
     .await
     .expect("service-owned commit must publish live state");
     assert_eq!(
-        registration.scope.get().unwrap().value,
+        *registration.scope.get().unwrap().value,
         json!({"model":"committed"})
     );
 
     drop(registration.lease);
     let replacement = settings.register(spec()).unwrap();
     assert_eq!(
-        replacement.scope.get().unwrap().value,
+        *replacement.scope.get().unwrap().value,
         json!({"model":"committed"})
     );
     drop(replacement);
@@ -383,7 +399,7 @@ async fn a_commit_during_retirement_updates_the_next_registrations_cas_source() 
     write.await.unwrap().unwrap();
     let next = settings.register(spec()).unwrap();
     assert_eq!(
-        next.scope.get().unwrap().value,
+        *next.scope.get().unwrap().value,
         json!({"model":"committed"})
     );
     pausing.release.notify_one();
@@ -514,7 +530,7 @@ async fn client_projection_fences_recreated_namespaces_even_when_the_revision_re
         Err(SettingsError::StaleRegistration(_))
     ));
     assert_eq!(
-        access.read("client").await.unwrap().value,
+        *access.read("client").await.unwrap().value,
         json!({"count":2})
     );
     assert!(
@@ -835,7 +851,7 @@ async fn migration_reloads_competing_host_values_without_overwriting_unrelated_s
             .await
             .unwrap();
         assert_eq!(
-            registration.scope.get().unwrap().value,
+            *registration.scope.get().unwrap().value,
             json!({"model":"external","migrated":true})
         );
         assert_eq!(other.scope.get().unwrap(), before);

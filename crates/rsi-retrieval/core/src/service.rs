@@ -60,13 +60,11 @@ impl RetrievalService {
     /// # Errors
     /// Returns a closed failure when current Settings cannot be decoded.
     pub fn config(&self) -> Result<RetrievalConfig> {
-        serde_json::from_value(
-            self.settings
-                .get()
-                .map_err(|_| RetrievalError::Configuration)?
-                .value,
-        )
-        .map_err(|_| RetrievalError::Configuration)
+        let snapshot = self
+            .settings
+            .get()
+            .map_err(|_| RetrievalError::Configuration)?;
+        serde::Deserialize::deserialize(&*snapshot.value).map_err(|_| RetrievalError::Configuration)
     }
     /// Fetches public HTTP/S text under the current enabled flag and fixed bounds.
     ///
