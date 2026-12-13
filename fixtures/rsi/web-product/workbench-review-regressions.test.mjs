@@ -1405,8 +1405,8 @@ window.__E2E__ = {
       return result;
     });
     assert.deepEqual(rename,{text:'<Draft> 讨论计划',markup:0,keptFocus:true,namedMain:true});
-    const chat = viewTabs.getByRole('tab', {name:locale === 'en' ? 'Chat' : '对话视图'});
-    const trajectory = viewTabs.getByRole('tab', {name:locale === 'en' ? 'Trajectory' : '执行轨迹'});
+    const chat = viewTabs.getByRole('tab', {name:locale === 'en' ? 'Chat' : '对话'});
+    const trajectory = viewTabs.getByRole('tab', {name:locale === 'en' ? 'Trajectory' : '轨迹'});
     for (const [from, key, to] of [[trajectory, 'ArrowRight', chat], [chat, 'ArrowLeft', trajectory],
         [trajectory, 'Home', chat], [chat, 'End', trajectory]]) {
       await from.press(key);

@@ -179,7 +179,7 @@ least 16 pixels of side clearance. Chat text sits 16 pixels inside each edge
 of the composer, allowing space for the scrollbar. With a docked Session
 panel the column shifts only as far as needed to clear the panel. The reply,
 composer, statistics and width handles follow the same horizontal position.
-The composer carries the keyboard focus ring. Its input hints at commands
+The composer's rounded surface carries the keyboard focus ring. Its input hints at commands
 and file mentions with a contrast ratio of at least 4.5 to 1 against the
 composer in each built-in theme. The model button opens the model, reasoning effort and
 scope controls together. A narrow composer with a Session permission choice
@@ -238,8 +238,8 @@ the heading and the current sidebar row.
 The conversation header shares the conversation background. Navigation,
 the title, active Jobs, More conversation actions and the Session panel
 toggle share the first row. The title can shorten to keep those controls
-reachable. Chat and Trajectory remain directly accessible on the second
-row beside any local Open in control. The two rows normally occupy 76 pixels
+reachable. The second row keeps Chat and Trajectory (对话 and 轨迹 in
+Chinese) visible beside any local Open in control. The two rows normally occupy 76 pixels
 including the bottom rule. On touch screens the navigation, action and
 panel buttons retain 44 pixel targets. Keyboard order follows the visible rows.
 More conversation actions groups Service extensions, the export formats
@@ -663,7 +663,9 @@ exposes verified installed applications (`directory-picker/apps/1/read`), both
 the Session Header and the active file preview mount an **Open in** split
 button (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
 terminals). The file toolbar and narrow conversation headers use a compact
-icon split button. Both halves stay aligned, and the launch button retains
+icon split button. Narrow headers use the same quiet treatment as the
+neighboring view controls, highlighting the two actions separately on
+hover and keyboard focus. Both halves stay aligned, and the launch button retains
 the selected app name in its accessible label and tooltip. Wider conversation
 headers show the label inline. Active Jobs sit beside the conversation title
 so their arrival does not displace either launch action or a view tab.
@@ -1151,9 +1153,13 @@ the same ID and order. Other contributions keep their own positions.
 Active Chat reserves one row for these readings so their arrival leaves the
 composer in place. The row aligns with the transcript's reading column,
 including the scrollbar gutter. Compact controls preserve a 44px touch
-target and keep the context percentage visible. On a touch device the active
-composer reduces vertical padding between text and actions. Empty draft
-sessions retain the larger centered layout.
+target and keep the context percentage visible. In narrow touch Chat the
+editor, actions and readings use three adjacent rows of non-overlapping
+targets. The rounded surface includes the space above the readings. Attachment
+and Send show a smaller circle inside their full hit areas. The bottom edge
+of the transcript fades as content scrolls toward the composer. End padding
+and focus clearance leave the final item fully visible. Empty draft sessions
+retain the larger centered layout.
 Menus, active terminal tabs and usage breakdowns use the opaque theme surface
 so background content cannot obscure their text. Detailed opens one breakdown
 at a time with exact available readings. Escape returns focus to

@@ -94,7 +94,7 @@ try {
         return 0.2126*r + 0.7152*g + 0.0722*b;
       }
       const fg = luminance(getComputedStyle(input,'::placeholder').color);
-      const bg = luminance(getComputedStyle(input.closest('.rsi-composer')).backgroundColor);
+      const bg = luminance(getComputedStyle(input.closest('.rsi-composer'),'::before').backgroundColor);
       return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05);
     });
     assert.ok(contrast >= 4.5,String(contrast));
@@ -204,7 +204,7 @@ try {
   const contextControl = await meter.evaluate(el => {
     const box = target => {
       const {x,y,width,height,bottom} = target.getBoundingClientRect();
-      const hit = target.contains(document.elementFromPoint(x+width/2,y+height/2));
+      const hit = [2,height/2,height-2].every(dy => target.contains(document.elementFromPoint(x+width/2,y+dy)));
       return {x,y,width,height,bottom,hit};
     };
     return {
@@ -223,7 +223,31 @@ try {
       assert.ok(t.x >= other.x+other.width || t.y >= other.bottom, JSON.stringify([t,other]));
     }
   }
+  const send = page.locator('[data-action=send-prompt]');
+  const sendBox = await send.boundingBox();
+  assert.ok(sendBox.y - input.bottom <= 1 && contextControl.meter.y - sendBox.y - sendBox.height <= 1,
+    'no extra rows or padding between touch targets');
+  await prompt.focus();
+  await prompt.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  assert.ok(await prompt.evaluate(node => node === document.activeElement && node.matches(':focus-visible') &&
+    getComputedStyle(node.closest('.rsi-composer'),'::before').outlineStyle === 'solid'));
   await page.screenshot({path:join(report,'composer-restored.png')});
+  await page.setViewportSize({width:320,height:418});
+  await prompt.fill('Review an example\n'.repeat(24));
+  const lastAction = page.locator('.rsi-transcript .rsi-entry-assistant .rsi-message-action:visible').last();
+  await lastAction.focus();
+  await lastAction.scrollIntoViewIfNeeded();
+  assert.ok(await lastAction.evaluate(node => {
+    const scroll = node.closest('.rsi-transcript');
+    const viewport = scroll.getBoundingClientRect();
+    const box = node.getBoundingClientRect();
+    return scroll.scrollHeight > scroll.clientHeight && box.y >= viewport.y &&
+      box.bottom <= viewport.bottom - 15 && node.contains(document.elementFromPoint(box.x+box.width/2,box.y+2));
+  }), 'keyboard can reach the final action above the fade with a full editor');
+  assert.ok(await send.evaluate(node => node.getBoundingClientRect().bottom <= innerHeight));
+  await page.screenshot({path:join(report,'composer-short.png')});
+  await prompt.fill('');
   await page.setViewportSize({width:1440,height:900});
   assert.equal(await trigger.innerText(),'Full access');
   if (await meter.getAttribute('aria-expanded') === 'false') await meter.click();

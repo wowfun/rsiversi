@@ -1111,7 +1111,7 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   align-items: center;
   gap: 0 16px;
   padding: 10px 12px 0 20px;
-  border-bottom: 1px solid var(--rsi-border);
+  border-bottom: 1px solid var(--rsi-border-l3);
 }
 .rsi-segmented,
 .rsi-composer-group {
@@ -1839,12 +1839,24 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   border: 0;
   border-radius: 28px;
   corner-shape: superellipse(1.5);
-  background: light-dark(#fff, #2c2c2e);
   --rsi-elevation-stroke-color: var(--rsi-border-l2);
-  box-shadow: var(--rsi-elevation-soft);
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* The card and its focus ring surround the visible controls independently
+   of the larger touch targets above and below them. */
+.rsi-composer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  corner-shape: inherit;
+  background: var(--rsi-surface-layer-2);
+  box-shadow: var(--rsi-elevation-soft);
 }
 
 /* Composer statistics and the shared, on-demand token breakdown. */
@@ -1983,7 +1995,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-composer-bar .rsi-composer-group:empty { display: none; }
 .rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; justify-content: flex-end; }
 
-.rsi-composer:has(.rsi-composer-input:focus-visible) {
+.rsi-composer:has(.rsi-composer-input:focus-visible)::before {
   outline: 2px solid var(--rsi-accent);
   outline-offset: 1px;
 }
@@ -2148,6 +2160,29 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     gap: 4px;
     & .rsi-composer-input { padding-top: 8px; }
     & .rsi-composer-bar { padding-top: 0; }
+  }
+}
+
+@media (pointer: coarse) and (width < 768px) {
+  .rsi-composer:has(+ .rsi-stat-dock:not([hidden])) {
+    margin-block-end: 0;
+    padding-block: 0;
+    gap: 0;
+    &::before { inset-block: 2px -14px; }
+    & > :not(.rsi-composer-input, .rsi-composer-bar) { margin-block: 4px; }
+    & .rsi-composer-input { padding-top: 14px; }
+    & .rsi-composer-bar { margin-inline: -6px; }
+    & .rsi-composer-icon { background-clip: padding-box; border: 6px solid transparent; }
+  }
+  .rsi-stat-dock {
+    margin-block-end: env(safe-area-inset-bottom);
+    & :is(.rsi-stat, .rsi-context-meter-pill) { padding-block: 14px 0; }
+  }
+  .rsi-transcript[aria-labelledby="rsi-tab-chat"] {
+    scroll-padding-block-end: 16px;
+    @media (forced-colors: none) {
+      mask-image: linear-gradient(black calc(100% - 16px), rgb(0 0 0 / 30%));
+    }
   }
 }
 
@@ -2482,6 +2517,22 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-open-in-split > [hidden],
 .rsi-open-in-primary > span { display: none; }
+@container (width < 560px) {
+  .rsi-topbar:has(.rsi-open-in-split) { column-gap: 4px; }
+  .rsi-topbar .rsi-open-in-split > button {
+    min-width: 44px;
+    border-color: transparent;
+    border-radius: 8px;
+    color: var(--rsi-text-muted);
+    background: transparent;
+    &:is(:hover, :focus-visible, [aria-expanded="true"]) {
+      background: var(--rsi-hover-bg);
+      color: var(--rsi-text);
+    }
+  }
+  .rsi-topbar .rsi-open-in-primary:has(+ :not([hidden])) { justify-items: end; padding-inline-end: 6px; }
+  .rsi-topbar .rsi-open-in-caret { justify-items: start; padding-inline-start: 6px; }
+}
 @container (min-width: 560px) {
   .rsi-topbar .rsi-open-in-primary > .rsi-icon { display: none; }
   .rsi-topbar .rsi-open-in-primary > span {
@@ -3192,7 +3243,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 @media (forced-colors: active) {
-  .rsi-composer, .rsi-entry-user .rsi-entry-body { outline: 1px solid CanvasText; }
+  .rsi-composer::before, .rsi-entry-user .rsi-entry-body { outline: 1px solid CanvasText; }
 }
 
 .rsi-remote { max-width: 720px; overflow-wrap: anywhere; container-type: inline-size; }
@@ -4701,7 +4752,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   color: var(--rsi-text-muted);
   line-height: 22px;
   padding-block-end: 9px;
-  border-bottom: 1px solid var(--rsi-border);
+  border-bottom: 1px solid var(--rsi-border-l2);
   margin-block-end: 12px;
 }
 .rsi-entry-user .rsi-turn-outcome {
