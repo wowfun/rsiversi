@@ -358,16 +358,14 @@ impl ProgramRpc for WorkflowRpc {
                         .map_err(|e| e.to_string())?,
                     role: None,
                 };
-                let owner = self.0.clone();
-                let agent = crate::runtime::contain(async move {
-                    owner.agent(request).await.map_err(ProgramError::from)
+                let agent = crate::runtime::contain(async {
+                    self.0.agent(request).await.map_err(ProgramError::from)
                 });
                 tokio::pin!(agent);
                 let result = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => {
-                        let owner = self.0.clone();
-                        let cancel = crate::runtime::contain(async move { owner.cancel().await.map_err(ProgramError::from) });
+                        let cancel = crate::runtime::contain(async { self.0.cancel().await.map_err(ProgramError::from) });
                         // Child admission may own the lease needed by cancellation.
                         // Preserve and drive both original operations concurrently.
                         let (cancelled, settled) = tokio::join!(cancel, &mut agent);
@@ -380,9 +378,13 @@ impl ProgramRpc for WorkflowRpc {
                     }
                     result = &mut agent => result?,
                 };
-                Ok(
-                    json!({"receipt":result.receipt,"value":result.structured.as_ref().map(|result|result.value.clone()).or(result.reply.map(Value::String)),"reference":result.structured.map(|result|result.reference)}),
-                )
+                let (value, reference) = match result.structured {
+                    Some(result) => (result.value, Some(result.reference)),
+                    None => (result.reply.map_or(Value::Null, Value::String), None),
+                };
+                let mut reply = json!({"receipt": result.receipt, "reference": reference});
+                reply["value"] = value;
+                Ok(reply)
             }
             "phase" | "log" => {
                 let (phase, message) = progress_text(args, method == "phase")?;

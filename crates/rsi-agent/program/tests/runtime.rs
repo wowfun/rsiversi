@@ -384,6 +384,29 @@ async fn real_node_frames_large_results_and_keeps_curated_output() {
 }
 #[tokio::test]
 #[ignore = "requires explicit RSI_TEST_NODE native integration"]
+async fn real_node_routes_concurrent_replies_across_utf8_frame_boundaries() {
+    let fixture = Fixture::new().await;
+    let mut program = fixture
+        .prepare(
+            r"
+const request = i => ({ i, text: '界'.repeat(i % 2 ? 28000 + i : i) });
+const replies = await Promise.all(Array.from({length: 12}, (_, i) => tools.call('echo', request(i))));
+return replies.every((row, i) => row.i === i && row.text === request(i).text);
+",
+            Arc::new(Echo),
+        )
+        .await;
+    program.start().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), program.result())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result, json!(true));
+    drop(program);
+    fixture.close().await;
+}
+#[tokio::test]
+#[ignore = "requires explicit RSI_TEST_NODE native integration"]
 async fn stderr_tail_keeps_whole_stream_coordinates() {
     let fixture = Fixture::new().await;
     let mut program = fixture

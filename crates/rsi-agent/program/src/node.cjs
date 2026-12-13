@@ -2,14 +2,17 @@
 // Explicit process execution: no VM sandbox or module-isolation claim.
 const write = process.stdout.write.bind(process.stdout);
 const maximum = 1024 * 1024;
-let buffer = Buffer.alloc(0), next = 1, started = false, finished = false;
+let length = 0, next = 1, started = false, finished = false;
 const pending = new Map();
 let maximumCalls = 0;
 function send(value) {
-  const body = Buffer.from(JSON.stringify(value));
-  if (body.length > maximum) throw new Error('program frame exceeds 1 MiB');
-  const prefix = Buffer.alloc(4); prefix.writeUInt32BE(body.length);
-  write(Buffer.concat([prefix, body]));
+  const json = JSON.stringify(value);
+  const size = Buffer.byteLength(json);
+  if (size > maximum) throw new Error('program frame exceeds 1 MiB');
+  const frame = Buffer.alloc(4 + size);
+  frame.writeUInt32BE(size);
+  frame.write(json, 4);
+  write(frame);
 }
 function rpc(method, arguments_) {
   if (finished) return Promise.reject(new Error('program finished'));
@@ -48,15 +51,20 @@ async function start(message) {
   process.stdin.destroy();
 }
 for (const name of ['log', 'info', 'warn', 'error', 'debug']) console[name] = (...values) => process.stderr.write(values.map(String).join(' ') + '\n');
-process.stdin.on('data', chunk => {
+process.stdin.on('readable', () => {
   try {
-    buffer = Buffer.concat([buffer, chunk]);
-    while (buffer.length >= 4) {
-      const length = buffer.readUInt32BE(0);
-      if (!length || length > maximum) throw new Error('invalid program frame length');
-      if (buffer.length < length + 4) break;
-      const message = JSON.parse(buffer.subarray(4, length + 4).toString('utf8'));
-      buffer = buffer.subarray(length + 4);
+    for (;;) {
+      if (!length) {
+        const prefix = process.stdin.read(4);
+        if (!prefix) return;
+        length = prefix.readUInt32BE();
+        if (!length || length > maximum) throw new Error('invalid program frame length');
+      }
+      const body = process.stdin.read(length);
+      if (!body) return;
+      if (body.length !== length) throw new Error('incomplete program frame');
+      length = 0;
+      const message = JSON.parse(body.toString('utf8'));
       if (message.type === 'start') void start(message).catch(error => { console.error(error); process.exitCode = 1; process.stdin.destroy(); });
       else if (message.type === 'reply') {
         const waiter = pending.get(message.id);

@@ -36,8 +36,14 @@ Dropping an unstarted admission cancels it. Jobs remain process-local; durable
 acceptance, detached authority, budgets and recovery belong to Kernel.
 
 The duplex protocol is big-endian length-prefixed JSON, at most 1 MiB per frame and
-16 outstanding RPC requests. A single writer preserves frame boundaries. Process
-owns termination and reaping. Closing RPC admission cancels admitted handlers
+16 outstanding RPC requests. Call IDs increase strictly. The pending handlers
+own the outstanding slots until a reply is selected or cancellation drains them.
+A single writer encodes each length and JSON body into the same frame before
+writing any bytes. It handles short writes and splits at the Process chunk limit.
+The reader checks the length before receiving a body and can span arbitrary
+chunk boundaries. Node consumes complete prefixes and bodies from stdin's read
+queue. Final result admission measures JSON without retaining a second encoded
+result. Process owns termination and reaping. Closing RPC admission cancels admitted handlers
 and immediately requests process termination. The runtime retains handlers and
 pending process creation through their actual settlement before publishing its
 terminal result. A non-cooperative handler can keep `result()` pending after the
@@ -91,7 +97,8 @@ alone clears the previous progress text. Explicit strings remain literal
 and other supplied values, including null, use JSON text.
 Agent replies carry exact initial settlement metadata and
 the complete verified structured value, or a bounded public reply when no schema
-was requested. These calls cannot change the run's model, permission or fork
+was requested. Each reply moves the value into the returned object, with an
+explicit null for an absent value or reference. These calls cannot change the run's model, permission or fork
 boundary. A registered, disabled plan-policy domain is required for creation;
 any mutation of its captured revision revokes the run.
 Initial human root Turns and finite built-in Goal/Schedule rounds may create one

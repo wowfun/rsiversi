@@ -1,5 +1,6 @@
 use super::*;
 use rsi_process::DuplexRead;
+use serde_json::json;
 use std::{collections::VecDeque, sync::atomic::AtomicUsize};
 
 #[tokio::test]
@@ -32,6 +33,7 @@ async fn containment_survives_panic_payload_destructors() {
 struct Port {
     incoming: Mutex<VecDeque<u8>>,
     written: Mutex<Vec<u8>>,
+    writes: AtomicUsize,
     read_bytes: AtomicUsize,
     hold_open: bool,
     capture_failure: Option<CaptureFailure>,
@@ -44,6 +46,7 @@ enum CaptureFailure {
 #[async_trait]
 impl DuplexInput for Port {
     async fn write(&self, bytes: &[u8]) -> rsi_process::Result<usize> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
         let count = bytes.len().min(7);
         self.written
             .lock()
@@ -512,6 +515,38 @@ async fn abort_retains_the_pending_spawn_and_rpc_until_actual_settlement() {
     }
 }
 #[tokio::test]
+async fn small_frame_is_one_write_and_short_writes_fill_across_the_prefix() {
+    let port = Port::default();
+    write_frame(&port, &0, &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(port.writes.load(Ordering::Relaxed), 1);
+    assert_eq!(&*port.written.lock().unwrap(), b"\0\0\0\x010");
+    write_frame(&port, &"12界", &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(port.writes.load(Ordering::Relaxed), 3);
+    assert_eq!(
+        &port.written.lock().unwrap()[5..],
+        "\0\0\0\x07\x2212界\x22".as_bytes()
+    );
+}
+
+#[tokio::test]
+async fn rpc_ids_increase_even_after_the_first_reply_is_written() {
+    let call = json!({"type":"call","id":1,"method":"echo","arguments":null});
+    let port = frames([call.clone(), call], false);
+    let rpc = Arc::new(Rpc::default());
+    let result = exchange(port.clone(), port.clone(), &request(rpc.clone())).await;
+    assert!(result.unwrap_err().to_string().contains("RPC admission"));
+    assert_eq!(rpc.settled.load(Ordering::SeqCst), 1);
+    let bytes = port.written.lock().unwrap();
+    let start = 4 + u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+    let reply: Value = serde_json::from_slice(&bytes[start + 4..]).unwrap();
+    assert_eq!(reply, json!({"type":"reply", "id":1, "value":null}));
+}
+
+#[tokio::test]
 async fn oversized_prefix_is_rejected_before_body_read_and_oversized_write_emits_nothing() {
     for size in [0, MAXIMUM_FRAME + 1] {
         let port = Arc::new(Port::default());
@@ -521,7 +556,7 @@ async fn oversized_prefix_is_rejected_before_body_read_and_oversized_write_emits
             .extend(u32::try_from(size).unwrap().to_be_bytes());
         port.incoming.lock().unwrap().extend(b"body");
         assert!(
-            read_frame(port.clone())
+            read_frame(port.as_ref())
                 .await
                 .err()
                 .unwrap()

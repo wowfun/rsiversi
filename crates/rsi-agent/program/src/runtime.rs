@@ -9,9 +9,8 @@ use rsi_process::{
     DuplexInput, DuplexOutput, DuplexProcess, DuplexProcessSpec, ManagedDuplexProcess,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
-    collections::BTreeSet,
     fmt,
     sync::{
         Arc, Mutex,
@@ -183,12 +182,22 @@ enum Frame {
     },
 }
 #[derive(serde::Serialize)]
-struct StartFrame<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    script: &'a str,
-    definitions: &'a Value,
-    maximum_calls: usize,
+#[serde(tag = "type", rename_all = "snake_case")]
+enum HostFrame<'a> {
+    Start {
+        script: &'a str,
+        definitions: &'a Value,
+        maximum_calls: usize,
+    },
+    Reply {
+        id: u64,
+        value: Value,
+    },
+    #[serde(rename = "reply")]
+    Rejected {
+        id: u64,
+        error: String,
+    },
 }
 type Calls = FuturesUnordered<BoxFuture<'static, (u64, Result<Value, ProgramError>)>>;
 type Spawn = BoxFuture<'static, Result<ManagedDuplexProcess, ProgramError>>;
@@ -397,8 +406,7 @@ async fn run_exchange(
 ) -> Result<Value, ProgramError> {
     write_frame(
         input.as_ref(),
-        &StartFrame {
-            kind: "start",
+        &HostFrame::Start {
             script: &request.script,
             definitions: &request.definitions,
             maximum_calls: MAXIMUM_PROGRAM_OUTSTANDING_CALLS,
@@ -406,28 +414,29 @@ async fn run_exchange(
         &request.cancel,
     )
     .await?;
-    let mut active = BTreeSet::new();
     let mut last_id = 0;
-    let mut reading = read_frame(output.clone()).boxed();
+    let reading = read_frame(output.as_ref());
+    tokio::pin!(reading);
     loop {
         tokio::select! {
             biased;
-            () = request.cancel.cancelled() => break Err("program cancelled".into()),
-            reply = calls.next(), if !active.is_empty() => {
-                let Some((id, value)) = reply else { break Err("program RPC owner closed".into()); };
-                active.remove(&id);
-                if value == Err(ProgramError::OutcomeUnknown) { break Err(ProgramError::OutcomeUnknown); }
-                let reply = match value { Ok(value) => json!({"type":"reply", "id":id, "value":value}), Err(error) => json!({"type":"reply", "id":id, "error":error.to_string()}) };
-                if let Err(error) = write_frame(input.as_ref(), &reply, &request.cancel).await { break Err(error); }
+            () = request.cancel.cancelled() => return Err("program cancelled".into()),
+            Some((id, value)) = calls.next(), if !calls.is_empty() => {
+                let reply = match value {
+                    Ok(value) => HostFrame::Reply { id, value },
+                    Err(ProgramError::OutcomeUnknown) => return Err(ProgramError::OutcomeUnknown),
+                    Err(error) => HostFrame::Rejected { id, error: error.to_string() },
+                };
+                write_frame(input.as_ref(), &reply, &request.cancel).await?;
             }
             frame = &mut reading => {
-                let frame = match frame { Ok(frame) => frame, Err(error) => break Err(error) };
-                reading = read_frame(output.clone()).boxed();
-                match frame {
+                match frame? {
                     Frame::Call { id, method, arguments } => {
-                        if id <= last_id || active.len() >= MAXIMUM_PROGRAM_OUTSTANDING_CALLS || method.len() > 64 { break Err("invalid or excessive program RPC admission".into()); }
+                        if id <= last_id || calls.len() >= MAXIMUM_PROGRAM_OUTSTANDING_CALLS || method.len() > 64 {
+                            return Err("invalid or excessive program RPC admission".into());
+                        }
                         last_id = id;
-                        active.insert(id);
+                        reading.set(read_frame(output.as_ref()));
                         let handler = request.rpc.clone();
                         let cancellation = rpc_cancel.clone();
                         calls.push(async move {
@@ -436,11 +445,17 @@ async fn run_exchange(
                         }.boxed());
                     }
                     Frame::Result { value } => {
-                        if !active.is_empty() { break Err("program returned with outstanding RPC calls".into()); }
-                        if serde_json::to_vec(&value).map_or(true, |bytes| bytes.len() > MAXIMUM_RESULT) { break Err("program result exceeds 256 KiB".into()); }
-                        break Ok(value);
+                        if !calls.is_empty() {
+                            return Err("program returned with outstanding RPC calls".into());
+                        }
+                        rsi_api_protocol::measure_json(&value, MAXIMUM_RESULT)
+                            .map_err(|_| "program result exceeds 256 KiB")?;
+                        return Ok(value);
                     }
-                    Frame::Error { mut message } => { message.truncate(message.floor_char_boundary(4096)); break Err(ProgramError::Failed(message)); },
+                    Frame::Error { mut message } => {
+                        message.truncate(message.floor_char_boundary(4096));
+                        return Err(ProgramError::Failed(message));
+                    }
                 }
             }
         }
@@ -471,8 +486,8 @@ async fn exchange(
     cancel.cancel();
     drain_calls(&mut calls, result).await
 }
-async fn read_frame(output: Arc<dyn DuplexOutput>) -> Result<Frame, ProgramError> {
-    let prefix = read_bytes(output.as_ref(), 4).await?;
+async fn read_frame(output: &dyn DuplexOutput) -> Result<Frame, ProgramError> {
+    let prefix = read_bytes(output, 4).await?;
     let length = usize::try_from(u32::from_be_bytes(
         prefix.try_into().map_err(|_| "invalid program prefix")?,
     ))
@@ -480,20 +495,29 @@ async fn read_frame(output: Arc<dyn DuplexOutput>) -> Result<Frame, ProgramError
     if length == 0 || length > MAXIMUM_FRAME {
         return Err("program frame exceeds 1 MiB".into());
     }
-    serde_json::from_slice(&read_bytes(output.as_ref(), length).await?)
+    serde_json::from_slice(&read_bytes(output, length).await?)
         .map_err(|error| ProgramError::Failed(format!("invalid program frame: {error}")))
 }
 async fn read_bytes(output: &dyn DuplexOutput, length: usize) -> Result<Vec<u8>, ProgramError> {
-    let mut bytes = Vec::with_capacity(length.min(rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES));
+    let first = output
+        .read(length.min(rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES))
+        .await
+        .map_err(ProgramError::from)?;
+    let mut bytes = first.bytes;
+    let mut eof = first.eof;
+    if !eof && bytes.len() < length {
+        bytes.reserve_exact(length - bytes.len());
+    }
     while bytes.len() < length {
+        if eof {
+            return Err("program ended before its final frame".into());
+        }
         let read = output
             .read((length - bytes.len()).min(rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES))
             .await
             .map_err(ProgramError::from)?;
         bytes.extend(read.bytes);
-        if read.eof && bytes.len() < length {
-            return Err("program ended before its final frame".into());
-        }
+        eof = read.eof;
     }
     Ok(bytes)
 }
@@ -502,24 +526,25 @@ async fn write_frame(
     value: &(impl serde::Serialize + Sync),
     cancellation: &CancellationToken,
 ) -> Result<(), ProgramError> {
-    let body =
-        serde_json::to_vec(value).map_err(|error| ProgramError::Failed(error.to_string()))?;
-    if body.len() > MAXIMUM_FRAME {
+    let mut bytes = Vec::with_capacity(128);
+    bytes.extend_from_slice(&[0; 4]);
+    serde_json::to_writer(&mut bytes, value)
+        .map_err(|error| ProgramError::Failed(error.to_string()))?;
+    let length = bytes.len() - 4;
+    if length > MAXIMUM_FRAME {
         return Err("program frame exceeds 1 MiB".into());
     }
-    let prefix = u32::try_from(body.len())
-        .map_err(|_| "program frame overflow")?
-        .to_be_bytes();
-    for bytes in [&prefix[..], &body] {
-        let mut offset = 0;
-        while offset < bytes.len() {
-            let end = (offset + rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES).min(bytes.len());
-            let written = tokio::select! { biased; () = cancellation.cancelled() => return Err("program cancelled".into()), result = input.write(&bytes[offset..end]) => result.map_err(ProgramError::from)? };
-            if written == 0 || written > end - offset {
-                return Err("invalid program write progress".into());
-            }
-            offset += written;
-        }
+    let prefix = u32::try_from(length).expect("1 MiB fits in a u32");
+    bytes[..4].copy_from_slice(&prefix.to_be_bytes());
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let end = (offset + rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES).min(bytes.len());
+        let written = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err("program cancelled".into()),
+            result = input.write(&bytes[offset..end]) => result.map_err(ProgramError::from)?,
+        };
+        offset += written;
     }
     Ok(())
 }
