@@ -91,18 +91,18 @@ fn detached_command(program: impl AsRef<OsStr>) -> Command {
 #[cfg(any(unix, windows))]
 fn explorer_uri(path: &str) -> Result<String> {
     use std::fmt::Write;
-    let path = path.replace('\\', "/");
-    let (prefix, rest) = if let Some(unc) = path.strip_prefix("//") {
-        ("file://", unc)
-    } else if path.as_bytes().get(1..3) == Some(b":/") && path.as_bytes()[0].is_ascii_alphabetic() {
-        ("file:///", path.as_str())
-    } else {
-        return Err(Failure::Invalid);
+    let (prefix, rest) = match path.as_bytes() {
+        [b'/' | b'\\', b'/' | b'\\', ..] => ("file://", &path[2..]),
+        [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => ("file:///", path),
+        _ => return Err(Failure::Invalid),
     };
-    let mut uri = String::from(prefix);
+    let mut uri = String::with_capacity(prefix.len() + rest.len());
+    uri.push_str(prefix);
     for ch in rest.chars() {
         // Explorer parses comma and equals as field separators and requires literal Unicode in file URLs.
-        if !ch.is_ascii() || ch.is_ascii_alphanumeric() || "-._~/:".contains(ch) {
+        if ch == '\\' {
+            uri.push('/');
+        } else if !ch.is_ascii() || ch.is_ascii_alphanumeric() || "-._~/:".contains(ch) {
             uri.push(ch);
         } else {
             write!(uri, "%{:02X}", u32::from(ch)).expect("writing to a string");
@@ -434,30 +434,29 @@ async fn launch_native(target: &Path, intent: Intent, stop: &CancellationToken) 
         return Err(Failure::Cancelled);
     }
     let explorer = cfg!(windows) || wsl();
-    let mut launch = if explorer {
-        let (program, path) = if cfg!(windows) {
-            let root = std::env::var_os("SystemRoot").ok_or(Failure::DesktopUnavailable)?;
-            (
-                Path::new(&root).join("explorer.exe"),
-                target.to_str().ok_or(Failure::Invalid)?.to_owned(),
-            )
-        } else {
-            let mut translate = command("wslpath");
-            translate.arg("-w").arg(target).stdout(Stdio::piped());
-            let translated = tokio::select! {biased;
-                () = stop.cancelled() => return Err(Failure::Cancelled),
-                output = translate.output() => output.map_err(|_| launch_failure())?,
-            };
-            if !translated.status.success() {
-                return Err(launch_failure());
-            }
-            let path = std::str::from_utf8(&translated.stdout).map_err(|_| Failure::Invalid)?;
-            (
-                "explorer.exe".into(),
-                path.trim_end_matches(['\r', '\n']).to_owned(),
-            )
+    let mut launch = if cfg!(windows) {
+        let root = std::env::var_os("SystemRoot").ok_or(Failure::DesktopUnavailable)?;
+        explorer_command(
+            &Path::new(&root).join("explorer.exe"),
+            target.to_str().ok_or(Failure::Invalid)?,
+            intent,
+        )?
+    } else if explorer {
+        let mut translate = command("wslpath");
+        translate.arg("-w").arg(target).stdout(Stdio::piped());
+        let translated = tokio::select! {biased;
+            () = stop.cancelled() => return Err(Failure::Cancelled),
+            output = translate.output() => output.map_err(|_| launch_failure())?,
         };
-        explorer_command(&program, &path, intent)?
+        if !translated.status.success() {
+            return Err(launch_failure());
+        }
+        let path = std::str::from_utf8(&translated.stdout).map_err(|_| Failure::Invalid)?;
+        explorer_command(
+            Path::new("explorer.exe"),
+            path.trim_end_matches(['\r', '\n']),
+            intent,
+        )?
     } else if cfg!(target_os = "macos") {
         let mut cmd = command("/usr/bin/open");
         match intent {
@@ -487,6 +486,7 @@ async fn launch_native(target: &Path, intent: Intent, stop: &CancellationToken) 
 }
 
 #[cfg(any(unix, windows))]
+#[allow(clippy::large_enum_variant)] // One worker reply. Boxing the Windows child adds a heap allocation to every direct launch.
 enum Launch {
     Native(PathBuf, Intent),
     Started(tokio::process::Child),
@@ -578,7 +578,13 @@ mod tests {
             explorer_uri(r"\\wsl.localhost\Ubuntu\home\my files").unwrap(),
             "file://wsl.localhost/Ubuntu/home/my%20files"
         );
+        assert_eq!(explorer_uri("D:/").unwrap(), "file:///D:/");
+        assert_eq!(
+            explorer_uri(r"//host/share\a?b").unwrap(),
+            "file://host/share/a%3Fb"
+        );
         assert!(explorer_uri("relative").is_err());
+        assert!(explorer_uri("C:relative").is_err());
     }
     #[test]
     fn explorer_selects_only_for_reveal() {
