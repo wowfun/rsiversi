@@ -3,9 +3,7 @@
  * factories and declarative registration of the client slots
  * (+ 4 native surface slots) bound to a deterministic MountScope.
  */
-import { CredentialScanner } from "../features/secret-mask/credential-scanner.ts";
-import { formatTables } from "../features/secret-mask/format-tables.ts";
-import { t } from "../kernel/i18n.ts";
+import { createUserText } from "../features/secret-mask/user-message.ts";
 import {
   ALL_SLOT_CATALOG,
   CLIENT_FACTORY_CATALOG,
@@ -18,12 +16,7 @@ import {
 } from "../kernel/slots.ts";
 import { createMountScope, type MountScope } from "../kernel/store.ts";
 
-let sharedCredentialScanner: CredentialScanner | undefined;
-
-function getCredentialScanner(): CredentialScanner {
-  sharedCredentialScanner ??= new CredentialScanner(formatTables());
-  return sharedCredentialScanner;
-}
+const userText = createUserText();
 
 function asString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
@@ -325,43 +318,11 @@ export const CORE_FACTORY_RENDERERS: Readonly<Record<FactoryName, FactoryRendere
     span.dataset.factory = "conversation.user.text";
     const text = asString(ctx.props?.text);
     const interactive = asBoolean(ctx.props?.interactive, true);
-    const scanner = getCredentialScanner();
-    let offset = 0;
-    while (offset < text.length) {
-      const hit = scanner.match(text, offset);
-      if (!hit) {
-        span.append(text.slice(offset));
-        break;
-      }
-      if (offset < hit.start) span.append(text.slice(offset, hit.start));
-      offset = hit.end;
-      const secretWrap = doc.createElement("span");
-      secretWrap.className = "rsi-secret-node";
-      const val = doc.createElement("span");
-      val.className = "rsi-masked-value";
-      val.textContent = hit.masked;
-      secretWrap.append(val);
-      if (interactive) {
-        const toggle = doc.createElement("button");
-        toggle.type = "button";
-        toggle.className = "rsi-mask-toggle";
-        toggle.setAttribute("aria-pressed", "false");
-        toggle.setAttribute("aria-label", t("secret.reveal"));
-        const rawValue = text.slice(hit.start, hit.end);
-        const maskedValue = hit.masked;
-        const onToggle = () => {
-          if (!ctx.isActionValid()) return;
-          const next = toggle.getAttribute("aria-pressed") !== "true";
-          toggle.setAttribute("aria-pressed", String(next));
-          toggle.setAttribute("aria-label", t(next ? "secret.hide" : "secret.reveal"));
-          val.textContent = next ? rawValue : maskedValue;
-        };
-        toggle.addEventListener("click", onToggle);
-        disposers.push(() => toggle.removeEventListener("click", onToggle));
-        secretWrap.append(toggle);
-      }
-      span.append(secretWrap);
-    }
+    userText.render(span, text, interactive ? (button, action) => {
+      const toggle = () => { if (ctx.isActionValid()) action(); };
+      button.addEventListener("click", toggle);
+      disposers.push(() => button.removeEventListener("click", toggle));
+    } : null);
     container.replaceChildren(span);
     return withCleanup(disposers);
   },

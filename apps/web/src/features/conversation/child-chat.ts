@@ -3,7 +3,7 @@ import { t } from "../../kernel/i18n.ts";
 import type { SlotRegistry } from "../../kernel/slots.ts";
 import type { WorkbenchController } from "../../models/session-store.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
-import { createUserMessageRenderer } from "../secret-mask/user-message.ts";
+import { createUserText } from "../secret-mask/user-message.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 
 export type OpenChildChat = (parent: string, child: string, label: string) => void;
@@ -33,7 +33,7 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
   host.append(region);
   const scope = new AbortController();
   const { signal } = scope;
-  const renderUser = createUserMessageRenderer();
+  const renderUser = createUserText().render;
   let reader: Awaited<ReturnType<WorkbenchController["openChildHistory"]>> | undefined;
   let before: number | null = null;
   async function load(earlier: boolean) {

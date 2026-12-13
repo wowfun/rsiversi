@@ -1744,7 +1744,19 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   background: var(--rsi-bubble);
 }
 
+.rsi-secret-node {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  vertical-align: middle;
+  font-family: var(--rsi-code-font);
+  font-size: .875em;
+}
+.rsi-masked-value { min-width: 0; overflow-wrap: anywhere; }
 .rsi-mask-toggle {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
   color: var(--rsi-text-muted);
   padding: 4px;
   cursor: pointer;
@@ -1754,6 +1766,13 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   border-radius: 4px;
 }
 
+@media (pointer: coarse) {
+  .rsi-mask-toggle { min-width: 44px; min-height: 44px; }
+}
+@media (hover: hover) {
+  .rsi-mask-toggle:hover { color: var(--rsi-text); }
+}
+.rsi-mask-toggle:focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: 1px; }
 .rsi-entry-user .rsi-icon { display: block; width: 16px; height: 16px; }
 
 .rsi-entry-actions {

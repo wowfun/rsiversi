@@ -86,12 +86,14 @@ and enforce the complete client composition contract:
   registrations and cleanups when either the target declaration or contributor
   generation ends, and re-running if `name` is re-declared while the contributor
   remains live.
-- **Bounded interval-coverage credential scanning**:
-  `CredentialScanner` (`apps/web/src/features/secret-mask/credential-scanner.ts`)
-  keeps a bounded two-generation coverage map (`<= 8,192` entries per
-  generation) with exact interval validation and lazy raw-scan memo clearing,
-  preserving identical `[start, end, masked]` projections for every `(text, from)`
-  offset while accelerating repeated and scrolled message scans.
+- **Credential scanning** in [user text](../src/features/secret-mask/user-message.ts)
+  returns the first masked range starting at or after the requested offset.
+  A request inside a range can reveal a different overlapping match and must
+  preserve that offset's result. A scanner reuses up to 8,192 short messages
+  of at most 256 UTF-16 code units each. Longer messages bypass that map
+  and use only the active text and its run offsets. Reading their
+  collapsed prefix must not enumerate the remaining credentials. Walking
+  consecutive matches must not rescan the full suffix at each continuation.
 - **Dynamic-height list virtualization & bounded dock preview pool**:
   - `createVirtualList` (`apps/web/src/primitives/virtual-list.ts`) activates
     above `threshold = 160` items (keeping `<= 160` items unvirtualized),

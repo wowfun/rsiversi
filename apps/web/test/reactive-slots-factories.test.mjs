@@ -160,6 +160,9 @@ function createMiniDocument() {
     createElement(tag) {
       return new MiniElement(doc, tag);
     },
+    createElementNS(_namespace, tag) {
+      return new MiniElement(doc, tag);
+    },
   };
   return doc;
 }
@@ -715,7 +718,61 @@ test("installWorkbenchComposition declares all 137 slots + 22 factories with ope
   }
 });
 
-test("CredentialScanner matches matchUncached identically across every offset [0..len+1] and bounded 2-generation cache rotation", () => {
+test("User text factories share the mask control and retire its disclosure with the mount", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  slots.setActiveSession("one");
+  const comp = installWorkbenchComposition(slots);
+  const host = doc.createElement("div");
+  const text = "ghp_" + "x".repeat(36);
+  const mount = interactive => slots.mountFactory("conversation.user.text", host, {text, interactive});
+  const readOnly = mount(false);
+  const masked = host.textContent;
+  assert.notEqual(masked, text);
+  assert.equal(host.find(el => el.tagName === "BUTTON"), null);
+  readOnly();
+
+  const release = mount(true);
+  const button = host.find(el => el.tagName === "BUTTON");
+  assert.equal(button.firstChild.getAttribute("data-icon"), "eye");
+  assert.equal(button.getAttribute("aria-label"), "Show credential");
+  button.click();
+  assert.equal(host.textContent, text);
+  assert.equal(button.firstChild.getAttribute("data-icon"), "eye-off");
+  button.click();
+  assert.equal(host.textContent, masked);
+  release();
+  button.click();
+  assert.equal(button.getAttribute("aria-pressed"), "false");
+
+  const retire = mount(true);
+  const stale = host.find(el => el.tagName === "BUTTON");
+  slots.setActiveSession("two");
+  stale.click();
+  assert.equal(host.textContent, masked);
+  retire();
+  comp.dispose();
+});
+
+test("A long message scans only through the next credential on demand", () => {
+  let calls = 0;
+  class Probe extends CredentialScanner {
+    matchUncached(text, from) {
+      calls++;
+      return super.matchUncached(text, from);
+    }
+  }
+  const scanner = new Probe(formatTables());
+  const token = "ghp_" + "a".repeat(36);
+  const text = (token + " ").repeat(8192);
+  const first = scanner.match(text, 0);
+  assert.equal(first.end, token.length);
+  assert.equal(calls, 1);
+  assert.equal(scanner.match(text, first.end).start, token.length + 1);
+  assert.equal(calls, 2);
+});
+
+test("CredentialScanner preserves arbitrary offsets across cache admission and eviction", () => {
   const scanner = new CredentialScanner(formatTables());
   const edgeCases = [
     "",
@@ -732,6 +789,7 @@ test("CredentialScanner matches matchUncached identically across every offset [0
     "https://user:ghp_" + "c".repeat(36) + "@host.invalid/path",
     "eyJ" + "a".repeat(12) + ".eyJ" + "b".repeat(12) + "." + "c".repeat(12),
     "AKIA1234567890ABCDEF AIza" + "x".repeat(35),
+    ...[256, 257].map(size => ("ghp_" + "a".repeat(36) + " ").repeat(5).padStart(size)),
   ];
 
   // Warm cache from 0, then verify EVERY arbitrary offset [0..len+1] matches uncached raw scan!
@@ -746,7 +804,7 @@ test("CredentialScanner matches matchUncached identically across every offset [0
     }
   }
 
-  // Exercise bounded generation rotation (> 8,192 distinct strings) and verify zero drift.
+  // Evict the initial entries and compare newly admitted values.
   for (let i = 0; i < 9000; i += 1) {
     const s = `${i} ${edgeCases[i % edgeCases.length]}`;
     const hit = scanner.match(s, 0);

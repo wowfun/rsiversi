@@ -1,6 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
-import { createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
+import { createUserText } from "../features/secret-mask/user-message.ts";
 import { conversationTitle, readNavigationEntries } from "../models/navigation.ts";
 import { icon } from "../primitives/icon.ts";
 
@@ -79,7 +79,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   const actions = doc.createElement("footer");
   scroll.append(recent, status, results, actions);
   element.append(form, scroll);
-  const mask = createUserMessageRenderer();
+  const mask = createUserText().render;
   const range = { kind: "accessible_host" };
   const api = "/api/v2/rsi-history-api/6/history/";
   const titles = new Map<string, ConversationLabel>();

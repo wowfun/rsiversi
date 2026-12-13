@@ -1015,6 +1015,21 @@ window.__E2E__ = {
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
+      const longToken = 'ghp_' + 'x'.repeat(36);
+      await touchPage.evaluate(text => {
+        window.__E2E__.controller.store.setState(state => ({
+          ...state, entries: [{id:'touch-credential', role:'user', text}],
+        }));
+      }, longToken);
+      const message = touchPage.locator('[data-entry-id="touch-credential"] .rsi-entry-body');
+      const eye = message.locator('.rsi-mask-toggle');
+      const target = await eye.boundingBox();
+      assert(target.width >= 44 && target.height >= 44);
+      await eye.tap();
+      assert.equal(await message.textContent(), longToken);
+      assert(await message.evaluate(body => body.scrollWidth <= body.clientWidth));
+      await eye.tap();
+      assert.equal((await message.textContent()).includes(longToken), false);
       const toggle = touchPage.locator('[data-action=toggle-session-panel]');
       assert.equal((await touchPage.locator(".rsi-topbar").boundingBox()).height, 76);
       const titleActions = touchPage.locator('.rsi-conversation-identity button[data-action]:visible');
@@ -1123,7 +1138,7 @@ window.__E2E__ = {
           const shot = await visual.newPage();
           await shot.goto(`${serverOrigin}/workbench`);
           await shot.waitForFunction(() => Boolean(window.__E2E__));
-          await checkUserMessage(shot, locale);
+          await checkUserMessage(shot, locale, scale);
           for (const [width, height] of [[1440, 900], [390, 844]]) {
             await shot.setViewportSize({ width, height });
             await shot.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
@@ -4995,7 +5010,7 @@ async function checkPromptRecall(page) {
   await input.fill('');
 }
 
-async function checkUserMessage(page, locale) {
+async function checkUserMessage(page, locale, scale) {
   const prefix = locale === 'en' ? 'Review the sample credentials' : '请检查示例凭据';
   const sample = 'ghp_' + 'a'.repeat(36);
   const password = 'example-password';
@@ -5008,10 +5023,21 @@ async function checkUserMessage(page, locale) {
   assert.equal(await page.locator('[data-entry-id="masked-only"] time').count(), 0);
   assert.equal(await only.evaluate(body => [...body.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).length), 0);
   const reveal = only.getByRole('button');
+  assert.equal(await reveal.getAttribute('aria-label'), locale === 'en' ? 'Show credential' : '显示凭据');
+  const token = only.locator('.rsi-secret-node');
+  await page.evaluate(() => document.fonts.ready);
+  const initial = await token.boundingBox();
   await reveal.press('Enter');
   assert.equal(await only.textContent(), sample);
+  assert.deepEqual(await token.boundingBox(), initial);
+  assert(await reveal.evaluate(button => button === document.activeElement));
   await reveal.press('Enter');
   assert.equal((await only.textContent()).includes(sample), false);
+  const choices = page.getByRole('tablist', {name:locale === 'en' ? 'Conversation views' : '会话视图'});
+  await choices.getByRole('tab').last().click();
+  const summary = page.locator('[data-entry-id="masked-only"] button[aria-expanded]');
+  assert.equal(await summary.innerText(), (locale === 'en' ? 'User' : '用户') + '\n…');
+  await choices.getByRole('tab').first().click();
   const text = `  ${prefix}
 ${sample}
 https://operator:${password}@example.invalid  `;
@@ -5025,10 +5051,19 @@ https://operator:${password}@example.invalid  `;
   assert.equal(await controls.count(), 2);
   assert.equal((await article.innerHTML()).includes(sample), false);
   assert.equal((await article.innerHTML()).includes(password), false);
+  if (scale === 1) {
+    const viewport = page.viewportSize();
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
+      assert(await article.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await article.screenshot({ path: join(process.env.RSI_WEB_REPORT, 'masked-' + locale + '-' + width + '.png') });
+    }
+    await page.setViewportSize(viewport);
+  }
   await controls.first().click();
   assert.equal(await controls.first().getAttribute('aria-pressed'), 'true');
   const firstToggle = await controls.first().elementHandle();
-  const choices = page.getByRole('tablist', {name:locale === 'en' ? 'Conversation views' : '会话视图'});
   await choices.getByRole('tab').last().click();
   assert(await firstToggle.evaluate(el => el.isConnected && el.getAttribute('aria-pressed') === 'true'),
     'switching to Trajectory must retain a shared user message and its disclosure');

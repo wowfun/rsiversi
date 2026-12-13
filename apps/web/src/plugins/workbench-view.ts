@@ -66,7 +66,7 @@ import { openRenameSession } from "./rename-session.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import type { TranscriptViewMode } from "../models/client-preferences.ts";
-import { createUserMessagePrefixReader, createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
+import { createUserText } from "../features/secret-mask/user-message.ts";
 import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
@@ -967,8 +967,7 @@ export function mountWorkbenchApp(
     });
   });
 
-  const renderUserMessage = createUserMessageRenderer();
-  const readUserMessagePrefix = createUserMessagePrefixReader();
+  const userTextRenderer = createUserText();
   const markdownPrefixScratch = doc.createElement("div");
   let previousTranscriptMode: "chat" | "trajectory" | undefined;
   let previousTranscriptLocale: LocaleCode | undefined;
@@ -2017,9 +2016,9 @@ export function mountWorkbenchApp(
         // The mask renderer keeps the literal prefix before the first credential in a text node.
         const first = article.querySelector(".rsi-entry-body")?.firstChild;
         prefix = first instanceof Text ? first.substringData(0, limit) : "";
-        continued = !!first?.nextSibling || (first instanceof Text && first.length > limit);
+        continued = first instanceof Text ? !!first.nextSibling || first.length > limit : !!first;
       } else {
-        ({ prefix, continued } = readUserMessagePrefix(entry.text, limit));
+        ({ prefix, continued } = userTextRenderer.prefix(entry.text, limit));
       }
     } else if (!entry.text) {
       const source = entry.reasoning || "";
@@ -2164,11 +2163,11 @@ export function mountWorkbenchApp(
         if (userText.trim()) {
           const textWrap = doc.createElement("div");
           textWrap.className = "rsi-user-body-text";
-          renderUserMessage(textWrap, userText);
+          userTextRenderer.render(textWrap, userText);
           body.append(textWrap);
         }
       } else {
-        renderUserMessage(body, entry.text);
+        userTextRenderer.render(body, entry.text);
       }
       if (viewMode === "chat" && !entry.imported) {
         const seenThumbs = new Set<string>();

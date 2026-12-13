@@ -1,9 +1,4 @@
-/**
- * Prefix-pruned, linear credential scanning paired with a bounded two-generation
- * exact interval-coverage cache. Every `(text, from)` query returns the exact
- * same `[start, end, masked]` projection as a fresh scan while avoiding repeat
- * regex transitions across scrolled/re-rendered messages and continuation reads.
- */
+/** Match the next credential without walking earlier hits or repeatedly searching the remaining message. */
 import {
   ADDRESS, ALNUM, ALNUM_DASH, BOUNDED, GOOGLE, KEY_BLOCK, LABEL, LOWER, PREFIXED, RUN, SCHEME, SK, UPPER_ALNUM, USER, WORD,
 } from './credential-formats.ts'
@@ -17,9 +12,8 @@ export interface CredentialHit {
 }
 
 type CachedCoverage = null | CredentialHit | readonly CredentialHit[]
-
-// Bounded two-generation coverage cache (max 8,192 entries per generation).
-const MAX_CACHE_GEN = 8192
+const MAX_CACHED_LENGTH = 256
+const MAX_ENTRIES = 8192
 
 // Memo layout: [start, end] pairs. A lookup at `offset` hits when start <= offset <= end; -1 pairs hold nothing.
 const KEY_SLOTS = 0 // four pairs: a JSON Web Token measures three runs
@@ -52,11 +46,7 @@ function runEnd(pattern: RegExp, text: string, start: number): number {
   return pattern.lastIndex
 }
 
-/**
- * One matcher's scanning state: the tables, its own patterns, a lazy raw-scan
- * memo for the active string, and a bounded two-generation coverage cache.
- * Queries are synchronous and never re-enter, so pattern cursors are never shared.
- */
+/** Run cursors and offsets belong to this synchronous scanner. */
 export class CredentialScanner {
   private readonly classes: Uint16Array
   private readonly literals: readonly string[]
@@ -79,16 +69,9 @@ export class CredentialScanner {
   private readonly nonDigits = /\D*/y
   private readonly masks = new CredentialMasks()
   private readonly memo = new Int32Array(MEMO_SIZE).fill(-1)
-  private memoDirty = false
   private text = ''
 
-  // Bounded two-generation exact interval-coverage cache + 1-slot hot continuation register.
-  private hot = new Map<string, CachedCoverage>()
-  private cold = new Map<string, CachedCoverage>()
-  private lastText = ''
-  private lastDoneFrom = 0x7fffffff
-  private lastSingle: CredentialHit | null = null
-  private lastMulti: readonly CredentialHit[] | null = null
+  private readonly cache = new Map<string, CachedCoverage>()
 
   constructor(tables: FormatTables) {
     this.classes = tables.classes
@@ -117,106 +100,57 @@ export class CredentialScanner {
    * one and take its mask, so no credential is drawn half masked.
    * @param text - the complete original text.
    * @param from - the query offset.
-   * @returns the `secret` node, or undefined when no credential starts at or after `from`.
+   * @returns the masked range, or undefined when no credential starts at or after `from`.
    */
   match(text: string, from: number): CredentialHit | undefined {
-    const startOffset = from < 0 ? 0 : from
-    if (text === this.lastText) {
-      if (startOffset >= this.lastDoneFrom) return undefined
-      const single = this.lastSingle
-      if (single !== null) {
-        return startOffset <= single.start ? single : this.scanRaw(text, startOffset)
-      }
-      const multi = this.lastMulti
-      if (multi !== null) return this.matchMulti(text, startOffset, multi)
-    }
-    const len = text.length
-    if (startOffset >= len) return undefined
-
-    let entry = this.hot.get(text)
+    if (from >= text.length) return undefined
+    if (text.length > MAX_CACHED_LENGTH) return this.matchUncached(text, from)
+    let entry = this.cache.get(text)
     if (entry === undefined) {
-      entry = this.cold.get(text)
-      if (entry !== undefined) {
-        this.remember(text, entry)
-      } else {
-        entry = this.scanChain(text)
-        this.remember(text, entry)
-      }
+      entry = this.scanChain(text)
+      if (this.cache.size === MAX_ENTRIES) this.cache.clear()
+      this.cache.set(text, entry)
     }
-
-    if (entry === null) {
-      this.lastText = text
-      this.lastDoneFrom = 0
-      this.lastSingle = null
-      this.lastMulti = null
-      return undefined
-    }
+    if (entry === null) return undefined
     if ('start' in entry) {
-      this.lastText = text
-      this.lastDoneFrom = entry.end
-      this.lastSingle = entry
-      this.lastMulti = null
-      if (startOffset <= entry.start) return entry
-      if (startOffset >= entry.end) return undefined
-      return this.scanRaw(text, startOffset)
+      if (from <= entry.start) return entry
+      if (from >= entry.end) return undefined
+      return this.matchUncached(text, from)
     }
-    this.lastText = text
-    this.lastDoneFrom = entry[entry.length - 1]!.end
-    this.lastSingle = null
-    this.lastMulti = entry
-    return this.matchMulti(text, startOffset, entry)
-  }
-
-  /** Direct uncached scan exposed for exhaustive offset-equivalence verification. */
-  matchUncached(text: string, from: number): CredentialHit | undefined {
-    return this.scanRaw(text, from < 0 ? 0 : from)
-  }
-
-  private remember(text: string, entry: CachedCoverage): void {
-    if (this.hot.size >= MAX_CACHE_GEN) {
-      this.cold = this.hot
-      this.hot = new Map<string, CachedCoverage>()
+    for (const hit of entry) {
+      if (from <= hit.start) return hit
+      if (from < hit.end) return this.matchUncached(text, from)
     }
-    this.hot.set(text, entry)
+    return undefined
   }
 
   private scanChain(text: string): CachedCoverage {
-    const first = this.scanRaw(text, 0)
+    const first = this.matchUncached(text, 0)
     if (first === undefined) return null
-    const second = this.scanRaw(text, first.end)
+    const second = this.matchUncached(text, first.end)
     if (second === undefined) return first
     const list: CredentialHit[] = [first, second]
-    for (let pos = second.end, hit: CredentialHit | undefined; (hit = this.scanRaw(text, pos)) !== undefined; pos = hit.end) {
+    for (let pos = second.end, hit: CredentialHit | undefined; (hit = this.matchUncached(text, pos)) !== undefined; pos = hit.end) {
       list.push(hit)
     }
     return list
   }
 
-  private matchMulti(text: string, from: number, list: readonly CredentialHit[]): CredentialHit | undefined {
-    let prevEnd = 0
-    for (let i = 0; i < list.length; i++) {
-      const hit = list[i]!
-      if (from <= hit.start) {
-        return from >= prevEnd ? hit : this.scanRaw(text, from)
-      }
-      prevEnd = hit.end
-    }
-    return from >= prevEnd ? undefined : this.scanRaw(text, from)
-  }
-
-  private scanRaw(text: string, from: number): CredentialHit | undefined {
+  /** Scan just the next range, using the active text's run offsets. */
+  matchUncached(text: string, from: number): CredentialHit | undefined {
+    if (from < 0) from = 0
     const length = text.length
     if (from + 2 > length) return undefined
     if (text !== this.text) {
       this.text = text
-      this.memoDirty = true
+      this.memo.fill(-1)
     }
     const prefixes = this.prefixes
     let start = -1
     let end = -1
     let kind = PREFIXED
     let plain = true
-    let deferredEnd = from >= 3 ? this.addressBefore(from) : -1
+    let deferredEnd = this.addressBefore(from)
     let deferredStart = deferredEnd < 0 ? -1 : this.slot(CANDIDATE_START)
     prefixes.lastIndex = from
     while (prefixes.test(text)) {
@@ -263,16 +197,8 @@ export class CredentialScanner {
     return { start, end, masked: this.masks.masked(text, kind, plain, start, end) }
   }
 
-  private ensureMemo(): void {
-    if (this.memoDirty) {
-      this.memo.fill(-1)
-      this.memoDirty = false
-    }
-  }
-
   /** Memo entry at `index`; the layout keeps every index inside the array. */
   private slot(index: number): number {
-    this.ensureMemo()
     return this.memo[index] as number
   }
 
@@ -304,7 +230,6 @@ export class CredentialScanner {
 
   /** End of the `[A-Za-z0-9_-]*` run at `start`, through four memo pairs replaced in turn. */
   private keyRunEnd(start: number): number {
-    this.ensureMemo()
     for (let slot = KEY_SLOTS; slot < KEY_NEXT; slot += 2) {
       if ((this.memo[slot] as number) <= start && start <= (this.memo[slot + 1] as number)) return this.memo[slot + 1] as number
     }
@@ -318,7 +243,6 @@ export class CredentialScanner {
 
   /** End of the run `pattern` matches at `start`, through the memo pair at `slot`. */
   private memoRunEnd(pattern: RegExp, start: number, slot: number): number {
-    this.ensureMemo()
     if ((this.memo[slot] as number) <= start && start <= (this.memo[slot + 1] as number)) return this.memo[slot + 1] as number
     const end = runEnd(pattern, this.text, start)
     this.memo[slot] = start
@@ -328,7 +252,6 @@ export class CredentialScanner {
 
   /** Offset of the first digit at or after `start`, or the text length. */
   private nextDigit(start: number): number {
-    this.ensureMemo()
     if ((this.memo[DIGIT_FROM] as number) <= start && start <= (this.memo[DIGIT_AT] as number)) return this.memo[DIGIT_AT] as number
     this.memo[DIGIT_FROM] = start
     this.memo[DIGIT_AT] = runEnd(this.nonDigits, this.text, start)
@@ -357,7 +280,6 @@ export class CredentialScanner {
   private keyBlockEnd(at: number): number {
     const header = this.labelEnd(at + '-----BEGIN '.length)
     if (header < 0) return -1
-    this.ensureMemo()
     if ((this.memo[BLOCK_FROM] as number) <= header && header <= (this.memo[BLOCK_END_START] as number)) return this.memo[BLOCK_END] as number
     const text = this.text
     this.memo[BLOCK_FROM] = header
@@ -400,7 +322,6 @@ export class CredentialScanner {
     const start = userEnd + 1
     const end = this.memoRunEnd(this.passwordRun, start, PASSWORD_SLOT)
     if (end === start || text.charCodeAt(end) !== 64) return -1
-    this.ensureMemo()
     this.memo[CANDIDATE_START] = start
     return end
   }
@@ -412,7 +333,6 @@ export class CredentialScanner {
   private addressBefore(from: number): number {
     const text = this.text
     if (from < 3) return -1
-    if (text.indexOf('@', from) < 0) return -1
     // `from` inside the `://`.
     if (text.startsWith('://', from - 1)) return this.addressPassword(from - 1)
     if (text.startsWith('://', from - 2)) return this.addressPassword(from - 2)
