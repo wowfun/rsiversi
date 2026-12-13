@@ -67,7 +67,7 @@ import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import type { TranscriptViewMode } from "../models/client-preferences.ts";
 import { createUserMessagePrefixReader, createUserMessageRenderer } from "../features/secret-mask/user-message.ts";
-import { createLocalLauncher, mountOpenInAppButton } from "../features/open-in-app/open-in-app.ts";
+import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
@@ -1037,7 +1037,7 @@ export function mountWorkbenchApp(
   shortcutButton.className = "rsi-btn";
   shortcutButton.onclick = toggleShortcuts;
   const removeWorkflowRun = registerWorkflowRun(slots, controller.mux, childChat.open);
-  const localLauncher = createLocalLauncher(controller.mux);
+  const localLauncher = createLocalLauncher(root, controller.mux);
   const removeGeneralSettings = registerGeneralSettings(slots, shortcutButton, controller, localLauncher);
   let removeRemoteSettings = registerRemoteSettings(slots, controller.mux, bridge);
   let removePresetSettings: (() => void) | undefined;
@@ -1428,9 +1428,7 @@ export function mountWorkbenchApp(
     }
   };
 
-  const sessionOpenInApp = mountOpenInAppButton({
-    doc,
-    launcher: localLauncher,
+  const sessionOpenInApp = localLauncher.button({
     getTargetPath: () => controller.store.getSnapshot().activeSessionId ? controller.localSessionWorkspace ?? null : null,
     onStatus: message => {
       if (message) controller.store.setState(s => ({ ...s, lastError: message }));
@@ -2286,9 +2284,15 @@ export function mountWorkbenchApp(
         && files.every((file, i) => file.path === old.files![i]!.path && file.description === old.files![i]!.description)));
       if (!sameFiles) {
         if (old?.files) actions.previousElementSibling!.remove();
-        if (files) actions.before(renderPresentedFiles(doc, files, (path, name) => {
-          if (session && session === controller.store.getSnapshot().activeSessionId) openPresentedFile({path, name});
-        }));
+        if (files) {
+          const current = () => session && session === controller.store.getSnapshot().activeSessionId;
+          actions.before(renderPresentedFiles(doc, files, localLauncher,
+            () => current() ? controller.localSessionWorkspace : undefined,
+            (path, name) => { if (current()) openPresentedFile({path, name}); },
+          ));
+        }
+      } else if (files && !actions.isConnected) {
+        localLauncher.refresh(actions.previousElementSibling!);
       }
       if (sameTurn && old.tokens === tail.tokens && old.compare === tail.compare) {
         if (tail.compare && !actions.isConnected) updateTurnComparison(actions.querySelector(".rsi-turn-changes")!, state);
@@ -3945,7 +3949,7 @@ export function mountWorkbenchApp(
       teamMode.dispose();
       showInputDock(undefined);
       statistics.dispose();
-      sessionOpenInApp.dispose();
+      localLauncher.dispose();
       readPane?.dispose();
       secondaryDispose?.();
       for (const entry of mountedBrowsers.values()) entry.handle.dispose();

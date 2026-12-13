@@ -697,8 +697,8 @@ input and takeover. Closing a terminal ends that shell. The tab stays
 until the Host confirms the close. On failure the user can retry.
 
 For Local sessions where the caller holds Host desktop authority and the Host
-exposes verified installed applications (`directory-picker/apps/1/read`), both
-the Session Header and the active file preview mount an **Open in** split
+exposes verified installed applications (`directory-picker/apps/1/read`), the
+Session Header, file preview and presented files offer an **Open in** split
 button (file manager, VS Code, Cursor, Zed, JetBrains IDEs, and system
 terminals). The file toolbar and narrow conversation headers use a compact
 icon split button. Narrow headers use the same quiet treatment as the
@@ -707,9 +707,11 @@ hover and keyboard focus. Both halves stay aligned, and the launch button retain
 the selected app name in its accessible label and tooltip. Wider conversation
 headers show the label inline. Active Jobs sit beside the conversation title
 so their arrival does not displace either launch action or a view tab.
-The controls share one catalog and one pending launch. The split buttons
-unmount when the target or installed application is unavailable.
-An explicit app choice updates both controls and `rsi.open-in-app.choice`
+The controls share one catalog, application menu and pending launch. Updating
+the same target keeps its open menu and keyboard focus. Leaving that target
+or starting a launch retires the menu. The split buttons unmount when the
+target or installed application is unavailable.
+An explicit app choice updates the visible controls and `rsi.open-in-app.choice`
 after the Host acknowledges the handoff. Repeated choices need no write.
 The **Open locally** shortcut opens the active
 conversation's workspace with the application selected in its Session Header.
@@ -795,8 +797,16 @@ the answer. Repeated declarations of a path use its latest description. The
 first four cards are visible immediately. Selecting a card opens the current
 file in Files with the selected Session's human read grant. The preview uses
 the filename extension even when an ancestor contains non-UTF-8 bytes. The
-card keeps the exact byte path for opening the file. Opening a card mounts the
-Files preview directly, reusing its initial frame and deferring the directory
+card keeps the exact byte path for opening the file. An independent action
+beside the preview opens a named local application only when the exact
+relative path is representable as text on this Host. The choice menu and
+launch control identify their target file. The card shows the Host error
+on failure or uncertain acknowledgement. Dismissing the file group, changing
+sessions or removing the card retires its actions. All mounted controls
+share one catalog subscription. Expanding a group does not read its files
+or reload the catalog.
+
+Opening a card mounts the Files preview directly, reusing its initial frame and deferring the directory
 listing until the navigator opens. The declaration
 remains in the Turn's recorded tool result for the lifetime of that Session
 history. Moving, changing or deleting the file affects subsequent opens.

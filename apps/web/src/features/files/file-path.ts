@@ -13,3 +13,12 @@ export function workspacePathText(hex: string): string | null {
     return null;
   }
 }
+
+/** Only canonical, exact workspace paths can cross the text-only app boundary. */
+export function localFileTarget(root: string | undefined, path: string | null): string | null {
+  if (!root || !path || /(?:^|\/)\.{0,2}(?:\/|$)|\0/.test(path)) return null;
+  const windows = !root.startsWith("/");
+  if (windows && /[\\:]/.test(path)) return null;
+  const separator = root.endsWith("/") || (windows && root.endsWith("\\")) ? "" : "/";
+  return root + separator + path;
+}

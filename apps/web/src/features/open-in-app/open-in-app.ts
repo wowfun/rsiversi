@@ -44,7 +44,7 @@ function saveAppChoice(appId: string, storage?: Pick<Storage, "setItem"> | null)
 }
 
 /** One catalog and one in-flight Host handoff for every entry point in a workbench. */
-export function createLocalLauncher(mux: MuxClient, storage?: Pick<Storage, "getItem" | "setItem"> | null) {
+function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "setItem"> | null) {
   const state = createStore({apps: [] as LocalApp[], settingsDocument: false, choice: loadSavedAppChoice(storage), busy: false});
   let loading: Promise<void> | undefined;
 
@@ -109,101 +109,53 @@ export function createLocalLauncher(mux: MuxClient, storage?: Pick<Storage, "get
 
 export type LocalLauncher = ReturnType<typeof createLocalLauncher>;
 
-interface OpenInAppMountOptions {
-  doc: Document;
-  launcher: LocalLauncher;
+interface ButtonOptions {
   getTargetPath: () => string | null;
   onStatus?: (message: string | null) => void;
+  fileName?: string;
 }
 
-export function mountOpenInAppButton({doc, launcher, getTargetPath, onStatus}: OpenInAppMountOptions) {
-  const root = doc.createElement("div");
-  root.className = "rsi-open-in-split";
-  root.dataset.testid = "open-in-app";
-  const primary = doc.createElement("button");
-  primary.type = "button";
-  primary.className = "rsi-btn rsi-open-in-primary";
-  primary.dataset.action = "open-in-app";
-  const caption = doc.createElement("span");
-  primary.append(icon(doc, "open-external"), caption);
-  const toggle = doc.createElement("button");
-  toggle.type = "button";
-  toggle.className = "rsi-btn rsi-open-in-caret";
-  toggle.dataset.action = "open-in-app-menu";
-  toggle.setAttribute("aria-haspopup", "menu");
-  toggle.setAttribute("aria-expanded", "false");
-  toggle.setAttribute("aria-label", t("openIn.choose"));
-  toggle.append(icon(doc, "chevron-down"));
+/** One menu and one catalog subscription per workbench, including virtualized files. */
+function createAppControls(host: HTMLElement, launcher: ReturnType<typeof createAppCatalog>) {
+  const doc = host.ownerDocument;
+  const updates = new WeakMap<Element, () => void>();
   const menu = doc.createElement("div");
   menu.className = "rsi-open-in-menu";
   menu.setAttribute("role", "menu");
-  menu.setAttribute("aria-label", t("openIn.choose"));
-  menu.hidden = true;
+  let anchor: {toggle: HTMLButtonElement; path: string} | undefined;
   let disposed = false;
-  let chosen: LocalApp | undefined;
+
+  function refresh(container: Element) {
+    for (const control of container.getElementsByClassName("rsi-open-in-split")) {
+      updates.get(control)?.();
+    }
+  }
+  const unsubscribe = launcher.state.subscribe(() => {
+    if (anchor && !host.contains(anchor.toggle)) closeMenu();
+    refresh(host);
+  });
 
   function outside(event: Event) {
-    if (!root.contains(event.target as Node)) closeMenu();
+    if (!menu.parentNode?.contains(event.target as Node)) closeMenu();
   }
 
   function closeMenu() {
-    if (menu.hidden) return;
-    menu.hidden = true;
-    toggle.setAttribute("aria-expanded", "false");
+    if (!anchor) return;
+    anchor.toggle.setAttribute("aria-expanded", "false");
+    anchor = undefined;
     doc.removeEventListener("pointerdown", outside);
     doc.removeEventListener("focusin", outside);
+    menu.remove();
     menu.replaceChildren();
   }
 
-  async function launch(app: LocalApp | undefined, remember: boolean) {
-    const path = getTargetPath();
-    if (!app || !path || disposed || launcher.state.getSnapshot().busy) return;
-    onStatus?.(null);
-    const notice = await launcher.launch(path, app, remember);
-    if (!disposed && notice && path === getTargetPath()) onStatus?.(t(notice));
-  }
-
-  function showMenu(last = false) {
-    const {apps, busy} = launcher.state.getSnapshot();
-    if (busy || !menu.hidden) return;
-    const items = apps.map(app => {
-      const item = doc.createElement("button");
-      item.type = "button";
-      item.tabIndex = -1;
-      item.className = app === chosen ? "rsi-btn-ghost is-active" : "rsi-btn-ghost";
-      item.setAttribute("role", "menuitemradio");
-      item.setAttribute("aria-checked", String(app === chosen));
-      item.dataset.openAppId = app.id;
-      item.textContent = app.label;
-      item.addEventListener("click", () => {
-        closeMenu();
-        toggle.focus();
-        void launch(app, true);
-      });
-      return item;
-    });
-    menu.replaceChildren(...items);
-    menu.hidden = false;
-    toggle.setAttribute("aria-expanded", "true");
-    doc.addEventListener("pointerdown", outside);
-    doc.addEventListener("focusin", outside);
-    items.at(last ? -1 : 0)?.focus();
-  }
-
-  const openSelected = () => void launch(chosen, false);
-  primary.addEventListener("click", openSelected);
-  toggle.addEventListener("click", () => menu.hidden ? showMenu() : closeMenu());
-  toggle.addEventListener("keydown", event => {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    event.preventDefault();
-    showMenu(event.key === "ArrowUp");
-  });
   menu.addEventListener("keydown", event => {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      const toggle = anchor?.toggle;
       closeMenu();
-      toggle.focus();
+      toggle?.focus();
       return;
     }
     const index = Array.prototype.indexOf.call(menu.children, event.target);
@@ -220,39 +172,123 @@ export function mountOpenInAppButton({doc, launcher, getTargetPath, onStatus}: O
     (menu.children[next] as HTMLElement).focus();
   });
 
-  function refresh() {
-    const path = getTargetPath();
-    if (path) void launcher.load();
-    const {apps, choice, busy} = launcher.state.getSnapshot();
-    chosen = apps.find(app => app.id === choice) ?? apps[0];
-    root.hidden = !path || !chosen;
-    if (root.hidden || busy) closeMenu();
-    if (!path || !chosen) {
-      if (primary.parentNode) root.replaceChildren();
-      return;
+  function button({getTargetPath, onStatus, fileName}: ButtonOptions) {
+    const root = doc.createElement("div");
+    root.className = "rsi-open-in-split";
+    root.dataset.testid = "open-in-app";
+    const primary = doc.createElement("button");
+    primary.type = "button";
+    primary.className = "rsi-btn rsi-open-in-primary";
+    primary.dataset.action = "open-in-app";
+    const caption = doc.createElement("span");
+    primary.append(icon(doc, "open-external"), caption);
+    const toggle = doc.createElement("button");
+    toggle.type = "button";
+    toggle.className = "rsi-btn rsi-open-in-caret";
+    toggle.dataset.action = "open-in-app-menu";
+    toggle.setAttribute("aria-haspopup", "menu");
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.append(icon(doc, "chevron-down"));
+    let chosen: LocalApp | undefined;
+
+    function target() {
+      return !disposed && host.contains(root) && updates.has(root) ? getTargetPath() : null;
     }
-    if (!primary.parentNode) root.append(primary, toggle, menu);
-    const label = `${t("openIn.prefix")} ${chosen.label}`;
-    if (caption.textContent !== label) {
-      caption.textContent = label;
-      primary.setAttribute("aria-label", label);
+
+    async function launch(app: LocalApp | undefined, remember: boolean) {
+      const path = target();
+      if (!app || !path || launcher.state.getSnapshot().busy) return;
+      onStatus?.(null);
+      const notice = await launcher.launch(path, app, remember);
+      if (notice && path === target()) onStatus?.(t(notice));
     }
-    primary.title = label + "\n" + path;
-    toggle.hidden = apps.length <= 1;
-    for (const button of [primary, toggle]) {
-      if (busy) button.setAttribute("aria-disabled", "true");
-      else button.removeAttribute("aria-disabled");
+
+    function showMenu(last = false) {
+      const {apps, busy} = launcher.state.getSnapshot();
+      const path = target();
+      if (!path || busy || toggle.hidden || anchor?.toggle === toggle) return;
+      closeMenu();
+      const items = apps.map(app => {
+        const item = doc.createElement("button");
+        item.type = "button";
+        item.tabIndex = -1;
+        item.className = app === chosen ? "rsi-btn-ghost is-active" : "rsi-btn-ghost";
+        item.setAttribute("role", "menuitemradio");
+        item.setAttribute("aria-checked", String(app === chosen));
+        item.dataset.openAppId = app.id;
+        item.textContent = app.label;
+        item.addEventListener("click", () => {
+          if (item.parentNode !== menu || target() !== path) return;
+          closeMenu();
+          toggle.focus();
+          void launch(app, true);
+        });
+        return item;
+      });
+      anchor = {toggle, path};
+      menu.setAttribute("aria-label", toggle.title);
+      menu.replaceChildren(...items);
+      root.append(menu);
+      const bounds = root.getBoundingClientRect();
+      menu.dataset.above = String(bounds.top > (doc.defaultView?.innerHeight ?? 0) - bounds.bottom);
+      toggle.setAttribute("aria-expanded", "true");
+      doc.addEventListener("pointerdown", outside);
+      doc.addEventListener("focusin", outside);
+      items.at(last ? -1 : 0)?.focus();
     }
+
+    const openSelected = () => void launch(chosen, false);
+    primary.addEventListener("click", openSelected);
+    toggle.addEventListener("click", () => anchor?.toggle === toggle ? closeMenu() : showMenu());
+    toggle.addEventListener("keydown", event => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      showMenu(event.key === "ArrowUp");
+    });
+
+    function update() {
+      const path = getTargetPath();
+      if (path) void launcher.load();
+      const {apps, choice, busy} = launcher.state.getSnapshot();
+      chosen = apps.find(app => app.id === choice) ?? apps[0];
+      if (anchor?.toggle === toggle && (busy || anchor.path !== path || !host.contains(root))) closeMenu();
+      root.hidden = !path || !chosen;
+      if (!path || !chosen) {
+        if (primary.parentNode) root.replaceChildren();
+        return;
+      }
+      if (!primary.parentNode) root.append(primary, toggle);
+      const label = t("openIn.prefix") + " " + chosen.label;
+      const suffix = fileName ? " · " + fileName : "";
+      if (caption.textContent !== label) {
+        caption.textContent = label;
+        primary.setAttribute("aria-label", label + suffix);
+      }
+      primary.title = label + "\n" + path;
+      toggle.title = t("openIn.choose") + suffix;
+      toggle.setAttribute("aria-label", toggle.title);
+      toggle.hidden = apps.length <= 1;
+      for (const control of [primary, toggle]) {
+        if (busy) control.setAttribute("aria-disabled", "true");
+        else control.removeAttribute("aria-disabled");
+      }
+    }
+
+    updates.set(root, update);
+    update();
+    return {
+      element: root, openSelected, refresh: update,
+      dispose() {
+        if (anchor?.toggle === toggle) closeMenu();
+        updates.delete(root);
+      },
+    };
   }
 
-  const unsubscribe = launcher.state.subscribe(refresh);
-  refresh();
-  return {
-    element: root, openSelected, refresh,
-    dispose() {
-      disposed = true;
-      closeMenu();
-      unsubscribe();
-    },
-  };
+  return {button, refresh, dispose() { disposed = true; closeMenu(); unsubscribe(); }};
+}
+
+export function createLocalLauncher(host: HTMLElement, mux: MuxClient, storage?: Pick<Storage, "getItem" | "setItem"> | null) {
+  const catalog = createAppCatalog(mux, storage);
+  return {...catalog, ...createAppControls(host, catalog)};
 }

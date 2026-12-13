@@ -78,6 +78,7 @@ try {
   if (!live && process.platform !== 'win32') {
     const raw = cards.getByRole('button', {name:/plot.svg.*Byte-path diagram/});
     assert.equal(await raw.getAttribute('title'), 'path_hex:ff2f706c6f742e737667');
+    assert.equal(await raw.locator('..').locator('[data-action="open-in-app"]').count(),0);
     await raw.click();
     await page.locator('.rsi-file-viewer[data-preview-painted="plot.svg"]').waitFor();
     await waitUntil(() => image.evaluate(el => el.complete && el.naturalWidth === 8), 'image under byte-path directory');
@@ -86,7 +87,7 @@ try {
   await cards.getByRole('button', {name:/Review diagram/}).click();
   await viewer.getByRole('status').filter({hasText:'Could not preview this file.'}).waitFor();
   assert.equal(await viewer.locator('iframe:visible').count(),0);
-  assert.equal(await cards.getByRole('button').count(),paths.length);
+  assert.equal(await cards.locator('.rsi-delivery-card').count(),paths.length);
   if (live) assert.equal(service.provider.requests.length,0);
   await writeFile(join(report,'result.json'), JSON.stringify({ok:true,browser:browser.version(),declared,
     ...(live && {model:fixture.model,mock_requests:service.provider.requests.length}),

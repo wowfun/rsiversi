@@ -1,4 +1,5 @@
 import test from "node:test";
+import { localFileTarget, workspacePathText, workspacePathHex } from "../src/features/files/file-path.ts";
 import assert from "node:assert/strict";
 
 import {
@@ -8,7 +9,6 @@ import {
 import {
   OPEN_IN_APP_CHOICE_KEY,
   createLocalLauncher,
-  mountOpenInAppButton,
 } from "../src/features/open-in-app/open-in-app.ts";
 import {
   DIRECTORY_PICKER_API,
@@ -614,7 +614,21 @@ test("WorkbenchController terminal handles multi-tab create/rename/close, partia
   assert.equal(controller.store.getSnapshot().activeTerminalKey, null);
 });
 
-test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, and dispatches structured open-app", async () => {
+test("local app targets preserve workspace names and require exact relative text", () => {
+  assert.equal(localFileTarget("/repo/ends-in-\\", "Draft.txt"), "/repo/ends-in-\\/Draft.txt");
+  assert.equal(localFileTarget("/", "a/b/c"), "/a/b/c");
+  assert.equal(localFileTarget("C:\\", "folder/报告.txt"), "C:\\folder/报告.txt");
+  assert.equal(localFileTarget("C:/repo", ".env"), "C:/repo/.env");
+  assert.equal(localFileTarget("/repo", workspacePathText(workspacePathHex("a/�.md"))), "/repo/a/�.md");
+  assert.equal(localFileTarget("/repo", workspacePathText("ff2f706c6f742e737667")), null);
+  assert.equal(localFileTarget(undefined, "Draft.txt"), null);
+  for (const path of ["", "../a", "notes/../other", "./file", "sub/./file", "sub//file", "/temp", "a\0b", "a/"]) {
+    assert.equal(localFileTarget("/repo", path), null, path);
+  }
+  for (const path of ["..\\tmp", "D:/tmp", "file:alternate"]) assert.equal(localFileTarget("C:/", path), null, path);
+});
+
+test("local launcher remembers local choice, hides on SSH/empty catalog, and dispatches structured open-app", async () => {
   const doc = createMockDocument();
   const storageMap = new Map();
   let writes = 0;
@@ -639,12 +653,12 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
     },
   };
   let isLocal = true;
-  const launcher = createLocalLauncher(localMux, storage);
-  const ctrl = mountOpenInAppButton({
-    doc, launcher,
+  doc.body.getElementsByClassName = name => doc.body.walkElements().filter(el => el.className === name);
+  const launcher = createLocalLauncher(doc.body, localMux, storage);
+  const ctrl = launcher.button({
     getTargetPath: () => isLocal ? "/work/my repo/file.ts" : null,
   });
-  const peer = mountOpenInAppButton({doc, launcher, getTargetPath: () => "/work/my repo"});
+  const peer = launcher.button({getTargetPath: () => "/work/my repo"});
   doc.body.append(ctrl.element, peer.element);
   await launcher.load();
   assert.equal(calls.length, 1);
@@ -655,7 +669,10 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   assert.equal(primary.getAttribute("aria-label"), primary.textContent);
   const chooseCode = () => {
     ctrl.element.find(el => el.dataset.action === "open-in-app-menu").click();
-    ctrl.element.find(el => el.dataset.openAppId === "vscode").click();
+    const chosen = ctrl.element.find(el => el.dataset.openAppId === "vscode");
+    ctrl.refresh();
+    assert.equal(ctrl.element.find(el => el.dataset.openAppId === "vscode"), chosen);
+    chosen.click();
   };
   chooseCode();
   peer.openSelected();
@@ -683,6 +700,8 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   primary.click();
   assert.deepEqual(calls.slice(count), [openCall]);
   await new Promise(resolve => setImmediate(resolve));
+  ctrl.element.find(el => el.dataset.action === "open-in-app-menu").click();
+  const stale = ctrl.element.find(el => el.dataset.openAppId === "file-manager");
   isLocal = false;
   ctrl.refresh();
   assert.equal(ctrl.element.hidden, true);
@@ -691,6 +710,7 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   isLocal = true;
   ctrl.refresh();
   assert.equal(primary.parentNode, ctrl.element);
+  stale.click();
   ctrl.dispose();
   peer.dispose();
   isLocal = true;
@@ -706,12 +726,12 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   assert.equal(writes, 1);
   assert.equal(launcher.state.getSnapshot().choice, "vscode");
   let reads = 0;
-  const empty = createLocalLauncher({call:async path => {
+  const empty = createLocalLauncher(doc.body, {call:async path => {
     reads++;
     return path.endsWith("/settings-document/1/read") ? false : [];
   }}, storage);
-  const hiddenCtrl = mountOpenInAppButton({
-    doc, launcher:empty, getTargetPath: () => "/work/repo",
+  const hiddenCtrl = empty.button({
+    getTargetPath: () => "/work/repo",
   });
   await empty.load();
   await empty.loadSettings();
@@ -719,6 +739,8 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   assert.equal(reads, 2);
   assert.equal(hiddenCtrl.element.hidden, true);
   hiddenCtrl.dispose();
+  empty.dispose();
+  launcher.dispose();
 });
 
 test("WorkbenchController terminal skips redundant resize RPCs and serializes concurrent resize and input sequences", async () => {

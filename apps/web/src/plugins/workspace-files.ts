@@ -15,12 +15,12 @@ import {
   saveBytesToDisk,
   type FileActionItem,
 } from "../features/files/file-actions.ts";
-import { workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
+import { localFileTarget, workspacePathHex, workspacePathText } from "../features/files/file-path.ts";
 import type { FileTransferManager } from "../features/files/file-drag.ts";
 import type { SessionObservations } from "../models/session-observations.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { completeWorkspacePaths, FILES_API, workspaceFiles } from "../models/workspace-files.ts";
-import { mountOpenInAppButton, type LocalLauncher } from "../features/open-in-app/open-in-app.ts";
+import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 
 export interface WorkspaceFileSelection {
   path: string;
@@ -273,14 +273,11 @@ export function mountWorkspaceFiles(
   const notice = doc.createElement("p");
   notice.setAttribute("role", "status");
   notice.hidden = true;
-  const openInApp = mountOpenInAppButton({
-    doc,
-    launcher,
+  const openInApp = launcher.button({
     getTargetPath() {
       const root = controller.localSessionWorkspace;
       if (!root || !selected || (!selected.button && displayed !== selected.path)) return null;
-      const path = workspacePathText(selected.path);
-      return path === null ? null : root.replace(/[/\\]+$/, "") + "/" + path;
+      return localFileTarget(root, workspacePathText(selected.path));
     },
     onStatus(message) {
       notice.textContent = message ?? "";

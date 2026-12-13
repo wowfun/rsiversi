@@ -358,7 +358,13 @@ const mockMux = {
           : reject(new MuxCallError("outcome_unknown", "Unknown"));
       });
     }
-    if (path.endsWith("/directory-picker/open-app/1/mutation")) return null;
+    if (path.endsWith("/directory-picker/open-app/1/mutation")) {
+      if (!window.__E2E__.holdApp) return null;
+      return new Promise((resolve, reject) => {
+        window.__E2E__.finishApp = accepted => accepted ? resolve(null)
+          : reject(new MuxCallError("outcome_unknown", "Unknown"));
+      });
+    }
     if (path.endsWith("/directory-picker/reveal/1/mutation")) {
       return new Promise((resolve, reject) => {
         window.__E2E__.finishReveal = accepted => accepted ? resolve(null)
@@ -2523,6 +2529,7 @@ window.__E2E__ = {
     assert.equal(await reveal.locator('svg').count(), 1);
     assert.equal(await reveal.getAttribute('title'), revealName + '\n/repo/a');
     await reveal.focus();
+    const beforeReveal = await page.evaluate(() => window.__E2E__.rpcLog.length);
     await reveal.press('Enter');
     await reveal.press('Enter');
     const revealCalls = () => page.evaluate(() => window.__E2E__.rpcLog
@@ -2531,8 +2538,8 @@ window.__E2E__ = {
     const workspaceOpen = page.locator('.rsi-topbar [data-action="open-in-app"]');
     assert.equal(await workspaceOpen.getAttribute('aria-disabled'), 'true');
     await workspaceOpen.evaluate(button => button.click());
-    const appLaunches = () => page.evaluate(() => window.__E2E__.rpcLog
-      .filter(call => call.path.endsWith('/directory-picker/open-app/1/mutation')).map(call => call.req));
+    const appLaunches = () => page.evaluate(start => window.__E2E__.rpcLog.slice(start)
+      .filter(call => call.path.endsWith('/directory-picker/open-app/1/mutation')).map(call => call.req), beforeReveal);
     assert.deepEqual(await appLaunches(), []);
     await page.evaluate(() => window.__E2E__.finishReveal(false));
     await page.getByRole('status').getByText(locale === 'en' ? /Check the Host file manager/ : /请先查看主机/).waitFor();
@@ -4516,21 +4523,88 @@ async function checkToolResults(page, locale) {
     const cards = page.getByRole('region',{name:zh ? '交付文件':'Presented files'});
     const more = cards.locator('summary');
     await more.waitFor();
-    assert.equal(await cards.getByRole('button').count(),4);
+    const previews = cards.locator('.rsi-delivery-card');
+    assert.equal(await previews.count(),4);
+    const local = cards.locator('[data-action="open-in-app"]');
+    assert.equal(await local.count(),4);
+    const choose = cards.locator('[data-action="open-in-app-menu"]');
+    const top = page.locator('.rsi-topbar [data-action="open-in-app"]');
+    const apps = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.path.endsWith('/directory-picker/open-app/1/mutation')).map(call => call.req));
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(call => call.path.endsWith('/directory-picker/apps/1/read')).length);
+    const requests = await reads(), launches = (await apps()).length;
+    assert.match(await local.first().getAttribute('aria-label'), /Explorer.*笔记 1\.txt/);
+    assert.match(await choose.first().getAttribute('aria-label'), /笔记 1\.txt/);
+    for (const width of [320,640,390]) {
+      await page.setViewportSize({width,height:844});
+      await previews.first().scrollIntoViewIfNeeded();
+      const checks = await cards.evaluate(region => {
+        const first = region.querySelector('.rsi-delivery');
+        return {
+          overflow:first.scrollWidth-first.clientWidth,
+          buttons:Array.from(first.querySelectorAll('button'), btn => {
+            const r=btn.getBoundingClientRect();
+            return {w:r.width,h:r.height,hit:btn.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+          }),
+        };
+      });
+      assert.equal(checks.overflow,0);
+      assert.equal(checks.buttons.length,3);
+      assert(checks.buttons.every(b => b.hit && b.w>=44 && b.h>=44), JSON.stringify({width,checks}));
+    }
+    await previews.first().focus();
+    await page.keyboard.press('Tab');
+    assert(await local.first().evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert(await choose.first().evaluate(el => el === document.activeElement));
+    await choose.first().press('ArrowUp');
+    const menu = cards.getByRole('menu');
+    const code = menu.getByRole('menuitemradio',{name:'VS Code'});
+    assert(await code.evaluate(el => el === document.activeElement));
+    await code.press('Escape');
+    assert(await choose.first().evaluate(el => el === document.activeElement));
+    await choose.first().press('Enter');
+    await code.click();
+    assert.deepEqual((await apps()).slice(launches),[{app_id:'vscode',path:'/repo/a/Notes/笔记 1.txt'}]);
+    assert.match(await top.getAttribute('aria-label'), /VS Code/);
+    assert.match(await local.nth(1).getAttribute('aria-label'), /VS Code.*Diagram.svg/);
+    await page.evaluate(() => { window.__E2E__.holdApp = true; });
+    await local.nth(1).press('Enter');
+    assert.equal(await top.getAttribute('aria-disabled'),'true');
+    await local.first().evaluate(el => el.click());
+    assert.deepEqual((await apps()).slice(launches+1),[{app_id:'vscode',path:'/repo/a/Diagram.svg'}]);
+    await page.evaluate(() => { window.__E2E__.holdApp = false; window.__E2E__.finishApp(false); });
+    await cards.getByRole('status').getByText(zh ? /请先查看主机桌面/ : /Check the Host desktop/).waitFor();
+    await choose.nth(1).press('ArrowDown');
+    await menu.getByRole('menuitemradio',{name:'Explorer'}).press('Enter');
+    assert.match(await top.getAttribute('aria-label'), /Explorer/);
+    assert.equal(await cards.getByRole('status').count(),0);
+    assert.deepEqual((await apps()).slice(launches+2),[{app_id:'file-manager',path:'/repo/a/Diagram.svg'}]);
+    assert.equal(await reads(),requests);
     const beforeExpansion = await rpcCount();
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'presented-files-'+locale+'.png')});
     }
     await more.press('Enter');
-    await cards.getByRole('button',{name:'Summary.pdf'}).waitFor();
-    assert.equal(await cards.getByRole('button').count(),6);
+    await previews.nth(4).waitFor();
+    assert.match(await previews.nth(4).textContent(),/Summary.pdf/);
+    assert.equal(await previews.count(),6);
+    assert.equal(await local.count(),6);
+    const retiredLaunch = await local.nth(4).elementHandle();
+    const retiredPreview = await previews.nth(4).elementHandle();
+    await choose.nth(4).press('ArrowDown');
+    const retiredChoice = await code.elementHandle();
+    await code.press('Escape');
     assert.equal(await rpcCount(),beforeExpansion);
     const width = await page.evaluate(() => document.documentElement.clientWidth);
     assert.ok(await cards.evaluate((el,width) => el.getBoundingClientRect().right <= width + 1,width));
     await more.press('Space');
-    await cards.getByRole('button',{name:'Summary.pdf'}).waitFor({state:'detached'});
+    await previews.nth(4).waitFor({state:'detached'});
+    for (const target of [retiredPreview,retiredLaunch,retiredChoice]) await target.evaluate(el => el.click());
+    assert.equal(await rpcCount(),beforeExpansion);
     const beforeTree = await page.evaluate(() => window.__E2E__.rpcLog.filter(entry => entry.path.includes('/files/tree/')).length);
-    await cards.getByRole('button',{name:/笔记 1.txt/}).press('Enter');
+    await previews.first().press('Enter');
     await page.waitForFunction(() => window.__E2E__.rpcLog.some(entry => entry.path.includes('/files/document/') &&
       entry.req?.input === new TextEncoder().encode('Notes/笔记 1.txt').toHex()));
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(entry => entry.path.includes('/files/tree/')).length),beforeTree);
