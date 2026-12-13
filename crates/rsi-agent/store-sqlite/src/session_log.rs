@@ -344,6 +344,18 @@ pub(super) fn locate_in_segments_control(
 }
 
 impl SessionIndex {
+    /// In the merged index only exchanges can precede both execution and standalone commands.
+    pub(super) fn imported_prefix(&self, durable_seq: u64) -> u64 {
+        let first = self
+            .turns
+            .first()
+            .map(|turn| turn.accepted_seq)
+            .into_iter()
+            .chain(self.command_facts.first().map(|cmd| cmd.seq))
+            .min();
+        first.map_or(durable_seq, |seq| seq.saturating_sub(1))
+    }
+
     /// Returns `(global_turn_ord, &IndexedTurn)` if `turn_id` resides in the hot `turns` slice.
     pub fn find_turn(&self, turn_id: &str) -> Option<(usize, &IndexedTurn)> {
         let base = self.first_turn_ord as usize;

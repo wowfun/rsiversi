@@ -1042,6 +1042,27 @@ impl ContextFold {
             SessionFactBody::StepStarted { .. } | SessionFactBody::StepEnded { .. } => {
                 self.set_step_prompt(&StepPrompt::default())?;
             }
+            SessionFactBody::ImportedExchange {
+                question, reply, ..
+            } => {
+                let turn = TurnId::imported(seq);
+                let user = (!question.is_empty())
+                    .then(|| Message::user_text(question))
+                    .transpose()
+                    .map_err(|error| ContextError::Invalid(error.to_string()))?;
+                self.insert_turn(&turn, user)?;
+                if !question.is_empty() {
+                    let key = self.turn_key(&turn);
+                    self.semantic_mut().record_input(&key, body, 0);
+                }
+                if let rsi_agent_session_protocol::ImportedReply::Answer { text, .. } = reply {
+                    let answer =
+                        Message::assistant(vec![MessageContent::Text { text: text.clone() }])
+                            .map_err(|error| ContextError::Invalid(error.to_string()))?;
+                    self.push_turn_message(&turn, answer)?;
+                }
+                self.turn_mut(&turn)?.terminal = true;
+            }
             SessionFactBody::TurnAccepted { turn_id, .. } => {
                 self.insert_turn(turn_id, None)?;
                 self.claim_input(turn_id, fact)?;
@@ -1665,6 +1686,55 @@ impl std::io::Write for CheckpointWriter {
 mod checkpoint_encoding_tests {
     use super::*;
     use std::io::Write as _;
+
+    #[test]
+    fn imported_history_only_restores_completed_text_to_the_model() {
+        use rsi_agent_session_protocol::ImportedReply;
+        let header = accounting_header();
+        let limits = ContextLimits::default();
+        let mut fold =
+            ContextFold::with_limits(header.clone(), limits, ContextBudget::default()).unwrap();
+        let exchange = |seq, question: &str, reply| {
+            SessionFact::new(
+                seq,
+                seq,
+                SessionFactBody::ImportedExchange {
+                    title: None,
+                    asked_at_ms: seq,
+                    question: question.into(),
+                    reply,
+                },
+            )
+            .unwrap()
+        };
+        fold.apply(&[
+            exchange(
+                1,
+                "one",
+                ImportedReply::Answer {
+                    text: "two".into(),
+                    reasoning: Some("hidden".into()),
+                },
+            ),
+            exchange(2, "three", ImportedReply::Template {}),
+            exchange(3, "", ImportedReply::Unfinished {}),
+        ])
+        .unwrap();
+        let bytes = fold.checkpoint_bytes().unwrap();
+        let restored =
+            ContextFold::from_checkpoint(header, limits, &bytes, ContextBudget::default()).unwrap();
+        for state in [fold, restored] {
+            assert!(state.turns.iter().all(|turn| turn.terminal));
+            assert_eq!(
+                state.project(limits).unwrap().messages(),
+                [
+                    Message::user_text("one").unwrap(),
+                    Message::assistant(vec![MessageContent::Text { text: "two".into() }]).unwrap(),
+                    Message::user_text("three").unwrap()
+                ]
+            );
+        }
+    }
 
     fn accounting_header() -> SessionHeader {
         use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings, SessionId};

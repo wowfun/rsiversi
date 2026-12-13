@@ -1,5 +1,9 @@
 # rsi-agent-references
 
+An [imported exchange](../session-protocol/README.md) exposes its
+question and completed answer as different roles at the same Fact.
+Reasoning and omitted replies are excluded.
+
 Recorded reference reads accept original Human claim Facts and authored content
 in `StepInputsPrepared`. For prepared input, `content_index` addresses the ordered
 flattening of replacement and added message blocks; unchanged claim entries add

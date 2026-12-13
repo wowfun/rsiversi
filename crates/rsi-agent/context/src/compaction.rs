@@ -297,7 +297,8 @@ impl SemanticState {
         message_index: usize,
     ) -> Vec<TurnKey> {
         match body {
-            rsi_agent_session_protocol::SessionFactBody::TurnAccepted { .. }
+            rsi_agent_session_protocol::SessionFactBody::ImportedExchange { .. }
+            | rsi_agent_session_protocol::SessionFactBody::TurnAccepted { .. }
             | rsi_agent_session_protocol::SessionFactBody::InputMessageClaimed {
                 source: rsi_agent_session_protocol::InputMessageSource::Human { .. },
                 ..

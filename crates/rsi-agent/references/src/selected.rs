@@ -30,6 +30,15 @@ pub fn reference_texts(fact: &SessionFact) -> Vec<ReferenceText<'_>> {
         text: std::borrow::Cow::Borrowed(text),
     };
     match fact.body() {
+        SessionFactBody::ImportedExchange {
+            question, reply, ..
+        } => {
+            let mut fields = vec![item(ReferenceContentKind::Human, 0, question)];
+            if let rsi_agent_session_protocol::ImportedReply::Answer { text, .. } = reply {
+                fields.push(item(ReferenceContentKind::Assistant, 0, text));
+            }
+            fields
+        }
         SessionFactBody::TurnAccepted { text, .. } => {
             vec![item(ReferenceContentKind::Human, 0, text)]
         }

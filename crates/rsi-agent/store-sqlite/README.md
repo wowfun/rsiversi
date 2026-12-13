@@ -1,5 +1,10 @@
 # rsi-agent-store-sqlite
 
+The first acceptance or standalone command ends the initial
+[imported conversation](../store-protocol/README.md) prefix. The merged
+index already locates both. Fork selection needs neither another index
+nor a scan of the transcript.
+
 Atomic Session appends check retirement once in the writer transaction. One
 indexed Session read supplies both expected-sequence comparisons. A newly
 admitted Header starts with empty stream positions. The same transaction indexes

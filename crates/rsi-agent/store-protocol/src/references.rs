@@ -220,7 +220,8 @@ pub fn fact_references(record: &SessionFact) -> Result<ReferenceCollector> {
                 result: Some(result),
                 ..
             } => output.session(&result.child_session_id)?,
-            SessionFactBody::TurnAccepted { .. }
+            SessionFactBody::ImportedExchange { .. }
+            | SessionFactBody::TurnAccepted { .. }
             | SessionFactBody::MessageTurnAccepted { .. }
             | SessionFactBody::StepStarted { .. }
             | SessionFactBody::StepEnded { .. }

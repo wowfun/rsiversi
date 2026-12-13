@@ -252,7 +252,8 @@ impl ActivityProjection {
 pub fn is_activity_fact(body: &SessionFactBody) -> bool {
     matches!(
         body,
-        SessionFactBody::TurnAccepted { .. }
+        SessionFactBody::ImportedExchange { .. }
+            | SessionFactBody::TurnAccepted { .. }
             | SessionFactBody::ImageRequested { .. }
             | SessionFactBody::CancelRequested { .. }
             | SessionFactBody::ImageOutput { .. }

@@ -548,3 +548,127 @@ async fn large_domain_command_round_trips_states_and_receipt() {
         Some(receipt)
     );
 }
+
+#[tokio::test]
+async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_intervals() {
+    use rsi_agent_store_protocol::{AppendBatch, AtomicAgentCommit, AtomicSessionAppend};
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("archive");
+    let store = SqliteStore::open(&root).unwrap();
+    let id = header().session_id().clone();
+    let exchange = |n, asked_at_ms| {
+        Arc::new(
+            SessionFact::new(
+                n,
+                n + 3,
+                SessionFactBody::ImportedExchange {
+                    title: (n == 1).then(|| "例".repeat(25)),
+                    question: "old".into(),
+                    asked_at_ms,
+                    reply: ImportedReply::Answer {
+                        text: "answer".into(),
+                        reasoning: None,
+                    },
+                },
+            )
+            .unwrap(),
+        )
+    };
+    let generation = DomainStateCommit::new(
+        None,
+        DomainMutationSource::Generation {
+            selection: GenerationSelection::new("a".repeat(64)).unwrap(),
+            turn_id: None,
+        },
+        vec![],
+    )
+    .unwrap();
+    let commit = |facts| AtomicAgentCommit {
+        sessions: vec![AtomicSessionAppend {
+            session_id: id.clone(),
+            header: Some(header()),
+            expected_fact_seq: 0,
+            expected_control_seq: 0,
+            facts,
+            controls: vec![
+                AgentControlRecord::new(
+                    1,
+                    1,
+                    AgentControlRecordBody::DomainStateCommitted {
+                        commit: generation.clone(),
+                    },
+                )
+                .unwrap(),
+            ],
+        }],
+        required_active_activations: vec![],
+        quiescent_descendants_of: None,
+    };
+    assert!(
+        store
+            .commit_agent(commit(vec![exchange(1, 1), exchange(2, 3)]))
+            .await
+            .is_err()
+    );
+    let live = Arc::new(SessionFact::new(3, 6, accepted().into_body()).unwrap());
+    assert!(
+        store
+            .commit_agent(commit(vec![exchange(1, 1), exchange(2, 4), live.clone()]))
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        store.header(&id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    store
+        .commit_agent(commit(vec![exchange(1, 1), exchange(2, 4)]))
+        .await
+        .unwrap();
+    drop(store);
+    SqliteStore::verify(&root).unwrap();
+    let store = SqliteStore::open(&root).unwrap();
+    assert!(
+        store
+            .list_open_turns(&id, 0, 1)
+            .await
+            .unwrap()
+            .turns
+            .is_empty()
+    );
+    let page = store.read_facts(&id, 0, 3, 8192).await.unwrap();
+    assert_eq!(page.facts.len(), 2);
+    assert_eq!(page.facts[1].body(), exchange(2, 4).body());
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 2,
+            header: None,
+            facts: vec![live],
+        })
+        .await
+        .unwrap();
+    let point = ForkPoint::BeforeTurn {
+        turn_id: TurnId::new("one").unwrap(),
+    };
+    for (selection, expected) in [
+        (ForkTurnSelection::All, (0, 2, 1, 2)),
+        (ForkTurnSelection::Last(1), (1, 2, 1, 1)),
+        (ForkTurnSelection::None, (0, 0, 0, 0)),
+    ] {
+        let b = store
+            .resolve_fork_boundary(&id, &point, selection)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                b.resolved_after_seq,
+                b.resolved_terminal_seq,
+                b.resolved_terminal_control_seq,
+                b.effective_turns
+            ),
+            expected
+        );
+    }
+}

@@ -6,6 +6,9 @@ pub const MAXIMUM_PROMPT_TITLE_BYTES: usize = 40;
 /// Extracts the navigation label from a human text Fact without materializing the full prompt.
 pub fn prompt_title(body: &SessionFactBody) -> Option<String> {
     match body {
+        SessionFactBody::ImportedExchange {
+            title, question, ..
+        } => title.clone().or_else(|| summarize([question.as_str()])),
         SessionFactBody::TurnAccepted { text, .. } => summarize([text.as_str()]),
         SessionFactBody::InputMessageClaimed {
             source: InputMessageSource::Human { .. },

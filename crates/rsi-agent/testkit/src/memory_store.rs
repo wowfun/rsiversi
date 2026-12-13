@@ -1526,12 +1526,29 @@ impl SessionStore for MemoryStore {
                     })
             },
         )?;
-        Ok(StoreForkBoundary {
+        let prefix = session
+            .facts
+            .iter()
+            .take_while(|fact| {
+                matches!(
+                    fact.body(),
+                    rsi_agent_session_protocol::SessionFactBody::ImportedExchange { .. }
+                )
+            })
+            .count() as u64;
+        let first_native = session
+            .turns
+            .values()
+            .map(|turn| turn.accepted_fact)
+            .min()
+            .expect("invoking Turn");
+        StoreForkBoundary {
             resolved_terminal_control_seq,
             resolved_after_seq,
             resolved_terminal_seq,
             effective_turns: effective,
-        })
+        }
+        .with_imports(&selection, prefix, first_native)
     }
 
     async fn list_open_turns(

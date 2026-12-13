@@ -331,13 +331,14 @@ impl AppendBatch {
                 "Store append must contain 1..={MAXIMUM_STORE_BATCH_FACTS} Facts"
             )));
         }
-        if self
-            .facts
-            .iter()
-            .any(|fact| matches!(fact.body(), SessionFactBody::TurnTerminal { .. }))
-        {
+        if self.facts.iter().any(|fact| {
+            matches!(
+                fact.body(),
+                SessionFactBody::TurnTerminal { .. } | SessionFactBody::ImportedExchange { .. }
+            )
+        }) {
             return Err(StoreError::Invalid(
-                "terminal Facts require a correlated atomic Agent commit".into(),
+                "terminal and imported Facts require a correlated atomic Agent commit".into(),
             ));
         }
         if let Some(header) = &self.header {
@@ -435,13 +436,52 @@ impl AtomicSessionAppend {
             })
     }
 
+    fn validate_import(&self) -> Result<()> {
+        use rsi_agent_session_protocol::AgentControlRecordBody;
+        let Some(header) = self
+            .header
+            .as_ref()
+            .filter(|header| header.execution_owner().is_none() && header.fork_origin().is_none())
+        else {
+            return Err(StoreError::Invalid("import requires a fresh root".into()));
+        };
+        if !matches!(self.controls.as_slice(), [control]
+            if matches!(control.body(), AgentControlRecordBody::DomainStateCommitted {commit}
+                if commit.source().is_initial() && commit.source().is_generation()))
+        {
+            return Err(StoreError::Invalid(
+                "import requires an initial generation".into(),
+            ));
+        }
+        let mut after = header.created_at_ms();
+        for fact in &self.facts {
+            let SessionFactBody::ImportedExchange { asked_at_ms, .. } = fact.body() else {
+                return Err(StoreError::Invalid(
+                    "import cannot include execution".into(),
+                ));
+            };
+            if *asked_at_ms < after {
+                return Err(StoreError::Invalid("import times must not decrease".into()));
+            }
+            after = fact.timestamp_ms();
+        }
+        Ok(())
+    }
+
     fn validate_terminal_boundary(&self) -> Result<()> {
         use rsi_agent_session_protocol::AgentControlRecordBody;
-        let mut terminals = self
-            .facts
-            .iter()
-            .filter(|fact| matches!(fact.body(), SessionFactBody::TurnTerminal { .. }));
+        let mut terminals = self.facts.iter().filter(|fact| {
+            matches!(
+                fact.body(),
+                SessionFactBody::TurnTerminal { .. } | SessionFactBody::ImportedExchange { .. }
+            )
+        });
         let terminal = terminals.next();
+        if terminal
+            .is_some_and(|fact| matches!(fact.body(), SessionFactBody::ImportedExchange { .. }))
+        {
+            return self.validate_import();
+        }
         if terminals.next().is_some() {
             return Err(StoreError::Invalid(
                 "one Session append may contain at most one terminal Fact".into(),
@@ -511,23 +551,27 @@ impl AtomicSessionAppend {
                 if commit.source().is_initial() {
                     let standalone_selection = commit.source().is_generation()
                         && self.controls.len() == 1
-                        && self.facts.is_empty();
-                    let acceptance = self.facts.iter().any(|fact| {
-                        matches!(
-                            fact.body(),
-                            SessionFactBody::TurnAccepted { .. }
-                                | SessionFactBody::MessageTurnAccepted { .. }
-                                | SessionFactBody::ImageRequested { .. }
-                        )
-                    }) || self.controls.iter().any(|control| {
-                        matches!(
-                            control.body(),
-                            AgentControlRecordBody::MessageAccepted { .. }
-                        )
-                    });
+                        && self.facts.first().is_none_or(|fact| {
+                            matches!(fact.body(), SessionFactBody::ImportedExchange { .. })
+                        });
+                    let acceptance = || {
+                        self.facts.iter().any(|fact| {
+                            matches!(
+                                fact.body(),
+                                SessionFactBody::TurnAccepted { .. }
+                                    | SessionFactBody::MessageTurnAccepted { .. }
+                                    | SessionFactBody::ImageRequested { .. }
+                            )
+                        }) || self.controls.iter().any(|control| {
+                            matches!(
+                                control.body(),
+                                AgentControlRecordBody::MessageAccepted { .. }
+                            )
+                        })
+                    };
                     if self.header.is_none()
                         || record.seq() != 1
-                        || !(standalone_selection || acceptance)
+                        || !(standalone_selection || acceptance())
                     {
                         return Err(StoreError::Invalid("control one of the fresh Header requires a standalone generation selection or first acceptance".into()));
                     }
@@ -1698,6 +1742,37 @@ pub struct StoreForkBoundary {
     pub resolved_terminal_control_seq: u64,
     /// Completed turns selected by the request.
     pub effective_turns: u64,
+}
+
+impl StoreForkBoundary {
+    /// Extends a balanced native window when the requested count reaches the
+    /// initial conversation. Each imported Fact is one complete exchange.
+    pub fn with_imports(
+        mut self,
+        selection: &ForkTurnSelection,
+        prefix: u64,
+        first_native: u64,
+    ) -> Result<Self> {
+        let count = match selection {
+            ForkTurnSelection::None => 0,
+            ForkTurnSelection::All => prefix,
+            ForkTurnSelection::Last(n) => prefix.min(n.saturating_sub(self.effective_turns)),
+        };
+        if count == 0 {
+            return Ok(self);
+        }
+        if self.effective_turns == 0 {
+            self.resolved_terminal_seq = prefix;
+            self.resolved_terminal_control_seq = 1;
+        } else if self.resolved_after_seq >= first_native {
+            return Err(StoreError::Invalid(
+                "fork would span an unselected execution".into(),
+            ));
+        }
+        self.resolved_after_seq = prefix - count;
+        self.effective_turns += count;
+        Ok(self)
+    }
 }
 
 impl StoreTurnBoundary {

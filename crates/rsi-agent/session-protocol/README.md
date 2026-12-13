@@ -1,5 +1,15 @@
 # rsi-agent-session-protocol
 
+Format 54 adds `ImportedExchange` for a question and its historical reply.
+The Fact time closes the exchange. A positive question time precedes or
+equals it. An optional title on the first Fact carries at most 80 UTF-8
+bytes. An answer can include readable reasoning. Missing, unfinished, empty
+and template replies have distinct dispositions and carry no answer text.
+A question can be empty. The ordinary message text and Fact size bounds
+apply. These records carry no execution identity, claims, model events,
+usage, tools or references. Readers group them by source Session and
+sequence, using `imported-<seq>` as the conversation Turn key.
+
 For ephemeral comparisons within one process, `transient_digest` streams a
 typed value's Rust `Hash` representation into SHA-256. These bytes never cross
 a process or persistence boundary. Durable identities keep their specified

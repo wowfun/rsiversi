@@ -113,7 +113,9 @@ impl SessionCatalogMeta {
         }
         if let Some(title) = &self.t
             && (title.is_empty()
-                || title.len() > rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES)
+                || title.len()
+                    > rsi_agent_session_protocol::MAXIMUM_IMPORTED_TITLE_BYTES
+                        .max(rsi_agent_store_protocol::MAXIMUM_PROMPT_TITLE_BYTES))
         {
             return Err(StoreError::Corrupt(
                 "prompt_title exceeds valid byte range".into(),

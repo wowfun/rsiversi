@@ -161,7 +161,7 @@ pub use resource::{
 };
 
 /// Exact durable format accepted by this pre-release implementation.
-pub const SESSION_FORMAT_VERSION: u32 = 53;
+pub const SESSION_FORMAT_VERSION: u32 = 54;
 /// Maximum bytes in one session, turn, effect, profile, or error-code identity.
 pub const MAXIMUM_AGENT_IDENTIFIER_BYTES: usize = 256;
 /// Maximum bytes in one Agent preset directory-segment identity.
@@ -2558,11 +2558,55 @@ impl TurnOutcome {
     }
 }
 
+/// Maximum UTF-8 bytes in a supplied archive title.
+pub const MAXIMUM_IMPORTED_TITLE_BYTES: usize = 80;
+
+/// Historical assistant content, never a locally issued model call.
+#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ImportedReply {
+    /// The source completed a readable answer.
+    Answer {
+        /// Visible text admitted to subsequent conversation context.
+        text: String,
+        /// Optional readable reasoning kept only in history.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reasoning: Option<String>,
+    },
+    /// The archive ended after the question.
+    Missing {},
+    /// The source stopped before finishing a reply.
+    Unfinished {},
+    /// The source supplied a template in place of an answer.
+    Template {},
+    /// The source supplied no readable answer.
+    Empty {},
+}
+
+impl TurnId {
+    /// Groups one imported Fact for conversation readers without an execution identity.
+    pub fn imported(seq: u64) -> Self {
+        Self(format!("imported-{seq}"))
+    }
+}
+
 /// Append-only semantic body of one durable or speculative Fact.
 #[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)] // Fact pages bound both count and bytes; keep owned semantic payloads inline.
 pub enum SessionFactBody {
+    /// One historical exchange, ending at the Fact timestamp.
+    ImportedExchange {
+        /// Original normalized title on the first exchange.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Time of the question in Unix milliseconds.
+        asked_at_ms: u64,
+        /// User text, possibly empty.
+        question: String,
+        /// Completed text or the reason for its absence.
+        reply: ImportedReply,
+    },
     /// An explicit idle-session command owns this effect independently of any Turn.
     ManualCompaction {
         /// Idempotency identity of the operator's invocation.
@@ -2864,8 +2908,47 @@ impl SessionFactBody {
 
     /// Returns the measured body length for variants with a separate wire ceiling.
     #[allow(clippy::too_many_lines)] // One exhaustive owning boundary for each semantic Fact variant.
-    fn validate_at(&self, seq: Option<u64>) -> Result<Option<usize>> {
+    fn validate_at(&self, coordinate: Option<(u64, u64)>) -> Result<Option<usize>> {
+        let seq = coordinate.map(|(seq, _)| seq);
         match self {
+            Self::ImportedExchange {
+                title,
+                asked_at_ms,
+                question,
+                reply,
+            } => {
+                if *asked_at_ms == 0 || coordinate.is_some_and(|(_, end)| *asked_at_ms > end) {
+                    return Err(SessionError::Invalid(
+                        "invalid imported question time".into(),
+                    ));
+                }
+                if let Some(title) = title
+                    && (seq.is_some_and(|n| n != 1)
+                        || title.trim().is_empty()
+                        || title.len() > MAXIMUM_IMPORTED_TITLE_BYTES
+                        || title.chars().any(char::is_control))
+                {
+                    return Err(SessionError::Invalid("invalid imported title".into()));
+                }
+                validate_safe_text(
+                    "question",
+                    question,
+                    rsi_ai_protocol::MAX_REQUEST_BYTES,
+                    true,
+                )?;
+                if let ImportedReply::Answer { text, reasoning } = reply {
+                    validate_safe_text("answer", text, rsi_ai_protocol::MAX_REQUEST_BYTES, false)?;
+                    if let Some(reasoning) = reasoning {
+                        validate_safe_text(
+                            "reasoning",
+                            reasoning,
+                            rsi_ai_protocol::MAX_REQUEST_BYTES,
+                            false,
+                        )?;
+                    }
+                }
+                Ok(())
+            }
             Self::TurnAccepted {
                 text,
                 model,
@@ -3140,7 +3223,7 @@ impl SessionFactBody {
     /// Returns the turn identity affected by this Fact.
     pub const fn turn_id(&self) -> Option<&TurnId> {
         match self {
-            Self::ManualCompaction { .. } => None,
+            Self::ImportedExchange { .. } | Self::ManualCompaction { .. } => None,
             Self::TurnAccepted { turn_id, .. }
             | Self::MessageTurnAccepted { turn_id, .. }
             | Self::StepStarted { turn_id, .. }
@@ -3368,7 +3451,7 @@ impl SessionFact {
                 "Fact sequence and timestamp must be nonzero".into(),
             ));
         }
-        let measured_body = body.validate_at(Some(seq))?;
+        let measured_body = body.validate_at(Some((seq, timestamp_ms)))?;
         let mut fact = Self {
             seq,
             timestamp_ms,

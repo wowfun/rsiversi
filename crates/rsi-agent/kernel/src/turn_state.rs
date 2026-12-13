@@ -93,9 +93,9 @@ pub(super) fn apply_executor_body(
         SessionFactBody::InputMessageClaimed { step_id, .. } => {
             apply_claimed_input(turn, step_id, seq)?;
         }
-        SessionFactBody::ManualCompaction { .. } => {
+        SessionFactBody::ImportedExchange { .. } | SessionFactBody::ManualCompaction { .. } => {
             return Err(TurnError::Invalid(
-                "standalone maintenance cannot be published by a turn".into(),
+                "standalone history cannot be published by a turn".into(),
             ));
         }
         SessionFactBody::ModelIntent { .. }

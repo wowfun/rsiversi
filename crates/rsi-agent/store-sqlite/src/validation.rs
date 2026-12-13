@@ -487,6 +487,7 @@ fn validate_turn_index(
     }
 
     let mut commands = state.index.command_facts.iter();
+    let imported = state.index.imported_prefix(state.durable_seq);
     let mut accepted = 0;
     let mut terminals = 0;
     let mut seq = 0_u64;
@@ -540,7 +541,7 @@ fn validate_turn_index(
                 }
             }
             None => {
-                if commands.next().map(|cmd| cmd.seq) != Some(seq) {
+                if seq > imported && commands.next().map(|cmd| cmd.seq) != Some(seq) {
                     return Err(StoreError::Corrupt(
                         "turnless Fact disagrees with command_facts".into(),
                     ));
@@ -1545,8 +1546,16 @@ fn validate_canonical_facts(
     let command_mismatch =
         || StoreError::Corrupt("command_facts index differs from canonical Fact stream".into());
 
+    let imported = state.index.imported_prefix(state.durable_seq);
     session_log::stream_merged_facts(root, connection, session_id, state, |fact, turn_ord| {
         observer.checkpoint()?;
+        if (fact.seq() <= imported)
+            != matches!(fact.body(), SessionFactBody::ImportedExchange { .. })
+        {
+            return Err(StoreError::Corrupt(
+                "invalid imported conversation prefix".into(),
+            ));
+        }
         let attempt = fact.body().language_attempt();
         if let (Some(turn_ord), Some((role, _))) = (
             turn_ord,

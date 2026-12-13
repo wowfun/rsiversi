@@ -1,5 +1,11 @@
 # rsi-agent-context
 
+Each [imported exchange](../session-protocol/README.md) contributes a
+closed group to the conversation. Context takes the nonempty user text
+and completed answer in order. Reasoning and excluded replies stay in
+history. Replay and compaction use the same grouping as live conversation
+content without creating any pending work.
+
 Context restores a settled attempt through the Language assembler. It borrows
 whole runs of matching deltas and retains the same complete, partial and
 failed-output semantics as the original event stream.

@@ -1,5 +1,14 @@
 # rsi-agent-store-protocol
 
+An [imported exchange](../session-protocol/README.md) contributes its
+completion time to activity and its supplied title or ordinary first
+prompt summary to navigation. It has no entry in the execution Turn index.
+All exchanges form one initial suffix with a fresh root Header and only
+the generation selection at control one. Times never decrease. A fork
+through or before a native Turn counts each earlier exchange as one
+complete conversation group. A selection ending in this prefix inherits
+exactly the creation control. The invoking point remains a native Turn.
+
 An executable-generation read returns the latest selection and stream
 watermarks at the same cut. Clients can determine the effective preset and
 whether a first Turn has started without resolving plugins or reading Domain

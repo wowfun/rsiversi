@@ -292,8 +292,10 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
         }
     }
     let count = available.min(limit);
+    let first_native = index.turns[0].accepted_seq;
+    let prefix = index.imported_prefix(state.durable_seq);
     if count == 0 {
-        return Ok(EMPTY_FORK);
+        return EMPTY_FORK.with_imports(&key.selection, prefix, first_native);
     }
 
     // A balanced window contains exactly the last count acceptances through
@@ -327,13 +329,14 @@ fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<
             }
         }
     }
-    Ok(StoreForkBoundary {
+    StoreForkBoundary {
         resolved_after_seq: first - 1,
         resolved_terminal_seq: last,
         resolved_terminal_control_seq: control
             .ok_or_else(|| StoreError::Corrupt("missing terminal control seq".into()))?,
         effective_turns: count as u64,
-    })
+    }
+    .with_imports(&key.selection, prefix, first_native)
 }
 
 #[async_trait]

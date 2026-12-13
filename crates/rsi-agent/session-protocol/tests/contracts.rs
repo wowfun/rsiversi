@@ -1701,3 +1701,31 @@ fn assert_independent_fork(child: &SessionHeader) {
         "an Agent child cannot reinterpret a through-Turn cut as creator authority"
     );
 }
+
+#[test]
+fn imported_exchange_owns_origin_bounds_without_creating_an_effect() {
+    let value = json!({"type":"imported_exchange","seq":1,"timestamp_ms":3,"asked_at_ms":2,
+        "title":"你".repeat(26) + "ab", "question":"",
+        "reply":{"kind":"answer","text":"yes","reasoning":"context excluded"}});
+    let fact: SessionFact = serde_json::from_value(value.clone()).unwrap();
+    assert!(fact.body().turn_id().is_none());
+    assert_eq!(serde_json::to_value(fact).unwrap(), value);
+    for (field, invalid) in [
+        ("title", json!("你".repeat(27))),
+        ("title", json!("  ")),
+        ("title", json!("bad\nname")),
+        ("asked_at_ms", json!(0)),
+        ("asked_at_ms", json!(4)),
+        ("seq", json!(2)),
+        ("reply", json!({"kind":"answer","text":""})),
+        ("reply", json!({"kind":"template","text":"not an answer"})),
+        ("question", json!("bad\0input")),
+    ] {
+        let mut bad = value.clone();
+        bad[field] = invalid.clone();
+        assert!(
+            serde_json::from_value::<SessionFact>(bad).is_err(),
+            "{field} {invalid}"
+        );
+    }
+}

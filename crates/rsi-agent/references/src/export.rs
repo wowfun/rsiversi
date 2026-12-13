@@ -139,6 +139,7 @@ pub(super) fn capture(
 #[derive(Eq, PartialEq)]
 enum Block<'a> {
     Human(u64),
+    ImportedAnswer(u64),
     Assistant(&'a TurnId, &'a EffectId, usize),
 }
 struct Group<'a> {
@@ -150,6 +151,26 @@ fn groups(facts: &[SessionFact]) -> Vec<Group<'_>> {
     let mut groups: Vec<Group<'_>> = Vec::new();
     for fact in facts {
         match fact.body() {
+            SessionFactBody::ImportedExchange {
+                question, reply, ..
+            } => {
+                append_group(
+                    &mut groups,
+                    Block::Human(fact.seq()),
+                    "Human",
+                    fact.seq(),
+                    question,
+                );
+                if let rsi_agent_session_protocol::ImportedReply::Answer { text, .. } = reply {
+                    append_group(
+                        &mut groups,
+                        Block::ImportedAnswer(fact.seq()),
+                        "Assistant",
+                        fact.seq(),
+                        text,
+                    );
+                }
+            }
             SessionFactBody::TurnAccepted { text, .. } => append_group(
                 &mut groups,
                 Block::Human(fact.seq()),
