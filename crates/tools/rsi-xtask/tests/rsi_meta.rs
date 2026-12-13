@@ -1452,7 +1452,7 @@ fn gui_jobs_exercise_document_types_and_native_failure_boundaries() {
         "fixtures/rsi/desktop-admission/Cargo.toml",
         "--foreign-bundle",
         "--close-timeout",
-        "--save-failure",
+        "--close-veto",
         "--restart",
         "--refresh-during-click",
     ] {
