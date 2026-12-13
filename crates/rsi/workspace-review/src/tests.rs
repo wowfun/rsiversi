@@ -235,6 +235,17 @@ async fn scenario(native: bool) {
         "one listing and three blob batches for 135 files"
     );
     assert!(before.omissions.is_empty(), "{:?}", before.omissions);
+    let objects = scratch.path().join("repository/objects");
+    assert!(
+        std::fs::read_dir(objects.join("pack"))
+            .unwrap()
+            .any(|entry| entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "pack")),
+        "fast-import must keep small batches packed"
+    );
     let captured_calls = process_calls.load(std::sync::atomic::Ordering::Relaxed);
     assert!(
         git.compare(&scratch, &before, &before, &stop)

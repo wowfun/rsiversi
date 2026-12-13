@@ -84,7 +84,9 @@ both ends. Partial comparisons include their known omissions even when no file
 could be compared.
 
 Capture imports validated in-memory file bytes with Git fast-import in batches
-of at most 64 files and 8 MiB of original bytes. Each validated file goes directly
+of at most 64 files and 8 MiB of original bytes. Each batch with new objects
+keeps Git's pack and index in private scratch. Git does not unpack a small
+batch into one loose file per object. Each validated file goes directly
 into the pending Git input. While Git runs, the capture keeps the path and mode
 needed to associate each returned object ID with its file. A failed batch counts
 every excluded file under its omission reason. Private blob marks never name

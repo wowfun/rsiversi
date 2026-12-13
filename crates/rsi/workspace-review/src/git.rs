@@ -495,7 +495,13 @@ impl Git {
             .run(
                 scratch.path(),
                 Some(scratch.path()),
-                &["fast-import", "--quiet", "--done"],
+                &[
+                    "-c",
+                    "fastimport.unpackLimit=0",
+                    "fast-import",
+                    "--quiet",
+                    "--done",
+                ],
                 batch.input,
                 stop,
             )
