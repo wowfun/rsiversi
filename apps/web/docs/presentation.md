@@ -151,7 +151,7 @@ descriptions. An empty list remains usable when the browser lacks the grant
 to initialize a default workspace. Registered workspace rows expose quick disclosure and new-session
 actions on hover or touch, and the expanded sidebar footer pairs the Settings
 launcher and Sign Out action on a single compact row.
-Plugins stays in the sidebar. Scheduled reminders can move into More from
+Plugins stays in the sidebar. Automation tasks can move into More from
 the expanded sidebar or drawer. More also opens from the rail. Pinning a
 hidden launcher restores its sidebar button and keyboard focus. Unpinning
 moves focus to More. The choice lasts for this workbench mount. The menu
@@ -746,7 +746,10 @@ the preview until a file is selected or the tree is dismissed. Escape returns
 from the tree to the preview. Closing the preview returns focus to the selected
 file. Closing the pane or switching sessions releases its reads and preview.
 
-**Scheduled reminders** opens a main workspace and focuses its heading, including
+**Automation tasks** (自动化任务) names the sidebar entry, pin controls and
+main workspace. Scheduled messages can trigger an assistant turn in the
+linked conversation. Creation, search, status and editing use the same
+task vocabulary. Opening the workspace focuses its heading, including
 before the first Session is created. On compact screens the workspace header opens
 the navigation drawer in place. Closing the drawer restores its toggle and keeps
 the current filter and search. One caller-scoped catalog subscription
@@ -764,8 +767,9 @@ The visible pane shows connection status and Retry, including on narrow screens.
 A retry dismisses any pending delete confirmation. Only a current catalog enables
 mutations. While a request is pending, only that reminder's mutations are
 disabled. Leaving the workspace retires its controls.
-New opens the workspace’s blank conversation and appends to its existing
-draft so the user can describe the reminder. The adjacent creation menu
+New opens the workspace’s blank conversation and appends an editable
+scheduling request to its existing draft. The user supplies the task and
+timing before sending. The adjacent creation menu
 and the empty list also offer manual setup to the Host owner. Manual setup
 uses the chosen conversation or a new one in the chosen workspace, without
 submitting the composer or calling a model. A new reminder can target

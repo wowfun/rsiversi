@@ -148,15 +148,12 @@ try {
               }
             }
           } else if (surface === 'schedule') {
-            if (native) await page.locator('[data-action="open-schedules"]').click();
-            else await page.getByRole('button', {name: locale === 'en' ? 'Automation tasks' : '自动化任务', exact:true}).click();
+            await page.getByRole('button', {name: locale === 'en' ? 'Automation tasks' : '自动化任务', exact:true}).click();
             await page.getByRole('searchbox').or(page.getByRole('textbox', {name:/search tasks|搜索任务/i})).first().waitFor();
-            const empty = native ? (locale === 'en' ? 'No active reminders' : '暂无进行中的提醒')
-              : (locale === 'en' ? 'No active automation tasks' : '没有已开启的自动化任务');
+            const empty = locale === 'en' ? 'No active automation tasks' : '没有已开启的自动化任务';
             await page.getByText(empty, {exact:true}).waitFor();
           } else if (surface === 'sidebar-more') {
-            const panel = native ? (locale === 'en' ? 'Scheduled reminders' : '计划提醒')
-              : (locale === 'en' ? 'Automation tasks' : '自动化任务');
+            const panel = locale === 'en' ? 'Automation tasks' : '自动化任务';
             const unpin = native ? page.locator('[data-action="pin-schedules"]')
               : page.getByRole('button', {name: locale === 'en' ? 'Unpin ' + panel + ' from sidebar' : '从侧边栏取消固定' + panel, exact:true});
             await unpin.click();

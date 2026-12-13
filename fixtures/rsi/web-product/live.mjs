@@ -257,8 +257,8 @@ try {
   assert.equal(await jobs.isHidden(), true, 'The Host acknowledged an empty background job roster');
   await page.screenshot({path:join(report,'live-task-catalog.png')});
   await chooseConversationAction(page, '[data-dock-tab="tasks"]');
-  await page.locator('[data-action="open-schedules"]').click();
-  await page.getByRole('main',{name:'Scheduled reminders'}).getByText('No active reminders').waitFor();
+  await page.getByRole('button', {name:'Automation tasks', exact:true}).click();
+  await page.getByRole('main',{name:'Automation tasks'}).getByText('No active automation tasks').waitFor();
   await page.screenshot({path:join(report,'live-schedule-workspace.png')});
   await page.locator('[data-action="close-schedules"]').click();
   await page.locator('[data-action="search-history"]').click();

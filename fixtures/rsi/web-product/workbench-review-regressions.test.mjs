@@ -1250,17 +1250,17 @@ window.__E2E__ = {
     assert.equal(await newSessionButton.getAttribute('title'), newSessionName);
     assert.equal((await newSessionButton.boundingBox()).width, 36);
     assert.equal(await newSessionButton.locator('kbd:visible').count(), 0);
-    const remindersLabel = locale === 'en' ? 'Scheduled reminders' : '计划提醒';
-    assert.equal(await left.getByRole('button', {name:remindersLabel, exact:true}).getAttribute('aria-controls'), 'rsi-main-panel');
+    const automationLabel = locale === 'en' ? 'Automation tasks' : '自动化任务';
+    assert.equal(await left.getByRole('button', {name:automationLabel, exact:true}).getAttribute('aria-controls'), 'rsi-main-panel');
     await page.setViewportSize({ width: 767, height: 844 });
     await left.waitFor({ state: 'hidden' });
     await page.locator('[data-action="toggle-navigation"]').click();
     await left.waitFor({ state: 'visible' });
-    await left.getByRole('button', {name:remindersLabel, exact:true}).press('Enter');
+    await left.getByRole('button', {name:automationLabel, exact:true}).press('Enter');
     await left.waitFor({ state: 'hidden' });
     {
-      const catalog = page.getByRole('main', {name:remindersLabel});
-      const heading = catalog.getByRole('heading', {level:1, name:remindersLabel});
+      const catalog = page.getByRole('main', {name:automationLabel});
+      const heading = catalog.getByRole('heading', {level:1, name:automationLabel});
       assert(await heading.evaluate(el => el === document.activeElement));
       const action = name => catalog.locator('[data-action="' + name + '"]');
       const row = action('select-reminder');
@@ -1433,7 +1433,7 @@ window.__E2E__ = {
       await oldNew.evaluate(el => el.click());
       assert.equal(await page.locator('textarea[name="prompt"]').inputValue(), seeded, 'retired actions cannot append to the draft');
       await page.locator('textarea[name="prompt"]').fill('');
-      await left.getByRole('button', {name:remindersLabel, exact:true}).click();
+      await left.getByRole('button', {name:automationLabel, exact:true}).click();
       await action('close-schedules').click();
       await left.locator('[data-session-id="sess_a"] .rsi-session-title').click();
       assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/scheduled-tasks-observe/')).length), 0);
@@ -3331,7 +3331,7 @@ async function checkSidebarPanels(context, origin, locale) {
     assert.equal(await menu.getByRole('menuitem').count(), 4);
     await pin.press('Home');
     assert.equal(await pin.getAttribute('aria-label'), locale === 'en'
-      ? 'Pin Scheduled reminders to sidebar' : '将「计划提醒」固定到侧栏');
+      ? 'Pin Automation tasks to sidebar' : '将「自动化任务」固定到侧栏');
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, {recursive:true});
       await page.screenshot({path: join(process.env.RSI_WEB_REPORT, `sidebar-more-${locale}.png`)});
@@ -3365,7 +3365,7 @@ async function checkSidebarPanels(context, origin, locale) {
     const panel = page.locator('#rsi-main-panel');
     const panelNav = panel.locator('[data-action="toggle-navigation"]');
     await action('filter-paused').click();
-    await panel.getByRole('searchbox').fill('unmatched');
+    await panel.getByRole('searchbox', {name:locale === 'en' ? 'Search automation tasks' : '搜索自动化任务'}).fill('unmatched');
     await panelNav.click();
     assert(await focused(drawer.locator('[data-action="toggle-navigation"]')));
     assert(await panel.evaluate(el => el.inert));
@@ -3385,8 +3385,8 @@ async function checkSidebarPanels(context, origin, locale) {
     await nav.click();
     await more.click();
     await schedule.click();
-    await action('new-reminder').click();
-    assert.equal(await prompt.inputValue(), 'Existing draft\n\n' + (locale === 'en' ? 'Remind me to ' : '提醒我'));
+    await panel.getByRole('button', {name:locale === 'en' ? 'Create a task in chat' : '在对话中新建任务', exact:true}).click();
+    assert.equal(await prompt.inputValue(), 'Existing draft\n\n' + (locale === 'en' ? 'Schedule a task to ' : '请安排一个自动化任务，'));
     assert(await focused(prompt));
     await prompt.fill('Existing draft');
     await nav.click();
