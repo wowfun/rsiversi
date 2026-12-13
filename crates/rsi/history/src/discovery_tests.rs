@@ -333,13 +333,13 @@ async fn catalog_case(case: CatalogCase) {
         .unwrap();
         owner
             .cache
-            .remember(
-                Scope {
+            .remember_batch(
+                vec![Scope {
                     workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(
                         &fixture.workspace.coordinates,
                     ),
                     conversation: ConversationIdentity::Native(header.session_id().clone()),
-                },
+                }],
                 stop.clone(),
             )
             .await

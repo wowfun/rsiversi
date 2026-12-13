@@ -207,24 +207,19 @@ impl ProductHistorySearch {
         ) {
             return self.execute_query(authority, request, stop).await;
         }
-        let scope = request
-            .scope()
-            .ok_or_else(|| invalid("missing source"))?
-            .clone();
-        let source = self.authorize(&authority, &scope, stop).await?;
+        let scope = request.scope().ok_or_else(|| invalid("missing source"))?;
+        let source = self.authorize(&authority, scope, stop).await?;
         let protection = source.protection.clone();
         let coordinates = source.coordinates.clone();
         if protection.is_cancelled() {
             return Err(ApiError::Unauthorized);
         }
-        let key = cache::key(&scope);
         let reply = match &request {
             Request::Advance { .. } => {
                 let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
-                self.cache.remember(scope.clone(), stop.clone()).await?;
-                let coverage = self
+                let (key, coverage) = self
                     .cache
-                    .coverage(key.clone(), source.identity.clone(), stop.clone())
+                    .prepare_advance(scope.clone(), source.identity.clone(), stop.clone())
                     .await?;
                 let batch = self
                     .batch(
@@ -240,10 +235,11 @@ impl ProductHistorySearch {
             Request::Rebuild { .. } => {
                 let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
                 self.cache
-                    .rebuild(key, source.identity, stop.clone())
+                    .rebuild(cache::key(scope), source.identity, stop.clone())
                     .await?
             }
             Request::Search { query, after, .. } => {
+                let key = cache::key(scope);
                 let mut coverage = self
                     .cache
                     .coverage(key.clone(), source.identity.clone(), stop.clone())

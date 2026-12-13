@@ -160,120 +160,92 @@ pub(super) fn scan_hits<'a, T>(
     Ok((items, false, last))
 }
 
-impl Cache {
-    pub(crate) async fn remember(&self, scope: Scope, stop: CancellationToken) -> Result<()> {
-        self.run(stop, move |db| {
-            let source_key = key(&scope);
-            let state_key = catalog_key(&source_key);
-            if db
-                .connection
-                .query_row("SELECT 1 FROM state WHERE key=?1", [&state_key], |_| {
-                    Ok(())
-                })
-                .optional()
-                .map_err(sql)?
-                .is_some()
-            {
-                return Ok(());
+fn register<K: AsRef<str>>(
+    db: &mut Database,
+    scopes: impl Iterator<Item = (K, Scope)>,
+) -> Result<()> {
+    let snapshot = db
+        .catalog_snapshot
+        .as_ref()
+        .filter(|(revision, _)| *revision == db.meta.revision);
+    let mut scopes = scopes
+        .filter(|(key, _)| {
+            snapshot.is_none_or(|(_, entries)| {
+                entries
+                    .binary_search_by(|(candidate, _, _)| candidate.as_str().cmp(key.as_ref()))
+                    .is_err()
+            })
+        })
+        .peekable();
+    if scopes.peek().is_none() {
+        return Ok(());
+    }
+
+    let tx = db.connection.transaction().map_err(sql)?;
+    let mut totals = None;
+    {
+        let mut known = tx
+            .prepare_cached("SELECT 1 FROM state WHERE key=?1")
+            .map_err(sql)?;
+        let mut insert = tx
+            .prepare_cached("INSERT INTO state(key,value) VALUES(?1,?2)")
+            .map_err(sql)?;
+        for (source_key, scope) in scopes {
+            let state_key = catalog_key(source_key.as_ref());
+            if known.exists([&state_key]).map_err(sql)? {
+                continue;
             }
-            let encoded = serde_json::to_string(&scope).map_err(invalid)?;
-            let (count, bytes): (i64, i64) = db
-                .connection
-                .query_row(
+            let (count, bytes) = match &mut totals {
+                Some(usage) => usage,
+                slot => slot.insert(tx.query_row(
                     "SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM state WHERE key>='c:' AND key<'c;'",
                     [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .map_err(sql)?;
-            if count >= 4096
-                || bytes < 0
-                || usize::try_from(bytes).map_err(invalid)? + encoded.len() > 1024 * 1024
-            {
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                ).map_err(sql)?),
+            };
+            let encoded = serde_json::to_string(&scope).map_err(invalid)?;
+            *count += 1;
+            *bytes += i64::try_from(encoded.len()).map_err(invalid)?;
+            if *count > 4096 || *bytes > 1024 * 1024 {
                 return Err(ApiError::Capacity);
             }
-            let tx = db.connection.transaction().map_err(sql)?;
-            tx.execute(
-                "INSERT INTO state(key,value) VALUES(?1,?2)",
-                params![state_key, encoded],
-            )
-            .map_err(sql)?;
-            db.meta.commit(tx, None)?;
-            Ok(())
+            insert.execute(params![state_key, encoded]).map_err(sql)?;
+        }
+    }
+    if totals.is_some() {
+        db.meta.commit(tx, None)
+    } else {
+        tx.commit().map_err(sql)
+    }
+}
+
+impl Cache {
+    pub(crate) async fn prepare_advance(
+        &self,
+        scope: Scope,
+        source: ReferenceSource,
+        stop: CancellationToken,
+    ) -> Result<(String, Coverage)> {
+        self.run(stop, move |db| {
+            let key = key(&scope);
+            register(db, std::iter::once((&key, scope)))?;
+            let coverage = load(&db.connection, &key, source)?;
+            Ok((key, coverage))
         })
         .await
     }
+
     pub(crate) async fn remember_batch(
         &self,
         scopes: Vec<Scope>,
         stop: CancellationToken,
     ) -> Result<()> {
-        if scopes.is_empty() {
-            return Ok(());
-        }
         self.run(stop, move |db| {
-            let mut count: i64 = 0;
-            let mut bytes: i64 = 0;
-            let mut loaded_totals = false;
-            let tx = db.connection.transaction().map_err(sql)?;
-            let mut check_stmt = tx
-                .prepare("SELECT 1 FROM state WHERE key=?1")
-                .map_err(sql)?;
-            let mut insert_stmt = tx
-                .prepare("INSERT INTO state(key,value) VALUES(?1,?2)")
-                .map_err(sql)?;
-            let mut inserted_any = false;
-            let mut seen = std::collections::BTreeSet::new();
-            for scope in scopes {
-                let source_key = key(&scope);
-                if !seen.insert(source_key.clone()) {
-                    continue;
-                }
-                let state_key = catalog_key(&source_key);
-                if check_stmt
-                    .query_row([&state_key], |_| Ok(()))
-                    .optional()
-                    .map_err(sql)?
-                    .is_some()
-                {
-                    continue;
-                }
-                if !loaded_totals {
-                    let (c, b): (i64, i64) = tx
-                        .query_row(
-                            "SELECT count(*),coalesce(sum(length(CAST(value AS BLOB))),0) FROM state WHERE key>='c:' AND key<'c;'",
-                            [],
-                            |r| Ok((r.get(0)?, r.get(1)?)),
-                        )
-                        .map_err(sql)?;
-                    count = c;
-                    bytes = b;
-                    loaded_totals = true;
-                }
-                let encoded = serde_json::to_string(&scope).map_err(invalid)?;
-                if count >= 4096
-                    || bytes < 0
-                    || usize::try_from(bytes).map_err(invalid)? + encoded.len() > 1024 * 1024
-                {
-                    return Err(ApiError::Capacity);
-                }
-                insert_stmt
-                    .execute(params![state_key, encoded])
-                    .map_err(sql)?;
-                count += 1;
-                bytes += i64::try_from(encoded.len()).map_err(invalid)?;
-                inserted_any = true;
-            }
-            drop(check_stmt);
-            drop(insert_stmt);
-            if inserted_any {
-                db.meta.commit(tx, None)?;
-            } else {
-                tx.commit().map_err(sql)?;
-            }
-            Ok(())
+            register(db, scopes.into_iter().map(|scope| (key(&scope), scope)))
         })
         .await
     }
+
     pub(crate) async fn known_and_coverages(
         &self,
         range: QueryScope,
@@ -441,6 +413,33 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn mixed_registration_adds_one_copy_and_expires_the_old_catalog() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = Cache::open(directory.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        let scope = |id: &str| -> Scope {
+            serde_json::from_value(json!({
+                "workspace": "a".repeat(64), "conversation": {"kind": "external", "id": id},
+            }))
+            .unwrap()
+        };
+        let actual = || cache.known_and_coverages(QueryScope::AccessibleHost, stop.clone());
+        cache
+            .remember_batch(vec![scope("one")], stop.clone())
+            .await
+            .unwrap();
+        assert_eq!(actual().await.unwrap().len(), 1);
+        cache
+            .remember_batch(vec![scope("one"), scope("two"), scope("two")], stop.clone())
+            .await
+            .unwrap();
+        let current = actual().await.unwrap();
+        assert_eq!(current.len(), 2);
+        assert!(current.iter().any(|(_, s, _)| s == &scope("two")));
+        cache.close().await;
+    }
+
+    #[tokio::test]
     async fn warm_catalog_and_search_do_not_reread_state() {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         let directory = tempfile::tempdir().unwrap();
@@ -450,7 +449,17 @@ mod tests {
             "workspace": "a".repeat(64), "conversation": {"kind": "external", "id": "one"},
         }))
         .unwrap();
-        cache.remember(scope.clone(), stop.clone()).await.unwrap();
+        let source = ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "one".into(),
+            epoch: 1,
+        };
+        let (registered, position) = cache
+            .prepare_advance(scope.clone(), source.clone(), stop.clone())
+            .await
+            .unwrap();
+        assert_eq!(registered, key(&scope));
+        assert_eq!(position, initial(source));
         let first = cache
             .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
             .await
@@ -469,6 +478,10 @@ mod tests {
                     }))
                     .map_err(sql)
             })
+            .await
+            .unwrap();
+        cache
+            .remember_batch(vec![scope.clone()], stop.clone())
             .await
             .unwrap();
         let second = cache
@@ -564,7 +577,7 @@ mod tests {
         for (index, id) in ["first", "second", "denied"].into_iter().enumerate() {
             let scope:Scope=serde_json::from_value(json!({"workspace":format!("{:064x}",index+1),"conversation":{"kind":"external","id":id}})).unwrap();
             cache
-                .remember(scope.clone(), CancellationToken::new())
+                .remember_batch(vec![scope.clone()], CancellationToken::new())
                 .await
                 .unwrap();
             let source = ReferenceSource::Observed {

@@ -90,7 +90,12 @@ immutable non-blank native Header fingerprints and coordinates, and loads known 
 and coverages together. The exclusive cache writer loads its generation and revision
 when it opens the database. Each metadata-changing transaction publishes the new
 in-memory values after SQLite commits. Catalog readers reuse the snapshot for that
-revision. Transcript validation is reserved for actual indexing and original reads.
+revision. Registration skips keys already present in that sorted snapshot.
+A transaction sees its own inserts, so repeated scopes in the same page
+consume one catalog slot. Direct advance registers the scope and reads its
+position in one worker call, sharing one key with publication. Reading or
+freezing an original uses source authority directly without a catalog key.
+Transcript validation is reserved for actual indexing and original reads.
 Each [discovery step](../history-api/README.md) batches native Fact windows
 under a shared encoded-byte limit and commits pending batches in one SQLite
 transaction. The indexing worker builds documents in source order as it consumes
