@@ -19,6 +19,7 @@ use rsi_agent_session_protocol::{
 };
 use rsi_agent_store_protocol::StoreDomainHead;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::ControlFlow;
 
@@ -1124,14 +1125,14 @@ pub(super) fn stream_index_pages(
     Ok(())
 }
 
-pub(super) fn find_turn_anywhere(
+pub(super) fn find_turn_anywhere<'a>(
     connection: &Connection,
     session_id: &SessionId,
-    index: &SessionIndex,
+    index: &'a SessionIndex,
     turn_id: &str,
-) -> Result<Option<(usize, IndexedTurn)>> {
+) -> Result<Option<(usize, Cow<'a, IndexedTurn>)>> {
     if let Some((ord, turn)) = index.find_turn(turn_id) {
-        return Ok(Some((ord, turn.clone())));
+        return Ok(Some((ord, Cow::Borrowed(turn))));
     }
     if index.page_count == 0 {
         return Ok(None);
@@ -1145,11 +1146,11 @@ pub(super) fn find_turn_anywhere(
         |_, _, page| {
             if let Some((local_idx, turn)) = page
                 .turns
-                .iter()
+                .into_iter()
                 .enumerate()
                 .find(|(_, t)| t.turn_id == turn_id)
             {
-                found = Some((page.first_turn_ord as usize + local_idx, turn.clone()));
+                found = Some((page.first_turn_ord as usize + local_idx, Cow::Owned(turn)));
                 return Ok(ControlFlow::Break(()));
             }
             Ok(ControlFlow::Continue(()))

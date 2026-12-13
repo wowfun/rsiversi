@@ -170,6 +170,15 @@ async fn access_batch_keeps_retiring_and_purged_errors_in_selection_order() {
         live.targets[0].session_id.clone(),
         retired.targets[0].session_id.clone(),
     ];
+    let point = rsi_agent_session_protocol::ForkPoint::through(&TurnId::new("turn-0").unwrap());
+    assert_eq!(
+        store
+            .resolve_fork_boundary(&selection[1], &point, ForkTurnSelection::All)
+            .await
+            .unwrap()
+            .effective_turns,
+        1,
+    );
     store.begin_purge(retired.clone()).await.unwrap().unwrap();
     for purged in [false, true] {
         if purged {
@@ -180,6 +189,12 @@ async fn access_batch_keeps_retiring_and_purged_errors_in_selection_order() {
                     .unwrap()
                     .complete
             );
+        }
+        for turns in [ForkTurnSelection::All, ForkTurnSelection::Last(1)] {
+            assert!(matches!(
+                store.resolve_fork_boundary(&selection[1], &point, turns).await,
+                Err(StoreError::NotFound(id)) if id == selection[1].as_str()
+            ));
         }
         let rows = store.session_access(&selection).await.unwrap();
         assert_eq!(rows.len(), 2);

@@ -208,6 +208,104 @@ fn live_watermarks(
     })
 }
 
+const EMPTY_FORK: StoreForkBoundary = StoreForkBoundary {
+    resolved_after_seq: 0,
+    resolved_terminal_seq: 0,
+    resolved_terminal_control_seq: 0,
+    effective_turns: 0,
+};
+
+fn resolve_fork(transaction: &Transaction<'_>, key: &ForkBoundaryKey) -> Result<StoreForkBoundary> {
+    use rsi_agent_session_protocol::ForkPoint;
+
+    let session = &key.session;
+    let state = session_log::load_live_session_log_state(transaction, session)?;
+    let index = if key.selection == ForkTurnSelection::None {
+        state.index
+    } else {
+        load_merged_session_index(transaction, session, state.index)?
+    };
+    let source = key.point.turn_id();
+    let (_, invoking) = find_turn_anywhere(transaction, session, &index, source.as_str())?
+        .ok_or_else(|| StoreError::TurnNotFound {
+            session: session.to_string(),
+            turn: source.to_string(),
+        })?;
+    let through = match key.point {
+        ForkPoint::BeforeTurn { .. } => invoking.accepted_seq - 1,
+        ForkPoint::ThroughTurn { .. } => invoking.terminal_seq.ok_or_else(|| {
+            StoreError::Invalid("through-Turn fork requires a completed source".into())
+        })?,
+    };
+    let limit = match key.selection {
+        ForkTurnSelection::None => return Ok(EMPTY_FORK),
+        ForkTurnSelection::All => usize::MAX,
+        ForkTurnSelection::Last(count) => usize::try_from(count).unwrap_or(usize::MAX),
+    };
+
+    let mut available = 0;
+    let mut last = 0;
+    let mut control = None;
+    for turn in index
+        .turns
+        .iter()
+        .take_while(|turn| turn.accepted_seq <= through)
+    {
+        if let Some(end) = turn.terminal_seq
+            && end <= through
+        {
+            available += 1;
+            if end > last {
+                last = end;
+                control = turn.terminal_control_seq;
+            }
+        }
+    }
+    let count = available.min(limit);
+    if count == 0 {
+        return Ok(EMPTY_FORK);
+    }
+
+    // A balanced window contains exactly the last count acceptances through
+    // the last terminal. Its first acceptance must own the first terminal.
+    let end = index
+        .turns
+        .partition_point(|turn| turn.accepted_seq <= last);
+    let (earlier, selected) = index.turns[..end].split_at(end - count);
+    let unbalanced = || {
+        StoreError::Invalid(
+            "fork selection does not form a balanced contiguous completed-turn interval".into(),
+        )
+    };
+    let first = selected[0].accepted_seq;
+    let first_terminal = selected[0].terminal_seq.ok_or_else(unbalanced)?;
+    if selected.iter().any(|turn| {
+        turn.terminal_seq
+            .is_none_or(|seq| seq < first_terminal || seq > last)
+    }) {
+        return Err(unbalanced());
+    }
+    // An earlier Turn can stay open across this interval without contributing a Fact.
+    if earlier
+        .iter()
+        .any(|turn| turn.terminal_seq.is_none_or(|seq| seq >= first))
+    {
+        for seq in first..=last {
+            let (meta, _) = index.locate_fact(seq)?;
+            if meta.turn_ord().is_some_and(|ord| ord < earlier.len()) {
+                return Err(unbalanced());
+            }
+        }
+    }
+    Ok(StoreForkBoundary {
+        resolved_after_seq: first - 1,
+        resolved_terminal_seq: last,
+        resolved_terminal_control_seq: control
+            .ok_or_else(|| StoreError::Corrupt("missing terminal control seq".into()))?,
+        effective_turns: count as u64,
+    })
+}
+
 #[async_trait]
 #[allow(clippy::too_many_lines)]
 impl SessionStore for SqliteStore {
@@ -2036,172 +2134,67 @@ impl SessionStore for SqliteStore {
                 Err(StoreError::NotFound(session_id.to_string()))
             };
         }
-        let lookup_id = session_id.clone();
-        let lookup_turn = point.turn_id().clone();
-        let session_id = session_id.clone();
-        let point = point.clone();
-        let invoking_turn_id = point.turn_id().clone();
         let historical = selection != ForkTurnSelection::None;
-        if historical {
-            self.ensure_not_retired(&session_id).await?;
+        if historical
+            && let Some(hit) = self
+                .inner
+                .fork_boundaries
+                .get(session_id, point, &selection)
+        {
+            self.ensure_not_retired(session_id).await?;
+            return Ok(hit);
         }
         let key = ForkBoundaryKey {
             session: session_id.clone(),
             point: point.clone(),
-            selection: selection.clone(),
-        };
-        if historical
-            && let Some(boundary) = self
-                .inner
-                .fork_boundaries
-                .lock()
-                .ok()
-                .and_then(|mut cache| cache.get(&key))
-        {
-            return Ok(boundary);
-        }
-        let owner = self.inner.clone();
-        let cache_key = key.clone();
-        let publisher = owner.clone();
-        let resolve = move |transaction: &Transaction<'_>| {
-            reference_index::available(transaction, &session_id)?;
-            if historical
-                && let Some(boundary) = owner
-                    .fork_boundaries
-                    .lock()
-                    .ok()
-                    .and_then(|mut cache| cache.get(&key))
-            {
-                return Ok(boundary);
-            }
-            let state = session_log::load_any_session_log_state(transaction, &session_id)?;
-            let Some((_, invoking)) = find_turn_anywhere(
-                transaction,
-                &session_id,
-                &state.index,
-                invoking_turn_id.as_str(),
-            )?
-            else {
-                return Err(StoreError::TurnNotFound {
-                    session: session_id.to_string(),
-                    turn: invoking_turn_id.to_string(),
-                });
-            };
-            let invoking_accepted_seq = match point {
-                rsi_agent_session_protocol::ForkPoint::BeforeTurn { .. } => invoking.accepted_seq,
-                rsi_agent_session_protocol::ForkPoint::ThroughTurn { .. } => invoking
-                    .terminal_seq
-                    .ok_or_else(|| {
-                        StoreError::Invalid("through-Turn fork requires a completed source".into())
-                    })?
-                    .checked_add(1)
-                    .ok_or_else(|| StoreError::Invalid("fork source sequence exhausted".into()))?,
-            };
-            if selection == ForkTurnSelection::None {
-                return Ok(StoreForkBoundary {
-                    resolved_terminal_control_seq: 0,
-                    resolved_after_seq: 0,
-                    resolved_terminal_seq: 0,
-                    effective_turns: 0,
-                });
-            }
-            #[cfg(test)]
-            {
-                owner.fork_resolutions.fetch_add(1, Ordering::Relaxed);
-                let barrier = owner.fork_barrier.lock().unwrap().take();
-                if let Some((entered, release)) = barrier {
-                    let _ = entered.send(());
-                    let _ = release.recv();
-                }
-            }
-            let merged = load_merged_session_index(transaction, &session_id, state.index)?;
-            let mut completed: Vec<&session_log::IndexedTurn> = merged
-                .turns
-                .iter()
-                .filter(|turn| turn.terminal_seq.is_some_and(|t| t < invoking_accepted_seq))
-                .collect();
-            completed.sort_unstable_by_key(|turn| turn.terminal_seq.unwrap());
-
-            let effective_turns = match selection {
-                ForkTurnSelection::None => unreachable!(),
-                ForkTurnSelection::All => completed.len() as u64,
-                ForkTurnSelection::Last(count) => completed
-                    .len()
-                    .min(usize::try_from(count).unwrap_or(usize::MAX))
-                    as u64,
-            };
-            let (resolved_after_seq, resolved_terminal_seq, resolved_terminal_control_seq) =
-                if effective_turns == 0 {
-                    (0, 0, 0)
-                } else {
-                    let take_from = completed.len() - (effective_turns as usize);
-                    let selected_turns = &completed[take_from..];
-                    let first_accepted = selected_turns[0].accepted_seq;
-                    let resolved_after_seq = first_accepted.checked_sub(1).ok_or_else(|| {
-                        StoreError::Corrupt("first inherited acceptance is zero".into())
-                    })?;
-                    let last_turn = selected_turns.last().expect("nonempty fork slice");
-                    let resolved_terminal_seq = last_turn.terminal_seq.expect("completed turn");
-                    let control_seq = last_turn.terminal_control_seq.ok_or_else(|| {
-                        StoreError::Corrupt("missing terminal control seq".into())
-                    })?;
-
-                    let interval_turns = merged
-                        .turns
-                        .iter()
-                        .filter(|turn| {
-                            turn.accepted_seq > resolved_after_seq
-                                && turn.accepted_seq <= resolved_terminal_seq
-                        })
-                        .count() as u64;
-                    let mut distinct_fact_turns = BTreeSet::new();
-                    for seq in (resolved_after_seq + 1)..=resolved_terminal_seq {
-                        let (meta, _) = merged.locate_fact(seq)?;
-                        if let Some(ord) = meta.turn_ord() {
-                            distinct_fact_turns.insert(ord);
-                        }
-                    }
-                    if interval_turns != effective_turns
-                        || distinct_fact_turns.len() as u64 != effective_turns
-                    {
-                        return Err(StoreError::Invalid(
-                        "fork selection does not form a balanced contiguous completed-turn interval"
-                            .into(),
-                    ));
-                    }
-                    (resolved_after_seq, resolved_terminal_seq, control_seq)
-                };
-            Ok(StoreForkBoundary {
-                resolved_terminal_control_seq,
-                resolved_after_seq,
-                resolved_terminal_seq,
-                effective_turns,
-            })
+            selection,
         };
         let result = if historical {
-            self.with_validation_publish(resolve, move |boundary| {
-                if let Ok(mut cache) = publisher.fork_boundaries.lock() {
-                    cache.insert(cache_key, boundary.clone());
-                }
-                Ok(boundary)
-            })
+            let owner = self.inner.clone();
+            self.with_validation_publish(
+                move |transaction| {
+                    if let Some(hit) =
+                        owner
+                            .fork_boundaries
+                            .get(&key.session, &key.point, &key.selection)
+                    {
+                        reference_index::available(transaction, &key.session)?;
+                        return Ok((None, hit));
+                    }
+                    let boundary = resolve_fork(transaction, &key)?;
+                    #[cfg(test)]
+                    {
+                        owner.fork_resolutions.fetch_add(1, Ordering::Relaxed);
+                        let barrier = owner.fork_barrier.lock().unwrap().take();
+                        if let Some((entered, release)) = barrier {
+                            let _ = entered.send(());
+                            let _ = release.recv();
+                        }
+                    }
+                    Ok((Some((owner, key)), boundary))
+                },
+                |(pending, boundary)| {
+                    if let Some((owner, key)) = pending {
+                        owner.fork_boundaries.insert(key, boundary.clone());
+                    }
+                    Ok(boundary)
+                },
+            )
             .await
         } else {
             self.with_reader(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                let result = resolve(&transaction)?;
+                let transaction = connection.transaction().map_err(sql_error)?;
+                let boundary = resolve_fork(&transaction, &key)?;
                 transaction.commit().map_err(sql_error)?;
-                Ok(result)
+                Ok(boundary)
             })
             .await
         };
         match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
+            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(session_id) => {
                 Err(StoreError::TurnNotFound {
-                    session: lookup_id.to_string(),
-                    turn: lookup_turn.to_string(),
+                    session: session_id.to_string(),
+                    turn: point.turn_id().to_string(),
                 })
             }
             other => other,

@@ -235,27 +235,36 @@ type FactPagePause = (
     std::sync::mpsc::Receiver<()>,
 );
 
-#[derive(Clone, PartialEq, Eq)]
 struct ForkBoundaryKey {
     session: SessionId,
     point: rsi_agent_session_protocol::ForkPoint,
     selection: ForkTurnSelection,
 }
 #[derive(Default)]
-struct ForkBoundaryCache(VecDeque<(ForkBoundaryKey, StoreForkBoundary)>);
+struct ForkBoundaryCache(Mutex<VecDeque<(ForkBoundaryKey, StoreForkBoundary)>>);
 impl ForkBoundaryCache {
-    fn get(&mut self, key: &ForkBoundaryKey) -> Option<StoreForkBoundary> {
-        let index = self.0.iter().position(|(candidate, _)| candidate == key)?;
-        let entry = self.0.remove(index)?;
+    fn get(
+        &self,
+        session: &SessionId,
+        point: &rsi_agent_session_protocol::ForkPoint,
+        selection: &ForkTurnSelection,
+    ) -> Option<StoreForkBoundary> {
+        let mut cache = self.0.lock().ok()?;
+        let index = cache.iter().position(|(key, _)| {
+            &key.session == session && &key.point == point && &key.selection == selection
+        })?;
+        let entry = cache.remove(index)?;
         let boundary = entry.1.clone();
-        self.0.push_back(entry);
+        cache.push_back(entry);
         Some(boundary)
     }
-    fn insert(&mut self, key: ForkBoundaryKey, boundary: StoreForkBoundary) {
-        if self.0.len() == FORK_BOUNDARY_CACHE_CAPACITY {
-            self.0.pop_front();
+
+    fn insert(&self, key: ForkBoundaryKey, boundary: StoreForkBoundary) {
+        let Ok(mut cache) = self.0.lock() else { return };
+        if cache.len() == FORK_BOUNDARY_CACHE_CAPACITY {
+            cache.pop_front();
         }
-        self.0.push_back((key, boundary));
+        cache.push_back((key, boundary));
     }
 }
 
@@ -287,7 +296,7 @@ struct StoreInner {
     writer_admission: Arc<Semaphore>,
     reader_admission: Arc<Semaphore>,
     validated_sessions: Arc<Mutex<ValidatedSessionCache>>,
-    fork_boundaries: Mutex<ForkBoundaryCache>,
+    fork_boundaries: ForkBoundaryCache,
     #[cfg(test)]
     fork_resolutions: AtomicU64,
     #[cfg(test)]
@@ -728,7 +737,7 @@ impl SqliteStore {
                 writer_admission: Arc::new(Semaphore::new(1)),
                 reader_admission: Arc::new(Semaphore::new(2)),
                 validated_sessions: Arc::new(Mutex::new(ValidatedSessionCache::default())),
-                fork_boundaries: Mutex::new(ForkBoundaryCache::default()),
+                fork_boundaries: ForkBoundaryCache::default(),
                 #[cfg(test)]
                 fork_resolutions: AtomicU64::new(0),
                 #[cfg(test)]

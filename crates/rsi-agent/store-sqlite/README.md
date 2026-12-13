@@ -645,12 +645,18 @@ commit publishes its proof even if its last waiter subsequently leaves. Long col
 therefore do not hold the foreground reader or writer.
 Multi-statement reads, including fork selection,
 use a deferred transaction so watermarks and rows come from one WAL snapshot.
-Checking a selected fork interval reads Fact identities within its sequence bounds.
+A fork selects by terminal sequence. The accepted Turns in a balanced interval
+are the contiguous suffix ending at the last selected terminal. Its first
+acceptance must own the earliest selected terminal. Only an earlier Turn
+that overlaps this interval can contribute stray Facts, so only overlapping
+histories need a Fact membership scan. Turn lookups borrow hot entries and
+move historical entries out of decoded pages.
 Nonempty fork selections resolve on the validation lane. Empty selections retain
 the foreground indexed lookup. A Store-private LRU retains at most 256 successful
 fork boundaries, keyed by Session, invoking Turn and exact selection. Admission
-rechecks that cache; the worker publishes only after successful transaction
-completion; cancelled incomplete work is not cached. Append-only history keeps these
+rechecks that cache. A hit refreshes the existing entry once. The worker
+publishes a new boundary only after successful transaction completion.
+Cancelled incomplete work is not cached. Append-only history keeps these
 boundaries immutable. Eviction and Store reopening require resolution again.
 This cache holds no Session pin or validation lease, never caches failures, and
 does not bypass the ordinary Session-validation gate. Cache failure falls back

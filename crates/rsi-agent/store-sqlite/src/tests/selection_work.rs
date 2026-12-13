@@ -101,6 +101,83 @@ async fn cold_validation_rejects_reordered_turns_even_with_matching_fact_ordinal
 }
 
 #[tokio::test]
+async fn interleaved_fork_windows_match_the_memory_store_at_each_cut() {
+    use rsi_agent_session_protocol::ForkPoint;
+    use rsi_agent_testkit::{MemoryStore, append_history_fixture};
+    let root = private_tempdir();
+    let sqlite = SqliteStore::open(root.path()).unwrap();
+    let memory = MemoryStore::new();
+    // Positive entries are acceptance sequences, repeated at terminal.
+    // A negative entry is an intervening event from that earlier Turn.
+    for (i, order) in [
+        &[1_i32, 2, 3, 1, 3, 2][..],
+        &[1, 2, 2, 4, -1, 4, 7, 7, 1],
+        &[1, 2, 2, 4, 4, 6, 6],
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = SessionId::new(format!("interleaved-{i}")).unwrap();
+        let mut points = Vec::new();
+        let mut facts = Vec::new();
+        for (offset, &owner) in order.iter().enumerate() {
+            let seq = offset as u64 + 1;
+            let turn_id = TurnId::new(format!("turn-{}", owner.unsigned_abs())).unwrap();
+            if seq == u64::from(owner.unsigned_abs()) {
+                points.push(ForkPoint::before(&turn_id));
+                facts.push(Arc::new(test_fact(seq)));
+                continue;
+            }
+            let body = if owner < 0 {
+                SessionFactBody::ModelStarted {
+                    turn_id,
+                    effect_id: rsi_agent_session_protocol::EffectId::new("intervening").unwrap(),
+                }
+            } else {
+                points.push(ForkPoint::through(&turn_id));
+                SessionFactBody::TurnTerminal {
+                    turn_id,
+                    outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
+                    result: None,
+                }
+            };
+            facts.push(Arc::new(SessionFact::new(seq, seq, body).unwrap()));
+        }
+        for store in [&memory as &dyn SessionStore, &sqlite] {
+            append_history_fixture(
+                store,
+                AppendBatch {
+                    session_id: id.clone(),
+                    expected_seq: 0,
+                    header: Some(test_header(id.as_str())),
+                    facts: facts.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        }
+        for point in points {
+            for selection in [
+                ForkTurnSelection::All,
+                ForkTurnSelection::Last(1),
+                ForkTurnSelection::Last(2),
+            ] {
+                let expected = memory
+                    .resolve_fork_boundary(&id, &point, selection.clone())
+                    .await;
+                assert_eq!(
+                    sqlite
+                        .resolve_fork_boundary(&id, &point, selection.clone())
+                        .await,
+                    expected,
+                    "{order:?} {point:?} {selection:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn warm_fork_selection_work_does_not_grow_with_unselected_history() {
     let _measurement = MEASUREMENT.lock().await;
     let mut work = Vec::new();
@@ -339,20 +416,18 @@ async fn paused_warm_fork_resolution_leaves_foreground_free_and_survives_waiter_
     .await;
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
-    let worker = store.clone();
-    let id = parent.clone();
-    let invoking = turn.clone();
-    let second = tokio::spawn(async move {
-        worker
-            .resolve_fork_boundary(
-                &id,
-                &rsi_agent_session_protocol::ForkPoint::before(&invoking),
-                ForkTurnSelection::All,
-            )
-            .await
-    });
+    let point = rsi_agent_session_protocol::ForkPoint::before(&turn);
+    let second = store.resolve_fork_boundary(&parent, &point, ForkTurnSelection::All);
+    tokio::pin!(second);
+    // Admit the second waiter before the first worker can publish.
+    tokio::select! {
+        biased;
+        _ = &mut second => panic!("resolution passed the occupied validation lane"),
+        () = std::future::ready(()) => {}
+    }
     release.send(()).unwrap();
-    assert_eq!(second.await.unwrap().unwrap().effective_turns, 32);
+    assert_eq!(second.await.unwrap().effective_turns, 32);
+    assert_eq!(store.inner.fork_boundaries.0.lock().unwrap().len(), 1);
     foreground.expect("historical fork held the foreground reader");
     assert_eq!(store.inner.fork_resolutions.load(Ordering::Relaxed), 1);
     assert_eq!(
@@ -510,7 +585,7 @@ async fn fork_boundary_cache_is_bounded_evicts_and_does_not_hold_pins() {
             .await
             .unwrap();
     }
-    assert_eq!(store.inner.fork_boundaries.lock().unwrap().0.len(), 256);
+    assert_eq!(store.inner.fork_boundaries.0.lock().unwrap().len(), 256);
     assert_eq!(
         store.inner.pin_admission.available_permits(),
         VALIDATED_SESSION_CACHE_CAPACITY
@@ -537,7 +612,7 @@ async fn fork_boundary_cache_is_bounded_evicts_and_does_not_hold_pins() {
         store.inner.fork_resolutions.load(Ordering::Relaxed),
         before + 1
     );
-    assert_eq!(store.inner.fork_boundaries.lock().unwrap().0.len(), 256);
+    assert_eq!(store.inner.fork_boundaries.0.lock().unwrap().len(), 256);
     assert!(
         store
             .resolve_fork_boundary(
@@ -558,7 +633,7 @@ async fn fork_boundary_cache_is_bounded_evicts_and_does_not_hold_pins() {
             .await
             .is_err()
     );
-    assert_eq!(store.inner.fork_boundaries.lock().unwrap().0.len(), 256);
+    assert_eq!(store.inner.fork_boundaries.0.lock().unwrap().len(), 256);
 }
 
 #[tokio::test]
@@ -569,7 +644,7 @@ async fn poisoned_fork_cache_falls_back_to_validated_resolution() {
     let worker = store.clone();
     assert!(
         std::thread::spawn(move || {
-            let _cache = worker.inner.fork_boundaries.lock().unwrap();
+            let _cache = worker.inner.fork_boundaries.0.lock().unwrap();
             panic!("test cache poison");
         })
         .join()
