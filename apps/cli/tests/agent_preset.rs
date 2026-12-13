@@ -529,8 +529,8 @@ max_output_reserve_tokens = 16384
         );
         write_preset(
             &configured,
-            "minimal",
-            "format = 1\n# minimal-composition\n",
+            "fixture",
+            "format = 1\n# fixture-composition\n",
         );
         fs::create_dir_all(configured.join("broken")).unwrap();
         fs::write(
@@ -644,16 +644,16 @@ fn built_binary_lists_shows_and_resolves_paths_in_text_and_single_document_json(
     assert_eq!(standard["default"], true);
     assert_eq!(standard["status"], "healthy");
     assert_eq!(standard["reason"], serde_json::Value::Null);
-    let minimal = listed["presets"]
+    let custom = listed["presets"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == "minimal")
+        .find(|row| row["id"] == "fixture")
         .unwrap();
-    assert_eq!(minimal["source"], "configured");
-    assert_eq!(minimal["trust"], "system");
-    assert_eq!(minimal["metadata"]["name"], serde_json::Value::Null);
-    assert_eq!(minimal["metadata"]["description"], serde_json::Value::Null);
+    assert_eq!(custom["source"], "configured");
+    assert_eq!(custom["trust"], "system");
+    assert_eq!(custom["metadata"]["name"], serde_json::Value::Null);
+    assert_eq!(custom["metadata"]["description"], serde_json::Value::Null);
 
     let text = fixture.command(&["agent-preset", "list"]);
     assert!(text.status.success());
@@ -661,7 +661,7 @@ fn built_binary_lists_shows_and_resolves_paths_in_text_and_single_document_json(
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.starts_with("DEFAULT\tID\tSOURCE\tTRUST\tHEALTH\tNAME\n"));
     assert!(text.contains("*\tstandard\tsystem\tsystem\thealthy\t"));
-    assert!(text.contains("\tminimal\tconfigured\tsystem\thealthy\t"));
+    assert!(text.contains("\tfixture\tconfigured\tsystem\thealthy\t"));
 
     for n in 0..rsi_agent_presets::MAX_ROSTER_ROWS {
         fs::create_dir(fixture.configured.join(format!("other-{n}"))).unwrap();
@@ -671,11 +671,11 @@ fn built_binary_lists_shows_and_resolves_paths_in_text_and_single_document_json(
     assert!(String::from_utf8_lossy(&over_limit.stderr).contains("256 rows"));
 
     let shown =
-        json_output(fixture.command(&["agent-preset", "show", "minimal", "--output", "json"]));
+        json_output(fixture.command(&["agent-preset", "show", "fixture", "--output", "json"]));
     assert_eq!(shown["type"], "agent_preset");
     assert_eq!(shown["preset"]["source"], "configured");
     assert_eq!(shown["preset"]["status"], "healthy");
-    assert_eq!(shown["composition"], "format = 1\n# minimal-composition\n");
+    assert_eq!(shown["composition"], "format = 1\n# fixture-composition\n");
 
     let broken =
         json_output(fixture.command(&["agent-preset", "show", "broken", "--output", "json"]));
@@ -695,7 +695,7 @@ fn built_binary_lists_shows_and_resolves_paths_in_text_and_single_document_json(
 fn built_binary_does_not_render_metadata_as_extra_rows_or_terminal_controls() {
     let fixture = CliFixture::new();
     fs::write(
-        fixture.configured.join("minimal/preset.toml"),
+        fixture.configured.join("fixture/preset.toml"),
         "name = \"safe\\nforged-row\"\ndescription = \"safe\\u001b[31mred\"\n",
     )
     .unwrap();
@@ -709,12 +709,12 @@ fn built_binary_does_not_render_metadata_as_extra_rows_or_terminal_controls() {
     assert_eq!(
         listed
             .lines()
-            .filter(|line| line.contains("\tminimal\t"))
+            .filter(|line| line.contains("\tfixture\t"))
             .count(),
         1
     );
 
-    let shown = fixture.command(&["agent-preset", "show", "minimal"]);
+    let shown = fixture.command(&["agent-preset", "show", "fixture"]);
     assert!(shown.status.success());
     assert!(shown.stderr.is_empty());
     let shown = String::from_utf8(shown.stdout).unwrap();
@@ -755,8 +755,8 @@ fn built_binary_never_promotes_a_cache_sibling_to_a_system_preset() {
 fn built_binary_copies_deletes_and_resolves_defaults_at_run_time() {
     let fixture = CliFixture::new();
     fs::write(
-        fixture.configured.join("minimal/preset.toml"),
-        "name = \"Minimal\"\ndescription = \"CLI source\"\norder = 17\n",
+        fixture.configured.join("fixture/preset.toml"),
+        "name = \"Fixture\"\ndescription = \"CLI source\"\norder = 17\n",
     )
     .unwrap();
 
@@ -764,7 +764,7 @@ fn built_binary_copies_deletes_and_resolves_defaults_at_run_time() {
         "agent-preset",
         "copy",
         "--from",
-        "minimal",
+        "fixture",
         "--id",
         "mine",
         "--name",
@@ -782,7 +782,7 @@ fn built_binary_copies_deletes_and_resolves_defaults_at_run_time() {
                 .join(COMPOSITION_FILE)
         )
         .unwrap(),
-        "format = 1\n# minimal-composition\n"
+        "format = 1\n# fixture-composition\n"
     );
     let listed = json_output(fixture.command(&["agent-preset", "list", "--output", "json"]));
     let mine = listed["presets"]
