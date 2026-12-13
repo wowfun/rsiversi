@@ -2,6 +2,7 @@ import { tabList } from "../primitives/tab-list.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
 import { mountConnectors } from "./plugin-connectors.ts";
+import { dismissCredentialEditors } from "./plugin-configuration.ts";
 import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
@@ -174,7 +175,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   title.tabIndex = -1;
   title.id = "rsi-plugins-title";
   header.append(back, title);
-  const bar = tabList(doc);
+  const bar = tabList(doc, "manual");
   bar.className = "rsi-plugins-tabs";
   bar.setAttribute("aria-labelledby", title.id);
   const notice = doc.createElement("p");
@@ -317,6 +318,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   function select(tab: PluginTab) {
     notice.hidden = true;
+    if (tab !== "installed" && !detail.hidden) dismissCredentialEditors(detail);
     if (tab !== "connectors" && stopConnectors) {
       stopConnectors();
       stopConnectors = undefined;

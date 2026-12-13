@@ -5288,8 +5288,18 @@ async function checkPlugins(page, locale, compact) {
     await page.getByRole('button', {name: locale === 'en' ? 'Previous page' : '上一页'}).click();
     await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
     const installed = page.getByRole('tab', {name: locale === 'en' ? 'Installed' : '已安装', exact:true});
-    await installed.press('ArrowRight');
+    const operations = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
+      /\/settings\/read\/|\/profile-leaves\/catalog\/|\/workspace-plugins\/list\/|\/package-market\//.test(call.path)).length);
+    const beforeNavigation = await operations();
+    await installed.press('End');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('ArrowLeft');
     const discover = page.locator('[data-plugin-tab="discover"]');
+    assert(await discover.evaluate(btn => document.activeElement === btn));
+    assert.equal(await installed.getAttribute('aria-selected'), 'true');
+    assert.equal(await operations(), beforeNavigation);
+    await discover.press('Enter');
     assert.equal(await discover.getAttribute('aria-selected'), 'true');
     const market = page.locator('#rsi-plugins-discover');
     const retry = market.getByRole('button', {name: locale === 'en' ? 'Refresh' : '刷新'});
@@ -5297,6 +5307,7 @@ async function checkPlugins(page, locale, compact) {
     await market.locator('summary').waitFor();
     assert(await market.locator('summary').evaluate(el => document.activeElement === el));
     await discover.press('ArrowRight');
+    await page.keyboard.press('Space');
     const workspace = page.locator('[data-plugin-tab="workspace"]');
     assert.equal(await workspace.getAttribute('aria-selected'), 'true');
     assert.equal(await workspace.evaluate(el => document.activeElement === el), true);
@@ -5311,6 +5322,7 @@ async function checkPlugins(page, locale, compact) {
 
     assert.equal(await profileReads(), reads);
     await workspace.press('End');
+    await page.keyboard.press('Space');
     const profileTab = page.locator('[data-plugin-tab="profile"]');
     assert.equal(await profileTab.getAttribute('aria-selected'), 'true');
     const workspaceReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/workspace-plugins/list/')).length);
@@ -5327,9 +5339,11 @@ async function checkPlugins(page, locale, compact) {
       if (panel.firstElementChild !== original) throw new Error('Hidden Workspace tab rebuilt its inventory');
     });
     await profileTab.press('ArrowLeft');
+    await page.keyboard.press('Space');
     const connectors = page.locator('[data-plugin-tab="connectors"]');
     assert.equal(await connectors.getAttribute('aria-selected'), 'true');
     await connectors.press('ArrowLeft');
+    await page.keyboard.press('Space');
     await main.getByText('Latest update (ws_card_a)', {exact:true}).waitFor();
     assert.equal(await workspace.evaluate(el => document.activeElement === el), true);
     assert.equal(await workspaceReads(), readsBeforeReturn);
@@ -5337,6 +5351,7 @@ async function checkPlugins(page, locale, compact) {
     await main.getByText('Workspace A Card (ws_card_a)', {exact:true}).waitFor();
     assert.equal(await workspaceReads(), readsBeforeReturn + 1);
     await workspace.press('End');
+    await page.keyboard.press('Space');
     const profile = main.getByRole('combobox');
     await page.waitForFunction(() => typeof window.__E2E__.finishAlpha === 'function', undefined, {timeout:5000});
     await profile.selectOption('beta', {timeout:5000});

@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import {
-  changeSettings, credentialEditor, mcp, pluginControls, readSettings, settingsError,
+  changeSettings, credentialEditor, dismissCredentialEditors, mcp, pluginControls, readSettings, settingsError,
   type Configuration, type HttpServer,
 } from "./plugin-configuration.ts";
 
@@ -55,6 +55,7 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, connectors:
     if (current.value.servers.some(item => item.enabled) || status?.settings_pending || !status) {
       actions.append(button(t("mcp.refresh"), refresh));
     }
+    dismissCredentialEditors(controls);
     controls.replaceChildren(actions);
     for (const server of current.value.servers) {
       const row = element("section", "", "rsi-mcp-server");
@@ -207,6 +208,7 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, connectors:
       const servers = current.value.servers;
       void save(server ? servers.map(item => item === server ? next : item) : [...servers, next]);
     });
+    dismissCredentialEditors(controls);
     controls.replaceChildren(form);
     (server ? address : name).input.focus();
   }

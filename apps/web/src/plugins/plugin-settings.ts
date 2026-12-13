@@ -1,6 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import { LocalDiagnostics, type MuxClient } from "../kernel/mux-client.ts";
-import { changeSettings, credentialEditor, pluginControls, readSettings, settingsError, type Configuration } from "./plugin-configuration.ts";
+import { changeSettings, credentialEditor, dismissCredentialEditors, pluginControls, readSettings, settingsError, type Configuration } from "./plugin-configuration.ts";
 import { mountMcpSettings } from "./plugin-mcp.ts";
 
 export const pluginPages = ["subagent", "search", "loop", "shell", "mcp", "diagnostics"] as const;
@@ -24,8 +24,11 @@ export function mountPluginSettings(panel: HTMLElement, page: PluginPage, mux: M
     element("p", t("pluginSettings." + page + ".hint"), "rsi-muted-note"), body);
   title.focus();
   if (page === "diagnostics") return diagnostics(body, mux);
-  if (page === "mcp") return mountMcpSettings(body, mux, connectors);
-  return options(body, mux, settings[page]);
+  const stop = page === "mcp" ? mountMcpSettings(body, mux, connectors) : options(body, mux, settings[page]);
+  return () => {
+    dismissCredentialEditors(body);
+    stop();
+  };
 }
 
 type Fields = Record<string, number | boolean>;

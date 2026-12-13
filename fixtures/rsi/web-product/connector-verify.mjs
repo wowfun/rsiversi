@@ -130,7 +130,13 @@ try {
 
   phase = 'leaving connectors';
   const abandoned = await begin(row);
-  await page.locator('[data-plugin-tab=installed]').click();
+  phase = 'moving focus past a pending authorization';
+  await page.locator('[data-plugin-tab=connectors]').press('Home');
+  const installed = page.locator('[data-plugin-tab=installed]');
+  assert(await installed.evaluate(button => document.activeElement === button));
+  assert(await row.getByRole('link').isVisible());
+  phase = 'activating a different plugin tab';
+  await installed.press('Enter');
   await closed(abandoned);
   assert.equal(await state(page),'missing');
   await page.locator('[data-plugin-tab=connectors]').click();
@@ -202,7 +208,7 @@ try {
   await after.getByText('No saved credential').waitFor();
   assert.equal(await state(next.page),'missing');
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,deviceBound:true,
-    nonceBound:true,invalidState:400,duplicateState:400,pkceExchanges:challenges,explicitCancel:true,exitCancelled:true,credentialedToolRequests:toolRequests,
+    nonceBound:true,invalidState:400,duplicateState:400,pkceExchanges:challenges,explicitCancel:true,focusKeptAuthorization:true,exitCancelled:true,credentialedToolRequests:toolRequests,
     grantRevoked:true,deviceRevoked:true,oldGrantPreserved:true,reopened:true,disconnected:true}));
 } catch (error) {
   throw Error('Connector check failed in ' + phase + ' (' + error.name + (Number.isInteger(error.actual)?' status '+error.actual:'') + ')');

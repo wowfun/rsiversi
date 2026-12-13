@@ -1065,6 +1065,11 @@ Opening Plugins or a settings page does not query the Host inventory.
 Expanding the disclosure reads its first page on demand. Collapsing it and
 returning in the same workspace preserves the current page.
 The plugin tab list wraps when its labels cannot fit a narrow window.
+Arrow keys, Home and End only move focus. Enter, Space or a click selects
+the page. Passing through a tab never starts a Host request, dismisses a
+credential draft or cancels an authorization. Selecting another page
+dismisses secret inputs and pending credential confirmations. Other settings
+drafts remain available while the page is hidden.
 With no repository or installed packages, Discover explains how to get
 started. Adding a source reveals the repository fields without contacting
 the publisher. Only submitting the form requests a signed listing.
@@ -1086,7 +1091,9 @@ ranges. Settings saves apply only edited fields under their original
 registration and revision. A stale draft stays available until reloaded.
 Web Search keeps Exa key management separate from the two retrieval
 permissions. Credential controls read availability on demand, erase the
-input when saving or dismissing it and confirm deletion by name.
+input when saving, collapsing the editor or leaving its page, and confirm
+deletion by name. This also applies to MCP bearer tokens. Retired controls
+cannot submit a saved or discarded value.
 Saving an MCP server and refreshing its tool catalog are separate decisions.
 The MCP page edits HTTP connections and explicit Tool selections. Empty
 selection exposes no tools. A bearer token is sent separately to the saved

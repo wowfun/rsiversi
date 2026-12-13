@@ -59,7 +59,9 @@ export function pluginControls(doc: Document) {
   function button(label: string, onClick: () => void, style = "") {
     const node = element("button", label, "rsi-btn " + style);
     node.type = "button";
-    node.addEventListener("click", onClick);
+    node.addEventListener("click", () => {
+      if (node.isConnected) onClick();
+    });
     return node;
   }
   function field(name: string, label: string, type = "text") {
@@ -85,9 +87,23 @@ export interface CredentialStatus {
   editable: boolean;
 }
 
+function clearCredential(actions: HTMLFieldSetElement) {
+  const input = actions.querySelector("input");
+  if (input) input.value = "";
+  actions.replaceChildren();
+}
+
+export function dismissCredentialEditors(container: HTMLElement) {
+  for (const editor of container.querySelectorAll<HTMLDetailsElement>("details[data-credential]")) {
+    editor.open = false;
+    clearCredential(editor.querySelector("fieldset")!);
+  }
+}
+
 export function credentialEditor(doc: Document, mux: MuxClient, signal: AbortSignal, server?: HttpServer) {
   const {element, field, button} = pluginControls(doc);
   const section = element("details", "", "rsi-connector");
+  section.dataset.credential = "";
   const target = server ? {server: server.id, reference: server.transport.credential} : undefined;
   const state = element("p");
   state.setAttribute("role", "status");
@@ -112,13 +128,13 @@ export function credentialEditor(doc: Document, mux: MuxClient, signal: AbortSig
     secret.input.autocomplete = "new-password";
     const put = button(t("settings.models.saveKey"), () => {
       const value = secret.input.value;
-      secret.input.value = "";
       void update("set", value);
     });
     put.disabled = true;
     secret.input.addEventListener("input", () => { put.disabled = !secret.input.value; });
     actions.append(secret.row, put);
     if (configured) actions.append(button(t("connector.disconnect"), () => {
+      secret.input.value = "";
       state.textContent = t("connector.remove", {name: server?.id ?? "Exa"});
       const cancel = button(t("common.cancel"), () => {
         actions.replaceChildren();
@@ -132,7 +148,7 @@ export function credentialEditor(doc: Document, mux: MuxClient, signal: AbortSig
 
   async function update(operation?: "set" | "unset", value?: string) {
     busy = true;
-    actions.replaceChildren();
+    clearCredential(actions);
     state.textContent = t(operation ? "pluginSettings.saving" : "plugin.state.loading");
     try {
       if (operation) await call(operation, value);
@@ -140,6 +156,7 @@ export function credentialEditor(doc: Document, mux: MuxClient, signal: AbortSig
       const info = await call<CredentialStatus>("status");
       if (section.open && !signal.aborted) controls(info);
     } catch (error) {
+      if (!section.open || signal.aborted) return;
       state.textContent = settingsError(error);
       actions.append(button(t("tasks.refresh"), () => void update()));
     } finally {
@@ -147,7 +164,7 @@ export function credentialEditor(doc: Document, mux: MuxClient, signal: AbortSig
     }
   }
   section.addEventListener("toggle", () => {
-    if (!section.open) actions.replaceChildren();
+    if (!section.open) clearCredential(actions);
     else if (!busy) void update();
   });
   return section;
