@@ -293,8 +293,11 @@ The two documents share a timestamp origin through `performance.timeOrigin`.
 Automation round trips and subsequent content checks are outside the interval.
 Preview errors and loading notices cannot complete a sample. Readback checks
 compare every cell on both worksheets and in the CSV, including empty
-fields, using in-page selection and copy without the OS clipboard. The
-fixture compares the six document pages and two slides, static HTML and
+fields, using in-page selection and copy without the OS clipboard.
+Both XLSX sheets specify 15 pt default row height. A visible first cell
+is required, including drawn body text for the canvas-based reference.
+The cell readback alone cannot certify a visible sheet.
+The fixture compares the six document pages and two slides, static HTML and
 all decoded image pixels. After timing, it reopens each measured PDF and
 checks the rendered canvas and text of all 900 pages. It compares text
 in page order, ignoring whitespace and generated list markers, without

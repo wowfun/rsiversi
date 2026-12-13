@@ -233,10 +233,10 @@ function buildSampleXlsx(roundIdx) {
         '</cellXfs></styleSheet>',
     ),
     'xl/worksheets/sheet1.xml': strToU8(
-      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${main}"><sheetData>${sheetXml(metrics, true)}</sheetData></worksheet>`,
+      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${main}"><sheetFormatPr defaultRowHeight="15"/><sheetData>${sheetXml(metrics, true)}</sheetData></worksheet>`,
     ),
     'xl/worksheets/sheet2.xml': strToU8(
-      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${main}"><sheetData>${sheetXml(archive, false)}</sheetData></worksheet>`,
+      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="${main}"><sheetFormatPr defaultRowHeight="15"/><sheetData>${sheetXml(archive, false)}</sheetData></worksheet>`,
     ),
   });
 }
@@ -676,6 +676,7 @@ async function nativePreviewElapsed(page, filename) {
 
 async function nativeCells(grid) {
   return grid.evaluate(el => {
+    if (!el.querySelector('[role="gridcell"]')?.checkVisibility()) return null;
     el.focus();
     el.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', ctrlKey: true, shiftKey: true }));
     const clipboardData = new DataTransfer();
@@ -686,6 +687,11 @@ async function nativeCells(grid) {
 
 async function referenceCells(root) {
   return root.evaluate(async el => {
+    // The formula bar can display A1 even if no grid rows were drawn.
+    // Sample inside the first two cells below the headers, after timing.
+    const canvas = el.querySelector('canvas');
+    const { data } = canvas.getContext('2d').getImageData(48, 22, 130, 36);
+    if (!canvas.checkVisibility() || !data.some((red, i) => i % 4 === 0 && red < 128 && data[i + 3])) return null;
     // FortuneSheet materializes a table to copy a selection. Read that table,
     // suppressing both real clipboard commands inside this isolated document.
     el.querySelector('.luckysheet-cell-input').focus();
