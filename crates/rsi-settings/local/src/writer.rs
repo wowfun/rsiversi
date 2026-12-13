@@ -1,0 +1,298 @@
+//! Keep the writer lock, staging and publication on one retained directory.
+
+use super::{LocalSettingsConfig, decode_document, encode_document};
+use rsi_files_native_fs as native;
+use rsi_settings_protocol::{Result, SettingsError, SettingsSection};
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+const LOCK_ATTEMPTS: usize = 100;
+const LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
+static NEXT_TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn commit(
+    config: &LocalSettingsConfig,
+    namespace: String,
+    expected: Option<&SettingsSection>,
+    replacement: Option<SettingsSection>,
+) -> Result<()> {
+    let writer = Writer::acquire(&config.path)?;
+    #[cfg(windows)]
+    let file = native::open_relative_file_no_follow(&writer.directory, writer.name);
+    #[cfg(unix)]
+    let file = super::open_document(&config.path);
+    let (mut document, bytes) = decode_document(file, config.maximum_document_bytes)?;
+    if document.get(&namespace) != expected {
+        return Err(SettingsError::ConcurrentDocumentChange);
+    }
+    match replacement {
+        Some(value) => {
+            document.insert(namespace, value);
+        }
+        None => {
+            document.remove(&namespace);
+        }
+    }
+    let encoded = encode_document(&document, bytes, config.maximum_document_bytes)?;
+    writer.publish(&encoded, &NEXT_TEMPORARY_SEQUENCE, Publisher::sync_all)
+}
+
+#[cfg(unix)]
+type Publisher = native::Directory;
+#[cfg(windows)]
+type Publisher = native::NamespaceLease;
+
+pub(super) struct Writer<'a> {
+    file: File,
+    directory: native::Directory,
+    #[cfg(windows)]
+    namespace: native::NamespaceLease,
+    name: &'a Path,
+}
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+impl<'a> Writer<'a> {
+    pub(super) fn acquire(path: &'a Path) -> Result<Self> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| SettingsError::InvalidInput("Settings path has no parent".into()))?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| SettingsError::InvalidInput("Settings file name is invalid".into()))?;
+        let lock_name = format!(".{name}.lock");
+
+        #[cfg(windows)]
+        let (file, directory, namespace) = {
+            let directory =
+                native::create_absolute_directory_and_sync_no_follow(parent).map_err(io_error)?;
+            let namespace = directory.pin_namespace().map_err(io_error)?;
+            let lock_name = Path::new(&lock_name);
+            let file = match native::create_relative_private_file_no_follow(&directory, lock_name) {
+                Ok(file) => file,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    native::set_relative_private_file_permissions_no_follow(&directory, lock_name)
+                        .map_err(io_error)?;
+                    native::open_relative_private_file_no_follow(&directory, lock_name)
+                        .map_err(io_error)?
+                }
+                Err(e) => return Err(io_error(e)),
+            };
+            (file, directory, namespace)
+        };
+        #[cfg(unix)]
+        let (file, directory) = {
+            use std::fs;
+            use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(io_error)?;
+            native::sync_directory_ancestors(parent).map_err(io_error)?;
+            let directory = File::open(parent)
+                .and_then(native::Directory::from_opened_file)
+                .map_err(io_error)?;
+            let lock_path = parent.join(lock_name);
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .mode(0o600)
+                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&lock_path)
+                .map_err(|e| {
+                    if e.raw_os_error() == Some(libc::ELOOP) {
+                        SettingsError::InvalidInput(
+                            "Settings writer lock must not be a symbolic link".into(),
+                        )
+                    } else {
+                        io_error(e)
+                    }
+                })?;
+            let named = fs::symlink_metadata(&lock_path).map_err(io_error)?;
+            let opened = file.metadata().map_err(io_error)?;
+            if !opened.is_file() || named.dev() != opened.dev() || named.ino() != opened.ino() {
+                return Err(SettingsError::InvalidInput(
+                    "Settings writer lock must be the named regular file".into(),
+                ));
+            }
+            if opened.mode() & 0o7777 != 0o600 {
+                file.set_permissions(fs::Permissions::from_mode(0o600))
+                    .map_err(io_error)?;
+            }
+            (file, directory)
+        };
+        for _ in 0..LOCK_ATTEMPTS {
+            match file.try_lock() {
+                Ok(()) => {
+                    return Ok(Self {
+                        file,
+                        directory,
+                        #[cfg(windows)]
+                        namespace,
+                        name: Path::new(name),
+                    });
+                }
+                Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_RETRY_DELAY),
+                Err(std::fs::TryLockError::Error(e)) => return Err(io_error(e)),
+            }
+        }
+        Err(SettingsError::Io(
+            "timed out acquiring the Settings writer lock".into(),
+        ))
+    }
+
+    fn publish(
+        &self,
+        bytes: &[u8],
+        sequence: &AtomicU64,
+        sync: impl FnOnce(&Publisher) -> io::Result<()>,
+    ) -> Result<()> {
+        #[cfg(windows)]
+        let publisher = &self.namespace;
+        #[cfg(unix)]
+        let publisher = &self.directory;
+
+        let (staging_name, mut file) = self.stage(sequence)?;
+        let result = file.write_all(bytes).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = result.and_then(|()| {
+            publisher.publish_child(&staging_name, self.name, native::EntryKind::File, true)
+        }) {
+            let _ = publisher.remove_child(&staging_name);
+            return Err(io_error(error));
+        }
+        sync(publisher).map_err(|error| {
+            SettingsError::OutcomeUnknown(format!("Settings directory sync: {error}"))
+        })
+    }
+
+    fn stage(&self, sequence: &AtomicU64) -> Result<(PathBuf, File)> {
+        for _ in 0..64 {
+            let value = sequence
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+                .map_err(|_| SettingsError::Io("Settings staging sequence exhausted".into()))?;
+            let name = PathBuf::from(format!(".settings-{}-{value}.tmp", std::process::id()));
+            match native::create_relative_private_file_no_follow(&self.directory, &name) {
+                Ok(file) => return Ok((name, file)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(io_error(e)),
+            }
+        }
+        Err(SettingsError::Io(
+            "Settings staging collision limit exceeded".into(),
+        ))
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Result::map_err consumes the native error."
+)]
+fn io_error(error: io::Error) -> SettingsError {
+    SettingsError::Io(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn preplaced_temporary_symlink_is_skipped_without_touching_the_link_or_target() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let victim = root.path().join("victim");
+        std::fs::write(&victim, b"keep me").unwrap();
+        let link = root
+            .path()
+            .join(format!(".settings-{}-0.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        let sequence = AtomicU64::new(0);
+        Writer::acquire(&path)
+            .unwrap()
+            .publish(b"published", &sequence, Publisher::sync_all)
+            .unwrap();
+        assert_eq!(sequence.load(Ordering::Relaxed), 2);
+        assert_eq!(std::fs::read(&path).unwrap(), b"published");
+        assert_eq!(std::fs::read_link(link).unwrap(), victim);
+        assert_eq!(std::fs::read(victim).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn stale_staging_names_are_skipped_without_removing_their_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("private");
+        rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(&parent).unwrap();
+        let stale = parent.join(format!(".settings-{}-0.tmp", std::process::id()));
+        std::fs::write(&stale, b"another writer").unwrap();
+        let path = parent.join("settings.json");
+        Writer::acquire(&path)
+            .unwrap()
+            .publish(b"new document", &AtomicU64::new(0), Publisher::sync_all)
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new document");
+        assert_eq!(std::fs::read(&stale).unwrap(), b"another writer");
+    }
+
+    #[test]
+    fn staging_collision_limit_preserves_the_document_and_other_writers() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("private");
+        rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(&parent).unwrap();
+        for sequence in 0..64 {
+            std::fs::write(
+                parent.join(format!(".settings-{}-{sequence}.tmp", std::process::id())),
+                b"stale",
+            )
+            .unwrap();
+        }
+        let path = parent.join("settings.json");
+        std::fs::write(&path, b"old document").unwrap();
+        let sequence = AtomicU64::new(0);
+        assert!(
+            Writer::acquire(&path)
+                .unwrap()
+                .publish(b"new document", &sequence, Publisher::sync_all)
+                .is_err()
+        );
+        assert_eq!(sequence.load(Ordering::Relaxed), 64);
+        assert_eq!(std::fs::read(path).unwrap(), b"old document");
+        for sequence in 0..64 {
+            assert_eq!(
+                std::fs::read(
+                    parent.join(format!(".settings-{}-{sequence}.tmp", std::process::id()))
+                )
+                .unwrap(),
+                b"stale"
+            );
+        }
+    }
+
+    #[test]
+    fn final_sync_failure_is_unknown_and_the_new_document_is_visible() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("state/settings.json");
+        let lock = Writer::acquire(&path).unwrap();
+        std::fs::write(&path, b"old").unwrap();
+        let result = lock.publish(b"new", &AtomicU64::new(0), |_| {
+            Err(io::Error::other("injected final sync EIO"))
+        });
+        assert!(matches!(result, Err(SettingsError::OutcomeUnknown(_))));
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(
+            !path
+                .with_file_name(format!(".settings-{}-0.tmp", std::process::id()))
+                .exists()
+        );
+    }
+}

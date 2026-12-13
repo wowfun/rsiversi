@@ -22,9 +22,13 @@ document, compares the target raw section by value, and publishes through a sync
 temporary file and atomic rename. Supporting platforms also sync the parent
 directory. The persistent lock must be a real regular file and preplaced
 symlinks are rejected before permissions are changed. Unloaded namespaces are
-preserved.
-Pretty encoding admits bytes incrementally before buffer growth and stops at the
-configured document ceiling. Rejection leaves the existing document unchanged;
+preserved. The writer retains the publication directory through staging, rename
+and synchronization. On Windows the same pinned directory also serves the
+comparison read. A staging collision skips the occupied name, for up to 64
+attempts. Cleanup removes only the writer's own unpublished staging file.
+
+Pretty encoding reuses the comparison read buffer. It admits bytes incrementally
+before buffer growth and stops at the configured document ceiling. Rejection leaves the existing document unchanged;
 compact input size does not imply that its indented output fits.
 Unix document acquisition is nonblocking and admits only an opened regular file
 before reading. FIFOs and other special files are rejected without waiting for
@@ -41,8 +45,7 @@ Windows reads use retained no-reparse parent and regular-file handles. Writes
 require a TokenUser-owned protected private parent, retain its namespace pin and
 exclusive no-follow writer lock, and publish a synced atomically private staging
 file before flushing the directory. Existing parent permissions are never
-repaired. Staging retries up to 64 occupied names without removing another
-writer's file; failure cleanup uses the retained parent. Other unsupported
+repaired. Other unsupported
 platforms refuse before reading or creating locks.
 Configuration absolute-path syntax and document bounds are checked without I/O
 before platform admission: malformed configuration returns `InvalidInput`,

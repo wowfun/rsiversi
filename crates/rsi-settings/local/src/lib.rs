@@ -11,22 +11,20 @@ use rsi_settings_protocol::{
     SettingsSection, validate_document, validate_namespace,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(all(test, not(any(unix, windows))))]
+use std::fs;
 use std::fs::File;
 #[cfg(not(windows))]
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(all(test, unix))]
 use std::time::Duration;
+#[cfg(any(unix, windows))]
+mod writer;
 
 const DEFAULT_MAXIMUM_DOCUMENT_BYTES: usize = 32 * 1024 * 1024;
-const LOCK_ATTEMPTS: usize = 100;
-const LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
-#[cfg(not(windows))]
-const MAXIMUM_TEMPORARY_NAME_ATTEMPTS: usize = 64;
-static NEXT_TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
 /// Configuration accepted by [`LocalSettingsFactory`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,6 +118,17 @@ impl SettingsProvider for LocalProvider {
         self.read(false).await
     }
 
+    #[cfg(not(any(unix, windows)))]
+    async fn compare_and_set(
+        &self,
+        _: &str,
+        _: Option<SettingsSection>,
+        _: Option<SettingsSection>,
+    ) -> Result<()> {
+        require_native_platform()
+    }
+
+    #[cfg(any(unix, windows))]
     async fn compare_and_set(
         &self,
         namespace: &str,
@@ -132,20 +141,7 @@ impl SettingsProvider for LocalProvider {
         let mut gate = self.gate.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
             gate.take();
-            let _lock = acquire_lock(&config.path)?;
-            let mut document = read_document(&config)?;
-            if document.get(&namespace) != expected.as_ref() {
-                return Err(SettingsError::ConcurrentDocumentChange);
-            }
-            match replacement {
-                Some(value) => {
-                    document.insert(namespace, value);
-                }
-                None => {
-                    document.remove(&namespace);
-                }
-            }
-            write_document(&config, &document)
+            writer::commit(&config, namespace, expected.as_ref(), replacement)
         })
         .await
         .map_err(|error| {
@@ -198,10 +194,17 @@ impl PluginFactory for LocalSettingsFactory {
 
 fn read_document(config: &LocalSettingsConfig) -> Result<SettingsDocument> {
     require_native_platform()?;
-    let bytes = match read_file_bounded(&config.path, config.maximum_document_bytes) {
+    decode_document(open_document(&config.path), config.maximum_document_bytes).map(|(doc, _)| doc)
+}
+
+fn decode_document(
+    file: std::io::Result<File>,
+    maximum: usize,
+) -> Result<(SettingsDocument, Vec<u8>)> {
+    let bytes = match file.and_then(|file| read_file_bounded(file, maximum)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(SettingsDocument::new());
+            return Ok((SettingsDocument::new(), Vec::new()));
         }
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
             return Err(SettingsError::Corrupt(error.to_string()));
@@ -211,10 +214,10 @@ fn read_document(config: &LocalSettingsConfig) -> Result<SettingsDocument> {
     let document: SettingsDocument = serde_json::from_slice(&bytes)
         .map_err(|error| SettingsError::Corrupt(error.to_string()))?;
     validate_document(&document)?;
-    Ok(document)
+    Ok((document, bytes))
 }
 
-fn read_file_bounded(path: &Path, maximum_bytes: usize) -> std::io::Result<Vec<u8>> {
+fn open_document(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
@@ -239,6 +242,10 @@ fn read_file_bounded(path: &Path, maximum_bytes: usize) -> std::io::Result<Vec<u
             ),
         )?
     };
+    Ok(file)
+}
+
+fn read_file_bounded(file: File, maximum_bytes: usize) -> std::io::Result<Vec<u8>> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(std::io::Error::new(
@@ -264,19 +271,16 @@ fn read_file_bounded(path: &Path, maximum_bytes: usize) -> std::io::Result<Vec<u
     Ok(bytes)
 }
 
-fn write_document(config: &LocalSettingsConfig, document: &SettingsDocument) -> Result<()> {
-    require_native_platform()?;
-    let mut output = DocumentBuffer {
-        bytes: Vec::new(),
-        maximum: config.maximum_document_bytes,
-    };
-    serde_json::to_writer_pretty(&mut output, document).map_err(|_| {
-        SettingsError::InvalidInput(format!(
-            "document exceeds {} bytes",
-            config.maximum_document_bytes
-        ))
-    })?;
-    atomic_write(&config.path, &output.bytes)
+fn encode_document(
+    document: &SettingsDocument,
+    mut bytes: Vec<u8>,
+    maximum: usize,
+) -> Result<Vec<u8>> {
+    bytes.clear();
+    let mut output = DocumentBuffer { bytes, maximum };
+    serde_json::to_writer_pretty(&mut output, document)
+        .map_err(|_| SettingsError::InvalidInput(format!("document exceeds {maximum} bytes")))?;
+    Ok(output.bytes)
 }
 
 struct DocumentBuffer {
@@ -305,13 +309,6 @@ impl Write for DocumentBuffer {
     }
 }
 
-#[derive(Debug)]
-struct FileLock {
-    file: File,
-    #[cfg(windows)]
-    _namespace: rsi_files_native_fs::NamespaceLease,
-}
-
 #[cfg(test)]
 mod encoding_tests {
     use super::*;
@@ -336,123 +333,49 @@ mod encoding_tests {
         assert!(serde_json::to_writer_pretty(&mut output, &document).is_err());
         assert!(output.bytes.len() <= maximum);
         assert!(output.bytes.capacity() <= maximum);
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("settings.json");
-        std::fs::write(&path, b"previous").unwrap();
-        assert!(matches!(
-            write_document(
-                &LocalSettingsConfig {
-                    path: path.clone(),
-                    maximum_document_bytes: maximum
-                },
-                &document
-            ),
-            Err(SettingsError::InvalidInput(_))
-        ));
-        assert_eq!(std::fs::read(path).unwrap(), b"previous");
-    }
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
-    }
-}
-
-#[cfg(not(windows))]
-fn acquire_lock(path: &Path) -> Result<FileLock> {
-    require_native_platform()?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| SettingsError::InvalidInput("Settings path has no parent".into()))?;
-    create_private_directories(parent)?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| SettingsError::InvalidInput("Settings file name is invalid".into()))?;
-    let lock_path = parent.join(format!(".{name}.lock"));
-    reject_lock_symlink(&lock_path)?;
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(false).read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW);
-    }
-    let file = options
-        .open(&lock_path)
-        .map_err(|error| SettingsError::Io(error.to_string()))?;
-    validate_lock_file(&lock_path, &file)?;
-    set_open_file_permissions(&file)?;
-    for _ in 0..LOCK_ATTEMPTS {
-        match file.try_lock() {
-            Ok(()) => return Ok(FileLock { file }),
-            Err(std::fs::TryLockError::WouldBlock) => {
-                std::thread::sleep(LOCK_RETRY_DELAY);
-            }
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(SettingsError::Io(error.to_string()));
-            }
+        #[cfg(any(unix, windows))]
+        {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("state/settings.json");
+            rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(
+                path.parent().unwrap(),
+            )
+            .unwrap();
+            let previous = br#"{"test":"previous"}"#;
+            std::fs::write(&path, previous).unwrap();
+            assert!(matches!(
+                writer::commit(
+                    &LocalSettingsConfig {
+                        path: path.clone(),
+                        maximum_document_bytes: maximum
+                    },
+                    "test".into(),
+                    Some(&serde_json::json!("previous").try_into().unwrap()),
+                    document.get("test").cloned(),
+                ),
+                Err(SettingsError::InvalidInput(_))
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), previous);
         }
     }
-    Err(SettingsError::Io(
-        "timed out acquiring the Settings writer lock".into(),
-    ))
+
+    #[test]
+    fn encoding_a_smaller_document_reuses_the_comparison_buffer_without_a_stale_tail() {
+        let previous = vec![b'x'; 1024];
+        let allocation = previous.as_ptr();
+        let output = encode_document(&SettingsDocument::new(), previous, 1024).unwrap();
+        assert_eq!(allocation, output.as_ptr());
+        assert_eq!(output, b"{}");
+    }
 }
 
 fn join_error(error: &tokio::task::JoinError) -> SettingsError {
     SettingsError::Io(format!("Settings blocking task failed: {error}"))
 }
 
-#[cfg(not(windows))]
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    atomic_write_with_sync(path, bytes, sync_parent_directory)
-}
-
-#[cfg(not(windows))]
-fn atomic_write_with_sync(
-    path: &Path,
-    bytes: &[u8],
-    sync: impl FnOnce(&Path) -> Result<()>,
-) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| SettingsError::InvalidInput("Settings path has no parent".into()))?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| SettingsError::InvalidInput("Settings file name is invalid".into()))?;
-    let (temporary, mut file) = create_temporary_file(parent, name)?;
-    let result = (|| {
-        set_open_file_permissions(&file)?;
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|error| SettingsError::Io(error.to_string()))?;
-        fs::rename(&temporary, path).map_err(|error| SettingsError::Io(error.to_string()))?;
-        sync(parent).map_err(|error| SettingsError::OutcomeUnknown(error.to_string()))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
 #[cfg(all(test, unix))]
 mod publication_tests {
     use super::*;
-    #[test]
-    fn final_sync_failure_is_unknown_and_the_new_document_is_visible() {
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("settings.json");
-        fs::write(&path, b"old").unwrap();
-        let result = atomic_write_with_sync(&path, b"new", |_| {
-            Err(SettingsError::Io("injected final sync EIO".into()))
-        });
-        assert!(matches!(result, Err(SettingsError::OutcomeUnknown(_))));
-        assert_eq!(fs::read(&path).unwrap(), b"new");
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
-    }
-
     #[tokio::test]
     async fn readback_cannot_overtake_an_abandoned_write_worker() {
         let root = tempfile::tempdir().unwrap();
@@ -465,7 +388,7 @@ mod publication_tests {
             gate: Arc::default(),
         });
         // Hold the native writer lock so the actual CAS worker must wait after dispatch.
-        let lock = acquire_lock(&path).unwrap();
+        let lock = writer::Writer::acquire(&path).unwrap();
         let write = tokio::spawn({
             let provider = provider.clone();
             async move {
@@ -498,107 +421,6 @@ mod publication_tests {
     }
 }
 
-#[cfg(not(windows))]
-fn reject_lock_symlink(path: &Path) -> Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(SettingsError::InvalidInput(
-            "Settings writer lock must not be a symbolic link".into(),
-        )),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(SettingsError::Io(error.to_string())),
-    }
-}
-
-#[cfg(not(windows))]
-fn validate_lock_file(path: &Path, file: &File) -> Result<()> {
-    let path_metadata =
-        fs::symlink_metadata(path).map_err(|error| SettingsError::Io(error.to_string()))?;
-    let file_metadata = file
-        .metadata()
-        .map_err(|error| SettingsError::Io(error.to_string()))?;
-    if path_metadata.file_type().is_symlink()
-        || !path_metadata.file_type().is_file()
-        || !file_metadata.file_type().is_file()
-    {
-        return Err(SettingsError::InvalidInput(
-            "Settings writer lock must be a real regular file".into(),
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if path_metadata.dev() != file_metadata.dev() || path_metadata.ino() != file_metadata.ino()
-        {
-            return Err(SettingsError::InvalidInput(
-                "Settings writer lock changed while opening".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn sync_parent_directory(parent: &Path) -> Result<()> {
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| SettingsError::Io(error.to_string()))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn sync_parent_directory(_parent: &Path) -> Result<()> {
-    require_native_platform()
-}
-
-#[cfg(not(windows))]
-fn create_temporary_file(parent: &Path, name: &str) -> Result<(PathBuf, File)> {
-    for _ in 0..MAXIMUM_TEMPORARY_NAME_ATTEMPTS {
-        let sequence = NEXT_TEMPORARY_SEQUENCE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .map_err(|_| SettingsError::Io("Settings temporary sequence exhausted".into()))?;
-        let path = parent.join(format!(".{name}.{}.{sequence}.tmp", std::process::id()));
-        match OpenOptions::new().create_new(true).write(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(SettingsError::Io(error.to_string())),
-        }
-    }
-    Err(SettingsError::Io(
-        "Settings could not allocate a private temporary file".into(),
-    ))
-}
-
-#[cfg(unix)]
-fn create_private_directories(path: &Path) -> Result<()> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true).mode(0o700);
-    builder
-        .create(path)
-        .map_err(|error| SettingsError::Io(error.to_string()))?;
-    rsi_files_native_fs::sync_directory_ancestors(path)
-        .map_err(|error| SettingsError::Io(error.to_string()))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn create_private_directories(_path: &Path) -> Result<()> {
-    require_native_platform()
-}
-
-#[cfg(unix)]
-fn set_open_file_permissions(file: &File) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    file.set_permissions(fs::Permissions::from_mode(0o600))
-        .map_err(|error| SettingsError::Io(error.to_string()))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn set_open_file_permissions(_file: &File) -> Result<()> {
-    require_native_platform()
-}
-
 fn require_native_platform() -> Result<()> {
     if cfg!(any(unix, windows)) {
         Ok(())
@@ -613,8 +435,8 @@ fn require_native_platform() -> Result<()> {
 mod unsupported_platform_tests {
     use super::*;
 
-    #[test]
-    fn refusal_precedes_existing_document_reads_and_missing_writer_lock_creation() {
+    #[tokio::test]
+    async fn refusal_precedes_existing_document_reads_and_missing_writer_lock_creation() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("existing.json");
         fs::write(&path, b"retained").unwrap();
@@ -626,12 +448,12 @@ mod unsupported_platform_tests {
             read_document(&config),
             Err(SettingsError::Unsupported(_))
         ));
+        let provider = LocalProvider {
+            config,
+            gate: Arc::default(),
+        };
         assert!(matches!(
-            write_document(&config, &SettingsDocument::new()),
-            Err(SettingsError::Unsupported(_))
-        ));
-        assert!(matches!(
-            acquire_lock(&root.path().join("missing/settings.json")),
+            provider.compare_and_set("test", None, None).await,
             Err(SettingsError::Unsupported(_))
         ));
         assert!(
@@ -801,175 +623,9 @@ mod factory_preparation_tests {
     }
 }
 
-#[cfg(windows)]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "Result::map_err consumes the native error."
-)]
-fn windows_error(error: std::io::Error) -> SettingsError {
-    SettingsError::Io(error.to_string())
-}
-
-#[cfg(windows)]
-fn acquire_lock(path: &Path) -> Result<FileLock> {
-    use rsi_files_native_fs as native;
-    let parent = path
-        .parent()
-        .ok_or_else(|| SettingsError::InvalidInput("Settings path has no parent".into()))?;
-    let directory =
-        native::create_absolute_directory_and_sync_no_follow(parent).map_err(windows_error)?;
-    let namespace = directory
-        .pin_namespace()
-        .map_err(|e| SettingsError::Io(format!("Settings writer namespace: {e}")))?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| SettingsError::InvalidInput("Settings name must be UTF-8".into()))?;
-    let lock_name = std::path::PathBuf::from(format!(".{name}.lock"));
-    let file = match native::create_relative_private_file_no_follow(&directory, &lock_name) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            native::set_relative_private_file_permissions_no_follow(&directory, &lock_name)
-                .map_err(windows_error)?;
-            native::open_relative_private_file_no_follow(&directory, &lock_name)
-                .map_err(windows_error)?
-        }
-        Err(e) => return Err(windows_error(e)),
-    };
-    for _ in 0..LOCK_ATTEMPTS {
-        match file.try_lock() {
-            Ok(()) => {
-                return Ok(FileLock {
-                    file,
-                    _namespace: namespace,
-                });
-            }
-            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(LOCK_RETRY_DELAY),
-            Err(std::fs::TryLockError::Error(e)) => return Err(windows_error(e)),
-        }
-    }
-    Err(SettingsError::Io(
-        "timed out acquiring the Settings writer lock".into(),
-    ))
-}
-
-#[cfg(windows)]
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    atomic_write_with_sequence(path, bytes, &NEXT_TEMPORARY_SEQUENCE)
-}
-
-#[cfg(windows)]
-fn atomic_write_with_sequence(path: &Path, bytes: &[u8], sequence: &AtomicU64) -> Result<()> {
-    use rsi_files_native_fs as native;
-    let parent = path
-        .parent()
-        .ok_or_else(|| SettingsError::InvalidInput("Settings path has no parent".into()))?;
-    let directory = native::open_absolute_directory_no_follow(parent)
-        .map_err(|e| SettingsError::Io(format!("Settings staging parent: {e}")))?;
-    let namespace = directory
-        .pin_namespace()
-        .map_err(|e| SettingsError::Io(format!("Settings staging namespace: {e}")))?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| SettingsError::InvalidInput("Settings path has no name".into()))?;
-    match native::open_relative_file_no_follow(&directory, Path::new(name)) {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(windows_error(e)),
-    }
-    let (staging_name, mut file) = create_windows_staging(&directory, sequence)?;
-    let result = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(windows_error);
-    drop(file);
-    let result = result
-        .and_then(|()| {
-            namespace
-                .publish_child(
-                    &staging_name,
-                    Path::new(name),
-                    native::EntryKind::File,
-                    true,
-                )
-                .map_err(|e| SettingsError::Io(format!("Settings publication: {e}")))
-        })
-        .and_then(|()| {
-            namespace
-                .sync_all()
-                .map_err(|e| SettingsError::OutcomeUnknown(format!("Settings directory sync: {e}")))
-        });
-    if result.is_err() {
-        let _ = namespace.remove_child(&staging_name);
-    }
-    result
-}
-
-#[cfg(windows)]
-fn create_windows_staging(
-    directory: &rsi_files_native_fs::Directory,
-    sequence: &AtomicU64,
-) -> Result<(PathBuf, File)> {
-    for _ in 0..64 {
-        let value = sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
-            .map_err(|_| SettingsError::Io("Settings sequence exhausted".into()))?;
-        let name = PathBuf::from(format!(".settings-{}-{value}.tmp", std::process::id()));
-        match rsi_files_native_fs::create_relative_private_file_no_follow(directory, &name) {
-            Ok(file) => return Ok((name, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(SettingsError::Io(format!("Settings staging create: {e}"))),
-        }
-    }
-    Err(SettingsError::Io(
-        "Settings staging collision limit exceeded".into(),
-    ))
-}
-
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
-    #[test]
-    fn stale_staging_names_are_skipped_without_removing_their_bytes() {
-        let temp = tempfile::tempdir().unwrap();
-        let parent = temp.path().join("private");
-        rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(&parent).unwrap();
-        let stale = parent.join(format!(".settings-{}-0.tmp", std::process::id()));
-        std::fs::write(&stale, b"another writer").unwrap();
-        let path = parent.join("settings.json");
-        atomic_write_with_sequence(&path, b"new document", &AtomicU64::new(0)).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"new document");
-        assert_eq!(std::fs::read(&stale).unwrap(), b"another writer");
-    }
-
-    #[test]
-    fn staging_collision_limit_preserves_the_document_and_other_writers() {
-        let temp = tempfile::tempdir().unwrap();
-        let parent = temp.path().join("private");
-        rsi_files_native_fs::create_absolute_directory_and_sync_no_follow(&parent).unwrap();
-        for sequence in 0..64 {
-            std::fs::write(
-                parent.join(format!(".settings-{}-{sequence}.tmp", std::process::id())),
-                b"stale",
-            )
-            .unwrap();
-        }
-        let path = parent.join("settings.json");
-        std::fs::write(&path, b"old document").unwrap();
-        let sequence = AtomicU64::new(0);
-        assert!(atomic_write_with_sequence(&path, b"new document", &sequence).is_err());
-        assert_eq!(sequence.load(Ordering::Relaxed), 64);
-        assert_eq!(std::fs::read(path).unwrap(), b"old document");
-        for sequence in 0..64 {
-            assert_eq!(
-                std::fs::read(
-                    parent.join(format!(".settings-{}-{sequence}.tmp", std::process::id()))
-                )
-                .unwrap(),
-                b"stale"
-            );
-        }
-    }
     #[tokio::test]
     async fn native_settings_cas_preserves_unloaded_namespaces_and_reopens() {
         let temp = tempfile::tempdir().unwrap();
