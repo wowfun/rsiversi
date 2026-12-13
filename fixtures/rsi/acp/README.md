@@ -42,11 +42,15 @@ Browser checks require the [shared paired-publication supervisor](../web-product
 
 `RSI_WEB_ASSETS=/absolute/assets RSI_WEB_BINARY=/absolute/rsi node
 fixtures/rsi/acp/browser.mjs /absolute/report` runs Chromium and Firefox against
-the real service, Worker and independent SDK Agent. It starts a delegation through
-the deterministic native provider and opens the same Host conversation from its
-Tool card. It also covers
-permissions, history/source reads, pane detach, resume/load, cancellation and
-reaping, retaining wide and narrow screenshots. No real provider is used here.
+the real service and independent SDK Agent. A real conversation with the
+deterministic provider must render the started external conversation's identity
+in its Tool result. The authenticated external conversation API checks that
+same peer's four permission choices, a repeated permission, literal reply,
+source window, cancel, resume and paged Load. A new remote session is created
+exactly once. The fixture waits for every observed peer to exit. Only the
+Tool result and its associated conversation are product rendering evidence.
+The [Desktop scenario](../desktop-product/README.md) runs the same checks
+through WebKitGTK.
 
 `mcp.py` is the independent private MCP byte fixture used by native ACP tests.
 Its optional call marker records fixture tool arguments, while credential checks

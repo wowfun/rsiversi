@@ -170,14 +170,12 @@ The scenario must emit `terminal.json` and close the terminal. This checks
 WebKitGTK and the local PTY. Input backpressure and receipt replay have
 separate [PTY tests](../../../crates/rsi-pty/core/README.md).
 
-`--external` additionally exercises the independent ACP SDK 1.4.0 Agent through
-actual WebKitGTK controls and the native bridge before configuring a Native model.
-It validates four-option permissions without a local always-grant, literal remote
-text, cancellation, 1,200-record replay, bounded display and process reaping.
-After delegation it reopens the original native Session by exact displayed identity
-and waits for that attachment, so later draft/restart checks use the same Session.
-Install `fixtures/rsi/acp` dependencies first; this scenario requires Node.
-
+`--external` starts a delegation through the native composer.
+The recorded Tool result must identify the [independent ACP SDK Agent](../acp/README.md)
+conversation. Permission, source, cancellation and 1,200-record replay checks
+use the authenticated Desktop connection to the external conversation API.
+Closing and reloading that peer keeps the original native Session. The fixture
+requires Node and the installed dependencies in `fixtures/rsi/acp`.
 
 With `--profiles --profile-probe /absolute/profile-leaf-probe` the managed
 WebKitGTK Device opens Plugins and selects an editable Host Profile. The

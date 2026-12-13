@@ -1,9 +1,10 @@
-"""External ACP controls through actual WebKitGTK elements and the native bridge."""
+"""Native delegation and authenticated external conversation checks."""
 import json
-from provider_input import current_input
 import os
 from pathlib import Path
 import shutil
+
+from provider_input import current_input
 
 
 def configure(profile, workspace, state):
@@ -11,7 +12,6 @@ def configure(profile, workspace, state):
     assert node, 'Independent ACP SDK fixture requires an explicit Node executable'
     agent = Path(__file__).resolve().parents[1] / 'acp/agent.mjs'
     q = json.dumps
-    profile.write_text(profile.read_text().replace('steps = []', ''))
     with profile.open('a') as out:
         out.write(f'''\n[[steps]]
 kind='patch'
@@ -37,49 +37,34 @@ MCP_SECRET={{kind='literal',value='private-fixture-secret'}}
 ''')
 
 
-def verify(script, button, fill, until, screenshot, workspace, report):
-    button('Navigation options'); button('Needs attention')
-    button('External agents');button('Start sdk-agent')
-    until(lambda: script('return !!document.querySelector(".external-composer")'))
-    fill('[aria-label="External message"]', 'permission')
-    button('Send')
-    until(lambda: script('return document.querySelectorAll(".external-permission button").length===4'))
-    until(lambda: script('return [...document.querySelectorAll(".attention-navigation button")].some(e=>e.textContent==="Review permission 1")'))
-    button('Review permission 1')
-    until(lambda: script('return document.activeElement?.classList.contains("external-permission")'))
-    screenshot('external-permission.png')
-    button('Always · allow always')
-    until(lambda: script('return document.querySelector(".external-status")?.textContent.includes("completed")'))
-    until(lambda: script('return document.querySelector(".external-transcript")?.textContent.includes("SDK_AGENT_VERIFIED")'))
-    assert script('return window.externalExecuted===undefined')
-    screenshot('external-conversation.png')
-    fill('[aria-label="External message"]', 'reject-always')
-    button('Send')
-    until(lambda: script('return document.querySelectorAll(".external-permission button").length===4'))
-    button('Never · reject always')
-    until(lambda: script('return document.querySelector(".external-status")?.textContent.includes("completed")'))
-    fill('[aria-label="External message"]', 'wait')
-    button('Send')
-    until(lambda: script('return document.querySelector(".external-status")?.textContent.includes("running")'))
-    button('Cancel prompt')
-    until(lambda: script('return document.querySelector(".external-status")?.textContent.includes("cancelled")'))
-    button('Close peer')
-    until(lambda: script('return document.querySelector(".external-status")?.textContent.includes("Closed")'))
-    button('Reload remote history')
-    until(lambda: script('return [...document.querySelectorAll(".external-record pre")].some(e=>e.textContent==="1199")'),45)
-    assert script('return document.querySelectorAll(".external-record").length') == 128
-    screenshot('external-replay.png')
-    button('Close peer')
-    until(lambda: script('return document.querySelector(".external-status")?.textContent.includes("Closed")'))
+def verify(script, async_script, click, until, screenshot, epoch, workspace, report):
+    tool = '.rsi-tool-result[data-tool-name=external_agent]'
+    if not script('return !!document.querySelector(arguments[0])', [tool]):
+        click('.rsi-turn-fold-toggle[aria-expanded=false]')
+    click(tool + ' > summary')
+    until(lambda: script("return !!document.querySelector(arguments[0])", [tool + ' .rsi-tool-output pre']))
+    screenshot('delegation.png')
+    root = Path(__file__).resolve().parents[3]
+    protocol = json.loads((root / 'crates/rsi-acp/api/wire-contract.json').read_text())
+    check = (root / 'fixtures/rsi/acp/external-conversation.mjs').read_text()
+    result = async_script(check.removeprefix('export ') + """
+        const [spec, done] = arguments;
+        exerciseDelegation(spec).then(done, error => done({failure: String(error)}));
+    """, [dict(epoch=epoch, protocol=protocol)])
+    assert 'failure' not in result, result
+    assert (workspace / 'new-count').read_text().splitlines() == ['new']
     pids = (workspace / 'peer-pids').read_text().splitlines()
-    for pid in pids:
+    assert len(pids) == 3
+
+    def exited(pid):
         try:
             os.kill(int(pid), 0)
+            return False
         except ProcessLookupError:
-            continue
-        raise AssertionError(f'ACP peer {pid} was not reaped')
-    (report / 'external.json').write_text(json.dumps({'sdk':'1.4.0','permission_options':4,'permission_requested_again':True,'cancel':True,'replay':1200,'retained':128,'peers_reaped':len(pids)},indent=2))
-    button('Navigation options'); button('All conversations')
+            return True
+    until(lambda: all(exited(pid) for pid in pids))
+    result.update(new_sessions=1, peers_reaped=len(pids))
+    (report / 'external.json').write_text(json.dumps(result, indent=2))
 
 
 def provider_reply(body):
@@ -90,33 +75,3 @@ def provider_reply(body):
     if any(m['role']=='tool' for m in messages[index+1:]):
         return None
     return {'tool_calls':[{'index':0,'id':'desktop-delegate','type':'function','function':{'name':'external_agent','arguments':json.dumps({'operation':'start','endpoint':'sdk-agent'})}}]}
-
-
-def delegation(script, button, fill, until, screenshot, workspace, report):
-    native_session = script('return document.querySelector(".pane.selected").dataset.sessionId')
-    before = (workspace / 'new-count').read_text()
-    fill('textarea[aria-label="Main message"]', 'Please start an external delegation')
-    button('Send')
-    until(lambda: script('return [...document.querySelectorAll(".transcript .delegation-action")].some(b=>!b.hidden&&b.getBoundingClientRect().width>0)'))
-    until(lambda: script('return document.querySelector(".pane-status")?.textContent.includes("Completed")'))
-    screenshot('delegation-card.png')
-    button('Open external conversation')
-    until(lambda: script('return document.querySelector(".external-status")?.textContent.includes("ready")'))
-    assert (workspace / 'new-count').read_text() == before + 'new\n'
-    fill('[aria-label="External message"]', 'work')
-    button('Send')
-    until(lambda: script('return document.querySelectorAll(".external-permission button").length===4'))
-    button('Always · allow always')
-    until(lambda: script('return document.querySelector(".external-status")?.textContent.includes("completed")'))
-    screenshot('delegation-conversation.png')
-    button('Close peer')
-    until(lambda: script('return document.querySelector(".external-status")?.textContent.includes("Closed")'))
-    for pid in (workspace / 'peer-pids').read_text().splitlines():
-        try:
-            os.kill(int(pid), 0)
-        except ProcessLookupError:
-            continue
-        raise AssertionError('delegated peer was not reaped')
-    script('const row=[...document.querySelectorAll(".session-row")].find(e=>e.dataset.sessionId===arguments[0]);if(!row)throw new Error("Original native Session is absent");row.querySelector("[data-testid=conversation-open]").click();return true', [native_session])
-    until(lambda: script(r'return document.querySelector(".pane.selected")?.dataset.sessionId===arguments[0]&&!!document.querySelector("textarea[aria-label=\"Main message\"]")', [native_session]))
-    (report / 'delegation.json').write_text(json.dumps({'same_conversation':True,'one_start':True,'reaped':True,'returned_native_session':native_session}))

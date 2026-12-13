@@ -601,7 +601,12 @@ try:
             elif args.tasks:
                 phase = 'tasks'
                 verify_tasks(script, click, enter, until, screenshot, workspace, args.report, task_provider)
-            elif not any((args.workspace_review, args.external, args.queue)):
+            elif args.external:
+                phase = 'external-delegation'
+                from external import verify as verify_external
+                until(lambda: len(requests) >= 2 and script("return document.querySelector('[data-action=stop-turn]')?.hidden"), 45)
+                verify_external(script, async_script, click, until, screenshot, daemon_metadata['host_epoch'], workspace, args.report)
+            elif not any((args.workspace_review, args.queue)):
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
     geometry = script("return {overflow: document.documentElement.scrollWidth - innerWidth, origin: location.origin}")

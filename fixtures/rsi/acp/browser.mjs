@@ -1,4 +1,5 @@
-import { paired } from '../web-product/paired-env.mjs';
+import { exerciseDelegation } from './external-conversation.mjs';
+import { closePaired, paired } from '../web-product/paired-env.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir, readFile, appendFile, writeFile } from 'node:fs/promises';
@@ -6,12 +7,12 @@ import { join, resolve } from 'node:path';
 import { startService, waitUntil } from '../web-product/service.mjs';
 import {
   connectWithDeviceReceipt,
-  createWorkspaceSession,
   disconnectBrowser,
-  isSessionSettled,
+  openBrowserPage,
   protocols,
-  rsiApi,
-  submitSessionPrompt,
+  readCallerIdentity,
+  registerWorkspace,
+  waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
@@ -22,17 +23,13 @@ const output = resolve(process.argv[2]);
 await mkdir(output, { recursive: true });
 
 const results = [];
-for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
+async function exercise(name, engine) {
   const destination = join(output, name);
   await mkdir(destination, { recursive: true });
-  const providerEvidence = [];
   const service = await startService({
     binary,
     assets,
     report: destination,
-    onRequest(body) {
-      providerEvidence.push({ tools: body.tools?.map(t => t.function?.name), results: body.messages?.filter(m => m.role === 'tool') });
-    },
     async configure({ config, workspace }) {
       const quote = JSON.stringify;
       await appendFile(
@@ -42,51 +39,44 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     },
   });
 
-  const browser = await engine.launch({ headless: true });
   const errors = [];
-  let page;
+  let browser, page;
   try {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 980 } });
-    page = await context.newPage();
-    page.setDefaultTimeout(45_000);
-    page.on('pageerror', error => errors.push(error.message));
-
+    ({ browser, page } = await openBrowserPage(engine, errors));
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} ACP UI`));
 
-    const { sessionId } = await createWorkspaceSession(page, service.workspace);
-    await submitSessionPrompt(page, sessionId, 'Please start an external delegation');
-    await waitUntil(async () => {
-      return service.provider.requests.length >= 2 && (await isSessionSettled(page, sessionId));
-    }, 'external delegation turn settled', 45_000);
-
-    const endpoints = await rsiApi(page, protocols.acp, 'acp', 'endpoints', 1, 'read', {});
-    assert.equal(endpoints.status, 200, JSON.stringify(endpoints));
-
+    const workspace = await registerWorkspace(page, service.workspace);
+    await page.reload();
+    await waitForWorkbench(page);
+    await page.getByRole('combobox', { name: 'Choose workspace', exact: true }).selectOption(workspace.id);
+    await page.locator('button[data-action=new-session]').click();
+    await page.locator('[data-action=conversation-actions]').waitFor();
+    const prompt = page.locator('textarea[name=prompt]');
+    await prompt.fill('Please start an external delegation');
+    await page.locator('[data-action=send-prompt]').click();
+    await page.locator('.rsi-entry-assistant .rsi-entry-body').first().waitFor();
+    await page.locator('[data-action=stop-turn]').waitFor({ state: 'hidden' });
+    assert.equal(service.provider.requests.length, 2);
+    const receipt = page.locator('.rsi-tool-result[data-tool-name=external_agent]');
+    if (!await receipt.isVisible()) await page.locator('.rsi-turn-fold-toggle[aria-expanded=false]').click();
+    await receipt.locator(':scope > summary').click();
+    await receipt.locator('.rsi-tool-output pre').waitFor();
     await page.screenshot({ path: join(destination, 'delegation.png') });
     await page.setViewportSize({ width: 430, height: 900 });
     await page.screenshot({ path: join(destination, 'narrow.png') });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
 
-    // Close external peers via ACP close so child processes reap cleanly.
-    const listed = await rsiApi(page, protocols.acp, 'acp', 'sessions', 1, 'read', { after: null });
-    if (listed.status === 200 && Array.isArray(listed.body?.sessions)) {
-      for (const ext of listed.body.sessions) {
-        const extId = ext.session_id ?? ext.id;
-        if (extId) await rsiApi(page, protocols.acp, 'acp', 'close', 1, 'mutation', { session_id: extId });
-      }
-    }
-
-    const pidsText = await readFile(join(service.workspace, 'peer-pids'), 'utf8').catch(() => '');
-    const pids = pidsText.trim() ? pidsText.trim().split('\n') : [];
-    if (pids.length) {
-      await waitUntil(async () => {
-        for (const pid of pids) {
-          try { process.kill(Number(pid), 0); return false; }
-          catch (error) { if (error.code !== 'ESRCH') throw error; }
-        }
-        return true;
-      }, 'external process reaping');
-    }
+    const { host_epoch } = await readCallerIdentity(page);
+    const checks = await page.evaluate(exerciseDelegation, { protocol: protocols.acp, epoch: host_epoch });
+    const lines = async file => (await readFile(join(service.workspace, file), 'utf8')).trim().split('\n');
+    const created = await lines('new-count');
+    assert.deepEqual(created, ['new']);
+    const pids = await lines('peer-pids');
+    assert.equal(pids.length, 3);
+    await waitUntil(() => pids.every(pid => {
+      try { process.kill(Number(pid), 0); return false; }
+      catch (error) { if (error.code !== 'ESRCH') throw error; return true; }
+    }), 'external process reaping');
 
     await disconnectBrowser(page);
     assert.deepEqual(errors, []);
@@ -94,19 +84,24 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       engine: name,
       version: browser.version(),
       mock_provider_requests: service.provider.requests.length,
-      delegation_card: true,
+      ...checks,
+      new_sessions: created.length,
       peers_reaped: pids.length,
       ok: true,
     });
   } catch (error) {
-    if (page) await page.screenshot({ path: join(destination, 'failure.png') }).catch(() => {});
-    results.push({ engine: name, ok: false, error: String(error), page_errors: errors });
+    results.push({ engine: name, ok: false, page_errors: errors.length, mock_provider_requests: service.provider.requests.length });
     throw error;
   } finally {
-    await writeFile(join(destination, 'provider-evidence.json'), JSON.stringify(providerEvidence, null, 2) + '\n');
-    await browser.close();
+    await browser?.close();
     await service.close();
     await writeFile(join(output, 'result.json'), JSON.stringify(results, null, 2) + '\n');
   }
 }
-console.log(JSON.stringify(results));
+try {
+  await exercise('chromium', chromium);
+  await exercise('firefox', firefox);
+  console.log(JSON.stringify(results));
+} finally {
+  await closePaired();
+}
