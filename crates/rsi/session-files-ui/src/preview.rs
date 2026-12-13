@@ -81,9 +81,9 @@ impl Preview {
     fn matches(&self, opened: &Opened) -> bool {
         self.opened.target == opened.target && self.opened.file.token == opened.file.token
     }
-    fn model(&self, fallback: UiView) -> Result<UiModel> {
+    fn model(&self, fallback: UiView) -> UiModel {
         let prefix = format!("preview.{}.", self.revision);
-        let mut model = UiModel::standard(fallback)?;
+        let mut model = UiModel::standard(fallback);
         model.renderer = "rsi.file-preview".into();
         model.schema = ModelSchema {
             name: "rsi.file-preview".into(),
@@ -100,8 +100,7 @@ impl Preview {
             .collect();
         model.data = serde_json::json!({"kind":self.kind,"label":self.label,"revision":self.revision.to_string(),"diagnostics":self.diagnostics,
             "sources":self.sources.iter().map(|source|serde_json::json!({"name":source.name,"source":format!("{prefix}{}",source.name),"bytes":source.length(),"media_type":source.mime})).collect::<Vec<_>>()});
-        model.validate()?;
-        Ok(model)
+        model
     }
 }
 impl Browser {
@@ -301,10 +300,10 @@ impl Browser {
             (state.revision, state.opened.clone(), state.preview.clone())
         };
         let Some(opened) = opened.filter(|opened| opened.file.kind == FileKind::File) else {
-            return Ok(UiModel::standard(fallback)?);
+            return Ok(UiModel::standard(fallback));
         };
         if let Some(preview) = cached.filter(|preview| preview.matches(&opened)) {
-            return preview.model(fallback);
+            return Ok(preview.model(fallback));
         }
         let mut preview = match Self::empty_preview(revision, &opened) {
             Ok(preview) => preview,
@@ -315,7 +314,7 @@ impl Browser {
                         text: error.to_string(),
                     },
                 );
-                return Ok(UiModel::standard(fallback)?);
+                return Ok(UiModel::standard(fallback));
             }
         };
         let prepared = tokio::select! {biased;
@@ -335,7 +334,7 @@ impl Browser {
                 if let Some(old) = previous {
                     self.release_preview(&old).await;
                 }
-                preview.model(fallback)
+                Ok(preview.model(fallback))
             }
             Err(error) => {
                 self.release_preview(&preview).await;
@@ -348,7 +347,7 @@ impl Browser {
                         text: error.to_string(),
                     },
                 );
-                Ok(UiModel::standard(fallback)?)
+                Ok(UiModel::standard(fallback))
             }
         }
     }

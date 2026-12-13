@@ -696,7 +696,7 @@ mod tests {
                 .filter(|el| matches!(el,UiElement::Button {value,..} if value["kind"]=="open"))
                 .count();
             assert!(shown > 0);
-            rsi_ui::UiModel::standard(view).unwrap();
+            rsi_ui::UiModel::standard(view).validate().unwrap();
             offset += shown;
             let Some(next) = next else { break };
             assert_eq!(next, offset as u64);

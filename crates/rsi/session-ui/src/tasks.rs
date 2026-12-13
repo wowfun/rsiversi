@@ -11,8 +11,9 @@ pub(super) struct GoalCard;
 impl SurfaceRenderer for GoalCard {
     fn model(&self, target: Context) -> BoxFuture<'_, Result<rsi_ui::UiModel>> {
         Box::pin(async move {
-            rsi_ui::UiModel::standard(goal_view(controller(&target)?.as_ref()).await?)
-                .map_err(Into::into)
+            Ok(rsi_ui::UiModel::standard(
+                goal_view(controller(&target)?.as_ref()).await?,
+            ))
         })
     }
 }
@@ -343,7 +344,7 @@ impl SurfaceRenderer for JobsCard {
         Box::pin(async move {
             Ok(rsi_ui::UiModel::standard(
                 jobs_view(controller(&target)?.as_ref(), None).await?,
-            )?)
+            ))
         })
     }
 }

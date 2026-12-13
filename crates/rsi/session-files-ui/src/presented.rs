@@ -180,7 +180,7 @@ impl SurfaceRenderer for Card {
                     elements: vec![UiElement::Text {
                         text: "No supported file declaration is available in this result.".into(),
                     }],
-                })?);
+                }));
             };
             let mut elements = vec![UiElement::Text { text: "Recorded file declaration. Open reads current contents with this Session’s file access.".into() }];
             for (index, file) in files.files.iter().enumerate() {
@@ -200,7 +200,7 @@ impl SurfaceRenderer for Card {
             Ok(UiModel::standard(UiView {
                 title: "Presented files".into(),
                 elements,
-            })?)
+            }))
         })
     }
 }

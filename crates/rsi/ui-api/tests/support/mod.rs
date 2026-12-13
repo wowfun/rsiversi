@@ -56,7 +56,7 @@ impl SurfaceRenderer for Source {
             if self.fail_refresh.load(Ordering::SeqCst) {
                 return Err(UiError::Action("fixture refresh failed".into()));
             }
-            let mut model = UiModel::standard(Self::view())?;
+            let mut model = UiModel::standard(Self::view());
             model.sources.push(ModelSource {
                 name: "raw".into(),
                 title: "Source".into(),

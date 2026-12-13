@@ -17,7 +17,7 @@ impl SurfaceRenderer for Card {
             let browser = target
                 .lookup_local::<FilesBrowserContract>()
                 .ok_or(UiError::Retired)?;
-            Ok(rsi_ui::UiModel::standard(browser.initial_view().await?)?)
+            Ok(rsi_ui::UiModel::standard(browser.initial_view().await?))
         })
     }
     fn source(

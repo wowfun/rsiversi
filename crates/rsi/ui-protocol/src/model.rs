@@ -53,18 +53,15 @@ pub struct UiModel {
     pub standard_view: Option<UiView>,
 }
 impl UiModel {
-    /// Builds a standard model, collecting the view's distinct button actions.
-    pub fn standard(view: UiView) -> Result<Self> {
-        view.validate()?;
+    /// Assembles a candidate for validation at the owning publication boundary.
+    pub fn standard(view: UiView) -> Self {
         let mut actions = BTreeMap::new();
         for element in &view.elements {
             if let UiElement::Button { action, label, .. } = element {
-                actions
-                    .entry(action.clone())
-                    .or_insert_with(|| label.clone());
+                actions.entry(action).or_insert(label);
             }
         }
-        let model = Self {
+        Self {
             renderer: "rsi.standard".into(),
             schema: ModelSchema {
                 name: "rsi.standard.view".into(),
@@ -73,13 +70,14 @@ impl UiModel {
             data: Value::Null,
             actions: actions
                 .into_iter()
-                .map(|(name, title)| ModelAction { name, title })
+                .map(|(name, title)| ModelAction {
+                    name: name.clone(),
+                    title: title.clone(),
+                })
                 .collect(),
             sources: Vec::new(),
             standard_view: Some(view),
-        };
-        model.validate()?;
-        Ok(model)
+        }
     }
     /// Validates complete model data before publication.
     pub fn validate(&self) -> Result<()> {
@@ -160,7 +158,7 @@ impl ModelSnapshot {
     /// Partial output must be discarded when validation or writing fails.
     pub fn write_json(&self, writer: &mut impl std::io::Write) -> Result<()> {
         self.validate_semantics()?;
-        crate::view::write_bounded(self, MAXIMUM_VIEW_BYTES, writer)
+        crate::view::write_bounded(self, MAXIMUM_VIEW_BYTES, writer).map(drop)
     }
     fn validate_semantics(&self) -> Result<()> {
         let reference = &self.presentation.reference;
@@ -195,9 +193,8 @@ pub struct PresentationAction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn snapshot_writer_bounds_the_escaped_envelope_and_propagates_destination_failure() {
-        let mut snapshot = ModelSnapshot {
+    fn snapshot(view: UiView) -> ModelSnapshot {
+        ModelSnapshot {
             presentation: PresentationIdentity {
                 reference: UiReference {
                     application: "app".into(),
@@ -208,8 +205,101 @@ mod tests {
                 epoch: "epoch".into(),
             },
             revision: 1,
-            model: UiModel::standard(UiView::default()).unwrap(),
-        };
+            model: UiModel::standard(view),
+        }
+    }
+    #[test]
+    fn standard_candidates_keep_the_first_label_in_action_name_order() {
+        let snapshot = snapshot(UiView {
+            title: "Choices".into(),
+            elements: [("read", "First"), ("back", "Previous"), ("read", "Second")]
+                .into_iter()
+                .map(|(name, label)| UiElement::Button {
+                    action: name.into(),
+                    label: label.into(),
+                    value: Value::Null,
+                })
+                .collect(),
+        });
+        snapshot.validate().unwrap();
+        let names: Vec<_> = snapshot
+            .model
+            .actions
+            .iter()
+            .map(|a| (a.name.as_str(), a.title.as_str()))
+            .collect();
+        assert_eq!(names, [("back", "Previous"), ("read", "First")]);
+    }
+    #[test]
+    fn defaults_and_each_button_match_the_complete_escaped_action_envelope() {
+        use crate::{ActionInput, MAXIMUM_INPUT_BYTES};
+        for value in [
+            Value::Null,
+            Value::from(1),
+            Value::from(""),
+            serde_json::json!({"q":"\"\u{1}雪"}),
+        ] {
+            let mut action = ActionInput {
+                value: value.clone(),
+                fields: BTreeMap::from([("field".into(), "雪\n\u{2}".into())]),
+            };
+            let size = serde_json::to_vec(&action).unwrap().len();
+            let mut defaults = action.clone();
+            defaults.value = Value::Null;
+            let padding =
+                MAXIMUM_INPUT_BYTES - size.max(serde_json::to_vec(&defaults).unwrap().len());
+            for extra in [0, 1] {
+                let text = format!("雪\n\u{2}{}", "a".repeat(padding + extra));
+                defaults.fields.insert("field".into(), text.clone());
+                action.fields.clone_from(&defaults.fields);
+                let fits = defaults.validate().is_ok() && action.validate().is_ok();
+                assert_eq!(fits, extra == 0);
+                let candidate = snapshot(UiView {
+                    title: "Form".into(),
+                    elements: vec![
+                        UiElement::Button {
+                            action: "send".into(),
+                            label: "Empty".into(),
+                            value: Value::Null,
+                        },
+                        UiElement::Button {
+                            action: "send".into(),
+                            label: "Send".into(),
+                            value: value.clone(),
+                        },
+                        UiElement::Input {
+                            name: "field".into(),
+                            label: "Text".into(),
+                            value: text,
+                            multiline: true,
+                        },
+                    ],
+                });
+                assert_eq!(
+                    candidate
+                        .model
+                        .standard_view
+                        .as_ref()
+                        .unwrap()
+                        .validate()
+                        .is_ok(),
+                    fits
+                );
+                assert_eq!(candidate.model.validate().is_ok(), fits);
+                assert_eq!(candidate.validate().is_ok(), fits);
+                let mut output = vec![];
+                assert_eq!(candidate.write_json(&mut output).is_ok(), fits);
+                if fits {
+                    assert_eq!(output, serde_json::to_vec(&candidate).unwrap());
+                } else {
+                    assert!(output.is_empty());
+                }
+            }
+        }
+    }
+    #[test]
+    fn snapshot_writer_bounds_the_escaped_envelope_and_propagates_destination_failure() {
+        let mut snapshot = snapshot(UiView::default());
         for size in [0, 100, MAXIMUM_VIEW_BYTES / 6 - 200, MAXIMUM_VIEW_BYTES / 6] {
             snapshot.model.data = Value::String("\u{0001}".repeat(size));
             let mut output = Vec::new();
@@ -243,7 +333,7 @@ mod tests {
                 value: Value::Null,
             }],
         };
-        let mut model = UiModel::standard(view).unwrap();
+        let mut model = UiModel::standard(view);
         model.actions.clear();
         assert!(model.validate().is_err());
         model.standard_view = None;

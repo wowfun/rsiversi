@@ -10,8 +10,9 @@ pub(super) struct Card;
 impl SurfaceRenderer for Card {
     fn model(&self, target: Context) -> BoxFuture<'_, Result<rsi_ui::UiModel>> {
         Box::pin(async move {
-            rsi_ui::UiModel::standard(read(&target, controller(&target)?.as_ref(), None).await?)
-                .map_err(Into::into)
+            Ok(rsi_ui::UiModel::standard(
+                read(&target, controller(&target)?.as_ref(), None).await?,
+            ))
         })
     }
 }
@@ -416,14 +417,14 @@ impl SurfaceRenderer for Link {
                 _ => false,
             };
             if selected {
-                return rsi_ui::UiModel::standard(read(&target, &controller, None).await?)
-                    .map_err(Into::into);
+                return Ok(rsi_ui::UiModel::standard(
+                    read(&target, &controller, None).await?,
+                ));
             }
-            rsi_ui::UiModel::standard(UiView {
+            Ok(rsi_ui::UiModel::standard(UiView {
                 title: "Detached workflow".into(),
                 elements: vec![run_button(self.0.clone())],
-            })
-            .map_err(Into::into)
+            }))
         })
     }
 }

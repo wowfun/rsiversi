@@ -96,8 +96,7 @@ fn item(revision: u64) -> rsi_ui_api::Item {
                         value: serde_json::json!({"operation":"definition"}),
                     },
                 ],
-            })
-            .unwrap(),
+            }),
         },
         ticket: Some(format!("ticket-{revision}")),
     }

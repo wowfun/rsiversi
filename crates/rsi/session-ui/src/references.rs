@@ -65,7 +65,7 @@ impl SurfaceRenderer for Card {
             Ok(UiModel::standard(UiView {
                 title: "Frozen conversation references".into(),
                 elements,
-            })?)
+            }))
         })
     }
 }

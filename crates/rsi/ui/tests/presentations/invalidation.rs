@@ -10,7 +10,7 @@ impl SurfaceRenderer for Counter {
     fn model(&self, _: Context) -> BoxFuture<'_, Result<UiModel>> {
         Box::pin(async move {
             self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(UiModel::standard(UiView::default())?)
+            Ok(UiModel::standard(UiView::default()))
         })
     }
 }

@@ -204,7 +204,7 @@ impl SurfaceRenderer for Addon {
                 self.gate.notified().await;
                 view.title = "New presentation".into();
             }
-            let mut model = UiModel::standard(view)?;
+            let mut model = UiModel::standard(view);
             if let Some(png) = &self.image {
                 model.data = serde_json::json!({"image":{"source":"viewport","bytes":png.len(),"width":1280,"height":720}});
                 model.sources.push(ModelSource {

@@ -116,7 +116,7 @@ impl SurfaceRenderer for Surface {
                 )
                 .await
                 .map_err(error)?;
-            model(&result)
+            Ok(model(&result))
         })
     }
     fn source(
@@ -254,8 +254,8 @@ fn view(result: &SessionResult) -> UiView {
         elements,
     }
 }
-fn model(result: &SessionResult) -> rsi_ui::Result<UiModel> {
-    let mut model = UiModel::standard(view(result))?;
+fn model(result: &SessionResult) -> UiModel {
+    let mut model = UiModel::standard(view(result));
     if let (Some(binding), Some(media)) = (&result.binding, &result.screenshot) {
         let name = format!("{}.{}.png", binding.browser_id, media.id);
         model.sources.push(ModelSource {
@@ -265,8 +265,7 @@ fn model(result: &SessionResult) -> rsi_ui::Result<UiModel> {
         });
         model.data = json!({"image":{"source":name,"bytes":media.bytes,"width":media.width,"height":media.height}});
     }
-    model.validate()?;
-    Ok(model)
+    model
 }
 #[derive(Debug)]
 struct Operate;
@@ -370,6 +369,6 @@ impl UiAction for Operate {
         target: ActionTarget,
         input: ActionInput,
     ) -> BoxFuture<'static, rsi_ui::Result<UiModel>> {
-        Box::pin(async move { model(&Self::execute(target, input).await?) })
+        Box::pin(async move { Ok(model(&Self::execute(target, input).await?)) })
     }
 }

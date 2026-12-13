@@ -132,22 +132,21 @@ impl UiView {
         if fields.len() > 32 {
             return Err(ProtocolError("too many view inputs".into()));
         }
-        bounded(
+        let remaining = write_bounded(
             &Input {
                 value: &Value::Null,
                 fields: &fields,
             },
             MAXIMUM_INPUT_BYTES,
+            &mut std::io::sink(),
         )?;
+        // Only the encoded value changes when a button submits the defaults.
+        let maximum = remaining + b"null".len();
         for element in &self.elements {
-            if let UiElement::Button { value, .. } = element {
-                bounded(
-                    &Input {
-                        value,
-                        fields: &fields,
-                    },
-                    MAXIMUM_INPUT_BYTES,
-                )?;
+            if let UiElement::Button { value, .. } = element
+                && !value.is_null()
+            {
+                bounded(value, maximum)?;
             }
         }
         Ok(())
@@ -186,13 +185,13 @@ pub fn name_valid(value: &str) -> bool {
 }
 /// Counts encoded JSON within a fixed bound without allocating a payload.
 pub fn bounded(value: &impl Serialize, maximum: usize) -> Result<()> {
-    write_bounded(value, maximum, &mut std::io::sink())
+    write_bounded(value, maximum, &mut std::io::sink()).map(drop)
 }
 pub(crate) fn write_bounded(
     value: &impl Serialize,
     maximum: usize,
     writer: &mut impl Write,
-) -> Result<()> {
+) -> Result<usize> {
     struct Bounded<'a, W> {
         remaining: usize,
         writer: &'a mut W,
@@ -210,14 +209,13 @@ pub(crate) fn write_bounded(
             self.writer.flush()
         }
     }
-    serde_json::to_writer(
-        Bounded {
-            remaining: maximum,
-            writer,
-        },
-        value,
-    )
-    .map_err(|error| ProtocolError(format!("could not write bounded UI data: {error}")))
+    let mut output = Bounded {
+        remaining: maximum,
+        writer,
+    };
+    serde_json::to_writer(&mut output, value)
+        .map_err(|error| ProtocolError(format!("could not write bounded UI data: {error}")))?;
+    Ok(output.remaining)
 }
 
 #[cfg(test)]
@@ -239,7 +237,7 @@ mod tests {
             }
             assert!(serde_json::from_value::<UiView>(value.clone()).is_err());
             let mut model =
-                serde_json::to_value(crate::UiModel::standard(UiView::default()).unwrap()).unwrap();
+                serde_json::to_value(crate::UiModel::standard(UiView::default())).unwrap();
             model["standard_view"] = value;
             assert!(serde_json::from_value::<crate::UiModel>(model).is_err());
         }

@@ -121,8 +121,7 @@ fn model() -> UiModel {
             label: "Run".into(),
             value: ConfigValue::Null,
         }],
-    })
-    .unwrap();
+    });
     model.sources.push(ModelSource {
         name: "raw".into(),
         title: "Raw".into(),

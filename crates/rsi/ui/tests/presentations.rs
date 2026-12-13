@@ -56,7 +56,7 @@ impl SurfaceRenderer for Source {
             if self.fail.load(Ordering::SeqCst) {
                 return Err(UiError::Action("source unavailable".into()));
             }
-            let mut model = UiModel::standard(self.view())?;
+            let mut model = UiModel::standard(self.view());
             model.sources.push(ModelSource {
                 name: "raw".into(),
                 title: "Raw source".into(),

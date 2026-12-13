@@ -115,7 +115,7 @@ pub trait UiAction: std::fmt::Debug + Send + Sync + 'static {
         input: ActionInput,
     ) -> BoxFuture<'static, Result<UiModel>> {
         let result = self.invoke(target, input);
-        Box::pin(async move { UiModel::standard(result.await?).map_err(Into::into) })
+        Box::pin(async move { Ok(UiModel::standard(result.await?)) })
     }
 }
 /// Pure surface presentation over the exact target's Local capabilities.
@@ -143,7 +143,7 @@ pub trait SurfaceRenderer: std::fmt::Debug + Send + Sync + 'static {
     }
     /// Materializes a bounded snapshot after the presentation owner reserves capacity.
     fn model(&self, target: Context) -> BoxFuture<'_, Result<UiModel>> {
-        Box::pin(async move { UiModel::standard(self.render(&target)?).map_err(Into::into) })
+        Box::pin(async move { Ok(UiModel::standard(self.render(&target)?)) })
     }
     /// Materializes for the exact presentation. Portable adapters receive this
     /// opaque identity, never the Context or its Local mapping keys.

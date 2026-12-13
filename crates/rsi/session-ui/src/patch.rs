@@ -46,7 +46,7 @@ impl SurfaceRenderer for PatchCard {
             Ok(UiModel::standard(UiView {
                 title: "Recorded file changes".into(),
                 elements,
-            })?)
+            }))
         })
     }
 }

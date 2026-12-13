@@ -192,7 +192,7 @@ impl SurfaceRenderer for Card {
                     }],
                 },
             };
-            Ok(UiModel::standard(view)?)
+            Ok(UiModel::standard(view))
         })
     }
 }

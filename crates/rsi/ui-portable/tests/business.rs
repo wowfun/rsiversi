@@ -147,8 +147,7 @@ impl ServiceEndpoint for Endpoint {
         let model = UiModel::standard(UiView {
             title: value["actual"].as_str().unwrap().into(),
             elements: vec![],
-        })
-        .unwrap();
+        });
         channel
             .send(Message::new(serde_json::to_vec(&model).unwrap()))
             .await

@@ -67,7 +67,7 @@ fn item(revision: u64) -> Item {
                 epoch: "epoch".into(),
             },
             revision,
-            model: UiModel::standard(UiView::default()).unwrap(),
+            model: UiModel::standard(UiView::default()),
         },
         ticket: Some("ticket".into()),
     }

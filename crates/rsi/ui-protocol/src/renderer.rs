@@ -224,6 +224,6 @@ impl WebBootManifest {
                 return Err(invalid());
             }
         }
-        crate::view::write_bounded(self, MAXIMUM_BOOT_MANIFEST_BYTES, writer)
+        crate::view::write_bounded(self, MAXIMUM_BOOT_MANIFEST_BYTES, writer).map(drop)
     }
 }

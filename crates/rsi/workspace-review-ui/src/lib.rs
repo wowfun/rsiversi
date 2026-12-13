@@ -217,7 +217,7 @@ impl SurfaceRenderer for Surface {
                 Some(operation) => read(&target, operation).await?,
                 None => cover(&target)?,
             };
-            UiModel::standard(current).map_err(Into::into)
+            Ok(UiModel::standard(current))
         })
     }
 }

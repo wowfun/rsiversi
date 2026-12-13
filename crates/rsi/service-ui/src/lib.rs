@@ -254,10 +254,10 @@ fn local_model(reader: &Reader, view: UiView) -> Result<UiModel> {
     if let Some(published) = &*published {
         return Ok(published.model.clone());
     }
-    Ok(UiModel::standard(view)?)
+    Ok(UiModel::standard(view))
 }
 fn publish_model(reader: &Reader, state: &State, view: UiView) -> Result<()> {
-    let mut model = UiModel::standard(view)?;
+    let mut model = UiModel::standard(view);
     if let Some(remote) = &state.remote {
         model.data = remote.item.item.snapshot.model.data.clone();
         model

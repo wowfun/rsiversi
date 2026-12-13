@@ -29,6 +29,12 @@ descriptors occur in a model. This package validates data and owns no runtime,
 Session, transport, terminal, DOM or plugin lifecycle. Owners separately reserve
 aggregate snapshot capacity before asking a source to materialize a model.
 
+`UiModel::standard` assembles a typed candidate. It lists distinct actions by
+name using the first label for each name. Validate the completed view, model
+or snapshot at its publication or retention boundary. The form defaults must
+fit an action with a null value as well as each actual button payload. Check
+the encoded defaults once and use the remaining space for the payloads.
+
 `ModelSnapshot::write_json` validates identities, membership and nested action
 inputs, then writes the complete envelope once through a 128 KiB bound. The
 enclosing bound also covers its nested model and standard view. Callers reserve
