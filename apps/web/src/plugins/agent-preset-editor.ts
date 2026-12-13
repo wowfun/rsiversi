@@ -206,11 +206,16 @@ export function openPresetEditor(
     text.setAttribute("aria-label", "TOML");
     text.spellcheck = false;
     text.autocapitalize = "none";
-    let textEdited = false;
-    text.oninput = () => { textEdited = true; update(); };
-    const draft = (): AgentPresetDraft => changes.size
-      ? {content, changes: Object.fromEntries(changes)}
-      : {content: textEdited ? text.value : content};
+    // Textarea values use LF even for a CRLF source. Keep original bytes for switch-only edits.
+    const displayed = (value: string) => value.replace(/\r\n?/g, "\n");
+    const opened = displayed(source.content);
+    text.oninput = update;
+    function draft(): AgentPresetDraft {
+      if (changes.size) return {content, changes: Object.fromEntries(changes)};
+      if (visual || !dirty) return {content};
+      const value = text.value;
+      return {content: value === displayed(content) ? content : value};
+    }
     const save = button(t("preset.save"), () => void write({action: "edit", id, expected, draft: draft()}), "rsi-btn-primary");
     const remove = button(t("preset.delete"), () => confirm(
       t("preset.remove", {name}), t("preset.delete"), () => void write({action: "delete", id, expected}),
@@ -221,16 +226,18 @@ export function openPresetEditor(
     modes.append(plugins, toml);
 
     function update() {
-      dirty = textEdited || content !== source.content || changes.size > 0;
+      dirty = visual
+        ? changes.size > 0 || content !== source.content
+        : text.textLength !== opened.length || text.value !== opened;
       save.disabled = !dirty;
     }
 
     function render() {
       plugins.setAttribute("aria-pressed", String(visual));
       toml.setAttribute("aria-pressed", String(!visual));
+      if (!visual) text.value = content;
       update();
       if (!visual) {
-        text.value = content;
         body.replaceChildren(text);
         return;
       }
@@ -259,16 +266,17 @@ export function openPresetEditor(
 
     async function switchTo(next: boolean) {
       if (busy || next === visual) return;
-      if (textEdited || changes.size) {
+      const current = draft();
+      if (!dirty) {
+        ({content, controls} = source);
+      } else if (current.changes || current.content !== content) {
         working("form");
-        const current = draft();
         try {
           const form = await setup.presetForm(current, request.signal);
           if (!dialog.open) return;
           content = form.content ?? current.content;
           controls = form.controls;
           changes.clear();
-          textEdited = false;
         } catch (error) {
           if (dialog.open) message(editFailure(error));
           return;

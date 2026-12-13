@@ -218,13 +218,18 @@ and existing conversations keep their presets. Viewing a card reads just the
 selected source. Read-only sources offer selectable TOML and a user copy.
 A writable source opens with its literal plugin switches when present.
 The TOML view also supports broken sources. Switching views keeps one unsaved
-draft. Saving checks the source revision and compiler. Deletion requires
+draft. Restoring the opened text clears the pending edit, including
+when the textarea displays CRLF as LF. Returning to the original
+switches from that text uses the opened form without another Host
+request. Saving checks the source revision and compiler. Deletion requires
 confirmation and checks the same revision. Conflicts and uncertain results
 keep the draft available for review without retrying. Closing a changed
 draft requires explicit discard. A pending write can outlive the dialog.
 Leaving it requires confirmation and refreshes the roster and selection.
 Confirmation keeps the editor inactive and initially focuses Cancel. The
-editor scrolls beneath its title, with actions accessible at narrow widths.
+editor scrolls beneath its title. Both the source reader and the
+editor use Settings' theme-dependent backdrop, with 44 pixel button
+targets on touchscreens.
 Escape first cancels a confirmation. Repeated Escape cannot discard a draft
 or dismiss a pending write. A clean editor returns focus to its card. Leaving
 the section or losing access retires pending reads and removes the dialog.

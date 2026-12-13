@@ -40,14 +40,17 @@ async function editor(locale, width, colorScheme) {
   const capture = async view => {
     const geometry = await dialog.evaluate(element => {
       const r = element.getBoundingClientRect();
-      const clipped = [...element.querySelectorAll('button')].filter(b => b.getClientRects().length && !b.closest('[inert]')).filter(b => {
+      const buttons = [...element.querySelectorAll('button')].filter(b => b.getClientRects().length && !b.closest('[inert]'));
+      const touch = matchMedia('(pointer: coarse)').matches;
+      const small = touch ? buttons.filter(b => Math.min(b.offsetWidth,b.offsetHeight) < 44).length : 0;
+      const clipped = buttons.filter(b => {
         const box = b.getBoundingClientRect();
         return !b.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
       });
       return {fits:r.x >= 0 && r.right <= innerWidth && r.y >= 0 && r.bottom <= innerHeight,
-        overflow:element.scrollWidth - element.clientWidth, occluded:clipped.length};
+        overflow:element.scrollWidth - element.clientWidth, occluded:clipped.length, small};
     });
-    assert.deepEqual(geometry, {fits:true, overflow:0, occluded:0});
+    assert.deepEqual(geometry, {fits:true, overflow:0, occluded:0, small:0});
     await page.screenshot({path:join(report, locale + '-' + view + '.png')});
   };
   return {page, choice, dialog, open, capture, toggle:dialog.getByRole('checkbox', {name:/^todo /}),
@@ -70,6 +73,15 @@ try {
   assert.match(original, /rsi\.agent\.todo/);
   assert.equal(await first.remove.count(), 0);
   await first.capture('readonly');
+  const readonly = first.dialog.locator('pre');
+  await readonly.press('End');
+  await readonly.evaluate(element => {
+    if (element.scrollHeight <= element.clientHeight) throw new Error('Expected a scrollable preset');
+  });
+  await first.page.waitForFunction(() => {
+    const source = document.querySelector('.rsi-preset-document pre');
+    return source.scrollTop + source.clientHeight >= source.scrollHeight - 1;
+  });
   await first.dialog.getByRole('button', {name:'Make a copy'}).click();
   const id = first.dialog.getByRole('textbox', {name:'New preset ID'});
   await id.fill('../bad');

@@ -547,6 +547,8 @@ const mockMux = {
       ]};
     }
     if (path.includes("agent-presets/document/2")) {
+      if (window.__E2E__.presetAuthoring === "crlf") return {id:req.id, format:"toml", revision:"opened",
+        content:"enabled = true\\r\\n# example\\r\\n", controls:[{id:"todo",plugin:"rsi.agent.todo",enabled:true}]};
       if (window.__E2E__.presetRead) await window.__E2E__.presetRead.promise;
       if (window.__E2E__.presetAuthoring) return {id:req.id, format:"toml", revision:"opened", content:"enabled = true",
         controls:[{id:"todo",plugin:"rsi.agent.todo",enabled:true}]};
@@ -3566,13 +3568,41 @@ async function checkSettingsSections(page, name) {
   assert.equal(await reader.locator('pre b').count(), 0);
   await page.keyboard.press('Escape');
   assert(await inspect.evaluate(el => el === document.activeElement));
-  await page.evaluate(() => { window.__E2E__.presetAuthoring = "conflict"; });
+  const formReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+    c.path.includes("agent-presets/form/")).length);
+  await page.evaluate(() => { window.__E2E__.presetAuthoring = "crlf"; });
   await inspect.click();
   const savePreset = reader.getByRole('button', {name:/Save changes|保存更改/});
   const toggle = reader.getByRole('checkbox', {name:/todo/});
   assert(await toggle.isChecked());
   assert(await savePreset.isDisabled());
   assert.equal(await savePreset.evaluate(el => getComputedStyle(el).cursor), 'default');
+  const tomlMode = reader.getByRole('button', {name:'TOML'});
+  const visualMode = reader.locator('.rsi-preset-modes button').first();
+  const sourceEditor = reader.locator('textarea');
+  await tomlMode.click();
+  const original = 'enabled = true\n# example\n';
+  assert.equal(await sourceEditor.inputValue(),original);
+  await sourceEditor.fill(original.replace('example','changed'));
+  assert(await savePreset.isEnabled());
+  await sourceEditor.fill(original);
+  assert(await savePreset.isDisabled());
+  await visualMode.click();
+  assert(await toggle.isChecked());
+  assert.equal(await formReads(),0);
+  await toggle.press('Space');
+  await tomlMode.click();
+  assert.equal(await formReads(),1);
+  await sourceEditor.fill(original);
+  assert(await savePreset.isDisabled());
+  await visualMode.click();
+  assert(await toggle.isChecked());
+  assert.equal(await formReads(),1);
+  await page.keyboard.press('Escape');
+  await reader.waitFor({state:'detached'});
+  assert(await inspect.evaluate(el => el === document.activeElement));
+  await page.evaluate(() => { window.__E2E__.presetAuthoring = "conflict"; });
+  await inspect.click();
   await toggle.press('Space');
   await reader.getByRole('button', {name:'TOML'}).click();
   assert.equal(await reader.locator('textarea').inputValue(), 'enabled = false');

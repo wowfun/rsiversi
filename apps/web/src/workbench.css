@@ -3370,7 +3370,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   width: min(420px, calc(100vw - 32px));
   padding: 20px;
 }
-.rsi-workspace-picker::backdrop, .rsi-feedback::backdrop, .rsi-preset-document::backdrop { background: #0006; }
+.rsi-workspace-picker::backdrop, .rsi-feedback::backdrop { background: #0006; }
 .rsi-preset-document {
   box-sizing: border-box;
   width: min(680px, calc(100% - 32px));
@@ -3392,11 +3392,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-preset-modes .rsi-btn { border-color: transparent; color: var(--rsi-text-muted); }
 .rsi-preset-modes .rsi-btn[aria-pressed="true"] { background: var(--rsi-surface); border-color: var(--rsi-border); color: var(--rsi-text); }
 .rsi-preset-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.rsi-preset-body pre, .rsi-preset-body textarea {
+.rsi-preset-body textarea {
   margin: 0; font: max(13px, var(--rsi-code-font-size)) / 1.55 var(--rsi-code-font);
   white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2;
-}
-.rsi-preset-body textarea {
   box-sizing: border-box; display: block; width: 100%; height: min(50dvh, 500px); resize: none;
   background: var(--rsi-surface-muted); color: var(--rsi-text); border: 1px solid var(--rsi-border);
   padding: 12px; border-radius: 10px; outline-offset: -2px;
@@ -3419,28 +3417,28 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 @media (max-width: 520px) {
   .rsi-preset-document { padding: 14px; max-height: calc(100dvh - 28px); }
   .rsi-preset-document[open] { gap: 10px; }
-  .rsi-preset-document .rsi-btn { min-height: 40px; }
   .rsi-preset-body textarea { font-size: 16px; }
 }
 .rsi-preset-document:has(pre) {
   width: min(720px, calc(100% - 48px)); max-height: calc(100dvh - 48px);
-  padding: 20px 24px 24px; gap: 20px; border: 0; border-radius: 24px;
+  padding: 20px 24px 24px; gap: 24px; border: 0; border-radius: 24px;
   background: var(--rsi-surface-layer-2); box-shadow: var(--rsi-elevation-prominent);
 }
-.rsi-preset-document:has(pre)::backdrop { background: rgb(0 0 0 / 50%); }
-.rsi-preset-document:has(pre) .rsi-preset-body {
-  border: 1px solid var(--rsi-border-l4); border-radius: 12px;
-}
+.rsi-preset-document:has(pre) .rsi-preset-body { display: flex; }
 .rsi-preset-body pre {
-  padding: 12px; white-space: pre; font: 12.5px / 1.5 var(--rsi-code-font);
+  flex: 1; box-sizing: content-box; overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--rsi-border-l4); border-radius: 12px;
+  margin: 0; padding: 12px; white-space: pre; tab-size: 2; font: 12.5px / 1.5 var(--rsi-code-font);
   color: var(--rsi-text-muted); max-height: min(60dvh, 560px); outline-offset: -2px;
 }
 .rsi-preset-document header .rsi-btn-ghost {
   display: grid; place-items: center; padding: 0; flex: none; width: 36px; height: 36px;
 }
 
-[data-rsi-automatic-focus]:focus,
-[data-rsi-automatic-focus]:focus-visible { outline: none; }
+@media (pointer: coarse), (max-width: 520px) {
+  .rsi-preset-document button { min-width: 44px; min-height: 44px; }
+}
+
 .rsi-shortcuts {
   box-sizing: border-box;
   width: min(480px, calc(100% - 48px));
@@ -3457,7 +3455,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-shortcuts:focus { outline: none; }
 .rsi-shortcuts[open] { display: flex; flex-direction: column; }
-.rsi-modal::backdrop, .rsi-shortcuts::backdrop, .rsi-drawer-scrim { background: light-dark(rgb(0 0 0 / 24%), #00000080); }
+.rsi-modal::backdrop, .rsi-preset-document::backdrop, .rsi-shortcuts::backdrop, .rsi-drawer-scrim { background: light-dark(rgb(0 0 0 / 24%), #00000080); }
 .rsi-shortcuts header {
   position: relative;
   flex: 0 0 46px;
