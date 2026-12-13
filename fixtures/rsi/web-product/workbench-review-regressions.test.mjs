@@ -446,6 +446,7 @@ const mockMux = {
     ] : []};
     if (path.endsWith("/session/run-scheduled-task/1/mutation")) {
       if (req.session_id !== "sess_a" || req.id !== "review") throw new Error("Wrong reminder");
+      if (window.holdReminder) await new Promise(resolve => {window.releaseReminder = resolve;});
       return true;
     }
     if (path.endsWith("/session/delete-scheduled-task/1/mutation")) {
@@ -805,10 +806,14 @@ const mockMux = {
         ? \`surf:\${req.session_id}\`
         : \`\${path}:\${JSON.stringify(req)}\`;
     streams.set(key, { path, req, handlers });
-    if (path.endsWith("/session/scheduled-tasks-observe/4/stream")) queueMicrotask(() => {
-      handlers.onItem({kind:"page",index:0,sessions:[scheduleGroup]});
-      handlers.onItem({kind:"complete",pages:1});
-    });
+    if (path.endsWith("/session/scheduled-tasks-observe/4/stream")) {
+      const publish = () => {
+        handlers.onItem({kind:"page",index:0,sessions:[scheduleGroup]});
+        handlers.onItem({kind:"complete",pages:1});
+      };
+      if (window.holdCatalog) window.publishCatalog = publish;
+      else queueMicrotask(publish);
+    }
     if (path.includes("settings/observe/")) queueMicrotask(() => handlers.onItem(composerSettings));
     if (path.includes("workspace-plugins/observe")) queueMicrotask(() => handlers.onItem(workspaceInventory(req.workspace_id)));
     return () => streams.delete(key);
@@ -1262,6 +1267,24 @@ window.__E2E__ = {
         return result;
       });
       assert.deepEqual(stable, {connected:true, focused:true, mutations:0});
+      await row.press('Enter');
+      await action('filter-active').click();
+      const reminderDetail = catalog.locator('#rsi-reminder-detail');
+      assert(await reminderDetail.isVisible(), 'the active filter preserves the detail');
+      const textWrites = await reminderDetail.evaluate(el => {
+        const observer = new MutationObserver(() => {});
+        observer.observe(el, {subtree:true, characterData:true, childList:true});
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+        stream.handlers.onItem({kind:'page',index:1,sessions:[{position:{session_id:'other'},reminders:[
+          {executing:false,rule:{id:'more',active:true,prompt:'Other task',recurrence:{kind:'once'}}}
+        ]}]});
+        stream.handlers.onItem({kind:'complete',pages:2});
+        stream.handlers.onItem({kind:'complete',pages:1});
+        const writes = observer.takeRecords().length;
+        observer.disconnect();
+        return writes;
+      });
+      assert.equal(textWrites, 0, 'other pages leave the selected text alone');
       await action('filter-paused').click();
       await row.getByText('Paused review').waitFor();
       await action('filter-ended').click();
@@ -1272,8 +1295,25 @@ window.__E2E__ = {
       assert.equal(await row.count(), 1);
       await page.setViewportSize({width:390,height:844});
       await row.press('Enter');
-      const reminderDetail = catalog.locator('#rsi-reminder-detail');
       assert(await reminderDetail.getByRole('heading').evaluate(el => el === document.activeElement));
+      await action('delete-reminder').click();
+      await page.evaluate(() => {
+        window.holdCatalog = true;
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/scheduled-tasks-observe/4/stream'));
+        stream.handlers.onError(new Error('Disconnected in detail'));
+      });
+      assert(await reminderDetail.getByText('Disconnected in detail').isVisible());
+      const reconnect = action('retry-schedules');
+      assert(await reconnect.isVisible());
+      assert(await action('confirm-delete-reminder').isDisabled());
+      await reconnect.press('Enter');
+      assert(await reminderDetail.isVisible());
+      assert(await reminderDetail.getByRole('heading').evaluate(el => el === document.activeElement));
+      assert(await action('run-reminder').isDisabled());
+      assert(await action('delete-reminder').isDisabled());
+      assert(await action('confirm-delete-reminder').isHidden());
+      await page.evaluate(() => {window.holdCatalog = false; window.publishCatalog();});
+      assert(await action('run-reminder').isEnabled());
       await action('run-reminder').click();
       await reminderDetail.getByText(locale === 'en' ? 'Queued in the linked conversation.' : '已加入关联对话的队列。').waitFor();
       await action('delete-reminder').click();
@@ -1288,6 +1328,15 @@ window.__E2E__ = {
       await searchReminders.fill('');
       await page.setViewportSize({width:1200,height:844});
       await row.filter({hasText:'Send the review notes'}).click();
+      await page.evaluate(() => {window.holdReminder = true;});
+      await action('run-reminder').click();
+      assert(await action('delete-reminder').isDisabled());
+      await row.filter({hasText:'Paused review'}).click();
+      assert(await action('delete-reminder').isEnabled(), 'another task is independent of a pending run');
+      await row.filter({hasText:'Send the review notes'}).click();
+      assert(await action('run-reminder').isDisabled());
+      await page.evaluate(() => window.releaseReminder());
+      await page.waitForFunction(() => !document.querySelector('[data-action="run-reminder"]').disabled);
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT, 'reminder-workspace-' + locale + '.png')});
       await action('delete-reminder').click();
       await action('confirm-delete-reminder').click();
@@ -1310,9 +1359,14 @@ window.__E2E__ = {
       await searchReminders.fill('');
       await action('filter-active').click();
       const suggested = catalog.locator('[data-template="brief"]');
+      const oldPreset = await suggested.elementHandle();
+      const oldNew = await action('new-reminder').elementHandle();
       await suggested.click();
       const seeded = await page.locator('textarea[name="prompt"]').inputValue();
       assert(seeded.includes(locale === 'en' ? 'Weekdays at 09:00' : '工作日 09:00'));
+      await oldPreset.evaluate(el => el.click());
+      await oldNew.evaluate(el => el.click());
+      assert.equal(await page.locator('textarea[name="prompt"]').inputValue(), seeded, 'retired actions cannot append to the draft');
       await page.locator('textarea[name="prompt"]').fill('');
       await left.getByRole('button', {name:remindersLabel, exact:true}).click();
       await action('close-schedules').click();

@@ -6,7 +6,7 @@ const suggestions: [string, WorkbenchIcon][] = [
   ["papers", "folder-open"], ["branches", "fork"], ["weather", "light"], ["workout", "presets"],
 ];
 
-export function schedulePresets(doc: Document, create: (prompt: string) => void) {
+export function schedulePresets(doc: Document, create: (prompt: string) => void, signal: AbortSignal) {
   const section = doc.createElement("section");
   section.className = "rsi-schedule-presets";
   const heading = doc.createElement("h2");
@@ -31,7 +31,8 @@ export function schedulePresets(doc: Document, create: (prompt: string) => void)
     button.setAttribute("aria-label", label.textContent);
     button.setAttribute("aria-describedby", description.id + " " + when.id);
     button.append(icon(doc, glyph), copy);
-    button.onclick = () => create(t("schedule.templatePrompt", {task: t(key + ".task"), when: t(key + ".when")}));
+    button.addEventListener("click", () =>
+      create(t("schedule.templatePrompt", {task: t(key + ".task"), when: t(key + ".when")})), {signal});
     const row = doc.createElement("li");
     row.append(button);
     list.append(row);

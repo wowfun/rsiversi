@@ -750,12 +750,18 @@ file. Closing the pane or switching sessions releases its reads and preview.
 before the first Session is created. On compact screens the workspace header opens
 the navigation drawer in place. Closing the drawer restores its toggle and keeps
 the current filter and search. One caller-scoped catalog subscription
-publishes changed pages together on completion and closes when the user leaves. Updating another page keeps existing row elements and keyboard focus.
+publishes changed pages together on completion and closes when the user leaves.
+Unrelated page updates and reselecting the current filter keep the selected
+reminder, text and keyboard focus intact.
 The list starts with active rules. Users can switch to paused, ended or all
 rules and search their prompts. Rows show the cadence, delivery state and next
 scheduled time in the reader’s labeled time zone. Calendar rows retain their cron expression and IANA time zone.
 Selecting a row exposes its linked conversation, Run now and confirmed Delete.
-Only a current catalog enables mutations. A failed observation offers Retry.
+A disconnected catalog keeps its last published rows and detail through Retry.
+The visible pane shows connection status and Retry, including on narrow screens.
+A retry dismisses any pending delete confirmation. Only a current catalog enables
+mutations. While a request is pending, only that reminder's mutations are
+disabled. Leaving the workspace retires its controls.
 New reminder opens the workspace’s blank conversation and appends to its existing draft so the user can describe the reminder.
 When the active or all list is empty, suggested reminders prefill the same draft with the selected task and cadence. Search and status-specific empty results keep the filters in view. Closing the workspace restores focus to its visible launcher or the composer.
 
