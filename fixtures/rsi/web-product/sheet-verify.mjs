@@ -176,10 +176,11 @@ async function exercise(engine, name, locale) {
     await grid.press('ArrowDown');
     assert.deepEqual(parserRequests, ['xls', 'delimited']);
     await page.screenshot({path:join(directory,'desktop.png')});
+    assert.equal(await grid.getAttribute('aria-activedescendant'), 'A2');
     await page.setViewportSize({width:390,height:844});
-    await page.locator('#rsi-inspector').waitFor({state:'hidden'});
-    await chooseConversationAction(page, '[data-dock-tab="files"]');
-    await open('orders.csv');
+    assert.equal(await grid.getAttribute('aria-activedescendant'), 'A2');
+    assert(await grid.evaluate(el => el === document.activeElement));
+    await grid.press('Control+Home');
     await grid.press('End');
     await frame.locator('#L1').waitFor();
     const mobile = await grid.evaluate(async el => {
@@ -237,8 +238,8 @@ async function exercise(engine, name, locale) {
     assert.equal(await grid.count(), 0);
     assert.equal(service.provider.requests.length, 1);
     assert.deepEqual(errors, []);
-    assert.deepEqual(parserRequests, ['xls', 'delimited', 'delimited']);
-    assert.equal(policies.length, 2);
+    assert.deepEqual(parserRequests, ['xls', 'delimited']);
+    assert.equal(policies.length, 1);
     for (const policy of policies) {
       assert.match(policy, /worker-src blob:/);
       assert.match(policy, /connect-src 'none'/);

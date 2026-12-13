@@ -3,7 +3,7 @@
 import json
 
 
-def verify(script, click, chord, until, screenshot, report, resize, open_terminal, key):
+def verify(script, click, chord, until, screenshot, report, resize, key):
     views = []
     original = script('return [outerWidth, outerHeight]')
 
@@ -34,8 +34,7 @@ def verify(script, click, chord, until, screenshot, report, resize, open_termina
         for view in views[-4:]:
             width = view['width']
             resize(width, view['height'])
-            if script("return document.querySelector('#rsi-inspector').hidden"):
-                assert open_terminal() == key
+            assert script("return window.fixtureScreen === document.querySelector('.rsi-terminal-view')")
             def measure():
                 return script("""
                 const pane = document.querySelector('.rsi-terminal-pane');
@@ -85,7 +84,7 @@ def verify(script, click, chord, until, screenshot, report, resize, open_termina
             if width >= 768:
                 layout.extend(['float', 'fullscreen'])
             assert terminal['layout'] == layout, view
-            assert terminal['actions'] == 2 and terminal['target'] >= (40 if width <= 767 else 24), view
+            assert terminal['actions'] == 2 and terminal['target'] >= (44 if width <= 767 else 24), view
             assert terminal['overflow'] <= 1 and not terminal['clipped'] and terminal['noNotice'], view
         assert script('return document.querySelector(".rsi-terminal-tab.is-active").dataset.terminalTab') == key
     resize(*original)

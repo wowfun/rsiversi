@@ -120,8 +120,8 @@ try {
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
   assert.equal(dormantFrames,0);
   await page.setViewportSize({width:390,height:844});
-  await page.locator('#rsi-inspector').waitFor({state:'hidden'});
-  await chooseConversationAction(page, '[data-dock-tab="files"]');
+  await nav.waitFor();
+  assert.equal(documentReads - beforeClose,1);
   await nav.getByRole('button', {name:htmlName, exact:true}).click();
   const title = viewer.getByRole('heading',{name:'Review complete'});
   await title.waitFor();

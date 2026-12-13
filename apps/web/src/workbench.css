@@ -661,7 +661,7 @@ pre,
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: var(--rsi-surface);
+  background: var(--rsi-bg);
   border-left: 1px solid var(--rsi-border);
   overflow-y: auto;
 }
@@ -929,22 +929,26 @@ pre,
 .rsi-file-list :is(button, summary):focus-visible,
 .rsi-file-layout input:focus-visible { outline-offset: -2px; }
 .rsi-dock-body p:empty { display: none; }
-.rsi-dock-body:has(> .rsi-file-preview) { min-height: 0; overflow: hidden; }
+.rsi-dock-body:has(> .rsi-file-preview, > .rsi-terminal-pane) { padding: 0; min-height: 0; }
+.rsi-dock-body:has(> .rsi-file-preview) { overflow: hidden; }
 .rsi-file-preview { display: flex; flex-direction: column; height: 100%; container-type: inline-size; }
-.rsi-file-preview > header { display: flex; align-items: center; gap: 2px; margin-bottom: 6px; }
+.rsi-file-preview > header { display: flex; align-items: center; gap: 2px; padding: 4px 6px 4px 12px; }
+.rsi-file-preview > p, .rsi-file-viewer > p { padding-inline: 12px; }
 .rsi-file-preview > header > strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsi-file-preview > header > .rsi-open-in-split { flex: none; }
-.rsi-file-preview > header > button:is(:hover, [aria-expanded="true"]) { background: var(--rsi-surface-muted); }
+.rsi-file-preview .rsi-open-in-split > button { background: transparent; }
+.rsi-file-preview > header > button:is(:hover, [aria-expanded="true"]),
+.rsi-file-preview .rsi-open-in-split > button:is(:hover, [aria-expanded="true"]) { background: var(--rsi-surface-muted); }
 @container (width < 264px) {
   .rsi-file-preview > header { flex-wrap: wrap; }
   .rsi-file-preview > header > strong { flex-basis: 100%; }
 }
 .rsi-file-layout { position: relative; display: flex; min-height: 0; flex: 1; }
-.rsi-file-layout > nav { flex: 1; min-width: 0; overflow: auto; }
+.rsi-file-layout > nav { flex: 1; min-width: 0; overflow: auto; padding: 8px; }
 .rsi-file-layout input[type="search"] { width: 100%; margin-block-end: 6px; box-sizing: border-box; }
 .rsi-file-layout [aria-current="true"] { background: var(--rsi-surface-muted); font-weight: 600; }
 .rsi-file-viewer { min-width: 0; flex: 1; overflow: auto; }
-.rsi-file-viewer iframe { display: block; width: 100%; height: 100%; border: 1px solid var(--rsi-border); border-radius: 4px; }
+.rsi-file-viewer iframe { display: block; width: 100%; height: 100%; border: 0; }
 .rsi-file-viewer[hidden],
 .rsi-file-viewer iframe[hidden],
 .rsi-file-layout > nav[hidden] {
@@ -961,7 +965,6 @@ pre,
     .is-browsing:has(.rsi-file-viewer:not([hidden])) nav {
       flex: 0 0 min(260px, calc(100% - 336px));
       margin: 8px;
-      padding: 8px;
       border-radius: 8px;
       background: var(--rsi-surface);
       box-shadow: 0 1px 6px #0002, inset 0 0 0 var(--rsi-hairline-width) var(--rsi-border);
@@ -1028,17 +1031,6 @@ pre,
     border-left: 0;
   }
   .rsi-dock-header :is([data-dock-action="float"], [data-dock-action="fullscreen"]) { display: none; }
-}
-
-.rsi-terminal-form {
-  display: flex;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.rsi-terminal-form .rsi-input {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 .rsi-leaf-toggle {
@@ -1974,7 +1966,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-attachments:empty, .rsi-upload-status:empty { display: none; }
 .rsi-upload-status { color: var(--rsi-text-muted); }
-.rsi-composer-input::placeholder { color: var(--rsi-text-muted); opacity: 1; }
+.rsi-composer-input::placeholder,
+.rsi-terminal-form input::placeholder,
+.rsi-shortcut-search input::placeholder { color: var(--rsi-text-muted); opacity: 1; }
 .rsi-composer-icon {
   display: inline-grid;
   place-items: center;
@@ -2319,15 +2313,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   position: relative;
   display: flex;
   flex: 1 1 auto;
-  min-height: 220px;
+  min-height: calc(1.35 * var(--rsi-terminal-font-size) + 16px);
   padding: 8px;
-  background: var(--rsi-bg);
-  color: var(--rsi-text);
-  border: 1px solid var(--rsi-border);
-  border-radius: 8px;
 }
 .rsi-terminal-viewport:has(:focus-visible) {
-  box-shadow: 0 0 0 2px var(--rsi-accent);
+  box-shadow: inset 0 0 0 2px var(--rsi-accent);
 }
 .rsi-terminal-view, .rsi-term-probe {
   font-family: var(--rsi-terminal-font);
@@ -2355,15 +2345,19 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-terminal-pane {
   display: flex;
   flex-direction: column;
-  gap: 8px;
   height: 100%;
-  min-height: 0;
+}
+.rsi-terminal-form, .rsi-terminal-meta, .rsi-terminal-tabbar {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+}
+.rsi-terminal-form .rsi-input {
+  flex: 1;
+  min-width: 0;
 }
 .rsi-terminal-tabbar {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
   flex-wrap: wrap;
 }
 .rsi-terminal-tabs {
@@ -2372,21 +2366,18 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 4px;
   overflow-x: auto;
   min-width: 0;
-  flex: 1 1 144px;
+  flex: 1 1 138px;
 }
 .rsi-terminal-tabs:empty { display: none; }
 .rsi-terminal-tab {
   display: inline-flex;
   flex: none;
   align-items: center;
-  padding: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--rsi-border);
+  border-radius: 6px;
   max-width: min(224px, 100%);
 }
 .rsi-terminal-tab.is-active {
   background: var(--rsi-surface-muted);
-  border-color: var(--rsi-accent);
 }
 .rsi-terminal-tab-btn, .rsi-terminal-tab-icon {
   border: 0;
@@ -2410,6 +2401,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   place-items: center;
   color: var(--rsi-text-muted);
 }
+.rsi-terminal-tab :focus-visible { outline-offset: -2px; }
 .rsi-terminal-tab-icon:hover { background: var(--rsi-hover-bg); color: var(--rsi-text); }
 .rsi-terminal-tab-icon .rsi-icon { width: 14px; height: 14px; }
 .rsi-terminal-rename-input { width: 144px; }
@@ -2418,37 +2410,30 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   align-items: center;
   gap: 4px;
 }
-.rsi-terminal-shell-select { max-width: 140px; }
+.rsi-terminal-shell-select { max-width: 120px; padding: 4px 6px; }
+.rsi-terminal-new { padding: 4px; min-width: 32px; min-height: 32px; }
 @media (pointer: coarse), (max-width: 767px) {
-  .rsi-terminal-tab-btn, .rsi-terminal-tab-icon, .rsi-terminal-new {
-    min-width: 40px;
-    height: 40px;
+  .rsi-terminal-pane :is(input, select, button) {
+    min-width: 44px;
+    min-height: 44px;
   }
+  .rsi-terminal-pane .rsi-terminal-shell-select { max-width: 108px; }
+  .rsi-terminal-form input { font-size: 16px; }
 }
 .rsi-terminal-meta {
-  display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
   font-size: 0.78rem;
+  padding-block: 0;
 }
 .rsi-terminal-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 2px 6px;
+  border-radius: 4px;
   background: var(--rsi-surface-muted);
-  border: 1px solid var(--rsi-border);
   color: var(--rsi-text-muted);
 }
-.rsi-terminal-badge.is-warning {
-  color: var(--rsi-warning, #d29922);
-  border-color: var(--rsi-warning, #d29922);
-}
-.rsi-terminal-badge.is-confined {
-  color: var(--rsi-success);
-  border-color: var(--rsi-success);
-}
+.rsi-terminal-badge.is-warning { color: var(--rsi-danger); }
+.rsi-terminal-badge.is-confined { color: var(--rsi-success); background: var(--rsi-add-bg); }
 .rsi-terminal-authority {
   color: var(--rsi-text-muted);
   margin-inline-start: auto;
@@ -2456,7 +2441,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-terminal-notice {
   padding: 6px 10px;
   border-radius: 6px;
-  border: 1px solid var(--rsi-warning, #d29922);
+  border: 1px solid var(--rsi-border);
   background: var(--rsi-surface-muted);
   font-size: 0.84rem;
 }
@@ -3538,7 +3523,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   line-height: 18px;
 }
 .rsi-shortcut-search input::-webkit-search-cancel-button { -webkit-appearance: none; }
-.rsi-shortcut-search input::placeholder { color: var(--rsi-text-muted); opacity: 1; }
 .rsi-shortcut-clear {
   box-sizing: border-box;
   display: inline-flex;

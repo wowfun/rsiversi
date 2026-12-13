@@ -307,7 +307,8 @@ as specified by [document persistence](../../../apps/web/docs/persistence.md).
 `--dock --terminals` also exercises the inspector split, separator keyboard
 controls, floating header drag, docking and fullscreen on the same terminal.
 XTest supplies native pointer input on the ancestry-verified private Xvfb
-display. WebDriver checks trusted events, measured bounds, the fitted row
+display. WebDriver waits for trusted pointer release before measuring the
+final position. It checks the down/up sequence, bounds, fitted row
 count, terminal node and tab identity, and retained input authority.
 The fixture writes `dock.json` and screenshots separately from Chromium
 comparisons. A missing control or failed gesture fails this scenario.
@@ -315,8 +316,8 @@ In light and dark themes, `workbench-geometry.json` records the Settings
 and terminal panes at 1440×900, 1024×768, 767×900 and 390×844. The native
 window must reach each requested width, keep Settings and terminal actions
 inside the viewport, fit whole VT100 rows with less than one row unused
-and retain the same live shell. The rename and close buttons keep a
-40 px touch target at drawer widths. Below 768 pixels the inspector fills
+and retain the same mounted terminal and live shell. The rename and
+close buttons keep a 44 px touch target at drawer widths. Below 768 pixels the inspector fills
 the viewport, shows all four built-in tabs and omits the desktop-only
 layout toggles. Split is available from 560 pixels of panel content.
 Switching to a drawer width closes the inspector and requires reopening

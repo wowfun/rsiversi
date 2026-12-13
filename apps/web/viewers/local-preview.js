@@ -285,7 +285,6 @@ function mountCode(text, name, strings) {
   const lang = langFromName(name);
   const shell = node("div", "preview-shell");
   const bar = node("div", "preview-bar");
-  const langLabel = node("span", "meta-pill", lang.toUpperCase());
   let wrapped = false;
   const stage = node("div", "preview-stage code-wrap");
   const pre = node("pre", "code-pre");
@@ -337,7 +336,8 @@ function mountCode(text, name, strings) {
     pre.classList.toggle("is-wrapped", wrapped);
   }, wrapped);
 
-  bar.append(langLabel, node("span", "spacer"), wrapBtn);
+  if (lang !== "text") bar.append(node("span", "meta-pill", lang.toUpperCase()));
+  bar.append(node("span", "spacer"), wrapBtn);
   stage.append(pre);
   shell.append(bar, stage);
   document.body.replaceChildren(shell);

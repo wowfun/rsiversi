@@ -97,9 +97,6 @@ for (const [name, engine] of (liveFile ? [['chromium', chromium]] : [['chromium'
 
     await page.screenshot({ path: join(report, 'diff.png') });
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.locator('#rsi-inspector').waitFor({state:'hidden'});
-    await page.locator('[data-action="conversation-actions"]').click();
-    await page.locator('button[data-dock-tab="review"]').click();
     await page.locator('.rsi-diff-add').filter({hasText:'after · 界'}).waitFor();
     await page.screenshot({ path: join(report, 'diff-narrow.png') });
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

@@ -1177,8 +1177,7 @@ export function mountWorkbenchApp(
     const open = dockState.isCompactViewport && (dockState.leftOpen || (panelArea.hidden && dockState.rightOpen));
     if (drawerScrim.hidden === !open) return;
     drawerScrim.hidden = !open;
-    bottom.element.inert = open;
-    panelArea.inert = open;
+    mainArea.inert = panelArea.inert = bottom.element.inert = open;
   };
 
   const toggleNavigation = () => {

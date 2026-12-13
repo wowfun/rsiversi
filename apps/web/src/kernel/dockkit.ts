@@ -359,8 +359,6 @@ export function createDockStore(initialViewportWidth = 1440) {
           floatMode: isCompact ? false : s.floatMode,
           secondaryTab: isCompact ? null : s.secondaryTab,
           leftOpen: !isCompact && !isNarrow ? wideLeftPref : false,
-          rightOpen: isCompact ? false : s.rightOpen,
-          rightAutoOpenedByPlugin: isCompact ? false : s.rightAutoOpenedByPlugin,
         };
       }),
   };

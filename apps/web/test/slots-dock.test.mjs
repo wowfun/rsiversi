@@ -29,7 +29,9 @@ test("Peer RightDockTab ordering, 24-char truncation, and manual vs auto-open un
   assert.equal("leftWidthPx" in compactDock.store.getSnapshot(), false);
   assert.equal("rightWidthPx" in compactDock.store.getSnapshot(), false);
 
+  compactDock.syncViewportWidth(1024);
   compactDock.autoOpenPluginTab("pkg.alpha:surface");
+  compactDock.syncViewportWidth(390);
   assert.equal(compactDock.store.getSnapshot().rightOpen, true);
   assert.equal(compactDock.store.getSnapshot().rightAutoOpenedByPlugin, true);
   compactDock.reconcilePluginTabs(new Set());
@@ -185,18 +187,20 @@ test("computeColumns and dock breakpoints enforce 1024px auto-collapse rail and 
   assert.equal(dock.store.getSnapshot().leftOpen, false);
   assert.equal(dock.store.getSnapshot().narrowExpanded, false);
 
-  // 769 stays rail; 767 switches to compact drawer and closes right dock
+  // The current inspector becomes the drawer at compact widths.
   dock.syncViewportWidth(769);
   assert.equal(dock.store.getSnapshot().isNarrowViewport, true);
   assert.equal(dock.store.getSnapshot().isCompactViewport, false);
   dock.syncViewportWidth(767);
   assert.equal(dock.store.getSnapshot().isCompactViewport, true);
   assert.equal(dock.store.getSnapshot().leftOpen, false);
-  assert.equal(dock.store.getSnapshot().rightOpen, false);
+  assert.equal(dock.store.getSnapshot().rightOpen, true);
+  assert.ok(rightDockTabEquals(dock.store.getSnapshot().rightTab, DEFAULT_RIGHT_DOCK_TAB));
 
   // 390 opens drawer on toggleLeft and closes on closeCompactDrawers
   dock.syncViewportWidth(390);
   dock.toggleLeft();
+  assert.equal(dock.store.getSnapshot().rightOpen, false);
   assert.equal(dock.store.getSnapshot().leftOpen, true);
   dock.closeCompactDrawers();
   assert.equal(dock.store.getSnapshot().leftOpen, false);

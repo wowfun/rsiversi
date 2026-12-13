@@ -5,7 +5,7 @@ With the [shared paired-publication supervisor](../web-product/README.md),
 uses the real CLI HTTPS service, a deterministic model provider and Chromium / Firefox.
 It submits from the workbench composer, edits one file in a dirty Git
 worktree, reads the most recently accepted interval for the resulting conversation,
-opens the exact diff and checks a narrow viewport. UI reads cause no model calls.
+opens the exact diff and checks that it stays open at a narrow viewport. UI reads cause no model calls.
 Git and browser dependencies are explicit; all state is private temporary fixture data.
 The shared surface renderer also has a native PTY integration test and the desktop
 product fixture's `--workspace-review` scenario exercises its real WebKit bridge.

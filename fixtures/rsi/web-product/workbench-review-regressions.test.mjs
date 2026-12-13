@@ -738,11 +738,14 @@ const mockMux = {
     }
     if (path.includes("session/terminal-shells/1/read")) {
       return {target:req.target, body:{location:{kind:"local"},sandbox:"workspace-write",program:"bash",arguments:[],
-        cwd:"/workspace",shells:[{id:"bash",label:"Bash",program:"bash",arguments:[],is_default:true}],bindings:[]}};
+        cwd:"/workspace",shells:[
+          {id:"bash",label:"Bash",program:"bash",arguments:[],is_default:true},
+          {id:"zsh",label:"Zsh",program:"zsh",arguments:[],is_default:false},
+        ],bindings:[]}};
     }
     if (path.includes("session/terminal/4/mutation") && req.input.type === "create") {
       const terminal = {id:req.input.key, size:req.input.size, phase:{state:"running"}, controller:"view-a",
-        controller_epoch:1, sandbox:"workspace-write"};
+        controller_epoch:1, sandbox:"danger-full-access"};
       return {target:req.target, body:{type:"attached", value:{terminal, id:"view-a", stream_epoch:1}}};
     }
     return {};
@@ -2177,6 +2180,9 @@ window.__E2E__ = {
     }
     const viewport = page.viewportSize();
     await page.setViewportSize({width:390, height:844});
+    assert.equal(await diffRow.last().getAttribute("data-ln"),"10000");
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(call=>call.req?.operation === "diff").length), drawing.diffReads);
+    await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
     await page.locator("#rsi-inspector").waitFor({state:"hidden"});
     await page.locator('[data-action="conversation-actions"]').click();
     await page.locator('[data-dock-tab="review"]').click();
@@ -2319,8 +2325,36 @@ window.__E2E__ = {
       const colors = await page.locator(".rsi-term-row:nth-child(2) > span").evaluateAll(spans =>
         spans.map(el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]));
       assert.equal(colors.length, 16);
+      const warning = page.locator('[data-sandbox-mode="danger-full-access"]');
+      const badge = await warning.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.color, style.backgroundColor];
+      });
+      assert(colorContrast(...badge) >= 4.5, badge.join(" on "));
       for (const pair of colors) assert(colorContrast(...pair) >= 4.5, pair.join(" on "));
     }
+    const terminalPane = page.locator(".rsi-terminal-pane");
+    await terminalPane.locator("select").waitFor();
+    const beforeTerminalResize = page.viewportSize();
+    await command.focus();
+    for (const width of [390,320]) {
+      await page.setViewportSize({width,height:360});
+      const layout = await terminalPane.evaluate(pane => {
+        const controls = [...pane.querySelectorAll("button, select, input")].filter(el => el.offsetWidth);
+        return {
+          small:controls.filter(el => el.offsetWidth < 44 || el.offsetHeight < 44).map(el => el.className),
+          overflow:pane.scrollWidth - pane.clientWidth,
+          rows:pane.querySelector(".rsi-terminal-view").clientHeight,
+          bottom:pane.querySelector("form").getBoundingClientRect().bottom,
+        };
+      });
+      assert.deepEqual(layout.small,[]);
+      assert.equal(layout.overflow,0);
+      assert(layout.rows >= 18 && layout.bottom <= 360, JSON.stringify(layout));
+    }
+    await page.setViewportSize(beforeTerminalResize);
+    assert.equal(await command.inputValue(),'echo unfinished');
+    assert(await command.evaluate(input => document.activeElement === input));
     await page.locator('[data-action="new-terminal-tab"]').click();
     const terminalTabs = page.locator(".rsi-terminal-tab-btn");
     await terminalTabs.nth(1).waitFor();
@@ -2399,6 +2433,12 @@ window.__E2E__ = {
     assert.equal(await frame.locator('pre').textContent(), '<strong>Workspace 文本</strong>');
     assert.equal(await frame.locator('strong').count(), 0);
     assert.equal(await preview.locator('iframe').evaluate(f => f.contentDocument), null);
+    const viewerInset = await preview.locator("iframe").evaluate(frame => {
+      const dock = frame.closest(".rsi-dock-body").getBoundingClientRect();
+      const rect = frame.getBoundingClientRect();
+      return [rect.left - dock.left, dock.right - rect.right, dock.bottom - rect.bottom].map(Math.round);
+    });
+    assert.deepEqual(viewerInset,[0,0,0]);
     const navigator = preview.getByRole('navigation');
     const toggleFiles = preview.getByRole('button', {name: locale === 'en' ? 'File navigator' : '文件导航'});
     const closeFile = preview.getByRole('button', {name: locale === 'en' ? 'Close file preview' : '关闭文件预览'});
@@ -3072,6 +3112,11 @@ window.__E2E__ = {
     const choose = page.locator('[data-action="choose-workspace"]');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    const inspector = page.locator('#rsi-inspector');
+    const dismiss = inspector.getByRole('button', {name: locale === 'en' ? 'Close' : '关闭', exact:true});
+    await dismiss.waitFor();
+    assert(await choose.evaluate(el => Boolean(el.closest('[inert]'))));
+    await dismiss.press('Enter');
     const tools = page.getByRole('button', {name: locale === 'en' ? 'Workspace tools' : '工作区工具', exact:true});
     await tools.waitFor({timeout:3000});
     const header = page.locator('.rsi-topbar');
@@ -3087,9 +3132,8 @@ window.__E2E__ = {
     assert.equal(await tools.evaluate(el => el === document.activeElement), true);
     await tools.click();
     await filesTool.click();
-    const inspector = page.locator('#rsi-inspector');
     await inspector.waitFor();
-    const dismiss = inspector.getByRole('button', {name: locale === 'en' ? 'Close' : '关闭', exact:true});
+    assert(await tools.evaluate(el => Boolean(el.closest('[inert]'))));
     assert.equal(await dismiss.evaluate(el => el === document.activeElement), true);
     await dismiss.press('Enter');
     await inspector.waitFor({state:'hidden'});

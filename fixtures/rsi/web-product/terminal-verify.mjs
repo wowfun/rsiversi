@@ -7,6 +7,7 @@ import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-c
 import { startService, waitUntil } from './service.mjs';
 import {
   chooseConversationAction,
+  colorContrast,
   connectWithDeviceReceipt,
   disconnectBrowser,
   isSessionSettled,
@@ -150,6 +151,22 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const submit = page.locator('.rsi-terminal-form button[type="submit"]');
     const output = page.locator('[data-testid="terminal-output"]');
     const rendered = marker => waitUntil(async () => (await output.textContent()).includes(marker), 'rendered terminal output');
+    terminal.contrast = {};
+    for (const colorScheme of ['dark','light']) {
+      await page.emulateMedia({colorScheme});
+      await page.locator('html[data-theme="' + colorScheme + '"]').waitFor();
+      const colors = await input.evaluate(el => {
+        const badges = [...el.closest('.rsi-terminal-pane').querySelectorAll('.rsi-terminal-badge:not([hidden])')];
+        return [
+          ...badges.map(badge => [getComputedStyle(badge).color, getComputedStyle(badge).backgroundColor]),
+          [getComputedStyle(el,'::placeholder').color, getComputedStyle(el).backgroundColor],
+        ];
+      });
+      assert.equal(colors.length,3);
+      const ratios = colors.map(pair => colorContrast(...pair));
+      assert(ratios.every(r => r >= 4.5),JSON.stringify({colors,ratios}));
+      terminal.contrast[colorScheme] = ratios;
+    }
     const windows = process.platform === 'win32';
     await input.fill(windows
       ? "$rsiFixture='isolated-'; Write-Output ($rsiFixture+'pty-ok')"

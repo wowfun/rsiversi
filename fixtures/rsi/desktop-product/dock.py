@@ -32,7 +32,7 @@ def verify(script, click, enter, chord, until, screenshot, workspace, report, se
     if resize_window:
         from workbench_geometry import verify as verify_geometry
         verify_layout(script, click, chord, until, screenshot, report)
-        verify_geometry(script, click, chord, until, screenshot, report, resize_window, open_terminal, key)
+        verify_geometry(script, click, chord, until, screenshot, report, resize_window, key)
     enter('input[name="terminal-command"]', 'echo "screen-$part"\ue007')
     until(lambda: screen_contains('screen-kept'))
     screenshot('terminal.png')
@@ -96,9 +96,10 @@ def verify_layout(script, click, chord, until, screenshot, report):
         return [screenX + rect.x + rect.width / 2, screenY + outerHeight - innerHeight + rect.y + rect.height / 2];
     """)
     drag(x, y, -40, 35)
+    events = until(lambda: script("return window.fixtureDrag.includes('pointerup') && window.fixtureDrag"))
+    assert events == ['pointerdown', 'pointerup'], events
     moved = bounds()
     assert abs(moved['x'] - before['x'] + 40) <= 2 and abs(moved['y'] - before['y'] - 35) <= 2, (before, moved)
-    assert script("return window.fixtureDrag") == ['pointerdown', 'pointerup']
     floating_rows = rows()
     screenshot('terminal-floating.png')
     click('[data-dock-action="float"]')

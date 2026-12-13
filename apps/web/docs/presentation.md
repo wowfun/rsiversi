@@ -77,7 +77,11 @@ The active file name, file actions, any available local launcher, navigator
 toggle and close action share a single toolbar. A long name shortens before
 the controls wrap. Icon buttons keep a localized name and tooltip. File
 controls and preview mode buttons keep 44 pixel touch targets. The
-preview's [HTML modes](renderers.md) open with Static Safe selected.
+document and terminal viewports extend to the edges of the inspector
+on the same background as the conversation. File browsing and the
+terminal grid keep their own content inset. The plain text preview
+keeps line numbers and wrapping without repeating the file type.
+The preview's [HTML modes](renderers.md) open with Static Safe selected.
 
 The right-dock `Browser` is independent of restricted Agent browser automation
 (`crates/rsi/browser`): it is disabled by default on Web (explicitly enableable via a
@@ -131,7 +135,8 @@ crossing 1024 or 768 pixels or opening the right inspector clears that override.
 Below 768 pixels (`SIDEBAR_DRAWER_BREAKPOINT = 768`) it opens over the
 conversation as a drawer. The navigation drawer keeps the 280-pixel expanded
 width where possible and leaves at least 48 pixels for dismissing it from the
-backdrop. Drawers, Settings and the shortcut dialog use the same theme-dependent
+backdrop. While either drawer covers the workbench, the conversation,
+main panel and bottom row are inert. Drawers, Settings and the shortcut dialog use the same theme-dependent
 dimming.
 New Session centers its icon and label in the expanded sidebar. Hover or
 keyboard focus shows its current shortcut. The rail keeps the named icon
@@ -170,8 +175,10 @@ The resizable inspector first opens at 45% of the frame width. It keeps its
 preferred pixel width across close and reopen in the same workbench. Resizing
 allows at least 300 pixels, caps the inspector at 70% of the frame and reserves
 400 pixels for the conversation when the inspector shares its row. Below
-768 pixels an open inspector fills the viewport automatically. Floating and
-manual fullscreen controls are omitted at that width. User
+768 pixels the open inspector fills the viewport. Crossing that
+breakpoint keeps the primary tab mounted, including any draft and its
+focus. Floating and split layouts end on entering the drawer. Floating
+and manual fullscreen controls are omitted at that width. User
 messages use a right-aligned bubble. The conversation and composer share a
 centered reading column. In Chat the text width follows 64% of the conversation
 pane, between 680 and 880 pixels when space permits. The composer keeps at
@@ -649,10 +656,15 @@ and RGB colors and explicit color pairs keep their requested values. The active 
 cells to the viewport on selection, takeover, font or container resize.
 The character probe and painted rows use the same line box. A read-only
 or settled tab preserves its Host grid and scrolls when space runs out.
-Its toolbar shows
-honest execution-target (`Local` vs `SSH`) and actual OS sandbox badges
+On touchscreens the tab actions, shell chooser and command controls
+offer at least 44 pixels in each dimension. The command hint and
+sandbox labels have at least 4.5 to 1 text contrast. The tab strip scrolls
+independently of the shell chooser. In a short window the grid shrinks
+before the command field leaves the pane. The toolbar shows
+execution-target (`Local` vs `SSH`) and actual OS sandbox badges
 (explicitly distinguishing unconfined current-user permissions from restricted
-`Bubblewrap` sandboxes), a `+` shell selector populated from
+`Bubblewrap` sandboxes), a
+`+` shell selector populated from
 `session/terminal-shells/1/read`, inline tab renaming (`1..=120` chars via
 `session/terminal/4/mutation` `rename`), read-only / **Take control**
 controller-epoch transfer, partial byte-prefix continuation, explicit
