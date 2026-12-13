@@ -1098,7 +1098,9 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   font: inherit;
   cursor: pointer;
 }
-.rsi-delivery:has(.rsi-delivery-card:hover) { background: var(--rsi-hover-bg); }
+@media (hover: hover) {
+  .rsi-delivery:has(.rsi-delivery-card:hover) { background: var(--rsi-hover-bg); }
+}
 .rsi-delivery-card > span {
   grid-row: 1 / span 2;
   display: grid;
@@ -1113,7 +1115,10 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
 .rsi-delivery-card bdi { font-size: 13px; font-weight: 500; line-height: 20px; }
 .rsi-delivery-card small { color: var(--rsi-text-muted); font-size: 11px; line-height: 16px; }
 .rsi-delivery .rsi-open-in-split > button { background: transparent; border: 1px solid var(--rsi-border-l2); }
-.rsi-delivery .rsi-open-in-split > button:is(:hover, [aria-expanded="true"]) { background: var(--rsi-hover-bg); }
+@media (hover: hover) {
+  .rsi-delivery .rsi-open-in-split > button:hover { background: var(--rsi-hover-bg); }
+}
+.rsi-delivery .rsi-open-in-split > button[aria-expanded="true"] { background: var(--rsi-hover-bg); }
 .rsi-delivery > [role="status"] { grid-column: 1 / -1; padding: 0 0 8px 10px; font-size: 12px; }
 .rsi-deliveries summary { padding-block: 10px; cursor: pointer; color: var(--rsi-accent); }
 @media (pointer: coarse), (max-width: 768px) {
@@ -4903,31 +4908,48 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   gap: 4px;
 }
 .rsi-turn-fold-toggle {
-  max-width: 100%;
-  text-align: start;
-  align-self: flex-start;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border: 1px solid var(--rsi-border);
-  border-radius: 999px;
-  background: var(--rsi-surface-muted);
+  padding: 0 0 7px;
+  border: none;
+  border-bottom: 1px solid var(--rsi-border-l2);
+  background: none;
   color: var(--rsi-text-muted);
   font: inherit;
-  font-size: 0.82rem;
+  font-size: var(--rsi-font-size);
+  line-height: calc(1em + 10px);
+  text-align: start;
   cursor: pointer;
 }
-.rsi-turn-fold-toggle::before {
+.rsi-turn-fold > .rsi-turn-fold-toggle {
+  margin-block-end: -4px;
+}
+.rsi-tool-fold > .rsi-turn-fold-toggle {
+  max-width: 100%;
+  padding-block: 4px;
+  border: 0;
+  font-size: .92em;
+}
+.rsi-turn-fold-toggle::after {
   content: "";
-  width: 5px;
-  height: 5px;
+  flex: none;
+  width: 6px;
+  height: 6px;
   border: solid currentColor;
   border-width: 0 1.25px 1.25px 0;
-  transform: rotate(-45deg);
-}
-.rsi-turn-fold-toggle[aria-expanded="true"]::before {
   transform: rotate(45deg);
+}
+.rsi-turn-fold-toggle[aria-expanded="true"]::after {
+  transform: rotate(225deg);
+}
+@media (hover: hover) {
+  .rsi-turn-fold-toggle:hover { color: var(--rsi-text); }
+}
+@media (pointer: coarse) {
+  .rsi-turn-fold-toggle { min-height: 44px; }
+  /* Extend the touch target into the preceding transcript gap. */
+  .rsi-turn-fold > .rsi-turn-fold-toggle { margin-block: -8px 0; padding-block-end: 4px; }
 }
 .rsi-turn-fold-toggle.is-error {
   border-color: var(--rsi-danger);

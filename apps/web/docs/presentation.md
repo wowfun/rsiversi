@@ -804,7 +804,8 @@ launch control identify their target file. The card shows the Host error
 on failure or uncertain acknowledgement. Dismissing the file group, changing
 sessions or removing the card retires its actions. All mounted controls
 share one catalog subscription. Expanding a group does not read its files
-or reload the catalog.
+or reload the catalog. Only pointers with hover capability highlight the
+preview on hover. Keyboard focus remains visible independently.
 
 Opening a card mounts the Files preview directly, reusing its initial frame and deferring the directory
 listing until the navigator opens. The declaration
@@ -1336,8 +1337,12 @@ each assistant reply visible. Final answer only folds intermediate replies
 with the completed work. A group appears only when it can disclose content.
 
 A settled Turn shows its outcome above the reply. The existing disclosure
-shows the result when steps can be expanded. A reply without hidden work
-uses a plain status line. Chat uses the recorded interval from acceptance
+shows the result when steps can be expanded. This underlined row spans
+the available width, retains its focus on expansion and gives touch users
+a target at least 44px high. Its trailing chevron reflects the disclosure
+state. When the outcome is known, the visible row names that outcome and
+the accessible name and tooltip include the step count. A reply without
+hidden work uses a plain status line. Chat uses the recorded interval from acceptance
 through normal completion, in whole elapsed seconds with a minimum of one
 second. Missing or reversed timestamps leave a completion label without an
 elapsed time. A stop, interruption, failure, blocked request or output limit

@@ -2396,9 +2396,10 @@ export function mountWorkbenchApp(
       const turn = item.kind === "turn-fold" ? item : undefined;
       const disclosureKey = turn?.turnKey ?? item.key;
       const result = turn?.turnId && rowOptions.ownHistory ? controller.turnResult(turn.turnId) : undefined;
+      const outcome = turnOutcome(result);
       const summary = item.kind === "tool-fold"
         ? t(item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count: item.count})
-        : stepSummary(item, turnOutcome(result));
+        : stepSummary(item, outcome);
       const el = existing ?? doc.createElement("div");
       if (!existing) {
         el.className = turn ? "rsi-turn-fold" : "rsi-tool-fold";
@@ -2409,6 +2410,7 @@ export function mountWorkbenchApp(
         btn.dataset.action = turn ? "toggle-turn-fold" : "toggle-subcalls";
         btn.dataset.turnKey = disclosureKey;
         btn.addEventListener("click", () => {
+          btn.focus({preventScroll: true});
           manualDisclosures.set(disclosureKey, btn.getAttribute("aria-expanded") !== "true");
           foldRevision += 1;
           renderTranscript(false, false, true);
@@ -2422,7 +2424,12 @@ export function mountWorkbenchApp(
       if (btn.getAttribute("aria-expanded") !== expandedStr) btn.setAttribute("aria-expanded", expandedStr);
       btn.classList.toggle("is-error", Boolean(turn?.hasError && result?.end?.status !== "completed"));
       btn.classList.toggle("is-streaming", Boolean(turn?.isStreaming));
-      if (btn.textContent !== summary) btn.textContent = summary;
+      const label = outcome ?? summary;
+      if (btn.textContent !== label) btn.textContent = label;
+      if (turn && btn.getAttribute("aria-label") !== summary) {
+        btn.setAttribute("aria-label", summary);
+        btn.setAttribute("title", summary);
+      }
 
       let preview = el.children[1];
       if (turn?.reasoningPreview && !item.expanded) {

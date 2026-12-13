@@ -1079,6 +1079,7 @@ window.__E2E__ = {
       await disclosure.waitFor();
       await toggle.tap();
       await disclosure.waitFor({state:'hidden'});
+      await checkTouchDeliveries(touchPage, locale);
       await checkAnswerActions(touchPage, locale, true);
       await checkPlugins(touchPage, locale, true);
       await touchPage.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
@@ -4622,6 +4623,56 @@ async function checkToolResults(page, locale) {
       window.__toolProbe?.remove();
       window.__E2E__.controller.store.setState(s => ({...s,...previous}));
     }, previous);
+  }
+}
+
+async function checkTouchDeliveries(page, locale) {
+  await page.evaluate(() => {
+    const {controller} = window.__E2E__;
+    const {entries,activeSessionRunning,viewMode} = controller.store.getSnapshot();
+    const original = controller.turnResult;
+    const turnId = 'touch-delivery';
+    controller.turnResult = turn => turn === turnId ? {admitted_ms:0,end:{status:'completed',at_ms:2200}}
+      : original.call(controller,turn);
+    window.__E2E__.restoreTouchDelivery = () => {
+      controller.turnResult = original;
+      controller.store.setState(s => ({...s,entries,activeSessionRunning,viewMode}));
+    };
+    controller.store.setState(s => ({...s,viewMode:'chat',activeSessionRunning:false,entries:[
+      {id:'touch-ask',turnId,role:'user',text:'The review file'},
+      {id:'touch-present',turnId,role:'tool',toolName:'present',text:'',
+        toolResult:{is_error:false,content:[],value:{presented:{version:1,files:[
+          {path_hex:new TextEncoder().encode('docs/review.md').toHex(),description:'Notes',length:1},
+        ]}}}},
+      {id:'touch-answer',turnId,role:'assistant',text:'Review available.'},
+    ]}));
+  });
+  try {
+    const card = page.locator('.rsi-delivery');
+    const target = page.locator('[data-action=toggle-turn-fold]');
+    await card.waitFor();
+    const bg = () => card.evaluate(el => getComputedStyle(el).backgroundColor);
+    const color = await bg();
+    await card.locator('.rsi-delivery-card').hover();
+    assert.equal(await bg(),color,'touch does not leave a highlighted file');
+    const {height,width} = await target.boundingBox();
+    assert(height>=44 && width>=(await card.boundingBox()).width-1, JSON.stringify({height,width}));
+    const name = await target.getAttribute('aria-label');
+    assert.match(name,locale==='en' ? /Completed in 2s · 1 step/ : /已完成.*2.* · 1 步/);
+    assert.equal(await target.getAttribute('title'),name);
+    assert.equal(await target.textContent(), name.split(' · ')[0]);
+    const expanded = await target.getAttribute('aria-expanded');
+    for (const open of [expanded==='false',expanded==='true']) {
+      await target.tap();
+      assert.equal(await target.getAttribute('aria-expanded'),String(open));
+      assert(await target.evaluate(el=>document.activeElement===el));
+    }
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'delivery-touch-'+locale+'.png')});
+  } finally {
+    await page.evaluate(() => {
+      window.__E2E__.restoreTouchDelivery();
+      delete window.__E2E__.restoreTouchDelivery;
+    });
   }
 }
 

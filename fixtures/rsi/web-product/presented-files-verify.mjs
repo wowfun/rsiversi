@@ -63,6 +63,15 @@ try {
   if (await group.getAttribute('aria-expanded') === 'false') await group.click();
   await page.locator('.rsi-session-item[data-session-id="' + sessionId + '"]').click();
   assert.deepEqual(await history(),declared);
+  const processRow = page.locator('[data-action="toggle-turn-fold"]');
+  const label = await processRow.getAttribute('aria-label');
+  assert.match(label, /^Completed in [0-9hms]+ · \d+ steps?$/);
+  assert.equal(await processRow.innerText(), label.split(' · ')[0]);
+  await processRow.press('Enter');
+  assert.equal(await processRow.getAttribute('aria-expanded'),'true');
+  await processRow.press('Space');
+  assert.equal(await processRow.getAttribute('aria-expanded'),'false');
+  assert(await processRow.evaluate(el=>el===document.activeElement));
   await cards.getByRole('button', {name:/Handoff notes/}).focus();
   await page.screenshot({path:join(report,'reopened-deliveries.png')});
   await cards.getByRole('button', {name:/Handoff notes/}).press('Enter');
