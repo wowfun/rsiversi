@@ -90,7 +90,7 @@ impl ContextBuilderIdentity {
 pub struct ContextInit<'a> {
     /// Full selected builder identity, including an outer composing implementation.
     pub identity: &'a ContextBuilderIdentity,
-    /// Validated immutable Session Header.
+    /// Validated immutable Session Header shared with the owning state.
     pub header: SessionHeader,
     /// Exact retention and model-request limits.
     pub limits: ContextLimits,
@@ -124,7 +124,9 @@ pub enum ContextPage<'a> {
 pub trait ModelContextBuilder: fmt::Debug + Send + Sync + 'static {
     /// Returns this instance's immutable semantic/configuration identity.
     fn identity(&self) -> &ContextBuilderIdentity;
-    /// Opens a cursor; performs no I/O, clock sampling, or external effects.
+    /// Opens a cursor without I/O, clock sampling, or external effects.
+    /// The cursor's budget covers the shared Header for its lifetime.
+    /// Wrappers delegating to an admitted cursor need only cover their own additions.
     fn open(&self, init: ContextInit<'_>) -> Result<Box<dyn ModelContextCursor>>;
 }
 
@@ -268,7 +270,6 @@ pub struct ModelContextState {
     header_fingerprint: String,
     limits: ContextLimits,
     budget: crate::ContextBudget,
-    _header_credit: crate::ContextCredit,
     cursor: Box<dyn ModelContextCursor>,
     pending: crate::tool_context::Pending,
     inherited_source: Option<rsi_agent_session_protocol::SessionId>,
@@ -329,8 +330,6 @@ impl ModelContextState {
         limits: ContextLimits,
         budget: crate::ContextBudget,
     ) -> Result<Self> {
-        // Owns the wrapper Header independently of the cursor; README defines the 3H opening peak.
-        let header_credit = budget.reserve(crate::budget::weight(&header)?)?;
         ContextLimits::new(limits.max_messages, limits.max_bytes)?;
         let identity = builder.identity().clone();
         let header_fingerprint = header
@@ -350,7 +349,6 @@ impl ModelContextState {
             header_fingerprint,
             limits,
             budget,
-            _header_credit: header_credit,
             cursor,
             pending: crate::tool_context::Pending::default(),
             inherited_source: None,
@@ -493,7 +491,6 @@ impl ModelContextState {
     /// Opens an independent state at the checkpoint while retaining this cursor.
     pub fn restored(&self, bytes: &[u8]) -> Result<Self> {
         let (cursor, pending) = self.checkpoint_cursor(bytes, |_| true)?;
-        let header_credit = self.budget.reserve(crate::budget::weight(&self.header)?)?;
         Ok(Self {
             builder: self.builder.clone(),
             identity: self.identity.clone(),
@@ -501,7 +498,6 @@ impl ModelContextState {
             header_fingerprint: self.header_fingerprint.clone(),
             limits: self.limits,
             budget: self.budget.clone(),
-            _header_credit: header_credit,
             cursor,
             pending,
             inherited_source: None,

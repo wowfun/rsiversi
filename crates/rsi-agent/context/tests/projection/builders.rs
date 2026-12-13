@@ -98,6 +98,35 @@ impl ModelContextCursor for WrongPosition {
 }
 
 #[test]
+fn opening_state_admits_the_shared_header_once_per_cursor() {
+    use rsi_agent_context::ContextBudget;
+
+    let header = header(&"system ".repeat(1024));
+    let bare = ContextBudget::default();
+    let fold = ContextFold::new(header.clone(), bare.clone()).unwrap();
+    let peak = (2 * crate::budget::weight(&header).unwrap()).max(bare.used());
+    let open = |budget: ContextBudget| {
+        ModelContextState::open(
+            Arc::new(DefaultContextBuilder::default()),
+            header.clone(),
+            ContextLimits::default(),
+            budget,
+        )
+    };
+
+    let short = ContextBudget::new(peak - 1).unwrap();
+    assert!(matches!(open(short.clone()), Err(ContextError::Capacity)));
+    assert_eq!(short.used(), 0);
+    let exact = ContextBudget::new(peak).unwrap();
+    let state = open(exact.clone()).unwrap();
+    assert_eq!(exact.used(), bare.used());
+    drop(state);
+    assert_eq!(exact.used(), 0);
+    drop(fold);
+    assert_eq!(bare.used(), 0);
+}
+
+#[test]
 fn restored_provider_position_must_match_the_envelope_before_replacing_state() {
     let provider = Arc::new(SelectedBuilder {
         identity: ContextBuilderIdentity::new("wrong.context", "1.0.0", "a".repeat(64)).unwrap(),
@@ -526,6 +555,10 @@ fn checkpoint_restore_needs_headroom_beyond_read_and_decode_and_preserves_old_st
         .unwrap();
     drop(checkpoint);
     let retained = budget.used();
+    let other = state.restored(&read).unwrap();
+    assert_eq!(budget.used(), retained + provider.budget.used());
+    drop(other);
+    assert_eq!(budget.used(), retained);
     let position = state.through_seq();
     let mut held = budget
         .reserve(budget.maximum() - retained - (restore_bytes - 1))

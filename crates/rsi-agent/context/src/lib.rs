@@ -332,7 +332,7 @@ impl ContextFold {
         semantic: compaction::SemanticState,
     ) -> Result<Self> {
         ContextLimits::new(limits.max_messages, limits.max_bytes)?;
-        // Cursor Header and derived instruction/message copy; README defines the separate wrapper charge.
+        // Admit the shared Header and room to assemble its system message.
         let header_weight = budget::weight(&header)?;
         let credit = budget.reserve(header_weight.checked_mul(2).ok_or(ContextError::Capacity)?)?;
         let (system_message, system_message_bytes) =

@@ -500,15 +500,17 @@ the operator owns that choice, and this accounted-weight policy is not an RSS li
 
 The current peak admission formulas use accounted retained fold weight `S`,
 encoded Fact weight `F`, options weight `O`, Header weight `H`, and checkpoint
-length `C`. Opening a bare fold reserves `2H`; the standard `ModelContextState`
-also holds its own Header copy, making the opening peak `3H`. Applying a Fact
+length `C`. Each cursor owns admission for the immutable Header shared with
+`ModelContextState`. A composing builder can delegate this to its inner
+cursor. Opening the default cursor reserves `2H` for the Header and system
+message, then adjusts to `S`. Opening therefore needs `max(2H, S)`. Applying a Fact
 temporarily raises the fold's credit to `3S + 8F`; a projection/request adds
 `4S + O` while retaining the fold,
 so it needs at least `5S + O` in an otherwise empty shared pool. Both expanded
 and pruned requests apply the target's image policy before retaining the
 exact final request weight. Restore reserves
 `3C` for decoding in addition to the still-owned read buffer, existing cursor
-and newly opened fold. Independent states each own their wrapper Header.
+and newly opened fold. Each simultaneous cursor retains its own credit.
 At the 64 MiB checkpoint bound, the read buffer and
 decode workspace alone need 256 MiB; simultaneous old/new cursor and Header
 credits reduce concurrency further. Capacity refusal leaves the prior cursor
