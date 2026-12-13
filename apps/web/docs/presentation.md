@@ -236,18 +236,27 @@ closed and follows renames without moving keyboard focus. Selecting a saved
 search result outside the loaded directory page supplies the title for both
 the heading and the current sidebar row.
 The conversation header shares the conversation background. Navigation,
-the title, active Jobs, More conversation actions and the Session panel
-toggle share the first row. The title can shorten to keep those controls
-reachable. The second row keeps Chat and Trajectory (对话 and 轨迹 in
+the title, active Jobs, the Session panel list, More conversation actions
+and the Workspace Inspector opener share the first row. The title can
+shorten to keep those controls reachable. The opener appears while the
+inspector is closed. It restores the selected tab just like the inspector
+shortcut. Restoring a tab does not start a new terminal or reset a review. The second row keeps Chat and Trajectory (对话 and 轨迹 in
 Chinese) visible beside any local Open in control. The two rows normally occupy 76 pixels
 including the bottom rule. On touch screens the navigation, action and
 panel buttons retain 44 pixel targets. Keyboard order follows the visible rows.
 More conversation actions groups Service extensions, the export formats
-and available inspector tabs, including plugin tabs. On Desktop both export formats stay disabled
+and available inspector tabs, including plugin tabs. Build the choices
+when the menu opens. On Desktop both export formats stay disabled
 while the single native chooser or save operation is pending, even if the
 menu reopens or the selected conversation changes. The first enabled action
 receives focus when the menu opens. Escape returns focus to the button. Opening
-an inspector moves focus inside it and closing it returns focus to the button.
+the inspector moves focus inside it. Closing it returns focus to the
+opener or to More when opened from the menu. Reselecting the active
+inspector tab keeps its contents and selection. The workbench remembers
+the Review layout for its lifetime and the visible diff page only until
+the loaded hunks change. Reopening Review without a loaded comparison
+requests it for the current Session. Refresh and new terminal actions
+remain explicit.
 
 Service extensions opens a dialog for the attached Session. It loads one
 catalog page on demand and lets the user select an extension, return to the

@@ -43,7 +43,7 @@ import { createGoalBar } from "./goal-bar.ts";
 import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
-import { renderReviewLines } from "./review-lines.ts";
+import { renderReviewLines, type ReviewView } from "./review-lines.ts";
 import { mountWorkspaceFiles, type WorkspaceFileSelection } from "./workspace-files.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
 import {
@@ -179,9 +179,7 @@ export function mountWorkbenchApp(
   const drawerScrim = doc.createElement("div");
   drawerScrim.className = "rsi-drawer-scrim";
   drawerScrim.hidden = true;
-  drawerScrim.addEventListener("click", () => {
-    dock.closeCompactDrawers();
-  });
+  drawerScrim.addEventListener("click", closeDrawer);
 
   const leftAside = doc.createElement("aside");
   leftAside.id = "rsi-navigation";
@@ -1389,16 +1387,36 @@ export function mountWorkbenchApp(
     (focused && leftAside.contains(focused) ? focused : findSidebarControl(leftAside, focused))?.focus({preventScroll:true});
   };
 
-  const toggleInspector = (tab?: RightDockTab) => {
-    dock.toggleRight(tab);
-    const launcher = topbar.querySelector<HTMLButtonElement>(".rsi-tools-trigger");
-    if (launcher) {
-      const next = dock.store.getSnapshot().rightOpen
-        ? rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')
-        : launcher;
-      next?.focus();
+  function activateInspectorTab(tab: RightDockTab, explicit: boolean) {
+    if (tab.kind !== "builtin") return;
+    if (tab.tab === "review") {
+      if (explicit || controller.store.getSnapshot().reviewStatus === "idle") void controller.loadDiffReview();
+    } else if (explicit && tab.tab === "terminal") {
+      const fitted = readPane?.fit?.();
+      void controller.openTerminal(fitted?.cols, fitted?.rows);
     }
-  };
+  }
+
+  let inspectorFromMenu = false;
+  function toggleInspector(tab?: RightDockTab) {
+    dock.toggleRight(tab);
+    const {rightOpen, rightTab} = dock.store.getSnapshot();
+    if (rightOpen) {
+      inspectorFromMenu = tab !== undefined;
+      rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')?.focus();
+      activateInspectorTab(rightTab, inspectorFromMenu);
+    } else {
+      const opener = inspectorFromMenu || tab
+        ? ".rsi-tools-trigger"
+        : '[data-action="open-inspector"], [data-action="workspace-tools"]';
+      topbar.querySelector<HTMLButtonElement>(opener)?.focus();
+    }
+  }
+
+  function closeDrawer() {
+    if (!rightAside.hidden) toggleInspector();
+    else dock.closeCompactDrawers();
+  }
 
   const selectViewTab = () => {
     const { viewMode } = controller.store.getSnapshot();
@@ -1584,7 +1602,14 @@ export function mountWorkbenchApp(
       identity.className = "rsi-conversation-identity";
       if (showNavigation) identity.append(navigationToggle(false));
       renderConversationTitle();
-      identity.append(conversationHeading, jobsButton, tools, sessionPanel.toggleButton);
+      identity.append(conversationHeading, jobsButton, sessionPanel.toggleButton, tools);
+      if (!dockState.rightOpen) {
+        const opener = iconButton("sidebar", t("nav.workspaceInspector"), () => toggleInspector());
+        opener.className = "rsi-btn-ghost";
+        opener.dataset.action = "open-inspector";
+        opener.setAttribute("aria-controls", rightAside.id);
+        identity.append(opener);
+      }
       topbar.append(identity);
       mainArea.setAttribute("aria-labelledby", conversationHeading.id);
       const modeGroup = tabList(doc);
@@ -1618,52 +1643,44 @@ export function mountWorkbenchApp(
       transcript.tabIndex = -1;
     }
 
-    if (state.activeSessionId) {
+    dockToggles.addEventListener("beforetoggle", event => {
+      if (event.newState !== "open") return;
+      if (!dockToggles.firstChild) buildChoices(dockToggles);
+      dockToggles.querySelector("[autofocus]")?.removeAttribute("autofocus");
+      dockToggles.querySelector("button:enabled")?.setAttribute("autofocus", "");
+    });
+    tools.popoverTargetElement = dockToggles;
+    topbar.append(dockToggles);
+  };
+
+  function buildChoices(dockToggles: HTMLElement) {
+    const { activeSessionId } = controller.store.getSnapshot();
+    const dockState = dock.store.getSnapshot();
+    if (activeSessionId) {
       for (const { button, label } of exportActions) {
         button.textContent = `${t("view.export")} (${label})`;
         dockToggles.appendChild(button);
       }
     }
 
-    for (const builtin of BUILTIN_RIGHT_DOCK_TABS) {
-      const tab: RightDockTab = { kind: "builtin", tab: builtin };
+    function addTab(tab: RightDockTab, title: string, pluginId?: string) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.dataset.dockTab = rightDockTabDatasetValue(tab);
-      btn.className =
-        dockState.rightOpen && rightDockTabEquals(dockState.rightTab, tab)
-          ? "rsi-btn is-active"
-          : "rsi-btn-ghost";
-      btn.textContent = t(`dock.${builtin}`);
-      btn.addEventListener("click", () => {
-        toggleInspector(tab);
-        const nowOpen = dock.store.getSnapshot().rightOpen;
-        if (!nowOpen) return;
-        if (builtin === "review") void controller.loadDiffReview();
-        else if (builtin === "terminal") {
-          const fitted = readPane?.tab === "terminal" ? readPane.fit?.() : undefined;
-          void controller.openTerminal(fitted?.cols, fitted?.rows);
-        }
-      });
-      dockToggles.appendChild(btn);
+      if (pluginId) btn.dataset.pluginId = pluginId;
+      btn.className = dockState.rightOpen && rightDockTabEquals(dockState.rightTab, tab)
+        ? "rsi-btn is-active"
+        : "rsi-btn-ghost";
+      btn.textContent = tab.kind === "builtin" ? title : truncateDockTabTitle(title);
+      if (tab.kind !== "builtin") btn.title = title;
+      btn.onclick = () => toggleInspector(tab);
+      dockToggles.append(btn);
     }
 
+    for (const tab of BUILTIN_RIGHT_DOCK_TABS) addTab({kind:"builtin", tab}, t(`dock.${tab}`));
     if (browserFeatureEnabled) {
-      for (const bt of dockState.browserTabs) {
-        const tab: RightDockTab = { kind: "browser", id: bt.id };
-        const btn = doc.createElement("button");
-        btn.type = "button";
-        btn.dataset.dockTab = rightDockTabDatasetValue(tab);
-        btn.className =
-          dockState.rightOpen && rightDockTabEquals(dockState.rightTab, tab)
-            ? "rsi-btn is-active"
-            : "rsi-btn-ghost";
-        btn.title = bt.target?.title ?? t("dock.browser");
-        btn.textContent = truncateDockTabTitle(btn.title, 24);
-        btn.addEventListener("click", () => {
-          toggleInspector(tab);
-        });
-        dockToggles.appendChild(btn);
+      for (const {id, target} of dockState.browserTabs) {
+        addTab({kind:"browser", id}, target?.title ?? t("dock.browser"));
       }
       const newBrowserBtn = doc.createElement("button");
       newBrowserBtn.type = "button";
@@ -1699,26 +1716,10 @@ export function mountWorkbenchApp(
     }
 
     for (const [key, item] of pluginTabs) {
-      const tab: RightDockTab = { kind: "plugin", key };
-      const rawTitle = (item.title ?? item.id).trim() || item.id;
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.dataset.dockTab = rightDockTabDatasetValue(tab);
-      btn.dataset.pluginId = item.pluginId;
-      btn.title = rawTitle;
-      btn.className =
-        dockState.rightOpen && rightDockTabEquals(dockState.rightTab, tab)
-          ? "rsi-btn is-active"
-          : "rsi-btn-ghost";
-      btn.textContent = truncateDockTabTitle(rawTitle, 24);
-      btn.addEventListener("click", () => {
-        toggleInspector(tab);
-      });
-      dockToggles.appendChild(btn);
+      addTab({kind:"plugin", key}, item.title?.trim() || item.id, item.pluginId);
     }
 
-    if (state.activeSessionId) {
-      const session = state.activeSessionId;
+    if (activeSessionId) {
       const services = doc.createElement("button");
       services.type = "button";
       services.dataset.action = "service-extensions";
@@ -1727,24 +1728,16 @@ export function mountWorkbenchApp(
       services.setAttribute("aria-haspopup", "dialog");
       services.onclick = () => {
         dockToggles.hidePopover();
-        extensions = openServiceExtensions(shell, controller.mux, session, () => {
+        extensions = openServiceExtensions(shell, controller.mux, activeSessionId, () => {
           extensions = undefined;
-          if (controller.store.getSnapshot().activeSessionId === session) {
+          if (controller.store.getSnapshot().activeSessionId === activeSessionId) {
             topbar.querySelector<HTMLButtonElement>(".rsi-tools-trigger")?.focus();
           }
         });
       };
       dockToggles.append(services);
     }
-
-    dockToggles.addEventListener("beforetoggle", event => {
-      if (event.newState !== "open") return;
-      dockToggles.querySelector("[autofocus]")?.removeAttribute("autofocus");
-      dockToggles.querySelector("button:enabled")?.setAttribute("autofocus", "");
-    });
-    tools.popoverTargetElement = dockToggles;
-    topbar.append(dockToggles);
-  };
+  }
 
   const renderSubmission = () => {
     const busy = controller.store.getSnapshot().activeSessionRunning;
@@ -2860,13 +2853,10 @@ export function mountWorkbenchApp(
       btn.textContent = truncateDockTabTitle(label);
       if (btn.textContent !== label) btn.setAttribute("aria-label", label);
       btn.addEventListener("click", event => {
+        if (isSelected) return;
         dock.selectRightTab(tab);
         if (event.detail === 0) doc.getElementById("rsi-inspector-selected")?.focus();
-        if (tab.kind === "builtin" && tab.tab === "review") void controller.loadDiffReview();
-        else if (tab.kind === "builtin" && tab.tab === "terminal") {
-          const fitted = readPane?.tab === "terminal" ? readPane.fit?.() : undefined;
-          void controller.openTerminal(fitted?.cols, fitted?.rows);
-        }
+        activateInspectorTab(tab, true);
       });
       strip.append(btn);
       if (tab.kind === "browser") {
@@ -2987,6 +2977,8 @@ export function mountWorkbenchApp(
     else button.removeAttribute("aria-description");
   }
 
+  let reviewView: ReviewView = {mode:"unified", page:1};
+
   function renderReviewResult(content: HTMLElement, state: WorkbenchModelState) {
     const review = state.reviewPage;
     if (state.reviewTurn) {
@@ -3031,7 +3023,7 @@ export function mountWorkbenchApp(
       empty.textContent = t(!review ? "review.none" : review.changed_files === 0 ? "review.empty" : "review.noHunks");
       content.appendChild(empty);
     } else if (state.reviewHunks.length) {
-      renderReviewLines(content, state.reviewHunks, state.reviewFile ?? undefined);
+      renderReviewLines(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined);
     }
   }
 
@@ -3304,6 +3296,7 @@ export function mountWorkbenchApp(
     const next = controller.store.getSnapshot();
     // Actions such as opening Review can publish a new state synchronously.
     observedModel = next;
+    if (next.reviewHunks !== prevModel.reviewHunks) reviewView = {mode:reviewView.mode, page:1};
     if (next.activeSessionId !== prevModel.activeSessionId) {
       fileTransfers.onSessionChange(next.activeSessionId);
     }
@@ -3824,7 +3817,7 @@ export function mountWorkbenchApp(
       allowInInput: true,
       handler: () => {
         if (historySearch) return historySearch.dismiss();
-        if (!drawerScrim.hidden) dock.closeCompactDrawers();
+        if (!drawerScrim.hidden) closeDrawer();
         else if (!panelArea.hidden) showConversation(true);
         else sessionPanel.dismissOverlay();
       },

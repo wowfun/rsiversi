@@ -1160,20 +1160,20 @@ button.rsi-job-heading[aria-expanded="true"]::after { transform: rotate(225deg);
   border: 0;
 }
 .rsi-topbar:has([data-action="workspace-tools"]) > button,
-.rsi-topbar .rsi-tools-trigger {
+.rsi-topbar :is(.rsi-tools-trigger, [data-action="open-inspector"]) {
   display: inline-grid;
   place-items: center;
   min-width: 44px;
   height: 32px;
   padding: 0;
 }
-.rsi-topbar .rsi-tools-trigger {
+.rsi-topbar :is(.rsi-tools-trigger, [data-action="open-inspector"]) {
   min-width: 28px;
   width: 28px;
   height: 28px;
   color: var(--rsi-text-muted);
 }
-.rsi-tools-trigger { margin-inline-start: auto; anchor-name: --workspace-tools; }
+.rsi-tools-trigger { anchor-name: --workspace-tools; }
 [data-action="workspace-tools"] .rsi-icon { transform: scaleX(-1); }
 :is(.rsi-inspector-choices, .rsi-panel-choices):not(:popover-open) { display: none; }
 :is(.rsi-inspector-choices, .rsi-panel-choices):popover-open {
@@ -4334,6 +4334,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-turn-totals > :first-child { color: var(--rsi-success); }
 .rsi-turn-totals > :last-child { color: var(--rsi-danger); }
 .rsi-session-panel-toggle {
+  margin-inline-start: auto;
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -4344,7 +4345,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   color: var(--rsi-text-muted);
 }
 .rsi-session-panel-toggle[aria-expanded="true"] { background: var(--rsi-hover-bg); color: var(--rsi-text); }
-.rsi-session-panel-toggle .rsi-icon {
+.rsi-topbar [data-action="open-inspector"] .rsi-icon {
   transform: scaleX(-1);
 }
 @media (pointer: coarse) {

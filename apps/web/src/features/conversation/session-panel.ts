@@ -177,7 +177,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const toggleBadge = doc.createElement("span");
   toggleBadge.className = "rsi-session-panel-badge";
   toggleBadge.hidden = true;
-  toggleButton.append(icon(doc, "sidebar"), toggleBadge);
+  toggleButton.append(icon(doc, "list"), toggleBadge);
 
   const panel = doc.createElement("aside");
   panel.id = "rsi-session-panel";

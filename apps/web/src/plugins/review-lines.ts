@@ -9,9 +9,11 @@ import type { ParsedDiffHunk, ParsedDiffLine } from "../models/review-diff.ts";
 const pageSize = 48;
 const rowCount = (hunk: ParsedDiffHunk) => Math.max(1, hunk.lines.length);
 
-export type DiffViewMode = "unified" | "split";
-
-let lastDiffViewMode: DiffViewMode = "unified";
+export interface ReviewView {
+  mode: "unified" | "split";
+  page: number;
+  pages?: number;
+}
 
 interface SplitDiffRow {
   readonly left: ParsedDiffLine | null;
@@ -42,16 +44,13 @@ export function pairSplitRows(lines: readonly ParsedDiffLine[], start: number, e
 export function renderReviewLines(
   container: HTMLElement,
   hunks: ParsedDiffHunk[],
+  view: ReviewView,
   filePath?: string,
-  initialMode: DiffViewMode = lastDiffViewMode,
 ): void {
   const doc = container.ownerDocument;
   const lang = languageFromPath(filePath);
   const body = doc.createElement("div");
-  const total = hunks.reduce((rows, hunk) => rows + rowCount(hunk), 0);
-  const pages = Math.ceil(total / pageSize);
-  let mode: DiffViewMode = initialMode;
-  let current = 1;
+  const pages = view.pages ??= Math.ceil(hunks.reduce((rows, hunk) => rows + rowCount(hunk), 0) / pageSize);
   let firstHunk = 0;
   let firstRow = 0;
 
@@ -70,11 +69,11 @@ export function renderReviewLines(
   container.append(toolbar);
 
   function syncModeButtons() {
-    unifiedBtn.className = mode === "unified" ? "rsi-btn is-active" : "rsi-btn-ghost";
-    splitBtn.className = mode === "split" ? "rsi-btn is-active" : "rsi-btn-ghost";
-    unifiedBtn.setAttribute("aria-pressed", String(mode === "unified"));
-    splitBtn.setAttribute("aria-pressed", String(mode === "split"));
-    body.dataset.diffView = mode;
+    unifiedBtn.className = view.mode === "unified" ? "rsi-btn is-active" : "rsi-btn-ghost";
+    splitBtn.className = view.mode === "split" ? "rsi-btn is-active" : "rsi-btn-ghost";
+    unifiedBtn.setAttribute("aria-pressed", String(view.mode === "unified"));
+    splitBtn.setAttribute("aria-pressed", String(view.mode === "split"));
+    body.dataset.diffView = view.mode;
   }
 
   function paint(page: number): void {
@@ -99,7 +98,7 @@ export function renderReviewLines(
         return el;
       }
       el.className = `rsi-diff-line rsi-diff-${line.kind}`;
-      if (mode === "split") el.classList.add("rsi-diff-cell");
+      if (view.mode === "split") el.classList.add("rsi-diff-cell");
       if (number !== null) el.dataset.ln = String(number);
       const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : line.kind === "context" ? " " : "";
       const textNode = doc.createTextNode(prefix + line.text);
@@ -126,7 +125,7 @@ export function renderReviewLines(
       const end = Math.min(skip + take, hunk.lines.length);
       const pre = doc.createElement("pre");
       pre.className = "rsi-diff-lines";
-      if (mode === "unified") {
+      if (view.mode === "unified") {
         for (let i = skip; i < end; i++) {
           const line = hunk.lines[i]!;
           pre.append(cell(line, line.newLine ?? line.oldLine));
@@ -147,20 +146,14 @@ export function renderReviewLines(
     applyCssHighlights(highlightTargets, lang);
   }
 
-  unifiedBtn.addEventListener("click", () => {
-    if (mode === "unified") return;
-    mode = "unified";
-    lastDiffViewMode = mode;
+  function choose(mode: ReviewView["mode"]) {
+    if (mode === view.mode) return;
+    view.mode = mode;
     syncModeButtons();
-    paint(current);
-  });
-  splitBtn.addEventListener("click", () => {
-    if (mode === "split") return;
-    mode = "split";
-    lastDiffViewMode = mode;
-    syncModeButtons();
-    paint(current);
-  });
+    paint(view.page);
+  }
+  unifiedBtn.onclick = () => choose("unified");
+  splitBtn.onclick = () => choose("split");
 
   if (pages > 1) {
     const pager = doc.createElement("div");
@@ -172,7 +165,7 @@ export function renderReviewLines(
     field.inputMode = "numeric";
     field.min = "1";
     field.max = String(pages);
-    field.value = "1";
+    field.value = String(view.page);
     field.setAttribute("aria-label", t("review.diffPage"));
     label.append(t("review.diffPage"), field, ` / ${pages}`);
     const previous = doc.createElement("button");
@@ -183,12 +176,13 @@ export function renderReviewLines(
     next.textContent = "›";
     previous.setAttribute("aria-label", previous.title = t("page.previous"));
     next.setAttribute("aria-label", next.title = t("page.next"));
-    previous.disabled = true;
+    previous.disabled = view.page === 1;
+    next.disabled = view.page === pages;
     function show(page: number): void {
-      page = Number.isInteger(page) ? Math.min(pages, Math.max(1, page)) : current;
+      page = Number.isInteger(page) ? Math.min(pages, Math.max(1, page)) : view.page;
       field.value = String(page);
-      if (page === current) return;
-      current = page;
+      if (page === view.page) return;
+      view.page = page;
       paint(page);
       if ((page === 1 && doc.activeElement === previous) || (page === pages && doc.activeElement === next)) {
         field.focus({ preventScroll: true });
@@ -200,12 +194,12 @@ export function renderReviewLines(
     field.onkeydown = event => {
       if (event.key === "Enter" && !event.isComposing) show(field.valueAsNumber);
     };
-    previous.onclick = () => show(current - 1);
-    next.onclick = () => show(current + 1);
+    previous.onclick = () => show(view.page - 1);
+    next.onclick = () => show(view.page + 1);
     pager.append(previous, label, next);
     container.append(pager);
   }
   syncModeButtons();
-  paint(1);
+  paint(view.page);
   container.append(body);
 }

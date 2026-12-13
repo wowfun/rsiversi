@@ -989,6 +989,10 @@ window.__E2E__ = {
         return width >= 44 && height >= 44 && el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
       }));
       assert(hitAreas.length >= 3 && hitAreas.every(Boolean), JSON.stringify(hitAreas));
+      const opener = touchPage.locator('[data-action=open-inspector]');
+      await opener.tap();
+      await touchPage.locator('[data-action=close-inspector]').tap();
+      assert(await opener.evaluate(el => el === document.activeElement));
       await toggle.tap();
       const prompt = touchPage.locator('.rsi-composer-input');
       await prompt.focus();
@@ -1423,7 +1427,8 @@ window.__E2E__ = {
     assert(await closeFiles.evaluate(el => el === document.activeElement));
     await closeFiles.press('Enter');
     assert(await moreActions.evaluate(el => el === document.activeElement));
-    const exportButton = await page.locator('[data-action="export-markdown"]').elementHandle();
+    assert.equal(await page.locator(".rsi-inspector-choices button").count(), 0, "build choices on demand");
+    const toolsButton = await moreActions.elementHandle();
     await page.locator('.rsi-topbar .rsi-seg-btn').last().click();
     assert(await page.locator('.rsi-topbar .rsi-seg-btn').last().evaluate(el => el === document.activeElement),
       'switching conversation views must retain focus on the tab');
@@ -1455,7 +1460,7 @@ window.__E2E__ = {
       assert.equal(await from.getAttribute('tabindex'), '-1');
     }
     await chat.click();
-    assert(await exportButton.evaluate(el => el.isConnected), 'view changes must retain the toolbar');
+    assert(await toolsButton.evaluate(el => el.isConnected), 'view changes must retain the toolbar');
     await prompt.fill('');
     assert.equal(await send.isDisabled(), true);
     await prompt.fill('   ');
@@ -1989,6 +1994,8 @@ window.__E2E__ = {
     const reviewRequests = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
       call.path.includes('/workspace_review/')).length);
     const beforeMount = await reviewRequests();
+    await page.locator('[data-dock-strip-tab="review"]').press("Enter");
+    assert.equal(await reviewRequests(), beforeMount, "reactivating Review keeps the existing page");
     const beforeTail = await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       const previous = store.getSnapshot().entries;
@@ -2189,12 +2196,25 @@ window.__E2E__ = {
     await page.waitForFunction(() => !window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     assert.equal(await linePage.inputValue(), "2", "widening the open inspector retains its diff page");
     assert(await page.locator(".rsi-diff-pager button").last().evaluate(button => button === document.activeElement));
+    const pageReads = await reviewRequests();
+    await page.locator('[data-action="close-inspector"]').click();
+    await page.locator('[data-action="open-inspector"]').click();
+    assert.equal(await linePage.inputValue(), "2", "the header restores the last inspector tab and page");
+    assert.equal(await reviewRequests(), pageReads);
+    await page.locator('[data-action="close-inspector"]').click();
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({
+      ...s, reviewStatus:"idle", reviewPage:undefined, reviewFile:null, reviewHunks:[], reviewFiles:[],
+    })));
+    await page.locator('[data-action="open-inspector"]').click();
+    await diffRow.filter({hasText:"+++ one.txt"}).waitFor();
+    assert.equal(await reviewRequests(), pageReads + 3);
     await page.evaluate(async () => {
       window.__E2E__.largeReview = Array.from({length:180}, (_, i) =>
         "@@ -0,0 +" + (i+1) + " @@\n+fragment " + (i+1) + "\n").join("");
       await window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"});
     });
     await diffRow.filter({hasText:/^\+fragment 1$/}).waitFor();
+    assert.equal(await linePage.inputValue(), "1", "a new comparison starts at the first page");
     await linePage.fill(await linePage.getAttribute("max"));
     await linePage.press("Enter");
     await diffRow.filter({hasText:/^\+fragment 180$/}).waitFor();
@@ -4287,9 +4307,20 @@ async function checkWorkDetails(page, locale) {
       });
       assert.ok(hit, 'compact launch controls remain aligned, separate and clickable at '+width);
     }
-    await page.locator('[data-action="conversation-actions"]').focus();
+    const more = page.locator('[data-action="conversation-actions"]');
+    const open = page.locator('[data-action="open-inspector"]');
+    assert.equal(await open.getAttribute('aria-controls'), 'rsi-inspector');
+    assert.equal(await open.getAttribute('aria-label'), locale === 'en' ? 'Workspace Inspector' : '工作区检查器');
+    await panel.focus();
     await page.keyboard.press("Tab");
-    assert(await panel.evaluate(el => el === document.activeElement));
+    assert(await more.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Tab");
+    assert(await open.evaluate(el => el === document.activeElement));
+    await open.press("Enter");
+    assert(await open.isHidden());
+    assert(await page.locator('[data-action="close-inspector"]').evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Escape");
+    assert(await open.evaluate(el => el === document.activeElement));
     await page.keyboard.press("Tab");
     assert(await page.locator('.rsi-topbar [role="tab"][aria-selected="true"]').evaluate(el => el === document.activeElement));
     const mcpReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(({path}) =>

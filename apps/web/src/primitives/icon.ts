@@ -1,5 +1,6 @@
 export type WorkbenchIcon =
   | "sidebar"
+  | "list"
   | "split"
   | "float"
   | "fullscreen"
@@ -163,6 +164,10 @@ const ICONS: Readonly<Record<WorkbenchIcon, IconDef>> = {
       ["circle", 12, 12, 9],
       ["path", "M12 6.5V12l4 2.5"],
     ],
+  },
+  list: {
+    viewBox: "0 0 24 24",
+    nodes: [["path", "M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11"]],
   },
   sidebar: {
     viewBox: "0 0 24 24",
