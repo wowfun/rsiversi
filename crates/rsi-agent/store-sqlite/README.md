@@ -132,7 +132,10 @@ above the isolation threshold cannot be part of that open tail.
 Intra-turn appends stage small records in a
 crash-safe compressed `tail_frame` packed ahead of `session_index` in
 `sessions.log_blob` (`[u32_le tail_len][tail_frame][session_index]`, empty `X''`
-when both are absent) and seal multi-record checksummed Zstandard frames
+when both are absent). The writer compresses each frame directly after its
+length prefix in the final catalog blob. Hot indexes and immutable index pages
+share the length framing and admission limits. Sealing writes multi-record
+checksummed Zstandard frames
 (`~512 KiB` uncompressed, using plain level `1` Zstandard below `4 KiB` raw,
 level `3` with the crate's static UTF-8 protocol/tool-schema dictionary
 `session_log_dict.txt` for hot live `tail_frame`/`session_index` blobs `>= 4 KiB`

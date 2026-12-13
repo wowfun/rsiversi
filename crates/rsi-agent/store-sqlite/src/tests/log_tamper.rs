@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::session_log::{
-    ControlEntryMeta, FactEntryMeta, LogSegmentMeta, SessionIndex, TailMeta, compress_frame,
-    decode_session_index, decompress_frame, encode_session_index, load_any_session_log_state,
+    ControlEntryMeta, FactEntryMeta, LogSegmentMeta, SessionIndex, TailMeta, append_log_index,
+    compress_frame, decode_session_index, decompress_frame, load_any_session_log_state,
     read_header_frame, session_log_path, session_shard_dir,
 };
 use std::io::{Seek as _, SeekFrom};
@@ -12,6 +12,19 @@ use std::io::{Seek as _, SeekFrom};
 mod compact_record;
 pub(super) use compact_record::{RawControlRow, RawFactRow};
 use compact_record::{raw_line, read_rows};
+
+fn catalog_blob(tail: &[u8], index: &SessionIndex) -> Vec<u8> {
+    if tail.is_empty() && *index == SessionIndex::default() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if !tail.is_empty() {
+        out.extend_from_slice(&u32::try_from(tail.len()).unwrap().to_le_bytes());
+        out.extend_from_slice(tail);
+    }
+    append_log_index(&mut out, &serde_json::to_vec(index).unwrap()).unwrap();
+    out
+}
 
 pub(super) fn mutate_index(
     connection: &Connection,
@@ -26,12 +39,9 @@ pub(super) fn mutate_index(
         )
         .unwrap();
     let (tail, index_bytes) = crate::catalog_records::decode_log_blob(&blob).unwrap();
-    let tail_owned = tail.map(<[u8]>::to_vec);
     let mut index = decode_session_index(index_bytes).unwrap();
     f(&mut index);
-    let encoded = encode_session_index(&index).unwrap();
-    let new_blob =
-        crate::catalog_records::encode_log_blob(tail_owned.as_deref(), &encoded).unwrap();
+    let new_blob = catalog_blob(tail.unwrap_or_default(), &index);
     connection
         .execute(
             "UPDATE sessions SET log_blob = ?1 WHERE session_id = ?2",
@@ -166,11 +176,10 @@ pub(super) fn rewrite_raw_records(
     if sync_index {
         index.segments = segments;
     }
-    let encoded_index = encode_session_index(&index).unwrap();
+    let log_blob = catalog_blob(&[], &index);
     let mut meta = state.meta;
     meta.lb = log_bytes;
     let encoded_meta = meta.encode().unwrap();
-    let log_blob = crate::catalog_records::encode_log_blob(None, &encoded_index).unwrap();
     connection
         .execute(
             "UPDATE sessions SET meta_json = ?1, log_blob = ?2 WHERE session_id = ?3",
@@ -251,11 +260,10 @@ pub(super) fn append_raw_control(
         first_control_seq: seq,
         controls: vec![meta],
     });
-    let encoded_index = encode_session_index(&state.index).unwrap();
+    let log_blob = catalog_blob(&[], &state.index);
     let mut meta = state.meta;
     meta.cs = seq;
     let encoded_meta = meta.encode().unwrap();
-    let log_blob = crate::catalog_records::encode_log_blob(None, &encoded_index).unwrap();
     connection
         .execute(
             "UPDATE sessions SET meta_json = ?1, log_blob = ?2 WHERE session_id = ?3",

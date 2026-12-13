@@ -212,28 +212,6 @@ pub(super) fn write_session_meta(
     Ok(())
 }
 
-pub(super) fn encode_log_blob(tail_frame: Option<&[u8]>, index_blob: &[u8]) -> Result<Vec<u8>> {
-    let tail = tail_frame.unwrap_or(&[]);
-    if tail.is_empty() && index_blob.is_empty() {
-        return Ok(Vec::new());
-    }
-    if tail.len() > MAXIMUM_TAIL_FRAME_BLOB_BYTES {
-        return Err(StoreError::Invalid("tail_frame exceeds byte bound".into()));
-    }
-    if index_blob.len() > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
-        return Err(StoreError::Invalid(
-            "session_index exceeds byte bound".into(),
-        ));
-    }
-    let tail_len = u32::try_from(tail.len())
-        .map_err(|_| StoreError::Invalid("tail_frame exceeds u32 length".into()))?;
-    let mut out = Vec::with_capacity(4 + tail.len() + index_blob.len());
-    out.extend_from_slice(&tail_len.to_le_bytes());
-    out.extend_from_slice(tail);
-    out.extend_from_slice(index_blob);
-    Ok(out)
-}
-
 pub(super) fn decode_log_blob(blob: &[u8]) -> Result<(Option<&[u8]>, &[u8])> {
     if blob.is_empty() {
         return Ok((None, &[]));

@@ -311,7 +311,7 @@ async fn rollback_and_crash_intents_reconcile_uncommitted_log_bytes_without_mask
 
 #[tokio::test]
 async fn spilling_keeps_current_activation_turn_requests_and_feedback_suffix() {
-    use crate::session_index_pages::{decode_index_page, spill_and_encode_session_index};
+    use crate::session_index_pages::{decode_index_page, append_session_index};
     use crate::session_log::SessionIndex;
 
     let root = private_tempdir();
@@ -342,7 +342,11 @@ async fn spilling_keeps_current_activation_turn_requests_and_feedback_suffix() {
         // Cross the production spill threshold with ordinary queue identities.
         index.queue_mutations = (0..8000).map(|i| (format!("queue-mutation-{i}"), 1)).collect();
         index.queue_mutations.insert("pending".into(), 3);
-        spill_and_encode_session_index(db, &id, &mut index)?;
+        let mut log = Vec::new();
+        append_session_index(db, &id, &mut index, &mut log)?;
+        let (tail, hot) = crate::catalog_records::decode_log_blob(&log)?;
+        assert!(tail.is_none());
+        assert_eq!(crate::session_log::decode_session_index(hot)?, index);
         let bytes: Vec<u8> = db.query_row(
             "SELECT page_blob FROM session_index_pages WHERE session_id=?1 AND page_seq=0",
             [id.as_str()], |row| row.get(0),

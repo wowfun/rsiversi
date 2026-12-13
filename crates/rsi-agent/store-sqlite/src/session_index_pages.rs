@@ -7,8 +7,8 @@ use super::session_log::{
     ControlEntryMeta, FactEntryMeta, IndexedCommandFact, IndexedDomainRequest,
     IndexedDomainVersion, IndexedProgramRun, IndexedTurn, LogSegmentMeta,
     MAXIMUM_SESSION_INDEX_BLOB_BYTES, MAXIMUM_SESSION_INDEX_RAW_BYTES, SegmentSource, SessionIndex,
-    SettledMessageEntry, compress_frame, decompress_frame, locate_in_segments_control,
-    locate_in_segments_fact,
+    SettledMessageEntry, append_index_frame, append_log_index, decompress_frame,
+    locate_in_segments_control, locate_in_segments_fact,
 };
 use super::{
     Connection, OptionalExtension, Result, SessionId, StoreError, TurnId, decode_u64,
@@ -122,27 +122,14 @@ pub(super) fn encode_index_page(
 ) -> Result<Vec<u8>> {
     let json = serde_json::to_vec(page)
         .map_err(|error| StoreError::Invalid(format!("encoding session index page: {error}")))?;
-    if json.is_empty() || json.len() > MAXIMUM_SESSION_INDEX_RAW_BYTES {
-        return Err(StoreError::Invalid(
-            "session index page exceeds 16 MiB uncompressed byte bound".into(),
-        ));
-    }
-    let raw_len = u32::try_from(json.len())
-        .map_err(|_| StoreError::Invalid("session index page exceeds u32 byte bound".into()))?;
-    let compressed = compress_frame(&json)?;
-    let body_len = 4_usize.saturating_add(compressed.len());
-    if body_len > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
-        return Err(StoreError::Invalid(
-            "session index page exceeds 2 MiB compressed byte bound".into(),
-        ));
-    }
-    let mut blob = Vec::with_capacity(PAGE_BOUNDS_HEADER_BYTES + body_len);
-    blob.extend_from_slice(&bounds.0.to_le_bytes());
-    blob.extend_from_slice(&bounds.1.to_le_bytes());
-    blob.extend_from_slice(&bounds.2.to_le_bytes());
-    blob.extend_from_slice(&bounds.3.to_le_bytes());
-    blob.extend_from_slice(&raw_len.to_le_bytes());
-    blob.extend_from_slice(&compressed);
+    let header = [
+        bounds.0.to_le_bytes(),
+        bounds.1.to_le_bytes(),
+        bounds.2.to_le_bytes(),
+        bounds.3.to_le_bytes(),
+    ];
+    let mut blob = Vec::new();
+    append_index_frame(&mut blob, header.as_flattened(), &json)?;
     Ok(blob)
 }
 
@@ -190,22 +177,22 @@ fn hot_max_domain_seq(index: &SessionIndex) -> u64 {
 }
 
 /// Spills immutable historical prefixes of `index` into `session_index_pages` while raw JSON
-/// exceeds `SESSION_INDEX_SPILL_RAW_BYTES` (128 KiB), then encodes the hot `SessionIndex` with
-/// symmetric 16 MiB raw / 2 MiB compressed bounds.
-pub(super) fn spill_and_encode_session_index(
+/// exceeds `SESSION_INDEX_SPILL_RAW_BYTES`, then appends the hot index to the catalog blob.
+pub(super) fn append_session_index(
     tx: &Connection,
     session_id: &SessionId,
     index: &mut SessionIndex,
-) -> Result<Vec<u8>> {
+    blob: &mut Vec<u8>,
+) -> Result<()> {
     if *index == SessionIndex::default() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let threshold = current_spill_threshold(session_id);
     loop {
         let json = serde_json::to_vec(index)
             .map_err(|error| StoreError::Invalid(format!("encoding session index: {error}")))?;
         if json.len() <= threshold || index.segments.is_empty() {
-            return super::session_log::encode_session_index_bytes(&json);
+            return append_log_index(blob, &json);
         }
         spill_one_page(tx, session_id, index)?;
     }

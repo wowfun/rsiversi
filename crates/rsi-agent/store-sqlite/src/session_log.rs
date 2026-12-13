@@ -644,6 +644,12 @@ fn compress_sealed_frame(raw: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn compress(raw: &[u8], sealed: bool) -> Result<Vec<u8>> {
+    let mut frame = Vec::with_capacity(zstd::compress_bound(raw.len()));
+    compress_into(raw, sealed, &mut frame)?;
+    Ok(frame)
+}
+
+fn compress_into(raw: &[u8], sealed: bool, out: &mut Vec<u8>) -> Result<()> {
     let plain = raw.len() < SESSION_LOG_DICT_MIN_RAW_BYTES;
     let cache = if plain {
         &THREAD_PLAIN_COMPRESSOR
@@ -670,7 +676,13 @@ fn compress(raw: &[u8], sealed: bool) -> Result<Vec<u8>> {
             encoder.include_checksum(true).map_err(error)?;
             slot.insert(encoder)
         };
-        encoder.compress(raw).map_err(error)
+        let position = out.len() as u64;
+        let mut cursor = std::io::Cursor::new(out);
+        cursor.set_position(position);
+        encoder
+            .compress_to_buffer(raw, &mut cursor)
+            .map_err(error)?;
+        Ok(())
     })
 }
 
@@ -717,35 +729,42 @@ fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<
     Ok(raw)
 }
 
-pub(super) fn encode_session_index_bytes(json: &[u8]) -> Result<Vec<u8>> {
+pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8]) -> Result<()> {
     if json.is_empty() || json.len() > MAXIMUM_SESSION_INDEX_RAW_BYTES {
         return Err(StoreError::Invalid(
-            "session_index exceeds 16 MiB uncompressed byte bound".into(),
+            "session index exceeds 16 MiB uncompressed byte bound".into(),
         ));
     }
-    let raw_len = u32::try_from(json.len())
-        .map_err(|_| StoreError::Invalid("session_index exceeds u32 byte bound".into()))?;
-    let compressed = compress_frame(json)?;
-    let total_len = 4_usize.saturating_add(compressed.len());
-    if total_len > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
-        return Err(StoreError::Invalid(
-            "session_index exceeds 2 MiB compressed byte bound".into(),
-        ));
-    }
-    let mut blob = Vec::with_capacity(total_len);
+    blob.reserve_exact(header.len() + 4 + zstd::compress_bound(json.len()));
+    blob.extend_from_slice(header);
+    let start = blob.len();
+    let raw_len = u32::try_from(json.len()).expect("bounded session index");
     blob.extend_from_slice(&raw_len.to_le_bytes());
-    blob.extend_from_slice(&compressed);
+    compress_into(json, false, blob)?;
+    if blob.len() - start > MAXIMUM_SESSION_INDEX_BLOB_BYTES {
+        return Err(StoreError::Invalid(
+            "session index exceeds 2 MiB compressed byte bound".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn encode_tail(raw: &[u8]) -> Result<Vec<u8>> {
+    let mut blob = Vec::with_capacity(4 + zstd::compress_bound(raw.len()));
+    blob.extend_from_slice(&[0; 4]);
+    compress_into(raw, false, &mut blob)?;
+    let compressed_len = blob.len() - 4;
+    if compressed_len > MAXIMUM_TAIL_FRAME_BLOB_BYTES {
+        return Err(StoreError::Invalid("tail_frame exceeds byte bound".into()));
+    }
+    let len = u32::try_from(compressed_len).expect("bounded tail frame");
+    blob[..4].copy_from_slice(&len.to_le_bytes());
     Ok(blob)
 }
 
-#[cfg(test)]
-pub(super) fn encode_session_index(index: &SessionIndex) -> Result<Vec<u8>> {
-    if *index == SessionIndex::default() {
-        return Ok(Vec::new());
-    }
-    let json = serde_json::to_vec(index)
-        .map_err(|error| StoreError::Invalid(format!("encoding session index: {error}")))?;
-    encode_session_index_bytes(&json)
+pub(super) fn append_log_index(blob: &mut Vec<u8>, json: &[u8]) -> Result<()> {
+    let header: &[u8] = if blob.is_empty() { &[0; 4] } else { &[] };
+    append_index_frame(blob, header, json)
 }
 
 pub(super) fn decode_session_index(blob: &[u8]) -> Result<SessionIndex> {
@@ -1809,8 +1828,9 @@ fn append_records_to_state(
     state: &mut SessionLogState,
     records: Vec<RawLogRecord>,
     force_seal: bool,
-) -> Result<Option<PendingLogWrite>> {
+) -> Result<(Option<PendingLogWrite>, Vec<u8>)> {
     let index = &mut state.index;
+    let mut log = Vec::new();
     let mut next_fact = index.fact_count()? + 1;
     let mut next_control = index.control_count()? + 1;
     let mut records = records.into_iter();
@@ -1864,18 +1884,19 @@ fn append_records_to_state(
         meta.raw_len = u32::try_from(raw.len()).expect("bounded session frame");
         if !seal {
             index.tail = meta;
-            state.tail_frame = Some(compress_frame(&raw)?);
+            log = encode_tail(&raw)?;
             break;
         }
         sealed.push(BuiltChunk { raw, meta });
     }
-    prepare_sealed_chunks_in_memory(
+    let pending = prepare_sealed_chunks_in_memory(
         connection,
         session_id,
         &mut state.meta.lb,
         &mut index.segments,
         sealed,
-    )
+    )?;
+    Ok((pending, log))
 }
 
 pub(super) fn stage_session_log(
@@ -1886,13 +1907,9 @@ pub(super) fn stage_session_log(
     force_seal: bool,
     activity: u64,
 ) -> Result<Option<PendingLogWrite>> {
-    let pending = append_records_to_state(tx, session_id, &mut state, records, force_seal)?;
-    let index = super::session_index_pages::spill_and_encode_session_index(
-        tx,
-        session_id,
-        &mut state.index,
-    )?;
-    let log = super::catalog_records::encode_log_blob(state.tail_frame.as_deref(), &index)?;
+    let (pending, mut log) =
+        append_records_to_state(tx, session_id, &mut state, records, force_seal)?;
+    super::session_index_pages::append_session_index(tx, session_id, &mut state.index, &mut log)?;
     let meta = state.meta.encode()?;
     // Naming last_activity_ms in SET rewrites the activity indexes even if unchanged.
     if activity == 0 {
@@ -3198,6 +3215,63 @@ pub(super) fn drain_null_operation_reclamations(
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn catalog_frames_match_standalone_encoding_across_the_dictionary_threshold() {
+        let threshold = SESSION_LOG_DICT_MIN_RAW_BYTES;
+        for (tail, index) in [
+            (0, 4),
+            (8, threshold),
+            (threshold - 1, threshold),
+            (threshold, threshold - 1),
+        ] {
+            let raw = vec![b't'; tail];
+            let json = vec![b'i'; index];
+            let mut log = if tail == 0 {
+                Vec::new()
+            } else {
+                encode_tail(&raw).unwrap()
+            };
+            append_log_index(&mut log, &json).unwrap();
+            let (frame, hot) = crate::catalog_records::decode_log_blob(&log).unwrap();
+            assert_eq!(
+                frame,
+                (tail != 0)
+                    .then(|| compress_frame(&raw).unwrap())
+                    .as_deref()
+            );
+            assert_eq!(hot[..4], u32::try_from(index).unwrap().to_le_bytes());
+            assert_eq!(hot[4..], compress_frame(&json).unwrap());
+        }
+    }
+
+    #[test]
+    fn each_frame_keeps_its_own_size_limit_inside_a_shared_blob() {
+        let mut bytes = vec![0; MAXIMUM_SESSION_INDEX_BLOB_BYTES];
+        let mut x = 17_u32;
+        for chunk in bytes.chunks_exact_mut(4) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            chunk.copy_from_slice(&x.to_le_bytes());
+        }
+        assert!(matches!(
+            encode_tail(&bytes[..MAXIMUM_TAIL_FRAME_BLOB_BYTES - 1]),
+            Err(StoreError::Invalid(_))
+        ));
+        let mut log = encode_tail(b"prefix").unwrap();
+        assert!(matches!(
+            append_log_index(&mut log, &bytes),
+            Err(StoreError::Invalid(_))
+        ));
+        assert!(matches!(
+            append_log_index(
+                &mut Vec::new(),
+                &vec![0; MAXIMUM_SESSION_INDEX_RAW_BYTES + 1]
+            ),
+            Err(StoreError::Invalid(_))
+        ));
+    }
 
     #[test]
     fn a_batch_seals_at_the_tail_limit_or_the_first_isolated_record() {
