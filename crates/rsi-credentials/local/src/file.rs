@@ -95,19 +95,17 @@ mod platform {
     use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
     use std::{
         fs::File,
-        io::Read,
         os::unix::fs::MetadataExt,
         sync::atomic::{AtomicU64, Ordering},
         time::{Duration, Instant},
     };
-    use zeroize::Zeroizing;
 
     #[cfg(test)]
     use super::{FileSecretStore, SecretStore};
     #[cfg(test)]
-    use std::io::Write;
+    use std::io::{Read, Write};
 
-    use super::codec::{Entries, MAX_BYTES, encode};
+    use super::codec::{Entries, encode, read_document};
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
     fn failure(kind: Failure) -> CredentialsError {
@@ -130,7 +128,7 @@ mod platform {
             Failure::Io
         })
     }
-    fn validate_file(file: &File) -> Result<()> {
+    fn validated_length(file: &File) -> Result<u64> {
         let metadata = file.metadata().map_err(|error| io(&error))?;
         if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(failure(Failure::UnsafePath));
@@ -140,7 +138,7 @@ mod platform {
         {
             return Err(failure(Failure::Permissions));
         }
-        Ok(())
+        Ok(metadata.len())
     }
     fn validate_path(path: &Path) -> Result<()> {
         if !path.is_absolute()
@@ -154,10 +152,7 @@ mod platform {
     }
     pub(super) fn resolve_root_alias(path: &Path) -> Result<std::path::PathBuf> {
         validate_path(path)?;
-        let resolved = rsi_files_native_fs::resolve_absolute_root_alias(path, true)
-            .map_err(|error| io(&error))?;
-        validate_path(&resolved)?;
-        Ok(resolved)
+        rsi_files_native_fs::resolve_absolute_root_alias(path, true).map_err(|error| io(&error))
     }
     fn directory(path: &Path, create: bool) -> Result<Option<Dir>> {
         validate_path(path)?;
@@ -191,23 +186,8 @@ mod platform {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Entries::new()),
             Err(error) => return Err(io(&error)),
         };
-        validate_file(&file)?;
-        let length = file.metadata().map_err(|error| io(&error))?.len();
-        if length > MAX_BYTES as u64 {
-            return Err(failure(Failure::TooLarge));
-        }
-        let mut bytes = Zeroizing::new(vec![
-            0;
-            usize::try_from(length)
-                .map_err(|_| failure(Failure::TooLarge))?
-        ]);
-        let mut file = file;
-        file.read_exact(&mut bytes).map_err(|error| io(&error))?;
-        let mut extra = Zeroizing::new([0_u8; 1]);
-        if file.read(&mut *extra).map_err(|error| io(&error))? != 0 {
-            return Err(failure(Failure::Corrupt));
-        }
-        super::codec::decode(&bytes)
+        let length = validated_length(&file)?;
+        read_document(file, length, |error| io(&error))
     }
     pub(super) fn get(path: &Path, reference: &CredentialRef) -> Result<Option<SecretValue>> {
         let Some(dir) = directory(path, false)? else {
@@ -236,7 +216,7 @@ mod platform {
             Err(error) => return Err(io(&error.into())),
         };
         let file = File::from(fd);
-        validate_file(&file)?;
+        validated_length(&file)?;
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
             match file.try_lock() {
@@ -279,17 +259,15 @@ mod platform {
             file.sync_all().map_err(|error| io(&error))?;
             #[cfg(test)]
             fail_at(2)?;
-            renameat(dir, temporary.as_str(), dir, name(path)?).map_err(|e| io(&e.into()))?;
-            #[cfg(test)]
-            fail_at(3)?;
-            dir.try_clone()
-                .and_then(|d| d.into_std_file().sync_all())
-                .map_err(|_| CredentialsError::OutcomeUnknown)
+            renameat(dir, temporary.as_str(), dir, name(path)?).map_err(|e| io(&e.into()))
         })();
-        // The uniquely created name is never reused within this process. After
-        // successful rename it is absent; cleanup never touches the destination.
-        let _ = unlinkat(dir, temporary.as_str(), AtFlags::empty());
-        result
+        if let Err(error) = result {
+            let _ = unlinkat(dir, temporary.as_str(), AtFlags::empty());
+            return Err(error);
+        }
+        #[cfg(test)]
+        fail_at(3)?;
+        dir.sync_all().map_err(|_| CredentialsError::OutcomeUnknown)
     }
     #[cfg(test)]
     std::thread_local! { static FAILURE_STAGE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
@@ -333,7 +311,7 @@ mod platform {
     fn validate_temporary(file: &File) -> Result<()> {
         #[cfg(test)]
         fail_at(4)?;
-        validate_file(file)
+        validated_length(file).map(|_| ())
     }
     #[cfg(test)]
     mod tests {

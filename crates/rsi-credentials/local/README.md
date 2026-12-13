@@ -19,6 +19,9 @@ The JSON document is `{"version":1,"entries":[{"reference":{"owner":"provider",
 most 4,096 distinct references. Reference and secret limits belong to the
 [protocol](../protocol/README.md). Unknown fields, versions, duplicate object
 fields or references, invalid content and oversized files fail closed.
+Both platforms read the length observed while checking the opened file's
+link count. The file codec bounds this length before allocating, reads exactly
+that many bytes and checks for growth before decoding the document.
 The file codec writes compact JSON in one pass to the private temporary file.
 It enforces the document size while writing and wipes its output buffer on
 success and error. The authenticated credential API explicitly encodes secret text.
@@ -51,10 +54,11 @@ are created exclusively; an existing name is opened separately without creation
 flags and receives the same no-follow and metadata checks. Writers never remove
 or replace that lock file. A unique
 same-directory temporary file is written and synced before atomic replacement;
-the directory is then synced. Pre-publication failures preserve the old document.
+the retained directory is then synced. Pre-publication failure preserves
+the old document and cleans up the temporary name through that directory.
+Successful replacement consumes the temporary name.
 A failure after replacement reports an unknown mutation outcome, never a false
-failure or automatic retry. Temporary-file cleanup also runs when metadata
-validation fails. No in-place rewrite or corruption recovery occurs.
+failure or automatic retry. No in-place rewrite or corruption recovery occurs.
 
 ## Work ownership
 

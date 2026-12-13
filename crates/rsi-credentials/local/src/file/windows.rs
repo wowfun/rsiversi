@@ -1,16 +1,14 @@
-use super::codec::{Entries, MAX_BYTES, decode, encode};
+use super::codec::{Entries, encode, read_document};
 use super::{CredentialRef, CredentialsError, Failure, Path, Result, SecretValue};
 use rsi_files_native_fs as native;
 #[cfg(test)]
 use std::io::Write;
 use std::{
     fs::File,
-    io::Read,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
-use zeroize::Zeroizing;
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 fn failure(kind: Failure) -> CredentialsError {
@@ -34,11 +32,12 @@ fn io(error: std::io::Error) -> CredentialsError {
 fn name(path: &Path) -> Result<&std::ffi::OsStr> {
     path.file_name().ok_or_else(|| failure(Failure::UnsafePath))
 }
-fn validate_file(file: &File) -> Result<()> {
-    if native::file_version(file).map_err(io)?.link_count != 1 {
+fn validated_length(file: &File) -> Result<u64> {
+    let (length, links) = native::file_length_and_links(file).map_err(io)?;
+    if links != 1 {
         return Err(failure(Failure::UnsafePath));
     }
-    Ok(())
+    Ok(length)
 }
 fn directory(path: &Path, create: bool) -> Result<Option<native::Directory>> {
     if path
@@ -62,35 +61,21 @@ fn directory(path: &Path, create: bool) -> Result<Option<native::Directory>> {
     directory.verify_private().map_err(io)?;
     Ok(Some(directory))
 }
-fn open_read(dir: &native::Directory, path: &Path) -> Result<Option<File>> {
+fn open_read(dir: &native::Directory, path: &Path) -> Result<Option<(File, u64)>> {
     let file = match native::open_relative_file_no_follow(dir, Path::new(name(path)?)) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(io(error)),
     };
     native::verify_private_file(&file).map_err(io)?;
-    validate_file(&file)?;
-    Ok(Some(file))
+    let length = validated_length(&file)?;
+    Ok(Some((file, length)))
 }
 fn read(dir: &native::Directory, path: &Path) -> Result<Entries> {
-    let Some(mut file) = open_read(dir, path)? else {
-        return Ok(Entries::new());
-    };
-    let size = file.metadata().map_err(io)?.len();
-    if size > MAX_BYTES as u64 {
-        return Err(failure(Failure::TooLarge));
+    match open_read(dir, path)? {
+        Some((file, length)) => read_document(file, length, io),
+        None => Ok(Entries::new()),
     }
-    let mut bytes = Zeroizing::new(vec![
-        0;
-        usize::try_from(size)
-            .map_err(|_| failure(Failure::TooLarge))?
-    ]);
-    file.read_exact(&mut bytes).map_err(io)?;
-    let mut extra = Zeroizing::new([0u8; 1]);
-    if file.read(&mut *extra).map_err(io)? != 0 {
-        return Err(failure(Failure::Corrupt));
-    }
-    decode(&bytes)
 }
 pub(super) fn get(path: &Path, reference: &CredentialRef) -> Result<Option<SecretValue>> {
     let Some(dir) = directory(path, false)? else {
@@ -112,7 +97,7 @@ fn lock(dir: &native::Directory, path: &Path) -> Result<File> {
         }
         Err(error) => return Err(io(error)),
     };
-    validate_file(&file)?;
+    validated_length(&file)?;
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
         match file.try_lock() {
@@ -143,31 +128,28 @@ pub(super) fn modify(
         return Ok(false);
     }
     let (temporary, mut file) = temporary(&dir)?;
-    let result = validate_file(&file).and_then(|()| {
+    let result = validated_length(&file).and_then(|_| {
         encode(&entries, &mut file, io)?;
         file.sync_all().map_err(io)
     });
     drop(file);
-    let result = result
-        .and_then(|()| {
-            namespace
-                .publish_child(
-                    &temporary,
-                    Path::new(name(path)?),
-                    native::EntryKind::File,
-                    true,
-                )
-                .map_err(io)
-        })
-        .and_then(|()| {
-            namespace
-                .sync_all()
-                .map_err(|_| CredentialsError::OutcomeUnknown)
-        });
-    if result.is_err() {
-        let _ = std::fs::remove_file(path.parent().unwrap().join(&temporary));
+    if let Err(error) = result.and_then(|()| {
+        namespace
+            .publish_child(
+                &temporary,
+                Path::new(name(path)?),
+                native::EntryKind::File,
+                true,
+            )
+            .map_err(io)
+    }) {
+        let _ = namespace.remove_child(&temporary);
+        return Err(error);
     }
-    result.map(|()| existed)
+    namespace
+        .sync_all()
+        .map_err(|_| CredentialsError::OutcomeUnknown)?;
+    Ok(existed)
 }
 fn temporary(dir: &native::Directory) -> Result<(PathBuf, File)> {
     for _ in 0..64 {
@@ -205,7 +187,7 @@ mod tests {
         let reference = reference("one");
         store.set(&reference, &key("original")).unwrap();
         let dir = directory(&path, false).unwrap().unwrap();
-        let mut old = open_read(&dir, &path).unwrap().unwrap();
+        let (old, length) = open_read(&dir, &path).unwrap().unwrap();
         store.set(&reference, &key("replacement")).unwrap();
         assert_eq!(
             store.get(&reference).unwrap().unwrap().expose_secret(),
@@ -214,10 +196,8 @@ mod tests {
         let current = open_read(&dir, &path).unwrap().unwrap();
         assert!(store.unset(&reference).unwrap());
         assert!(store.get(&reference).unwrap().is_none());
-        let mut bytes = Zeroizing::new(Vec::new());
-        old.read_to_end(&mut bytes).unwrap();
         assert_eq!(
-            decode(&bytes).unwrap()[&reference].expose_secret(),
+            read_document(old, length, io).unwrap()[&reference].expose_secret(),
             "original"
         );
         drop(current);

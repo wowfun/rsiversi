@@ -691,16 +691,24 @@ pub(super) fn verify_private(file: &File) -> io::Result<()> {
     security::PrivateDescriptor::new(false)?.verify(file)
 }
 
+pub(super) fn length_and_links(file: &File) -> io::Result<(u64, u32)> {
+    let mut buffer = [0; 3];
+    let standard = information(file, 1, &mut buffer)?;
+    Ok((
+        u64::from_ne_bytes(standard[8..16].try_into().expect("length")),
+        u32::from_ne_bytes(standard[16..20].try_into().expect("link count")),
+    ))
+}
+
 pub(super) fn version(file: &File) -> io::Result<crate::windows::FileVersion> {
     let mut basic_buffer = [0; 5];
-    let mut standard_buffer = [0; 3];
     let basic = information(file, 0, &mut basic_buffer)?;
-    let standard = information(file, 1, &mut standard_buffer)?;
+    let (length, link_count) = length_and_links(file)?;
     Ok(crate::windows::FileVersion {
         identity: identity(file)?,
         attributes: u32::from_ne_bytes(basic[32..36].try_into().expect("attributes")),
-        length: u64::from_ne_bytes(standard[8..16].try_into().expect("length")),
-        link_count: u32::from_ne_bytes(standard[16..20].try_into().expect("link count")),
+        length,
+        link_count,
         modified: i64::from_ne_bytes(basic[16..24].try_into().expect("last write")),
         changed: i64::from_ne_bytes(basic[24..32].try_into().expect("change time")),
     })

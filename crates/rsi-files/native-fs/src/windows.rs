@@ -89,6 +89,11 @@ pub struct FileVersion {
     pub changed: i64,
 }
 
+/// Read length and hard link count together from a retained file handle.
+pub fn file_length_and_links(file: &File) -> io::Result<(u64, u32)> {
+    native::length_and_links(file)
+}
+
 /// Capture identity and version directly from an already owned native file.
 pub fn file_version(file: &File) -> io::Result<FileVersion> {
     native::version(file)

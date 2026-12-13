@@ -151,11 +151,16 @@ fn private_file_creation_and_directory_sync_use_retained_authority() {
         create_relative_private_file_no_follow(&directory, Path::new("body.bin")).unwrap();
     verify_private_file(&file).unwrap();
     let before = file_version(&file).unwrap();
+    assert_eq!(file_length_and_links(&file).unwrap(), (0, 1));
     file.write_all(b"first body").unwrap();
     file.sync_all().unwrap();
     let after = file_version(&file).unwrap();
     assert_eq!(before.identity, after.identity);
     assert_eq!(after.length, 10);
+    assert_eq!(
+        file_length_and_links(&file).unwrap(),
+        (after.length, after.link_count)
+    );
     assert_ne!(before, after);
     drop(file);
     directory.sync_all().unwrap();

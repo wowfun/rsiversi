@@ -178,8 +178,9 @@ have their DACL replaced only after their owner matches TokenUser. This never
 changes an ancestor's permissions. Writable directory reopen remains relative to
 the retained handle, verifies FileID, and propagates `FlushFileBuffers` failures.
 File versions expose FileID, attributes, length, native link count, last-write and
-change times from the same retained native handle. Credentials enforce a single
-link themselves; Files does not ban CAS hard links. Callers own mutation admission and durability
+change times from the same retained native handle. Owners that need only
+length and hard link count use one standard information query on that handle.
+Credentials and Spill require a single link. Files permits CAS hard links. Callers own mutation admission and durability
 receipts. A failed private-file creation may leave its created name.
 Private file handles share reads/writes while excluding name deletion/replacement
 until their owner drops them. Regular-file DACLs contain no directory inheritance

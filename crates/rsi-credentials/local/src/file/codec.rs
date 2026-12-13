@@ -2,10 +2,10 @@ use super::{CredentialRef, CredentialsError, Failure, Result, SecretValue};
 use serde::{Deserialize, Serialize, Serializer};
 use std::{
     collections::BTreeMap,
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, Read, Write},
 };
-use zeroize::Zeroize;
-pub(super) const MAX_BYTES: usize = 4 * 1024 * 1024;
+use zeroize::{Zeroize, Zeroizing};
+const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 pub(super) type Entries = BTreeMap<CredentialRef, SecretValue>;
 fn failure(kind: Failure) -> CredentialsError {
@@ -29,7 +29,25 @@ fn secret<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<SecretValue, D::Error> {
     SecretValue::new(String::deserialize(decoder)?).map_err(serde::de::Error::custom)
 }
-pub(super) fn decode(bytes: &[u8]) -> Result<Entries> {
+pub(super) fn read_document(
+    mut file: impl Read,
+    length: u64,
+    map_io: impl Fn(io::Error) -> CredentialsError,
+) -> Result<Entries> {
+    let size = usize::try_from(length)
+        .ok()
+        .filter(|&size| size <= MAX_BYTES)
+        .ok_or_else(|| failure(Failure::TooLarge))?;
+    let mut bytes = Zeroizing::new(vec![0; size]);
+    file.read_exact(&mut bytes).map_err(&map_io)?;
+    let mut extra = Zeroizing::new([0u8; 1]);
+    if file.read(&mut *extra).map_err(map_io)? != 0 {
+        return Err(failure(Failure::Corrupt));
+    }
+    decode(&bytes)
+}
+
+fn decode(bytes: &[u8]) -> Result<Entries> {
     let document: Document =
         serde_json::from_slice(bytes).map_err(|_| failure(Failure::Corrupt))?;
     if document.version != 1 {
@@ -119,6 +137,26 @@ impl<W: Write> Write for BoundedWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_validated_file_length_bounds_the_whole_read() {
+        let input = br#"{"version":1,"entries":[]}"#;
+        let length = input.len() as u64;
+        let read = |length| read_document(&input[..], length, |_| failure(Failure::Io));
+        assert!(read(length).unwrap().is_empty());
+        assert!(matches!(
+            read(length - 1),
+            Err(CredentialsError::Store(Failure::Corrupt))
+        ));
+        assert!(matches!(
+            read(length + 1),
+            Err(CredentialsError::Store(Failure::Io))
+        ));
+        assert!(matches!(
+            read(u64::MAX),
+            Err(CredentialsError::Store(Failure::TooLarge))
+        ));
+    }
 
     #[test]
     fn escaped_secrets_round_trip_and_stop_at_the_document_limit() {
