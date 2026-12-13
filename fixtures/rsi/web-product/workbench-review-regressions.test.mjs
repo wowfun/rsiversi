@@ -5038,6 +5038,24 @@ async function checkUserMessage(page, locale, scale) {
   const summary = page.locator('[data-entry-id="masked-only"] button[aria-expanded]');
   assert.equal(await summary.innerText(), (locale === 'en' ? 'User' : '用户') + '\n…');
   await choices.getByRole('tab').first().click();
+  await page.evaluate(text => {
+    window.__E2E__.controller.store.setState(s => ({
+      ...s, entries: [{id:'quoted-mask', role:'user', text}],
+    }));
+  }, `> ${sample}\n\n${sample}`);
+  const quoted = page.locator('[data-entry-id="quoted-mask"] .rsi-entry-body');
+  assert.equal((await quoted.innerHTML()).includes(sample), false);
+  const quote = quoted.locator('blockquote');
+  const answer = quoted.locator('.rsi-user-body-text');
+  const eye = quote.locator('.rsi-mask-toggle');
+  await eye.press('Enter');
+  assert.equal(await quote.textContent(), sample);
+  assert.equal((await answer.textContent()).includes(sample), false);
+  await eye.press('Enter');
+  assert.equal((await quoted.textContent()).includes(sample), false);
+  if (scale === 1) {
+    await quoted.screenshot({path: join(process.env.RSI_WEB_REPORT, 'quoted-' + locale + '.png')});
+  }
   const text = `  ${prefix}
 ${sample}
 https://operator:${password}@example.invalid  `;

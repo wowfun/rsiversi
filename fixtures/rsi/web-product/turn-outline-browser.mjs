@@ -15,7 +15,7 @@ export async function checkTurnOutline(page, locale) {
     await page.evaluate(() => {
       const {controller} = window.__E2E__;
       const entries = Array.from({length:200}, (_, i) => [
-        {id:'question-' + i, factSeq:2*i+1, role:'user', text:'Question ' + (i+1)},
+        {id:'question-' + i, factSeq:2*i+1, role:'user', text:i === 1 ? 'Question 2 for the test ghp_' + 'x'.repeat(36) : 'Question ' + (i+1)},
         {id:'reply-' + i, factSeq:2*i+2, role:'assistant', text:('Answer ' + (i+1) + '\n\n').repeat(i < 32 ? 24 : 1)},
       ]).flat();
       controller.store.setState(s => ({...s, entries}));
@@ -41,6 +41,15 @@ export async function checkTurnOutline(page, locale) {
       await page.keyboard.press(key);
       assert.equal(await mark(number).evaluate(el => el === document.activeElement), true);
       assert.equal(await tabStop.count(), 1);
+    }
+    const preview = page.locator('.rsi-turn-rail-prompt');
+    assert.equal(await preview.textContent(), 'Question 2 for the test…');
+    const response = page.locator('.rsi-turn-rail-reply');
+    assert.equal((await response.textContent()).length <= 120, true);
+    assert.match(await response.textContent(), /^Answer 2 .*…$/);
+    if (process.env.RSI_WEB_REPORT) {
+      const tooltip = page.locator('.rsi-turn-rail-tooltip');
+      await tooltip.screenshot({path:join(process.env.RSI_WEB_REPORT, 'outline-preview-' + locale + '.png')});
     }
     await mark(28).focus();
     await page.keyboard.press('Enter');

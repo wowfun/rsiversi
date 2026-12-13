@@ -555,8 +555,10 @@ export function mountWorkbenchApp(
   const statistics = createUsageControls(doc, slots, sessionPanel.contextMeterPill);
   const transcriptArea = doc.createElement("div");
   transcriptArea.className = "rsi-transcript-area";
+  const userTextRenderer = createUserText();
   const turnOutline = createTurnOutlineRail({
     doc,
+    promptPrefix: userTextRenderer.prefix,
     stage: transcriptArea,
     onJumpToTurn(turn) {
       durableRows.scrollToKey(turn.anchorEntryId, "start") ?? durableRows.scrollToKey(`fold:${turn.turnKey}`, "start");
@@ -967,7 +969,6 @@ export function mountWorkbenchApp(
     });
   });
 
-  const userTextRenderer = createUserText();
   const markdownPrefixScratch = doc.createElement("div");
   let previousTranscriptMode: "chat" | "trajectory" | undefined;
   let previousTranscriptLocale: LocaleCode | undefined;
@@ -2157,7 +2158,7 @@ export function mountWorkbenchApp(
         for (const q of quotes) {
           const bq = doc.createElement("blockquote");
           bq.className = "rsi-user-quote";
-          bq.textContent = q;
+          userTextRenderer.render(bq, q);
           body.append(bq);
         }
         if (userText.trim()) {

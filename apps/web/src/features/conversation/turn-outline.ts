@@ -1,5 +1,6 @@
 import { t } from "../../kernel/i18n.ts";
-import type { AssembledTurn } from "./process-folding.ts";
+import { compactSnippet, type AssembledTurn } from "./process-folding.ts";
+import type { createUserText } from "../secret-mask/user-message.ts";
 
 export const TURN_RAIL_PITCH_PX = 10;
 export const TURN_RAIL_MIN_WIDTH_PX = 900;
@@ -19,6 +20,7 @@ export interface TurnOutlineController {
 export interface TurnOutlineOptions {
   doc: Document;
   stage: HTMLElement;
+  promptPrefix: ReturnType<typeof createUserText>["prefix"];
   onJumpToTurn: (turn: AssembledTurn) => void;
 }
 
@@ -94,9 +96,12 @@ export function createTurnOutlineRail(options: TurnOutlineOptions): TurnOutlineC
       previewIndex = index;
       button.setAttribute("aria-describedby", tooltip.id);
     }
-    tooltipPrompt.textContent = turn.promptSnippet || t("turnRail.turn", { turn: turn.turnNumber });
-    tooltipReply.textContent = turn.replySnippet;
-    tooltipReply.hidden = !turn.replySnippet;
+    const user = turn.userEntries[0];
+    const { prefix, continued } = options.promptPrefix(user?.promptText ?? user?.text ?? "", 100);
+    tooltipPrompt.textContent = compactSnippet(prefix, 50, continued) || t("turnRail.turn", { turn: turn.turnNumber });
+    const reply = compactSnippet(turn.finalAssistantEntry?.text ?? "", 120);
+    tooltipReply.textContent = reply;
+    tooltipReply.hidden = !reply;
     tooltip.hidden = false;
     if (typeof button.getBoundingClientRect === "function" && typeof stage.getBoundingClientRect === "function") {
       const btnRect = button.getBoundingClientRect();

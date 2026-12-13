@@ -94,6 +94,10 @@ and enforce the complete client composition contract:
   and use only the active text and its run offsets. Reading their
   collapsed prefix must not enumerate the remaining credentials. Walking
   consecutive matches must not rescan the full suffix at each continuation.
+  The turn rail reads the original user message to recognize complete
+  credentials before shortening a prompt. It normalizes at most twice
+  the preview length (50 prompt or 120 reply UTF-16 units), on demand.
+  A clipped preview ends in an ellipsis without splitting a surrogate pair.
 - **Dynamic-height list virtualization & bounded dock preview pool**:
   - `createVirtualList` (`apps/web/src/primitives/virtual-list.ts`) activates
     above `threshold = 160` items (keeping `<= 160` items unvirtualized),

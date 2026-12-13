@@ -18,8 +18,10 @@ import {
 } from "../src/features/conversation/session-panel.ts";
 import {
   assembleConversationTurns,
+  compactSnippet,
   projectFoldedChatItems,
 } from "../src/features/conversation/process-folding.ts";
+import { createUserText } from "../src/features/secret-mask/user-message.ts";
 import { createTurnOutlineRail } from "../src/features/conversation/turn-outline.ts";
 import {
   LIGHTBOX_MAX_ZOOM,
@@ -1295,6 +1297,13 @@ test("nested calls follow their coordinator and admission order across folds", (
   assert.deepEqual(toolEntries.map(entry => entry.id), ["second", "unloaded", "first", "root"]);
 });
 
+test("turn previews preserve a complete final character and bound whitespace normalization", () => {
+  assert.equal(compactSnippet("abc😀1234", 5), "abc…");
+  assert.equal(compactSnippet("abc😀", 5), "abc😀");
+  assert.equal(compactSnippet(" abc   xyz ", 6, true), "abc x…");
+  assert.equal(compactSnippet("a" + " ".repeat(1000) + "b", 5), "a…");
+});
+
 test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virtualized rail", () => {
   setLocale("en");
   const entries = [];
@@ -1353,7 +1362,16 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   const stage = doc.createElement("div");
   doc.body.append(stage);
   const jumped = [];
-  const rail = createTurnOutlineRail({ doc, stage, onJumpToTurn: turn => jumped.push(turn.turnNumber) });
+  let reads = 0;
+  const userText = createUserText();
+  const rail = createTurnOutlineRail({
+    doc, stage,
+    promptPrefix(text, limit) {
+      reads++;
+      return userText.prefix(text, limit);
+    },
+    onJumpToTurn: turn => jumped.push(turn.turnNumber),
+  });
   const viewport = rail.nav.querySelector(".rsi-turn-rail-viewport");
   let measurements = 0;
   Object.defineProperty(viewport, "clientHeight", {get() { measurements++; return 420; }});
@@ -1370,9 +1388,12 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   const mark3 = rail.nav.querySelector('[data-turn-number="3"]');
   assert.ok(mark3);
   assert.equal(mark3.getAttribute("aria-current"), "true");
+  assert.equal(reads, 0);
   mark3.dispatchEvent({ type: "pointerenter" });
+  assert.equal(reads, 1);
   assert.equal(rail.tooltip.hidden, false);
   assert.match(rail.tooltip.textContent, /Prompt 3/);
+  assert.match(rail.tooltip.textContent, /Answer 3/);
   mark3.click();
   assert.deepEqual(jumped, [3]);
 

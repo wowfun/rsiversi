@@ -15,6 +15,7 @@ export function serializePromptWithQuotes(quotes: readonly string[], promptText:
 }
 
 export function splitLeadingBlockquotes(text: string): { quotes: string[]; body: string } {
+  if (!/^ {0,3}>/.test(text)) return { quotes: [], body: text };
   const lines = text.split(/\r?\n/);
   const quotes: string[] = [];
   let i = 0;

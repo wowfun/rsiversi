@@ -15,8 +15,6 @@ export interface AssembledTurn {
   turnKey: string;
   turnId?: string;
   anchorEntryId: string;
-  promptSnippet: string;
-  replySnippet: string;
   userEntries: ConversationEntry[];
   body: ConversationEntry[];
   subcallsByEffect?: ReadonlyMap<string, ConversationEntry[]>;
@@ -74,11 +72,11 @@ export type FoldedChatItem =
       reasoningPreview: string;
     };
 
-function compactSnippet(text: string | undefined, maxLen: number): string {
-  if (!text) return "";
-  const collapsed = text.replace(/\s+/g, " ").trim();
-  if (collapsed.length <= maxLen) return collapsed;
-  return collapsed.slice(0, Math.max(0, maxLen - 1)) + "…";
+export function compactSnippet(text: string, limit: number, continued = false): string {
+  const part = text.slice(0, limit * 2);
+  const collapsed = part.replace(/\s+/g, " ").trim();
+  if (!continued && part.length === text.length && collapsed.length <= limit) return collapsed;
+  return collapsed.slice(0, limit - 1).trimEnd().replace(/[\uD800-\uDBFF]$/u, "") + "…";
 }
 
 function firstReasoningLine(reasoning: string | undefined): string {
@@ -170,8 +168,6 @@ export function assembleConversationTurns(
       turnKey,
       turnId: current.turnId,
       anchorEntryId,
-      promptSnippet: compactSnippet(firstUser?.promptText ?? firstUser?.text, 140),
-      replySnippet: compactSnippet(finalAssistantEntry?.text, 220),
       userEntries: current.userEntries,
       body: current.body,
       subcallsByEffect,
