@@ -23,6 +23,13 @@ activations, explicit loads, conflict retries and recovery read current
 state. A provider write or explicit load retires an unused initial value.
 The registry owns namespace-specific validation of resolved values.
 
+A file-backed provider may expose a Host-only `SettingsFile` through its
+existing Local contract. Presence advertises the native edit action without
+I/O or a second service registration. A trusted opener can
+prepare that one document on a blocking worker. It cannot choose a path,
+inspect the raw registry or modify a namespace through this capability. Its
+result stays on the Host. Remote Settings clients have no file capability.
+
 Provider CAS acknowledges that the exact proposed section was persisted.
 Removing the section and storing a JSON null are distinct operations.
 

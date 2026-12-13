@@ -13,6 +13,20 @@ const LOCK_ATTEMPTS: usize = 100;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(10);
 static NEXT_TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+pub(super) fn create_empty(config: &LocalSettingsConfig) -> Result<()> {
+    if config.maximum_document_bytes < 2 {
+        return Err(SettingsError::InvalidInput(
+            "Settings document cannot fit an empty object".into(),
+        ));
+    }
+    Writer::acquire(&config.path)?.publish(
+        b"{}",
+        false,
+        &NEXT_TEMPORARY_SEQUENCE,
+        Publisher::sync_all,
+    )
+}
+
 pub(super) fn commit(
     config: &LocalSettingsConfig,
     namespace: String,
@@ -37,7 +51,12 @@ pub(super) fn commit(
         }
     }
     let encoded = encode_document(&document, bytes, config.maximum_document_bytes)?;
-    writer.publish(&encoded, &NEXT_TEMPORARY_SEQUENCE, Publisher::sync_all)
+    writer.publish(
+        &encoded,
+        true,
+        &NEXT_TEMPORARY_SEQUENCE,
+        Publisher::sync_all,
+    )
 }
 
 #[cfg(unix)]
@@ -155,6 +174,7 @@ impl<'a> Writer<'a> {
     fn publish(
         &self,
         bytes: &[u8],
+        replace: bool,
         sequence: &AtomicU64,
         sync: impl FnOnce(&Publisher) -> io::Result<()>,
     ) -> Result<()> {
@@ -167,7 +187,7 @@ impl<'a> Writer<'a> {
         let result = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         if let Err(error) = result.and_then(|()| {
-            publisher.publish_child(&staging_name, self.name, native::EntryKind::File, true)
+            publisher.publish_child(&staging_name, self.name, native::EntryKind::File, replace)
         }) {
             let _ = publisher.remove_child(&staging_name);
             return Err(io_error(error));
@@ -220,7 +240,7 @@ mod tests {
         let sequence = AtomicU64::new(0);
         Writer::acquire(&path)
             .unwrap()
-            .publish(b"published", &sequence, Publisher::sync_all)
+            .publish(b"published", true, &sequence, Publisher::sync_all)
             .unwrap();
         assert_eq!(sequence.load(Ordering::Relaxed), 2);
         assert_eq!(std::fs::read(&path).unwrap(), b"published");
@@ -238,7 +258,12 @@ mod tests {
         let path = parent.join("settings.json");
         Writer::acquire(&path)
             .unwrap()
-            .publish(b"new document", &AtomicU64::new(0), Publisher::sync_all)
+            .publish(
+                b"new document",
+                true,
+                &AtomicU64::new(0),
+                Publisher::sync_all,
+            )
             .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new document");
         assert_eq!(std::fs::read(&stale).unwrap(), b"another writer");
@@ -262,7 +287,7 @@ mod tests {
         assert!(
             Writer::acquire(&path)
                 .unwrap()
-                .publish(b"new document", &sequence, Publisher::sync_all)
+                .publish(b"new document", true, &sequence, Publisher::sync_all)
                 .is_err()
         );
         assert_eq!(sequence.load(Ordering::Relaxed), 64);
@@ -279,12 +304,45 @@ mod tests {
     }
 
     #[test]
+    fn empty_file_respects_the_encoded_limit_before_creating_the_parent() {
+        let home = tempfile::tempdir().unwrap();
+        let config = LocalSettingsConfig {
+            path: home.path().join("missing/settings.json"),
+            maximum_document_bytes: 1,
+        };
+        assert!(matches!(
+            create_empty(&config),
+            Err(SettingsError::InvalidInput(_))
+        ));
+        assert!(!home.path().join("missing").exists());
+    }
+
+    #[test]
+    fn preparing_an_empty_file_cannot_replace_a_concurrent_creator() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config/settings.json");
+        let lock = Writer::acquire(&path).unwrap();
+        std::fs::write(&path, b"concurrent").unwrap();
+        let sequence = AtomicU64::new(0);
+        assert!(
+            lock.publish(b"{}", false, &sequence, Publisher::sync_all)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"concurrent");
+        assert!(
+            !path
+                .with_file_name(format!(".settings-{}-0.tmp", std::process::id()))
+                .exists()
+        );
+    }
+
+    #[test]
     fn final_sync_failure_is_unknown_and_the_new_document_is_visible() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("state/settings.json");
         let lock = Writer::acquire(&path).unwrap();
         std::fs::write(&path, b"old").unwrap();
-        let result = lock.publish(b"new", &AtomicU64::new(0), |_| {
+        let result = lock.publish(b"new", true, &AtomicU64::new(0), |_| {
             Err(io::Error::other("injected final sync EIO"))
         });
         assert!(matches!(result, Err(SettingsError::OutcomeUnknown(_))));

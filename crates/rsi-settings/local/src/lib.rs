@@ -6,6 +6,8 @@
 
 use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+#[cfg(any(unix, windows))]
+use rsi_settings_protocol::SettingsFile;
 use rsi_settings_protocol::{
     Result, SettingsDocument, SettingsError, SettingsProvider, SettingsProviderContract,
     SettingsSection, validate_document, validate_namespace,
@@ -106,6 +108,11 @@ impl LocalProvider {
 
 #[async_trait]
 impl SettingsProvider for LocalProvider {
+    #[cfg(any(unix, windows))]
+    fn file(self: Arc<Self>) -> Option<Arc<dyn SettingsFile>> {
+        Some(self)
+    }
+
     fn writable(&self) -> bool {
         true
     }
@@ -147,6 +154,30 @@ impl SettingsProvider for LocalProvider {
         .map_err(|error| {
             SettingsError::OutcomeUnknown(format!("Settings write worker failed: {error}"))
         })?
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl SettingsFile for LocalProvider {
+    fn prepare_document(&self) -> Result<&Path> {
+        let path = &self.config.path;
+        #[cfg(unix)]
+        let metadata = std::fs::symlink_metadata(path);
+        #[cfg(windows)]
+        let metadata = open_document(path).and_then(|file| file.metadata());
+        match metadata {
+            Ok(info) if info.is_file() => {}
+            Ok(_) => {
+                return Err(SettingsError::InvalidInput(
+                    "Settings document must be a regular file".into(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                writer::create_empty(&self.config)?
+            }
+            Err(error) => return Err(SettingsError::Io(error.to_string())),
+        }
+        Ok(path)
     }
 }
 
@@ -536,6 +567,63 @@ mod document_tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    }
+
+    #[tokio::test]
+    async fn file_capability_is_lazy_and_never_rewrites_an_existing_document() {
+        use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config/settings.json");
+        let runtime = Runtime::default();
+        let ctx = runtime.root();
+        let provider = ctx
+            .apply(
+                ResolvedFactory::linked(
+                    "settings.local",
+                    "test",
+                    UpdateMode::Replayable,
+                    Arc::new(LocalSettingsFactory),
+                ),
+                json!({"path":path}),
+            )
+            .await
+            .unwrap();
+        let document = ctx
+            .lookup_local::<SettingsProviderContract>()
+            .unwrap()
+            .file()
+            .unwrap();
+        assert!(!path.parent().unwrap().exists());
+        assert_eq!(document.prepare_document().unwrap(), path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        std::fs::write(&path, b"{ pending edit").unwrap();
+        assert_eq!(document.prepare_document().unwrap(), path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{ pending edit");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(document.prepare_document().is_err());
+        drop(document);
+        assert!(provider.dispose().await.is_clean());
+        assert!(ctx.lookup_local::<SettingsProviderContract>().is_none());
+        assert!(runtime.shutdown().await.is_clean());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn editing_does_not_follow_a_document_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("settings.json");
+        let provider = LocalProvider::open(LocalSettingsConfig {
+            path: path.clone(),
+            maximum_document_bytes: 128,
+        })
+        .await
+        .unwrap();
+        let other = root.path().join("other");
+        std::fs::write(&other, b"{}").unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(provider.prepare_document().is_err());
+        assert_eq!(std::fs::read_link(&path).unwrap(), other);
     }
 
     #[tokio::test]

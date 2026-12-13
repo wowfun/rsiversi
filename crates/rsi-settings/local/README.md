@@ -6,6 +6,13 @@ can take that value once. The [provider contract](../protocol/README.md)
 governs its lifetime. External changes after activation remain subject to
 the file comparison on every write.
 
+The [local file capability](../protocol/README.md) prepares the configured
+document only on explicit request. An existing regular file, even one that
+now needs repair, is left untouched. A missing document is created as an
+empty JSON object through the same locked and synced publication path,
+without replacing a concurrent creator. Link and special-file targets are
+not handed to a desktop opener. External edits do not update the live registry.
+
 Loads and writes share a gate owned by the blocking filesystem worker, so a
 dropped waiter cannot let a read overtake its write. Failures before publication
 are definite I/O failures; failures after rename or a dispatched write worker

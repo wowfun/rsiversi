@@ -114,6 +114,10 @@ pub type Result<T> = std::result::Result<T, SettingsError>;
 pub trait SettingsProvider: fmt::Debug + Send + Sync + 'static {
     /// Whether this provider accepts writes.
     fn writable(&self) -> bool;
+    /// Narrows a local provider handle to native file preparation, when supported.
+    fn file(self: Arc<Self>) -> Option<Arc<dyn SettingsFile>> {
+        None
+    }
     /// Transfers the provider's validated activation document once, or loads current state.
     async fn initial_document(&self) -> Result<SettingsDocument> {
         self.load().await
@@ -139,6 +143,12 @@ pub struct SettingsProviderContract;
 impl LocalContract for SettingsProviderContract {
     const KEY: &'static str = "rsi.settings.provider";
     type Service = dyn SettingsProvider;
+}
+
+/// Optional Host-only access to the provider's own editable file.
+pub trait SettingsFile: fmt::Debug + Send + Sync + 'static {
+    /// Prepares the document on a blocking worker and returns its local path.
+    fn prepare_document(&self) -> Result<&std::path::Path>;
 }
 
 /// Pure validation function owned by a namespace consumer.
