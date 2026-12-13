@@ -1562,17 +1562,6 @@ impl FrozenAgentSettings {
         Ok(())
     }
 
-    /// Freezes the actual authenticated invoking Turn's permission for a new child.
-    pub fn with_execution_policy(
-        mut self,
-        sandbox: SandboxMode,
-        require_approval: bool,
-    ) -> Result<Self> {
-        self.sandbox = FrozenFilePolicy::Sandbox(sandbox);
-        self.require_approval = require_approval;
-        self.validate()?;
-        Ok(self)
-    }
     /// Returns the exact Agent-settings identity.
     pub fn settings_id(&self) -> &str {
         &self.settings_id
@@ -1714,8 +1703,15 @@ impl Eq for CachedFingerprint {}
 
 /// Immutable durable session header written with the first durable admission.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(transparent)]
 pub struct SessionHeader {
+    data: std::sync::Arc<HeaderData>,
+}
+
+#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+struct HeaderData {
     format_version: u32,
     session_id: SessionId,
     created_at_ms: u64,
@@ -1805,7 +1801,7 @@ impl<'de> Deserialize<'de> for SessionHeader {
                 "unknown Session Header field `{field}`"
             )));
         }
-        let header = Self {
+        let data = HeaderData {
             format_version: wire.format_version,
             session_id: decode_header_field(wire.session_id, "session_id")?,
             created_at_ms: decode_header_field(wire.created_at_ms, "created_at_ms")?,
@@ -1849,10 +1845,7 @@ impl<'de> Deserialize<'de> for SessionHeader {
                 .map_err(serde::de::Error::custom)?,
             cached_fingerprint: CachedFingerprint::default(),
         };
-        header
-            .validate()
-            .map(|()| header)
-            .map_err(serde::de::Error::custom)
+        Self::checked(data).map_err(serde::de::Error::custom)
     }
 }
 
@@ -1868,22 +1861,60 @@ where
     serde_json::from_value(value).map_err(E::custom)
 }
 
+impl HeaderData {
+    fn root(
+        session_id: SessionId,
+        created_at_ms: u64,
+        coordinates: ExecutionCoordinates,
+        agent_preset_id: AgentPresetId,
+        settings: FrozenAgentSettings,
+    ) -> Self {
+        Self {
+            format_version: SESSION_FORMAT_VERSION,
+            session_id,
+            created_at_ms,
+            coordinates,
+            creation_cwd: None,
+            agent_preset_id,
+            settings,
+            protection: None,
+            fork_origin: None,
+            execution_owner: None,
+            delegation_policy: None,
+            spawn_role: None,
+            initial_output: None,
+            cached_fingerprint: CachedFingerprint::default(),
+        }
+    }
+
+    fn bind_turn(&mut self, origin: ForkOrigin) -> Result<()> {
+        let history = origin.parent.history().ok_or_else(|| {
+            SessionError::Invalid("a Turn-owned fork requires its invoking Turn".into())
+        })?;
+        self.execution_owner = Some(ExecutionOwner::TurnActivation {
+            session_id: history.parent_session_id.clone(),
+            turn_id: history.point.turn_id().clone(),
+        });
+        self.fork_origin = Some(SessionOrigin::Agent { origin });
+        Ok(())
+    }
+}
+
 impl SessionHeader {
     /// Sets product protection before the first durable admission. Never grants access.
     pub fn with_protection(mut self, scope: SessionProtectionScope) -> Result<Self> {
-        if self.protection.is_some() {
+        if self.data.protection.is_some() {
             return Err(SessionError::Invalid(
                 "Session protection is immutable".into(),
             ));
         }
-        self.protection = Some(scope);
-        self.cached_fingerprint = CachedFingerprint::default();
+        self.edit().protection = Some(scope);
         self.validate()?;
         Ok(self)
     }
     /// Immutable product protection; absence denotes an ordinary Session.
-    pub const fn protection(&self) -> Option<&SessionProtectionScope> {
-        self.protection.as_ref()
+    pub fn protection(&self) -> Option<&SessionProtectionScope> {
+        self.data.protection.as_ref()
     }
     /// Creates a Header explicitly belonging to the Service's Local filesystem.
     pub fn new_local(
@@ -1905,8 +1936,8 @@ impl SessionHeader {
     }
 
     /// Returns the exact immutable execution machine and target workspace spelling.
-    pub const fn coordinates(&self) -> &ExecutionCoordinates {
-        &self.coordinates
+    pub fn coordinates(&self) -> &ExecutionCoordinates {
+        &self.data.coordinates
     }
 
     /// Creates the exact current durable header.
@@ -1917,55 +1948,59 @@ impl SessionHeader {
         agent_preset_id: AgentPresetId,
         settings: FrozenAgentSettings,
     ) -> Result<Self> {
-        let header = Self {
-            format_version: SESSION_FORMAT_VERSION,
+        Self::checked(HeaderData::root(
             session_id,
             created_at_ms,
             coordinates,
-            creation_cwd: None,
             agent_preset_id,
             settings,
-            protection: None,
-            fork_origin: None,
-            execution_owner: None,
-            delegation_policy: None,
-            spawn_role: None,
-            initial_output: None,
-            cached_fingerprint: CachedFingerprint::default(),
+        ))
+    }
+
+    fn checked(data: HeaderData) -> Result<Self> {
+        let header = Self {
+            data: std::sync::Arc::new(data),
         };
         header.validate()?;
         Ok(header)
     }
 
+    fn edit(&mut self) -> &mut HeaderData {
+        let data = std::sync::Arc::make_mut(&mut self.data);
+        data.cached_fingerprint.0.take();
+        data
+    }
+
     fn validate(&self) -> Result<()> {
-        if self.created_at_ms == 0 {
+        if self.data.created_at_ms == 0 {
             return Err(SessionError::Invalid(
                 "session creation timestamp must be nonzero".into(),
             ));
         }
-        validate_canonical_path(self.coordinates.path())?;
-        if let Some(origin) = &self.creation_cwd {
+        validate_canonical_path(self.data.coordinates.path())?;
+        if let Some(origin) = &self.data.creation_cwd {
             validate_canonical_path(origin.path())?;
             if self.fork_origin().is_none()
-                || self.coordinates.location() != &ExecutionLocation::Local
-                || origin == &self.coordinates
+                || self.data.coordinates.location() != &ExecutionLocation::Local
+                || origin == &self.data.coordinates
             {
                 return Err(SessionError::Invalid(
                     "invalid Agent child creation directory".into(),
                 ));
             }
         }
-        self.settings.validate()?;
-        if let Some(scope) = &self.protection {
+        self.data.settings.validate()?;
+        if let Some(scope) = &self.data.protection {
             scope.validate()?;
         }
-        if let Some(policy) = &self.delegation_policy {
+        if let Some(policy) = &self.data.delegation_policy {
             policy.validate()?;
         }
-        if let Some(record) = &self.spawn_role {
+        if let Some(record) = &self.data.spawn_role {
             record.validate()?;
             if self.fork_origin().is_none()
                 || !self
+                    .data
                     .delegation_policy
                     .as_ref()
                     .map(|policy| policy.matches_role(Some(&record.seed.role)))
@@ -1977,11 +2012,11 @@ impl SessionHeader {
                 ));
             }
         }
-        match (self.fork_origin(), &self.execution_owner) {
+        match (self.fork_origin(), &self.data.execution_owner) {
             (None, None) => {
                 if let Some(history) = self.history_origin() {
                     history.validate()?;
-                    if history.parent_session_id == self.session_id {
+                    if history.parent_session_id == self.data.session_id {
                         return Err(SessionError::Invalid(
                             "fork cannot name itself as parent".into(),
                         ));
@@ -1991,7 +2026,7 @@ impl SessionHeader {
             (Some(origin), Some(owner)) => {
                 origin.validate()?;
                 owner.validate()?;
-                if owner.session_id() == &self.session_id
+                if owner.session_id() == &self.data.session_id
                     || owner.session_id() != origin.parent.session_id()
                 {
                     return Err(SessionError::Invalid(
@@ -2034,23 +2069,23 @@ impl SessionHeader {
     }
 
     /// Returns the exact format version.
-    pub const fn format_version(&self) -> u32 {
-        self.format_version
+    pub fn format_version(&self) -> u32 {
+        self.data.format_version
     }
 
     /// Returns the session identity.
-    pub const fn session_id(&self) -> &SessionId {
-        &self.session_id
+    pub fn session_id(&self) -> &SessionId {
+        &self.data.session_id
     }
 
     /// Returns the creation timestamp in Unix milliseconds.
-    pub const fn created_at_ms(&self) -> u64 {
-        self.created_at_ms
+    pub fn created_at_ms(&self) -> u64 {
+        self.data.created_at_ms
     }
 
     /// Returns the canonical creation-time workspace path.
     pub fn canonical_cwd(&self) -> &str {
-        self.coordinates.path()
+        self.data.coordinates.path()
     }
 
     /// Original local project of a delegated child, inherited independently of its working directory.
@@ -2060,17 +2095,20 @@ impl SessionHeader {
 
     /// Workspace where the Session was created, including for descendants of a moved Session.
     pub fn creation_coordinates(&self) -> &ExecutionCoordinates {
-        self.creation_cwd.as_ref().unwrap_or(&self.coordinates)
+        self.data
+            .creation_cwd
+            .as_ref()
+            .unwrap_or(&self.data.coordinates)
     }
 
     /// Whether a delegated child can return from its selected workspace to its creation directory.
     pub fn is_redirected(&self) -> bool {
-        self.creation_cwd.is_some()
+        self.data.creation_cwd.is_some()
     }
 
     /// Returns the durable Agent preset identity selected for this session.
-    pub const fn agent_preset_id(&self) -> &AgentPresetId {
-        &self.agent_preset_id
+    pub fn agent_preset_id(&self) -> &AgentPresetId {
+        &self.data.agent_preset_id
     }
 
     /// Supplies the effective pre-Turn preset to composition without changing the stored Header.
@@ -2089,9 +2127,8 @@ impl SessionHeader {
     /// This does not persist a header. The caller must still submit the final
     /// header atomically with its first accepted Message or direct Turn.
     pub fn with_agent_preset_id(mut self, agent_preset_id: AgentPresetId) -> Result<Self> {
-        let grows = agent_preset_id.as_str().len() > self.agent_preset_id.as_str().len();
-        self.agent_preset_id = agent_preset_id;
-        self.cached_fingerprint = CachedFingerprint::default();
+        let grows = agent_preset_id.as_str().len() > self.data.agent_preset_id.as_str().len();
+        self.edit().agent_preset_id = agent_preset_id;
         if grows {
             self.validate_encoded_size()?;
         }
@@ -2099,8 +2136,8 @@ impl SessionHeader {
     }
 
     /// Returns the frozen creation-time Agent settings.
-    pub const fn settings(&self) -> &FrozenAgentSettings {
-        &self.settings
+    pub fn settings(&self) -> &FrozenAgentSettings {
+        &self.data.settings
     }
 
     /// Freezes actual creation authority before a child Header is persisted.
@@ -2109,29 +2146,20 @@ impl SessionHeader {
         sandbox: SandboxMode,
         require_approval: bool,
     ) -> Result<Self> {
-        self.settings = self
-            .settings
-            .with_execution_policy(sandbox, require_approval)?;
-        self.cached_fingerprint = CachedFingerprint::default();
+        let settings = &mut self.edit().settings;
+        settings.sandbox = FrozenFilePolicy::Sandbox(sandbox);
+        settings.require_approval = require_approval;
         self.validate()?;
         Ok(self)
     }
     /// Adds one immutable fork lineage to a not-yet-durable child Header.
     pub fn with_fork_origin(mut self, origin: ForkOrigin) -> Result<Self> {
-        if self.fork_origin.is_some() {
+        if self.data.fork_origin.is_some() {
             return Err(SessionError::Invalid(
                 "session Header already contains fork lineage".into(),
             ));
         }
-        let history = origin.parent.history().ok_or_else(|| {
-            SessionError::Invalid("a Turn-owned fork requires its invoking Turn".into())
-        })?;
-        self.execution_owner = Some(ExecutionOwner::TurnActivation {
-            session_id: history.parent_session_id.clone(),
-            turn_id: history.point.turn_id().clone(),
-        });
-        self.fork_origin = Some(SessionOrigin::Agent { origin });
-        self.cached_fingerprint = CachedFingerprint::default();
+        self.edit().bind_turn(origin)?;
         self.validate()?;
         Ok(self)
     }
@@ -2145,33 +2173,33 @@ impl SessionHeader {
         selection: ModelSelection,
         working_directory: Option<&ExecutionCoordinates>,
     ) -> Result<Self> {
-        if origin.parent.session_id() != &self.session_id {
+        if origin.parent.session_id() != &self.data.session_id {
             return Err(SessionError::Invalid(
                 "fork origin parent does not match the source Header".into(),
             ));
         }
-        let coordinates = working_directory.unwrap_or(&self.coordinates);
-        if coordinates.location() != self.coordinates.location() {
+        let coordinates = working_directory.unwrap_or(&self.data.coordinates);
+        if coordinates.location() != self.data.coordinates.location() {
             return Err(SessionError::Invalid(
                 "spawn cannot change execution location".into(),
             ));
         }
-        let mut child = Self::new(
+        let mut child = HeaderData::root(
             session_id,
             created_at_ms,
             coordinates.clone(),
-            self.agent_preset_id.clone(),
-            self.settings.clone().with_model_selection(selection)?,
-        )?
-        .with_fork_origin(origin)?
-        .with_delegation_policy(self.delegation_policy.clone())?;
+            self.data.agent_preset_id.clone(),
+            self.data.settings.clone().with_model_selection(selection)?,
+        );
+        child.bind_turn(origin)?;
+        child
+            .delegation_policy
+            .clone_from(&self.data.delegation_policy);
         if coordinates != self.creation_coordinates() {
             child.creation_cwd = Some(self.creation_coordinates().clone());
         }
-        child.protection.clone_from(&self.protection);
-        child.cached_fingerprint = CachedFingerprint::default();
-        child.validate()?;
-        Ok(child)
+        child.protection.clone_from(&self.data.protection);
+        Self::checked(child)
     }
 
     /// Derives an unseeded plugin-owned child at the captured parent's settings and authority.
@@ -2186,32 +2214,33 @@ impl SessionHeader {
     ) -> Result<Self> {
         let coordinates = target
             .coordinates
-            .unwrap_or_else(|| self.coordinates.clone());
+            .unwrap_or_else(|| self.data.coordinates.clone());
         if coordinates.location() != &ExecutionLocation::Local
-            || self.coordinates.location() != coordinates.location()
+            || self.data.coordinates.location() != coordinates.location()
         {
             return Err(SessionError::Invalid(
                 "Plugin delegation requires local execution coordinates".into(),
             ));
         }
-        let mut child = Self::new(
+        let mut child = HeaderData::root(
             session_id,
             created_at_ms,
             coordinates,
             target
                 .preset
-                .unwrap_or_else(|| self.agent_preset_id.clone()),
-            self.settings
+                .unwrap_or_else(|| self.data.agent_preset_id.clone()),
+            self.data
+                .settings
                 .clone()
                 .with_model_selection(target.selection)?,
-        )?;
+        );
         let root = self
             .fork_origin()
             .map_or(self.session_id(), |origin| &origin.root_session_id);
         child.fork_origin = Some(SessionOrigin::Agent {
             origin: ForkOrigin {
                 parent: AgentParent::Session {
-                    parent_session_id: self.session_id.clone(),
+                    parent_session_id: self.data.session_id.clone(),
                     parent_header_fingerprint: self.fingerprint()?,
                 },
                 root_session_id: root.clone(),
@@ -2220,11 +2249,13 @@ impl SessionHeader {
             },
         });
         child.execution_owner = Some(owner);
-        if child.canonical_cwd() != self.creation_cwd() {
+        if child.coordinates.path() != self.creation_cwd() {
             child.creation_cwd = Some(self.creation_coordinates().clone());
         }
-        child.protection.clone_from(&self.protection);
-        child.delegation_policy.clone_from(&self.delegation_policy);
+        child.protection.clone_from(&self.data.protection);
+        child
+            .delegation_policy
+            .clone_from(&self.data.delegation_policy);
         if let Some(offered) = target.offered_tools {
             if let Some(policy) = &mut child.delegation_policy {
                 policy.restrict_to(offered);
@@ -2236,57 +2267,51 @@ impl SessionHeader {
                 )?);
             }
         }
-        child.cached_fingerprint = CachedFingerprint::default();
-        child.validate()?;
-        Ok(child)
+        Self::checked(child)
     }
 
     /// Exact definition and original request of this child's named spawn.
-    pub const fn spawn_role(&self) -> Option<&SpawnRoleRecord> {
-        self.spawn_role.as_ref()
+    pub fn spawn_role(&self) -> Option<&SpawnRoleRecord> {
+        self.data.spawn_role.as_ref()
     }
     /// Records a validated definition after installing its effective policy.
     pub fn with_spawn_role(mut self, role: Option<SpawnRoleRecord>) -> Result<Self> {
-        self.spawn_role = role;
-        self.cached_fingerprint = CachedFingerprint::default();
+        self.edit().spawn_role = role;
         self.validate()?;
         Ok(self)
     }
 
     /// Initial spawn output binding, absent from follow-up and descendant contracts.
-    pub const fn initial_output(&self) -> Option<&InitialOutputContract> {
-        self.initial_output.as_ref()
+    pub fn initial_output(&self) -> Option<&InitialOutputContract> {
+        self.data.initial_output.as_ref()
     }
     /// Binds an already validated contract to the initial spawn input.
     pub fn with_initial_output(mut self, output: Option<InitialOutputContract>) -> Result<Self> {
-        self.initial_output = output;
-        self.cached_fingerprint = CachedFingerprint::default();
+        self.edit().initial_output = output;
         self.validate()?;
         Ok(self)
     }
     /// Frozen exact Tool names and persona for a delegated child.
-    pub const fn delegation_policy(&self) -> Option<&DelegationPolicy> {
-        self.delegation_policy.as_ref()
+    pub fn delegation_policy(&self) -> Option<&DelegationPolicy> {
+        self.data.delegation_policy.as_ref()
     }
 
     /// Binds a validated restriction before the child Header is first admitted.
     pub fn with_delegation_policy(mut self, policy: Option<DelegationPolicy>) -> Result<Self> {
-        self.delegation_policy = policy;
-        self.cached_fingerprint = CachedFingerprint::default();
+        self.edit().delegation_policy = policy;
         self.validate()?;
         Ok(self)
     }
 
     /// Replaces the default activation owner before a child Header becomes durable.
     pub fn with_execution_owner(mut self, owner: ExecutionOwner) -> Result<Self> {
-        self.execution_owner = Some(owner);
-        self.cached_fingerprint = CachedFingerprint::default();
+        self.edit().execution_owner = Some(owner);
         self.validate()?;
         Ok(self)
     }
     /// Returns execution lifetime independently of immutable inherited history.
-    pub const fn execution_owner(&self) -> Option<&ExecutionOwner> {
-        self.execution_owner.as_ref()
+    pub fn execution_owner(&self) -> Option<&ExecutionOwner> {
+        self.data.execution_owner.as_ref()
     }
 
     /// Parent receiving Kernel completion through its mailbox or Program.
@@ -2298,15 +2323,15 @@ impl SessionHeader {
     }
 
     /// Returns the optional immutable fork lineage.
-    pub const fn fork_origin(&self) -> Option<&ForkOrigin> {
-        match &self.fork_origin {
+    pub fn fork_origin(&self) -> Option<&ForkOrigin> {
+        match &self.data.fork_origin {
             Some(SessionOrigin::Agent { origin }) => Some(origin),
             _ => None,
         }
     }
     /// Historical source selection, without granting Agent control authority.
-    pub const fn history_origin(&self) -> Option<&HistoryOrigin> {
-        match &self.fork_origin {
+    pub fn history_origin(&self) -> Option<&HistoryOrigin> {
+        match &self.data.fork_origin {
             Some(SessionOrigin::Agent { origin }) => origin.parent.history(),
             Some(SessionOrigin::Independent { history }) => Some(history),
             None => None,
@@ -2327,37 +2352,35 @@ impl SessionHeader {
         created_at_ms: u64,
         history: HistoryOrigin,
     ) -> Result<Self> {
-        if history.parent_session_id != self.session_id
+        if history.parent_session_id != self.data.session_id
             || history.parent_header_fingerprint != self.fingerprint()?
         {
             return Err(SessionError::Invalid(
                 "independent history differs from its source Header".into(),
             ));
         }
-        let mut header = Self::new(
+        let mut header = HeaderData::root(
             session_id,
             created_at_ms,
-            self.coordinates.clone(),
-            self.agent_preset_id.clone(),
-            self.settings.clone(),
-        )?;
+            self.data.coordinates.clone(),
+            self.data.agent_preset_id.clone(),
+            self.data.settings.clone(),
+        );
         header.fork_origin = Some(SessionOrigin::Independent { history });
-        header.protection.clone_from(&self.protection);
-        header.cached_fingerprint = CachedFingerprint::default();
-        header.validate()?;
-        Ok(header)
+        header.protection.clone_from(&self.data.protection);
+        Self::checked(header)
     }
 
     /// Returns lowercase SHA-256 of the exact canonical immutable header.
     pub fn fingerprint(&self) -> Result<String> {
-        if let Some(cached) = self.cached_fingerprint.0.get() {
+        if let Some(cached) = self.data.cached_fingerprint.0.get() {
             return Ok(cached.clone());
         }
         let mut hash = Sha256::new();
         serde_json::to_writer(&mut hash, self)
             .map_err(|error| SessionError::Encoding(error.to_string()))?;
         let digest = hex::encode(hash.finalize());
-        let _ = self.cached_fingerprint.0.set(digest.clone());
+        let _ = self.data.cached_fingerprint.0.set(digest.clone());
         Ok(digest)
     }
 }
@@ -3667,28 +3690,33 @@ mod fingerprint_cache_tests {
             settings,
         )
         .unwrap();
+        let cloned = header.clone();
+        assert!(std::sync::Arc::ptr_eq(&cloned.data, &header.data));
         let expected = hex::encode(Sha256::digest(serde_json::to_vec(&header).unwrap()));
         assert_eq!(header.fingerprint().unwrap(), expected);
-        assert!(header.cached_fingerprint.0.get().is_some());
+        assert!(header.data.cached_fingerprint.0.get().is_some());
 
-        let cloned = header.clone();
         assert_eq!(cloned, header);
+        let separate_settings = header.settings().clone();
         assert!(std::ptr::eq(
             header.settings().system_prompt(),
-            cloned.settings().system_prompt(),
+            separate_settings.system_prompt(),
         ));
         let restored: SessionHeader =
             serde_json::from_slice(&serde_json::to_vec(&header).unwrap()).unwrap();
         assert_eq!(restored, header);
         assert_eq!(restored.fingerprint().unwrap(), expected);
-        assert_eq!(cloned.cached_fingerprint.0.get(), Some(&expected));
+        assert_eq!(cloned.data.cached_fingerprint.0.get(), Some(&expected));
         assert_eq!(cloned.fingerprint().unwrap(), expected);
 
         let rebound = header
             .clone()
             .with_agent_preset_id(AgentPresetId::new("custom-preset").unwrap())
             .unwrap();
-        assert!(rebound.cached_fingerprint.0.get().is_none());
+        assert!(!std::sync::Arc::ptr_eq(&rebound.data, &cloned.data));
+        assert_eq!(cloned.agent_preset_id().as_str(), "default");
+        assert_eq!(cloned.fingerprint().unwrap(), expected);
+        assert!(rebound.data.cached_fingerprint.0.get().is_none());
         let rebound_expected = hex::encode(Sha256::digest(serde_json::to_vec(&rebound).unwrap()));
         assert_ne!(rebound_expected, expected);
         assert_eq!(rebound.fingerprint().unwrap(), rebound_expected);
@@ -3696,7 +3724,7 @@ mod fingerprint_cache_tests {
         let strict = rebound
             .with_execution_policy(SandboxMode::WorkspaceWrite, true)
             .unwrap();
-        assert!(strict.cached_fingerprint.0.get().is_none());
+        assert!(strict.data.cached_fingerprint.0.get().is_none());
         let strict_expected = hex::encode(Sha256::digest(serde_json::to_vec(&strict).unwrap()));
         assert_eq!(strict.fingerprint().unwrap(), strict_expected);
     }
