@@ -120,6 +120,10 @@ pub trait UiAction: std::fmt::Debug + Send + Sync + 'static {
 }
 /// Pure surface presentation over the exact target's Local capabilities.
 pub trait SurfaceRenderer: std::fmt::Debug + Send + Sync + 'static {
+    /// Whether target data updates can change the model. Target retirement is unconditional.
+    fn observes_target(&self) -> bool {
+        true
+    }
     /// Optionally binds one actual child scope before model materialization.
     /// Startup must cooperate with `stop` and return only after owned rollback;
     /// the presentation keeps its admission until this future completes.

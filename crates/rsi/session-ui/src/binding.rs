@@ -137,7 +137,7 @@ impl ObservationSink for Sink {
         &self,
         _: rsi_session_protocol::ProjectionSnapshot,
     ) -> std::result::Result<(), ObservationFailure> {
-        self.0.invalidate();
+        // watch_target invalidates after the controller publishes the accepted projection.
         Ok(())
     }
     async fn reconnecting(

@@ -93,8 +93,10 @@ sink and target slots. It retains the ordinary Session controller and its domain
 facets; observation delivery invalidates only this binding's target through a
 private weak registration lease, attached after target activation. Before that
 activation no presentation exists; an early notice needs no retained replay.
-The export sink releases its incoming projection clone; the controller retains
-one shared latest snapshot for contribution models. Presentations never retain
+Session details shows the fixed Session ID and ignores target data changes.
+The controller publishes the latest projection once its sink accepts it. This
+publication alone invalidates projection readers, so they see the new value.
+The export sink does not invalidate readers before the cache update. Presentations never retain
 a separate Session observer or Fact-page lease.
 The UI API closes presentations and drains admitted actions before the binder
 closes this Profile. A cancelled startup waiter leaves owned startup and cleanup

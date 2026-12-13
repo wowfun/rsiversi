@@ -124,6 +124,10 @@ fn start() -> UiView {
 #[derive(Debug)]
 struct Surface;
 impl SurfaceRenderer for Surface {
+    fn observes_target(&self) -> bool {
+        false
+    }
+
     fn render(&self, _: &Context) -> Result<UiView> {
         Ok(start())
     }

@@ -74,7 +74,11 @@ checks freshness and installs a complete immutable snapshot.
 `Ui::membership_changes` reports registration changes to menu/catalog consumers.
 Data refresh belongs to the exact contribution/target registration lease or
 presentation lease: their `invalidate` methods reject retired owners. Each
-presentation watches only its contribution, target and own coalesced invalidation.
+presentation watches its contribution and its own coalesced invalidations. A
+renderer that reads changing target data also watches target invalidation by
+default. Renderers whose model depends only on the fixed target identity or
+explicit actions can opt out of target data changes. Target retirement always
+cancels their work and revokes their actions.
 
 Each source runs after reserving one of 32 snapshot slots and up to 128 KiB from the
 application's shared 4 MiB encoded snapshot pool. At most 16 presentations run.

@@ -6,15 +6,11 @@ registry and language provider. Its actions additionally require a native Sessio
 controller and Session service on the actual action target, which is selected
 after activation. These are target requirements, not provider-root dependencies.
 
-Actions derive workspace authority from that Session and use the provider's
-bounded query and current-file operations. Pagination retains exact normalized
-results and opening a location reads current source; neither grants edit authority.
-
-The ordinary service UI is available through Service extensions in TUI, Web and
-Desktop. Actions use the actual bound Session controller, authorize its current
-workspace, query or open one bounded current file at the reported position. The
-viewer labels current-file content; a language result is not an immutable file
-snapshot. It exposes no rename, workspace edit, rollback or editor execution.
+The query form and displayed results change on explicit actions. Session feed
+updates cannot reset the current form, cursor or displayed result. Opening a
+location reads the current file under the bound Session's authority. The
+viewer labels current-file content because an earlier result can become stale.
+It exposes no rename, workspace edit, rollback or editor execution.
 
 Pagination retains the exact normalized result and never queries the server.
 Each UI provider keeps at most 64 results, with the same per-result bounds as a

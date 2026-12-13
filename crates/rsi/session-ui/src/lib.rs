@@ -254,6 +254,10 @@ impl PluginFactory for SessionUiFactory {
 #[derive(Debug)]
 struct SessionCard;
 impl SurfaceRenderer for SessionCard {
+    fn observes_target(&self) -> bool {
+        false
+    }
+
     fn render(&self, target: &Context) -> Result<UiView> {
         let controller = controller(target)?;
         Ok(UiView {

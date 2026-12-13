@@ -586,7 +586,9 @@ impl Ui {
         });
         let changes = (
             capture.entry.owner.changed.subscribe(),
-            capture.target.owner.changed.subscribe(),
+            renderer
+                .observes_target()
+                .then(|| capture.target.owner.changed.subscribe()),
         );
         let lease = PresentationLease {
             ui: Arc::downgrade(self),
@@ -680,7 +682,7 @@ async fn materialize(
     renderer: Arc<dyn crate::SurfaceRenderer>,
     pool: SnapshotPool,
     initial: Reservation,
-    changes: (watch::Receiver<()>, watch::Receiver<()>),
+    changes: (watch::Receiver<()>, Option<watch::Receiver<()>>),
 ) {
     let (mut contribution_changes, mut target_changes) = changes;
     let mut initial = Some(initial);
@@ -689,7 +691,7 @@ async fn materialize(
     let mut capacity_blocked = false;
     loop {
         wake.borrow_and_update();
-        for changes in [&mut contribution_changes, &mut target_changes] {
+        for changes in std::iter::once(&mut contribution_changes).chain(&mut target_changes) {
             if changes.has_changed().unwrap_or(false) {
                 changes.borrow_and_update();
                 state.invalidate();
@@ -729,7 +731,12 @@ async fn materialize(
                 if result.is_err() { break; }
                 state.invalidate();
             },
-            result = target_changes.changed() => {
+            result = async {
+                match &mut target_changes {
+                    Some(target) => target.changed().await,
+                    None => std::future::pending().await,
+                }
+            } => {
                 if result.is_err() { break; }
                 state.invalidate();
             },
