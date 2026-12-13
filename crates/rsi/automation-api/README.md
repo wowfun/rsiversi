@@ -2,6 +2,10 @@
 
 Automation operations negotiate through the ordinary API client.
 The Automation owner authorizes actual transport origins, never request fields.
+For browser attempts, the registered Device that supplied the cookie owns
+the grants and mutation request IDs. Sharing the workbench across logins
+does not share permission to see or change deployment evidence. Policy
+and detailed diagnostics are discoverable only by Local callers.
 Identifiers and cursors are canonical decimal strings. Pages contain at most 50
 summaries, an exclusive scan cursor and a fixed watermark; filtering cannot stall
 progress. Get returns frozen check evidence separately from exploration state and

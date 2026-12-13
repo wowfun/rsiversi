@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 
+from document_api import check_document, protocol
 from provider_input import current_input
 
 
@@ -44,14 +45,8 @@ def verify(script, async_script, click, until, screenshot, epoch, workspace, rep
     click(tool + ' > summary')
     until(lambda: script("return !!document.querySelector(arguments[0])", [tool + ' .rsi-tool-output pre']))
     screenshot('delegation.png')
-    root = Path(__file__).resolve().parents[3]
-    protocol = json.loads((root / 'crates/rsi-acp/api/wire-contract.json').read_text())
-    check = (root / 'fixtures/rsi/acp/external-conversation.mjs').read_text()
-    result = async_script(check.removeprefix('export ') + """
-        const [spec, done] = arguments;
-        exerciseDelegation(spec).then(done, error => done({failure: String(error)}));
-    """, [dict(epoch=epoch, protocol=protocol)])
-    assert 'failure' not in result, result
+    result = check_document(async_script, 'acp/external-conversation.mjs',
+                            protocol=protocol('rsi-acp/api'), epoch=epoch)
     assert (workspace / 'new-count').read_text().splitlines() == ['new']
     pids = (workspace / 'peer-pids').read_text().splitlines()
     assert len(pids) == 3

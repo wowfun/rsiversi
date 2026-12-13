@@ -333,22 +333,21 @@ and recorded catalog scenarios in its own private Desktop session.
 profile edit, including whitespace around an empty steps array, without WebKit.
 
 `--automation-fixture ABSOLUTE_PRIVATE_SEED` enables the standing-rule
-owner in the isolated daemon and reads the actual Automation API through the
-paired native bootstrap and Worker. The seed is prepared with the opt-in core
-`automation::prepare_visual_fixture` test and a canonical checker PNG. The
-managed Desktop Device initially sees no attempts. Build the fixture's Local
-grant helper with `cargo build --locked -p rsi-cli --example desktop-automation-grant`
-and pass its absolute path as `--automation-grant-probe`. The scenario reads the
-Device identity from the Profile UI, then the helper uses the isolated Host's
-public UDS Automation API to grant that Device view/cancel/resume for the exact
-`visual` source and rule. It preserves the policy revision check and does not
-edit live policy storage.
-The scenario verifies the fixed failed predicate, screenshot and manual new-attempt
-identity. It uses anonymous nonexistent fixture destinations for the new check;
-its policy-blocked result is separate from the original assertion failure.
-The JSON report derives verdicts and mutation identity from observed native
-frames, screenshot dimensions from the decoded image, and transport evidence
-from actual native route responses. It also rereads the original Attempt.
+owner in the isolated Linux daemon. Prepare a fresh private copy of the seed
+for each run using the opt-in core test `automation::prepare_visual_fixture`
+and a 1280-pixel-wide checker PNG. Build the Local grant helper with
+`cargo build --locked -p rsi-cli --example desktop-automation-grant`
+and pass its absolute path as `--automation-grant-probe`.
+
+The authenticated caller initially sees no attempts. The helper grants the
+actual Device view, cancel and resume on the exact `visual` source and rule over
+the isolated Host's Local UDS API with policy revision checking. The WebView
+then reads the failed assertion, decodes its PNG, requests one new attempt,
+checks that the anonymous nonexistent fixture destination is policy blocked,
+and rereads the unchanged original. Reusing the accepted request identity
+must leave only two attempts. The JSON receipt records public Automation
+API results. The conversation and restart pictures show the workbench.
+They give no evidence of a deployment panel.
 
 The ignored CLI PTY test
 `tui::automation::model_free_home_reads_automation_and_current_readiness` uses

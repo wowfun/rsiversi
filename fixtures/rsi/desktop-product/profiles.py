@@ -3,16 +3,6 @@ import json
 import subprocess
 
 
-def caller_device(async_script, host_epoch):
-    return async_script("""
-        const [epoch, done] = arguments;
-        fetch('/api/v2/rsi-api-protocol/6/connection/caller/1/read', {
-            method:'POST', body:'{}',
-            headers:{'content-type':'application/json','x-rsi-csrf':'1','x-rsi-wire-version':'2','x-rsi-host-epoch':epoch}
-        }).then(r => r.json()).then(caller => done(caller.device_id), () => done(null));
-    """, [host_epoch])
-
-
 LEAF = 'rsi-inspector-api'
 BOX = f'#rsi-plugins-profile input[data-leaf="{LEAF}"]'
 
@@ -45,7 +35,6 @@ def verify(script, click, until, screenshot, source, report, probe, env, device)
         revision = local({'operation': 'grants'})['revision']
         local({'operation': 'set_grant', 'request': {'expected': revision, 'scope': scope, 'granted': value}})
 
-    assert device, 'Expected a managed Desktop Device'
     original = source.read_bytes()
     inspect(script, click, until, enabled=True)
     screenshot('profile-denied.png')

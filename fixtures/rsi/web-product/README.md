@@ -123,7 +123,8 @@ tool and session paths in the [paired visual checks](../parity-bench/README.md).
   - `provider-edit-verify.mjs` opens one provider in two registered browsers, commits one editor's change, refreshes the other editor and verifies that its old draft cannot overwrite the committed configuration.
   - `provider-quota-verify.mjs` checks explicit account reads, stale deployments, unsuccessful reads and exact reported zero with an isolated server. Passing `--live` and the explicit live fixture environment instead requests a saved DeepSeek balance. Only the status is retained in live evidence.
   - `export-verify.mjs`: Authenticated `session/export/2/stream` conversation export downloads.
-  - `automation-verify.mjs` & `ssh-targets.mjs`: Local operator grants, SSH `sshd` + helper lifecycle, and revocation enforcement.
+  - `automation-verify.mjs` runs the [same authorization and attempt checks](../desktop-product/README.md) in Chromium on Linux. Set `RSI_AUTOMATION_WEB_SEED`, `RSI_AUTOMATION_GRANT_PROBE` and `RSI_AUTOMATION_WEB_REPORT` to a fresh private seed, the Local helper and a new report directory. A second Device stays excluded after the grant. The result covers authenticated API calls and image decode.
+  - `ssh-targets.mjs` checks Local operator grants, the SSH `sshd` and helper lifecycle, and revocation enforcement.
 - Workflow verification gives Node an explicit child environment. On Windows it
   includes the operating system's `SystemRoot` so Node can initialize its crypto
   provider. The fixture reads the selected conversation through `session/list-workflows`.

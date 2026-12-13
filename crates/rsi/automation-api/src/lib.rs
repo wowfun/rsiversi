@@ -136,7 +136,11 @@ fn spec(name: &str) -> OperationSpec {
     OperationSpec {
         protocol: rsi_api_protocol::wire_contract!(),
         id: OperationId::new("automation", name, 2).expect("static automation operation"),
-        access: OperationAccess::Authenticated,
+        access: match name {
+            "policy" | "set_policy" | "diagnostics" => OperationAccess::Local,
+            "status" => OperationAccess::Authenticated,
+            _ => OperationAccess::Credential,
+        },
         class: if matches!(name, "cancel" | "resume" | "set_policy") {
             OperationClass::Control
         } else {
@@ -649,6 +653,16 @@ mod tests {
         ApiMessage, ApiOutput, ByteBudget, ConnectionDescription, EndpointId, HostEpoch,
         RetainedBytes,
     };
+    #[test]
+    fn attempt_grants_follow_the_credential_and_administration_stays_local() {
+        for name in ["list", "get", "artifact", "cancel", "resume"] {
+            assert_eq!(spec(name).access, OperationAccess::Credential, "{name}");
+        }
+        for name in ["policy", "set_policy", "diagnostics"] {
+            assert_eq!(spec(name).access, OperationAccess::Local, "{name}");
+        }
+    }
+
     #[derive(Debug)]
     struct Replies {
         description: ConnectionDescription,

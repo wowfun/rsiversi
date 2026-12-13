@@ -118,7 +118,8 @@ cannot overwrite the operator disposition.
 
 The versioned API is `automation/*/2`. Local operators administer rules and
 grants; Devices need separate per-rule view, cancel and resume permission.
-Authenticated transport identity alone grants none. Protected Session reads,
+The [Automation API](../automation-api/README.md) selects the caller whose
+grants and mutation request IDs apply. Protected Session reads,
 history search, export, references and streams use the same source policy.
 Public protected handles are read-only, including Local handles; only the typed
 Automation owner controls their Goal. Unknown scopes fail closed. Revocation

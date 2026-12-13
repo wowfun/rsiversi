@@ -519,7 +519,7 @@ try:
 
     live_result = None
     submitted_text = None
-    if secret or not (args.language or args.automation_fixture):
+    if secret or not args.language:
         phase = 'conversation'
         prompt_text = '桌面首次对话：请确认收到。'
         if secret:
@@ -633,10 +633,17 @@ try:
         phase = 'typed-after-reload'
         reload_conversation()
         inspect_typed(script, click, until, screenshot, args.report, requests, 'reload')
+    if args.profiles or args.automation_fixture:
+        from document_api import caller_device
+        device = caller_device(async_script, daemon_metadata['host_epoch'])
+        assert device, 'Expected a managed Desktop Device'
+    if args.automation_fixture:
+        phase = 'automation-attempts'
+        from automation import verify as verify_automation
+        verify_automation(async_script, daemon_metadata['host_epoch'], device, args.automation_grant_probe, env, args.report)
     if args.profiles:
         phase = 'host-profile'
         import profiles
-        device = profiles.caller_device(async_script, daemon_metadata['host_epoch'])
         profiles.verify(script, click, until, screenshot, editable_source, args.report, args.profile_probe, env, device)
     if args.queue:
         phase = 'queued-message'
