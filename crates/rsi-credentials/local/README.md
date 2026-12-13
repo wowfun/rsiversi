@@ -59,11 +59,15 @@ validation fails. No in-place rewrite or corruption recovery occurs.
 ## Work ownership
 
 Resolve, set and unset share `maximum_concurrent_store_operations`, default 8,
-range 1..=64. One full reference shares one in-flight lookup; settled results are
-not cached. `resolution_timeout_ms` defaults to 30 seconds, range 1 ms through
+range 1..=64. Resolve and Status for one full reference share the same
+in-flight store read. A single blocking job owns that read and its permit.
+The provider drops the entry before waking waiters, including on backend
+failure. It retains no settled lookup. Status takes only the effective source.
+Only Resolve needs an owned secret, and only a missing entry consults the
+captured environment. `resolution_timeout_ms` defaults to 30 seconds, range 1 ms through
 5 minutes. A timeout detaches only that waiter; admitted blocking work retains
 its permit until completion. Queued callers acquire admission before allocating
-a background task or singleflight entry. Admin awaits its exact result; dropping
+a blocking job or lookup entry. Admin awaits its exact result; dropping
 a caller cannot cancel accepted writes or release their permits early.
 Mutation completion invalidates older lookups for that reference, including when
 the waiter was dropped. A resolution started after completion cannot join a pre-write lookup; an

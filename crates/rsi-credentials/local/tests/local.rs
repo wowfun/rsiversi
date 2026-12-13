@@ -442,7 +442,8 @@ async fn synchronous_backend_lookup_does_not_block_the_async_runtime() {
 }
 
 #[tokio::test]
-async fn concurrent_resolution_of_one_reference_uses_one_backend_call() {
+async fn resolve_and_status_share_only_an_in_flight_read_even_at_capacity() {
+    use rsi_credentials_protocol::{CredentialAvailability, CredentialsStatusContract};
     let reference = CredentialRef::new("rsi.ai.openai", "primary").unwrap();
     let store = Arc::new(BlockingStore::default());
     let factory = CredentialsLocalFactory::with_store(store.clone(), BTreeMap::new());
@@ -456,7 +457,7 @@ async fn concurrent_resolution_of_one_reference_uses_one_backend_call() {
                 UpdateMode::Replayable,
                 Arc::new(factory),
             ),
-            json!({}),
+            json!({"maximum_concurrent_store_operations":1}),
         )
         .await
         .unwrap();
@@ -472,25 +473,31 @@ async fn concurrent_resolution_of_one_reference_uses_one_backend_call() {
     tokio::time::timeout(Duration::from_secs(1), store.entered.notified())
         .await
         .unwrap();
-    let second = tokio::spawn({
-        let resolve = Arc::clone(&resolve);
-        let reference = reference.clone();
-        async move { resolve.resolve(&reference).await }
-    });
-    let duplicate =
-        tokio::time::timeout(Duration::from_millis(100), store.entered.notified()).await;
-    store.release();
+    let status = runtime
+        .root()
+        .lookup_local::<CredentialsStatusContract>()
+        .unwrap();
+    // Poll both waiters while the original read still holds the only permit.
+    let (second, summary, ()) = tokio::join!(biased;
+        resolve.resolve(&reference),
+        status.status(&reference),
+        async { store.release() },
+    );
     assert_eq!(
         first.await.unwrap().unwrap().secret.expose_secret(),
         "secret"
     );
+    assert_eq!(second.unwrap().secret.expose_secret(), "secret");
     assert_eq!(
-        second.await.unwrap().unwrap().secret.expose_secret(),
-        "secret"
+        summary.unwrap().availability,
+        CredentialAvailability::Configured {
+            source: CredentialSource::File
+        }
     );
-    assert!(duplicate.is_err(), "a duplicate backend call was admitted");
     assert_eq!(store.calls.load(Ordering::SeqCst), 1);
-
+    status.status(&reference).await.unwrap();
+    assert_eq!(store.calls.load(Ordering::SeqCst), 2);
+    drop(status);
     drop(resolve);
     assert!(fiber.dispose().await.is_clean());
 }

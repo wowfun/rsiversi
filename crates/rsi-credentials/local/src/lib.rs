@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast};
 
 const DEFAULT_MAXIMUM_CONCURRENT_STORE_OPERATIONS: usize = 8;
 const MAXIMUM_CONCURRENT_STORE_OPERATIONS: usize = 64;
@@ -94,7 +94,7 @@ impl CredentialsLocalConfig {
         for binding in &self.environment {
             binding.reference.validate()?;
             validate_environment_name(&binding.variable)?;
-            if !references.insert(binding.reference.clone()) {
+            if !references.insert(&binding.reference) {
                 return Err(CredentialsError::InvalidInput(format!(
                     "duplicate environment binding for {}",
                     binding.reference.account()
@@ -109,38 +109,61 @@ impl CredentialsLocalConfig {
 struct Service {
     store: Arc<dyn SecretStore>,
     environment: HashMap<CredentialRef, EnvironmentValue>,
-    flights: Arc<Mutex<HashMap<CredentialRef, ResolutionFlight>>>,
+    flights: Flights,
     admission: Arc<Semaphore>,
     resolution_timeout: Duration,
 }
 
-type ResolutionFlight = watch::Sender<Option<Result<ResolvedCredential>>>;
+type ReadResult = Result<Option<Arc<SecretValue>>>;
+type Flights = Arc<Mutex<HashMap<CredentialRef, broadcast::Sender<ReadResult>>>>;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct EnvironmentValue {
     variable: String,
     secret: SecretValue,
 }
 
+enum Effective<'a> {
+    File(Arc<SecretValue>),
+    Environment(&'a EnvironmentValue),
+}
+
+impl Effective<'_> {
+    fn source(&self) -> CredentialSource {
+        match self {
+            Self::File(_) => CredentialSource::File,
+            Self::Environment(value) => CredentialSource::Environment {
+                variable: value.variable.clone(),
+            },
+        }
+    }
+}
+
 #[async_trait]
 impl CredentialsResolve for Service {
     async fn resolve(&self, reference: &CredentialRef) -> Result<ResolvedCredential> {
-        reference.validate()?;
-        tokio::time::timeout(self.resolution_timeout, self.resolve_admitted(reference))
-            .await
-            .map_err(|_| CredentialsError::Timeout(reference.account()))?
+        let value = self
+            .lookup(reference)
+            .await?
+            .ok_or_else(|| CredentialsError::NotConfigured(reference.account()))?;
+        Ok(ResolvedCredential {
+            source: value.source(),
+            secret: match value {
+                Effective::File(secret) => Arc::unwrap_or_clone(secret),
+                Effective::Environment(value) => value.secret.clone(),
+            },
+        })
     }
 }
 
 #[async_trait]
 impl CredentialsStatus for Service {
     async fn status(&self, reference: &CredentialRef) -> Result<CredentialStatus> {
-        reference.validate()?;
-        let availability = match self.resolve(reference).await {
-            Ok(resolved) => CredentialAvailability::Configured {
-                source: resolved.source,
+        let availability = match self.lookup(reference).await {
+            Ok(Some(value)) => CredentialAvailability::Configured {
+                source: value.source(),
             },
-            Err(CredentialsError::NotConfigured(_)) => CredentialAvailability::Missing,
+            Ok(None) | Err(CredentialsError::NotConfigured(_)) => CredentialAvailability::Missing,
             Err(CredentialsError::Store(reason)) => CredentialAvailability::Unavailable { reason },
             Err(CredentialsError::Timeout(_)) => CredentialAvailability::Unavailable {
                 reason: CredentialStoreFailure::Timeout,
@@ -157,157 +180,125 @@ impl CredentialsStatus for Service {
 }
 
 impl Service {
-    async fn resolve_admitted(&self, reference: &CredentialRef) -> Result<ResolvedCredential> {
-        let existing = {
-            let flights = self
-                .flights
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            flights.get(reference).map(watch::Sender::subscribe)
-        };
-        if let Some(receiver) = existing {
-            return wait_for_resolution(receiver).await;
-        }
+    async fn lookup(&self, reference: &CredentialRef) -> Result<Option<Effective<'_>>> {
+        reference.validate()?;
+        let stored = tokio::time::timeout(self.resolution_timeout, self.read(reference))
+            .await
+            .map_err(|_| CredentialsError::Timeout(reference.account()))??;
+        Ok(match stored {
+            Some(secret) => Some(Effective::File(secret)),
+            None => self.environment.get(reference).map(Effective::Environment),
+        })
+    }
 
-        let permit = Arc::clone(&self.admission)
+    async fn admit(&self) -> OwnedSemaphorePermit {
+        Arc::clone(&self.admission)
             .acquire_owned()
             .await
-            .map_err(|_| CredentialsError::Store(CredentialStoreFailure::Io))?;
-        let receiver = {
-            let mut flights = self
-                .flights
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(flight) = flights.get(reference) {
-                drop(permit);
-                flight.subscribe()
-            } else {
-                let (sender, receiver) = watch::channel(None);
-                flights.insert(reference.clone(), sender.clone());
-                let store = Arc::clone(&self.store);
-                let reference = reference.clone();
-                let environment = self.environment.get(&reference).cloned();
-                let flights = Arc::clone(&self.flights);
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    let lookup = reference.clone();
-                    let stored = tokio::task::spawn_blocking(move || store.get(&lookup))
-                        .await
-                        .map_err(|_| CredentialsError::Store(CredentialStoreFailure::Io))
-                        .and_then(std::convert::identity);
-                    let result = resolve_stored(&reference, environment, stored);
-                    let _ignored = sender.send(Some(result));
-                    let mut flights = flights
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if flights
-                        .get(&reference)
-                        .is_some_and(|current| current.same_channel(&sender))
-                    {
-                        flights.remove(&reference);
-                    }
-                });
-                receiver
+            .expect("the provider never closes admission")
+    }
+
+    async fn read(&self, reference: &CredentialRef) -> ReadResult {
+        self.subscribe(reference)
+            .await
+            .recv()
+            .await
+            .map_err(|_| CredentialsError::Store(CredentialStoreFailure::Io))?
+    }
+
+    async fn subscribe(&self, reference: &CredentialRef) -> broadcast::Receiver<ReadResult> {
+        let mut admitted = None;
+        let (permit, sender, receiver) = loop {
+            {
+                let mut flights = self
+                    .flights
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(flight) = flights.get(reference) {
+                    return flight.subscribe();
+                }
+                if let Some(slot) =
+                    admitted.or_else(|| Arc::clone(&self.admission).try_acquire_owned().ok())
+                {
+                    let (sender, receiver) = broadcast::channel(1);
+                    flights.insert(reference.clone(), sender.clone());
+                    break (slot, sender, receiver);
+                }
             }
+            // Recheck the map after waiting without its lock.
+            admitted = Some(self.admit().await);
         };
-        wait_for_resolution(receiver).await
-    }
-}
-
-async fn wait_for_resolution(
-    mut receiver: watch::Receiver<Option<Result<ResolvedCredential>>>,
-) -> Result<ResolvedCredential> {
-    loop {
-        if let Some(result) = receiver.borrow().clone() {
-            return result;
-        }
-        if receiver.changed().await.is_err() {
-            return Err(CredentialsError::Store(CredentialStoreFailure::Io));
-        }
-    }
-}
-
-fn resolve_stored(
-    reference: &CredentialRef,
-    environment: Option<EnvironmentValue>,
-    stored: Result<Option<SecretValue>>,
-) -> Result<ResolvedCredential> {
-    match stored {
-        Ok(Some(secret)) => {
-            return Ok(ResolvedCredential {
-                secret,
-                source: CredentialSource::File,
-            });
-        }
-        Ok(None) => {}
-        Err(error) => return Err(error),
-    }
-    if let Some(value) = environment {
-        return Ok(ResolvedCredential {
-            secret: value.secret,
-            source: CredentialSource::Environment {
-                variable: value.variable,
-            },
+        let operation = Operation {
+            reference: reference.clone(),
+            flights: Arc::clone(&self.flights),
+            read: Some(sender.clone()),
+            _permit: permit,
+        };
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || {
+            let stored = store
+                .get(&operation.reference)
+                .map(|entry| entry.map(Arc::new));
+            // Retire before publishing so a subscriber cannot miss the only result.
+            drop(operation);
+            let _ = sender.send(stored);
         });
+        receiver
     }
-    Err(CredentialsError::NotConfigured(reference.account()))
+
+    async fn write<T: Send + 'static>(
+        &self,
+        reference: &CredentialRef,
+        change: impl FnOnce(&dyn SecretStore, &CredentialRef) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        reference.validate()?;
+        let operation = Operation {
+            _permit: self.admit().await,
+            reference: reference.clone(),
+            flights: Arc::clone(&self.flights),
+            read: None,
+        };
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || change(store.as_ref(), &operation.reference))
+            .await
+            .map_err(|_| CredentialsError::OutcomeUnknown)?
+    }
 }
 
-struct WriteInvalidation {
+// A write retires any older lookup. A reader only retires its own channel,
+// even if the backend panics or finishes after a replacement read.
+struct Operation {
     reference: CredentialRef,
-    flights: Arc<Mutex<HashMap<CredentialRef, ResolutionFlight>>>,
+    flights: Flights,
+    read: Option<broadcast::Sender<ReadResult>>,
+    _permit: OwnedSemaphorePermit,
 }
-impl Drop for WriteInvalidation {
+
+impl Drop for Operation {
     fn drop(&mut self) {
-        self.flights
+        let mut flights = self
+            .flights
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.reference);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.read.as_ref().is_none_or(|read| {
+            flights
+                .get(&self.reference)
+                .is_some_and(|current| current.same_channel(read))
+        }) {
+            flights.remove(&self.reference);
+        }
     }
 }
 
 #[async_trait]
 impl CredentialsAdmin for Service {
     async fn set(&self, reference: &CredentialRef, secret: SecretValue) -> Result<()> {
-        reference.validate()?;
-        let store = Arc::clone(&self.store);
-        let flights = Arc::clone(&self.flights);
-        let reference = reference.clone();
-        let permit = Arc::clone(&self.admission)
-            .acquire_owned()
+        self.write(reference, move |store, key| store.set(key, &secret))
             .await
-            .map_err(|_| CredentialsError::Store(CredentialStoreFailure::Io))?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let _invalidate = WriteInvalidation {
-                reference: reference.clone(),
-                flights,
-            };
-            store.set(&reference, &secret)
-        })
-        .await
-        .map_err(|_| CredentialsError::OutcomeUnknown)?
     }
 
     async fn unset(&self, reference: &CredentialRef) -> Result<bool> {
-        reference.validate()?;
-        let store = Arc::clone(&self.store);
-        let flights = Arc::clone(&self.flights);
-        let reference = reference.clone();
-        let permit = Arc::clone(&self.admission)
-            .acquire_owned()
-            .await
-            .map_err(|_| CredentialsError::Store(CredentialStoreFailure::Io))?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let _invalidate = WriteInvalidation {
-                reference: reference.clone(),
-                flights,
-            };
-            store.unset(&reference)
-        })
-        .await
-        .map_err(|_| CredentialsError::OutcomeUnknown)?
+        self.write(reference, SecretStore::unset).await
     }
 }
 
@@ -342,7 +333,12 @@ impl PluginFactory for CredentialsLocalFactory {
         let retained = config
             .environment
             .iter()
-            .map(|binding| binding.reference.account().len() + binding.variable.len())
+            .map(|binding| {
+                binding.reference.owner.as_str().len()
+                    + 1
+                    + binding.reference.slot.len()
+                    + binding.variable.len()
+            })
             .sum::<usize>();
         Ok(PreparedActivation::with_state(
             desired.clone(),
