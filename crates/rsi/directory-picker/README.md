@@ -28,7 +28,9 @@ Windows uses shared fixed-local-NTFS, no-reparse directory handles with volume/f
 identity checks before and after enumeration or creation. Replies normalize drive
 roots to uppercase and separators to forward slashes, removing trailing separators
 except the drive root. UNC, device paths and
-reparse entries are not selectable. Both platforms retain the same bounds, grant
+reparse entries are not selectable. This also applies when opening an existing
+file with a local application. Windows classifies the final name through a
+retained, no-follow parent handle before handing the path to the desktop. Both platforms retain the same bounds, grant
 leases, cancellation and unknown-mutation-outcome rules.
 
 Enumeration applies the API's name window before measuring its encoded reply.

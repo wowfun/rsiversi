@@ -72,20 +72,60 @@ pub(super) fn desktop_directory(path: &str, stop: &CancellationToken) -> Result<
 
 pub(super) fn desktop_target(path: &str, stop: &CancellationToken) -> Result<(PathBuf, bool)> {
     let target = physical(Path::new(path), stop)?;
-    let metadata = std::fs::symlink_metadata(&target).map_err(io)?;
-    if metadata.is_dir() {
-        open_absolute_directory_no_follow(&target).map_err(io)?;
-        Ok((target, true))
-    } else if metadata.is_file() {
-        Ok((target, false))
-    } else {
-        Err(Failure::Invalid)
+    #[cfg(windows)]
+    if let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
+        let directory = open_absolute_directory_no_follow(parent).map_err(io)?;
+        return match directory.child_kind(Path::new(name)).map_err(io)? {
+            rsi_files_native_fs::EntryKind::File => Ok((target, false)),
+            rsi_files_native_fs::EntryKind::Directory => Ok((target, true)),
+            _ => Err(Failure::Invalid),
+        };
     }
+    #[cfg(unix)]
+    {
+        let metadata = std::fs::symlink_metadata(&target).map_err(io)?;
+        if metadata.is_file() {
+            return Ok((target, false));
+        }
+        if !metadata.is_dir() {
+            return Err(Failure::Invalid);
+        }
+    }
+    open_absolute_directory_no_follow(&target).map_err(io)?;
+    Ok((target, true))
 }
 
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+    #[test]
+    fn desktop_file_must_not_traverse_a_directory_junction() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("real/document.txt");
+        std::fs::create_dir(root.path().join("real")).unwrap();
+        std::fs::write(&file, []).unwrap();
+        let setup = std::process::Command::new("cmd.exe")
+            .current_dir(root.path())
+            .args(["/D", "/C", "mklink", "/J", "alias", "real"])
+            .output()
+            .unwrap();
+        assert!(setup.status.success(), "{setup:?}");
+        let stop = CancellationToken::new();
+        assert!(!desktop_target(file.to_str().unwrap(), &stop).unwrap().1);
+        assert!(
+            desktop_target(root.path().join("real").to_str().unwrap(), &stop)
+                .unwrap()
+                .1
+        );
+        let drive = root.path().ancestors().last().unwrap();
+        assert!(desktop_target(drive.to_str().unwrap(), &stop).unwrap().1);
+        let alias = root.path().join("alias");
+        assert!(desktop_target(alias.to_str().unwrap(), &stop).is_err());
+        let linked = alias.join("document.txt");
+        assert!(std::fs::metadata(&linked).unwrap().is_file());
+        assert!(desktop_target(linked.to_str().unwrap(), &stop).is_err());
+    }
+
     #[test]
     fn selected_names_must_fit_the_utf8_reply_boundary() {
         let root = tempfile::tempdir().unwrap();
