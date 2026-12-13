@@ -221,11 +221,7 @@ impl AutomationService {
             return Err("attempt cancelled".into());
         }
         let scope = browser
-            .open(
-                attempt.rule.policy(&attempt.deployment.url)?,
-                &format!("attempt-{}-check", attempt.id),
-                stop.clone(),
-            )
+            .open(attempt.rule.policy(&attempt.deployment.url)?, stop.clone())
             .await
             .map_err(|error| error.to_string())?;
         let result = tokio::select! {()=stop.cancelled()=>Err("attempt cancelled".into()),result=scope.check(attempt.rule.checks.clone())=>result};
@@ -253,11 +249,7 @@ impl AutomationService {
             }
             let scope = Arc::new(
                 browser
-                    .open_exploration(
-                        attempt.rule.policy(&attempt.deployment.url)?,
-                        &format!("attempt-{}-explore", attempt.id),
-                        stop.clone(),
-                    )
+                    .open_exploration(attempt.rule.policy(&attempt.deployment.url)?, stop.clone())
                     .await
                     .map_err(|error| error.to_string())?,
             );

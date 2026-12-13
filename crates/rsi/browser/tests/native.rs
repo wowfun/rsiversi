@@ -101,11 +101,7 @@ async fn native_preview_check_and_retirement() {
         dependency_hosts: BTreeSet::new(),
     };
     let abandoned = browser
-        .open(
-            policy.clone(),
-            &format!("dropped-native-{}", std::process::id()),
-            tokio_util::sync::CancellationToken::new(),
-        )
+        .open(policy.clone(), tokio_util::sync::CancellationToken::new())
         .await
         .unwrap();
     let weak = Arc::downgrade(&abandoned);
@@ -115,11 +111,7 @@ async fn native_preview_check_and_retirement() {
         "private pumps must not retain the last public scope owner"
     );
     let scope = browser
-        .open(
-            policy,
-            &format!("native-{}", std::process::id()),
-            tokio_util::sync::CancellationToken::new(),
-        )
+        .open(policy, tokio_util::sync::CancellationToken::new())
         .await
         .unwrap();
     // Retire the owner before assertions, including first-failure evidence.
@@ -164,7 +156,6 @@ async fn native_preview_check_and_retirement() {
                 path_prefix: "/".into(),
                 dependency_hosts: BTreeSet::new(),
             },
-            &format!("mcp-native-{}", std::process::id()),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -183,7 +174,6 @@ async fn native_preview_check_and_retirement() {
                 path_prefix: "/".into(),
                 dependency_hosts: BTreeSet::new(),
             },
-            &format!("ssrf-{}", std::process::id()),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -205,7 +195,6 @@ async fn native_preview_check_and_retirement() {
                 path_prefix: "/scope/".into(),
                 dependency_hosts: BTreeSet::new(),
             },
-            &format!("redirect-{}", std::process::id()),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -227,7 +216,6 @@ async fn native_preview_check_and_retirement() {
                 path_prefix: "/scope/".into(),
                 dependency_hosts: BTreeSet::new(),
             },
-            &format!("escaped-mcp-native-{}", std::process::id()),
             tokio_util::sync::CancellationToken::new(),
         )
         .await
@@ -239,7 +227,6 @@ async fn native_preview_check_and_retirement() {
                 path_prefix: "/".into(),
                 dependency_hosts: BTreeSet::new(),
             },
-            &format!("readiness-peer-{}", std::process::id()),
             tokio_util::sync::CancellationToken::new(),
         )
         .await

@@ -65,7 +65,7 @@ async fn runtime() -> (Runtime, NativeRuntime) {
     (owner, browser)
 }
 fn show(unit: &str) -> String {
-    let output=Command::new("/usr/bin/systemctl").args(["--user","show",unit,"--property=ActiveState,MemoryMax,TasksMax,RuntimeMaxUSec,KillMode,ControlGroup,MainPID"]).output().unwrap();
+    let output=Command::new("/usr/bin/systemctl").args(["--user","show",unit,"--property=Id,ActiveState,MemoryMax,TasksMax,RuntimeMaxUSec,KillMode,ControlGroup,MainPID"]).output().unwrap();
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -163,7 +163,6 @@ async fn native_death_child() {
         return;
     };
     let (_owner, browser) = runtime().await;
-    let identity = format!("death-{}", std::process::id());
     browser.prepare().await.unwrap();
     let scope = browser
         .open(
@@ -172,11 +171,30 @@ async fn native_death_child() {
                 path_prefix: "/".into(),
                 dependency_hosts: BTreeSet::new(),
             },
-            &identity,
             tokio_util::sync::CancellationToken::new(),
         )
         .await
         .unwrap();
+    let current = show(&format!(
+        "rsi-browser-{}-*-browser.service",
+        std::process::id()
+    ));
+    let mut active = current
+        .split("\n\n")
+        .filter(|unit| unit.lines().any(|line| line == "ActiveState=active"));
+    let identity = active
+        .next()
+        .expect("live browser unit")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("Id=rsi-browser-")?
+                .strip_suffix("-browser.service")
+        })
+        .expect("browser scope name");
+    assert!(
+        active.next().is_none(),
+        "more than one active browser after preparation"
+    );
     for role in ["browser", "client"] {
         let unit = format!("rsi-browser-{identity}-{role}.service");
         let evidence = show(&unit);
@@ -248,7 +266,7 @@ async fn native_death_child() {
         }
         println!("{unit}\n{evidence}");
     }
-    std::fs::write(marker, &identity).unwrap();
+    std::fs::write(marker, identity).unwrap();
     std::future::pending::<()>().await;
     drop(scope);
 }

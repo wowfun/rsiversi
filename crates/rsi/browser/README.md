@@ -17,6 +17,13 @@ readiness and capacity; mismatched configurations fail without waiting for the
 probe. Cancellation or failed readiness never replaces the pinned owner within
 that Service generation.
 
+The native runtime names both transient services from the Host PID and
+a process-wide launch sequence. Readiness, preview checks, exploration
+and Session launches use the same sequence. The browser and client in
+one pair have distinct role suffixes. Concurrent Hosts under one user may
+reuse the same deployment attempt number or Session label without sharing
+a service or its readiness evidence.
+
 Restricted runtime requires verified Bubblewrap, Chromium sandbox and cgroup v2.
 PID/network/mount namespaces expose only fixed read-only runtime resources and
 private scratch. There is no host network route. An owned bounded broker is the

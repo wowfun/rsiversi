@@ -125,7 +125,11 @@ recreate the same problem. The worker therefore owns admission until settlement.
 This preserves committed-effect ownership without making cleanup compete for a
 new rejectable capacity reservation.
 
-Isolated process service names belong to their issuer. Sandbox validates the
+Isolated process service names belong to their issuer. The user's service
+manager spans Hosts and private ledgers. Reusing a ledger-local attempt ID
+can select a different Host's live service during readiness checks, so the
+[Browser runtime](../../../../crates/rsi/browser/README.md) allocates names
+at launch independently of caller data. Sandbox validates the
 shared resource namespace and builds enforcement arguments; moving that wrapper
 into Browser would make the consumer implement and claim its own confinement.
 

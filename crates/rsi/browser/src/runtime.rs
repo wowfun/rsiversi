@@ -278,7 +278,12 @@ impl fmt::Debug for NativeRuntime {
         f.debug_struct("NativeRuntime").finish_non_exhaustive()
     }
 }
-static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+fn launch_units() -> [String; 2] {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let owner = std::process::id();
+    let launch = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ["browser", "client"].map(|role| format!("rsi-browser-{owner}-{launch}-{role}"))
+}
 struct LaunchReservation {
     permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     processes: Vec<ManagedDuplexProcess>,
@@ -529,11 +534,6 @@ impl NativeRuntime {
         }
         self.verified
             .store(false, std::sync::atomic::Ordering::Release);
-        let identity = format!(
-            "ready-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
         let result = async {
             self.verify().await?;
             let scope = self
@@ -544,7 +544,6 @@ impl NativeRuntime {
                         dependency_hosts: std::collections::BTreeSet::default(),
                     }
                     .into(),
-                    &identity,
                     "checker",
                     CancellationToken::new(),
                 )
@@ -586,7 +585,7 @@ impl NativeRuntime {
     async fn spawn(
         &self,
         mode: &str,
-        unit: &str,
+        unit: String,
         launch: &mut LaunchReservation,
         stop: &CancellationToken,
     ) -> Result<ManagedDuplexProcess, String> {
@@ -627,7 +626,7 @@ impl NativeRuntime {
         }
         let request = IsolatedProcessRequest {
             supervisor: self.config.systemd_run.clone(),
-            unit: unit.into(),
+            unit,
             program: PathBuf::from("/runtime/node"),
             arguments: vec!["/runtime/package/worker.mjs".into(), mode.into()],
             workspace: self.config.package_directory.clone(),
@@ -692,27 +691,22 @@ impl NativeRuntime {
     pub async fn open(
         &self,
         policy: BrowserPolicy,
-        identity: &str,
         cancellation: CancellationToken,
     ) -> Result<Arc<BrowserSession>, OpenError> {
         self.require_ready()?;
-        self.open_kind(policy.into(), identity, "checker", cancellation)
-            .await
+        self.open_kind(policy.into(), "checker", cancellation).await
     }
     /// # Errors
     /// Rejects invalid policy, unavailable isolation, exhausted capacity or a failed Browser launch.
     pub async fn open_exploration(
         &self,
         policy: BrowserPolicy,
-        identity: &str,
         cancellation: CancellationToken,
     ) -> Result<ExplorationBrowser, OpenError> {
         self.require_ready()?;
         let cancellation = cancellation.child_token();
         let abandon = cancellation.clone().drop_guard();
-        let session = self
-            .open_kind(policy.into(), identity, "mcp", cancellation)
-            .await?;
+        let session = self.open_kind(policy.into(), "mcp", cancellation).await?;
         let input = Arc::new(McpInput {
             session: session.clone(),
             buffer: Mutex::new(vec![]),
@@ -752,34 +746,19 @@ impl NativeRuntime {
     pub async fn open_session(
         &self,
         policy: SessionPolicy,
-        identity: &str,
         cancellation: CancellationToken,
     ) -> Result<Arc<BrowserSession>, OpenError> {
         self.require_ready()?;
-        self.open_kind(
-            RuntimePolicy::Session(policy),
-            identity,
-            "session",
-            cancellation,
-        )
-        .await
+        self.open_kind(RuntimePolicy::Session(policy), "session", cancellation)
+            .await
     }
     async fn open_kind(
         &self,
         policy: RuntimePolicy,
-        identity: &str,
-        mode: &str,
+        mode: &'static str,
         cancellation: CancellationToken,
     ) -> Result<Arc<BrowserSession>, OpenError> {
         policy.validate()?;
-        if identity.len() > 48
-            || identity.is_empty()
-            || !identity
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        {
-            return Err("invalid browser scope identity".into());
-        }
         let permit = Arc::new(self.slots.clone().try_acquire_owned().map_err(|error| {
             match error {
                 tokio::sync::TryAcquireError::Closed => OpenError::Unavailable(
@@ -801,13 +780,9 @@ impl NativeRuntime {
             diagnostic: self.diagnostic.clone(),
         };
         let owner = self.clone();
-        let identity = identity.to_owned();
-        let mode = mode.to_owned();
         let result = runtime
             .spawn(async move {
-                let result = owner
-                    .launch(policy, &identity, &mode, stop, &mut launch)
-                    .await;
+                let result = owner.launch(policy, mode, stop, &mut launch).await;
                 if result.is_err() {
                     launch.retire().await?;
                 }
@@ -823,27 +798,13 @@ impl NativeRuntime {
     async fn launch(
         &self,
         policy: RuntimePolicy,
-        identity: &str,
         mode: &str,
         stop: CancellationToken,
         launch: &mut LaunchReservation,
     ) -> Result<Arc<BrowserSession>, String> {
-        let browser = self
-            .spawn(
-                "browser",
-                &format!("rsi-browser-{identity}-browser"),
-                launch,
-                &stop,
-            )
-            .await?;
-        let client = self
-            .spawn(
-                mode,
-                &format!("rsi-browser-{identity}-client"),
-                launch,
-                &stop,
-            )
-            .await?;
+        let [browser_unit, client_unit] = launch_units();
+        let browser = self.spawn("browser", browser_unit, launch, &stop).await?;
+        let client = self.spawn(mode, client_unit, launch, &stop).await?;
         let permit = launch.permit.as_ref().expect("launch capacity").clone();
         let (send, receive) = mpsc::channel(16);
         let (mcp_output, mcp_receive) = mpsc::channel(16);

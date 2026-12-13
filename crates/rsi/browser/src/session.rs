@@ -368,11 +368,9 @@ impl SessionBrowser {
                 .try_acquire_owned()
                 .expect("fresh browser active operation");
             self.watch(session.clone(), entry.clone());
-            let opening = self.runtime.open_session(
-                policy.clone(),
-                &entry.binding.browser_id,
-                entry.stop.clone(),
-            );
+            let opening = self
+                .runtime
+                .open_session(policy.clone(), entry.stop.clone());
             tokio::pin!(opening);
             let opened = tokio::select! {biased;
                 ()=stop.cancelled()=>{entry.stop.cancel();opening.await},

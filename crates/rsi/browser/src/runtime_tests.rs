@@ -1,5 +1,21 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[test]
+fn simultaneous_browser_launches_have_distinct_supervisor_units() {
+    let prefix = format!("rsi-browser-{}-", std::process::id());
+    let first = launch_units();
+    let second = launch_units();
+    for [browser, client] in [&first, &second] {
+        assert!(browser.starts_with(&prefix));
+        assert_eq!(
+            browser.strip_suffix("-browser").unwrap(),
+            client.strip_suffix("-client").unwrap()
+        );
+    }
+    assert_ne!(first, second);
+}
+
 #[derive(Debug, Default)]
 struct ProcessReceipt {
     terminated: AtomicBool,
@@ -201,7 +217,7 @@ async fn fenced_runtime_preserves_the_retained_cause_and_never_launches() {
         runtime.verified.store(verified, Ordering::Release);
         assert_eq!(
             runtime
-                .open(policy.clone(), "refused", CancellationToken::new())
+                .open(policy.clone(), CancellationToken::new())
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -243,11 +259,7 @@ async fn shared_capacity_is_a_typed_prelaunch_refusal_and_never_a_readiness_fail
     let (runtime, _permits) = full_ready_runtime();
     assert_eq!(
         runtime
-            .open_session(
-                SessionPolicy::PublicWeb {},
-                "capacity",
-                CancellationToken::new()
-            )
+            .open_session(SessionPolicy::PublicWeb {}, CancellationToken::new())
             .await
             .unwrap_err(),
         OpenError::Capacity
