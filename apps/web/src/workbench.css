@@ -1807,7 +1807,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-approval-details dt { color: var(--rsi-text-muted); }
 .rsi-approval-details dd, .rsi-approval-details pre { margin: 0; }
-.rsi-approval-details dt:last-of-type, .rsi-approval-details dd:last-of-type { grid-column: 1 / -1; }
+.rsi-approval-details dt:has(+ dd > pre),
+.rsi-approval-details dd:has(> pre) { grid-column: 1 / -1; }
 .rsi-approval-details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .rsi-approval-actions, .rsi-review-controls {
@@ -2223,6 +2224,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 
 .rsi-btn-primary,
 .rsi-seg-btn.is-active,
+.rsi-review-controls .rsi-btn[aria-pressed="true"],
 .rsi-btn.is-active {
   background: var(--rsi-text);
   color: var(--rsi-bg);

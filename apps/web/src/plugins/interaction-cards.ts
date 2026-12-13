@@ -14,7 +14,7 @@ async function sendDecision(card: HTMLElement, controls: HTMLFieldSetElement, se
   }
 }
 
-function approvalCard(doc: Document, controller: WorkbenchController, approval: PendingApprovalItem) {
+function approvalCard(doc: Document, controller: WorkbenchController, approval: PendingApprovalItem, tool?: string) {
   const card = doc.createElement("div");
   card.className = "rsi-interaction-card";
   card.dataset.approvalId = approval.id;
@@ -42,9 +42,20 @@ function approvalCard(doc: Document, controller: WorkbenchController, approval: 
     }
     row("approval.cwd").textContent = review.cwd;
     row("approval.sandbox").dataset.label = sandboxLabels[review.sandbox];
-    const args = doc.createElement("pre");
-    args.textContent = JSON.stringify(review.arguments, null, 2);
-    row("approval.arguments").append(args);
+    const code = (label: string, text: string) => {
+      const pre = doc.createElement("pre");
+      pre.textContent = text;
+      row(label).append(pre);
+    };
+    const args = review.arguments;
+    if ((tool === "bash" || tool === "pwsh") && args && typeof args === "object" &&
+        "command" in args && typeof args.command === "string" && args.command) {
+      const {command, ...options} = args;
+      code("approval.command", command);
+      if (Object.keys(options).length) code("approval.arguments", JSON.stringify(options, null, 2));
+    } else {
+      code("approval.arguments", JSON.stringify(args, null, 2));
+    }
     card.append(details);
   }
   const bar = doc.createElement("fieldset");
@@ -82,12 +93,23 @@ function questionCard(doc: Document, controller: WorkbenchController, question: 
     if (item.options.length) {
       const options = doc.createElement("div");
       options.className = "rsi-composer-group";
+      const showChoice = () => {
+        for (const button of options.children) {
+          const pressed = String(button.textContent === input.value);
+          if (button.ariaPressed !== pressed) button.ariaPressed = pressed;
+        }
+      };
+      input.addEventListener("input", showChoice);
       for (const text of item.options) {
         const button = doc.createElement("button");
         button.type = "button";
         button.className = "rsi-btn";
         button.textContent = text;
-        button.addEventListener("click", () => { input.value = text; });
+        button.ariaPressed = "false";
+        button.addEventListener("click", () => {
+          input.value = text;
+          showChoice();
+        });
         options.append(button);
       }
       field.append(options);
@@ -162,9 +184,9 @@ export function createInteractionCards(zone: HTMLElement, controller: WorkbenchC
     for (const approval of approvals) {
       const key = `a/${approval.subject.session_id}/${approval.id}/${approval.review?.request_sha256 ?? ""}`;
       const existing = previous.get(key);
-      const el = existing ?? approvalCard(doc, controller, approval);
-      const tool = /^run tool ([A-Za-z0-9][\w.-]*)$/.exec(approval.action);
-      const title = tool ? t("approval.runTool", {tool: tool[1]!}) : approval.action;
+      const tool = /^run tool ([A-Za-z0-9][\w.-]*)$/.exec(approval.action)?.[1];
+      const el = existing ?? approvalCard(doc, controller, approval, tool);
+      const title = tool ? t("approval.runTool", {tool}) : approval.action;
       if (el.firstChild!.textContent !== title) {
         el.firstChild!.textContent = title;
         el.querySelector("fieldset")!.setAttribute("aria-label", title);

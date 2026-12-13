@@ -5012,18 +5012,30 @@ async function checkPlugins(page, locale, compact) {
 }
 
 async function checkToolApproval(page, locale) {
-  const publish = digest => page.evaluate(digest => {
+  const publish = (digest, tool, args) => page.evaluate(({digest, tool, args}) => {
     const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
     source.handlers.onItem({target: source.req.target, body: {questions:[], approvals:[{
       id:"prepared", subject:{session_id:"child", turn_id:"turn", effect_id:"effect"},
-      action:digest[0] === "a" ? "run tool read_file" : "Read file",
+      action:tool ? "run tool " + tool : digest[0] === "a" ? "run tool read_file" : "Read file",
       reason:digest[0] === "a" ? "Required by the execution policy" : "Check release notes",
-      review:{request_sha256:digest, arguments:{path:"<em>release</em>.md", revision:digest[0]},
+      review:{request_sha256:digest, arguments:args ?? {path:"<em>release</em>.md", revision:digest[0]},
         cwd:"/work/docs", sandbox:"read-only", execution:{binding:{location:{kind:"ssh",target:"docs-host"}},workspace:"/work"}},
     }]}});
-  }, digest);
-  await publish("a".repeat(64));
+  }, {digest, tool, args});
   const card = page.locator('[data-approval-id="prepared"]');
+  const command = 'echo "<b>文件</b>"\nprintf \'%s\' "$name"';
+  const extra = {timeout_ms:30000, run_in_background:true};
+  await publish("c".repeat(64), "bash", {command, ...extra});
+  const blocks = card.locator("pre");
+  assert.equal(await blocks.first().textContent(), command);
+  assert.equal(await card.locator("b").count(), 0);
+  assert.deepEqual(JSON.parse(await blocks.nth(1).textContent()), extra);
+  assert.equal(await card.locator("dt").nth(-2).textContent(), locale === "en" ? "Command" : "命令");
+  await publish("d".repeat(64), "pwsh", {command});
+  assert.deepEqual(await blocks.allTextContents(), [command]);
+  await publish("e".repeat(64), "custom", {command});
+  assert.deepEqual(JSON.parse(await blocks.textContent()), {command});
+  await publish("a".repeat(64));
   const deny = card.getByRole("button", {name:locale === "en" ? "Deny" : "拒绝"});
   const allow = card.getByRole("button", {name:locale === "en" ? "Allow once" : "仅允许此次执行"});
   assert.equal(await card.locator("strong").textContent(), locale === "en" ? "Run read_file" : "运行 read_file");
@@ -5064,7 +5076,15 @@ async function checkPendingQuestion(page, locale) {
   const card = page.locator('form[data-question-id="choices"]');
   const choice = card.getByRole('button',{name:'Teal',exact:true});
   const notes = card.getByRole('textbox',{name:'Describe the effect',exact:true});
+  const answer = card.getByRole('textbox',{name:'Accent color',exact:true});
   await choice.click();
+  assert.equal(await choice.getAttribute('aria-pressed'), 'true');
+  await answer.fill('Custom');
+  assert.equal(await card.getByRole('button', {pressed:true}).count(), 0);
+  await answer.fill('Blue');
+  assert.equal(await card.getByRole('button', {pressed:true}).textContent(), 'Blue');
+  await choice.click();
+  assert.equal(await card.getByRole('button', {pressed:true}).textContent(), 'Teal');
   await notes.fill('  Quiet · 柔和  ');
   const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => x.req?.input?.id === "choices" &&
     x.path.includes("/session/answer-question/")).map(x => x.req.input.answer));

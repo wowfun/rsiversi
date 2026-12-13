@@ -269,13 +269,14 @@ async function verifySession(page) {
     await input.waitFor();
     await card.getByRole('button', {name:'Teal', exact:true}).click();
     assert.equal(await input.inputValue(), 'Teal');
+    assert.equal(await card.getByRole('button', {pressed:true}).textContent(), 'Teal');
     await page.screenshot({path:join(reportDir, 'attention-native-question.png')});
     await card.locator('button[type="submit"]').click();
     await waitForReply();
     await page.locator('textarea[name="prompt"]').fill(prompt);
     await page.locator('[data-action="send-prompt"]').click();
     const prepared = approval.filter({hasText:shell});
-    assert.equal(JSON.parse(await prepared.locator('pre').textContent()).command, command);
+    assert.equal(await prepared.locator('pre').textContent(), command);
     await page.screenshot({path:join(reportDir, 'attention-native-approval.png')});
     await approve(prepared);
     await page.locator('.rsi-entry-assistant').filter({hasText:expectedReply}).nth(1).waitFor();

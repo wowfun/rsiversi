@@ -45,7 +45,7 @@ def verify(script, click, enter, until, screenshot, report, requests):
             return cards.length === 1 && cards[0].textContent.includes(arguments[1]);
         """, [approval, tool]))
         if tool == SHELL:
-            assert script('return JSON.parse(document.querySelector(arguments[0]).textContent).command',
+            assert script('return document.querySelector(arguments[0]).textContent',
                           [approval + ' pre']) == COMMAND
             screenshot('attention-native-approval.png')
         click(approval + ' [data-action="approve-tool"]')
@@ -64,6 +64,8 @@ def verify(script, click, enter, until, screenshot, report, requests):
                          [question + f' input[aria-label="{QUESTION}"]']))
     click(question + ' .rsi-composer-group button')
     assert script('return document.querySelector(arguments[0]).value', [question + ' input']) == 'Teal'
+    assert script('return document.querySelector(arguments[0])?.textContent',
+                  [question + ' button[aria-pressed="true"]']) == 'Teal'
     screenshot('attention-native-question.png')
     click(question + ' button[type="submit"]')
     settled(1)
