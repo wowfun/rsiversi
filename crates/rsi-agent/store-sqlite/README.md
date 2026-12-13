@@ -117,6 +117,10 @@ indexed Fact length without encoding the entire Fact again. A referenced claim s
 counts reconstructed protocol bytes. The control index counts stored bytes
 excluding compact envelope overhead, including any JSON body whitespace used
 by the reader's page and replay limits.
+For an append that fits the open tail, decode into space for the committed
+bytes and the incoming batch together. The committed length chooses the
+dictionary and must match the decoded bytes exactly before appending. The
+additional capacity does not admit extra bytes from storage.
 Intra-turn appends stage small records in a
 crash-safe compressed `tail_frame` packed ahead of `session_index` in
 `sessions.log_blob` (`[u32_le tail_len][tail_frame][session_index]`, empty `X''`

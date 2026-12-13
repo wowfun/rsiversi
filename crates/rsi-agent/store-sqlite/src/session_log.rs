@@ -38,8 +38,7 @@ pub(super) const MAXIMUM_SESSION_INDEX_BLOB_BYTES: usize = 2 * 1024 * 1024;
 pub(super) const MAXIMUM_SESSION_INDEX_RAW_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum compressed `sessions.tail_frame` blob size (`512 KiB`; raw tail is `<= 512 KiB`).
 pub(super) const MAXIMUM_TAIL_FRAME_BLOB_BYTES: usize = 512 * 1024;
-/// Maximum uncompressed size of any single sealed segment (`32 MiB`).
-// An oversized record is sealed alone, so one maximum Fact plus framing must fit.
+/// An isolated record must fit one maximum Fact plus its framing.
 const MAXIMUM_SEGMENT_RAW_BYTES: usize = MAXIMUM_SESSION_FACT_BYTES + 64 * 1024;
 /// Maximum `.intent` file payload bytes inside `sessions/staging`.
 const MAXIMUM_INTENT_FILE_BYTES: usize = 4096;
@@ -598,7 +597,7 @@ fn validate_tail_meta(tail: &TailMeta, tail_frame: Option<&[u8]>) -> Result<()> 
     let raw_len = tail.raw_len as usize;
     if raw_len == 0 || raw_len > SESSION_LOG_SEAL_BYTES {
         return Err(StoreError::Corrupt(
-            "session tail raw_len exceeds 32 KiB bound".into(),
+            "session tail raw_len outside the open tail bound".into(),
         ));
     }
     if frame.is_empty()
@@ -689,124 +688,85 @@ thread_local! {
 }
 
 pub(super) fn compress_frame(raw: &[u8]) -> Result<Vec<u8>> {
-    if raw.len() < SESSION_LOG_DICT_MIN_RAW_BYTES {
-        return THREAD_PLAIN_COMPRESSOR.with(|cell| {
-            let mut guard = cell.borrow_mut();
-            let encoder = match guard.as_mut() {
-                Some(existing) => existing,
-                None => {
-                    let mut created = zstd::bulk::Compressor::new(1).map_err(|error| {
-                        StoreError::Io(format!("compressing session frame: {error}"))
-                    })?;
-                    created.include_checksum(true).map_err(|error| {
-                        StoreError::Io(format!("compressing session frame: {error}"))
-                    })?;
-                    guard.insert(created)
-                }
-            };
-            encoder
-                .compress(raw)
-                .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))
-        });
-    }
-    THREAD_DICT_COMPRESSOR.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let encoder = match guard.as_mut() {
-            Some(existing) => existing,
-            None => {
-                let mut created =
-                    zstd::bulk::Compressor::with_prepared_dictionary(encoder_dict()).map_err(
-                        |error| StoreError::Io(format!("compressing session frame: {error}")),
-                    )?;
-                created
-                    .include_checksum(true)
-                    .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))?;
-                guard.insert(created)
-            }
-        };
-        encoder
-            .compress(raw)
-            .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))
-    })
+    compress(raw, false)
 }
 
 fn compress_sealed_frame(raw: &[u8]) -> Result<Vec<u8>> {
-    if raw.len() < SESSION_LOG_DICT_MIN_RAW_BYTES {
-        return compress_frame(raw);
-    }
-    THREAD_SEALED_DICT_COMPRESSOR.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let encoder = match guard.as_mut() {
-            Some(existing) => existing,
-            None => {
-                let mut created =
-                    zstd::bulk::Compressor::with_prepared_dictionary(sealed_encoder_dict())
-                        .map_err(|error| {
-                            StoreError::Io(format!("compressing session frame: {error}"))
-                        })?;
-                created
-                    .include_checksum(true)
-                    .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))?;
-                guard.insert(created)
+    compress(raw, true)
+}
+
+fn compress(raw: &[u8], sealed: bool) -> Result<Vec<u8>> {
+    let plain = raw.len() < SESSION_LOG_DICT_MIN_RAW_BYTES;
+    let cache = if plain {
+        &THREAD_PLAIN_COMPRESSOR
+    } else if sealed {
+        &THREAD_SEALED_DICT_COMPRESSOR
+    } else {
+        &THREAD_DICT_COMPRESSOR
+    };
+    let error = |e| StoreError::Io(format!("compressing session frame: {e}"));
+    cache.with_borrow_mut(|slot| {
+        let encoder = if let Some(current) = slot {
+            current
+        } else {
+            let mut encoder = if plain {
+                zstd::bulk::Compressor::new(1)
+            } else {
+                zstd::bulk::Compressor::with_prepared_dictionary(if sealed {
+                    sealed_encoder_dict()
+                } else {
+                    encoder_dict()
+                })
             }
+            .map_err(error)?;
+            encoder.include_checksum(true).map_err(error)?;
+            slot.insert(encoder)
         };
-        encoder
-            .compress(raw)
-            .map_err(|error| StoreError::Io(format!("compressing session frame: {error}")))
+        encoder.compress(raw).map_err(error)
     })
 }
 
 pub(super) fn decompress_frame(frame: &[u8], expected_len: usize) -> Result<Vec<u8>> {
+    decode_frame(frame, expected_len, 0)
+}
+
+fn decode_frame(frame: &[u8], expected_len: usize, append_len: usize) -> Result<Vec<u8>> {
     if expected_len > MAXIMUM_SEGMENT_RAW_BYTES || frame.len() > max_zstd_frame_bytes(expected_len)
     {
         return Err(StoreError::Corrupt(
             "Zstandard session frame exceeds bounded allocation limit".into(),
         ));
     }
-    let decoded = if expected_len < SESSION_LOG_DICT_MIN_RAW_BYTES {
-        THREAD_PLAIN_DECOMPRESSOR.with(|cell| {
-            let mut guard = cell.borrow_mut();
-            let decoder = match guard.as_mut() {
-                Some(existing) => existing,
-                None => {
-                    let created = zstd::bulk::Decompressor::new().map_err(|error| {
-                        StoreError::Corrupt(format!("invalid Zstandard session frame: {error}"))
-                    })?;
-                    guard.insert(created)
-                }
-            };
-            decoder.decompress(frame, expected_len).map_err(|error| {
-                StoreError::Corrupt(format!("invalid Zstandard session frame: {error}"))
-            })
-        })?
+    let plain = expected_len < SESSION_LOG_DICT_MIN_RAW_BYTES;
+    let cache = if plain {
+        &THREAD_PLAIN_DECOMPRESSOR
     } else {
-        THREAD_DICT_DECOMPRESSOR.with(|cell| {
-            let mut guard = cell.borrow_mut();
-            let decoder = match guard.as_mut() {
-                Some(existing) => existing,
-                None => {
-                    let created =
-                        zstd::bulk::Decompressor::with_prepared_dictionary(decoder_dict()).map_err(
-                            |error| {
-                                StoreError::Corrupt(format!(
-                                    "invalid Zstandard session frame: {error}"
-                                ))
-                            },
-                        )?;
-                    guard.insert(created)
-                }
-            };
-            decoder.decompress(frame, expected_len).map_err(|error| {
-                StoreError::Corrupt(format!("invalid Zstandard session frame: {error}"))
-            })
-        })?
+        &THREAD_DICT_DECOMPRESSOR
     };
-    if decoded.len() != expected_len {
+    let mut raw = Vec::new();
+    raw.try_reserve_exact(expected_len + append_len)
+        .map_err(|error| StoreError::Io(format!("allocating session frame: {error}")))?;
+    let error = |e| StoreError::Corrupt(format!("invalid Zstandard session frame: {e}"));
+    cache.with_borrow_mut(|slot| {
+        let decoder = if let Some(current) = slot {
+            current
+        } else {
+            let decoder = if plain {
+                zstd::bulk::Decompressor::new()
+            } else {
+                zstd::bulk::Decompressor::with_prepared_dictionary(decoder_dict())
+            }
+            .map_err(error)?;
+            slot.insert(decoder)
+        };
+        decoder.decompress_to_buffer(frame, &mut raw).map_err(error)
+    })?;
+    if raw.len() != expected_len {
         return Err(StoreError::Corrupt(
             "Zstandard session frame decoded length differs from metadata".into(),
         ));
     }
-    Ok(decoded)
+    Ok(raw)
 }
 
 pub(super) fn encode_session_index_bytes(json: &[u8]) -> Result<Vec<u8>> {
@@ -1915,6 +1875,21 @@ fn prepare_sealed_chunks_in_memory(
     }))
 }
 
+fn tail_append_len(existing_len: usize, records: &[RawLogRecord]) -> Option<usize> {
+    let mut added = 0;
+    for record in records {
+        let len = record.line.len();
+        if len >= SESSION_LOG_ISOLATE_RECORD_BYTES {
+            return None;
+        }
+        added += len;
+        if existing_len + added >= SESSION_LOG_SEAL_BYTES {
+            return None;
+        }
+    }
+    Some(added)
+}
+
 /// Appends new canonical Fact/control records to a session's staged tail and prepares any sealed
 /// `.log.zst` frames in memory so SQLite/index bounds can be checked before touching disk.
 pub(super) fn append_records_to_state(
@@ -1933,20 +1908,14 @@ pub(super) fn append_records_to_state(
     let next_fact_seq = index.fact_count()? + 1;
     let next_control_seq = index.control_count()? + 1;
 
-    let added_raw: usize = records.iter().map(|record| record.line.len()).sum();
-    let has_large = records
-        .iter()
-        .any(|record| record.line.len() >= SESSION_LOG_ISOLATE_RECORD_BYTES);
     let existing_len = index.tail.raw_len as usize;
-
     if !force_seal
-        && !has_large
         && !records.is_empty()
-        && existing_len.saturating_add(added_raw) < SESSION_LOG_SEAL_BYTES
+        && let Some(added_raw) = tail_append_len(existing_len, &records)
     {
         let was_empty = index.tail.is_empty();
         let mut raw = if let Some(frame) = tail_frame.as_deref() {
-            decompress_frame(frame, existing_len)?
+            decode_frame(frame, existing_len, added_raw)?
         } else {
             Vec::with_capacity(added_raw)
         };
@@ -3366,8 +3335,53 @@ pub(super) fn drain_null_operation_reclamations(
 }
 
 #[cfg(test)]
-mod frame_control_tests {
+mod frame_tests {
     use super::*;
+
+    #[test]
+    fn a_batch_seals_at_the_tail_limit_or_the_first_isolated_record() {
+        let row = |len| RawLogRecord::fact(1, FactEntryMeta(0, 0, 0), vec![0; len]);
+        let rows = [row(3), row(5)];
+        assert_eq!(tail_append_len(SESSION_LOG_SEAL_BYTES - 9, &rows), Some(8));
+        assert_eq!(tail_append_len(SESSION_LOG_SEAL_BYTES - 8, &rows), None);
+        let large = SESSION_LOG_ISOLATE_RECORD_BYTES;
+        assert_eq!(tail_append_len(0, &[row(large - 1)]), Some(large - 1));
+        assert_eq!(tail_append_len(0, &[row(1), row(large), row(2)]), None);
+    }
+
+    #[test]
+    fn tail_append_uses_committed_length_before_the_batch() {
+        for size in [
+            128,
+            SESSION_LOG_DICT_MIN_RAW_BYTES - 1,
+            SESSION_LOG_DICT_MIN_RAW_BYTES,
+            32768,
+        ] {
+            let raw = vec![b'x'; size];
+            let frame = compress_frame(&raw).unwrap();
+            let mut decoded = decode_frame(&frame, size, 512).unwrap();
+            assert_eq!(decoded, raw);
+            let start = decoded.as_ptr();
+            decoded.extend_from_slice(&[b'y'; 512]);
+            assert_eq!(decoded.as_ptr(), start);
+            let sealed = compress_sealed_frame(&decoded).unwrap();
+            assert_eq!(decompress_frame(&sealed, decoded.len()).unwrap(), decoded);
+            assert!(matches!(
+                decode_frame(&frame, size - 1, 512),
+                Err(StoreError::Corrupt(_))
+            ));
+            assert!(matches!(
+                decode_frame(&frame, size + 1, 512),
+                Err(StoreError::Corrupt(_))
+            ));
+            let mut broken = frame;
+            *broken.last_mut().unwrap() ^= 1;
+            assert!(matches!(
+                decode_frame(&broken, size, 512),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+    }
 
     fn controls(records: &[(u64, &str)]) -> Vec<u8> {
         let mut raw = Vec::new();
