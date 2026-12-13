@@ -8,8 +8,8 @@ use super::session_log::{
     SessionLogState, SettledMessageEntry,
 };
 use super::{
-    ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageSource,
-    AppendBatch, AtomicAgentCommit, AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES,
+    ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AppendBatch,
+    AtomicAgentCommit, AtomicSessionAppend, Connection, MAXIMUM_SESSION_FACT_BYTES,
     MAXIMUM_STORE_MAILBOX_PAGE_BYTES, MessageDiscardReason, MessageId, MessageTarget,
     OptionalExtension, Path, Result, SessionFact, SessionFactBody, SessionHeader, SessionId,
     StepId, StoreAgentMessage, StoreAgentMessageState, StoreAgentSubtreeSnapshot, StoreError,
@@ -727,28 +727,20 @@ impl ControlIndexer<'_, '_> {
             self.control_staged,
             self.record,
         )?;
-        let command_key = match &message.source {
-            AgentMessageSource::Command { source } => Some(format!(
-                "{}:{}",
-                source.request_id.as_str(),
-                source.invocation_sha256
-            )),
-            _ => None,
-        };
         let ready = target == MessageTarget::NextTurn;
         let record = PendingMessageRecord {
-            s: self.session_id.to_string(),
-            m: message.message_id.to_string(),
+            s: Cow::Borrowed(self.session_id.as_str()),
+            m: Cow::Borrowed(message.message_id.as_str()),
             ac: self.record.seq(),
-            r: root_session_id.to_string(),
+            r: Cow::Borrowed(root_session_id.as_str()),
             src: message.source.kind(),
-            cmd: command_key,
+            cmd: PendingMessageRecord::command_key(&message.source),
             rc: ready.then_some(slot.control_seq),
             rt: ready.then_some(slot.timestamp_ms),
             d: delivery,
             bt: bound_turn_id.cloned(),
             at: self.record.timestamp_ms(),
-            qs: slot.id.to_string(),
+            qs: Cow::Borrowed(slot.id.as_str()),
             qt: slot.timestamp_ms,
             qc: slot.control_seq,
             o: message.options != rsi_agent_session_protocol::MessageOptions::default(),
@@ -1086,22 +1078,22 @@ impl ControlIndexer<'_, '_> {
     }
 }
 
-impl PendingMessageRecord {
+impl PendingMessageRecord<'_> {
     fn into_settled(
         self,
         settled_control_seq: u64,
         discarded_reason: Option<MessageDiscardReason>,
     ) -> SettledMessageEntry {
         SettledMessageEntry {
-            queue_slot_id: (self.qs != self.m).then_some(self.qs),
-            message_id: self.m,
+            queue_slot_id: (self.qs != self.m).then(|| self.qs.into_owned()),
+            message_id: self.m.into_owned(),
             accepted_control_seq: self.ac,
             accepted_timestamp_ms: self.at,
             delivery: (self.d != MessageDelivery::NextTurn).then_some(self.d),
             bound_turn_id: self.bt,
             queue_timestamp_ms: (self.qt != self.at).then_some(self.qt),
             queue_control_seq: (self.qc != self.ac).then_some(self.qc),
-            root_session_id: self.r,
+            root_session_id: self.r.into_owned(),
             message_source: (self.src != AgentMessageSourceKind::Human).then_some(self.src),
             has_turn_options: self.o,
             target: (self.rc.is_none()).then_some(MessageTarget::NextStep),
@@ -1111,20 +1103,19 @@ impl PendingMessageRecord {
     }
 }
 
-pub(super) fn read_pending_row_from_sql(row: &rusqlite::Row<'_>) -> Result<PendingMessageRecord> {
+pub(super) fn read_pending_row_from_sql<'a>(
+    row: &'a rusqlite::Row<'_>,
+) -> Result<PendingMessageRecord<'a>> {
     let raw = super::text::optional_borrowed_text(row, 0, MAXIMUM_RECORD_PAYLOAD_BYTES)
         .map_err(sql_error)?;
     PendingMessageRecord::decode(raw)
 }
 
-pub(super) const PENDING_MESSAGE_PAYLOAD_EXPR: &str =
-    "CASE WHEN octet_length(payload) <= 16384 THEN payload END";
-
 pub(super) fn pending_for_slot(
     connection: &Connection,
     session_id: &SessionId,
     slot: &str,
-) -> Result<Option<PendingMessageRecord>> {
+) -> Result<Option<PendingMessageRecord<'static>>> {
     let mut stmt = connection
         .prepare_cached(
             "SELECT CASE WHEN octet_length(payload) <= ?3 THEN payload END
@@ -1144,7 +1135,7 @@ pub(super) fn pending_for_slot(
         .map_err(sql_error)?;
     rows.next()
         .map_err(sql_error)?
-        .map(read_pending_row_from_sql)
+        .map(|row| read_pending_row_from_sql(row).map(PendingMessageRecord::into_owned))
         .transpose()
 }
 
@@ -1152,7 +1143,7 @@ pub(super) fn read_pending_row(
     connection: &Connection,
     session_id: &SessionId,
     message_id: &MessageId,
-) -> Result<Option<PendingMessageRecord>> {
+) -> Result<Option<PendingMessageRecord<'static>>> {
     let key = pm_key(session_id.as_str(), message_id.as_str());
     let mut stmt = connection
         .prepare_cached(
@@ -1168,7 +1159,7 @@ pub(super) fn read_pending_row(
         .map_err(sql_error)?;
     rows.next()
         .map_err(sql_error)?
-        .map(read_pending_row_from_sql)
+        .map(|row| read_pending_row_from_sql(row).map(PendingMessageRecord::into_owned))
         .transpose()
 }
 
@@ -1226,7 +1217,7 @@ pub(super) fn decode_pending_message_from_row(
     session_id: &SessionId,
     state: &SessionLogState,
     staged: &[AgentControlRecord],
-    row: &PendingMessageRecord,
+    row: &PendingMessageRecord<'_>,
 ) -> Result<StoreAgentMessage> {
     let acceptance = read_control_from_state_or_staged(
         root,
@@ -1428,16 +1419,25 @@ pub(super) fn read_message_in_state(
     {
         return Ok(Some(pending));
     }
-    let Some(settled) = super::session_index_pages::find_settled_message(
+    read_settled_message_in_state(root, connection, session_id, state, staged, message_id)
+}
+
+pub(super) fn read_settled_message_in_state(
+    root: &Path,
+    connection: &Connection,
+    session_id: &SessionId,
+    state: &SessionLogState,
+    staged: &[AgentControlRecord],
+    message_id: &MessageId,
+) -> Result<Option<StoreAgentMessage>> {
+    super::session_index_pages::find_settled_message(
         connection,
         session_id,
         &state.index,
         message_id.as_str(),
     )?
-    else {
-        return Ok(None);
-    };
-    decode_settled_message(root, connection, session_id, state, staged, &settled).map(Some)
+    .map(|settled| decode_settled_message(root, connection, session_id, state, staged, &settled))
+    .transpose()
 }
 
 pub(super) fn ensure_changed(changed: usize, mismatch: &str) -> Result<()> {

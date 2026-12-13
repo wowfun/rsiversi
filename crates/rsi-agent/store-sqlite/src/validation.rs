@@ -1160,14 +1160,6 @@ pub(super) fn validate_indexed_message(
                         "mailbox pending index projection differs from canonical controls".into(),
                     )
                 })?;
-        let command_key = match &expected.message.source {
-            AgentMessageSource::Command { source } => Some(format!(
-                "{}:{}",
-                source.request_id.as_str(),
-                source.invocation_sha256
-            )),
-            _ => None,
-        };
         let matches = rec.s == session_id.as_str()
             && rec.m == expected.message.message_id.as_str()
             && rec.src == expected.message.source.kind()
@@ -1182,7 +1174,8 @@ pub(super) fn validate_indexed_message(
             && rec.qt == expected.queue_slot.timestamp_ms
             && rec.qc == expected.queue_slot.control_seq
             && rec.o == expected_has_options
-            && rec.cmd == command_key;
+            && rec.cmd
+                == catalog_records::PendingMessageRecord::command_key(&expected.message.source);
         if !matches {
             return Err(StoreError::Corrupt(
                 "mailbox pending index projection differs from canonical controls".into(),

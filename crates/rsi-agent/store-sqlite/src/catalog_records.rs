@@ -2,11 +2,13 @@
 
 use super::session_log::{MAXIMUM_SESSION_INDEX_BLOB_BYTES, MAXIMUM_TAIL_FRAME_BLOB_BYTES};
 use super::{
-    Connection, MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES, OptionalExtension, Result, StoreError,
-    params, sql_error,
+    Connection, MAXIMUM_INDEXED_EXECUTION_OWNER_BYTES, Result, StoreError, params, sql_error,
 };
-use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery, TurnId};
+use rsi_agent_session_protocol::{
+    AgentMessageSource, AgentMessageSourceKind, MessageDelivery, TurnId,
+};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 pub(super) const MAXIMUM_SESSION_META_BYTES: usize = 16 * 1024;
 pub(super) const MAXIMUM_LOG_BLOB_BYTES: usize =
@@ -96,6 +98,13 @@ pub(super) struct SessionCatalogMeta {
 }
 
 impl SessionCatalogMeta {
+    pub(super) fn from_row(row: &rusqlite::Row<'_>) -> Result<Self> {
+        Self::decode(
+            super::text::optional_borrowed_text(row, 0, MAXIMUM_SESSION_META_BYTES)
+                .map_err(sql_error)?,
+        )
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         if self.ls > self.cs {
             return Err(StoreError::Corrupt(
@@ -152,26 +161,40 @@ pub(super) fn read_session_meta(
     connection: &Connection,
     session_id: &str,
 ) -> Result<Option<SessionCatalogMeta>> {
+    query_session_meta(connection, session_id, false)
+}
+
+pub(super) fn read_live_session_meta(
+    connection: &Connection,
+    session_id: &super::SessionId,
+) -> Result<SessionCatalogMeta> {
+    query_session_meta(connection, session_id.as_str(), true)?
+        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))
+}
+
+fn query_session_meta(
+    connection: &Connection,
+    session_id: &str,
+    live: bool,
+) -> Result<Option<SessionCatalogMeta>> {
     let mut statement = connection
         .prepare_cached(
             "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END
-             FROM sessions WHERE session_id = ?1",
+             FROM sessions WHERE session_id = ?1
+               AND (NOT ?3 OR NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1))",
         )
         .map_err(sql_error)?;
-    let raw: Option<Option<String>> = statement
-        .query_row(
-            params![
-                session_id,
-                i64::try_from(MAXIMUM_SESSION_META_BYTES).expect("bounded session meta")
-            ],
-            |row| super::optional_text(row, 0, MAXIMUM_SESSION_META_BYTES),
-        )
-        .optional()
+    let mut rows = statement
+        .query(params![
+            session_id,
+            i64::try_from(MAXIMUM_SESSION_META_BYTES).expect("bounded session meta"),
+            live
+        ])
         .map_err(sql_error)?;
-    match raw {
-        None => Ok(None),
-        Some(text) => SessionCatalogMeta::decode(text.as_deref()).map(Some),
-    }
+    rows.next()
+        .map_err(sql_error)?
+        .map(SessionCatalogMeta::from_row)
+        .transpose()
 }
 
 pub(super) fn write_session_meta(
@@ -381,11 +404,14 @@ pub(super) fn parse_ref_target(target_key: &str) -> Result<(&'static str, &str)>
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct PendingMessageRecord {
-    pub s: String,
-    pub m: String,
+pub(super) struct PendingMessageRecord<'a> {
+    #[serde(borrow)]
+    pub s: Cow<'a, str>,
+    #[serde(borrow)]
+    pub m: Cow<'a, str>,
     pub ac: u64,
-    pub r: String,
+    #[serde(borrow)]
+    pub r: Cow<'a, str>,
     pub src: AgentMessageSourceKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cmd: Option<String>,
@@ -397,13 +423,35 @@ pub(super) struct PendingMessageRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bt: Option<TurnId>,
     pub at: u64,
-    pub qs: String,
+    #[serde(borrow)]
+    pub qs: Cow<'a, str>,
     pub qt: u64,
     pub qc: u64,
     pub o: bool,
 }
 
-impl PendingMessageRecord {
+impl<'a> PendingMessageRecord<'a> {
+    pub(super) fn into_owned(self) -> PendingMessageRecord<'static> {
+        PendingMessageRecord {
+            s: Cow::Owned(self.s.into_owned()),
+            m: Cow::Owned(self.m.into_owned()),
+            r: Cow::Owned(self.r.into_owned()),
+            qs: Cow::Owned(self.qs.into_owned()),
+            ..self
+        }
+    }
+
+    pub(super) fn command_key(source: &AgentMessageSource) -> Option<String> {
+        match source {
+            AgentMessageSource::Command { source } => Some(format!(
+                "{}:{}",
+                source.request_id.as_str(),
+                source.invocation_sha256
+            )),
+            _ => None,
+        }
+    }
+
     pub(super) fn permits_promotion(&self) -> bool {
         rsi_agent_store_protocol::message_permits_promotion(self.src, self.d, self.bt.as_ref())
     }
@@ -446,7 +494,7 @@ impl PendingMessageRecord {
         Ok(encoded)
     }
 
-    pub(super) fn decode(raw: Option<&str>) -> Result<Self> {
+    pub(super) fn decode(raw: Option<&'a str>) -> Result<Self> {
         let Some(raw) = raw else {
             return Err(StoreError::Corrupt(
                 "pending message record exceeds byte bound".into(),

@@ -1435,11 +1435,7 @@ pub(super) fn query_session_log_state(
     let Some(row) = rows.next().map_err(sql_error)? else {
         return Ok(None);
     };
-    let meta = super::catalog_records::SessionCatalogMeta::decode(
-        super::optional_text(row, 0, super::catalog_records::MAXIMUM_SESSION_META_BYTES)
-            .map_err(sql_error)?
-            .as_deref(),
-    )?;
+    let meta = super::catalog_records::SessionCatalogMeta::from_row(row)?;
     check_head(meta.fs, meta.cs)?;
     let log_blob = match row.get_ref(1).map_err(sql_error)? {
         rusqlite::types::ValueRef::Blob(bytes) => bytes,

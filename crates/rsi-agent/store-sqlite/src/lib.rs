@@ -35,10 +35,10 @@ pub enum StoreOperation {
     Cas,
 }
 use rsi_agent_session_protocol::{
-    ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, AgentMessageSource,
-    ForkTurnSelection, MAXIMUM_DURABLE_AGENT_TREE_NODES, MAXIMUM_SESSION_FACT_BYTES,
-    MAXIMUM_SESSION_HEADER_BYTES, MessageDiscardReason, MessageId, MessageTarget, SessionFact,
-    SessionFactBody, SessionHeader, SessionId, StepId, TurnId,
+    ActivationId, AgentControlRecord, AgentControlRecordBody, AgentMessage, ForkTurnSelection,
+    MAXIMUM_DURABLE_AGENT_TREE_NODES, MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_SESSION_HEADER_BYTES,
+    MessageDiscardReason, MessageId, MessageTarget, SessionFact, SessionFactBody, SessionHeader,
+    SessionId, StepId, TurnId,
 };
 use rsi_agent_store_protocol::{
     AGENT_STORE_SCHEMA_VERSION, AppendBatch, AppendCommit, AtomicAgentCommit,

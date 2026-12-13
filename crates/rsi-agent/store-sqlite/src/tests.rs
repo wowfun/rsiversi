@@ -1,5 +1,6 @@
 use super::*;
 
+use rsi_agent_session_protocol::AgentMessageSource;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::sync::atomic::AtomicI64;
 

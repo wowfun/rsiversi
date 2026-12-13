@@ -207,7 +207,19 @@ their existing JSON tags. Settled entries keep overrides in the same
 compact form in memory and on disk. Omitted values are resolved from the
 acceptance when read. A slot read compares the latest pending and settled
 acceptances, then materializes the selected row without looking it up again.
-Metadata-only queue inspection and summary queries do not decode control bodies.
+On a validated Session, Step selection, inspection and summary read pending
+metadata without loading acceptance bodies. Step selection and summary skip
+the compressed log. Pending scans borrow identifiers from the current row and
+retain only the fields the caller needs. Body selections and payload pages read
+their watermarks and inbox state from the same log query. Payload inspection
+walks pending rows in acceptance order, counts the entire bounded queue and
+decodes only the prefix (including the first non-fitting candidate) and any
+requested identity. A requested pending message is decoded once, including
+when the page contains it. An existence lookup observes pending membership
+and settled history in a single read transaction, including when settlement
+commits concurrently. Queue receipts use the same live-Session condition.
+Agent control construction validates receipt content. The index checks operation
+identity and uniqueness.
 A latest conversation read shares the inspection query over the pending-message
 index in the same read transaction as the tail. Older pages skip that query.
 Within an atomic append, earlier controls in the same batch are available by

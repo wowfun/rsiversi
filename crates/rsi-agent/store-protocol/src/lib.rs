@@ -1151,7 +1151,7 @@ pub enum MailboxRead {
 }
 
 /// Atomic bounded view of one session mailbox selection at one control watermark.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StoreAgentMailbox {
     /// Whether pending next-Turn inputs are suspended at this captured cut.
     pub inbox_paused: bool,
@@ -1168,7 +1168,7 @@ pub struct StoreAgentMailbox {
 }
 
 /// Atomic metadata-only view of one session mailbox.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StoreAgentMailboxSummary {
     /// Whether pending next-Turn inputs are suspended at this captured cut.
     pub inbox_paused: bool,

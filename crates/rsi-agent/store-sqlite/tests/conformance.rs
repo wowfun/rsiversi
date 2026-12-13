@@ -1386,7 +1386,8 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
         .unwrap();
 
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let corrupt_count = MAXIMUM_PENDING_AGENT_MESSAGES + 2;
+    // The first excess row also has an invalid identity. Capacity must fail first.
+    let corrupt_count = MAXIMUM_PENDING_AGENT_MESSAGES + 1;
     connection
         .execute_batch(&format!(
             "PRAGMA ignore_check_constraints = ON;
@@ -1425,7 +1426,7 @@ fn mailbox_summary_bounds_completion_identity_rows_before_decoding() {
 
     assert!(matches!(
         runtime.block_on(store.read_agent_mailbox_summary(&session)),
-        Err(StoreError::Corrupt(message)) if message.contains("mailbox summary exceeds")
+        Err(StoreError::Corrupt(message)) if message == "pending message limit exceeded"
     ));
 }
 
@@ -2352,6 +2353,14 @@ async fn step_mailbox_reaches_steers_beyond_a_full_page_of_next_turn_messages() 
         .unwrap();
     assert_eq!(all.pending_count, 35);
     assert!(all.pending.len() < all.pending_count);
+    let last = MessageId::new("input-35").unwrap();
+    let with_last = store
+        .read_agent_mailbox(&session, MailboxRead::WithMessage(last.clone()))
+        .await
+        .unwrap();
+    assert_eq!(with_last.pending_count, all.pending_count);
+    assert_eq!(with_last.pending, all.pending);
+    assert_eq!(with_last.selected.unwrap().message.message_id, last);
     let submission = store
         .read_mailbox_selection(
             &session,

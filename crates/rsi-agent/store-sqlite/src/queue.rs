@@ -85,7 +85,7 @@ pub(super) fn read(
     session: &SessionId,
     operation: &QueueOperationId,
 ) -> Result<Option<QueueMutationReceipt>> {
-    let state = session_log::load_any_session_log_state(connection, session)?;
+    let state = session_log::load_live_session_log_state(connection, session)?;
     let Some(seq) = find_queue_mutation_seq(connection, session, &state.index, operation.as_str())?
     else {
         return Ok(None);
@@ -98,7 +98,7 @@ pub(super) fn read(
         seq,
         MAXIMUM_RECEIPT_CONTROL_BYTES,
     )?;
-    let Body::QueueMutationRecorded { receipt } = record.body() else {
+    let Body::QueueMutationRecorded { receipt } = record.into_body() else {
         return Err(StoreError::Corrupt(
             "queue receipt index points to another control".into(),
         ));
@@ -108,10 +108,7 @@ pub(super) fn read(
             "queue receipt operation differs".into(),
         ));
     }
-    receipt
-        .validate()
-        .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-    Ok(Some(receipt.clone()))
+    Ok(Some(receipt))
 }
 
 pub(super) fn insert(
@@ -120,9 +117,6 @@ pub(super) fn insert(
     index: &mut SessionIndex,
     receipt: &QueueMutationReceipt,
 ) -> Result<()> {
-    receipt
-        .validate()
-        .map_err(|error| StoreError::Invalid(error.to_string()))?;
     if find_queue_mutation_seq(connection, session, index, receipt.operation_id.as_str())?.is_some()
     {
         return Err(StoreError::Invalid(

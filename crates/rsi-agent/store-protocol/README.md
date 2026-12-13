@@ -415,7 +415,9 @@ appends are installed. The Store maintains mechanical indexes with
 bounded query and atomic-update surfaces for ready messages, immutable
 parent-child lineage, terminal Fact and control positions,
 a byte-bounded prefix plus the exact pending-mailbox count and direct message
-status, and the one currently active activation per session. A lightweight
+status, and the one currently active activation per session. The default mailbox
+selection, payload page and summary represent an unpaused empty Session
+with zero watermarks. A lightweight
 mailbox summary returns the pending count, the count of non-waking injected
 command inputs, the bounded ordered identities of
 pending promotable next-Step messages and supersedable continuation inputs,

@@ -408,3 +408,124 @@ async fn slot_lookup_crosses_fact_only_pages_and_skips_older_settlements() {
     assert!(latest(2).is_none());
     assert!(latest(3).is_none());
 }
+
+#[tokio::test]
+async fn mailbox_reads_use_one_session_cut_and_skip_unrequested_payloads() {
+    use rsi_agent_store_protocol::{MailboxRead, MailboxSelection};
+    static HEADS: AtomicU64 = AtomicU64::new(0);
+    static LOGS: AtomicU64 = AtomicU64::new(0);
+    static PENDING: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event {
+            let sql = statement.sql();
+            if sql.contains("FROM sessions") {
+                HEADS.fetch_add(1, Ordering::Relaxed);
+            }
+            if sql.contains("log_blob") {
+                LOGS.fetch_add(1, Ordering::Relaxed);
+            }
+            if sql.contains("FROM store_records") && !sql.contains("FROM sessions") {
+                PENDING.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+    let counts = || {
+        [
+            HEADS.swap(0, Ordering::Relaxed),
+            LOGS.swap(0, Ordering::Relaxed),
+            PENDING.swap(0, Ordering::Relaxed),
+        ]
+    };
+    let (_root, store, id) = summary_mailbox().await;
+    store.read_agent_mailbox_summary(&id).await.unwrap();
+    trace_readers(&store, TraceEventCodes::SQLITE_TRACE_STMT, Some(count));
+    let step = store
+        .read_mailbox_selection(&id, MailboxSelection::Step)
+        .await
+        .unwrap();
+    assert!(step.has_ordinary_pending_turn);
+    assert_eq!(step.pending.len(), 2);
+    assert_eq!(step.durable_control_seq, 3);
+    let step_queries = counts();
+    let wanted = MessageId::new("z-first").unwrap();
+    let mailbox = store
+        .read_agent_mailbox(&id, MailboxRead::WithMessage(wanted.clone()))
+        .await
+        .unwrap();
+    assert_eq!(mailbox.pending_count, 3);
+    assert_eq!(mailbox.selected.as_ref(), Some(&mailbox.pending[1]));
+    let page_queries = counts();
+    let exact = store
+        .read_mailbox_selection(&id, MailboxSelection::Exact(wanted))
+        .await
+        .unwrap();
+    assert_eq!(exact.selected, mailbox.selected);
+    assert_eq!(exact.durable_control_seq, mailbox.durable_control_seq);
+    assert_eq!(
+        [step_queries, page_queries, counts()],
+        [[1, 0, 1], [1, 1, 1], [1, 1, 1]]
+    );
+}
+
+#[tokio::test]
+async fn message_exists_during_concurrent_settlement() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    static GATE: std::sync::Mutex<Option<(Arc<Notify>, mpsc::Receiver<()>)>> =
+        std::sync::Mutex::new(None);
+    fn before_pending_read(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement
+                .sql()
+                .contains("SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key")
+            && let Some((entered, release)) = GATE.lock().unwrap().take()
+        {
+            entered.notify_one();
+            release.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }
+
+    let (_root, store, id) = summary_mailbox().await;
+    let message = MessageId::new("turn").unwrap();
+    assert!(store.agent_message_exists(&id, &message).await.unwrap());
+    let entered = Arc::new(Notify::new());
+    let (release, waiter) = mpsc::channel();
+    *GATE.lock().unwrap() = Some((entered.clone(), waiter));
+    trace_readers(
+        &store,
+        TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(before_pending_read),
+    );
+    let settle = async {
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        let discard = AgentControlRecord::new(
+            4,
+            4,
+            AgentControlRecordBody::MessageDiscarded {
+                message_id: message.clone(),
+                reason: MessageDiscardReason::Cancelled,
+            },
+        )
+        .unwrap();
+        let commit = settlement::commit(vec![AtomicSessionAppend {
+            session_id: id.clone(),
+            header: None,
+            expected_fact_seq: 0,
+            expected_control_seq: 3,
+            facts: vec![],
+            controls: vec![discard],
+        }]);
+        store.commit_agent(commit).await.unwrap();
+        release.send(()).unwrap();
+    };
+    let (exists, ()) = tokio::join!(store.agent_message_exists(&id, &message), settle);
+    assert!(
+        exists.unwrap(),
+        "the message exists both before and after settlement"
+    );
+    assert!(store.agent_message_exists(&id, &message).await.unwrap());
+}

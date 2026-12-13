@@ -6,8 +6,12 @@ use super::session_index_pages::{
 };
 use super::session_log;
 use super::*;
-use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery};
-use rsi_agent_store_protocol::{MailboxRead, admit_page_record};
+use rsi_agent_session_protocol::{
+    AgentMessageSourceKind, MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery,
+};
+use rsi_agent_store_protocol::{
+    MailboxRead, MailboxSelection, StoreMailboxSelection, StoreSelectedMessage, admit_page_record,
+};
 use std::ops::ControlFlow;
 
 pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str =
@@ -89,12 +93,11 @@ pub(super) const LIST_READY_ROOTS_FIRST_SQL: &str =
        AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
      ORDER BY json_extract(r.payload, '$.r') LIMIT ?2";
 
-fn read_pending_metadata(
+fn visit_pending(
     connection: &Connection,
     session_id: &SessionId,
-) -> Result<Vec<rsi_agent_store_protocol::StorePendingMessage>> {
-    use rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES;
-    use rsi_agent_store_protocol::StorePendingMessage;
+    mut visit: impl FnMut(catalog_records::PendingMessageRecord<'_>) -> Result<()>,
+) -> Result<usize> {
     let mut statement = connection
         .prepare_cached(
             "SELECT CASE WHEN octet_length(payload) <= ?3 THEN payload END
@@ -104,21 +107,31 @@ fn read_pending_metadata(
              ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
         )
         .map_err(sql_error)?;
-    let rows = statement
-        .query_map(
-            params![
-                session_id.as_str(),
-                i64::try_from(MAXIMUM_PENDING_AGENT_MESSAGES + 1).expect("bounded mailbox"),
-                i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES)
-                    .expect("bounded record"),
-            ],
-            |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-        )
+    let mut rows = statement
+        .query(params![
+            session_id.as_str(),
+            i64::try_from(MAXIMUM_PENDING_AGENT_MESSAGES + 1).expect("bounded mailbox"),
+            i64::try_from(catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES).expect("bounded record"),
+        ])
         .map_err(sql_error)?;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        if count == MAXIMUM_PENDING_AGENT_MESSAGES {
+            return Err(StoreError::Corrupt("pending message limit exceeded".into()));
+        }
+        visit(append::read_pending_row_from_sql(row)?)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn read_pending_metadata(
+    connection: &Connection,
+    session_id: &SessionId,
+) -> Result<Vec<rsi_agent_store_protocol::StorePendingMessage>> {
+    use rsi_agent_store_protocol::StorePendingMessage;
     let mut pending = Vec::new();
-    for row in rows {
-        let raw = row.map_err(sql_error)?;
-        let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
+    visit_pending(connection, session_id, |rec| {
         let permits_promotion = rec.permits_promotion();
         pending.push(StorePendingMessage {
             queue_slot: rsi_agent_session_protocol::QueueSlot {
@@ -137,14 +150,40 @@ fn read_pending_metadata(
             bound_turn_id: rec.bt,
             accepted_control_seq: rec.ac,
         });
-    }
-    if pending.len() > MAXIMUM_PENDING_AGENT_MESSAGES {
-        return Err(StoreError::Corrupt("pending message limit exceeded".into()));
-    }
+        Ok(())
+    })?;
     Ok(pending)
 }
 
 impl SqliteStore {
+    async fn with_mailbox_snapshot<T: Default + Send + 'static>(
+        &self,
+        session: &SessionId,
+        read: impl FnOnce(&Connection, &SessionId) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.ensure_session_validated(session).await?;
+        if self.inner.connections.get().is_none() {
+            return if self.inner.blanks.contains(session) {
+                Ok(T::default())
+            } else {
+                Err(StoreError::NotFound(session.to_string()))
+            };
+        }
+        let id = session.clone();
+        let result = self
+            .with_reader(move |connection| {
+                let transaction = connection.transaction().map_err(sql_error)?;
+                let result = read(&transaction, &id)?;
+                transaction.commit().map_err(sql_error)?;
+                Ok(result)
+            })
+            .await;
+        match result {
+            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(session) => Ok(T::default()),
+            other => other,
+        }
+    }
+
     async fn read_summary_row(&self, session_id: &SessionId) -> Result<StoreRecentSession> {
         if self.inner.connections.get().is_none() {
             return self
@@ -1196,63 +1235,26 @@ impl SessionStore for SqliteStore {
         session: &SessionId,
         slot: &rsi_agent_session_protocol::QueueSlotId,
     ) -> Result<Option<StoreAgentMessage>> {
-        self.ensure_session_validated(session).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session) {
-                Ok(None)
-            } else {
-                Err(StoreError::NotFound(session.to_string()))
-            };
-        }
-        let lookup_id = session.clone();
-        let session = session.clone();
         let slot = slot.clone();
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(TransactionBehavior::Deferred)
-                    .map_err(sql_error)?;
-                let state = session_log::load_live_session_log_state(&transaction, &session)?;
-                let pending = append::pending_for_slot(&transaction, &session, slot.as_str())?;
-                let after = pending.as_ref().map_or(0, |row| row.ac);
-                let entry = match latest_settled_for_slot(
-                    &transaction,
-                    &session,
-                    &state.index,
-                    slot.as_str(),
-                    after,
-                )? {
-                    Some(row) => Some(append::decode_settled_message(
-                        &root,
-                        &transaction,
-                        &session,
-                        &state,
-                        &[],
-                        &row,
-                    )?),
-                    None => pending
-                        .as_ref()
-                        .map(|row| {
-                            append::decode_pending_message_from_row(
-                                &root,
-                                &transaction,
-                                &session,
-                                &state,
-                                &[],
-                                row,
-                            )
-                        })
-                        .transpose()?,
-                };
-                transaction.commit().map_err(sql_error)?;
-                Ok(entry)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
-            other => other,
-        }
+        self.with_mailbox_snapshot(session, move |db, session| {
+            let state = session_log::load_live_session_log_state(db, session)?;
+            let pending = append::pending_for_slot(db, session, slot.as_str())?;
+            let after = pending.as_ref().map_or(0, |row| row.ac);
+            if let Some(settled) =
+                latest_settled_for_slot(db, session, &state.index, slot.as_str(), after)?
+            {
+                return append::decode_settled_message(&root, db, session, &state, &[], &settled)
+                    .map(Some);
+            }
+            pending
+                .as_ref()
+                .map(|row| {
+                    append::decode_pending_message_from_row(&root, db, session, &state, &[], row)
+                })
+                .transpose()
+        })
+        .await
     }
 
     async fn read_queue_mutation(
@@ -1260,53 +1262,20 @@ impl SessionStore for SqliteStore {
         session: &SessionId,
         operation: &rsi_agent_session_protocol::QueueOperationId,
     ) -> Result<Option<rsi_agent_session_protocol::QueueMutationReceipt>> {
-        self.ensure_session_validated(session).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session) {
-                Ok(None)
-            } else {
-                Err(StoreError::NotFound(session.to_string()))
-            };
-        }
-        let lookup_id = session.clone();
-        let session = session.clone();
         let operation = operation.clone();
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection.transaction().map_err(sql_error)?;
-                reference_index::available(&transaction, &session)?;
-                super::queue::read(&root, &transaction, &session, &operation)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
-            other => other,
-        }
+        self.with_mailbox_snapshot(session, move |db, session| {
+            super::queue::read(&root, db, session, &operation)
+        })
+        .await
     }
 
     async fn queue_mutation_count(&self, session: &SessionId) -> Result<usize> {
-        self.ensure_session_validated(session).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session) {
-                Ok(0)
-            } else {
-                Err(StoreError::NotFound(session.to_string()))
-            };
-        }
-        let lookup_id = session.clone();
-        let session = session.clone();
-        let result = self
-            .with_reader(move |connection| {
-                let transaction = connection.transaction().map_err(sql_error)?;
-                let state = session_log::load_live_session_log_state(&transaction, &session)?;
-                Ok(super::queue::count(&state.index))
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(0),
-            other => other,
-        }
+        self.with_mailbox_snapshot(session, |db, session| {
+            let state = session_log::load_live_session_log_state(db, session)?;
+            Ok(super::queue::count(&state.index))
+        })
+        .await
     }
 
     async fn read_turn_domain_usage(
@@ -3039,194 +3008,72 @@ impl SessionStore for SqliteStore {
     }
 
     async fn agent_message_exists(&self, session: &SessionId, message: &MessageId) -> Result<bool> {
-        self.ensure_session_validated(session).await?;
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session) {
-                Ok(false)
-            } else {
-                Err(StoreError::NotFound(session.to_string()))
-            };
-        }
-        let lookup_id = session.clone();
-        let session = session.clone();
         let message = message.clone();
-        let result = self
-            .with_reader(move |connection| {
-                let state = session_log::load_live_session_log_state(connection, &session)?;
-                append::message_exists_in_state(connection, &session, &state.index, &message)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(false),
-            other => other,
-        }
+        self.with_mailbox_snapshot(session, move |db, session| {
+            let state = session_log::load_live_session_log_state(db, session)?;
+            append::message_exists_in_state(db, session, &state.index, &message)
+        })
+        .await
     }
 
     async fn read_mailbox_selection(
         &self,
         session_id: &SessionId,
-        selection: rsi_agent_store_protocol::MailboxSelection,
-    ) -> Result<rsi_agent_store_protocol::StoreMailboxSelection> {
-        use rsi_agent_store_protocol::{
-            MailboxSelection, StoreMailboxSelection, StoreSelectedMessage,
-        };
-        self.ensure_session_validated(session_id).await?;
-        let blank_selection = || StoreMailboxSelection {
-            inbox_paused: false,
-            has_ordinary_pending_turn: false,
-            selected: None,
-            pending: Vec::new(),
-            durable_fact_seq: 0,
-            durable_control_seq: 0,
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(blank_selection())
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
-        }
-        let lookup_id = session_id.clone();
-        let session_id = session_id.clone();
+        selection: MailboxSelection,
+    ) -> Result<StoreMailboxSelection> {
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader(move |connection| {
-            let transaction = connection.transaction().map_err(sql_error)?;
-            let (meta_raw, has_ordinary_pending_turn) = transaction
-                .query_row(
-                    "SELECT CASE WHEN octet_length(meta_json) <= ?3 THEN meta_json END,
-                        CASE WHEN ?2 THEN EXISTS (
-                            SELECT 1 FROM store_records m
-                            WHERE substr(m.record_key, 1, 3) = 'pm:'
-                              AND json_extract(m.payload, '$.s') = s.session_id
-                              AND json_extract(m.payload, '$.rc') IS NOT NULL
-                              AND json_extract(m.payload, '$.src') != 'continuation'
-                        ) ELSE 0 END
-                     FROM sessions s
-                     WHERE s.session_id = ?1
-                       AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || s.session_id)",
-                    params![
-                        session_id.as_str(),
-                        matches!(selection, MailboxSelection::Wake(_) | MailboxSelection::Step),
-                        i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
-                            .expect("bounded session meta"),
-                    ],
-                    |row| {
-                        Ok((
-                            optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES)?,
-                            row.get::<_, bool>(1)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-            let meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
-            let inbox_paused = meta.p;
-            let state = session_log::load_any_session_log_state(&transaction, &session_id)?;
-            let selected = selection
-                .message()
-                .map(|id| {
-                    append::read_message_in_state(&root, &transaction, &session_id, &state, &[], id)
-                })
-                .transpose()?
-                .flatten();
-            let mut pending = Vec::new();
+        self.with_mailbox_snapshot(session_id, move |db, session| {
+            let (meta, selected) = if let Some(id) = selection.message() {
+                let state = session_log::load_live_session_log_state(db, session)?;
+                let selected = append::read_message_in_state(&root, db, session, &state, &[], id)?;
+                (state.meta, selected)
+            } else {
+                (catalog_records::read_live_session_meta(db, session)?, None)
+            };
+            let mut result = StoreMailboxSelection {
+                inbox_paused: meta.p,
+                selected,
+                durable_fact_seq: meta.fs,
+                durable_control_seq: meta.cs,
+                ..Default::default()
+            };
             if !matches!(selection, MailboxSelection::Exact(_)) {
-                let command_key = match (
-                    &selection,
-                    selected.as_ref().map(|entry| &entry.message.source),
-                ) {
-                    (MailboxSelection::Wake(_), Some(AgentMessageSource::Command { source })) => {
-                        Some(format!(
-                            "{}:{}",
-                            source.request_id.as_str(),
-                            source.invocation_sha256
-                        ))
-                    }
-                    _ => None,
-                };
-                let siblings_filter = if command_key.is_some() {
-                    " OR (json_extract(m.payload, '$.src') = 'command' AND json_extract(m.payload, '$.cmd') = ?4)"
-                } else {
-                    ""
-                };
-                let mut statement = transaction
-                    .prepare(&format!(
-                        "SELECT json_extract(m.payload, '$.m'),
-                                json_extract(m.payload, '$.rc') IS NOT NULL,
-                                json_extract(m.payload, '$.ac'),
-                                json_extract(m.payload, '$.src')
-                         FROM store_records AS m
-                         WHERE substr(m.record_key, 1, 3) = 'pm:'
-                           AND json_extract(m.payload, '$.s') = ?1
-                           AND (?2 OR json_extract(m.payload, '$.rc') IS NULL OR json_extract(m.payload, '$.m') = ?3 {siblings_filter})
-                         ORDER BY json_extract(m.payload, '$.ac') LIMIT ?5"
-                    ))
-                    .map_err(sql_error)?;
                 let waking = match &selection {
                     MailboxSelection::Wake(id) => Some(id.as_str()),
                     _ => None,
                 };
-                let mut rows = if command_key.is_some() {
-                    statement.query(params![
-                        session_id.as_str(),
-                        matches!(selection, MailboxSelection::Submit(_)),
-                        waking,
-                        command_key,
-                        i64::try_from(
-                            rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
-                        )
-                        .expect("bounded mailbox"),
-                    ])
-                } else {
-                    statement.query(params![
-                        session_id.as_str(),
-                        matches!(selection, MailboxSelection::Submit(_)),
-                        waking,
-                        rusqlite::types::Null,
-                        i64::try_from(
-                            rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
-                        )
-                        .expect("bounded mailbox"),
-                    ])
-                }
-                .map_err(sql_error)?;
-                while let Some(row) = rows.next().map_err(sql_error)? {
-                    let id = bounded_text(row, 0, 256).map_err(sql_error)?;
-                    let ready = row.get(1).map_err(sql_error)?;
-                    let source = crate::text::borrowed_text(row, 3, 16).map_err(sql_error)?;
-                    pending.push(StoreSelectedMessage {
-                        message_id: MessageId::new(id)
+                let command = match (&selection, &result.selected) {
+                    (MailboxSelection::Wake(_), Some(entry)) => {
+                        catalog_records::PendingMessageRecord::command_key(&entry.message.source)
+                    }
+                    _ => None,
+                };
+                visit_pending(db, session, |rec| {
+                    let ready = rec.rc.is_some();
+                    if ready && !matches!(selection, MailboxSelection::Submit(_)) {
+                        result.has_ordinary_pending_turn |=
+                            rec.src != AgentMessageSourceKind::Continuation;
+                        let sibling = rec.src == AgentMessageSourceKind::Command
+                            && command.is_some()
+                            && command == rec.cmd;
+                        if waking != Some(rec.m.as_ref()) && !sibling {
+                            return Ok(());
+                        }
+                    }
+                    result.pending.push(StoreSelectedMessage {
+                        message_id: MessageId::new(rec.m)
                             .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        target: super::append::mailbox_target(ready),
-                        accepted_control_seq: decode_u64(
-                            "message acceptance",
-                            row.get(2).map_err(sql_error)?,
-                        )?,
-                        source_kind: crate::append::decode_message_source(source.as_bytes())?,
+                        target: append::mailbox_target(ready),
+                        accepted_control_seq: rec.ac,
+                        source_kind: rec.src,
                     });
-                }
+                    Ok(())
+                })?;
             }
-            let result = StoreMailboxSelection {
-                inbox_paused,
-                has_ordinary_pending_turn,
-                selected,
-                pending,
-                durable_fact_seq: meta.fs,
-                durable_control_seq: meta.cs,
-            };
             result.validate()?;
-            transaction.commit().map_err(sql_error)?;
             Ok(result)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_selection())
-            }
-            other => other,
-        }
+        .await
     }
 
     async fn read_agent_mailbox(
@@ -3234,238 +3081,88 @@ impl SessionStore for SqliteStore {
         session_id: &SessionId,
         query: MailboxRead,
     ) -> Result<StoreAgentMailbox> {
-        self.ensure_session_validated(session_id).await?;
-        let blank_mailbox = || StoreAgentMailbox {
-            inbox_paused: false,
-            selected: None,
-            pending: Vec::new(),
-            pending_count: 0,
-            durable_control_seq: 0,
-            durable_fact_seq: 0,
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(blank_mailbox())
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
-            };
-        }
-        let lookup_id = session_id.clone();
-        let session_id = session_id.clone();
         let root = Arc::clone(&self.inner.root);
-        let result = self
-            .with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
-            let meta_raw = transaction
-                .query_row(
-                    "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END FROM sessions
-                     WHERE session_id = ?1
-                       AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
-                    params![
-                        session_id.as_str(),
-                        i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
-                            .expect("bounded session meta")
-                    ],
-                    |row| optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-                let inbox_paused =
-                    catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?.p;
-                let state = session_log::load_any_session_log_state(&transaction, &session_id)?;
-                let durable_fact_seq = state.durable_seq;
-                let durable_control_seq = state.control_seq;
-                let selected = match &query {
-                    MailboxRead::WithMessage(id) => append::read_message_in_state(
-                        &root,
-                        &transaction,
-                        &session_id,
-                        &state,
-                        &[],
-                        id,
-                    )?,
-                    MailboxRead::All => None,
-                };
-                let pending_rows: Vec<catalog_records::PendingMessageRecord> = {
-                    let mut stmt = transaction
-                        .prepare(&format!(
-                            "SELECT {} FROM store_records
-                         WHERE substr(record_key, 1, 3) = 'pm:'
-                           AND json_extract(payload, '$.s') = ?1
-                         ORDER BY json_extract(payload, '$.ac')",
-                        append::PENDING_MESSAGE_PAYLOAD_EXPR
-                    ))
-                    .map_err(sql_error)?;
-                let mut rows = stmt.query([session_id.as_str()]).map_err(sql_error)?;
-                let mut collected = Vec::new();
-                while let Some(row) = rows.next().map_err(sql_error)? {
-                    collected.push(append::read_pending_row_from_sql(row)?);
-                }
-                collected
+        self.with_mailbox_snapshot(session_id, move |db, session| {
+            let state = session_log::load_live_session_log_state(db, session)?;
+            let mut mailbox = StoreAgentMailbox {
+                inbox_paused: state.meta.p,
+                durable_control_seq: state.control_seq,
+                durable_fact_seq: state.durable_seq,
+                ..Default::default()
             };
-            let pending_count = pending_rows.len();
-            let mut pending = Vec::new();
-            let mut encoded_bytes = 0_usize;
-            for row in &pending_rows {
-                let entry = append::decode_pending_message_from_row(
-                    &root,
-                    &transaction,
-                    &session_id,
-                    &state,
-                    &[],
-                    row,
-                )?;
-                let projected = encoded_bytes
-                    .checked_add(entry.encoded_message_bytes)
-                    .ok_or_else(|| StoreError::Corrupt("mailbox byte count overflowed".into()))?;
-                if projected > MAXIMUM_STORE_MAILBOX_PAGE_BYTES {
-                    break;
+            let mut remaining = MAXIMUM_STORE_MAILBOX_PAGE_BYTES;
+            mailbox.pending_count = visit_pending(db, session, |rec| {
+                let requested =
+                    matches!(&query, MailboxRead::WithMessage(id) if id.as_str() == rec.m);
+                if remaining == 0 && !requested {
+                    return Ok(());
                 }
-                encoded_bytes = projected;
-                pending.push(entry);
+                let entry =
+                    append::decode_pending_message_from_row(&root, db, session, &state, &[], &rec)?;
+                if entry.encoded_message_bytes <= remaining {
+                    remaining -= entry.encoded_message_bytes;
+                    if requested {
+                        mailbox.selected = Some(entry.clone());
+                    }
+                    mailbox.pending.push(entry);
+                } else {
+                    remaining = 0;
+                    if requested {
+                        mailbox.selected = Some(entry);
+                    }
+                }
+                Ok(())
+            })?;
+            if let MailboxRead::WithMessage(id) = query
+                && mailbox.selected.is_none()
+            {
+                mailbox.selected =
+                    append::read_settled_message_in_state(&root, db, session, &state, &[], &id)?;
             }
-            let mailbox = StoreAgentMailbox {
-                inbox_paused,
-                selected,
-                pending,
-                pending_count,
-                durable_control_seq,
-                durable_fact_seq,
-            };
             mailbox.validate()?;
-            transaction.commit().map_err(sql_error)?;
             Ok(mailbox)
         })
-        .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_mailbox())
-            }
-            other => other,
-        }
+        .await
     }
 
     async fn read_agent_mailbox_summary(
         &self,
         session_id: &SessionId,
     ) -> Result<StoreAgentMailboxSummary> {
-        self.ensure_session_validated(session_id).await?;
-        let blank_summary = || StoreAgentMailboxSummary {
-            inbox_paused: false,
-            injected_commands: 0,
-            first_pending_step_source: None,
-            pending_count: 0,
-            pending_promotable_message_ids: Vec::new(),
-            pending_continuation_ids: Vec::new(),
-            durable_control_seq: 0,
-            durable_fact_seq: 0,
-        };
-        if self.inner.connections.get().is_none() {
-            return if self.inner.blanks.contains(session_id) {
-                Ok(blank_summary())
-            } else {
-                Err(StoreError::NotFound(session_id.to_string()))
+        self.with_mailbox_snapshot(session_id, |db, session| {
+            let meta = catalog_records::read_live_session_meta(db, session)?;
+            let mut summary = StoreAgentMailboxSummary {
+                inbox_paused: meta.p,
+                durable_control_seq: meta.cs,
+                durable_fact_seq: meta.fs,
+                ..Default::default()
             };
-        }
-        let lookup_id = session_id.clone();
-        let session_id = session_id.clone();
-        let result = self
-            .with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
-            let meta_raw = transaction
-                .query_row(
-                    "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END
-                     FROM sessions
-                     WHERE session_id = ?1
-                       AND NOT EXISTS (SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
-                    params![
-                        session_id.as_str(),
-                        i64::try_from(catalog_records::MAXIMUM_SESSION_META_BYTES)
-                            .expect("bounded session meta")
-                    ],
-                    |row| optional_text(row, 0, catalog_records::MAXIMUM_SESSION_META_BYTES),
-                )
-                .optional()
-                .map_err(sql_error)?
-                .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-            let meta = catalog_records::SessionCatalogMeta::decode(meta_raw.as_deref())?;
-            let mut statement = transaction
-                .prepare(&format!(
-                    "SELECT {} FROM store_records
-                     WHERE substr(record_key, 1, 3) = 'pm:'
-                       AND json_extract(payload, '$.s') = ?1
-                     ORDER BY json_extract(payload, '$.ac') LIMIT ?2",
-                        append::PENDING_MESSAGE_PAYLOAD_EXPR
-                    ))
-                    .map_err(sql_error)?;
-                let rows = statement
-                    .query_map(
-                        params![
-                            session_id.as_str(),
-                            i64::try_from(
-                                rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES + 1
-                            )
-                            .expect("pending-message overflow probe fits SQLite INTEGER"),
-                        ],
-                        |row| optional_text(row, 0, catalog_records::MAXIMUM_RECORD_PAYLOAD_BYTES),
-                    )
-                    .map_err(sql_error)?;
-                let mut pending_count = 0_usize;
-                let mut injected_commands = 0_usize;
-                let mut first_pending_step_source = None;
-                let mut pending_promotable_message_ids = Vec::new();
-                let mut pending_continuation_ids = Vec::new();
-                for row in rows {
-                    let raw = row.map_err(sql_error)?;
-                    let rec = catalog_records::PendingMessageRecord::decode(raw.as_deref())?;
-                    pending_count += 1;
-                    if rec.rc.is_none() {
-                        first_pending_step_source.get_or_insert(rec.src);
-                        if rec.src == AgentMessageSourceKind::Command
-                            && rec.d == MessageDelivery::NextStep
-                        {
-                            injected_commands += 1;
-                        }
-                    }
-                    if rec.src == AgentMessageSourceKind::Continuation {
-                        pending_continuation_ids.push(
-                            MessageId::new(rec.m)
-                                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        );
-                    } else if rec.rc.is_none() && rec.permits_promotion() {
-                        pending_promotable_message_ids.push(
-                            MessageId::new(rec.m)
-                                .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                        );
+            summary.pending_count = visit_pending(db, session, |rec| {
+                if rec.rc.is_none() {
+                    summary.first_pending_step_source.get_or_insert(rec.src);
+                    if rec.src == AgentMessageSourceKind::Command
+                        && rec.d == MessageDelivery::NextStep
+                    {
+                        summary.injected_commands += 1;
                     }
                 }
-                let summary = StoreAgentMailboxSummary {
-                    inbox_paused: meta.p,
-                    injected_commands,
-                    first_pending_step_source,
-                    pending_count,
-                    pending_promotable_message_ids,
-                    pending_continuation_ids,
-                    durable_control_seq: meta.cs,
-                    durable_fact_seq: meta.fs,
+                let ids = if rec.src == AgentMessageSourceKind::Continuation {
+                    &mut summary.pending_continuation_ids
+                } else if rec.rc.is_none() && rec.permits_promotion() {
+                    &mut summary.pending_promotable_message_ids
+                } else {
+                    return Ok(());
                 };
-                summary.validate()?;
-                drop(statement);
-                transaction.commit().map_err(sql_error)?;
-                Ok(summary)
-            })
-            .await;
-        match result {
-            Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
-                Ok(blank_summary())
-            }
-            other => other,
-        }
+                ids.push(
+                    MessageId::new(rec.m)
+                        .map_err(|error| StoreError::Corrupt(error.to_string()))?,
+                );
+                Ok(())
+            })?;
+            summary.validate()?;
+            Ok(summary)
+        })
+        .await
     }
 
     async fn list_agent_children(
