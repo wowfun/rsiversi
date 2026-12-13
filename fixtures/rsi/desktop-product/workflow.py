@@ -89,6 +89,26 @@ def inspect(script, click, until, screenshot, report, phase):
     details['script'] = read('script')
     click(TOOL + ' > summary')
     check(details, report, phase)
+    click('[data-action="conversation-actions"]')
+    click('.rsi-topbar :popover-open [data-action="service-extensions"]')
+    dialog = '.rsi-service-extensions[open]'
+    click(dialog + ' section button', 'Workflows')
+    for label in ('Open workflow', 'Read frozen script'):
+        # A live revision can replace the button between WebDriver lookup and activation.
+        until(lambda: script("""
+            const buttons = document.querySelectorAll('.rsi-service-extensions[open] fieldset button:enabled');
+            const button = [...buttons].find(el => el.textContent === arguments[0]);
+            if (!button) return false;
+            button.click();
+            return true;
+        """, [label]))
+    script_text = until(lambda: script("""
+        const rows = document.querySelectorAll('.rsi-service-extensions .rsi-surface-field-row');
+        return [...rows].find(row => row.firstChild.textContent === 'Frozen script')?.lastChild.textContent
+    """))
+    assert script_text == details['script']
+    click(dialog + ' header button:last-child')
+    until(lambda: script("return !document.querySelector('.rsi-service-extensions')"))
 
 
 def check(details, report, phase):

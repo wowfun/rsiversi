@@ -242,12 +242,25 @@ reachable. Chat and Trajectory remain directly accessible on the second
 row beside any local Open in control. The two rows normally occupy 76 pixels
 including the bottom rule. On touch screens the navigation, action and
 panel buttons retain 44 pixel targets. Keyboard order follows the visible rows.
-More conversation actions groups the export formats and available inspector
-tabs, including plugin tabs. On Desktop both export formats stay disabled
+More conversation actions groups Service extensions, the export formats
+and available inspector tabs, including plugin tabs. On Desktop both export formats stay disabled
 while the single native chooser or save operation is pending, even if the
 menu reopens or the selected conversation changes. The first enabled action
 receives focus when the menu opens. Escape returns focus to the button. Opening
 an inspector moves focus inside it and closing it returns focus to the button.
+
+Service extensions opens a dialog for the attached Session. It loads one
+catalog page on demand and lets the user select an extension, return to the
+list or close with Escape. The selected extension uses the same plain text,
+code, fields, inputs and buttons as declarative Session surfaces. Its actions
+belong to the [Service presentation](../../../crates/rsi/ui-api/README.md).
+Each click submits the displayed button value and current fields once.
+While the response is pending the form stays visible and unavailable for
+resubmission. Service failures and unsupported views remain visible with a
+route back to the list. Changing Session or closing the dialog releases the
+observation and discards its form. Closing returns focus to More conversation
+actions when the original Session is still selected.
+
 At 390 pixels the idle composer keeps attachment,
 the selected permission mode, model selection and Send on one row.
 Each control offers a 44 pixel touch target.

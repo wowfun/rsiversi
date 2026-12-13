@@ -61,6 +61,7 @@ import {
 } from "../features/sidebar-browser/sidebar-browser.ts";
 import { mountPluginWorkspace, registerPluginSettingsLink } from "./plugin-workspace.ts";
 import { createHistorySearch } from "./history-search.ts";
+import { openServiceExtensions } from "./service-extensions.ts";
 import { openRenameSession } from "./rename-session.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
@@ -1595,6 +1596,7 @@ export function mountWorkbenchApp(
     return { button, label: fmt === "markdown" ? "MD" : "JSON" };
   });
 
+  let extensions: HTMLDialogElement | undefined;
   const renderTopbar = () => {
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
@@ -1750,6 +1752,26 @@ export function mountWorkbenchApp(
         toggleInspector(tab);
       });
       dockToggles.appendChild(btn);
+    }
+
+    if (state.activeSessionId) {
+      const session = state.activeSessionId;
+      const services = doc.createElement("button");
+      services.type = "button";
+      services.dataset.action = "service-extensions";
+      services.className = "rsi-btn-ghost";
+      services.textContent = t("extensions.title");
+      services.setAttribute("aria-haspopup", "dialog");
+      services.onclick = () => {
+        dockToggles.hidePopover();
+        extensions = openServiceExtensions(shell, controller.mux, session, () => {
+          extensions = undefined;
+          if (controller.store.getSnapshot().activeSessionId === session) {
+            topbar.querySelector<HTMLButtonElement>(".rsi-tools-trigger")?.focus();
+          }
+        });
+      };
+      dockToggles.append(services);
     }
 
     dockToggles.addEventListener("beforetoggle", event => {
@@ -3338,6 +3360,7 @@ export function mountWorkbenchApp(
     if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
     if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
     if (sessionChanged) {
+      extensions?.close();
       actionCards.reset();
       suggestions.close();
       suggestions.clearCommandClaim();
@@ -3923,6 +3946,7 @@ export function mountWorkbenchApp(
       }
       telemetryAbort?.abort();
       panelAbort?.abort();
+      extensions?.close();
       clocks.dispose();
       inheritedHistory?.rows.dispose();
       durableRows.dispose();

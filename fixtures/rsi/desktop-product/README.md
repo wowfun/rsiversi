@@ -215,9 +215,9 @@ are separate [History API](../../../crates/rsi/history-api/README.md) checks.
 Review pane in WebKitGTK and verifies the selected file and its removed and added
 lines. It records `workspace-review.json` and a screenshot and requires system Git.
 
-`--language /absolute/rust-analyzer` additionally queries and opens a definition
-through Service extensions and the native bridge, then reads hover. The fixed
-server and project are owned by the [language fixture](../lsp/README.md).
+`--language /absolute/rust-analyzer` runs a provider-free scenario. It opens a definition
+in the native window through the authenticated Service extensions view, then
+reads hover. The fixed server and project are owned by the [language fixture](../lsp/README.md).
 It also pages a retained reference result after replacing the private source with
 an oversized file, verifies that explicit Repeat query rejects that current file,
 then restores the original and verifies Repeat query recovers.
@@ -326,7 +326,8 @@ it through the conversation menu.
 shipped Runtime leaf in the private Host, selects the built-in Workflow preset
 and opens the completed run in the conversation. Both WebKitGTK and WebView2
 check the localized title, actual Node result and frozen script before and
-after a requested restart. Windows passes the host SystemRoot to Node. The
+after a requested restart. They also open the same run through Service extensions
+and compare its frozen script with the conversation's script. Windows passes the host SystemRoot to Node. The
 provider remains deterministic and keyless. Run each of the workflow, attention
 and recorded catalog scenarios in its own private Desktop session.
 `python3 fixtures/rsi/desktop-product/test_workflow.py` checks the isolated Host

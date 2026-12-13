@@ -16,6 +16,7 @@ import {
   submitSessionPrompt,
 } from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
+import { inspectWorkflowExtension } from './service-extensions-browser.mjs';
 import { cleanupAll } from './cleanup.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -88,6 +89,9 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
+    const serviceView = await inspectWorkflowExtension(page);
+    assert.equal(serviceView.id, restored.run_id);
+    assert(serviceView.script.startsWith("await workflow.phase('Collect evidence'"));
     const call = page.locator('details[data-tool-name="run_workflow"]');
     const fold = page.locator('[data-action="toggle-turn-fold"][aria-expanded="false"]');
     if (!await call.isVisible() && await fold.count()) await fold.last().click();

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
 import { chooseConversationAction, launchBrowserOptions } from './workbench-browser.mjs';
+import { checkServiceExtensions } from './service-extensions-browser.mjs';
 import { checkActionCards } from './action-cards-browser.mjs';
 
 const fixtureDir = dirname(fileURLToPath(import.meta.url));
@@ -1558,6 +1559,8 @@ window.__E2E__ = {
     );
     assert.equal(secondGradRpc.req.expected_revision, 3);
     assert.equal(secondGradRpc.req.overwrite, true);
+
+    await checkServiceExtensions(page, locale);
 
     // 3. R13: Right-dock plugin preserves exact DOM node, typed value, selection cursor, and focus across unrelated dock state updates!
     await chooseConversationAction(page, 'button[data-dock-tab="plugin:ext.notes:scratchpad"]');

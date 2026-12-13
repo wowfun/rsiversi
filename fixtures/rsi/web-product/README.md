@@ -128,7 +128,8 @@ tool and session paths in the [paired visual checks](../parity-bench/README.md).
 - Workflow verification gives Node an explicit child environment. On Windows it
   includes the operating system's `SystemRoot` so Node can initialize its crypto
   provider. The fixture reads the selected conversation through `session/list-workflows`.
-  It checks the completed run again after a Host restart, then checks the cancelled
+  It checks the completed run again after a Host restart, opens that run in the
+  authenticated Workflows extension, checks the frozen script, then checks the cancelled
   run's recorded outcome and the disappearance of its native Node process. Both
   outcomes must also appear in the conversation's Tasks panel. After restart,
   Chat and Tasks must show the same two numbered children and their settled outcomes.

@@ -133,6 +133,7 @@ export function webRequirements() {
     'crates/rsi/session-api',
     'crates/rsi/session-files',
     'crates/rsi/session-surfaces-api',
+    'crates/rsi/ui-api',
     'crates/rsi/web-assets-api',
     'crates/rsi/workspace-default-api',
     'crates/rsi/workspace-plugins-api',

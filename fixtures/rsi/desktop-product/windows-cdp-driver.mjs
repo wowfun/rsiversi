@@ -1,3 +1,4 @@
+import { inspectWorkflowExtension } from '../web-product/service-extensions-browser.mjs';
 import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 import { chromium } from '../web-product/node_modules/playwright/index.mjs';
 import assert from 'node:assert/strict';
@@ -329,6 +330,8 @@ async function verifySession(page) {
       await pre.waitFor({state:'detached'});
     }
     await tool.locator(':scope > summary').click();
+    const view = await inspectWorkflowExtension(page);
+    assert.equal(view.script, workflow.script);
   }
 
   const approval = page.locator('.rsi-interaction-card[data-approval-id]');

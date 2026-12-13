@@ -22,8 +22,11 @@ query errors still fail immediately; the product does not replay queries.
 
 `prepare.py` checks the exact native rust-analyzer version, creates an isolated
 Rust project, and appends explicit language and UI Host leaves. Browser and
-desktop scenarios exercise actual authenticated standard UI actions, UTF-16
-locations and opening the current file, separately from protocol peer tests.
+desktop scenarios open Service extensions from an attached conversation,
+choose Code intelligence and query the pinned provider through the
+authenticated standard view. The result must open the actual UTF-16 location
+and show the expected current source line. A catalog response cannot establish
+a query result.
 Their bounded readiness polls explicitly click Repeat query for an empty result
 or ContentModified (-32801), including hover; any other displayed read error
 fails immediately. The original deadline remains in force across repeats.
@@ -38,7 +41,7 @@ exercises the actual PTY; `RSI_TUI_PTY_REPORT` retains cell frames. The desktop
 All three open the actual definition after an emoji-containing query and preserve
 the source; the browser and TUI perform no provider requests.
 
-The browser also pages a real reference result after replacing its source with
+Web and Desktop also page a real reference result after replacing its source with
 an oversized file: the cached second page must remain available, while explicit
 Repeat query must fail source admission. Restoring the private source makes
 Repeat query succeed again. Both engines retain screenshots and the restored

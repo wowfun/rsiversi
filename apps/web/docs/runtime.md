@@ -26,6 +26,13 @@ launcher document (`index.html`, `app.js`) localizes its status, recovery, and
 device-receipt login copy across `en` and `zh-CN` from browser language
 preferences.
 
+The Web package declares the [UI API](../../../crates/rsi/ui-api/README.md)
+for Service extensions. The session-scoped catalog and one selected standard
+view use the authenticated mux. No observation runs while browsing the list.
+The application nonce, current snapshot and single-use input ticket live only
+with the selected view. A replacement invalidates its predecessor's handlers.
+Transport failure never replays an action.
+
 At launch, `GET /` serves the single-document workbench shell referencing public
 static workbench assets (`/assets/workbench.css`, `/assets/workbench.js`).
 `app.js` immediately strips any one-use `#rsi-launch=` fragment from the URL via

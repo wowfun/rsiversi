@@ -3011,7 +3011,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 4px;
 }
 
-.rsi-field label {
+.rsi-field label, .rsi-surface-body label.rsi-field > span {
   font-size: 0.85rem;
   font-weight: 600;
 }
@@ -3674,6 +3674,35 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-session-rename { display: block; overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .rsi-rename-session input { width: 100%; margin: 12px 0 20px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: 8px; color: inherit; background: var(--rsi-sidebar); font: inherit; }
 .rsi-rename-session [role="alert"]:empty { display: none; }
+.rsi-service-extensions {
+  width: min(560px, calc(100% - 24px));
+  max-height: min(80dvh, 720px);
+  padding: 18px;
+  overflow: hidden;
+  box-shadow: 0 16px 56px #0003;
+}
+.rsi-service-extensions[open] { display: flex; flex-direction: column; gap: 16px; }
+.rsi-service-extensions header { display: flex; align-items: center; gap: 12px; }
+.rsi-service-extensions h2 { margin: 0; flex: 1; font-size: 17px; overflow-wrap: anywhere; }
+.rsi-service-extensions p { margin: 0; }
+.rsi-service-extensions [role="status"] { color: var(--rsi-text-muted); }
+.rsi-service-extensions [role="status"]:empty { display: none; }
+.rsi-service-extensions :is(fieldset, section) {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+  margin: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.rsi-service-extensions section:not([hidden]) { display: grid; gap: 6px; }
+.rsi-service-extensions section button { justify-content: start; }
+.rsi-service-extensions .rsi-btn { white-space: normal; overflow-wrap: anywhere; height: auto; }
+.rsi-service-extensions .rsi-surface-body { gap: 14px; padding: 3px; }
+.rsi-service-extensions .rsi-input { min-width: 0; }
+@media (max-width: 767px), (pointer: coarse) {
+  .rsi-service-extensions .rsi-btn { min-height: 44px; }
+}
 .rsi-feedback { width: min(26rem, calc(100vw - 32px)); max-height: 85dvh; overflow-y: auto; }
 .rsi-feedback form, .rsi-feedback fieldset, .rsi-feedback label { display: grid; gap: 8px; }
 .rsi-feedback fieldset { margin: 0; padding: 0; border: 0; min-width: 0; gap: 16px; }

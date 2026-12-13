@@ -14,6 +14,7 @@ import type {
   PublishedSurfaceWire,
   SurfaceActionSpecWire,
   SurfacePayloadWire,
+  UiElementWire,
   UiViewWire,
   WorkbenchController,
 } from "../models/session-store.ts";
@@ -68,11 +69,10 @@ export async function executeSurfaceAction(
   }
 }
 
-export interface DeclarativeRenderOptions {
-  readOnly?: boolean;
-  actions?: Record<string, SurfaceActionSpecWire>;
+interface DeclarativeRenderOptions {
   fieldsState?: Map<string, string>;
-  onAction?: (spec: SurfaceActionSpecWire, fields: ReadonlyMap<string, string>) => void;
+  action?: (button: Extract<UiElementWire, {kind: "button"}>) =>
+    ((fields: ReadonlyMap<string, string>) => void) | undefined;
 }
 
 export function renderDeclarativeViewBody(
@@ -80,7 +80,7 @@ export function renderDeclarativeViewBody(
   view: UiViewWire,
   options: DeclarativeRenderOptions = {},
 ): HTMLElement {
-  const readOnly = Boolean(options.readOnly);
+  const readOnly = !options.action;
   const fields = options.fieldsState ?? new Map<string, string>();
   const body = doc.createElement("div");
   body.className = "rsi-surface-body";
@@ -104,15 +104,9 @@ export function renderDeclarativeViewBody(
       btn.className = "rsi-btn";
       btn.dataset.surfaceAction = el.action;
       btn.textContent = el.label;
-      const actionSpec = options.actions?.[el.action];
-      if (readOnly || !actionSpec || !options.onAction) {
-        btn.disabled = true;
-      } else {
-        const handler = options.onAction;
-        btn.addEventListener("click", () => {
-          handler(actionSpec, fields);
-        });
-      }
+      const onClick = options.action?.(el);
+      btn.disabled = !onClick;
+      if (onClick) btn.onclick = () => onClick(fields);
       pendingButtonBar.appendChild(btn);
       continue;
     }
@@ -143,44 +137,21 @@ export function renderDeclarativeViewBody(
       row.append(label, val);
       body.appendChild(row);
     } else if (el.kind === "input") {
-      if (!fields.has(el.name)) {
-        fields.set(el.name, el.value);
-      }
-      const initialVal = fields.get(el.name) ?? el.value;
-      const wrapper = doc.createElement("div");
+      const wrapper = doc.createElement("label");
       wrapper.className = "rsi-field";
-      const label = doc.createElement("label");
+      const label = doc.createElement("span");
       label.textContent = el.label;
-
-      if (el.multiline) {
-        const textarea = doc.createElement("textarea");
-        textarea.className = "rsi-input";
-        textarea.rows = 3;
-        textarea.name = el.name;
-        textarea.value = initialVal;
-        textarea.disabled = readOnly;
-        textarea.setAttribute("aria-label", el.label);
-        if (!readOnly) {
-          textarea.addEventListener("input", () => {
-            fields.set(el.name, textarea.value);
-          });
-        }
-        wrapper.append(label, textarea);
-      } else {
-        const input = doc.createElement("input");
-        input.type = "text";
-        input.className = "rsi-input";
-        input.name = el.name;
-        input.value = initialVal;
-        input.disabled = readOnly;
-        input.setAttribute("aria-label", el.label);
-        if (!readOnly) {
-          input.addEventListener("input", () => {
-            fields.set(el.name, input.value);
-          });
-        }
-        wrapper.append(label, input);
+      const input = el.multiline ? doc.createElement("textarea") : doc.createElement("input");
+      if ("rows" in input) input.rows = 3;
+      input.className = "rsi-input";
+      input.name = el.name;
+      input.value = fields.get(el.name) ?? el.value;
+      input.disabled = readOnly;
+      if (!readOnly) {
+        fields.set(el.name, input.value);
+        input.oninput = () => fields.set(el.name, input.value);
       }
+      wrapper.append(label, input);
       body.appendChild(wrapper);
     }
   }
@@ -215,7 +186,7 @@ export function renderHistoricalSurfaceEntry(
   card.appendChild(header);
 
   if (summary.kind === "declarative") {
-    card.appendChild(renderDeclarativeViewBody(doc, summary.view, { readOnly: true }));
+    card.appendChild(renderDeclarativeViewBody(doc, summary.view));
   } else {
     const note = doc.createElement("p");
     note.className = "rsi-muted-note";
@@ -471,13 +442,16 @@ export function createSessionSurfacesCoordinator(deps: {
         fields = new Map<string, string>();
         draftFieldsByRevision.set(revKey, fields);
       }
+      const actions = opts.payload.actions;
       const body = renderDeclarativeViewBody(doc, opts.payload.view, {
-        readOnly: false,
-        actions: opts.payload.actions,
         fieldsState: fields,
-        onAction: (spec, currentFields) => {
-          if (!opts.isScopeStillActive()) return;
-          void executeSurfaceAction(spec, currentFields, { controller, dock, bridge });
+        action: button => {
+          const spec = actions?.[button.action];
+          if (!spec) return;
+          return currentFields => {
+            if (!opts.isScopeStillActive()) return;
+            void executeSurfaceAction(spec, currentFields, { controller, dock, bridge });
+          };
         },
       });
       card.appendChild(body);

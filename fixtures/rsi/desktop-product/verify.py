@@ -56,7 +56,7 @@ parser.add_argument('--profiles', action='store_true')
 parser.add_argument('--profile-probe', type=Path)
 parser.add_argument('--history', action='store_true')
 scenario.add_argument('--workspace-review', action='store_true')
-parser.add_argument('--language', type=Path)
+scenario.add_argument('--language', type=Path)
 scenario.add_argument('--attention', action='store_true')
 scenario.add_argument('--typed-results', action='store_true')
 parser.add_argument('--file-previews', action='store_true')
@@ -72,8 +72,8 @@ if args.profiles and not args.profile_probe:
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
 if args.live_env_file and any((args.queue, args.plan_review, args.typed_results, args.attention,
-                               args.workflows, args.tasks, args.external, args.workspace_review)):
-    parser.error('scripted prompts require their deterministic provider responses')
+                               args.workflows, args.tasks, args.external, args.workspace_review, args.language)):
+    parser.error('live mode has its own prompt and cannot run a scripted scenario')
 if args.dock and not args.terminals:
     parser.error('dock gestures require the real terminal scenario')
 if args.host_loss and not args.restart:
@@ -519,7 +519,13 @@ try:
 
     live_result = None
     submitted_text = None
-    if secret or not args.language:
+    if args.language:
+        phase = 'code-intelligence'
+        from language import verify as verify_language
+        verify_language(script, async_script, click, enter, chord, until, screenshot,
+                        args.report, language_position, workspace)
+        assert not requests
+    else:
         phase = 'conversation'
         prompt_text = '桌面首次对话：请确认收到。'
         if secret:
