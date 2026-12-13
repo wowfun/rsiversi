@@ -90,7 +90,7 @@ function createContextRingSvg(doc: Document, percent: number): SVGSVGElement {
   arc.setAttribute("stroke-width", "2");
   arc.setAttribute("stroke-linecap", "round");
   arc.setAttribute("transform", "rotate(-90 7 7)");
-  const filled = (circumference * Math.max(0, Math.min(100, percent))) / 100;
+  const filled = (circumference * percent) / 100;
   arc.setAttribute("stroke-dasharray", `${filled.toFixed(2)} ${circumference.toFixed(2)}`);
 
   svg.append(track, arc);
@@ -119,7 +119,7 @@ export interface SessionPanelController {
   readonly toggleButton: HTMLButtonElement;
   readonly panel: HTMLElement;
   readonly contextMeterPill: HTMLButtonElement;
-  isOpen(): boolean;
+  dismissOverlay(): void;
   refreshTools(): void;
   getLayoutMode(): "closed" | "docked" | "overlay";
   setFoldMode(mode: TranscriptViewMode): void;
@@ -152,7 +152,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   } catch {
     // Restricted storage uses the default dock preference.
   }
-  let overlaySession: string | null = null;
   let layoutMode: "closed" | "docked" | "overlay" = "closed";
   let fits = false;
   const foldButtons: HTMLButtonElement[] = [];
@@ -178,9 +177,11 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   const toggleBadge = doc.createElement("span");
   toggleBadge.className = "rsi-session-panel-badge";
   toggleBadge.hidden = true;
-  toggleButton.append(icon(doc, "sidebar"));
+  toggleButton.append(icon(doc, "sidebar"), toggleBadge);
 
   const panel = doc.createElement("aside");
+  panel.id = "rsi-session-panel";
+  toggleButton.setAttribute("aria-controls", panel.id);
   panel.className = "rsi-session-panel";
   panel.dataset.sessionPanel = "true";
   panel.hidden = true;
@@ -212,19 +213,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
 
   const environment = doc.createElement("section");
   environment.dataset.panelSection = "environment";
-  const header = doc.createElement("div");
-  header.className = "rsi-session-panel-head";
   const heading = doc.createElement("h2");
-  const close = doc.createElement("button");
-  close.type = "button";
-  close.className = "rsi-btn-ghost";
-  close.dataset.action = "close-session-panel";
-  close.append(icon(doc, "close"));
-  close.addEventListener("click", () => {
-    setOpen(false);
-    toggleButton.focus();
-  });
-  header.append(heading, close);
+  heading.className = "rsi-session-panel-head";
 
   const folder = doc.createElement("button");
   folder.type = "button";
@@ -240,7 +230,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   details.hidden = true;
   const info = doc.createElement("div");
   info.className = "rsi-session-info";
-  environment.append(header, folder, details);
+  environment.append(heading, folder, details);
 
   const mcpLine = doc.createElement("p");
   mcpLine.className = "rsi-session-panel-note";
@@ -288,21 +278,25 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     void refreshTools();
   }
 
-  function applyLayout(previousSession = lastData.sessionId): void {
-    const wasOpen = layoutMode !== "closed";
-    const wasDocked = layoutMode === "docked";
+  function applyLayout(previousSession = lastData.sessionId, overlay = layoutMode === "overlay"): void {
+    const previousMode = layoutMode;
+    const changedSession = previousSession !== lastData.sessionId;
     const canShow = lastData.sessionId !== null && lastData.viewMode === "chat";
-    if (!canShow || fits || overlaySession !== lastData.sessionId) overlaySession = null;
     layoutMode = "closed";
     if (canShow) {
       if (fits && pinned) layoutMode = "docked";
-      else if (overlaySession !== null) layoutMode = "overlay";
+      else if (!fits && overlay && !changedSession) layoutMode = "overlay";
+    }
+    if (layoutMode !== previousMode) {
+      if (layoutMode === "overlay") doc.addEventListener("pointerdown", onPointerDown);
+      else if (previousMode === "overlay") doc.removeEventListener("pointerdown", onPointerDown);
     }
     const effectiveOpen = layoutMode !== "closed";
     toggleButton.hidden = lastData.sessionId === null;
     toggleButton.disabled = !canShow;
     toggleButton.setAttribute("aria-expanded", String(effectiveOpen));
-    if (!effectiveOpen || previousSession !== lastData.sessionId) closeDetails();
+    if (!effectiveOpen && canShow && panel.contains(doc.activeElement)) toggleButton.focus({preventScroll:true});
+    if (!effectiveOpen || changedSession) closeDetails();
     const toggleLabel = !canShow
       ? t("sessionPanel.unavailable")
       : effectiveOpen
@@ -313,10 +307,10 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     panel.hidden = !effectiveOpen;
     panel.dataset.mode = layoutMode;
     panel.setAttribute("aria-label", t("sessionPanel.title"));
-    if (wasDocked !== (layoutMode === "docked")) {
+    if ((previousMode === "docked") !== (layoutMode === "docked")) {
       onEndInsetChange?.(layoutMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
     }
-    if (effectiveOpen && (!wasOpen || previousSession !== lastData.sessionId)) onOpenRequest?.();
+    if (effectiveOpen && (previousMode === "closed" || changedSession)) onOpenRequest?.();
   }
 
   function updateMeter() {
@@ -341,12 +335,10 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const activeTurns = lastData.activeSessionRunning ? 1 : lastData.details?.runningTurns ?? 0;
     const subagents = lastData.details?.subagents?.activeCount ?? 0;
     const totalActive = activeTurns + subagents;
-    toggleBadge.hidden = totalActive === 0;
-    toggleBadge.textContent = totalActive > 0 ? String(totalActive) : "";
-    if (totalActive > 0) {
-      if (!toggleBadge.parentNode) toggleButton.append(toggleBadge);
-    } else {
-      toggleBadge.remove();
+    const badge = totalActive ? String(totalActive) : "";
+    if (toggleBadge.textContent !== badge) {
+      toggleBadge.textContent = badge;
+      toggleBadge.hidden = !badge;
     }
     return activeTurns;
   }
@@ -360,7 +352,6 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     }
     if (environment.parentNode !== panel) panel.append(environment);
     heading.textContent = t("sessionPanel.environment");
-    close.setAttribute("aria-label", t("sessionPanel.hide"));
     const { leaf, parent } = splitCwd(lastData.cwd);
     name.textContent = leaf;
     origin.textContent = lastData.location.kind === "ssh"
@@ -530,10 +521,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       } catch {
         // Keep the live preference when storage is unavailable.
       }
-    } else {
-      overlaySession = next ? lastData.sessionId : null;
     }
-    applyLayout();
+    applyLayout(lastData.sessionId, next);
     renderPanelBody();
   }
 
@@ -541,32 +530,20 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   toggleButton.addEventListener("click", toggle);
   contextMeterPill.addEventListener("click", toggleDetails);
 
-  const onKeyDown = (event: Event) => {
-    const keyEvent = event as KeyboardEvent;
-    if (keyEvent.key !== "Escape" || layoutMode !== "overlay") return;
-    keyEvent.preventDefault?.();
-    keyEvent.stopPropagation?.();
+  function onPointerDown(event: PointerEvent) {
+    const target = event.target as Element;
+    if (panel.contains(target) || toggleButton.contains(target) || contextMeterPill.contains(target) ||
+        target.closest?.('[role="menu"], :popover-open, dialog[open]')) return;
     setOpen(false);
-    toggleButton.focus();
-  };
-
-  const onPointerDown = (event: Event) => {
-    if (layoutMode !== "overlay") return;
-    const target = event.target as Node | null;
-    if (target && (panel.contains(target) || toggleButton.contains(target) || contextMeterPill.contains(target))) {
-      return;
-    }
-    setOpen(false);
-  };
-
-  doc.addEventListener("keydown", onKeyDown, true);
-  doc.addEventListener("pointerdown", onPointerDown, true);
+  }
 
   return {
     toggleButton,
     panel,
     contextMeterPill,
-    isOpen: () => layoutMode !== "closed",
+    dismissOverlay() {
+      if (layoutMode === "overlay") setOpen(false);
+    },
     refreshTools,
     getLayoutMode: () => layoutMode,
     setFoldMode,
@@ -596,7 +573,9 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       const changedLocale = locale !== nextLocale;
       locale = nextLocale;
       lastData = data;
-      const meterChanged = previous.telemetry !== data.telemetry || changedLocale;
+      const meterChanged = changedLocale ||
+        previous.telemetry?.contextUsedTokens !== data.telemetry?.contextUsedTokens ||
+        previous.telemetry?.contextWindowTokens !== data.telemetry?.contextWindowTokens;
       if (meterChanged) updateMeter();
       const viewChanged = changedLocale || previous.sessionId !== data.sessionId || previous.viewMode !== data.viewMode;
       if (viewChanged) applyLayout(previous.sessionId);
@@ -606,7 +585,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       const environmentChanged = previous.location.kind !== data.location.kind ||
         (previous.location.kind === "ssh" && data.location.kind === "ssh" && previous.location.target !== data.location.target);
       if (!details.hidden) {
-        if (meterChanged || environmentChanged || previous.workspacePluginCount !== data.workspacePluginCount) renderDetails();
+        if (previous.telemetry !== data.telemetry || changedLocale || environmentChanged ||
+            previous.workspacePluginCount !== data.workspacePluginCount) renderDetails();
         if (changedLocale) renderFoldControls();
         else if (previous.foldMode !== data.foldMode) selectFold(data.foldMode);
       }
@@ -616,8 +596,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
           previous.details !== data.details) renderPanelBody();
     },
     dispose() {
-      doc.removeEventListener("keydown", onKeyDown, true);
-      doc.removeEventListener("pointerdown", onPointerDown, true);
+      doc.removeEventListener("pointerdown", onPointerDown);
       onEndInsetChange?.(0);
       closeDetails();
       releaseActivity();

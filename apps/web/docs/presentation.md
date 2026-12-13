@@ -1187,7 +1187,8 @@ change of session. Its state is local to the view.
 
 The composer meter refreshes when the selected
 session reports a completed turn, including one delivered in its initial
-history page. A partial metrics scan is marked as incomplete. It cannot
+history page. Changes to token totals alone update the open details while
+keeping the context ring in place. A partial metrics scan is marked as incomplete. It cannot
 replace a current reading with a partial total. Opening the panel reads
 descendant activity. Only expanding details requests MCP status. Neither
 action repeats or interrupts the meter read. Completed turns refresh each
@@ -1207,8 +1208,17 @@ releases its descendant rows. Closing the panel or switching Sessions releases
 all item outlets. With at least `348px` of end gutter and `32px`
 of start clearance the panel follows the [docking preference](persistence.md).
 The narrower presentation opens a `280px` overlay on request. Both presentations
-size to their contents and scroll within the transcript area, keeping the
-composer, including its send control, accessible below them.
+use the header toggle to show and hide the panel. Its expanded state identifies
+the open panel. A short Environment heading leaves room for a single working
+folder action. Each panel reserves its scrollbar gutter and scrolls within the
+transcript area, keeping the composer and Send accessible below it.
+
+Only an open overlay observes outside presses. The toggle, context meter,
+panel, open menus and dialogs keep their own gestures. The workbench routes
+Escape to the overlay after composition, focused controls, dialogs and drawers.
+Dismissing the overlay preserves focus in the editor. When the panel hides
+with focus inside, focus returns to the available toggle. Dismissing an overlay
+leaves the dock preference intact.
 
 General and the Session panel offer the same four Work details modes.
 Web starts in **Detailed** and Desktop in **Standard**. **Compact** and

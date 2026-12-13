@@ -3371,7 +3371,7 @@ export function mountWorkbenchApp(
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
     if (next.activeSessionId && next.lastTerminalTurn && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn)) {
       void refreshActiveTelemetry(next.activeSessionId);
-      if (!sessionChanged && sessionPanel.isOpen()) {
+      if (!sessionChanged && sessionPanel.getLayoutMode() !== "closed") {
         void refreshPanelDetails();
         sessionPanel.refreshTools();
       }
@@ -3824,9 +3824,9 @@ export function mountWorkbenchApp(
       allowInInput: true,
       handler: () => {
         if (historySearch) return historySearch.dismiss();
-        const state = dock.store.getSnapshot();
-        if (!panelArea.hidden && !(state.isCompactViewport && state.leftOpen)) showConversation(true);
-        else dock.closeCompactDrawers();
+        if (!drawerScrim.hidden) dock.closeCompactDrawers();
+        else if (!panelArea.hidden) showConversation(true);
+        else sessionPanel.dismissOverlay();
       },
     });
     const onResize = () => {

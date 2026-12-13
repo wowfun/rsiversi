@@ -900,16 +900,20 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.match(panel.panel.textContent, /2\/2 MCP servers ready \(7 tools\)/);
 
   const mode = panel.panel.querySelector('[data-session-sandbox]');
-  const close = panel.panel.querySelector('[data-action="close-session-panel"]');
-  close.focus();
+  assert.equal(panel.toggleButton.getAttribute("aria-controls"), panel.panel.id);
+  details.focus();
   panel.resize(1350, 740);
   panel.update({...viewData});
-  assert.ok(doc.activeElement === close && close.isConnected, "resizing a docked panel preserves keyboard focus");
+  assert.ok(doc.activeElement === details && details.isConnected, "resizing a docked panel preserves keyboard focus");
   panel.setSandbox("workspace-write");
   assert.equal(mode.dataset.sessionSandbox, "workspace-write");
   panel.setSandbox("read-only");
   assert.equal(mode.dataset.sessionSandbox, "read-only");
-  assert.equal(panel.panel.querySelector('[data-action="close-session-panel"]'), close);
+  assert.equal(panel.panel.querySelector('[data-action="session-details"]'), details);
+  const ring = panel.contextMeterPill.firstChild;
+  assert.ok(ring);
+  panel.update({...viewData, telemetry:{...viewData.telemetry, tokens:{input_tokens:1, output_tokens:2}}});
+  assert.equal(panel.contextMeterPill.firstChild, ring, "token totals do not rebuild the context meter");
 
   // Click Verbose fold switcher
   const verboseBtn = panel.panel.querySelector('[data-fold-mode="verbose"]');
@@ -925,6 +929,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
 
   const writesBeforeOverlay = storage.writes.length;
   panel.resize(1000, 760);
+  assert.ok(doc.activeElement === panel.toggleButton, "narrowing returns focus from panel controls");
   panel.update(viewData);
   assert.equal(panel.getLayoutMode(), "closed");
   panel.toggleButton.click();
@@ -935,7 +940,9 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
   assert.equal(panel.getLayoutMode(), "closed");
   panel.toggleButton.click();
   assert.equal(insets.at(-1), 0);
-  doc.dispatchEvent({ type: "keydown", key: "Escape" });
+  doc.dispatchEvent({ type: "pointerdown", target: details });
+  assert.equal(panel.getLayoutMode(), "overlay");
+  doc.dispatchEvent({ type: "pointerdown", target: doc.body });
   assert.equal(panel.getLayoutMode(), "closed");
   panel.toggleButton.click();
   panel.update({ ...viewData, viewMode: "trajectory" });

@@ -990,17 +990,56 @@ window.__E2E__ = {
       }));
       assert(hitAreas.length >= 3 && hitAreas.every(Boolean), JSON.stringify(hitAreas));
       await toggle.tap();
+      const prompt = touchPage.locator('.rsi-composer-input');
+      await prompt.focus();
+      const escapes = await prompt.evaluate(input => {
+        const press = init => input.dispatchEvent(new KeyboardEvent('keydown',
+          {key:'Escape', bubbles:true, cancelable:true, ...init}));
+        const keys = [press({isComposing:true}),press({keyCode:229})];
+        input.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+        keys.push(press());
+        input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+        keys.push(press());
+        return keys;
+      });
+      assert.deepEqual(escapes,[true,true,true,true],'panel must leave IME cancellation to the editor');
+      await prompt.evaluate(input => {
+        input.addEventListener('keydown',e => e.preventDefault(),{once:true});
+        input.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+      });
+      assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+      await prompt.evaluate(input => {
+        const dialog = document.createElement('dialog');
+        input.ownerDocument.body.append(dialog);
+        dialog.addEventListener('close',() => dialog.remove(),{once:true});
+        dialog.showModal();
+      });
+      await touchPage.keyboard.press('Escape');
+      await touchPage.locator('dialog:modal').waitFor({state:'hidden'});
+      assert.equal(await toggle.getAttribute('aria-expanded'),'true','modal owns Escape');
+      await prompt.press('Escape');
+      assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+      assert.ok(await prompt.evaluate(el => document.activeElement === el));
+      await toggle.tap();
       const folder = touchPage.locator('[data-action=session-details]');
-      await folder.tap();
       const disclosure = touchPage.locator('[data-session-panel][data-mode=overlay]');
+      assert.equal(await toggle.getAttribute('aria-controls'),await disclosure.getAttribute('id'));
+      const summary = await disclosure.boundingBox();
+      assert.ok(summary.height <= 80 && summary.width === 280,'collapsed overlay keeps the first reply visible');
+      await folder.tap();
       const controls = disclosure.locator('button:is([data-action], [data-fold-mode])');
       const targets = await controls.evaluateAll(buttons => buttons.map(el => {
         const {width, height} = el.getBoundingClientRect();
         return width >= 44 && height >= 44;
       }));
-      assert.deepEqual(targets, Array(6).fill(true));
+      assert.deepEqual(targets, Array(5).fill(true));
       if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-details-touch-'+locale+'.png')});
-      await disclosure.locator('[data-action=close-session-panel]').tap();
+      await folder.press('Escape');
+      await disclosure.waitFor({state:'hidden'});
+      assert.ok(await toggle.evaluate(el => document.activeElement === el));
+      await toggle.tap();
+      await disclosure.waitFor();
+      await toggle.tap();
       await disclosure.waitFor({state:'hidden'});
       await checkAnswerActions(touchPage, locale, true);
       await checkPlugins(touchPage, locale, true);
@@ -4146,7 +4185,7 @@ async function checkToolResults(page, locale) {
     await branch.locator(':scope > summary').press('Space');
     await nestedRow.waitFor({state:'detached'});
     assert.equal(await rpcCount(), callsBeforeBranch);
-    await page.locator('[data-action="close-session-panel"]').click();
+    await panelToggle.click();
     await page.evaluate(() => { window.__E2E__.childPaneProbe = false; });
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
@@ -4407,12 +4446,12 @@ async function checkUsageControls(context, origin, locale) {
     await page.locator('[data-session-panel][data-mode=docked]').waitFor();
     assert.equal(await reads(), initial, "opening panel details reuses the existing meter reading");
     await page.evaluate(() => {
-      const close = document.querySelector('[data-action=close-session-panel]');
-      close.focus();
+      const folder = document.querySelector('[data-action=session-details]');
+      folder.focus();
       const {controller} = window.__E2E__;
       controller.store.setState(s => ({...s,liveEntries:[{id:'live',role:'assistant',text:'Working',streaming:true}]}));
       controller.store.setState(s => ({...s,liveEntries:[]}));
-      if (!close.isConnected || document.activeElement !== close) throw Error('Streaming replaced the focused panel control');
+      if (!folder.isConnected || document.activeElement !== folder) throw Error('Streaming replaced the focused panel control');
     });
     await activity.getByRole('button').click();
     await bounds();
