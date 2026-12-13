@@ -77,6 +77,12 @@ fn sql_work_trace_counts_each_execution_of_a_cached_scan() {
 }
 
 #[cfg(any(unix, windows))]
+fn closed_free_pages(root: &Path) -> u64 {
+    let db = open_reader(&root.join("sessions.sqlite3")).unwrap();
+    u64::from(db.pragma_query_one::<u32>(None, "freelist_count").unwrap())
+}
+
+#[cfg(any(unix, windows))]
 fn trace_readers(store: &SqliteStore, mask: TraceEventCodes, trace: Option<fn(TraceEvent<'_>)>) {
     for (_, connection) in store.test_catalog().readers.lock().unwrap().iter_mut() {
         connection.trace_v2(mask, trace).unwrap();

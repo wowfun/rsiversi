@@ -53,7 +53,11 @@ The WAL checkpoint covers each committed inline tail. Closing preserves those
 tails so that shutdown work follows pending writes and retirements. Recompressing
 all tails on exit would read every Session index, sync potentially thousands of
 small log files and prevent subsequent appends from sharing the open frame.
-Explicit compaction owns the extra work and the choice to reclaim free pages.
+Replacing an inline tail also leaves the previous SQLite overflow chain on the
+free list. The last writer can release a bounded number of these pages before
+its existing checkpoint without enumerating Sessions. A large backlog remains
+work for explicit compaction. Purge receipts report the physical free list at
+the time of the read, independently of the durable deletion counts.
 
 The scheduler needs a per-root ordering distinct from the mailbox's queue slot
 when a completion or program notice is promoted. Keeping that cursor on its

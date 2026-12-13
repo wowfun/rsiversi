@@ -140,8 +140,10 @@ write disjoint slices of the batch, including the caller. They then sync dedupli
 shard directories concurrently before SQLite commit. The committed `tail_frame`
 in `sessions.log_blob` remains authoritative across close, backup and reopen,
 including when it uses the compression dictionary. Clean shutdown retires
-superseded files and checkpoints the WAL without scanning or sealing Session
-logs, vacuuming the catalog or replacing its file. Explicit `compact` seals
+superseded files. Before the WAL checkpoint it asks SQLite to release at
+most 64 free pages (32 KiB) left by replaced overflow chains. This best-effort
+step never reads Session rows, seals tails or rewrites the entire catalog.
+Explicit `compact` seals
 all open tails and vacuums the catalog. Target `purge` seals only the selected
 tails. Aborted transactions and exclusive reopen reconcile both intent formats
 from `sessions/staging`.

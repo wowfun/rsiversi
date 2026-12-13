@@ -725,10 +725,12 @@ async fn purge_restarts_between_bounded_batches_and_rejects_old_proofs_and_resur
     assert!(!first.complete);
     drop(pin);
     drop(store);
+    let mut expected = first;
+    expected.free_pages = closed_free_pages(root.path());
     let store = SqliteStore::open(root.path()).unwrap();
     assert_eq!(
         store.begin_purge(request.clone()).await.unwrap().unwrap(),
-        first
+        expected
     );
     let final_receipt = store
         .purge_batch(request.operation_id.as_str())

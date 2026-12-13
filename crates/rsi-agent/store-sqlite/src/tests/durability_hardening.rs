@@ -1160,6 +1160,33 @@ async fn batch_intent_crash_reconciliation_and_multi_hundred_tail_seal() {
     }
 }
 
+#[test]
+fn close_reclaims_small_overflow_chains_and_bounds_work_on_large_ones() {
+    for bytes in [12_000, 100_000] {
+        let root = private_tempdir();
+        let store = SqliteStore::initialize(root.path()).unwrap();
+        let before: u32 = {
+            let writer = store.test_catalog().writer.lock().unwrap();
+            let db = writer.as_ref().unwrap();
+            db.execute(
+                "INSERT INTO store_records VALUES('test', hex(zeroblob(?1)))",
+                [bytes],
+            )
+            .unwrap();
+            db.execute("DELETE FROM store_records WHERE record_key='test'", [])
+                .unwrap();
+            db.pragma_query_one(None, "freelist_count").unwrap()
+        };
+        assert!(before > 0);
+        assert_eq!(before > 64, bytes == 100_000);
+        drop(store);
+        assert_eq!(
+            closed_free_pages(root.path()),
+            u64::from(before.saturating_sub(64))
+        );
+    }
+}
+
 #[tokio::test]
 async fn close_leaves_dictionary_tails_inline_without_reading_session_rows() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};

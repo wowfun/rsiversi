@@ -542,6 +542,13 @@ impl Drop for StoreInner {
             && writer.is_autocommit()
         {
             let _ = session_log::drain_null_operation_reclamations(writer, &self.root);
+            // Replacing a hot log can leave its entire previous overflow chain free.
+            // SQLite releases one page per step. Bound this before the final checkpoint.
+            if let Ok(mut statement) = writer.prepare("PRAGMA incremental_vacuum(64)")
+                && let Ok(mut pages) = statement.query([])
+            {
+                while let Ok(Some(_)) = pages.next() {}
+            }
             let _ = writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
         }
     }
