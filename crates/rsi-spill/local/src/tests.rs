@@ -81,6 +81,69 @@ async fn complete_raw_output_reconstructs_across_windows_and_restart() {
 }
 
 #[tokio::test]
+async fn a_capture_settles_once_whichever_side_wins() {
+    let (_root, config) = fixture();
+    let store = LocalSpillStore::open(config).await.unwrap();
+    let sink = store.scope(SpillScope::new("session", "settlement"));
+    let capture = sink.capture().unwrap();
+    assert!(capture.push(b"read"));
+    assert!(capture.write(b"able").await);
+    let reference = capture.finish().await.unwrap();
+    capture.abandon();
+    assert!(!capture.push(b"extra"));
+    assert!(!capture.write(b"extra").await);
+    assert_eq!(capture.finish().await.as_ref(), Some(&reference));
+    let page = store.read(&reference.locator, 0, 16).await.unwrap();
+    assert_eq!(&page.bytes[..], b"readable");
+
+    let abandoned = sink.capture().unwrap();
+    assert!(abandoned.write(b"discard").await);
+    let gate = block(&store).await;
+    let finish = abandoned.finish();
+    tokio::pin!(finish);
+    // The worker cannot settle the queued finish until the gate opens.
+    tokio::select! {
+        biased;
+        _ = &mut finish => panic!("the blocked worker completed publication"),
+        () = std::future::ready(()) => (),
+    }
+    abandoned.abandon();
+    gate.send(()).unwrap();
+    assert!(finish.await.is_none());
+    assert!(abandoned.reference().is_none());
+    store.shutdown().await;
+    assert_eq!(capture.reference().as_ref(), Some(&reference));
+}
+
+#[tokio::test]
+async fn a_waiting_chunk_rechecks_abandonment_after_capacity_returns() {
+    let (_root, config) = fixture();
+    let store = LocalSpillStore::open(config).await.unwrap();
+    let capture = store
+        .scope(SpillScope::new("session", "waiting"))
+        .capture()
+        .unwrap();
+    let bytes = store.shared.state.bytes.clone();
+    let held = bytes
+        .clone()
+        .try_acquire_many_owned(u32::try_from(QUEUED_BYTES).unwrap())
+        .unwrap();
+    let write = capture.write(b"rejected");
+    tokio::pin!(write);
+    tokio::select! {
+        biased;
+        _ = &mut write => panic!("a waiting chunk bypassed byte admission"),
+        () = std::future::ready(()) => (),
+    }
+    capture.abandon();
+    drop(held);
+    assert!(!write.await);
+    assert_eq!(bytes.available_permits(), QUEUED_BYTES);
+    assert!(capture.finish().await.is_none());
+    store.shutdown().await;
+}
+
+#[tokio::test]
 async fn overflow_floor_and_queue_pressure_abandon_only_full_capture() {
     let (_root, mut config) = fixture();
     config.maximum_object_bytes = 1024;

@@ -1,12 +1,14 @@
-use super::{CaptureStatus, Command, QUEUED_BYTES, SpillLocalConfig, State, io_error, native};
+use super::{
+    CaptureResult, CaptureStatus, Command, QUEUED_BYTES, SpillLocalConfig, State, io_error, native,
+};
 use rsi_files_native_fs::Directory;
-use rsi_spill::{MAXIMUM_SPILL_BYTES, SpillLocator, SpillPage, SpillRef, SpillScope};
+use rsi_spill::{MAXIMUM_SPILL_BYTES, SpillLocator, SpillPage, SpillScope};
 use std::{
     collections::BTreeMap,
     fs::File,
     io::{self, Read as _, Seek as _, Write as _},
     path::Path,
-    sync::{Arc, Mutex, atomic::Ordering, mpsc},
+    sync::{Arc, atomic::Ordering, mpsc},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -37,13 +39,43 @@ pub(super) struct Worker {
 struct Active {
     storage: Option<(Directory, File)>,
     bytes: u64,
-    status: Arc<Mutex<CaptureStatus>>,
+    status: CaptureStatus,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.lease.unlock();
     }
 }
+impl State {
+    fn admit_space(&self, remaining: u64, floor: u64) -> io::Result<()> {
+        let pending = (QUEUED_BYTES - self.bytes.available_permits()) as u64;
+        if remaining
+            .checked_sub(pending)
+            .is_none_or(|free| free < floor)
+        {
+            return Err(io::Error::other("spill free-space floor reached"));
+        }
+        Ok(())
+    }
+    fn capture_directory(
+        &self,
+        root: &Directory,
+        scope: &str,
+        create: bool,
+    ) -> io::Result<Directory> {
+        let directory = native::scope_directory(root, scope, create)?;
+        match directory.child_kind(Path::new(".purged")) {
+            Ok(_) => {
+                self.fenced.lock().unwrap().insert(scope.into());
+                return Err(io::Error::other("scope cleanup is pending"));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(directory)
+    }
+}
+
 impl Worker {
     pub(super) fn open(config: SpillLocalConfig, state: Arc<State>) -> io::Result<Self> {
         let directory =
@@ -139,7 +171,7 @@ impl Worker {
             }
             Command::Begin { locator, status } => {
                 if let Err(_error) = self.begin(locator, status.clone()) {
-                    *status.lock().unwrap() = CaptureStatus::Unavailable;
+                    let _ = status.set(CaptureResult::Unavailable);
                 }
             }
             Command::Write {
@@ -187,30 +219,8 @@ impl Worker {
             }
         }
     }
-    fn sample_space(&mut self) -> io::Result<()> {
-        self.remaining_space = native::free_bytes(&self.directory, &self.config.directory)?;
-        self.since_sample = 0;
-        self.admit_space()
-    }
-    fn admit_space(&self) -> io::Result<()> {
-        let pending = (QUEUED_BYTES - self.state.bytes.available_permits()) as u64;
-        if self
-            .remaining_space
-            .checked_sub(pending)
-            .is_none_or(|free| free < self.config.minimum_free_bytes)
-        {
-            return Err(io::Error::other("spill free-space floor reached"));
-        }
-        Ok(())
-    }
-    fn begin(
-        &mut self,
-        locator: Arc<SpillLocator>,
-        status: Arc<Mutex<CaptureStatus>>,
-    ) -> io::Result<()> {
-        if !self.state.admits(locator.scope_name())
-            || !matches!(*status.lock().unwrap(), CaptureStatus::Pending)
-        {
+    fn begin(&mut self, locator: Arc<SpillLocator>, status: CaptureStatus) -> io::Result<()> {
+        if !self.state.admits(locator.scope_name()) || status.get().is_some() {
             return Err(io::Error::other("capture scope is fenced"));
         }
         self.active.insert(
@@ -223,27 +233,15 @@ impl Worker {
         );
         Ok(())
     }
-    fn capture_directory(&self, scope: &str, create: bool) -> io::Result<Directory> {
-        let directory = native::scope_directory(&self.directory, scope, create)?;
-        match directory.child_kind(Path::new(".purged")) {
-            Ok(_) => {
-                self.state.fenced.lock().unwrap().insert(scope.into());
-                return Err(io::Error::other("scope cleanup is pending"));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        Ok(directory)
-    }
     fn write(&mut self, locator: &SpillLocator, bytes: &[u8]) {
-        if bytes.is_empty() || !self.active.contains_key(locator) {
+        let Some(active) = self.active.get_mut(locator) else {
+            return;
+        };
+        if bytes.is_empty() {
             return;
         }
         let result = (|| {
-            let active = &self.active[locator];
-            if !self.state.admits(locator.scope_name())
-                || !matches!(*active.status.lock().unwrap(), CaptureStatus::Pending)
-            {
+            if !self.state.admits(locator.scope_name()) || active.status.get().is_some() {
                 return Err(io::Error::other("capture was abandoned"));
             }
             let next = active.bytes + bytes.len() as u64;
@@ -251,22 +249,21 @@ impl Worker {
                 return Err(io::Error::other("complete output exceeds its bound"));
             }
             if self.since_sample >= SPACE_SAMPLE_BYTES || active.storage.is_none() {
-                self.sample_space()?;
+                self.remaining_space = native::free_bytes(&self.directory, &self.config.directory)?;
+                self.since_sample = 0;
+            }
+            self.state
+                .admit_space(self.remaining_space, self.config.minimum_free_bytes)?;
+            let (_, file) = if let Some(storage) = &mut active.storage {
+                storage
             } else {
-                self.admit_space()?;
-            }
-            if self.active[locator].storage.is_none() {
-                let directory = self.capture_directory(locator.scope_name(), true)?;
-                let file = native::create_file(&directory, &part(locator))?;
-                self.active.get_mut(locator).unwrap().storage = Some((directory, file));
-            }
-            let active = self.active.get_mut(locator).unwrap();
-            active
-                .storage
-                .as_mut()
-                .expect("materialized capture")
-                .1
-                .write_all(bytes)?;
+                let dir =
+                    self.state
+                        .capture_directory(&self.directory, locator.scope_name(), true)?;
+                let file = native::create_file(&dir, &part(locator))?;
+                active.storage.insert((dir, file))
+            };
+            file.write_all(bytes)?;
             active.bytes = next;
             Ok::<_, io::Error>(())
         })();
@@ -278,54 +275,53 @@ impl Worker {
         }
     }
     fn finish(&mut self, locator: &SpillLocator) {
-        let Some(mut active) = self.active.remove(locator) else {
-            return;
-        };
-        if active
-            .storage
-            .as_mut()
-            .is_none_or(|(_, file)| file.flush().is_err())
-        {
-            discard(locator, active);
-            return;
-        }
-        let Active {
+        let Some(Active {
             storage,
             bytes,
             status,
-        } = active;
-        let (directory, file) = storage.expect("nonempty capture");
+        }) = self.active.remove(locator)
+        else {
+            return;
+        };
+        let Some((directory, file)) = storage else {
+            let _ = status.set(CaptureResult::Unavailable);
+            return;
+        };
         drop(file);
         let partial = part(locator);
         let complete = complete(locator);
-        let created = native::publish(&directory, &partial, &complete).is_ok();
-        if created && native::remove(&directory, &partial).is_ok() {
-            // Filesystem work happens before this short publication/fence critical
-            // section. The worker serializes cleanup with these namespace effects.
+        if directory
+            .publish_child(
+                &partial,
+                &complete,
+                rsi_files_native_fs::EntryKind::File,
+                false,
+            )
+            .is_err()
+        {
+            let _ = status.set(CaptureResult::Unavailable);
+            let _ = native::remove(&directory, &partial);
+            return;
+        }
+        {
             let fences = self.state.fenced.lock().unwrap();
-            let mut state = status.lock().unwrap();
             if !self.state.closed.load(Ordering::Acquire)
                 && !fences.contains(locator.scope_name())
-                && matches!(*state, CaptureStatus::Pending)
+                && status.set(CaptureResult::Complete(bytes)).is_ok()
             {
-                *state = CaptureStatus::Complete(SpillRef {
-                    locator: locator.clone(),
-                    bytes,
-                });
                 return;
             }
         }
-        *status.lock().unwrap() = CaptureStatus::Unavailable;
-        if created {
-            let _ = native::remove(&directory, &complete);
-        }
-        let _ = native::remove(&directory, &partial);
+        let _ = status.set(CaptureResult::Unavailable);
+        let _ = native::remove(&directory, &complete);
     }
     fn read(&self, locator: SpillLocator, offset: u64, limit: usize) -> io::Result<SpillPage> {
         if !self.state.admits(locator.scope_name()) {
             return Err(io::Error::other("scope is fenced"));
         }
-        let directory = self.capture_directory(locator.scope_name(), false)?;
+        let directory =
+            self.state
+                .capture_directory(&self.directory, locator.scope_name(), false)?;
         let (mut file, total_bytes) = native::open_file(&directory, &complete(&locator))?;
         if total_bytes > MAXIMUM_SPILL_BYTES {
             return Err(io::Error::other("oversized spill object"));
@@ -356,8 +352,7 @@ impl Worker {
             .active
             .iter()
             .filter(|(locator, active)| {
-                !self.state.admits(locator.scope_name())
-                    || !matches!(*active.status.lock().unwrap(), CaptureStatus::Pending)
+                !self.state.admits(locator.scope_name()) || active.status.get().is_some()
             })
             .map(|(locator, _)| locator.clone())
             .collect();
@@ -423,7 +418,7 @@ fn generated(name: &str) -> bool {
         })
 }
 fn discard(locator: &SpillLocator, active: Active) {
-    *active.status.lock().unwrap() = CaptureStatus::Unavailable;
+    let _ = active.status.set(CaptureResult::Unavailable);
     if let Some((directory, file)) = active.storage {
         drop(file);
         let _ = native::remove(&directory, &part(locator));

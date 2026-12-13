@@ -72,21 +72,6 @@ pub(super) fn open_file(directory: &Directory, name: &Path) -> io::Result<(File,
 pub(super) fn create_file(directory: &Directory, name: &Path) -> io::Result<File> {
     rsi_files_native_fs::create_relative_private_file_no_follow(directory, name)
 }
-pub(super) fn publish(directory: &Directory, source: &Path, destination: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        directory.link_child(directory, source, destination)
-    }
-    #[cfg(windows)]
-    {
-        directory.publish_child(
-            source,
-            destination,
-            rsi_files_native_fs::EntryKind::File,
-            false,
-        )
-    }
-}
 pub(super) fn remove(directory: &Directory, name: &Path) -> io::Result<()> {
     match directory.remove_child(name) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

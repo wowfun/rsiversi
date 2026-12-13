@@ -15,7 +15,7 @@ use std::{
     collections::BTreeSet,
     path::{Component, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -191,7 +191,7 @@ impl CaptureSink for ScopeSink {
         let mut entropy = [0_u8; 16];
         getrandom::fill(&mut entropy).ok()?;
         let locator = Arc::new(SpillLocator::new(&self.scope, entropy));
-        let status = Arc::new(Mutex::new(CaptureStatus::Pending));
+        let status = CaptureStatus::default();
         self.shared
             .send(Command::Begin {
                 locator: locator.clone(),
@@ -206,27 +206,24 @@ impl CaptureSink for ScopeSink {
     }
 }
 
+type CaptureStatus = Arc<OnceLock<CaptureResult>>;
+
 #[derive(Debug)]
-enum CaptureStatus {
-    Pending,
-    Complete(SpillRef),
+enum CaptureResult {
+    Complete(u64),
     Unavailable,
 }
 #[derive(Debug)]
 struct Capture {
     shared: Arc<Shared>,
     locator: Arc<SpillLocator>,
-    status: Arc<Mutex<CaptureStatus>>,
+    status: CaptureStatus,
 }
 impl Capture {
     fn pending(&self) -> bool {
-        self.shared.state.admits(self.locator.scope_name())
-            && matches!(*self.status.lock().unwrap(), CaptureStatus::Pending)
+        self.status.get().is_none() && self.shared.state.admits(self.locator.scope_name())
     }
     fn queue(&self, bytes: &[u8], permit: OwnedSemaphorePermit) -> bool {
-        if !self.pending() {
-            return false;
-        }
         if self
             .shared
             .send(Command::Write {
@@ -241,6 +238,12 @@ impl Capture {
         }
         true
     }
+    fn try_reserve(&self, length: u32) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.shared.state.bytes)
+            .try_acquire_many_owned(length)
+            .ok()
+    }
+
     fn chunk(&self, bytes: &[u8]) -> Option<u32> {
         if bytes.len() > MAXIMUM_SPILL_READ_BYTES || !self.pending() {
             self.abandon();
@@ -255,13 +258,7 @@ impl SpillCapture for Capture {
         let Some(length) = self.chunk(bytes) else {
             return false;
         };
-        let Ok(permit) = self
-            .shared
-            .state
-            .bytes
-            .clone()
-            .try_acquire_many_owned(length)
-        else {
+        let Some(permit) = self.try_reserve(length) else {
             self.abandon();
             return false;
         };
@@ -271,17 +268,16 @@ impl SpillCapture for Capture {
         let Some(length) = self.chunk(bytes) else {
             return false;
         };
-        let Ok(permit) = self
-            .shared
-            .state
-            .bytes
-            .clone()
+        if let Some(permit) = self.try_reserve(length) {
+            return self.queue(bytes, permit);
+        }
+        let Ok(permit) = Arc::clone(&self.shared.state.bytes)
             .acquire_many_owned(length)
             .await
         else {
             return false;
         };
-        self.queue(bytes, permit)
+        self.pending() && self.queue(bytes, permit)
     }
     async fn finish(&self) -> Option<SpillRef> {
         if !self.pending() {
@@ -305,16 +301,16 @@ impl SpillCapture for Capture {
         self.reference()
     }
     fn reference(&self) -> Option<SpillRef> {
-        match &*self.status.lock().unwrap() {
-            CaptureStatus::Complete(reference) => Some(reference.clone()),
-            _ => None,
+        match self.status.get()? {
+            CaptureResult::Complete(bytes) => Some(SpillRef {
+                locator: (*self.locator).clone(),
+                bytes: *bytes,
+            }),
+            CaptureResult::Unavailable => None,
         }
     }
     fn abandon(&self) {
-        let mut status = self.status.lock().unwrap();
-        if matches!(*status, CaptureStatus::Pending) {
-            *status = CaptureStatus::Unavailable;
-        }
+        let _ = self.status.set(CaptureResult::Unavailable);
     }
 }
 impl Drop for Capture {
@@ -394,7 +390,7 @@ enum Command {
     },
     Begin {
         locator: Arc<SpillLocator>,
-        status: Arc<Mutex<CaptureStatus>>,
+        status: CaptureStatus,
     },
     Write {
         locator: Arc<SpillLocator>,

@@ -32,6 +32,17 @@ them; startup partial cleanup skips captures started in this generation.
 The worker checks its stop flag independently of queue
 capacity and releases its lease before acknowledging shutdown.
 
+Each capture settles once with a published byte count or an unavailable result.
+Abandonment, expiry of the publication wait and shutdown cannot replace a
+published result. A later completion cannot restore an abandoned capture.
+The worker moves the partial file to its completed name with an atomic
+no-replace rename through the retained directory. A collision leaves the
+earlier object untouched. It settles publication under the scope fence
+after filesystem work.
+An immediate producer checks admission once per chunk. A waiting producer
+checks again when capacity becomes available. The worker checks the scope
+and capture before writing accepted chunks.
+
 Capture admission is memory-only until the first nonempty chunk. Empty streams
 return no locator and create no scope directory, partial or completed object.
 The default free-space floor is 256 MiB, the object limit is 64 MiB and the age

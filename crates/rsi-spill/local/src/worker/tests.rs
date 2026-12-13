@@ -1,5 +1,5 @@
 use super::*;
-use std::fs::FileTimes;
+use std::{fs::FileTimes, sync::Mutex};
 use tokio::sync::Semaphore;
 
 fn cleanup(worker: &mut Worker, scope: SpillScope, remove: bool) -> rsi_spill::Result<bool> {
@@ -52,10 +52,7 @@ fn reads_use_the_open_files_length_and_reject_an_extra_link() {
     let scope = SpillScope::new("session", "pages");
     let locator = Arc::new(SpillLocator::new(&scope, [17; 16]));
     worker
-        .begin(
-            locator.clone(),
-            Arc::new(Mutex::new(CaptureStatus::Pending)),
-        )
+        .begin(locator.clone(), CaptureStatus::default())
         .unwrap();
     worker.write(&locator, b"page");
     worker.finish(&locator);
@@ -85,14 +82,11 @@ fn empty_capture_does_not_materialize_a_scope_or_publish_an_object() {
     let mut worker = worker(root.path());
     let scope = SpillScope::new("session", "empty");
     let locator = Arc::new(SpillLocator::new(&scope, [3; 16]));
-    let status = Arc::new(Mutex::new(CaptureStatus::Pending));
+    let status = CaptureStatus::default();
     worker.begin(locator.clone(), status.clone()).unwrap();
     assert!(!worker.config.directory.join(scope.as_str()).exists());
     worker.finish(&locator);
-    assert!(!matches!(
-        *status.lock().unwrap(),
-        CaptureStatus::Complete(_)
-    ));
+    assert!(!matches!(status.get(), Some(CaptureResult::Complete(_))));
     assert!(!worker.config.directory.join(scope.as_str()).exists());
 }
 
@@ -142,7 +136,7 @@ fn scoped_cleanup_yields_to_queued_capture_and_shutdown() {
         &SpillScope::new("session", "other"),
         [7; 16],
     ));
-    let status = Arc::new(Mutex::new(CaptureStatus::Pending));
+    let status = CaptureStatus::default();
     sender
         .send(Command::Begin {
             locator: locator.clone(),
@@ -165,10 +159,7 @@ fn scoped_cleanup_yields_to_queued_capture_and_shutdown() {
     sender.send(Command::Finish { locator, done }).unwrap();
     sender.send(Command::Stop).unwrap();
     worker.run(&receiver);
-    assert!(matches!(
-        *status.lock().unwrap(),
-        CaptureStatus::Complete(_)
-    ));
+    assert!(matches!(status.get(), Some(CaptureResult::Complete(_))));
     assert!(
         old.exists(),
         "scoped cleanup must yield before walking the namespace"
@@ -292,19 +283,16 @@ fn age_cutoff_is_strict_and_never_reaps_active_or_unknown_files() {
 #[test]
 fn pending_chunks_participate_in_space_admission() {
     let root = tempfile::tempdir().unwrap();
-    let mut worker = worker(root.path());
-    worker.config.minimum_free_bytes = 100;
-    worker.remaining_space = 109;
-    assert!(worker.admit_space().is_ok());
+    let worker = worker(root.path());
+    assert!(worker.state.admit_space(109, 100).is_ok());
     let held = worker
         .state
         .bytes
         .clone()
         .try_acquire_many_owned(10)
         .unwrap();
-    assert!(worker.admit_space().is_err());
-    worker.remaining_space = 110;
-    assert!(worker.admit_space().is_ok());
+    assert!(worker.state.admit_space(109, 100).is_err());
+    assert!(worker.state.admit_space(110, 100).is_ok());
     drop(held);
 }
 
@@ -328,7 +316,7 @@ fn queued_capture_and_shutdown_precede_the_startup_sweep() {
         &SpillScope::new("session", "new"),
         [1; 16],
     ));
-    let status = Arc::new(Mutex::new(CaptureStatus::Pending));
+    let status = CaptureStatus::default();
     sender
         .send(Command::Begin {
             locator: locator.clone(),
@@ -346,10 +334,7 @@ fn queued_capture_and_shutdown_precede_the_startup_sweep() {
     sender.send(Command::Finish { locator, done }).unwrap();
     sender.send(Command::Stop).unwrap();
     worker.run(&receiver);
-    assert!(matches!(
-        *status.lock().unwrap(),
-        CaptureStatus::Complete(_)
-    ));
+    assert!(matches!(status.get(), Some(CaptureResult::Complete(_))));
     assert!(
         old.exists(),
         "startup must yield to already queued capture and shutdown"
@@ -377,7 +362,7 @@ fn incremental_sweep_reaches_every_scope_and_preserves_new_active_partials() {
         &SpillScope::new("session", "active-new"),
         [2; 16],
     ));
-    let status = Arc::new(Mutex::new(CaptureStatus::Pending));
+    let status = CaptureStatus::default();
     worker.begin(locator.clone(), status.clone()).unwrap();
     worker.write(&locator, b"keep");
     worker.scan_slice();
@@ -390,10 +375,7 @@ fn incremental_sweep_reaches_every_scope_and_preserves_new_active_partials() {
     }
     assert!(old.iter().all(|path| !path.exists()));
     worker.finish(&locator);
-    assert!(matches!(
-        *status.lock().unwrap(),
-        CaptureStatus::Complete(_)
-    ));
+    assert!(matches!(status.get(), Some(CaptureResult::Complete(_))));
     assert_eq!(
         &worker.read((*locator).clone(), 0, 64).unwrap().bytes[..],
         b"keep"
@@ -407,15 +389,12 @@ fn publication_collision_preserves_the_preexisting_complete_object() {
     worker.config.minimum_free_bytes = 0;
     let scope = SpillScope::new("session", "collision");
     let locator = Arc::new(SpillLocator::new(&scope, [0xab; 16]));
-    let status = Arc::new(Mutex::new(CaptureStatus::Pending));
+    let status = CaptureStatus::default();
     worker.begin(locator.clone(), status.clone()).unwrap();
     worker.write(&locator, b"new");
     let existing = object(&worker, &scope, ".log", SystemTime::now());
     worker.finish(&locator);
-    assert!(matches!(
-        *status.lock().unwrap(),
-        CaptureStatus::Unavailable
-    ));
+    assert!(matches!(status.get(), Some(CaptureResult::Unavailable)));
     assert_eq!(std::fs::read(existing).unwrap(), b"fixture");
 }
 
