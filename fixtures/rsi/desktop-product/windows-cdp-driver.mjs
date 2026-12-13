@@ -1,5 +1,6 @@
 import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 import { chromium } from '../web-product/node_modules/playwright/index.mjs';
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { probe } from './sandbox-probe.mjs';
@@ -196,13 +197,18 @@ async function verifySession(page) {
       { timeout: waitMs },
     );
   };
-  const typed = {};
-  async function inspectTool(phase) {
-    const tool = page.locator('.rsi-tool-result[data-tool-name="host_profile"]');
+  async function openTool(name) {
+    const tool = page.locator(`.rsi-tool-result[data-tool-name="${name}"]`);
     const fold = page.locator('.rsi-turn-fold-toggle[aria-expanded="false"]');
     await tool.or(fold).first().waitFor();
     if (!await tool.isVisible()) await fold.click();
     await tool.locator(':scope > summary').click();
+    return tool;
+  }
+
+  const typed = {};
+  async function inspectTool(phase) {
+    const tool = await openTool('host_profile');
     const preview = tool.locator('.rsi-tool-preview');
     await preview.waitFor();
     const raw = tool.locator('.rsi-recorded-result');
@@ -226,6 +232,54 @@ async function verifySession(page) {
     await preview.waitFor();
     await tool.locator(':scope > summary').click();
     await raw.waitFor({state:'detached'});
+  }
+
+  const workflow = {};
+  async function inspectWorkflow(phase) {
+    const tool = await openTool('run_workflow');
+    const section = tool.locator('.rsi-workflow-detail');
+    await section.locator('[data-workflow-part="result"]').waitFor();
+    workflow.locale = await page.locator('html').getAttribute('lang');
+    workflow.rows = (await section.locator(':scope > p').allTextContents()).filter(Boolean);
+    for (const kind of ['result', 'script']) {
+      const part = section.locator(`[data-workflow-part="${kind}"]`);
+      const toggle = part.locator('summary');
+      await toggle.click();
+      const pre = part.locator('pre');
+      await pre.waitFor();
+      workflow[kind] = await pre.textContent();
+      assert(await pre.evaluate(el => {
+        el.scrollIntoView({block:'center'});
+        return [el, document.documentElement].every(node => node.scrollWidth <= node.clientWidth + 1);
+      }));
+      await page.screenshot({path:join(reportDir, `workflow-${kind}-${phase}.png`)});
+      await toggle.click();
+      await pre.waitFor({state:'detached'});
+    }
+    await tool.locator(':scope > summary').click();
+  }
+
+  const approval = page.locator('.rsi-interaction-card[data-approval-id]');
+  const approve = card => card.locator('[data-action="approve-tool"]').click();
+
+  async function answerQuestion({question, prompt, command, shell}) {
+    await approve(approval.filter({hasText:'ask_user'}));
+    const card = page.locator('form.rsi-interaction-card[data-question-id]');
+    const input = card.getByLabel(question, {exact:true});
+    await input.waitFor();
+    await card.getByRole('button', {name:'Teal', exact:true}).click();
+    assert.equal(await input.inputValue(), 'Teal');
+    await page.screenshot({path:join(reportDir, 'attention-native-question.png')});
+    await card.locator('button[type="submit"]').click();
+    await waitForReply();
+    await page.locator('textarea[name="prompt"]').fill(prompt);
+    await page.locator('[data-action="send-prompt"]').click();
+    const prepared = approval.filter({hasText:shell});
+    assert.equal(JSON.parse(await prepared.locator('pre').textContent()).command, command);
+    await page.screenshot({path:join(reportDir, 'attention-native-approval.png')});
+    await approve(prepared);
+    await page.locator('.rsi-entry-assistant').filter({hasText:expectedReply}).nth(1).waitFor();
+    await page.locator('.rsi-interaction-card').waitFor({state:'detached'});
   }
 
   async function reopenConversation() {
@@ -254,11 +308,17 @@ async function verifySession(page) {
     await page.locator('textarea[name="prompt"]').fill(promptText);
     await page.locator('[data-action="send-prompt"]').click();
     if (opts.typedResults) {
-      const approval = page.locator('.rsi-interaction-card[data-approval-id]').filter({hasText:'host_profile'});
-      await approval.locator('[data-action="approve-tool"]').click();
+      await approve(approval.filter({hasText:'host_profile'}));
+    } else if (opts.attention) {
+      await answerQuestion(opts.attention);
+    } else if (opts.workflows) {
+      const run = approval.filter({hasText:'run_workflow'});
+      await run.or(page.locator('.rsi-entry-assistant').filter({hasText:expectedReply})).first().waitFor();
+      if (await run.isVisible()) await approve(run);
     }
     await waitForReply();
     sessionId = await selected.getAttribute('data-session-id');
+    if (opts.workflows) await inspectWorkflow('first');
     if (opts.typedResults) {
       await inspectTool('first');
       await page.reload();
@@ -436,6 +496,7 @@ async function verifySession(page) {
     }
     await reopenConversation();
     if (opts.typedResults) await inspectTool('restart');
+    if (opts.workflows) await inspectWorkflow('restart');
     await page.screenshot({ path: join(reportDir, 'restarted.png') });
     if (opts.actionCards) await checkActionCard(page,true);
     await page.keyboard.press('Control+Alt+KeyY');
@@ -479,6 +540,7 @@ async function verifySession(page) {
     geometry,
     negotiated,
     ...(opts.typedResults && {typed}),
+    ...(opts.workflows && {workflow}),
     sandboxSlice,
     clipboard,
     ...(mode === 'reopen' && { savedText: true, savedReply: true, searchShortcut: 'Mod+Alt+KeyY' }),

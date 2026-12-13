@@ -1,12 +1,14 @@
 """Submit answers and inspect prepared commands in the native workbench."""
 import json
+import os
 
 from provider_input import current_input
 
 PROMPT = 'desktop attention question'
 APPROVAL = 'desktop attention approval'
 QUESTION = 'Desktop attention exact question'
-COMMAND = "printf '%s-%s\\n' attention approved"
+SHELL = 'pwsh' if os.name == 'nt' else 'bash'
+COMMAND = '[Console]::WriteLine(("attention-" + "approved"))' if os.name == 'nt' else "printf '%s-%s\\n' attention approved"
 
 
 def provider_reply(body, receipt):
@@ -19,7 +21,7 @@ def provider_reply(body, receipt):
         name, arguments = 'ask_user', {'questions': [{'id': 'choice', 'prompt': QUESTION, 'options': ['Teal', 'Blue']}]}
         expected = 'Teal'
     elif APPROVAL in prompt:
-        name, arguments = 'bash', {'command': COMMAND}
+        name, arguments = SHELL, {'command': COMMAND}
         expected = 'attention-approved'
     else:
         return None
@@ -42,7 +44,7 @@ def verify(script, click, enter, until, screenshot, report, requests):
             const cards = document.querySelectorAll(arguments[0]);
             return cards.length === 1 && cards[0].textContent.includes(arguments[1]);
         """, [approval, tool]))
-        if tool == 'bash':
+        if tool == SHELL:
             assert script('return JSON.parse(document.querySelector(arguments[0]).textContent).command',
                           [approval + ' pre']) == COMMAND
             screenshot('attention-native-approval.png')
@@ -68,8 +70,15 @@ def verify(script, click, enter, until, screenshot, report, requests):
 
     enter('textarea[name="prompt"]', APPROVAL)
     click('[data-action="send-prompt"]')
-    approve('bash')
+    approve(SHELL)
     settled(2)
+    check(report, requests)
+
+
+def check(report, requests):
+    assert len(requests) == 4
+    assert [requests[i].get('call') for i in [0, 2]] == ['ask_user', SHELL]
+    assert requests[1]['returned'] and requests[3]['returned']
     (report / 'attention.json').write_text(json.dumps({
         'status': 'passed', 'provider_requests': len(requests), 'calls': [r['call'] for r in requests if 'call' in r],
         'answer_returned': requests[1]['returned'], 'command_output_returned': requests[3]['returned'],

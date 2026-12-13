@@ -1,4 +1,4 @@
-"""Opt-in Node Workflow through actual Linux Tauri/WebKit controls."""
+"""Opt-in Node Workflow through native Desktop controls."""
 import json
 from provider_input import current_input
 import os
@@ -9,12 +9,20 @@ from pathlib import Path
 def configure(config, host):
     node = os.environ.get('RSI_TEST_NODE')
     assert node and Path(node).is_absolute(), 'explicit absolute RSI_TEST_NODE required'
-    host.write_text(re.sub(r'^steps[ \t]*=[ \t]*\[\][ \t]*$', '', host.read_text(), flags=re.MULTILINE))
-    with host.open('a') as output:
-        output.write('\n[[steps]]\nkind="patch"\ntarget="program-runtime"\nconfig_json='+json.dumps(json.dumps({'node':node}))+'\n[[steps]]\nkind="patch"\ntarget="program-runtime"\nenabled=true\n')
-    settings=json.loads((config/'settings.json').read_text())
-    settings['rsi.agent-presets']={'default':'workflow'}
-    (config/'settings.json').write_text(json.dumps(settings))
+    runtime = {'node': node}
+    if os.name == 'nt':
+        runtime['environment'] = [['SystemRoot', os.environ['SystemRoot']]]
+    source = re.sub(r'^steps[ \t]*=[ \t]*\[\][ \t]*$', '', host.read_text(encoding='utf-8'), flags=re.MULTILINE)
+    host.write_text(
+        source + '\n[[steps]]\nkind="patch"\ntarget="program-runtime"\n'
+        f'config_json={json.dumps(json.dumps(runtime))}\n'
+        '[[steps]]\nkind="patch"\ntarget="program-runtime"\nenabled=true\n',
+        encoding='utf-8',
+    )
+    settings_path = config / 'settings.json'
+    settings = json.loads(settings_path.read_text(encoding='utf-8'))
+    settings['rsi.agent-presets'] = {'default': 'workflow'}
+    settings_path.write_text(json.dumps(settings), encoding='utf-8')
 
 
 PROMPT = 'WORKFLOW_DESKTOP'
@@ -55,10 +63,12 @@ def inspect(script, click, until, screenshot, report, phase):
     section = TOOL + ' .rsi-workflow-detail '
     until(lambda: script('return !!document.querySelector(arguments[0])', [section + '[data-workflow-part="result"]']))
 
-    assert script("""
-        const rows = [...document.querySelectorAll(arguments[0])].map(el => el.textContent).filter(Boolean);
-        return rows.length === 1 && rows[0] === 'Native Desktop · Completed';
-    """, [section + '> p']), 'Unexpected progress text for a title-only phase'
+    details = script("""
+        return {
+            locale: document.documentElement.lang,
+            rows: [...document.querySelectorAll(arguments[0])].map(el => el.textContent).filter(Boolean),
+        };
+    """, [section + '> p'])
 
     def read(kind):
         part = section + f'[data-workflow-part="{kind}"]'
@@ -75,10 +85,19 @@ def inspect(script, click, until, screenshot, report, phase):
         until(lambda: script('return !document.querySelector(arguments[0])', [pre]))
         return value
 
-    result = json.loads(read('result'))
-    assert result == {'total': 42}
-    assert read('script') == SCRIPT
+    details['result'] = read('result')
+    details['script'] = read('script')
     click(TOOL + ' > summary')
+    check(details, report, phase)
+
+
+def check(details, report, phase):
+    completed = '已完成' if details['locale'].startswith('zh') else 'Completed'
+    assert details['rows'] == [f'Native Desktop · {completed}'], details['rows']
+    result = json.loads(details['result'])
+    assert result == {'total': 42}
+    assert details['script'] == SCRIPT
     (report / f'workflow-{phase}.json').write_text(json.dumps({
-        'status': 'passed', 'phase': phase, 'result': result, 'frozen_script_matches': True,
+        'status': 'passed', 'phase': phase, 'locale': details['locale'], 'title': details['rows'][0],
+        'result': result, 'frozen_script_matches': True,
     }, indent=2))

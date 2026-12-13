@@ -7,7 +7,7 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from workflow import PROMPT, SCRIPT, configure, provider_reply
+from workflow import PROMPT, SCRIPT, check, configure, provider_reply
 
 
 class WorkflowControlTest(unittest.TestCase):
@@ -19,6 +19,17 @@ class WorkflowControlTest(unittest.TestCase):
         messages.extend([{'role': 'assistant', 'tool_calls': [call]},
                          {'role': 'tool', 'tool_call_id': call['id'], 'content': '{}'}])
         self.assertIsNone(provider_reply({'messages': messages}))
+
+
+    def test_native_inspection_needs_the_exact_script_value_and_title_without_null(self):
+        with tempfile.TemporaryDirectory() as directory:
+            payload = {'rows': ['Native Desktop · 已完成'], 'locale': 'zh-CN',
+                       'result': '{"total":42}', 'script': SCRIPT}
+            check(payload, Path(directory), 'first')
+            for key, value in [('script', SCRIPT + ' '), ('result', '{"total":43}'),
+                               ('rows', ['Native Desktop · 已完成', 'null'])]:
+                with self.subTest(key=key), self.assertRaises(AssertionError):
+                    check({**payload, key: value}, Path(directory), 'restart')
 
 
 class WorkflowConfigurationTest(unittest.TestCase):
@@ -35,8 +46,11 @@ class WorkflowConfigurationTest(unittest.TestCase):
                         configure(config, host)
                     steps = tomllib.loads(host.read_text())['steps']
                     patches = [step for step in steps if step['kind'] == 'patch']
+                    runtime = {'node': node}
+                    if os.name == 'nt':
+                        runtime['environment'] = [['SystemRoot', os.environ['SystemRoot']]]
                     self.assertEqual(patches, [
-                        {'kind': 'patch', 'target': 'program-runtime', 'config_json': json.dumps({'node': node})},
+                        {'kind': 'patch', 'target': 'program-runtime', 'config_json': json.dumps(runtime)},
                         {'kind': 'patch', 'target': 'program-runtime', 'enabled': True},
                     ])
                     self.assertEqual(json.loads((config / 'settings.json').read_text())['rsi.agent-presets'], {'default': 'workflow'})

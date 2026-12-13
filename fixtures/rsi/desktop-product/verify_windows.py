@@ -49,10 +49,12 @@ def main():
     parser.add_argument('--live-model')
     parser.add_argument('--restart', action='store_true')
     parser.add_argument('--action-cards', action='store_true')
-    parser.add_argument('--typed-results', action='store_true')
-    memory_mode = parser.add_mutually_exclusive_group()
-    memory_mode.add_argument('--idle-memory', action='store_true')
-    memory_mode.add_argument('--active-memory', action='store_true')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--typed-results', action='store_true')
+    scenario.add_argument('--attention', action='store_true')
+    scenario.add_argument('--workflows', action='store_true')
+    scenario.add_argument('--idle-memory', action='store_true')
+    scenario.add_argument('--active-memory', action='store_true')
     parser.add_argument('--sandbox-slice', action='store_true')
     parser.add_argument('--export', action='store_true')
     parser.add_argument('--clipboard', action='store_true',
@@ -62,10 +64,14 @@ def main():
     if bool(args.live_env_file) != bool(args.live_model):
         parser.error('live mode requires both --live-env-file and --live-model')
 
+    if args.live_env_file and (args.typed_results or args.attention or args.workflows):
+        parser.error('catalog, attention and workflows require their deterministic providers')
     if args.typed_results:
-        if args.live_env_file:
-            parser.error('typed results require the deterministic catalog provider')
-        from typed_results import PROMPT, check as check_typed, provider_reply
+        import typed_results
+    elif args.attention:
+        import attention
+    elif args.workflows:
+        import workflow
 
     secret = read_deepseek_key(args.live_env_file) if args.live_env_file else None
     limits = live_limits() if args.live_env_file else None
@@ -97,11 +103,16 @@ def main():
                 from action_cards import FENCE
                 delta['choices'][0]['delta']['content'] += FENCE
             done = {'choices': [{'delta': {}, 'finish_reason': 'stop'}], 'usage': {'prompt_tokens': 20, 'completion_tokens': 12}}
+            proposal = None
             if args.typed_results:
-                proposal = provider_reply(body, requests[-1])
-                if proposal:
-                    delta['choices'][0]['delta'] = {'role': 'assistant', **proposal}
-                    done['choices'][0]['finish_reason'] = 'tool_calls'
+                proposal = typed_results.provider_reply(body, requests[-1])
+            elif args.attention:
+                proposal = attention.provider_reply(body, requests[-1])
+            elif args.workflows:
+                proposal = workflow.provider_reply(body)
+            if proposal:
+                delta['choices'][0]['delta'] = {'role': 'assistant', **proposal}
+                done['choices'][0]['finish_reason'] = 'tool_calls'
             self.wfile.write(('data: ' + json.dumps(delta) + '\n\ndata: ' + json.dumps(done) + '\n\ndata: [DONE]\n\n').encode())
 
     provider = ThreadingHTTPServer(('127.0.0.1', 0), Provider)
@@ -159,7 +170,11 @@ def main():
     agent_settings = {'default_model': {'deployment': 'desktop-provider', 'model': model}}
     if secret:
         agent_settings['output_budgets'] = [{'model': agent_settings['default_model'], 'max_output_tokens': capacity['default_output_reserve_tokens']}]
+    if args.attention:
+        agent_settings['require_approval'] = True
     (config / 'settings.json').write_text(json.dumps({'rsi.agent': agent_settings}), encoding='utf-8')
+    if args.workflows:
+        workflow.configure(config, host / 'host.profile.toml')
     protocol = json.loads(BRIDGE_CONTRACT.read_text(encoding='utf-8'))
     if args.sandbox_slice:
         prepare_sandbox(dirs['workspace'], protocol)
@@ -206,7 +221,11 @@ def main():
             desktop_proc = subprocess.Popen([str(args.binary.resolve()), *desktop_args], env=child_env, stdout=desktop_log, stderr=subprocess.STDOUT)
             prompt_text = live_prompt(args.action_cards) if secret else 'Windows桌面首次对话：请确认收到。'
             if args.typed_results:
-                prompt_text = PROMPT
+                prompt_text = typed_results.PROMPT
+            elif args.attention:
+                prompt_text = attention.PROMPT
+            elif args.workflows:
+                prompt_text = workflow.PROMPT
             expected_reply = LIVE_MARKER if secret else 'Desktop conversation verified.'
             picked_dir = (dirs['workspace'] / 'picked-dir').resolve()
             if mode == 'first' and args.sandbox_slice:
@@ -231,6 +250,9 @@ def main():
                 'expected': expected_reply,
                 'actionCards': args.action_cards,
                 'typedResults': args.typed_results,
+                'workflows': args.workflows,
+                'attention': dict(command=attention.COMMAND, shell=attention.SHELL,
+                                  prompt=attention.APPROVAL, question=attention.QUESTION) if args.attention else None,
                 'restart': args.restart,
                 'live': bool(secret),
                 'sandboxSlice': bool(args.sandbox_slice and mode == 'first'),
@@ -250,7 +272,11 @@ def main():
             result = json.loads(out.strip().splitlines()[-1])
             if args.typed_results:
                 for inspection in (['first', 'reload'] if mode == 'first' else ['restart']):
-                    check_typed(result['typed'][inspection], args.report, requests, inspection)
+                    typed_results.check(result['typed'][inspection], args.report, requests, inspection)
+            if args.workflows:
+                workflow.check(result.pop('workflow'), args.report, 'first' if mode == 'first' else 'restart')
+            if args.attention:
+                attention.check(args.report, requests)
             return result
 
         phase = 'first-session'

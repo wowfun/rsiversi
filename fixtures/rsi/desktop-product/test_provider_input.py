@@ -1,12 +1,13 @@
 """Deterministic providers keep prompts and Tool rounds distinct from runtime context."""
 import io
+import os
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock
 
-from attention import provider_reply as attention
+from attention import COMMAND, check as check_attention, provider_reply as attention
 from external import provider_reply as external
 from plan_review import FEEDBACK, PROMPT, provider_reply as plan_review
 from provider_input import LIVE_MARKER, current_input, live_prompt, live_receipt
@@ -41,10 +42,23 @@ class ProviderInputTest(unittest.TestCase):
                 {'role': 'user', 'content': 'Current time'},
                 {'role': 'user', 'content': 'Current runtime context. Working directory: /fixture'}]
 
+    def test_attention_admits_only_exact_approved_command_and_both_replies(self):
+        tool = 'pwsh' if os.name == 'nt' else 'bash'
+        messages = self.messages('desktop attention approval')
+        proposal = attention({'messages': messages}, {})['tool_calls'][0]
+        self.assertEqual(proposal['function']['name'], tool)
+        self.assertEqual(json.loads(proposal['function']['arguments']), {'command': COMMAND})
+        receipts = [{'call': 'ask_user'}, {'returned': True}, {'call': tool}, {'returned': True}]
+        with tempfile.TemporaryDirectory() as directory:
+            check_attention(Path(directory), receipts)
+            for invalid in [receipts[:-1], [*receipts, {}], [*receipts[:3], {'returned': False}]]:
+                with self.assertRaises(AssertionError):
+                    check_attention(Path(directory), invalid)
+
     def test_actual_routes_keep_current_input_and_do_not_repeat_tools(self):
         for route, prompt, expected in [
             (lambda body: attention(body, {}), 'desktop attention question', 'ask_user'),
-            (lambda body: attention(body, {}), 'desktop attention approval', 'bash'),
+            (lambda body: attention(body, {}), 'desktop attention approval', 'pwsh' if os.name == 'nt' else 'bash'),
             (external, 'start an external delegation', 'external_agent'),
             (workflow, 'WORKFLOW_DESKTOP', 'run_workflow'),
             (workspace_review, 'REVIEW_PATCH', 'apply_patch'),

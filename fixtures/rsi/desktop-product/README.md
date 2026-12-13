@@ -181,8 +181,11 @@ checkout with `cargo build --locked -p rsi-cli --example profile-leaf-probe`, th
 pass `target/debug/examples/profile-leaf-probe` as an absolute path.
 Its editable user Profile is separate from the running service source.
 `--attention` exercises a real question and a shell approval through the
-active Desktop composer with a deterministic provider. It checks the submitted
-answer, one approved command, and removal of both settled cards.
+active Desktop composer with a deterministic provider on WebKitGTK and WebView2.
+It checks the submitted answer, the exact Bash or PowerShell command before
+approval, the output returned to the provider, and removal of both settled cards.
+The provider handles two calls and two replies. Desktop restart reopens the saved
+conversation without another invocation.
 
 `--typed-results` executes the real `host_profile` catalog Tool and opens its
 recorded `rsi.profile-leaves` version 2 result through the native bridge.
@@ -313,9 +316,11 @@ it through the conversation menu.
 
 `--workflows` requires explicit `RSI_TEST_NODE=/absolute/node`. It enables the
 shipped Runtime leaf in the private Host, selects the built-in Workflow preset
-and opens the completed run in the conversation. The native controls read
-the actual Node result and frozen script before and after a requested restart.
-Its provider remains deterministic and keyless.
+and opens the completed run in the conversation. Both WebKitGTK and WebView2
+check the localized title, actual Node result and frozen script before and
+after a requested restart. Windows passes the host SystemRoot to Node. The
+provider remains deterministic and keyless. Run each of the workflow, attention
+and recorded catalog scenarios in its own private Desktop session.
 `python3 fixtures/rsi/desktop-product/test_workflow.py` checks the isolated Host
 profile edit, including whitespace around an empty steps array, without WebKit.
 
