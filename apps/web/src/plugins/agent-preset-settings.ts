@@ -1,8 +1,8 @@
 import { icon } from "../primitives/icon.ts";
-import { t } from "../kernel/i18n.ts";
+import { systemPresetGuide, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { SlotRegistry } from "../kernel/slots.ts";
-import { openPresetEditor } from "./agent-preset-editor.ts";
+import { openPresetEditor, openPresetGuide } from "./agent-preset-editor.ts";
 import type { AgentPresetRow, SettingsVersionWire, SetupController } from "../models/setup-store.ts";
 
 function saveError(error: unknown) {
@@ -71,6 +71,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
               const group = doc.createElement("h4");
               group.textContent = t("preset." + source);
               list = doc.createElement("ul");
+              list.dataset.source = source;
               roster.append(group, list);
             }
             const view = appendCard(list, row, row.id === catalog.default);
@@ -132,8 +133,25 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         const view = doc.createElement("button");
         view.type = "button";
         view.className = "rsi-btn-ghost";
-        view.append(icon(doc, "eye"), t("preset.view"));
-        view.setAttribute("aria-label", t("preset.view") + " · " + name);
+        const footer = doc.createElement("footer");
+        const guide = row.source === "system" && !row.broken && systemPresetGuide(row.id);
+        if (guide) {
+          for (const page of ["details", "usage"] as const) {
+            const help = doc.createElement("button");
+            help.type = "button";
+            help.className = "rsi-btn-ghost";
+            help.textContent = t("preset." + page);
+            help.setAttribute("aria-label", help.textContent + " · " + name);
+            help.setAttribute("aria-haspopup", "dialog");
+            help.onclick = () => openPresetGuide(host, name, guide, page);
+            footer.append(help);
+          }
+        }
+        view.append(icon(doc, "eye"));
+        if (!guide) view.append(t("preset.view"));
+        view.title = t("preset.view");
+        view.setAttribute("aria-label", view.title + " · " + name);
+        view.setAttribute("aria-haspopup", "dialog");
         view.onclick = () => {
           openPresetEditor(host, setup, row.id, name, (action, target) => {
             if (action === "refresh") { void load(); return; }
@@ -155,7 +173,8 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
             }
           });
         };
-        card.append(label, view);
+        footer.append(view);
+        card.append(label, footer);
         list.append(card);
         return view;
       }

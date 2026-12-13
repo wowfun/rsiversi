@@ -1,0 +1,2 @@
+name = "Minimal mode"
+description = "Use the terminal and read command output with a smaller tool list. Commands can still read or change files."

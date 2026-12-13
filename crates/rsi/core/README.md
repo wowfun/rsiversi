@@ -434,6 +434,18 @@ of the same Settings read that established the match. Other selections and
 configured roots survive. A concurrent Settings change can reject deletion
 before the directory is removed.
 
+The public roster includes Standard, Chat, Workflow, Minimal and Preview
+investigation in that order. Standard remains the deployment default. Chat and
+Minimal retain model selection, permissions, time, explicit context input and
+conversation compaction. Neither installs automatic workspace instructions,
+skills, delegation or scheduling.
+
+- Chat offers only the [retrieval tools](../../rsi-retrieval/README.md) enabled
+  when the session is created. With retrieval off it offers no tools. It has
+  no shell or workspace file tools.
+- Minimal offers the platform shell where available and output continuation.
+  Commands can read and change files subject to the active access policy.
+
 The shipped asset bundle also contains `acp-internal`, a private composition
 which includes the standard preset and disables its human-question contribution.
 The build embeds one content revision for the shipped names, profiles and
@@ -444,8 +456,7 @@ private staging children are created relative to their retained directory.
 Windows preset staging also uses native private creation with an explicit
 TokenUser owner, independent of the token's default owner for ordinary temporary
 directories. Ordinary failure removes the owned staging directory.
-Ordinary preset catalogs
-grant authority to the exact `standard` directory only; ACP explicitly derives
+ACP explicitly derives
 an isolated catalog for `acp-internal`, with no user roots or default override.
 On Linux, ACP private input preparation is supplied by the Service's ordinary composition
 source owner. It binds each root Session ID and canonical cwd to a private MCP
@@ -509,10 +520,10 @@ private native staging cache, but do not materialize backend presets or state.
 existing Context with isolated Settings/catalog identities. Standalone management
 keeps an independent root Profile; the scoped manager never owns parent shutdown.
 
-The shipped `standard` asset is materialized below a digest-addressed,
-owner-writable cache, but the catalog grants System authority only to that
-exact verified `standard` identity and directory. Other cache siblings are not
-discovered as presets and cannot inherit System source or trust.
+The catalog serves packaged profiles and metadata from the embedded bundle.
+Only the selected public identities have System authority. When a filesystem
+consumer needs a materialized profile it uses the exact verified directory in
+the digest-addressed, owner-writable cache. Discovery never scans cache siblings.
 Materialization uses the native Unix or Windows filesystem protection
 described above. Other platforms reject the System cache before opening it.
 

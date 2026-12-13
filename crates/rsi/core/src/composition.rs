@@ -2652,7 +2652,7 @@ mod tests {
     use rsi_meta_profile::{
         ProfileCompiler, ProfileEnvironment, ProfileLimits, ProfileProgram, ProfileResolver,
     };
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     use std::fs;
     #[cfg(unix)]
     use std::sync::{Arc, Barrier};
@@ -2741,7 +2741,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn standard_agent_preset_is_digest_addressed_and_byte_verified() {
         let temporary = tempfile::tempdir().unwrap();
         let paths = HostPaths::new(

@@ -1,2 +1,2 @@
 name = "Workflow"
-description = "Opt-in native Program tools; requires an explicitly configured Host Node runtime."
+description = "Use Standard tools together in a program to process batches of results. Requires a Node.js runtime configured on the host."

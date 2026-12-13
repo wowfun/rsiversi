@@ -1,5 +1,6 @@
 import { icon } from "../primitives/icon.ts";
-import { t } from "../kernel/i18n.ts";
+import { t, type systemPresetGuide } from "../kernel/i18n.ts";
+import { tabList } from "../primitives/tab-list.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { AgentPresetDraft, PresetWrite, SetupController } from "../models/setup-store.ts";
 
@@ -20,16 +21,82 @@ function editFailure(error: unknown) {
   return error instanceof Error ? error.message : t("preset.readError");
 }
 
+function presetDialog(host: HTMLElement, name: string) {
+  const doc = host.ownerDocument;
+  const dialog = doc.createElement("dialog");
+  dialog.className = "rsi-preset-document";
+  const header = doc.createElement("header");
+  const title = doc.createElement("h2");
+  title.id = "rsi-preset-heading";
+  title.textContent = name;
+  dialog.setAttribute("aria-labelledby", title.id);
+  const close = doc.createElement("button");
+  close.type = "button";
+  close.className = "rsi-btn rsi-btn-ghost";
+  close.append(icon(doc, "close"));
+  close.setAttribute("aria-label", t("settings.close"));
+  close.title = t("settings.close");
+  close.onclick = () => dialog.close();
+  header.append(title, close);
+  dialog.append(header);
+  dialog.addEventListener("close", () => dialog.remove());
+  host.append(dialog);
+  return { doc, dialog, title, close };
+}
+
+export function openPresetGuide(
+  host: HTMLElement, name: string, guide: NonNullable<ReturnType<typeof systemPresetGuide>>,
+  initial: "details" | "usage",
+) {
+  const { doc, dialog } = presetDialog(host, name);
+  dialog.classList.add("rsi-preset-guide");
+  const tabs = tabList(doc);
+  tabs.className = "rsi-preset-modes";
+  tabs.setAttribute("aria-label", name);
+  dialog.append(tabs);
+  const pages = (["details", "usage"] as const).map(key => {
+    const tab = doc.createElement("button");
+    tab.type = "button";
+    tab.className = "rsi-btn";
+    tab.id = "rsi-guide-" + key;
+    tab.setAttribute("role", "tab");
+    tab.textContent = t("preset." + key);
+    tab.autofocus = key === initial;
+    const panel = doc.createElement("section");
+    panel.className = "rsi-preset-body";
+    panel.id = tab.id + "-panel";
+    panel.tabIndex = 0;
+    panel.setAttribute("role", "tabpanel");
+    tab.setAttribute("aria-controls", panel.id);
+    panel.setAttribute("aria-labelledby", tab.id);
+    panel.textContent = guide[key];
+    if (key === "usage") {
+      const example = doc.createElement("blockquote");
+      example.textContent = guide.example;
+      panel.append(example);
+    }
+    tabs.append(tab);
+    dialog.append(panel);
+    tab.onclick = () => select(key);
+    return {key, tab, panel};
+  });
+  function select(active: string) {
+    for (const {key, tab, panel} of pages) {
+      tab.setAttribute("aria-selected", String(key === active));
+      tab.tabIndex = key === active ? 0 : -1;
+      panel.hidden = key !== active;
+    }
+  }
+  select(initial);
+  dialog.showModal();
+}
+
 export function openPresetEditor(
   host: HTMLElement, setup: SetupController, id: string, name: string,
   onChange: (action: PresetWrite["action"] | "refresh", target: string) => void,
 ) {
-  const doc = host.ownerDocument;
-  const dialog = doc.createElement("dialog");
-  dialog.className = "rsi-preset-document";
+  const { doc, dialog, title, close } = presetDialog(host, name + " · TOML");
   const request = new AbortController();
-  const header = doc.createElement("header");
-  const title = doc.createElement("h2");
   const modes = doc.createElement("div");
   modes.className = "rsi-preset-modes";
   const body = doc.createElement("div");
@@ -55,11 +122,6 @@ export function openPresetEditor(
   function message(text = "") {
     status.hidden = !text;
     status.textContent = text;
-  }
-
-  function heading(text: string) {
-    title.textContent = text;
-    dialog.setAttribute("aria-label", text);
   }
 
   function confirm(question: string, label: string, accept: () => void) {
@@ -92,22 +154,16 @@ export function openPresetEditor(
     else dialog.close();
   }
 
-  const close = button("", leave, "rsi-btn-ghost");
-  close.append(icon(doc, "close"));
-  close.setAttribute("aria-label", t("settings.close"));
-  close.title = t("settings.close");
+  close.onclick = leave;
   close.autofocus = true;
-  header.append(title, close);
-  dialog.append(header, modes, body, status, prompt, actions);
-  host.append(dialog);
+  dialog.append(modes, body, status, prompt, actions);
   dialog.onkeydown = event => {
     if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     if (!event.repeat) leave();
   };
   dialog.oncancel = event => { event.preventDefault(); leave(); };
-  dialog.onclose = () => { request.abort(); dialog.remove(); };
-  heading(name + " · TOML");
+  dialog.onclose = () => request.abort();
   dialog.showModal();
 
   function working(operation?: typeof busy) {
@@ -198,7 +254,7 @@ export function openPresetEditor(
   }
 
   function edit(source: Awaited<ReturnType<SetupController["readPresetDocument"]>>, expected: string) {
-    heading(name);
+    title.textContent = name;
     let {content, controls} = source;
     let visual = controls.length > 0;
     const changes = new Map<string, boolean>();

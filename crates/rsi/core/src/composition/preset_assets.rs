@@ -21,5 +21,7 @@ pub(crate) const SHIPPED_PRESETS: &[(&str, &[u8], &[u8])] = &[
         include_bytes!("../../presets/workflow/preset.toml"),
     ),
     preset!("standard"),
+    preset!("chat"),
+    preset!("minimal"),
     preset!("acp-internal"),
 ];

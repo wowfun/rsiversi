@@ -105,7 +105,7 @@ fn service_catalog_lists_and_protects_explicit_builtins() {
     assert!(catalog.list_applications().is_err());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn standard_preset_manager_preserves_the_service_launch_identity() {
     let root = tempfile::tempdir().unwrap();
@@ -175,7 +175,30 @@ async fn standard_preset_manager_preserves_the_service_launch_identity() {
         .filter_map(|root| root.exact_id)
         .map(|id| id.as_str().to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(ids, ["standard", "workflow", "automation"]);
+    assert_eq!(
+        ids,
+        ["standard", "chat", "workflow", "minimal", "automation"]
+    );
+    for (id, retrieval) in [("chat", true), ("minimal", false)] {
+        let id = rsi_agent_presets::AgentPresetId::new(id).unwrap();
+        let compiled = catalog.compile_shared(&id).unwrap();
+        assert!(compiled.watch_paths().is_empty());
+        let has = |name| {
+            compiled
+                .leaves()
+                .iter()
+                .any(|leaf| leaf.plugin().as_str() == name)
+        };
+        assert_eq!(has("rsi.retrieval.tools"), retrieval);
+        assert!(!has("rsi.agent.workspace-context.contributor"));
+        assert!(!has("rsi.files.tools"));
+        assert!(!has("rsi.agent.tools"));
+        if retrieval {
+            assert!(!has("rsi.shell.tool"));
+        } else {
+            assert!(has("rsi.output.read"));
+        }
+    }
     assert!(
         !paths.cache().exists(),
         "preview never materializes presets"

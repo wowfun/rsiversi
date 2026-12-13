@@ -1,23 +1,31 @@
 import assert from 'node:assert/strict';
 import {copyFile, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
+import {chromium, firefox} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {attachSession, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions, registerWorkspace, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
+import {attachSession, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions, protocols, registerWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
 await mkdir(report, {recursive:true});
 let service, browser;
 try {
-  service = await startService({binary:paired.binary, assets:paired.assets, report, async configure({config}) {
+  const marker = 'PRESET_PROJECT_INSTRUCTION';
+  const observed = [];
+  service = await startService({binary:paired.binary, assets:paired.assets, report, onRequest(body) {
+    observed.push({tools:(body.tools ?? []).map(tool => tool.function.name).sort(),
+      instructions:JSON.stringify(body.messages).includes(marker)});
+  }, async configure({config,workspace}) {
+    await mkdir(join(workspace,'.git'),{recursive:true});
+    await writeFile(join(workspace,'AGENTS.md'),marker);
     const directory = join(config,'agent-presets','notes');
     await mkdir(directory,{recursive:true});
     await copyFile(new URL('../../../crates/rsi/core/presets/standard/agent.profile.toml',import.meta.url),join(directory,'agent.profile.toml'));
     await writeFile(join(directory,'preset.toml'),'name = "Notebook"\ndescription = "Session notes"\n');
   }});
-  browser = await chromium.launch(launchBrowserOptions());
+  const engine = process.env.RSI_WEB_BROWSER === 'firefox' ? firefox : chromium;
+  browser = await engine.launch(launchBrowserOptions());
   const results = [];
   const editors = [];
   for (const [locale, width] of [['en',1440], ['zh-CN',390]]) {
@@ -54,6 +62,45 @@ try {
     await page.locator('[data-settings-tab="agent-presets"]').click();
     const choice = page.locator('.rsi-preset-roster input:checked:enabled');
     assert.equal(await choice.inputValue(), 'standard');
+    const roster = page.locator('.rsi-preset-roster');
+    assert.deepEqual(await roster.locator('input').evaluateAll(nodes => nodes.map(node => node.value)),
+      ['standard','chat','workflow','minimal','automation','notes']);
+    const cards = roster.getByRole('listitem');
+    const chat = cards.nth(1);
+    const details = chat.getByRole('button',{name:/Mode details|模式说明/});
+    const usage = chat.getByRole('button',{name:/How to use|如何使用/});
+    assert.equal(await cards.last().getByRole('button').count(),1);
+    const guide = page.locator('.rsi-preset-guide[open]');
+    await details.press('Enter');
+    await guide.waitFor();
+    const tab = guide.getByRole('tab',{selected:true});
+    const text = guide.getByRole('tabpanel');
+    assert.match(await tab.innerText(),/Mode details|模式说明/);
+    assert(await tab.evaluate(el => el===document.activeElement));
+    assert.match(await text.innerText(),/workspace file|工作区文件/);
+    await page.keyboard.press('ArrowRight');
+    assert.match(await tab.innerText(),/How to use|如何使用/);
+    assert.match(await text.innerText(),/Exa/);
+    assert(await tab.evaluate(el => el.getAttribute('aria-controls')===document.querySelector('.rsi-preset-guide [role=tabpanel]:not([hidden])').id));
+    await page.screenshot({path:join(report,locale+'-guide.png')});
+    await page.keyboard.press('Escape');
+    await guide.waitFor({state:'detached'});
+    assert(await details.evaluate(el => el===document.activeElement));
+    await usage.press('Enter');
+    await guide.waitFor();
+    assert.match(await tab.innerText(),/How to use|如何使用/);
+    await page.keyboard.press('Home');
+    assert.match(await tab.innerText(),/Mode details|模式说明/);
+    await page.keyboard.press('Escape');
+    await guide.waitFor({state:'detached'});
+    assert(await usage.evaluate(el => el===document.activeElement));
+    assert.equal(await choice.inputValue(), 'standard');
+    assert(await roster.evaluate(list => list.scrollWidth <= list.clientWidth+1 &&
+      [...list.querySelectorAll('button')].every(button => {
+        const box = button.getBoundingClientRect();
+        return box.width >= 44 && box.height >= 44;
+      })));
+    results.at(-1).guide = {focusRestored:true, minTarget:44, unchangedDefault:true};
     editors.push({page,choice});
   }
   const [first, second] = editors;
@@ -81,7 +128,29 @@ try {
   assert.equal(inherited.header.agent_preset_id, 'notes');
   assert.equal(pinned, 'standard');
   assert.equal(service.provider.requests.length, publishedRequests);
-  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,browser:browser.version(),results,
+  assert(observed.at(-1).instructions);
+  async function exercise(preset, tools) {
+    const {sessionId,header} = await createWorkspaceSession(reopened, service.workspace, null, preset);
+    assert.equal(header.agent_preset_id,preset);
+    const before = observed.length;
+    await submitSessionPrompt(reopened, sessionId, 'Answer briefly with one word.');
+    await waitUntil(() => isSessionSettled(reopened, sessionId), preset+' settled');
+    assert.equal(observed.length,before+1);
+    assert.deepEqual(observed[before],{tools,instructions:false});
+  }
+  await exercise('chat',[]);
+  const namespace = 'rsi.retrieval';
+  const read = await rsiApi(reopened,protocols.settings,'settings','read',1,'read',{namespace});
+  assert.equal(read.status,200);
+  const {scope_id,revision} = read.body;
+  const changed = await rsiApi(reopened,protocols.settings,'settings','set_fields',2,'mutation',{
+    namespace,expected:{scope_id,revision},fields:{web_fetch:true,web_search:true},
+  });
+  assert.equal(changed.status,200);
+  await exercise('chat',['web_fetch','web_search']);
+  await exercise('minimal',['output_read',process.platform==='win32'?'pwsh':'bash'].sort());
+  await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,engine:engine.name(),browser:browser.version(),results,
+    published_with_project_instructions:true,modes:observed.slice(publishedRequests),
     stale_editor_observed:'notes',reopened_pinned:pinned,new_default:inherited.header.agent_preset_id,
     publication_provider_requests:publishedRequests,selection_provider_requests:0},null,2));
 } finally {

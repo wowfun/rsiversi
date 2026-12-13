@@ -213,7 +213,14 @@ Devices with configuration access can also browse Agent presets in Settings.
 Opening that section reads the current Host roster, selection and revision
 in one request. Source groups keep system, configured and user entries distinct.
 Each card has a radio for the default used by future conversations and an
-independent source action. A broken preset remains inspectable. A missing
+independent source action. The whole card body selects its radio. The checked
+state and default badge identify the current choice. A working built-in card
+with a [shipped guide](../../../crates/rsi/core/README.md) also offers mode
+details and a usage example. They open the requested tab of a local reader.
+Switching tabs uses the arrow keys or Home and End. Escape returns to the
+initiating control. Neither opening nor reading help loads source, writes a
+default or contacts the model. User, configured and broken cards keep the
+source action without built-in guidance. A broken preset remains inspectable. A missing
 default is identified without selecting a substitute. The write
 updates only the default field against the Settings version shown. A conflicting
 or unconfirmed write refreshes the selection for review. Explicit draft choices

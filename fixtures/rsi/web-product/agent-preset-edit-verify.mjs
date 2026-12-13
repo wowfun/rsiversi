@@ -34,7 +34,7 @@ async function editor(locale, width, colorScheme) {
   await choice.waitFor();
   const dialog = page.locator('dialog.rsi-preset-document[open]');
   const open = async name => {
-    await page.locator('.rsi-preset-roster li').filter({hasText:name}).getByRole('button').click();
+    await page.locator('.rsi-preset-roster li').filter({hasText:name}).getByRole('button',{name:/View configuration|查看配置/}).click();
     await dialog.waitFor();
   };
   const capture = async view => {

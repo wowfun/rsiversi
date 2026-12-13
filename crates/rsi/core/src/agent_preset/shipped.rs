@@ -24,7 +24,9 @@ pub(crate) fn standard_preset_config(paths: &HostPaths) -> AgentPresetCatalogCon
         DEFAULT_AGENT_PRESET_ID,
         &[
             DEFAULT_AGENT_PRESET_ID,
+            "chat",
             rsi_session_protocol::WORKFLOW_PRESET_ID,
+            "minimal",
             "automation",
         ],
     )

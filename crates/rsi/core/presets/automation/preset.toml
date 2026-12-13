@@ -1,2 +1,2 @@
 name = "Preview investigation"
-description = "Standing-rule protected preview navigation and text observation"
+description = "Open previews and read page text under your browser rules. Review navigation requests before allowing access."

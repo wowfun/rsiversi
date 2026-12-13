@@ -425,13 +425,13 @@ export async function attachSession(page, sessionId) {
   };
 }
 
-export async function createWorkspaceSession(page, cwd, fork = null) {
+export async function createWorkspaceSession(page, cwd, fork = null, preset = null) {
   const workspace = await registerWorkspace(page, cwd);
   const sessionId = `sess_${randomBytes(12).toString('hex')}`;
   const req = {
     workspace_id: workspace.id,
     session_id: sessionId,
-    agent_preset_id: null,
+    agent_preset_id: preset,
     ...(fork ? { fork } : {}),
   };
   const resp = await rsiApi(page, protocols.session, 'session', 'create', 12, 'mutation', req);

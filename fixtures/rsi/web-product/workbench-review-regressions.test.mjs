@@ -3744,6 +3744,21 @@ async function checkSettingsSections(page, name) {
   assert.equal(await group.locator('h4').count(), 2);
   assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
     c.path.includes('settings/read/') && c.req.namespace === 'rsi.agent-presets').length), 0);
+  const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+    c.path.includes('agent-presets/') || c.req?.namespace === 'rsi.agent-presets').length);
+  const beforeGuide = await calls();
+  const guide = page.locator('.rsi-preset-guide[open]');
+  const how = cards.first().getByRole('button', {name:/How to use|如何使用/});
+  await how.press('Enter');
+  await guide.waitFor();
+  assert(await guide.getByRole('tabpanel').locator('blockquote').isVisible());
+  await page.keyboard.press('ArrowLeft');
+  assert.match(await guide.getByRole('tab', {selected:true}).innerText(), /Mode details|模式说明/);
+  await page.keyboard.press('Escape');
+  await guide.waitFor({state:'detached'});
+  assert(await how.evaluate(el => el === document.activeElement));
+  assert.equal(await calls(), beforeGuide);
+  assert(await standard.isChecked());
   await standard.press('ArrowDown');
   const notes = group.getByRole('radio', {name:/Notebook/});
   assert(await notes.isChecked());
