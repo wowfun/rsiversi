@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{
     Result, SettingsDocument, SettingsError, SettingsProvider, SettingsProviderContract,
-    validate_namespace, validate_section,
+    validate_document, validate_namespace, validate_section,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -64,10 +64,47 @@ impl LocalSettingsConfig {
     }
 }
 
-#[derive(Debug)]
 struct LocalProvider {
     config: LocalSettingsConfig,
-    gate: Arc<tokio::sync::Mutex<()>>,
+    gate: Arc<tokio::sync::Mutex<Option<SettingsDocument>>>,
+}
+
+impl std::fmt::Debug for LocalProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalProvider")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LocalProvider {
+    async fn open(config: LocalSettingsConfig) -> Result<Self> {
+        tokio::task::spawn_blocking(move || {
+            let document = read_document(&config)?;
+            Ok(Self {
+                config,
+                gate: Arc::new(tokio::sync::Mutex::new(Some(document))),
+            })
+        })
+        .await
+        .map_err(|error| join_error(&error))?
+    }
+
+    async fn read(&self, initial: bool) -> Result<SettingsDocument> {
+        let mut gate = self.gate.clone().lock_owned().await;
+        if let Some(document) = gate.take()
+            && initial
+        {
+            return Ok(document);
+        }
+        let config = self.config.clone();
+        tokio::task::spawn_blocking(move || {
+            let _gate = gate;
+            read_document(&config)
+        })
+        .await
+        .map_err(|error| join_error(&error))?
+    }
 }
 
 #[async_trait]
@@ -76,15 +113,12 @@ impl SettingsProvider for LocalProvider {
         true
     }
 
+    async fn initial_document(&self) -> Result<SettingsDocument> {
+        self.read(true).await
+    }
+
     async fn load(&self) -> Result<SettingsDocument> {
-        let config = self.config.clone();
-        let gate = self.gate.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || {
-            let _gate = gate;
-            read_document(&config)
-        })
-        .await
-        .map_err(|error| join_error(&error))?
+        self.read(false).await
     }
 
     async fn compare_and_set(
@@ -101,9 +135,9 @@ impl SettingsProvider for LocalProvider {
         let namespace = namespace.to_owned();
         let expected = expected.cloned();
         let replacement = replacement.cloned();
-        let gate = self.gate.clone().lock_owned().await;
+        let mut gate = self.gate.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
-            let _gate = gate;
+            gate.take();
             let _lock = acquire_lock(&config.path)?;
             let mut document = read_document(&config)?;
             if document.get(&namespace) != expected.as_ref() {
@@ -148,14 +182,8 @@ impl PluginFactory for LocalSettingsFactory {
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        require_native_platform().map_err(|error| MetaError::Activation(error.to_string()))?;
         let config = plan.take_state::<LocalSettingsConfig>()?;
-        let provider = LocalProvider {
-            config,
-            gate: Arc::default(),
-        };
-        provider
-            .load()
+        let provider = LocalProvider::open(config)
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         let provider: Arc<dyn SettingsProvider> = Arc::new(provider);
@@ -175,7 +203,7 @@ impl PluginFactory for LocalSettingsFactory {
 }
 
 fn read_document(config: &LocalSettingsConfig) -> Result<SettingsDocument> {
-    config.validate()?;
+    require_native_platform()?;
     let bytes = match read_file_bounded(&config.path, config.maximum_document_bytes) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -188,12 +216,7 @@ fn read_document(config: &LocalSettingsConfig) -> Result<SettingsDocument> {
     };
     let document: SettingsDocument = serde_json::from_slice(&bytes)
         .map_err(|error| SettingsError::Corrupt(error.to_string()))?;
-    for (namespace, section) in &document {
-        validate_namespace(namespace)
-            .map_err(|_| SettingsError::Corrupt("invalid namespace".into()))?;
-        validate_section(section)
-            .map_err(|_| SettingsError::Corrupt("invalid namespace section".into()))?;
-    }
+    validate_document(&document)?;
     Ok(document)
 }
 
@@ -235,7 +258,7 @@ fn read_file_bounded(path: &Path, maximum_bytes: usize) -> std::io::Result<Vec<u
             format!("document exceeds {maximum_bytes} bytes"),
         ));
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).expect("bounded file size"));
     file.take(maximum_bytes as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > maximum_bytes {
@@ -248,7 +271,7 @@ fn read_file_bounded(path: &Path, maximum_bytes: usize) -> std::io::Result<Vec<u
 }
 
 fn write_document(config: &LocalSettingsConfig, document: &SettingsDocument) -> Result<()> {
-    config.validate()?;
+    require_native_platform()?;
     let mut output = DocumentBuffer {
         bytes: Vec::new(),
         maximum: config.maximum_document_bytes,
@@ -617,6 +640,57 @@ mod unsupported_platform_tests {
         assert_eq!(fs::read(path).unwrap(), b"retained");
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
         assert!(!root.path().join("missing").exists());
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod document_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn first_registry_takes_the_admitted_document_once_and_loads_never_replay_it() {
+        for load_first in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let path = home.path().join("settings.json");
+            std::fs::write(&path, br#"{"test":1}"#).unwrap();
+            let provider = LocalProvider::open(LocalSettingsConfig {
+                path: path.clone(),
+                maximum_document_bytes: 128,
+            })
+            .await
+            .unwrap();
+            std::fs::write(&path, br#"{"test":2}"#).unwrap();
+            if load_first {
+                assert_eq!(provider.load().await.unwrap()["test"], json!(2));
+            } else {
+                assert_eq!(provider.initial_document().await.unwrap()["test"], json!(1));
+            }
+            assert_eq!(provider.initial_document().await.unwrap()["test"], json!(2));
+            std::fs::write(&path, b"invalid").unwrap();
+            assert!(matches!(
+                provider.load().await,
+                Err(SettingsError::Corrupt(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_rejects_invalid_keys_and_oversized_raw_sections() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        for raw in [
+            json!({"bad key":1}),
+            json!({"test": "x".repeat(rsi_settings_protocol::MAXIMUM_SETTINGS_SECTION_BYTES)}),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+            let result = LocalProvider::open(LocalSettingsConfig {
+                path: path.clone(),
+                maximum_document_bytes: DEFAULT_MAXIMUM_DOCUMENT_BYTES,
+            })
+            .await;
+            assert!(matches!(result, Err(SettingsError::Corrupt(_))));
+        }
     }
 }
 

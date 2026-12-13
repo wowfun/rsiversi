@@ -10,6 +10,14 @@ its original registration identity: retirement makes it stale even if a new
 owner registers the same name. Reads and CAS writes share the owner's validator
 and last committed value.
 
+Providers validate raw namespace keys and encoded section limits when
+admitting a document. A provider which opens its document on activation
+can transfer that validated value once to the first registry through
+`initial_document`. Other providers load on demand. Further registry
+activations, explicit loads, conflict retries and recovery read current
+state. A provider write or explicit load retires an unused initial value.
+The registry owns namespace-specific validation of resolved values.
+
 Provider CAS acknowledges that the exact proposed section was persisted.
 Removing the section and storing a JSON null are distinct operations.
 

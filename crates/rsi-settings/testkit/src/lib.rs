@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{
     Result, SettingsDocument, SettingsError, SettingsProvider, SettingsProviderContract,
+    validate_document, validate_namespace, validate_section,
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -37,6 +38,10 @@ impl SettingsProvider for MemoryProvider {
         expected: Option<&Value>,
         replacement: Option<&Value>,
     ) -> Result<()> {
+        validate_namespace(namespace)?;
+        if let Some(value) = replacement {
+            validate_section(value)?;
+        }
         let mut document = self
             .document
             .lock()
@@ -85,6 +90,7 @@ impl PluginFactory for MemorySettingsProviderFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+        validate_document(&self.initial).map_err(|e| MetaError::Activation(e.to_string()))?;
         let provider: Arc<dyn SettingsProvider> = Arc::new(MemoryProvider {
             document: Mutex::new(self.initial.clone()),
         });

@@ -1,7 +1,8 @@
 # rsi-settings
 
-This ordinary plugin owns the active Settings namespace registry. It loads one
-complete raw provider document before publication, validates every namespace
+This ordinary plugin owns the active Settings namespace registry. It accepts one
+[provider-validated document](../protocol/README.md) before publication,
+validates every namespace
 at registration, and resolves objects recursively in `defaults -> base -> user`
 order while arrays and scalar values replace as complete values.
 For field assignments, the section byte limit applies to the resolved value.

@@ -109,9 +109,6 @@ async fn reconcile(
         .map_err(|_| SettingsError::RecoveryRequired(namespace.into()))?
         .map_err(|_| SettingsError::RecoveryRequired(namespace.into()))?
         .remove(namespace);
-    if let Some(raw) = &observed {
-        validate_section(raw).map_err(|_| SettingsError::RecoveryRequired(namespace.into()))?;
-    }
     let resolved = resolve(&pending.spec, observed.as_ref())
         .map_err(|_| SettingsError::RecoveryRequired(namespace.into()))?;
     let removed = {
@@ -890,14 +887,9 @@ impl PluginFactory for SettingsFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let provider = plan.local::<SettingsProviderContract>()?;
         let raw = provider
-            .load()
+            .initial_document()
             .await
             .map_err(|error| MetaError::Activation(error.to_string()))?;
-        for (namespace, section) in &raw {
-            validate_namespace(namespace)
-                .and_then(|()| validate_section(section).map(|_| ()))
-                .map_err(|error| MetaError::Activation(error.to_string()))?;
-        }
         let settings = Arc::new(Service {
             provider,
             state: Arc::new(ServiceState {

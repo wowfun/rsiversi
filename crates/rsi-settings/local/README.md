@@ -1,5 +1,11 @@
 # rsi-settings-local
 
+Activation opens the configured document and rejects malformed, oversized
+and non-regular inputs before publishing the provider. The first registry
+can take that value once. The [provider contract](../protocol/README.md)
+governs its lifetime. External changes after activation remain subject to
+the file comparison on every write.
+
 Loads and writes share a gate owned by the blocking filesystem worker, so a
 dropped waiter cannot let a read overtake its write. Failures before publication
 are definite I/O failures; failures after rename or a dispatched write worker

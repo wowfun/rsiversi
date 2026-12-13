@@ -118,6 +118,10 @@ async fn nested_settings_writes_preserve_existing_permissions_and_reopen() {
         .await
         .unwrap();
     assert_eq!(
+        settings.initial_document().await.unwrap().get("fixture"),
+        Some(&json!(2))
+    );
+    assert_eq!(
         settings.load().await.unwrap().get("fixture"),
         Some(&json!(2))
     );

@@ -84,7 +84,11 @@ pub type Result<T> = std::result::Result<T, SettingsError>;
 pub trait SettingsProvider: fmt::Debug + Send + Sync + 'static {
     /// Whether this provider accepts writes.
     fn writable(&self) -> bool;
-    /// Loads and validates the complete raw document.
+    /// Transfers the provider's validated activation document once, or loads current state.
+    async fn initial_document(&self) -> Result<SettingsDocument> {
+        self.load().await
+    }
+    /// Loads and validates the complete current document, retiring any unused activation value.
     async fn load(&self) -> Result<SettingsDocument>;
     /// Atomically compares and replaces one raw namespace section.
     /// Success acknowledges the exact replacement, including removal.
@@ -361,6 +365,17 @@ pub struct SettingsContract;
 impl LocalContract for SettingsContract {
     const KEY: &'static str = "rsi.settings";
     type Service = dyn Settings;
+}
+
+/// Admits raw namespace keys and encoded section bounds at a provider boundary.
+pub fn validate_document(document: &SettingsDocument) -> Result<()> {
+    for (namespace, section) in document {
+        validate_namespace(namespace)
+            .map_err(|_| SettingsError::Corrupt("invalid namespace".into()))?;
+        validate_section(section)
+            .map_err(|_| SettingsError::Corrupt("invalid namespace section".into()))?;
+    }
+    Ok(())
 }
 
 /// Validates one exact Settings namespace.
