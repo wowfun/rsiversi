@@ -51,14 +51,14 @@ impl Worker {
         native::private_directory(&directory)?;
         #[cfg(windows)]
         let namespace = directory.pin_namespace()?;
-        let lease = match native::create_file(&directory, Path::new(".writer")) {
-            Ok(file) => file,
+        let (lease, length) = match native::create_file(&directory, Path::new(".writer")) {
+            Ok(file) => (file, 0),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 native::open_file(&directory, Path::new(".writer"))?
             }
             Err(error) => return Err(error),
         };
-        if lease.metadata()?.len() != 0 {
+        if length != 0 {
             return Err(io::Error::other("spill lease must be empty"));
         }
         lease
@@ -326,8 +326,7 @@ impl Worker {
             return Err(io::Error::other("scope is fenced"));
         }
         let directory = self.capture_directory(locator.scope_name(), false)?;
-        let mut file = native::open_file(&directory, &complete(&locator))?;
-        let total_bytes = file.metadata()?.len();
+        let (mut file, total_bytes) = native::open_file(&directory, &complete(&locator))?;
         if total_bytes > MAXIMUM_SPILL_BYTES {
             return Err(io::Error::other("oversized spill object"));
         }
@@ -339,7 +338,9 @@ impl Worker {
         }
         let length = usize::try_from((total_bytes - offset).min(limit as u64))
             .expect("read length is bounded by the usize limit");
-        file.seek(io::SeekFrom::Start(offset))?;
+        if offset != 0 && length != 0 {
+            file.seek(io::SeekFrom::Start(offset))?;
+        }
         let mut bytes = vec![0; length];
         file.read_exact(&mut bytes)?;
         Ok(SpillPage {

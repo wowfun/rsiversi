@@ -113,7 +113,7 @@ impl Scope {
         } else {
             cutoff.is_some_and(|cutoff| {
                 native::open_file(&self.directory, Path::new(name))
-                    .and_then(|file| file.metadata()?.modified())
+                    .and_then(|(file, _)| file.metadata()?.modified())
                     .is_ok_and(|modified| modified < cutoff)
             })
         };

@@ -46,6 +46,40 @@ fn shutdown_unlocks_even_while_a_duplicate_descriptor_is_retained() {
 }
 
 #[test]
+fn reads_use_the_open_files_length_and_reject_an_extra_link() {
+    let root = tempfile::tempdir().unwrap();
+    let mut worker = worker(root.path());
+    let scope = SpillScope::new("session", "pages");
+    let locator = Arc::new(SpillLocator::new(&scope, [17; 16]));
+    worker
+        .begin(
+            locator.clone(),
+            Arc::new(Mutex::new(CaptureStatus::Pending)),
+        )
+        .unwrap();
+    worker.write(&locator, b"page");
+    worker.finish(&locator);
+    let read = |offset| worker.read((*locator).clone(), offset, 8);
+    let tail = read(2).unwrap();
+    assert_eq!(&tail.bytes[..], b"ge");
+    assert_eq!((tail.total_bytes, tail.next_offset), (4, 4));
+    let end = read(4).unwrap();
+    assert!(end.bytes.is_empty());
+    assert_eq!(end.next_offset, 4);
+    assert!(read(5).is_err());
+    let path = worker
+        .config
+        .directory
+        .join(scope.as_str())
+        .join(complete(&locator));
+    let alias = root.path().join("alias");
+    std::fs::hard_link(&path, &alias).unwrap();
+    assert!(read(0).is_err());
+    std::fs::remove_file(alias).unwrap();
+    assert_eq!(&read(0).unwrap().bytes[..], b"page");
+}
+
+#[test]
 fn empty_capture_does_not_materialize_a_scope_or_publish_an_object() {
     let root = tempfile::tempdir().unwrap();
     let mut worker = worker(root.path());

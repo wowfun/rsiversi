@@ -7,6 +7,9 @@ The local [Spill](../README.md) provider uses an explicitly selected private
 directory. One worker holds its writer lease until every admitted filesystem
 operation settles. Generated scope directories contain exclusive `.part` files
 until successful publication as `.log`; readers never open partial files.
+Opening an existing object checks that the retained file is private and has
+a single link. Page and lease lengths come from that same check. Offset at
+EOF returns an empty final page. Offsets past EOF fail.
 
 An 8 MiB semaphore accounts queued and in-flight chunks. Process writers use
 nonblocking admission, while already retained text can await that same bound.

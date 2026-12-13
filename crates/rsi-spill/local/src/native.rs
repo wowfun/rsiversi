@@ -41,19 +41,14 @@ pub(super) fn scope_directory(
     Ok(directory)
 }
 
-pub(super) fn open_file(directory: &Directory, name: &Path) -> io::Result<File> {
-    #[cfg(unix)]
-    let file = rsi_files_native_fs::open_relative_file_no_follow(directory, name)?;
-    #[cfg(windows)]
-    let file = rsi_files_native_fs::open_relative_private_file_no_follow(directory, name)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(io::Error::other("spill object is not a regular file"));
-    }
+pub(super) fn open_file(directory: &Directory, name: &Path) -> io::Result<(File, u64)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        if metadata.uid() != rustix::process::geteuid().as_raw()
+        let file = rsi_files_native_fs::open_relative_file_no_follow(directory, name)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file()
+            || metadata.uid() != rustix::process::geteuid().as_raw()
             || metadata.mode() & 0o077 != 0
             || metadata.nlink() != 1
         {
@@ -61,12 +56,17 @@ pub(super) fn open_file(directory: &Directory, name: &Path) -> io::Result<File> 
                 "spill object is not a private single-link file",
             ));
         }
+        Ok((file, metadata.len()))
     }
     #[cfg(windows)]
-    if rsi_files_native_fs::file_version(&file)?.link_count != 1 {
-        return Err(io::Error::other("spill object is not a single-link file"));
+    {
+        let file = rsi_files_native_fs::open_relative_private_file_no_follow(directory, name)?;
+        let (length, links) = rsi_files_native_fs::file_length_and_links(&file)?;
+        if links != 1 {
+            return Err(io::Error::other("spill object is not a single-link file"));
+        }
+        Ok((file, length))
     }
-    Ok(file)
 }
 
 pub(super) fn create_file(directory: &Directory, name: &Path) -> io::Result<File> {
