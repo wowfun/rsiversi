@@ -495,6 +495,14 @@ try:
     chord('\ue009', ',')
     element('[data-settings-tab="models"]')
     element('#rsi-theme-system:enabled')
+    if args.presentation:
+        until(lambda: script('''
+            const action = document.querySelector('[data-action="open-settings-file"]')
+            if (!action?.getClientRects().length || action.ariaDisabled === 'true') return false
+            action.focus()
+            return action === document.activeElement && action.textContent.trim().length > 0
+        '''))
+        screenshot('settings-document.png')
     def font_sizes():
         return script("return ['--rsi-font-size','--rsi-code-font-size','--rsi-terminal-font-size'].map(key => getComputedStyle(document.documentElement).getPropertyValue(key).trim())")
     for keys, expected in [

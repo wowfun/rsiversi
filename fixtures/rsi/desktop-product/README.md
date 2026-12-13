@@ -260,6 +260,11 @@ Xvfb display. The Windows driver targets only the launched Desktop process's
 named dialog, verifies the destination in its file name control before
 confirming and writes into the new fixture report directory.
 
+WebKitGTK `--presentation` and WebView2 `--sandbox-slice` check the local
+configuration file button in General settings. The handlers capture the
+focused button without asking the operating system to open an editor.
+An SSH launch cannot use this local action.
+
 On Windows `--sandbox-slice` exercises workspace plugin isolation, live
 theme changes in the open file preview and native folder selection. Only `--clipboard` additionally replaces the Windows
 clipboard with a test bitmap and verifies the returned PNG. Use this option
@@ -278,7 +283,8 @@ retains full provider requests.
 
 `--presentation` changes the Profile theme and conversation font size through
 Settings in WebKitGTK. It checks the rendered transcript size, resolved color
-scheme, composer text contrast and keyboard focus after dismissal. It measures
+scheme, input text contrast against the painted composer card and keyboard
+focus after dismissal. It measures
 placeholder contrast in the captured text area using GdkPixbuf (Python GI)
 after two animation frames. WebKit can report the input's own color for
 `::placeholder`.

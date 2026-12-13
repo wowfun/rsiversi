@@ -508,7 +508,7 @@ async function verifySession(page) {
         throw new Error(`Unexpected lazy preview content: ${JSON.stringify(previewText)}`);
       }
       const preview = await page.locator('.rsi-file-preview iframe').elementHandle();
-      const colors = await checkPreviewThemes(page, reportDir);
+      const colors = await checkPreviewThemes(page, reportDir, !process.env.SSH_CONNECTION && !process.env.SSH_TTY);
       const previewReport = await (await preview.contentFrame()).evaluate(probe, helloProbe);
       if (!previewReport.refused || previewReport.raw.hello === 'accepted') {
         throw new Error('Lazy preview iframe exposed native bridge');

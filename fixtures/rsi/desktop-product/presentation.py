@@ -69,7 +69,7 @@ def verify(script, click, enter, chord, until, screenshot, report, system_theme)
             return {
                 scheme: getComputedStyle(document.documentElement).colorScheme,
                 textSize: getComputedStyle(document.querySelector('.rsi-entry-body')).fontSize,
-                colors: [rgb(getComputedStyle(input).color), rgb(getComputedStyle(composer).backgroundColor)],
+                colors: [rgb(getComputedStyle(input).color), rgb(getComputedStyle(composer, '::before').backgroundColor)],
                 input: ['x','y','width','height'].map(key => Math.round(rect[key] * devicePixelRatio)),
                 focus: document.activeElement?.dataset.action
             };
