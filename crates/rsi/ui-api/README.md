@@ -7,9 +7,12 @@ Each binding owns a real Meta target and its domain dependencies. Its owner
 retires synchronously and joins admitted actions before closing those dependencies.
 The generic adapter imports no Session or application implementation.
 
-Catalog binding is temporary and returns logical bundle/surface names in pages
-of at most 64 entries. Continuation uses logical names and grants no authority. Observe
-binds fresh targets and multiplexes up to 16 presentations in one subscription
+The binder authorizes catalog reads for the requested origin and scope. A
+catalog read runs inside the registry's read invocation. Its cancellation on
+retirement, credential revocation or caller drop also ends the lookup. The
+lookup releases its temporary access without creating a target. The registry returns logical bundle/surface names
+in pages of at most 64 entries. Continuations carry no authority. Observe
+independently authorizes and binds fresh targets and multiplexes up to 16 presentations in one subscription
 per authenticated origin and application nonce. There are at most 16 such
 applications per adapter, also subject to registry and UI admission. A nonce
 is a lifetime/replay fence, not an authentication credential. Disconnect,

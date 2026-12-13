@@ -24,7 +24,7 @@ impl UiClient {
             .encode(request, spec.maximum_request_bytes)?;
         self.0.call(&spec, input).await
     }
-    /// Reads a bounded logical declaration page without retaining its temporary target.
+    /// Reads a bounded logical declaration page without creating a live target.
     pub async fn catalog(&self, request: &CatalogRequest) -> Result<CatalogPage> {
         if request.maximum == 0 || request.maximum > 64 {
             return Err(ApiError::Capacity);
@@ -40,24 +40,22 @@ impl UiClient {
         if page.entries.len() > request.maximum {
             return Err(malformed());
         }
-        let mut previous = request.after.clone();
+        let mut previous = request
+            .after
+            .as_ref()
+            .map(|key| (&key.bundle, &key.surface));
         for entry in &page.entries {
             crate::state::name(&entry.bundle)?;
             crate::state::name(&entry.surface)?;
-            let cursor = crate::CatalogCursor {
-                bundle: entry.bundle.clone(),
-                surface: entry.surface.clone(),
-            };
-            if entry.title.len() > 256
-                || previous
-                    .as_ref()
-                    .is_some_and(|previous| previous >= &cursor)
-            {
+            let cursor = (&entry.bundle, &entry.surface);
+            if entry.title.len() > 256 || previous.is_some_and(|last| last >= cursor) {
                 return Err(malformed());
             }
             previous = Some(cursor);
         }
-        if page.next.is_some() && (page.entries.is_empty() || page.next != previous) {
+        if let Some(key) = &page.next
+            && (page.entries.is_empty() || Some((&key.bundle, &key.surface)) != previous)
+        {
             return Err(malformed());
         }
         Ok(page)

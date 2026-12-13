@@ -163,6 +163,35 @@ pub struct BoundView {
     /// Exact action references for the view's buttons.
     pub actions: BTreeMap<String, UiReference>,
 }
+/// Safe catalog entry without an ephemeral target address.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogEntry {
+    /// Declared contribution name.
+    pub bundle: String,
+    /// Bundle-local surface name.
+    pub surface: String,
+    /// Human-readable label.
+    pub title: String,
+}
+/// Logical continuation key; never a retained target or an authorization token.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogCursor {
+    /// Stable declared contribution name.
+    pub bundle: String,
+    /// Stable surface name within that contribution.
+    pub surface: String,
+}
+/// A declaration page; opening an observer always binds a fresh target.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogPage {
+    /// At most the requested number of logical surfaces.
+    pub entries: Vec<CatalogEntry>,
+    /// Continue after this logical key when more declarations are available.
+    pub next: Option<CatalogCursor>,
+}
 /// Menu entry over a concrete target and contribution generation.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

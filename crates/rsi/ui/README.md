@@ -14,6 +14,13 @@ renderers. Each surface and renderer chooses application or surface targets.
 Callbacks run outside registry locks. Renderers borrow bounded presentation
 input; neither the registry nor its views retain Facts or observation leases.
 
+A catalog exposes live declarations for an authorized target kind. Pages use
+logical names in lexical order, independently of the declaration order of a
+bound menu. Opening a named surface resolves just that bundle and surface on
+the actual live target and captures its owners in the same registry lookup.
+A liveness check reads the current registration and target without admitting
+an operation or retaining either owner. Dispatch performs its own admission.
+
 A block renderer may opt into an inline presentation by returning a bounded
 `SurfaceRenderer` bound to that borrowed block's exact source identities.
 `present_inline` gives it the same presentation epoch, snapshot/action/source

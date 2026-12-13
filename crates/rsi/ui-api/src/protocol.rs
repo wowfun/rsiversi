@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Full model plus bounded transport envelope.
 pub const MAXIMUM_ITEM_BYTES: usize = rsi_ui::MAXIMUM_VIEW_BYTES + 4096;
-pub use rsi_ui::ExportScope;
+pub use rsi_ui::{CatalogCursor, CatalogEntry, CatalogPage, ExportScope};
 /// A stable selection; the server creates fresh generation-bound references.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,27 +19,7 @@ pub struct Selection {
     /// Bundle-local surface name.
     pub surface: String,
 }
-/// Safe catalog entry without an ephemeral target address.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CatalogEntry {
-    /// Declared contribution name.
-    pub bundle: String,
-    /// Bundle-local surface name.
-    pub surface: String,
-    /// Human-readable label.
-    pub title: String,
-}
-/// Logical continuation key; never a retained target or an authorization token.
-#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CatalogCursor {
-    /// Stable declared contribution name.
-    pub bundle: String,
-    /// Stable surface name within that contribution.
-    pub surface: String,
-}
-/// Bounded declaration page over a temporary authorized binding.
+/// Request for a page of declarations in an authorized scope.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogRequest {
@@ -49,15 +29,6 @@ pub struct CatalogRequest {
     pub after: Option<CatalogCursor>,
     /// Number of entries, in 1..=64.
     pub maximum: usize,
-}
-/// A declaration page; opening an observer always binds a fresh target.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CatalogPage {
-    /// At most the requested number of logical surfaces.
-    pub entries: Vec<CatalogEntry>,
-    /// Continue after this logical key when more declarations are available.
-    pub next: Option<CatalogCursor>,
 }
 /// One multiplexed observer for this exact application lifetime.
 #[derive(Clone, Debug, Serialize, Deserialize)]

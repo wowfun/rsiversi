@@ -1,7 +1,8 @@
 use crate::{
-    ActionInput, ActionTarget, BlockInput, BoundView, Contributions, MAXIMUM_ACTIONS,
-    MAXIMUM_BUNDLES, MAXIMUM_CONTRIBUTIONS, MAXIMUM_TARGETS, MAXIMUM_VIEW_BYTES, Result,
-    SurfaceDescriptor, TargetKind, UiElement, UiError, UiReference, UiView,
+    ActionInput, ActionTarget, BlockInput, BoundView, CatalogCursor, CatalogEntry, CatalogPage,
+    Contributions, MAXIMUM_ACTIONS, MAXIMUM_BUNDLES, MAXIMUM_CONTRIBUTIONS, MAXIMUM_TARGETS,
+    MAXIMUM_VIEW_BYTES, Result, SurfaceDescriptor, TargetKind, UiElement, UiError, UiReference,
+    UiView,
 };
 use futures_util::future::BoxFuture;
 use rsi_meta::{
@@ -67,6 +68,19 @@ struct Entry {
     position: RegistrationPosition,
     value: Contributions,
     owner: Arc<Owner>,
+}
+impl Entry {
+    fn surface(&self, kind: TargetKind, name: &str) -> Result<&Arc<dyn crate::SurfaceRenderer>> {
+        self.value
+            .surfaces
+            .iter()
+            .find(|surface| surface.target == kind && surface.name == name)
+            .map(|surface| &surface.renderer)
+            .ok_or(UiError::Retired)
+    }
+    fn is_admitting(&self) -> bool {
+        self.position.is_admitting() && !self.owner.stop.is_cancelled()
+    }
 }
 #[derive(Debug)]
 struct Target {
@@ -337,13 +351,13 @@ impl Ui {
             },
         ))
     }
-    fn target(&self, state: &State, handle: &UiTarget) -> Result<Arc<Target>> {
+    fn target<'a>(&self, state: &'a State, handle: &UiTarget) -> Result<&'a Arc<Target>> {
         if !std::ptr::eq(handle.ui.as_ptr(), self) {
             return Err(UiError::Retired);
         }
         self.target_id(state, &handle.id)
     }
-    fn target_id(&self, state: &State, id: &str) -> Result<Arc<Target>> {
+    fn target_id<'a>(&self, state: &'a State, id: &str) -> Result<&'a Arc<Target>> {
         if self.owner.stop.is_cancelled() {
             return Err(UiError::Retired);
         }
@@ -351,7 +365,6 @@ impl Ui {
             .targets
             .get(id)
             .filter(|target| target.position.is_admitting() && !target.owner.stop.is_cancelled())
-            .cloned()
             .ok_or(UiError::Retired)
     }
     fn reference(&self, target: &str, contribution: &str, name: &str) -> UiReference {
@@ -366,7 +379,7 @@ impl Ui {
         let entries: Vec<_> = state
             .entries
             .iter()
-            .filter(|(_, entry)| entry.position.is_admitting() && !entry.owner.stop.is_cancelled())
+            .filter(|(_, entry)| entry.is_admitting())
             .map(|(id, entry)| (id.clone(), entry.clone()))
             .collect();
         let positions: Vec<_> = entries
@@ -381,6 +394,81 @@ impl Ui {
                 .then_with(|| left.value.name.cmp(&right.value.name))
         });
         Ok(ranked.into_iter().map(|(entry, _)| entry).collect())
+    }
+    /// Pages live declarations by logical name without assigning a target or a generation.
+    ///
+    /// # Panics
+    /// Panics if an earlier panic poisoned registry state.
+    pub fn catalog(
+        &self,
+        kind: TargetKind,
+        after: Option<&CatalogCursor>,
+        maximum: usize,
+    ) -> Result<CatalogPage> {
+        let state = self.state.lock().expect("UI state poisoned");
+        if self.owner.stop.is_cancelled() {
+            return Err(UiError::Retired);
+        }
+        let mut declarations = Vec::new();
+        for entry in state.entries.values().filter(|entry| entry.is_admitting()) {
+            let bundle = &entry.value.name;
+            for surface in &entry.value.surfaces {
+                if surface.target == kind
+                    && after.is_none_or(|cursor| {
+                        (bundle, &surface.name) > (&cursor.bundle, &cursor.surface)
+                    })
+                {
+                    declarations.push((bundle, &surface.name, &surface.title));
+                }
+            }
+        }
+        declarations.sort_unstable_by_key(|&(bundle, surface, _)| (bundle, surface));
+        let more = declarations.len() > maximum;
+        let entries: Vec<_> = declarations
+            .into_iter()
+            .take(maximum)
+            .map(|(bundle, surface, title)| CatalogEntry {
+                bundle: bundle.clone(),
+                surface: surface.clone(),
+                title: title.clone(),
+            })
+            .collect();
+        let next = if more {
+            entries.last().map(|entry| CatalogCursor {
+                bundle: entry.bundle.clone(),
+                surface: entry.surface.clone(),
+            })
+        } else {
+            None
+        };
+        Ok(CatalogPage { entries, next })
+    }
+    /// Presents one declared surface on this exact live target.
+    ///
+    /// # Panics
+    /// Panics if an earlier panic poisoned registry state.
+    pub fn present_named(
+        self: &Arc<Self>,
+        handle: &UiTarget,
+        bundle: &str,
+        name: &str,
+    ) -> Result<PresentationLease> {
+        let (reference, capture, renderer) = {
+            let state = self.state.lock().expect("UI state poisoned");
+            let target = self.target(&state, handle)?;
+            let (id, entry) = state
+                .entries
+                .iter()
+                .find(|(_, entry)| entry.value.name == bundle && entry.is_admitting())
+                .ok_or(UiError::Retired)?;
+            let renderer = entry.surface(target.kind, name)?.clone();
+            (
+                self.reference(&handle.id, id, name),
+                self.admit(entry, target)?,
+                renderer,
+            )
+        };
+        self.present_captured(reference, capture, renderer)
     }
     /// Captures declaration-ordered menu entries for one actual live target.
     ///
@@ -408,8 +496,12 @@ impl Ui {
     }
     /// Checks whether a displayed view still belongs to a live target and bundle.
     /// Adapters use this before publishing delayed results; action admission checks again.
+    ///
+    /// # Panics
+    /// Panics if an earlier panic poisoned registry state.
     pub fn is_current(&self, reference: &UiReference) -> bool {
-        self.capture(reference).is_ok()
+        let state = self.state.lock().expect("UI state poisoned");
+        self.resolve(&state, reference).is_ok()
     }
 
     /// Tests whether this reference belongs to the supplied exact live target.
@@ -426,8 +518,7 @@ impl Ui {
         let state = self.state.lock().expect("UI state poisoned");
         self.target(&state, handle).is_ok()
             && state.entries.values().any(|entry| {
-                entry.position.is_admitting()
-                    && !entry.owner.stop.is_cancelled()
+                entry.is_admitting()
                     && entry
                         .value
                         .renderers
@@ -436,28 +527,38 @@ impl Ui {
             })
     }
 
-    fn capture(&self, reference: &UiReference) -> Result<Capture> {
-        let state = self.state.lock().expect("UI state poisoned");
+    fn resolve<'a>(
+        &self,
+        state: &'a State,
+        reference: &UiReference,
+    ) -> Result<(&'a Arc<Entry>, &'a Arc<Target>)> {
         if reference.application != self.application
             || !rsi_ui_protocol::name_valid(&reference.name)
         {
             return Err(UiError::Retired);
         }
-        let target = self.target_id(&state, &reference.target)?;
+        let target = self.target_id(state, &reference.target)?;
         let entry = state
             .entries
             .get(&reference.contribution)
-            .filter(|entry| entry.position.is_admitting() && !entry.owner.stop.is_cancelled())
-            .cloned()
+            .filter(|entry| entry.is_admitting())
             .ok_or(UiError::Retired)?;
+        Ok((entry, target))
+    }
+    fn capture(&self, reference: &UiReference) -> Result<Capture> {
+        let state = self.state.lock().expect("UI state poisoned");
+        let (entry, target) = self.resolve(&state, reference)?;
+        self.admit(entry, target)
+    }
+    fn admit(&self, entry: &Arc<Entry>, target: &Arc<Target>) -> Result<Capture> {
         let tokens = (
             entry.owner.admit()?,
             target.owner.admit()?,
             self.owner.admit()?,
         );
         Ok(Capture {
-            entry,
-            target,
+            entry: entry.clone(),
+            target: target.clone(),
             _tokens: tokens,
         })
     }
@@ -465,7 +566,9 @@ impl Ui {
         view.validate()?;
         let mut actions = BTreeMap::new();
         for element in &view.elements {
-            if let UiElement::Button { action, .. } = element {
+            if let UiElement::Button { action, .. } = element
+                && !actions.contains_key(action)
+            {
                 if !capture.entry.value.actions.iter().any(|candidate| {
                     candidate.name == *action && candidate.target == capture.target.kind
                 }) {
@@ -490,12 +593,8 @@ impl Ui {
         let capture = self.capture(reference)?;
         let surface = capture
             .entry
-            .value
-            .surfaces
-            .iter()
-            .find(|surface| surface.name == reference.name && surface.target == capture.target.kind)
-            .ok_or(UiError::Retired)?;
-        let view = surface.renderer.render(&capture.target.context)?;
+            .surface(capture.target.kind, &reference.name)?;
+        let view = surface.render(&capture.target.context)?;
         self.bind(reference, &capture, view)
     }
     /// Returns the first matching renderer in current declaration order.
@@ -559,7 +658,7 @@ impl Ui {
                     continue;
                 };
                 if let Some(source) = renderer.renderer.inline(&capture.target.context, block)? {
-                    return self.present_captured(&reference, capture, source).map(Some);
+                    return self.present_captured(reference, capture, source).map(Some);
                 }
             }
         }

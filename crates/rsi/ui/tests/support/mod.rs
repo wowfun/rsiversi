@@ -288,10 +288,30 @@ pub async fn declaration_reorder_drives_surfaces_and_renderers_with_actual_targe
     assert_eq!(view.view.title, "a");
     assert!(matches!(&view.view.elements[0], UiElement::Text { text } if text == "right"));
     root.reorder_children(&[second, first]).unwrap();
-    assert_eq!(ui.surfaces(&left).unwrap()[0].title, "b");
+    let menu = ui.surfaces(&left).unwrap();
+    assert_eq!(menu[0].title, "b");
+    let named = ui.present_named(&left, "b", "panel").unwrap();
+    assert_eq!(named.identity().reference, menu[0].reference);
+    named.close().await.unwrap();
+    assert!(ui.present_named(&left, "b", "run").is_err());
+    assert!(
+        ui.catalog(TargetKind::Application, None, 1)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    let first_page = ui.catalog(TargetKind::Surface, None, 1).unwrap();
+    assert_eq!(first_page.entries[0].bundle, "a");
+    let next = ui
+        .catalog(TargetKind::Surface, Some(&first_page.next.unwrap()), 1)
+        .unwrap();
+    assert_eq!(next.entries[0].bundle, "b");
+    assert!(next.next.is_none());
     assert_eq!(ui.block(&left, &input).unwrap().unwrap().view.title, "b");
     assert!(runtime.shutdown().await.is_clean());
     assert!(ui.surfaces(&left).is_err());
+    assert!(ui.present_named(&left, "b", "panel").is_err());
+    assert!(ui.catalog(TargetKind::Surface, None, 1).is_err());
 }
 pub async fn dropped_waiter_and_contribution_retirement_drain_admitted_mutation_once(
     execution: rsi_meta::Execution,

@@ -88,7 +88,9 @@ API origin, following the Session API's existing deployment-wide attachment
 policy. It never accepts a raw Context, Local key, filesystem path or caller
 origin in the scope. Revoked origins are rejected before creating a target.
 
-Each export is a real child `ScopedProfile` with isolated controller, observation
+A catalog read checks attachment to the requested Session under the same origin
+and releases the handle immediately. It opens no controller or subscriptions.
+Each actual observation is a real child `ScopedProfile` with isolated controller, observation
 sink and target slots. It retains the ordinary Session controller and its domain
 facets; observation delivery invalidates only this binding's target through a
 private weak registration lease, attached after target activation. Before that

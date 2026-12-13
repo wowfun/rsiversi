@@ -95,18 +95,7 @@ impl ApiHandler for Handler {
         let mut capacity = output.into_finite()?;
         match self.name {
             "catalog" => {
-                let scope = decode(&input)?;
-                let state = self.state.clone();
-                let token = state.tasks.token();
-                let stop = state.stop.child_token();
-                let _cancel = stop.clone().drop_guard();
-                let task = self.state.execution.spawn(async move {
-                    let _token = token;
-                    state.catalog(context, scope, stop).await
-                });
-                let entries = task
-                    .await
-                    .map_err(|_| ApiError::Backend("UI catalog task failed".into()))??;
+                let entries = self.state.catalog(context, decode(&input)?).await?;
                 reply(capacity, &entries)
             }
             "invoke" => {

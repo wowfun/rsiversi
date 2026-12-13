@@ -202,22 +202,35 @@ pub struct Binder {
     pub bound: AtomicUsize,
     pub fail_close: Arc<AtomicBool>,
     pub origins: Mutex<Vec<CallOrigin>>,
+    pub lookup: Semaphore,
 }
 #[async_trait]
 impl UiTargetBinder for Binder {
+    async fn catalog(
+        &self,
+        origin: CallOrigin,
+        requested: ExportScope,
+    ) -> Result<(Arc<Ui>, TargetKind)> {
+        if requested.kind != "fixture" || requested.key != "allowed" {
+            return Err(ApiError::Unauthorized);
+        }
+        self.origins.lock().unwrap().push(origin);
+        let _lookup = self.lookup.acquire().await.unwrap();
+        Ok((
+            self.root.lookup_local::<UiContract>().unwrap(),
+            TargetKind::Surface,
+        ))
+    }
     async fn bind(
         &self,
         origin: CallOrigin,
         requested: ExportScope,
         stop: CancellationToken,
     ) -> Result<UiBinding> {
-        if requested.kind != "fixture" || requested.key != "allowed" {
-            return Err(ApiError::Unauthorized);
-        }
         if stop.is_cancelled() {
             return Err(ApiError::ShuttingDown);
         }
-        self.origins.lock().unwrap().push(origin);
+        let (ui, _) = self.catalog(origin, requested).await?;
         let (context, _) = self
             .root
             .clone()
@@ -234,7 +247,7 @@ impl UiTargetBinder for Binder {
             .unwrap();
         self.bound.fetch_add(1, Ordering::SeqCst);
         Ok(UiBinding::new(
-            self.root.lookup_local::<UiContract>().unwrap(),
+            ui,
             target,
             Arc::new(BindingOwner {
                 scope,
@@ -289,6 +302,7 @@ impl Fixture {
             bound: AtomicUsize::new(0),
             fail_close: Arc::new(AtomicBool::new(false)),
             origins: Mutex::new(Vec::new()),
+            lookup: Semaphore::new(1),
         });
         let registry = ApiRegistry::new(runtime.execution().clone());
         let api = UiApi::register(&registry, runtime.execution().clone(), binder.clone()).unwrap();

@@ -547,13 +547,16 @@ impl Ui {
     /// Starts one coalesced asynchronous materializer under its actual Meta owners.
     pub fn present(self: &Arc<Self>, reference: &UiReference) -> Result<PresentationLease> {
         let capture = self.capture(reference)?;
-        let renderer = surface(&capture, reference)?;
-        self.present_captured(reference, capture, renderer)
+        let renderer = capture
+            .entry
+            .surface(capture.target.kind, &reference.name)?
+            .clone();
+        self.present_captured(reference.clone(), capture, renderer)
     }
 
     pub(super) fn present_captured(
         self: &Arc<Self>,
-        reference: &UiReference,
+        reference: UiReference,
         capture: Capture,
         renderer: Arc<dyn crate::SurfaceRenderer>,
     ) -> Result<PresentationLease> {
@@ -567,7 +570,7 @@ impl Ui {
         let state = Arc::new(Presentation {
             renderer: Arc::downgrade(&renderer),
             identity: PresentationIdentity {
-                reference: reference.clone(),
+                reference,
                 epoch: crate::fresh_identity("presentation").map_err(UiError::Action)?,
             },
             current: Mutex::new(Publication {
@@ -754,16 +757,6 @@ fn action_target(capture: &Capture, state: &Presentation) -> crate::ActionTarget
         presentation_stop: state.stop.clone(),
         presentation: Some(state.identity.clone()),
     }
-}
-fn surface(capture: &Capture, reference: &UiReference) -> Result<Arc<dyn crate::SurfaceRenderer>> {
-    capture
-        .entry
-        .value
-        .surfaces
-        .iter()
-        .find(|surface| surface.name == reference.name && surface.target == capture.target.kind)
-        .map(|surface| surface.renderer.clone())
-        .ok_or(UiError::Retired)
 }
 fn validate_model(capture: &Capture, model: &UiModel) -> Result<()> {
     for action in &model.actions {

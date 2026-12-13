@@ -565,14 +565,36 @@ async fn dropped_ui_binding_releases_profile(
     let binder = host
         .lookup_local::<rsi_ui_api::UiTargetBinderContract>()
         .unwrap();
+    let scope = rsi_ui_api::ExportScope {
+        kind: "session".into(),
+        key: session.to_string(),
+    };
+    let (_, kind) = binder
+        .catalog(rsi_api_protocol::CallOrigin::Local, scope.clone())
+        .await
+        .unwrap();
+    assert_eq!(kind, rsi_ui::TargetKind::Surface);
+    assert_eq!(
+        host.inspect(rsi_meta::InspectionRequest::default())
+            .unwrap()
+            .total_fibers,
+        baseline
+    );
+    let missing = rsi_ui_api::ExportScope {
+        kind: "session".into(),
+        key: "missing-session".into(),
+    };
+    assert!(matches!(
+        binder
+            .catalog(rsi_api_protocol::CallOrigin::Local, missing)
+            .await,
+        Err(rsi_api_protocol::ApiError::Unavailable)
+    ));
     for _ in 0..24 {
         let binding = binder
             .bind(
                 rsi_api_protocol::CallOrigin::Local,
-                rsi_ui_api::ExportScope {
-                    kind: "session".into(),
-                    key: session.to_string(),
-                },
+                scope.clone(),
                 tokio_util::sync::CancellationToken::new(),
             )
             .await

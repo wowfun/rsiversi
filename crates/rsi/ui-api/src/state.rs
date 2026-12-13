@@ -1,7 +1,4 @@
-use crate::{
-    CatalogCursor, CatalogEntry, CatalogPage, CatalogRequest, ExportScope, Invoke, Source,
-    UiTargetBinder, ui_error,
-};
+use crate::{CatalogPage, CatalogRequest, ExportScope, Invoke, Source, UiTargetBinder, ui_error};
 use rsi_api_protocol::{ApiContext, ApiError, CallOrigin, DeviceId, Result, RetainedBytes};
 use rsi_meta::Execution;
 use rsi_ui::{PresentationIdentity, PresentationLease};
@@ -77,7 +74,6 @@ impl State {
         &self,
         context: ApiContext,
         requested: CatalogRequest,
-        stop: CancellationToken,
     ) -> Result<CatalogPage> {
         scope(&requested.scope)?;
         if requested.maximum == 0 || requested.maximum > 64 {
@@ -90,53 +86,9 @@ impl State {
         if self.stop.is_cancelled() {
             return Err(ApiError::ShuttingDown);
         }
-        let revoked = match &context.origin {
-            CallOrigin::Local => CancellationToken::new(),
-            CallOrigin::Device(device) => device.revoked.clone(),
-        };
-        let binding = tokio::select! {
-            biased;
-            () = stop.cancelled() => return Err(ApiError::ShuttingDown),
-            () = context.retiring.cancelled() => return Err(ApiError::ShuttingDown),
-            () = revoked.cancelled() => return Err(ApiError::Unauthorized),
-            binding = self.binder.bind(context.origin.clone(), requested.scope, stop.clone()) => binding?,
-        };
-        let result = binding
-            .ui
-            .surfaces(&binding.target)
+        let (ui, kind) = self.binder.catalog(context.origin, requested.scope).await?;
+        ui.catalog(kind, requested.after.as_ref(), requested.maximum)
             .map_err(|error| ui_error(&error))
-            .map(|entries| {
-                let mut entries: Vec<_> = entries
-                    .into_iter()
-                    .map(|entry| CatalogEntry {
-                        bundle: entry.bundle,
-                        surface: entry.reference.name,
-                        title: entry.title,
-                    })
-                    .collect();
-                entries.sort_by(|a, b| (&a.bundle, &a.surface).cmp(&(&b.bundle, &b.surface)));
-                entries.retain(|entry| {
-                    requested.after.as_ref().is_none_or(|after| {
-                        (&entry.bundle, &entry.surface) > (&after.bundle, &after.surface)
-                    })
-                });
-                let more = entries.len() > requested.maximum;
-                entries.truncate(requested.maximum);
-                let next = if more {
-                    entries.last().map(|entry| CatalogCursor {
-                        bundle: entry.bundle.clone(),
-                        surface: entry.surface.clone(),
-                    })
-                } else {
-                    None
-                };
-                CatalogPage { entries, next }
-            });
-        binding.close().await.inspect_err(|_| {
-            self.failed
-                .store(true, std::sync::atomic::Ordering::Release);
-        })?;
-        result
     }
     fn session(&self, context: &ApiContext, application: &str) -> Result<Arc<Session>> {
         name(application)?;

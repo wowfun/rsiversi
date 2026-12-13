@@ -35,7 +35,7 @@ fn device(id: u8) -> CallOrigin {
 }
 
 #[tokio::test]
-async fn catalog_binds_semantic_scope_and_observe_multiplexes_real_targets() {
+async fn catalog_authorizes_without_a_target_and_observe_binds_each_selection() {
     let fixture = Fixture::new().await;
     let origin = device(3);
     let ApiOutput::Reply(reply) = fixture
@@ -59,7 +59,11 @@ async fn catalog_binds_semantic_scope_and_observe_multiplexes_real_targets() {
     let page: CatalogPage = serde_json::from_slice(reply.json.as_bytes()).unwrap();
     assert_eq!(page.entries[0].bundle, "fixture");
     assert_eq!(page.entries[0].surface, "panel");
-    assert_eq!(fixture.binder.closed.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.binder.bound.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.binder.closed.load(Ordering::SeqCst), 0);
+    assert!(matches!(fixture.binder.origins.lock().unwrap().as_slice(),
+        [CallOrigin::Device(device)] if device.id == DeviceId::from_bytes([3;16])));
+
     assert!(matches!(
         fixture
             .call(
@@ -131,7 +135,7 @@ async fn catalog_binds_semantic_scope_and_observe_multiplexes_real_targets() {
     ));
     assert_eq!(fixture.source.entered.load(Ordering::SeqCst), 0);
     drop(stream);
-    until(|| fixture.binder.closed.load(Ordering::SeqCst) == 3).await;
+    until(|| fixture.binder.closed.load(Ordering::SeqCst) == 2).await;
     fixture.close().await;
 }
 
@@ -347,6 +351,34 @@ impl rsi_meta::PluginFactory for ManySurfaces {
 }
 
 #[tokio::test]
+async fn revoked_device_cannot_read_the_catalog() {
+    let fixture = Fixture::new().await;
+    let origin = device(6);
+    let paused = fixture.binder.lookup.acquire().await.unwrap();
+    let request = CatalogRequest {
+        scope: ExportScope {
+            kind: "fixture".into(),
+            key: "allowed".into(),
+        },
+        after: None,
+        maximum: 1,
+    };
+    let request = fixture.call("catalog", origin.clone(), &request);
+    until(|| !fixture.binder.origins.lock().unwrap().is_empty()).await;
+    let CallOrigin::Device(device) = origin else {
+        panic!()
+    };
+    device.revoked.cancel();
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), request)
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(ApiError::Unauthorized)));
+    assert_eq!(fixture.binder.bound.load(Ordering::SeqCst), 0);
+    drop(paused);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn catalog_pages_bound_full_json_escaping_and_resume_by_logical_name() {
     let fixture = Fixture::new().await;
     for index in 0..4 {
@@ -389,7 +421,8 @@ async fn catalog_pages_bound_full_json_escaping_and_resume_by_logical_name() {
     }
     assert_eq!(names.len(), 129);
     assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
-    assert_eq!(fixture.binder.closed.load(Ordering::SeqCst), 3);
+    assert_eq!(fixture.binder.bound.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.binder.closed.load(Ordering::SeqCst), 0);
     fixture.close().await;
 }
 

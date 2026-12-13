@@ -15,7 +15,7 @@ use rsi_meta::{
     UpdateMode,
 };
 use rsi_session_protocol::SessionContract;
-use rsi_ui::{ContributionLease, TargetKind, UiContract, UiTargetContract};
+use rsi_ui::{ContributionLease, TargetKind, Ui, UiContract, UiTargetContract};
 use rsi_ui_api::{ExportScope, UiBinding, UiBindingOwner, UiTargetBinder, UiTargetBinderContract};
 use std::sync::{
     Arc, Mutex, Weak,
@@ -282,25 +282,57 @@ impl Binder {
 }
 #[derive(Debug)]
 struct Binding(Arc<Binder>);
+impl Binding {
+    fn session(&self, origin: &CallOrigin, scope: ExportScope) -> Result<SessionId> {
+        if scope.kind != "session" {
+            return Err(ApiError::Unauthorized);
+        }
+        if let CallOrigin::Device(device) = origin
+            && device.revoked.is_cancelled()
+        {
+            return Err(ApiError::Unauthorized);
+        }
+        if self.0.stop.is_cancelled() {
+            return Err(ApiError::ShuttingDown);
+        }
+        SessionId::new(scope.key).map_err(|_| ApiError::Invalid("invalid Session scope".into()))
+    }
+}
 #[async_trait]
 impl UiTargetBinder for Binding {
+    async fn catalog(
+        &self,
+        origin: CallOrigin,
+        scope: ExportScope,
+    ) -> Result<(Arc<Ui>, TargetKind)> {
+        let id = self.session(&origin, scope)?;
+        let parent = &self.0.parent;
+        let sessions = parent
+            .lookup_local::<rsi_session_protocol::SessionIngressContract>()
+            .ok_or(ApiError::Unavailable)?
+            .scoped(origin);
+        let attach = rsi_client::read_with_capacity_retry(parent.runtime().execution(), || {
+            sessions.attach(&id)
+        });
+        tokio::select! {
+            biased;
+            () = self.0.stop.cancelled() => return Err(ApiError::ShuttingDown),
+            handle = attach => { handle.map_err(|_| ApiError::Unavailable)?; }
+        }
+        let ui = parent
+            .lookup_local::<UiContract>()
+            .ok_or(ApiError::Unavailable)?;
+        Ok((ui, TargetKind::Surface))
+    }
+
     async fn bind(
         &self,
         origin: CallOrigin,
         scope: ExportScope,
         stop: CancellationToken,
     ) -> Result<UiBinding> {
-        if scope.kind != "session" {
-            return Err(ApiError::Unauthorized);
-        }
-        if let CallOrigin::Device(device) = &origin
-            && device.revoked.is_cancelled()
-        {
-            return Err(ApiError::Unauthorized);
-        }
-        let id = SessionId::new(scope.key)
-            .map_err(|_| ApiError::Invalid("invalid Session scope".into()))?;
-        if self.0.stop.is_cancelled() || stop.is_cancelled() {
+        let id = self.session(&origin, scope)?;
+        if stop.is_cancelled() {
             return Err(ApiError::ShuttingDown);
         }
         let slot = self

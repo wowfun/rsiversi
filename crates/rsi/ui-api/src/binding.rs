@@ -2,7 +2,7 @@ use crate::ExportScope;
 use async_trait::async_trait;
 use rsi_api_protocol::{CallOrigin, Result};
 use rsi_meta::LocalContract;
-use rsi_ui::{Ui, UiTarget};
+use rsi_ui::{TargetKind, Ui, UiTarget};
 use std::{fmt, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
@@ -42,6 +42,12 @@ impl Drop for UiBinding {
 /// Explicit semantic authorization and target construction; no request-supplied Context.
 #[async_trait]
 pub trait UiTargetBinder: fmt::Debug + Send + Sync + 'static {
+    /// Authorizes a cancellable read of logical declarations without creating a live target.
+    async fn catalog(
+        &self,
+        origin: CallOrigin,
+        scope: ExportScope,
+    ) -> Result<(Arc<Ui>, TargetKind)>;
     /// Validates the scope against this trusted origin and constructs an owned Meta target.
     /// Implementations own admitted startup/cleanup even if this waiter is dropped.
     async fn bind(

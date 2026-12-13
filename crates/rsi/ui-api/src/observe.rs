@@ -109,20 +109,10 @@ impl State {
             // Retain each acquired owner before the next fallible operation.
             bindings.push(binding);
             let binding = bindings.last().expect("binding just inserted");
-            let reference = binding
-                .ui
-                .surfaces(&binding.target)
-                .map_err(|error| ui_error(&error))?
-                .into_iter()
-                .find(|entry| {
-                    entry.bundle == selection.bundle && entry.reference.name == selection.surface
-                })
-                .ok_or(ApiError::Unavailable)?
-                .reference;
             let lease = Arc::new(
                 binding
                     .ui
-                    .present(&reference)
+                    .present_named(&binding.target, &selection.bundle, &selection.surface)
                     .map_err(|error| ui_error(&error))?,
             );
             let presentation = Arc::new(Presentation {

@@ -23,6 +23,10 @@ have meaning only in that same presentation.
 that selector against actual caller authority and publishes an already narrowed
 business client separately; the selector itself grants no access.
 
+A catalog page names declared surfaces in bundle and surface name order. Its
+exclusive continuation holds the last returned pair. These logical names do
+not identify any live presentation or grant permission to invoke an action.
+
 Each encoded model or snapshot is limited to 128 KiB, including JSON escaping and
 its envelope. Actions carry at most 64 KiB. At most 32 actions and 32 source
 descriptors occur in a model. This package validates data and owns no runtime,
