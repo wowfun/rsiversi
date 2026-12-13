@@ -133,17 +133,38 @@ struct ImportBatch {
 }
 
 impl ImportBatch {
-    fn push(&mut self, path: String, data: &[u8], mode: u32) {
-        use std::io::Write as _;
+    // The first file is unframed until a second one joins it. Allow for both
+    // headers (two-digit marks, seven-digit lengths) and the final command.
+    const FRAMING: usize =
+        2 * b"blob\nmark :64\ndata 4194304\n\nget-mark :64\n".len() + b"done\n".len();
+
+    fn needs_flush(&self, next_bytes: usize) -> bool {
+        self.files.len() == 64
+            || (!self.files.is_empty()
+                && self.input.len() + next_bytes + Self::FRAMING
+                    > rsi_process::MAXIMUM_PROCESS_STDIN_BYTES)
+    }
+
+    fn push(&mut self, path: String, data: Vec<u8>, mode: u32) {
         self.files.push((path, mode));
         let mark = self.files.len();
+        if mark == 1 {
+            self.input = data;
+            return;
+        }
+        if mark == 2 {
+            let first = std::mem::take(&mut self.input);
+            self.input.reserve(first.len() + data.len() + Self::FRAMING);
+            self.blob(1, &first);
+        }
+        self.blob(mark, &data);
+    }
+
+    fn blob(&mut self, mark: usize, data: &[u8]) {
+        use std::io::Write as _;
         writeln!(self.input, "blob\nmark :{mark}\ndata {}", data.len()).expect("Vec write");
         self.input.extend_from_slice(data);
         writeln!(self.input, "\nget-mark :{mark}").expect("Vec write");
-    }
-
-    fn full(&self) -> bool {
-        self.files.len() >= 64 || self.input.len() >= FILE_BYTES
     }
 }
 
@@ -458,11 +479,11 @@ impl Git {
             } else {
                 0o100_644
             };
-            batch.push(path, &file.bytes, mode);
-            if batch.full() {
+            if batch.needs_flush(file.bytes.len()) {
                 self.import(scratch, &mut capture, std::mem::take(&mut batch), stop)
                     .await;
             }
+            batch.push(path, file.bytes, mode);
         }
         if !batch.files.is_empty() {
             self.import(scratch, &mut capture, batch, stop).await;
@@ -476,18 +497,23 @@ impl Git {
         mut batch: ImportBatch,
         stop: &CancellationToken,
     ) {
-        batch.input.extend_from_slice(b"done\n");
+        let args: &[&str] = if batch.files.len() == 1 {
+            &["hash-object", "-w", "--stdin"]
+        } else {
+            batch.input.extend_from_slice(b"done\n");
+            &[
+                "-c",
+                "fastimport.unpackLimit=0",
+                "fast-import",
+                "--quiet",
+                "--done",
+            ]
+        };
         let result = self
             .run(
                 scratch.path(),
                 Some(scratch.path()),
-                &[
-                    "-c",
-                    "fastimport.unpackLimit=0",
-                    "fast-import",
-                    "--quiet",
-                    "--done",
-                ],
+                args,
                 batch.input,
                 stop,
             )
@@ -806,8 +832,13 @@ mod batch_tests {
     #[test]
     fn import_uses_byte_lengths_and_keeps_only_names_and_modes_with_the_marks() {
         let mut batch = ImportBatch::default();
-        batch.push("path with spaces".into(), "界\n".as_bytes(), 0o100_755);
-        batch.push("empty".into(), b"", 0o100_644);
+        batch.push(
+            "path with spaces".into(),
+            "界\n".as_bytes().to_vec(),
+            0o100_755,
+        );
+        assert_eq!(batch.input, "界\n".as_bytes());
+        batch.push("empty".into(), Vec::new(), 0o100_644);
         assert_eq!(
             batch.input,
             "blob\nmark :1\ndata 4\n界\n\nget-mark :1\nblob\nmark :2\ndata 0\n\nget-mark :2\n"
@@ -820,14 +851,19 @@ mod batch_tests {
                 ("empty".into(), 0o100_644)
             ]
         );
-        assert!(!batch.full());
+        assert!(!batch.needs_flush(0));
         for _ in 2..64 {
-            batch.push("tiny".into(), b"x", 0o100_644);
+            batch.push("tiny".into(), b"x".to_vec(), 0o100_644);
         }
-        assert!(batch.full());
+        assert!(batch.needs_flush(0));
         let mut large = ImportBatch::default();
-        large.push("large".into(), &vec![b'x'; FILE_BYTES], 0o100_644);
-        assert!(large.full());
+        assert!(!large.needs_flush(FILE_BYTES));
+        let bytes = vec![b'x'; FILE_BYTES];
+        let address = bytes.as_ptr();
+        large.push("large".into(), bytes, 0o100_644);
+        assert_eq!(large.input.as_ptr(), address);
+        assert_eq!(large.input.len(), rsi_process::MAXIMUM_PROCESS_STDIN_BYTES);
+        assert!(large.needs_flush(0));
     }
 
     #[test]
@@ -1226,6 +1262,7 @@ mod windows_tests {
         let stop = CancellationToken::new();
         let mut scratch = git.scratch();
 
+        std::fs::write(workspace.join("max.txt"), vec![b'x'; FILE_BYTES]).unwrap();
         let before = git
             .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
             .await
@@ -1237,6 +1274,7 @@ mod windows_tests {
             before.omissions
         );
         assert!(before.files.contains_key("hello.txt"));
+        assert!(before.files.contains_key("max.txt"));
 
         std::fs::write(workspace.join("hello.txt"), "after\n").unwrap();
         std::fs::write(workspace.join("added.txt"), "brand new\n").unwrap();

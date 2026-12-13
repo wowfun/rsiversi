@@ -350,6 +350,38 @@ async fn scenario(native: bool) {
             .flat_map(|c| &c.files)
             .any(|f| matches!(f.path.as_str(), "large.txt" | "linked.txt" | "tracked.txt"))
     );
+    // Command framing must not exclude legal files or their smaller neighbors.
+    let max = rsi_process::MAXIMUM_PROCESS_STDIN_BYTES;
+    std::fs::write(workspace.join("large.txt"), vec![b'x'; max]).unwrap();
+    for name in ["z1", "z2"] {
+        std::fs::write(workspace.join(name), vec![b'y'; max / 2]).unwrap();
+    }
+    std::fs::write(workspace.join("z3"), b"small").unwrap();
+    let boundary = git
+        .capture(&workspace, &root.path, &mut scratch, &stop, None, &|| None)
+        .await
+        .unwrap();
+    assert!(
+        !boundary
+            .omissions
+            .iter()
+            .any(|r| matches!(r.kind, OmissionKind::Git | OmissionKind::Limit)),
+        "{:?}",
+        boundary.omissions
+    );
+    let changes = git
+        .compare(&scratch, &after, &boundary, &stop)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        changes
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        ["large.txt", "z1", "z2", "z3"]
+    );
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(
