@@ -1551,7 +1551,7 @@ fn validate_canonical_facts(
         root,
         connection,
         session_id,
-        state.log_bytes,
+        state.meta.lb,
         &state.index.segments,
     )?;
 

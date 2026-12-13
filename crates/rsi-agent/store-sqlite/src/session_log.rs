@@ -1431,10 +1431,8 @@ pub(super) fn reconcile_staged_log_intents(root: &Path, connection: &Connection)
 #[derive(Clone, Debug)]
 pub(super) struct SessionLogState {
     pub meta: super::catalog_records::SessionCatalogMeta,
-    pub needs_prompt_title: bool,
     pub durable_seq: u64,
     pub control_seq: u64,
-    pub log_bytes: u64,
     pub index: SessionIndex,
     pub tail_frame: Option<Vec<u8>>,
 }
@@ -1506,13 +1504,11 @@ pub(super) fn query_session_log_state(
     };
     let (tail_slice, index_slice) = super::catalog_records::decode_log_blob(log_blob)?;
     let index = decode_session_index(index_slice)?;
+    validate_tail_meta(&index.tail, tail_slice)?;
     let tail_frame = tail_slice.map(<[u8]>::to_vec);
-    validate_tail_meta(&index.tail, tail_frame.as_deref())?;
     Ok(Some(SessionLogState {
         durable_seq: meta.fs,
         control_seq: meta.cs,
-        log_bytes: meta.lb,
-        needs_prompt_title: meta.t.is_none(),
         meta,
         index,
         tail_frame,
@@ -1863,7 +1859,7 @@ fn tail_prefix(existing: usize, records: &[RawLogRecord]) -> (usize, usize) {
 
 /// Appends new canonical Fact/control records to a session's staged tail and prepares any sealed
 /// `.log.zst` frames in memory so SQLite/index bounds can be checked before touching disk.
-pub(super) fn append_records_to_state(
+fn append_records_to_state(
     connection: &Connection,
     session_id: &SessionId,
     state: &mut SessionLogState,
@@ -1932,17 +1928,54 @@ pub(super) fn append_records_to_state(
     prepare_sealed_chunks_in_memory(
         connection,
         session_id,
-        &mut state.log_bytes,
+        &mut state.meta.lb,
         &mut index.segments,
         sealed,
     )
+}
+
+pub(super) fn stage_session_log(
+    tx: &Connection,
+    session_id: &SessionId,
+    mut state: SessionLogState,
+    records: Vec<RawLogRecord>,
+    force_seal: bool,
+    activity: u64,
+) -> Result<Option<PendingLogWrite>> {
+    let pending = append_records_to_state(tx, session_id, &mut state, records, force_seal)?;
+    let index = super::session_index_pages::spill_and_encode_session_index(
+        tx,
+        session_id,
+        &mut state.index,
+    )?;
+    let log = super::catalog_records::encode_log_blob(state.tail_frame.as_deref(), &index)?;
+    let meta = state.meta.encode()?;
+    // Naming last_activity_ms in SET rewrites the activity indexes even if unchanged.
+    if activity == 0 {
+        tx.prepare_cached(
+            "UPDATE sessions SET meta_json = ?2, log_blob = ?3 WHERE session_id = ?1",
+        )
+        .map_err(sql_error)?
+        .execute(params![session_id.as_str(), meta, log])
+        .map_err(sql_error)?;
+    } else {
+        let timestamp = super::sqlite_u64("activity timestamp", activity)?;
+        tx.prepare_cached(
+            "UPDATE sessions SET meta_json = ?2, log_blob = ?3,
+                         last_activity_ms = max(last_activity_ms, ?4) WHERE session_id = ?1",
+        )
+        .map_err(sql_error)?
+        .execute(params![session_id.as_str(), meta, log, timestamp])
+        .map_err(sql_error)?;
+    }
+    Ok(pending)
 }
 
 fn prepare_seal_one_session_in_tx(
     tx: &Connection,
     session_id: &SessionId,
 ) -> Result<Option<PendingLogWrite>> {
-    let mut state = match load_any_session_log_state(tx, session_id) {
+    let state = match load_any_session_log_state(tx, session_id) {
         Ok(state) => state,
         Err(StoreError::NotFound(_)) => return Ok(None),
         Err(error) => return Err(error),
@@ -1950,23 +1983,7 @@ fn prepare_seal_one_session_in_tx(
     if state.tail_frame.is_none() {
         return Ok(None);
     }
-    let pending_write = append_records_to_state(tx, session_id, &mut state, Vec::new(), true)?;
-    let encoded_index = super::session_index_pages::spill_and_encode_session_index(
-        tx,
-        session_id,
-        &mut state.index,
-    )?;
-    let mut meta = super::catalog_records::read_session_meta(tx, session_id.as_str())?
-        .ok_or_else(|| StoreError::NotFound(session_id.to_string()))?;
-    meta.lb = state.log_bytes;
-    let encoded_meta = meta.encode()?;
-    let log_blob = super::catalog_records::encode_log_blob(None, &encoded_index)?;
-    tx.execute(
-        "UPDATE sessions SET meta_json = ?2, log_blob = ?3 WHERE session_id = ?1",
-        params![session_id.as_str(), encoded_meta, log_blob],
-    )
-    .map_err(sql_error)?;
-    Ok(pending_write)
+    stage_session_log(tx, session_id, state, Vec::new(), true, 0)
 }
 
 fn seal_one_session_in_tx(
@@ -2099,7 +2116,7 @@ fn read_decompressed_segment(
                 .segments
                 .get(seg_idx)
                 .ok_or_else(|| StoreError::Corrupt("missing sealed segment metadata".into()))?;
-            read_sealed_segment_bytes(root, session_id, state.log_bytes, seg, log_file)
+            read_sealed_segment_bytes(root, session_id, state.meta.lb, seg, log_file)
         }
         SegmentSource::Paged { page_seq, seg_idx } => {
             let seg = cache
@@ -2107,7 +2124,7 @@ fn read_decompressed_segment(
                 .segments
                 .get(seg_idx)
                 .ok_or_else(|| StoreError::Corrupt("missing paged segment metadata".into()))?;
-            read_sealed_segment_bytes(root, session_id, state.log_bytes, seg, log_file)
+            read_sealed_segment_bytes(root, session_id, state.meta.lb, seg, log_file)
         }
     }
 }

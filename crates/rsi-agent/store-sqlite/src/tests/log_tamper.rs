@@ -49,7 +49,7 @@ pub(super) fn load_raw_records(
     let mut facts = Vec::new();
     let mut controls = Vec::new();
     let log_path = session_log_path(root, session_id);
-    let log_data = if state.log_bytes > 0 {
+    let log_data = if state.meta.lb > 0 {
         std::fs::read(&log_path).unwrap()
     } else {
         Vec::new()
@@ -203,20 +203,20 @@ pub(super) fn append_raw_control(
         .write(true)
         .open(&log_path)
         .unwrap();
-    if state.log_bytes == 0 {
+    if state.meta.lb == 0 {
         let frame0 = compress_frame(&read_header_frame(connection, session_id).unwrap()).unwrap();
         file.set_len(0).unwrap();
         file.seek(SeekFrom::Start(0)).unwrap();
         file.write_all(&frame0).unwrap();
-        state.log_bytes = frame0.len() as u64;
+        state.meta.lb = frame0.len() as u64;
     }
     if let Some(tail) = state.tail_frame.take() {
-        file.seek(SeekFrom::Start(state.log_bytes)).unwrap();
+        file.seek(SeekFrom::Start(state.meta.lb)).unwrap();
         file.write_all(&tail).unwrap();
         let byte_len = tail.len() as u32;
         let tail_meta = std::mem::take(&mut state.index.tail);
         state.index.segments.push(LogSegmentMeta {
-            byte_offset: state.log_bytes,
+            byte_offset: state.meta.lb,
             byte_len,
             raw_len: tail_meta.raw_len,
             first_fact_seq: tail_meta.first_fact_seq,
@@ -224,17 +224,17 @@ pub(super) fn append_raw_control(
             first_control_seq: tail_meta.first_control_seq,
             controls: tail_meta.controls,
         });
-        state.log_bytes += u64::from(byte_len);
+        state.meta.lb += u64::from(byte_len);
     }
     let meta = ControlEntryMeta(fact_seq, json.len() as u32);
     let raw = raw_line(seq, Some(fact_seq), json);
     let compressed = compress_frame(&raw).unwrap();
-    file.seek(SeekFrom::Start(state.log_bytes)).unwrap();
+    file.seek(SeekFrom::Start(state.meta.lb)).unwrap();
     file.write_all(&compressed).unwrap();
     file.sync_data().unwrap();
-    let byte_offset = state.log_bytes;
+    let byte_offset = state.meta.lb;
     let byte_len = compressed.len() as u32;
-    state.log_bytes += u64::from(byte_len);
+    state.meta.lb += u64::from(byte_len);
     let next_fact_seq = state
         .index
         .segments
@@ -254,7 +254,6 @@ pub(super) fn append_raw_control(
     let encoded_index = encode_session_index(&state.index).unwrap();
     let mut meta = state.meta;
     meta.cs = seq;
-    meta.lb = state.log_bytes;
     let encoded_meta = meta.encode().unwrap();
     let log_blob = crate::catalog_records::encode_log_blob(None, &encoded_index).unwrap();
     connection

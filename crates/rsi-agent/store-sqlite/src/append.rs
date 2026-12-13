@@ -1,7 +1,7 @@
 use super::catalog_records::{
     AP_PREFIX, ActiveActivationRecord, AgentNodeRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, OT_PREFIX,
-    PM_PREFIX, PendingMessageRecord, SessionCatalogMeta, aa_key, an_key, encode_log_blob, ot_key,
-    pm_key, session_prefix_bounds,
+    PM_PREFIX, PendingMessageRecord, SessionCatalogMeta, aa_key, an_key, ot_key, pm_key,
+    session_prefix_bounds,
 };
 use super::session_log::{
     self, FactEntryMeta, IndexedCommandFact, IndexedTurn, RawLogRecord, SessionIndex,
@@ -194,10 +194,8 @@ fn admit_session_append(
             insert_session(transaction, header, references)?;
             Ok(SessionLogState {
                 meta: SessionCatalogMeta::default(),
-                needs_prompt_title: true,
                 durable_seq: 0,
                 control_seq: 0,
-                log_bytes: 0,
                 index: SessionIndex::default(),
                 tail_frame: None,
             })
@@ -250,7 +248,7 @@ pub(super) fn apply_atomic_sqlite_append(
 
     let mut pending_facts = Vec::with_capacity(suffix.len());
 
-    let mut prompt_title = None;
+    let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
     for item in suffix {
         let materialized;
         let (fact, acceptance) = match item {
@@ -295,8 +293,9 @@ pub(super) fn apply_atomic_sqlite_append(
             fact,
             acceptance,
         )?;
-        if state.needs_prompt_title && prompt_title.is_none() {
-            prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
+        activity.observe_fact(fact);
+        if state.meta.t.is_none() {
+            state.meta.t = rsi_agent_store_protocol::prompt_title(fact.body());
         }
         references.fact(fact)?;
 
@@ -436,35 +435,17 @@ pub(super) fn apply_atomic_sqlite_append(
         all_records.push(RawLogRecord::fact(seq, meta, line));
     }
     for record in &append.controls {
+        activity.observe_control(record);
         all_records.push(RawLogRecord::control(record, durable_fact_seq)?);
     }
-
-    let pending_write = session_log::append_records_to_state(
-        transaction,
-        &append.session_id,
-        &mut state,
-        all_records,
-        false,
-    )?;
 
     let durable_control_seq = append
         .controls
         .last()
         .map_or(append.expected_control_seq, AgentControlRecord::seq);
-    let encoded_index = super::session_index_pages::spill_and_encode_session_index(
-        transaction,
-        &append.session_id,
-        &mut state.index,
-    )?;
-    let mut meta = state.meta;
-    if meta.fs != append.expected_fact_seq || meta.cs != append.expected_control_seq {
-        return Err(StoreError::Corrupt(
-            "SQLite lost an atomic Agent commit predicate".into(),
-        ));
-    }
+    let meta = &mut state.meta;
     meta.fs = durable_fact_seq;
     meta.cs = durable_control_seq;
-    meta.lb = state.log_bytes;
     if let Some(seq) = settled_seq {
         meta.ls = seq;
     }
@@ -475,36 +456,13 @@ pub(super) fn apply_atomic_sqlite_append(
     if let Some(paused) = inbox_paused_update {
         meta.p = paused;
     }
-    if meta.t.is_none()
-        && let Some(title) = prompt_title
-    {
-        meta.t = Some(title);
-    }
-    let encoded_meta = meta.encode()?;
-    let log_blob = encode_log_blob(state.tail_frame.as_deref(), &encoded_index)?;
-
-    let changed = transaction
-        .execute(
-            "UPDATE sessions
-             SET meta_json = ?1,
-                 log_blob = ?2
-             WHERE session_id = ?3",
-            params![encoded_meta, log_blob, append.session_id.as_str()],
-        )
-        .map_err(sql_error)?;
-    if changed != 1 {
-        return Err(StoreError::Corrupt(
-            "SQLite lost an atomic Agent commit predicate".into(),
-        ));
-    }
-    super::activity::advance_activity(
+    let pending_write = session_log::stage_session_log(
         transaction,
         &append.session_id,
-        rsi_agent_store_protocol::appended_activity(
-            append.header.as_ref(),
-            &append.facts,
-            &append.controls,
-        ),
+        state,
+        all_records,
+        false,
+        activity.latest(),
     )?;
     if let Some(write) = pending_write {
         write.flush_to_disk(root, journal)?;
@@ -1781,58 +1739,27 @@ pub(super) fn append_facts(
     )?;
     let mut records = Vec::with_capacity(batch.facts.len());
 
-    let mut prompt_title = None;
+    let mut activity = rsi_agent_store_protocol::ActivityProjection::default();
     for fact in &batch.facts {
         let meta = index_fact(transaction, &batch.session_id, &mut state.index, fact, None)?;
-        if state.needs_prompt_title && prompt_title.is_none() {
-            prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
+        activity.observe_fact(fact);
+        if state.meta.t.is_none() {
+            state.meta.t = rsi_agent_store_protocol::prompt_title(fact.body());
         }
         references.fact(fact)?;
         let json = session_log::fact_line(fact, None)?;
         records.push(RawLogRecord::fact(fact.seq(), meta, json));
     }
 
-    let pending_write = session_log::append_records_to_state(
+    state.meta.fs = durable_seq;
+    let pending_write = session_log::stage_session_log(
         transaction,
         &batch.session_id,
-        &mut state,
+        state,
         records,
         false,
+        activity.latest(),
     )?;
-    let encoded_index = super::session_index_pages::spill_and_encode_session_index(
-        transaction,
-        &batch.session_id,
-        &mut state.index,
-    )?;
-    let mut meta = state.meta;
-    if meta.fs != batch.expected_seq {
-        return Err(StoreError::Corrupt(
-            "SQLite lost a transaction-local append predicate".into(),
-        ));
-    }
-    meta.fs = durable_seq;
-    meta.lb = state.log_bytes;
-    if meta.t.is_none()
-        && let Some(title) = prompt_title
-    {
-        meta.t = Some(title);
-    }
-    let encoded_meta = meta.encode()?;
-    let log_blob = encode_log_blob(state.tail_frame.as_deref(), &encoded_index)?;
-    let changed = transaction
-        .execute(
-            "UPDATE sessions
-             SET meta_json = ?1,
-                 log_blob = ?2
-             WHERE session_id = ?3",
-            params![encoded_meta, log_blob, batch.session_id.as_str()],
-        )
-        .map_err(sql_error)?;
-    if changed != 1 {
-        return Err(StoreError::Corrupt(
-            "SQLite lost a transaction-local append predicate".into(),
-        ));
-    }
     if let Some(write) = pending_write {
         write.flush_to_disk(root, journal)?;
     }

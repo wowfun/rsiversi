@@ -103,8 +103,12 @@ records. Event range reads and ordinary appends project the log state without
 loading the immutable Header. Both append paths read the session head once in
 the writer transaction and check the expected sequences before decoding the
 compressed index. Fact-only appends require the Fact sequence. Atomic Agent
-appends also require the control sequence. The writer fetches the Header when it
-needs to emit Frame 0.
+appends also require the control sequence. Creation sets the initial activity
+timestamp from the Header. The writer projects activity as it processes Facts
+and controls. Each append updates the Session log, catalog metadata and any
+qualifying activity together in one row update. Activity never regresses.
+Appends without activity and explicit tail seals leave the activity indexes
+untouched. The writer fetches the Header when it needs to emit Frame 0.
 Offline verification compares that frame with the exact catalog bytes. A Fact carries
 `k` ("f"), `s` (sequence), `ms` (timestamp) and `d` (the typed body). A control carries
 `k` ("c"), `s`, `fs` (its Fact watermark), `ms` and `d`. Writers use this key

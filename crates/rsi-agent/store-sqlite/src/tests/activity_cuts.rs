@@ -343,3 +343,58 @@ async fn validated_activity_cuts_read_all_members_in_one_statement() {
     assert_eq!(store.activity_cuts(&ids).await.unwrap(), expected);
     assert_eq!(ACTIVITY_STATEMENTS.load(Ordering::Relaxed), 1);
 }
+
+#[tokio::test]
+async fn activity_and_log_share_one_session_update_even_for_older_input() {
+    static UPDATES: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement.sql().trim_start().starts_with("UPDATE sessions")
+        {
+            UPDATES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "append-activity").await;
+    store
+        .with_writer(|db| {
+            db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count))
+                .map_err(sql_error)
+        })
+        .await
+        .unwrap();
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 1,
+            header: None,
+            facts: vec![
+                SessionFact::new(2, 100, test_fact(2).body().clone())
+                    .unwrap()
+                    .into(),
+            ],
+        })
+        .await
+        .unwrap();
+    assert_eq!(UPDATES.swap(0, Ordering::Relaxed), 1);
+    store
+        .commit_agent(AtomicAgentCommit {
+            sessions: vec![AtomicSessionAppend {
+                session_id: id.clone(),
+                expected_fact_seq: 2,
+                expected_control_seq: 0,
+                header: None,
+                facts: vec![test_fact(3).into()],
+                controls: vec![],
+            }],
+            required_active_activations: vec![],
+            quiescent_descendants_of: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(UPDATES.load(Ordering::Relaxed), 1);
+    let rows = store.activity_summaries(&[id]).await.unwrap();
+    let row = rows[0].as_ref().unwrap();
+    assert_eq!((row.durable_fact_seq, row.last_activity_ms), (3, 100));
+}

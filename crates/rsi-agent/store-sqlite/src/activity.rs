@@ -1,7 +1,7 @@
 use super::catalog_records::{MAXIMUM_SESSION_META_BYTES, SessionCatalogMeta};
 use super::{
     Connection, Result, SessionId, SqliteStore, StoreError, TransactionBehavior, bounded_text,
-    decode_json, decode_u64, encode_json, optional_text, params, sql_error, sqlite_u64,
+    decode_json, decode_u64, encode_json, optional_text, sql_error, sqlite_u64,
 };
 use rsi_agent_session_protocol::{ExecutionCoordinates, ExecutionLocation, ExecutionTargetId};
 use rsi_agent_store_protocol::{
@@ -75,17 +75,6 @@ fn decode_coordinates_key(raw: &str) -> Result<ExecutionCoordinates> {
     };
     ExecutionCoordinates::new(location, compact.p)
         .map_err(|error| StoreError::Corrupt(format!("indexed execution coordinates: {error}")))
-}
-pub(super) fn advance_activity(
-    connection: &Connection,
-    session: &SessionId,
-    timestamp: u64,
-) -> Result<()> {
-    if timestamp != 0 {
-        connection.execute("UPDATE sessions SET last_activity_ms = max(last_activity_ms, ?2) WHERE session_id = ?1",
-            params![session.as_str(), sqlite_u64("activity timestamp", timestamp)?]).map_err(sql_error)?;
-    }
-    Ok(())
 }
 impl SqliteStore {
     pub(super) async fn activity_cuts(
@@ -568,6 +557,7 @@ fn predicate(conditions: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::params;
     #[test]
     fn activity_directory_uses_the_same_control_cut_as_the_original_workspace() {
         let connection = Connection::open_in_memory().unwrap();

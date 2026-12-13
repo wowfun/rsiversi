@@ -785,15 +785,6 @@ impl SessionStore for SqliteStore {
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
                 let durable_seq =
                     append_facts(&owner.root, &transaction, &batch, &references, &mut journal)?;
-                super::activity::advance_activity(
-                    &transaction,
-                    &batch.session_id,
-                    rsi_agent_store_protocol::appended_activity(
-                        batch.header.as_ref(),
-                        &batch.facts,
-                        &[],
-                    ),
-                )?;
                 transaction.commit().map_err(sql_error)?;
                 journal.commit();
                 let promoted_any = owner.blanks.mark_promoted_in_memory(&promoted);
