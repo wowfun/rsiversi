@@ -55,7 +55,11 @@ Header clones share one immutable value, including a fingerprint computed
 after cloning. Computing the digest streams the canonical representation
 directly into SHA-256. A builder changes only its result, invalidating the
 digest on that copy. A derived child is checked in its final form, including
-lineage, role, authority and encoding size.
+lineage, role, authority and encoding size. The immutable value retains
+the compact JSON length established at admission. This length excludes
+process-local caches. Changing a preset adjusts it by the exact difference
+between two unescaped ASCII identifiers. Other edits measure the completed
+Header again before it can be used.
 
 An ordinary Session freezes its creation-time file policy in the Header.
 The `sandbox` field carries either the configured sandbox mode or the selected

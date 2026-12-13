@@ -333,8 +333,8 @@ impl ContextFold {
     ) -> Result<Self> {
         ContextLimits::new(limits.max_messages, limits.max_bytes)?;
         // Admit the shared Header and room to assemble its system message.
-        let header_weight = budget::weight(&header)?;
-        let credit = budget.reserve(header_weight.checked_mul(2).ok_or(ContextError::Capacity)?)?;
+        let header_weight = header.encoded_len();
+        let credit = budget.reserve(2 * header_weight)?;
         let (system_message, system_message_bytes) =
             assembled_system(&header, &StepPrompt::default())?;
         let seed_through_seq = header

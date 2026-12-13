@@ -714,6 +714,7 @@ fn header_coordinates_bind_machine_without_native_path_interpretation() {
     let remote: SessionHeader = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(local.canonical_cwd(), remote.canonical_cwd());
     assert_ne!(local.coordinates(), remote.coordinates());
+    assert_eq!(remote.encoded_len(), compact_json_len(&remote).unwrap());
     assert_ne!(local.fingerprint().unwrap(), remote.fingerprint().unwrap());
     wire["coordinates"]["path"] = json!("C:\\workspace");
     assert!(serde_json::from_value::<SessionHeader>(wire).is_err());
@@ -807,11 +808,16 @@ fn escaped_header_respects_its_framing_bound_after_preset_changes() {
     )
     .unwrap();
 
-    assert!(serde_json::to_vec(&header).unwrap().len() <= MAXIMUM_SESSION_HEADER_BYTES);
+    assert_eq!(
+        header.encoded_len(),
+        serde_json::to_vec(&header).unwrap().len()
+    );
+    assert!(header.encoded_len() <= MAXIMUM_SESSION_HEADER_BYTES);
 
     let header = header
         .with_agent_preset_id(AgentPresetId::new("a").unwrap())
         .unwrap();
+    assert_eq!(header.encoded_len(), compact_json_len(&header).unwrap());
     let policy = |persona| {
         let role = DelegationRole {
             name: "reviewer".into(),
@@ -833,10 +839,12 @@ fn escaped_header_respects_its_framing_bound_after_preset_changes() {
         compact_json_len(&header).unwrap(),
         MAXIMUM_SESSION_HEADER_BYTES
     );
+    assert_eq!(header.encoded_len(), MAXIMUM_SESSION_HEADER_BYTES);
     let header = header
         .with_agent_preset_id(AgentPresetId::new("b").unwrap())
         .unwrap();
     assert_eq!(header.agent_preset_id().as_str(), "b");
+    assert_eq!(header.encoded_len(), MAXIMUM_SESSION_HEADER_BYTES);
     assert!(
         matches!(header.with_agent_preset_id(AgentPresetId::new("bc").unwrap()),
         Err(SessionError::TooLarge {kind: "session header", maximum, actual})

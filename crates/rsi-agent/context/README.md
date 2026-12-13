@@ -470,8 +470,9 @@ second simultaneous pool.
 
 Admission precedes retained-state growth and deep projection copies. Semantic
 state, immutable headers, pending model bindings, schemas and request options
-use canonical encoded weight. Fact workspace admission covers temporary model
-assembly during settlement. Buffer credit follows retained allocation capacity through clone, slice,
+use canonical encoded weight. Each cursor takes the exact Header length
+from the validated Session value. Fact workspace admission covers temporary
+model assembly during settlement. Buffer credit follows retained allocation capacity through clone, slice,
 prepared-call and Store worker ownership. `ModelContext` exposes its messages by
 immutable borrow: projected storage cannot be moved out separately from its
 credit. A caller making an explicit deep copy admits that copy independently.

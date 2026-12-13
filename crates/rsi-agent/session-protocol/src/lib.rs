@@ -1736,6 +1736,8 @@ struct HeaderData {
     #[serde(skip)]
     #[schemars(skip)]
     cached_fingerprint: CachedFingerprint,
+    #[serde(skip)]
+    encoded_len: usize,
 }
 
 #[allow(clippy::ref_option)]
@@ -1844,6 +1846,7 @@ impl<'de> Deserialize<'de> for SessionHeader {
                 .transpose()
                 .map_err(serde::de::Error::custom)?,
             cached_fingerprint: CachedFingerprint::default(),
+            encoded_len: 0,
         };
         Self::checked(data).map_err(serde::de::Error::custom)
     }
@@ -1884,7 +1887,104 @@ impl HeaderData {
             spawn_role: None,
             initial_output: None,
             cached_fingerprint: CachedFingerprint::default(),
+            encoded_len: 0,
         }
+    }
+
+    fn validate(&mut self) -> Result<()> {
+        if self.created_at_ms == 0 {
+            return Err(SessionError::Invalid(
+                "session creation timestamp must be nonzero".into(),
+            ));
+        }
+        validate_canonical_path(self.coordinates.path())?;
+        let agent_child = matches!(self.fork_origin, Some(SessionOrigin::Agent { .. }));
+        if let Some(origin) = &self.creation_cwd {
+            validate_canonical_path(origin.path())?;
+            if !agent_child
+                || self.coordinates.location() != &ExecutionLocation::Local
+                || origin == &self.coordinates
+            {
+                return Err(SessionError::Invalid(
+                    "invalid Agent child creation directory".into(),
+                ));
+            }
+        }
+        self.settings.validate()?;
+        if let Some(scope) = &self.protection {
+            scope.validate()?;
+        }
+        if let Some(policy) = &self.delegation_policy {
+            policy.validate()?;
+        }
+        if let Some(record) = &self.spawn_role {
+            record.validate()?;
+            if !agent_child
+                || !self
+                    .delegation_policy
+                    .as_ref()
+                    .map(|policy| policy.matches_role(Some(&record.seed.role)))
+                    .transpose()?
+                    .unwrap_or(false)
+            {
+                return Err(SessionError::Invalid(
+                    "spawn definition disagrees with child policy".into(),
+                ));
+            }
+        }
+        match (&self.fork_origin, &self.execution_owner) {
+            (None, None) => {}
+            (Some(SessionOrigin::Independent { history }), None) => {
+                history.validate()?;
+                if history.parent_session_id == self.session_id {
+                    return Err(SessionError::Invalid(
+                        "fork cannot name itself as parent".into(),
+                    ));
+                }
+            }
+            (Some(SessionOrigin::Agent { origin }), Some(owner)) => {
+                origin.validate()?;
+                owner.validate()?;
+                if owner.session_id() == &self.session_id
+                    || owner.session_id() != origin.parent.session_id()
+                {
+                    return Err(SessionError::Invalid(
+                        "execution owner differs from lineage parent".into(),
+                    ));
+                }
+                match (owner, origin.parent.history().map(|history| &history.point)) {
+                    (
+                        ExecutionOwner::TurnActivation { turn_id, .. },
+                        Some(ForkPoint::BeforeTurn { turn_id: source }),
+                    ) if turn_id == source => {}
+                    (ExecutionOwner::ProgramRun { .. }, Some(ForkPoint::BeforeTurn { .. }))
+                    | (ExecutionOwner::Plugin { .. }, _) => {}
+                    _ => {
+                        return Err(SessionError::Invalid(
+                            "execution owner differs from creator Turn".into(),
+                        ));
+                    }
+                }
+            }
+            _ => {
+                return Err(SessionError::Invalid(
+                    "child Header requires explicit execution ownership".into(),
+                ));
+            }
+        }
+        self.set_encoded_len(compact_json_len(self)?)
+    }
+
+    fn set_encoded_len(&mut self, encoded_len: usize) -> Result<()> {
+        if encoded_len > MAXIMUM_SESSION_HEADER_BYTES {
+            return Err(SessionError::TooLarge {
+                kind: "session header",
+                maximum: MAXIMUM_SESSION_HEADER_BYTES,
+                actual: encoded_len,
+            });
+        }
+        self.encoded_len = encoded_len;
+        Ok(())
     }
 
     fn bind_turn(&mut self, origin: ForkOrigin) -> Result<()> {
@@ -1908,8 +2008,9 @@ impl SessionHeader {
                 "Session protection is immutable".into(),
             ));
         }
-        self.edit().protection = Some(scope);
-        self.validate()?;
+        let data = self.edit();
+        data.protection = Some(scope);
+        data.validate()?;
         Ok(self)
     }
     /// Immutable product protection; absence denotes an ordinary Session.
@@ -1957,12 +2058,11 @@ impl SessionHeader {
         ))
     }
 
-    fn checked(data: HeaderData) -> Result<Self> {
-        let header = Self {
+    fn checked(mut data: HeaderData) -> Result<Self> {
+        data.validate()?;
+        Ok(Self {
             data: std::sync::Arc::new(data),
-        };
-        header.validate()?;
-        Ok(header)
+        })
     }
 
     fn edit(&mut self) -> &mut HeaderData {
@@ -1971,101 +2071,9 @@ impl SessionHeader {
         data
     }
 
-    fn validate(&self) -> Result<()> {
-        if self.data.created_at_ms == 0 {
-            return Err(SessionError::Invalid(
-                "session creation timestamp must be nonzero".into(),
-            ));
-        }
-        validate_canonical_path(self.data.coordinates.path())?;
-        if let Some(origin) = &self.data.creation_cwd {
-            validate_canonical_path(origin.path())?;
-            if self.fork_origin().is_none()
-                || self.data.coordinates.location() != &ExecutionLocation::Local
-                || origin == &self.data.coordinates
-            {
-                return Err(SessionError::Invalid(
-                    "invalid Agent child creation directory".into(),
-                ));
-            }
-        }
-        self.data.settings.validate()?;
-        if let Some(scope) = &self.data.protection {
-            scope.validate()?;
-        }
-        if let Some(policy) = &self.data.delegation_policy {
-            policy.validate()?;
-        }
-        if let Some(record) = &self.data.spawn_role {
-            record.validate()?;
-            if self.fork_origin().is_none()
-                || !self
-                    .data
-                    .delegation_policy
-                    .as_ref()
-                    .map(|policy| policy.matches_role(Some(&record.seed.role)))
-                    .transpose()?
-                    .unwrap_or(false)
-            {
-                return Err(SessionError::Invalid(
-                    "spawn definition disagrees with child policy".into(),
-                ));
-            }
-        }
-        match (self.fork_origin(), &self.data.execution_owner) {
-            (None, None) => {
-                if let Some(history) = self.history_origin() {
-                    history.validate()?;
-                    if history.parent_session_id == self.data.session_id {
-                        return Err(SessionError::Invalid(
-                            "fork cannot name itself as parent".into(),
-                        ));
-                    }
-                }
-            }
-            (Some(origin), Some(owner)) => {
-                origin.validate()?;
-                owner.validate()?;
-                if owner.session_id() == &self.data.session_id
-                    || owner.session_id() != origin.parent.session_id()
-                {
-                    return Err(SessionError::Invalid(
-                        "execution owner differs from lineage parent".into(),
-                    ));
-                }
-                match (owner, origin.parent.history().map(|history| &history.point)) {
-                    (
-                        ExecutionOwner::TurnActivation { turn_id, .. },
-                        Some(ForkPoint::BeforeTurn { turn_id: source }),
-                    ) if turn_id == source => {}
-                    (ExecutionOwner::ProgramRun { .. }, Some(ForkPoint::BeforeTurn { .. }))
-                    | (ExecutionOwner::Plugin { .. }, _) => {}
-                    _ => {
-                        return Err(SessionError::Invalid(
-                            "execution owner differs from creator Turn".into(),
-                        ));
-                    }
-                }
-            }
-            _ => {
-                return Err(SessionError::Invalid(
-                    "child Header requires explicit execution ownership".into(),
-                ));
-            }
-        }
-        self.validate_encoded_size()
-    }
-
-    fn validate_encoded_size(&self) -> Result<()> {
-        let encoded_len = compact_json_len(self)?;
-        if encoded_len > MAXIMUM_SESSION_HEADER_BYTES {
-            return Err(SessionError::TooLarge {
-                kind: "session header",
-                maximum: MAXIMUM_SESSION_HEADER_BYTES,
-                actual: encoded_len,
-            });
-        }
-        Ok(())
+    /// Exact compact JSON byte length established at Header admission.
+    pub fn encoded_len(&self) -> usize {
+        self.data.encoded_len
     }
 
     /// Returns the exact format version.
@@ -2127,11 +2135,12 @@ impl SessionHeader {
     /// This does not persist a header. The caller must still submit the final
     /// header atomically with its first accepted Message or direct Turn.
     pub fn with_agent_preset_id(mut self, agent_preset_id: AgentPresetId) -> Result<Self> {
-        let grows = agent_preset_id.as_str().len() > self.data.agent_preset_id.as_str().len();
-        self.edit().agent_preset_id = agent_preset_id;
-        if grows {
-            self.validate_encoded_size()?;
-        }
+        let data = self.edit();
+        // Both IDs are unescaped ASCII, so only their contents change the byte count.
+        let len =
+            data.encoded_len - data.agent_preset_id.as_str().len() + agent_preset_id.as_str().len();
+        data.set_encoded_len(len)?;
+        data.agent_preset_id = agent_preset_id;
         Ok(self)
     }
 
@@ -2146,10 +2155,10 @@ impl SessionHeader {
         sandbox: SandboxMode,
         require_approval: bool,
     ) -> Result<Self> {
-        let settings = &mut self.edit().settings;
-        settings.sandbox = FrozenFilePolicy::Sandbox(sandbox);
-        settings.require_approval = require_approval;
-        self.validate()?;
+        let data = self.edit();
+        data.settings.sandbox = FrozenFilePolicy::Sandbox(sandbox);
+        data.settings.require_approval = require_approval;
+        data.validate()?;
         Ok(self)
     }
     /// Adds one immutable fork lineage to a not-yet-durable child Header.
@@ -2159,8 +2168,9 @@ impl SessionHeader {
                 "session Header already contains fork lineage".into(),
             ));
         }
-        self.edit().bind_turn(origin)?;
-        self.validate()?;
+        let data = self.edit();
+        data.bind_turn(origin)?;
+        data.validate()?;
         Ok(self)
     }
 
@@ -2276,8 +2286,9 @@ impl SessionHeader {
     }
     /// Records a validated definition after installing its effective policy.
     pub fn with_spawn_role(mut self, role: Option<SpawnRoleRecord>) -> Result<Self> {
-        self.edit().spawn_role = role;
-        self.validate()?;
+        let data = self.edit();
+        data.spawn_role = role;
+        data.validate()?;
         Ok(self)
     }
 
@@ -2287,8 +2298,9 @@ impl SessionHeader {
     }
     /// Binds an already validated contract to the initial spawn input.
     pub fn with_initial_output(mut self, output: Option<InitialOutputContract>) -> Result<Self> {
-        self.edit().initial_output = output;
-        self.validate()?;
+        let data = self.edit();
+        data.initial_output = output;
+        data.validate()?;
         Ok(self)
     }
     /// Frozen exact Tool names and persona for a delegated child.
@@ -2298,15 +2310,17 @@ impl SessionHeader {
 
     /// Binds a validated restriction before the child Header is first admitted.
     pub fn with_delegation_policy(mut self, policy: Option<DelegationPolicy>) -> Result<Self> {
-        self.edit().delegation_policy = policy;
-        self.validate()?;
+        let data = self.edit();
+        data.delegation_policy = policy;
+        data.validate()?;
         Ok(self)
     }
 
     /// Replaces the default activation owner before a child Header becomes durable.
     pub fn with_execution_owner(mut self, owner: ExecutionOwner) -> Result<Self> {
-        self.edit().execution_owner = Some(owner);
-        self.validate()?;
+        let data = self.edit();
+        data.execution_owner = Some(owner);
+        data.validate()?;
         Ok(self)
     }
     /// Returns execution lifetime independently of immutable inherited history.
