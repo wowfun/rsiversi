@@ -2107,6 +2107,69 @@ test("review file paging keeps the chosen capture and pending reads return immed
   assert.equal(calls.length,12);
 });
 
+test("a workspace change resumes only its pending review and preserves the requested file", async () => {
+  const calls = [];
+  let observe;
+  const history = () => ({entries:[], durable_control_seq:0, durable_seq:0, running:false});
+  const publish = turn_id => observe({body:{kind:"control",durable_control_seq:7,
+    record:{type:"workspace_changes_recorded", turn_id}}});
+  let pending = true;
+  let racing = false;
+  const controller = new WorkbenchController({
+    onStatusChange: () => () => {},
+    connected:true,
+    close() {},
+    subscribe(path, _, {onItem}) {
+      if (path.endsWith("/session/observe/10/stream")) observe = onItem;
+      return () => {};
+    },
+    async call(path, request) {
+      if (path.includes("/session/conversation-history/")) return {
+        target:request.target, body:history(), coordinates:{location:{kind:"local"}, path:"/workspace"},
+      };
+      if (!path.includes("/workspace_review/")) return {body:[]};
+      calls.push(request.operation);
+      if (request.operation === "latest") {
+        const phase = pending ? "pending" : "complete";
+        if (racing) {
+          racing = pending = false;
+          publish("edited");
+        }
+        return {items:[{id:"capture",turn:"edited",phase,changed_files:2,omissions:[]}]};
+      }
+      if (request.operation === "files") return {kind:"files",files:[{path:"a"},{path:"b"}],has_more:false};
+      return {kind:"diff",text:"@@ -0,0 +1 @@\n+"+request.path+"\n",has_more:false};
+    },
+  });
+  await controller.selectSession("source");
+  const open = () => controller.loadDiffReview({kind:"open",turn:"edited",path:"b"});
+  await open();
+  publish("elsewhere");
+  assert.deepEqual(calls, ["latest"]);
+  pending = false;
+  publish("edited");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(controller.store.getSnapshot().reviewFile, "b");
+  publish("edited");
+  assert.deepEqual(calls, ["latest","latest","files","diff"]);
+
+  calls.length = 0;
+  racing = pending = true;
+  await open();
+  assert.equal(controller.store.getSnapshot().reviewFile, "b");
+  assert.deepEqual(calls, ["latest","latest","files","diff"]);
+
+  calls.length = 0;
+  pending = true;
+  await open();
+  const stale = observe;
+  await controller.selectSession("new");
+  stale({body:{kind:"control",durable_control_seq:8,record:{type:"workspace_changes_recorded",turn_id:"edited"}}});
+  publish("edited");
+  assert.deepEqual(calls, ["latest"]);
+  controller.dispose();
+});
+
 test("a slow or failed turn comparison never shows the previous turn's files", async () => {
   const requests = [];
   let fail;

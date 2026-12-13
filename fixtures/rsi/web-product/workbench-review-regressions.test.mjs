@@ -2130,11 +2130,23 @@ window.__E2E__ = {
     await emitJobs([savedJob]);
     await jobs.getByText('Saved notes').waitFor();
 
-    await page.evaluate(() => { window.__E2E__.reviewPending = true; });
+    await page.evaluate(() => {
+      window.__E2E__.reviewPending = true;
+      window.__E2E__.reviewSummary = {turn:"changed"};
+    });
     await chooseConversationAction(page, 'button[data-dock-tab="review"]');
     const refreshReview = page.locator('[data-review-control="refresh"]');
     await refreshReview.waitFor();
-    await page.evaluate(() => { window.__E2E__.reviewPending = false; });
+    await refreshReview.focus();
+    await page.evaluate(() => {
+      window.__E2E__.reviewPending = false;
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/observe/10/stream'));
+      stream.handlers.onItem({body:{kind:"control",durable_control_seq:13,
+        record:{type:"workspace_changes_recorded",turn_id:"changed"}}});
+    });
+    const readyFile = page.locator('[data-review-control="file"]');
+    await readyFile.waitFor();
+    assert.ok(await readyFile.evaluate(el => el === document.activeElement));
     const compare = async summary => page.evaluate(async value => {
       window.__E2E__.reviewSummary = value;
       const start = window.__E2E__.rpcLog.length;

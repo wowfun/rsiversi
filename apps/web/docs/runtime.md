@@ -218,7 +218,12 @@ stream owns the saved result. Lost acknowledgements follow the Session
 command receipt path.
 
 The Review pane opens the most recently accepted comparison in the active
-conversation. A pending capture shows its status until the user refreshes.
+conversation. A pending comparison resumes its requested file when the attached
+Session announces changes for the same Turn, including during the summary read.
+The pending summary retains the authorized scope for this read. Another Turn,
+a completed request or a discarded selection cannot trigger a read.
+A capture with no recorded changes has no such announcement. Refresh remains
+available to check its outcome or recover from a missed announcement.
 The pane shows omissions alongside partial file lists. A finished comparison
 with complete coverage can confirm zero text changes. An unavailable or expired
 comparison, including a non-Git workspace, has its own status. A changed file

@@ -918,6 +918,7 @@ export class WorkbenchController {
   #prefillSeq = 0;
   #recentRead?: AbortController;
   #reviewRead?: AbortController;
+  #recordedReviewTurn?: string;
   #directoryRevision?: string | null;
   #localDrafts = new Map<string, SessionSummaryItem>();
   #workspaceRead?: Promise<void>;
@@ -1968,6 +1969,13 @@ export class WorkbenchController {
               if (obs?.kind === "control" && typeof obs.durable_control_seq === "number") {
                 this.#observeControlRevision(obs.durable_control_seq);
                 const state = this.store.getSnapshot();
+                const record = obs.record as {type:string; turn_id?:string} | undefined;
+                if (record?.type === "workspace_changes_recorded" && record.turn_id) {
+                  if (state.reviewStatus === "loading") this.#recordedReviewTurn = record.turn_id;
+                  if (state.reviewStatus === "pending" && state.reviewPage?.turn === record.turn_id) {
+                    void this.loadDiffReview({kind:"open", turn:state.reviewTurn, path:state.reviewFile ?? undefined});
+                  }
+                }
                 const queue = queueControl(state.queue, state.activeSessionRunning, obs.record);
                 if (queue !== state.queue) this.store.setState(s => ({...s, queue}));
               } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
@@ -2927,6 +2935,7 @@ export class WorkbenchController {
 
   async loadDiffReview(action: ReviewAction = {kind: "open"}): Promise<void> {
     this.#reviewRead?.abort();
+    this.#recordedReviewTurn = undefined;
     const snap = this.store.getSnapshot();
     const {activeSessionId, reviewPage: current} = snap;
     const reviewTurn = action.kind === "open" ? action.turn : snap.reviewTurn;
@@ -2955,11 +2964,18 @@ export class WorkbenchController {
         };
         const {items} = await call<{items: ReviewSummary[]}>("latest", {scope, ...(reviewTurn && {turn:reviewTurn})});
         const latest = items[0];
-        if (!latest || latest.phase === "pending") {
-          status(latest ? "pending" : "ready");
+        if (read.signal.aborted) return;
+        if (!latest) { status("ready"); return; }
+        page = {...latest, scope, offset:0, previous:[], next:null};
+        if (latest.phase === "pending") {
+          const reviewFile = action.kind === "open" ? action.path ?? null : snap.reviewFile;
+          this.store.setState(s => ({...s, ...empty, reviewStatus:"pending", reviewPage:page, reviewFile}));
+          // Session publication can overtake the pending summary.
+          if (latest.turn === this.#recordedReviewTurn && latest.turn && !read.signal.aborted) {
+            return this.loadDiffReview(action);
+          }
           return;
         }
-        page = {...latest, scope, offset:0, previous:[], next:null};
       } else if (action.kind === "page") {
         const {direction} = action;
         const offset = direction === "next" ? page.next : page.previous.at(-1);
@@ -3893,6 +3909,7 @@ export class WorkbenchController {
     this.#pendingStreamAttach = undefined;
     this.#commandRevision = null;
     this.#reviewRead?.abort();
+    this.#recordedReviewTurn = undefined;
     this.#stopInteractions?.();
     this.#stopModel?.();
     this.#cancelLiveFrame?.();
