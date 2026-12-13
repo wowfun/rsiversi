@@ -109,14 +109,7 @@ async fn changed_identity_backwards_revision_and_foreign_selection_close_the_str
         let client = UiClient::new(remote(vec![Ok(ApiOutput::Stream(Box::pin(stream)))]));
         let mut observation = client.observe(&request()).await.unwrap();
         assert_eq!(
-            observation
-                .next()
-                .await
-                .unwrap()
-                .unwrap()
-                .item
-                .snapshot
-                .revision,
+            observation.next().await.unwrap().unwrap().snapshot.revision,
             2
         );
         assert!(matches!(
@@ -183,4 +176,24 @@ async fn binary_windows_and_catalog_order_are_validated_at_the_client() {
         client.catalog(&request).await,
         Err(ApiError::Invalid(_))
     ));
+}
+
+#[tokio::test]
+async fn displaying_an_item_releases_the_transport_json() {
+    let budget = ByteBudget::default();
+    let mut shown = item(5);
+    shown.snapshot.model.data = serde_json::Value::String("x".repeat(64 * 1024));
+    let reply = ApiMessage {
+        json: budget
+            .encode(&shown, rsi_ui_api::MAXIMUM_ITEM_BYTES)
+            .unwrap(),
+        binary: None,
+    };
+    assert!(budget.used() >= 64 * 1024);
+    let stream = futures_util::stream::iter([Ok(reply)]);
+    let client = UiClient::new(remote(vec![Ok(ApiOutput::Stream(Box::pin(stream)))]));
+    let mut observation = client.observe(&request()).await.unwrap();
+    let received = observation.next().await.unwrap().unwrap();
+    assert_eq!(budget.used(), 0);
+    assert_eq!(received.snapshot.model.data, shown.snapshot.model.data);
 }

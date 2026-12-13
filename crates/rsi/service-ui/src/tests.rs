@@ -33,22 +33,11 @@ impl ApiClient for Api {
         _: &OperationSpec,
         input: RetainedBytes,
     ) -> rsi_api_protocol::Result<ApiOutput> {
-        if serde_json::from_slice::<serde_json::Value>(input.as_bytes())
-            .unwrap()
-            .get("ticket")
-            .is_some()
-        {
+        let input: serde_json::Value = serde_json::from_slice(input.as_bytes()).unwrap();
+        if input.get("ticket").is_some() {
             self.invoked.notify_one();
         }
-        self.calls
-            .lock()
-            .unwrap()
-            .push(serde_json::from_slice(input.as_bytes()).unwrap());
-        let gate = if serde_json::from_slice::<serde_json::Value>(input.as_bytes())
-            .unwrap()
-            .get("name")
-            .is_some()
-        {
+        let gate = if input.get("name").is_some() {
             self.source_gate.lock().unwrap().clone()
         } else {
             None
@@ -56,6 +45,7 @@ impl ApiClient for Api {
         if let Some(gate) = gate {
             gate.notified().await;
         }
+        self.calls.lock().unwrap().push(input);
         self.replies.lock().unwrap().pop_front().unwrap()
     }
 }
@@ -147,7 +137,7 @@ fn responses(invoked: Arc<tokio::sync::Notify>) -> Vec<rsi_api_protocol::Result<
         ))),
     ]
 }
-async fn opened(reader: &Reader) -> (State, UiView) {
+async fn opened(reader: &Reader) -> (State, UiModel) {
     let mut state = State::default();
     read(
         reader,
@@ -170,8 +160,11 @@ async fn opened(reader: &Reader) -> (State, UiView) {
     .unwrap();
     (state, view)
 }
-fn action(view: &UiView, label: &str) -> Operation {
-    let value = view
+fn action(model: &UiModel, label: &str) -> Operation {
+    let value = model
+        .standard_view
+        .as_ref()
+        .unwrap()
         .elements
         .iter()
         .find_map(|element| match element {
@@ -200,10 +193,7 @@ async fn captured_scope_exact_ticket_and_close_without_forwarding_fields() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        state.remote.as_ref().unwrap().item.item.snapshot.revision,
-        2
-    );
+    assert!(matches!(&state, State::Remote(remote) if remote.source.revision == 2));
     {
         let calls = api.calls.lock().unwrap();
         assert_eq!(calls[0]["scope"]["key"], "actual-session");
@@ -220,7 +210,7 @@ async fn captured_scope_exact_ticket_and_close_without_forwarding_fields() {
     )
     .await
     .unwrap();
-    assert!(state.remote.is_none());
+    assert!(matches!(&state, State::Initial));
     assert_eq!(api.calls.lock().unwrap().len(), 3);
 }
 #[tokio::test]
@@ -231,10 +221,7 @@ async fn old_presentation_and_outcome_unknown_never_replay_ticket() {
     let (reader, api) = fixture(replies, invoked);
     let (mut state, view) = opened(&reader).await;
     let Operation::Invoke {
-        snapshot,
-        action: invoke,
-        value,
-        ..
+        snapshot, button, ..
     } = action(&view, "Find definition")
     else {
         panic!()
@@ -246,15 +233,14 @@ async fn old_presentation_and_outcome_unknown_never_replay_ticket() {
             Operation::Invoke {
                 application: "old".into(),
                 snapshot,
-                action: invoke,
-                value
+                button,
             },
             BTreeMap::new()
         )
         .await,
         Err(UiError::Retired)
     ));
-    assert!(state.remote.is_some());
+    assert!(matches!(&state, State::Remote(_)));
     assert_eq!(api.calls.lock().unwrap().len(), 2);
     assert!(
         read(
@@ -266,7 +252,7 @@ async fn old_presentation_and_outcome_unknown_never_replay_ticket() {
         .await
         .is_err()
     );
-    assert!(state.remote.is_none());
+    assert!(matches!(&state, State::Initial));
     assert!(matches!(
         read(
             &reader,
@@ -321,11 +307,11 @@ async fn queued_model_change_is_shown_before_an_old_form_can_invoke() {
     .await
     .expect("cached view must be reconciled without invoking")
     .unwrap();
-    assert!(changed.elements.iter().any(
+    assert!(changed.standard_view.unwrap().elements.iter().any(
         |element| matches!(element,UiElement::Text{text} if text.contains("Service view changed"))
     ));
     assert_eq!(api.calls.lock().unwrap().len(), 2);
-    assert_eq!(state.remote.unwrap().item.item.snapshot.revision, 2);
+    assert!(matches!(&state, State::Remote(remote) if remote.source.revision == 2));
 }
 
 #[tokio::test]
@@ -352,9 +338,9 @@ async fn an_oversized_proxy_model_releases_remote_state_and_publishes_a_recovery
     )
     .await
     .unwrap();
-    assert!(view.elements.iter().any(|element| matches!(element, UiElement::Text {text} if text.contains("Service view unavailable"))));
-    assert!(state.remote.is_none() && state.catalog.is_none());
-    let model = local_model(&reader, view).unwrap();
+    assert!(view.standard_view.unwrap().elements.iter().any(|element| matches!(element, UiElement::Text {text} if text.contains("Service view unavailable"))));
+    assert!(matches!(&state, State::Initial));
+    let model = local_model(&reader);
     assert!(model.sources.is_empty() && model.data.is_null());
     assert!(
         reader
@@ -404,9 +390,9 @@ async fn standard_model_sources_keep_the_exact_remote_revision_and_close_boundar
     binary.binary = Some(ByteBudget::default().copy(&[1, 2, 3, 4]).unwrap());
     replies.push(Ok(ApiOutput::Reply(binary)));
     let (reader, api) = fixture(replies, invoked);
-    let (state, view) = opened(&reader).await;
+    let (state, displayed) = opened(&reader).await;
     *reader.state.lock().await = state;
-    let model = local_model(&reader, view.clone()).unwrap();
+    let model = local_model(&reader);
     assert_eq!(model.sources[0].name, "shot.png");
     assert_eq!(model.data["image"]["width"], 1280);
     assert!(
@@ -419,7 +405,7 @@ async fn standard_model_sources_keep_the_exact_remote_revision_and_close_boundar
     // A pending remote action owns State until its response settles. Rendering
     // and source reads must still use the last committed presentation.
     let pending_action = reader.state.lock().await;
-    assert!(local_model(&reader, view).is_ok());
+    assert_eq!(local_model(&reader).data, displayed.data);
     assert_eq!(
         source(&reader, "shot.png".into(), 0, 4).await.unwrap(),
         [1, 2, 3, 4]
@@ -452,4 +438,72 @@ async fn standard_model_sources_keep_the_exact_remote_revision_and_close_boundar
     assert!(matches!(pending_source.await, Err(UiError::Retired)));
     assert!(source(&reader, "shot.png".into(), 0, 4).await.is_err());
     assert_eq!(api.calls.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn opening_a_view_discards_the_catalog_and_only_displays_known_buttons() {
+    let invoked = Arc::new(tokio::sync::Notify::new());
+    let (reader, api) = fixture(responses(invoked.clone()), invoked);
+    let (mut state, displayed) = opened(&reader).await;
+    let old_entry = Operation::Open {
+        bundle: "language".into(),
+        surface: "query".into(),
+    };
+    assert!(
+        read(&reader, &mut state, old_entry, BTreeMap::new())
+            .await
+            .is_err()
+    );
+    let mut unknown = action(&displayed, "Find definition");
+    let Operation::Invoke { button, .. } = &mut unknown else {
+        panic!()
+    };
+    *button = 1;
+    assert!(
+        read(&reader, &mut state, unknown, BTreeMap::new())
+            .await
+            .is_err()
+    );
+    assert!(matches!(state, State::Remote(_)));
+    assert_eq!(api.calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_ticket_refresh_cannot_replace_the_displayed_payload_or_inflate_it_past_the_limit() {
+    let invoked = Arc::new(tokio::sync::Notify::new());
+    let mut replies = responses(invoked.clone());
+    let mut first = item(1);
+    let mut refreshed = first.clone();
+    refreshed.ticket = Some("replacement".into());
+    let payload = serde_json::Value::String("x".repeat(rsi_ui::MAXIMUM_INPUT_BYTES - 64));
+    let view = first.snapshot.model.standard_view.as_mut().unwrap();
+    let UiElement::Button { value, .. } = &mut view.elements[1] else {
+        panic!()
+    };
+    *value = payload.clone();
+    first.snapshot.validate().unwrap();
+    let signal = invoked.clone();
+    replies[1] = Ok(ApiOutput::Stream(Box::pin(
+        futures_util::stream::iter([Ok(message(&first)), Ok(message(&refreshed))]).chain(
+            futures_util::stream::once(async move {
+                signal.notified().await;
+                Ok(message(&item(2)))
+            }),
+        ),
+    )));
+    replies.push(Ok(ApiOutput::Reply(message(&true))));
+    let (reader, api) = fixture(replies, invoked);
+    let (mut state, displayed) = opened(&reader).await;
+    assert!(serde_json::to_vec(&displayed).unwrap().len() < 1024);
+    read(
+        &reader,
+        &mut state,
+        action(&displayed, "Find definition"),
+        BTreeMap::new(),
+    )
+    .await
+    .unwrap();
+    let calls = api.calls.lock().unwrap();
+    assert_eq!(calls[2]["ticket"], "replacement");
+    assert_eq!(calls[2]["input"]["value"], payload);
 }

@@ -9,7 +9,7 @@ mod observe;
 mod protocol;
 mod state;
 pub use binding::{UiBinding, UiBindingOwner, UiTargetBinder, UiTargetBinderContract};
-pub use client::{UiClient, UiItem, UiObservation};
+pub use client::{UiClient, UiObservation};
 pub use protocol::{
     CatalogCursor, CatalogEntry, CatalogPage, CatalogRequest, ExportScope, Invoke, Item,
     MAXIMUM_ITEM_BYTES, Observe, Selection, Source, operations,

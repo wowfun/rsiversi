@@ -644,8 +644,7 @@ async fn remote_ui(
         .await
         .unwrap()
         .unwrap()
-        .unwrap()
-        .item;
+        .unwrap();
     let view = item.snapshot.model.standard_view.unwrap();
     assert_eq!(view.title, "Session details");
     assert!(

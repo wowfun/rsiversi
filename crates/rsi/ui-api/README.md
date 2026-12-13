@@ -34,7 +34,9 @@ still publish the current input state, including the absence of a ticket while b
 One stream item occupies at most 132 KiB including its envelope; snapshot byte
 and count leases remain attached to transmitted JSON until its last reader drops.
 The stream reserves a bounded handoff slot and output bytes before materializing
-an item. Source reads use a separate binary window of at most 64 KiB, checked
+an item. After decoding and validating that item, the client releases its encoded
+input and returns only the typed item. The observer retains the first presentation
+identity and latest revision for each selection. Source reads use a separate binary window of at most 64 KiB, checked
 against the exact presentation/revision and exposed source name. Bindings and
 application slots remain owned through asynchronous retirement, even if the
 caller drops the response waiter.

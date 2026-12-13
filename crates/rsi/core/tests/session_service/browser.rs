@@ -1,12 +1,12 @@
 use super::*;
 use rsi_ui::{ActionInput, PresentationAction, UiElement};
-use rsi_ui_api::{ExportScope, Invoke, Observe, Selection, UiClient, UiItem, UiObservation};
+use rsi_ui_api::{ExportScope, Invoke, Item, Observe, Selection, UiClient, UiObservation};
 use std::{
     io::BufRead as _,
     process::{Command, Stdio},
 };
 
-async fn next(observation: &mut UiObservation) -> UiItem {
+async fn next(observation: &mut UiObservation) -> Item {
     tokio::time::timeout(std::time::Duration::from_mins(1), async {
         let mut latest = None;
         loop {
@@ -24,7 +24,7 @@ async fn next(observation: &mut UiObservation) -> UiItem {
                 observation.next().await
             };
             let item = incoming.unwrap().expect("browser model");
-            latest = if item.item.ticket.is_some() {
+            latest = if item.ticket.is_some() {
                 Some(item)
             } else {
                 None
@@ -36,7 +36,7 @@ async fn next(observation: &mut UiObservation) -> UiItem {
 }
 async fn invoke(
     client: &UiClient,
-    item: &UiItem,
+    item: &Item,
     label: &str,
     url: &str,
     node: &str,
@@ -55,7 +55,7 @@ async fn invoke(
 }
 async fn invoke_for(
     client: &UiClient,
-    item: &UiItem,
+    item: &Item,
     application: &str,
     label: &str,
     fields: [&str; 3],
@@ -63,7 +63,6 @@ async fn invoke_for(
 ) {
     let [url, node, text] = fields;
     let action = item
-        .item
         .snapshot
         .model
         .standard_view
@@ -84,11 +83,11 @@ async fn invoke_for(
         .invoke(&Invoke {
             application: application.into(),
             action: PresentationAction {
-                presentation: item.item.snapshot.presentation.clone(),
-                revision: item.item.snapshot.revision,
+                presentation: item.snapshot.presentation.clone(),
+                revision: item.snapshot.revision,
                 action: "operate".into(),
             },
-            ticket: item.item.ticket.clone().unwrap(),
+            ticket: item.ticket.clone().unwrap(),
             input: ActionInput {
                 value: value.unwrap_or(action),
                 fields: BTreeMap::from([
@@ -101,9 +100,8 @@ async fn invoke_for(
         .await
         .unwrap_or_else(|error| panic!("{label}: {error}"));
 }
-fn view_has_text(item: &UiItem, needle: &str) -> bool {
+fn view_has_text(item: &Item, needle: &str) -> bool {
     let view = item
-        .item
         .snapshot
         .model
         .standard_view
@@ -116,9 +114,8 @@ fn view_has_text(item: &UiItem, needle: &str) -> bool {
             UiElement::Input { .. } | UiElement::Button { .. } => false,
         })
 }
-fn node(item: &UiItem, name: &str) -> String {
+fn node(item: &Item, name: &str) -> String {
     let code = item
-        .item
         .snapshot
         .model
         .standard_view
@@ -258,11 +255,10 @@ async fn session_browser_real_http_ws_nodes_images_and_presentation_detach() {
     assert!(
         view_has_text(&item, "WS verified"),
         "real same-origin WebSocket traversed the confined proxy: {:?}",
-        item.item.snapshot.model.standard_view
+        item.snapshot.model.standard_view
     );
     let input = node(&item, "Name");
     let stale = item
-        .item
         .snapshot
         .model
         .standard_view
@@ -329,7 +325,7 @@ async fn session_browser_real_http_ws_nodes_images_and_presentation_detach() {
     );
     invoke(&client, &item, "Capture screenshot", "", "", "", None).await;
     let item = next(&mut stream).await;
-    let image = &item.item.snapshot.model.data["image"];
+    let image = &item.snapshot.model.data["image"];
     assert_eq!(image["width"], 1280);
     assert_eq!(image["height"], 720);
     let mut png = Vec::new();
@@ -338,8 +334,8 @@ async fn session_browser_real_http_ws_nodes_images_and_presentation_detach() {
         let bytes = client
             .source(&rsi_ui_api::Source {
                 application: "browser-proof".into(),
-                presentation: item.item.snapshot.presentation.clone(),
-                revision: item.item.snapshot.revision,
+                presentation: item.snapshot.presentation.clone(),
+                revision: item.snapshot.revision,
                 name: image["source"].as_str().unwrap().into(),
                 offset: png.len() as u64,
                 maximum: (length - png.len()).min(65536),
@@ -401,10 +397,10 @@ async fn session_browser_real_http_ws_nodes_images_and_presentation_detach() {
         .await;
         let opened = next(&mut other).await;
         if capacity {
-            assert!(format!("{:?}", opened.item.snapshot.model.standard_view).contains("capacity"));
+            assert!(format!("{:?}", opened.snapshot.model.standard_view).contains("capacity"));
         } else {
             assert!(
-                format!("{:?}", opened.item.snapshot.model.standard_view)
+                format!("{:?}", opened.snapshot.model.standard_view)
                     .contains("Shared Session browser")
             );
         }
@@ -423,7 +419,7 @@ async fn session_browser_real_http_ws_nodes_images_and_presentation_detach() {
     )
     .await;
     let item = next(&mut stream).await;
-    let text = format!("{:?}", item.item.snapshot.model.standard_view);
+    let text = format!("{:?}", item.snapshot.model.standard_view);
     assert!(
         text.contains("Unicode �") && text.contains("Scalar �"),
         "hostile UTF-16 must survive the real CDP and Rust JSON boundaries: {text}"
@@ -434,7 +430,7 @@ async fn session_browser_real_http_ws_nodes_images_and_presentation_detach() {
     );
     invoke(&client, &item, "Capture screenshot", "", "", "", None).await;
     let item = next(&mut stream).await;
-    assert_eq!(item.item.snapshot.model.data["image"]["width"], 1280);
+    assert_eq!(item.snapshot.model.data["image"]["width"], 1280);
     invoke(&client, &item, "Close browser", "", "", "", None).await;
     let item = next(&mut stream).await;
     assert!(view_has_text(&item, "closed"));

@@ -72,8 +72,7 @@ impl UiClient {
         };
         Ok(UiObservation {
             stream: Some(stream),
-            identities: vec![None; request.selections.len()],
-            revisions: vec![0; request.selections.len()],
+            presentations: vec![None; request.selections.len()],
         })
     }
     /// Sends this one-time ticket exactly once. A missing/malformed response is unresolved.
@@ -110,43 +109,29 @@ impl UiClient {
         Ok(binary)
     }
 }
-/// One validated incoming item and its retained encoded transport storage.
-#[derive(Clone, Debug)]
-pub struct UiItem {
-    /// Validated model, displayed ticket and selection.
-    pub item: Item,
-    bytes: RetainedBytes,
-}
-impl UiItem {
-    /// Immutable complete item JSON; clones keep the same transport reservation.
-    pub fn bytes(&self) -> &RetainedBytes {
-        &self.bytes
-    }
-}
 /// One connection-bound stream; no hidden reconnect, polling loop or replay ledger.
 pub struct UiObservation {
     stream: Option<ApiStream>,
-    identities: Vec<Option<PresentationIdentity>>,
-    revisions: Vec<u64>,
+    presentations: Vec<Option<(PresentationIdentity, u64)>>,
 }
 impl std::fmt::Debug for UiObservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UiObservation")
-            .field("presentations", &self.identities.len())
+            .field("presentations", &self.presentations.len())
             .field("closed", &self.stream.is_none())
             .finish_non_exhaustive()
     }
 }
 impl UiObservation {
     /// Receives and validates one full model; malformed input closes this observation.
-    pub async fn next(&mut self) -> Result<Option<UiItem>> {
+    pub async fn next(&mut self) -> Result<Option<Item>> {
         let result = self.receive().await;
         if result.is_err() || matches!(result, Ok(None)) {
             self.stream = None;
         }
         result
     }
-    async fn receive(&mut self) -> Result<Option<UiItem>> {
+    async fn receive(&mut self) -> Result<Option<Item>> {
         let Some(stream) = &mut self.stream else {
             return Ok(None);
         };
@@ -160,28 +145,27 @@ impl UiObservation {
         let item: Item =
             serde_json::from_slice(message.json.as_bytes()).map_err(|_| malformed())?;
         item.snapshot.validate().map_err(|_| malformed())?;
-        if item.selection >= self.identities.len()
-            || item
-                .ticket
-                .as_ref()
-                .is_some_and(|ticket| ticket.len() > 160 || ticket.is_empty())
-        {
-            return Err(malformed());
-        }
-        let identity = &mut self.identities[item.selection];
-        if identity
+        if item
+            .ticket
             .as_ref()
-            .is_some_and(|identity| *identity != item.snapshot.presentation)
-            || item.snapshot.revision < self.revisions[item.selection]
+            .is_some_and(|ticket| ticket.len() > 160 || ticket.is_empty())
         {
             return Err(malformed());
         }
-        *identity = Some(item.snapshot.presentation.clone());
-        self.revisions[item.selection] = item.snapshot.revision;
-        Ok(Some(UiItem {
-            item,
-            bytes: message.json,
-        }))
+        let slot = self
+            .presentations
+            .get_mut(item.selection)
+            .ok_or_else(malformed)?;
+        match slot {
+            Some((identity, revision)) => {
+                if *identity != item.snapshot.presentation || *revision > item.snapshot.revision {
+                    return Err(malformed());
+                }
+                *revision = item.snapshot.revision;
+            }
+            None => *slot = Some((item.snapshot.presentation.clone(), item.snapshot.revision)),
+        }
+        Ok(Some(item))
     }
 }
 fn malformed() -> ApiError {

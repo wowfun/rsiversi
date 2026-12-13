@@ -12,23 +12,26 @@ use rsi_ui::{
     SurfaceRenderer, TargetKind, UiAction, UiContract, UiElement, UiError, UiModel, UiView,
 };
 use rsi_ui_api::{
-    CatalogCursor, CatalogPage, CatalogRequest, ExportScope, Invoke, Observe, Selection, UiClient,
-    UiItem, UiObservation,
+    CatalogCursor, CatalogPage, CatalogRequest, ExportScope, Invoke, Item, Observe, Selection,
+    UiClient, UiObservation,
 };
 use serde::{Deserialize, Serialize};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 struct Remote {
-    application: String,
+    source: RemoteSource,
     observation: UiObservation,
-    item: UiItem,
+    ticket: Option<String>,
+    buttons: Vec<(String, serde_json::Value)>,
 }
 #[derive(Default)]
-struct State {
-    catalog: Option<CatalogPage>,
-    remote: Option<Remote>,
+enum State {
+    #[default]
+    Initial,
+    Catalog(CatalogPage),
+    Remote(Remote),
 }
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone)]
 struct RemoteSource {
     application: String,
     presentation: rsi_ui::PresentationIdentity,
@@ -95,7 +98,7 @@ impl PluginFactory for TargetFactory {
                 Box::pin(async move {
                     reader.stop.cancel();
                     drop(supply);
-                    reader.state.lock().await.remote.take();
+                    *reader.state.lock().await = State::Initial;
                     reader
                         .published
                         .lock()
@@ -191,8 +194,7 @@ enum Operation {
     Invoke {
         application: String,
         snapshot: String,
-        action: String,
-        value: serde_json::Value,
+        button: usize,
     },
     Close,
 }
@@ -225,15 +227,13 @@ fn initial(reader: &Reader) -> UiView {
 #[derive(Debug)]
 struct Surface;
 impl SurfaceRenderer for Surface {
-    fn render(&self, _: &Context) -> Result<UiView> {
-        Err(UiError::Invalid(
-            "Service UI requires asynchronous model presentation".into(),
-        ))
+    fn observes_target(&self) -> bool {
+        false
     }
     fn model(&self, target: Context) -> BoxFuture<'_, Result<UiModel>> {
         Box::pin(async move {
             let reader = reader(&target)?;
-            local_model(&reader, initial(&reader))
+            Ok(local_model(&reader))
         })
     }
     fn source(
@@ -249,52 +249,34 @@ impl SurfaceRenderer for Surface {
         })
     }
 }
-fn local_model(reader: &Reader, view: UiView) -> Result<UiModel> {
-    let published = reader.published.lock().expect("service UI publication");
-    if let Some(published) = &*published {
-        return Ok(published.model.clone());
-    }
-    Ok(UiModel::standard(view))
-}
-fn publish_model(reader: &Reader, state: &State, view: UiView) -> Result<()> {
-    let mut model = UiModel::standard(view);
-    if let Some(remote) = &state.remote {
-        model.data = remote.item.item.snapshot.model.data.clone();
-        model
-            .sources
-            .clone_from(&remote.item.item.snapshot.model.sources);
-    }
-    model.validate()?;
-    let remote = state.remote.as_ref().map(|remote| RemoteSource {
-        application: remote.application.clone(),
-        presentation: remote.item.item.snapshot.presentation.clone(),
-        revision: remote.item.item.snapshot.revision,
-    });
-    *reader.published.lock().expect("service UI publication") = Some(Published { model, remote });
-    Ok(())
+fn local_model(reader: &Reader) -> UiModel {
+    let model = reader
+        .published
+        .lock()
+        .expect("service UI publication")
+        .as_ref()
+        .map(|published| published.model.clone());
+    model.unwrap_or_else(|| UiModel::standard(initial(reader)))
 }
 async fn source(reader: &Reader, name: String, offset: u64, maximum: usize) -> Result<Vec<u8>> {
     if maximum == 0 || maximum > 65536 {
         return Err(UiError::Capacity);
     }
-    let (request, captured) = {
+    let request = {
         let published = reader.published.lock().expect("service UI publication");
         let published = published.as_ref().ok_or(UiError::Retired)?;
         let remote = published.remote.as_ref().ok_or(UiError::Retired)?;
         if !published.model.sources.iter().any(|s| s.name == name) {
             return Err(UiError::Retired);
         }
-        (
-            rsi_ui_api::Source {
-                application: remote.application.clone(),
-                presentation: remote.presentation.clone(),
-                revision: remote.revision,
-                name,
-                offset,
-                maximum,
-            },
-            remote.clone(),
-        )
+        rsi_ui_api::Source {
+            application: remote.application.clone(),
+            presentation: remote.presentation.clone(),
+            revision: remote.revision,
+            name,
+            offset,
+            maximum,
+        }
     };
     let bytes = reader.client.source(&request).await.map_err(error)?;
     if reader.stop.is_cancelled()
@@ -304,7 +286,11 @@ async fn source(reader: &Reader, name: String, offset: u64, maximum: usize) -> R
             .expect("service UI publication")
             .as_ref()
             .and_then(|published| published.remote.as_ref())
-            != Some(&captured)
+            .is_none_or(|current| {
+                current.application != request.application
+                    || current.presentation != request.presentation
+                    || current.revision != request.revision
+            })
     {
         return Err(UiError::Retired);
     }
@@ -330,19 +316,14 @@ impl UiAction for Read {
                 let future = read(&reader, &mut state, request.operation, input.fields);
                 tokio::select! {biased;()=target.cancelled()=>Err(UiError::Retired),()=target.view_closed()=>Err(UiError::Retired),()=reader.stop.cancelled()=>Err(UiError::Retired),result=tokio::time::timeout(Duration::from_mins(2),future)=>result.unwrap_or_else(|_|Err(error("Service UI read deadline")))}
             };
-            match result {
-                Ok(view) => local_model(&reader, view),
-                Err(error) => {
-                    if state.remote.is_none() || reader.stop.is_cancelled() {
-                        reader
-                            .published
-                            .lock()
-                            .expect("service UI publication")
-                            .take();
-                    }
-                    Err(error)
-                }
+            if result.is_err() && (matches!(*state, State::Initial) || reader.stop.is_cancelled()) {
+                reader
+                    .published
+                    .lock()
+                    .expect("service UI publication")
+                    .take();
             }
+            result
         })
     }
     fn invoke(
@@ -365,53 +346,46 @@ async fn read(
     state: &mut State,
     operation: Operation,
     fields: std::collections::BTreeMap<String, String>,
-) -> Result<UiView> {
-    let result = read_operation(reader, state, operation, fields).await;
-    match result {
-        Ok(mut view) => {
-            if let Err(problem) = publish_model(reader, state, view.clone()) {
-                state.remote = None;
-                state.catalog = None;
-                view = initial(reader);
-                view.elements.insert(
-                    0,
-                    UiElement::Text {
-                        text: format!("Service view unavailable: {}", error(problem)),
-                    },
-                );
-                publish_model(reader, state, view.clone())?;
-            }
-            Ok(view)
-        }
-        Err(error) => {
-            if state.remote.is_none() {
-                reader
-                    .published
-                    .lock()
-                    .expect("service UI publication")
-                    .take();
-            }
-            Err(error)
-        }
+) -> Result<UiModel> {
+    let mut model = read_operation(reader, state, operation, fields).await?;
+    if let Err(problem) = model.validate() {
+        *state = State::Initial;
+        let mut view = initial(reader);
+        view.elements.insert(
+            0,
+            UiElement::Text {
+                text: format!("Service view unavailable: {}", error(problem)),
+            },
+        );
+        model = UiModel::standard(view);
+        model.validate()?;
     }
+    let published = Published {
+        model: model.clone(),
+        remote: match state {
+            State::Remote(remote) => Some(remote.source.clone()),
+            _ => None,
+        },
+    };
+    *reader.published.lock().expect("service UI publication") = Some(published);
+    Ok(model)
 }
 async fn read_operation(
     reader: &Reader,
     state: &mut State,
     operation: Operation,
     fields: std::collections::BTreeMap<String, String>,
-) -> Result<UiView> {
+) -> Result<UiModel> {
     if !matches!(operation, Operation::Invoke { .. } | Operation::Close) && !fields.is_empty() {
         return Err(error("Unexpected service UI fields"));
     }
     match operation {
         Operation::Close => {
-            state.remote = None;
-            state.catalog = None;
-            Ok(initial(reader))
+            *state = State::Initial;
+            Ok(UiModel::standard(initial(reader)))
         }
         Operation::List { after } => {
-            state.remote = None;
+            *state = State::Initial;
             reader
                 .published
                 .lock()
@@ -427,18 +401,16 @@ async fn read_operation(
                 .await
                 .map_err(error)?;
             let view = catalog_view(reader, &page);
-            state.catalog = Some(page);
-            Ok(view)
+            *state = State::Catalog(page);
+            Ok(UiModel::standard(view))
         }
         Operation::Open { bundle, surface } => {
-            if !state.catalog.as_ref().is_some_and(|page| {
-                page.entries
-                    .iter()
-                    .any(|e| e.bundle == bundle && e.surface == surface)
-            }) {
+            if !matches!(state, State::Catalog(page) if page.entries
+                    .iter().any(|e| e.bundle == bundle && e.surface == surface))
+            {
                 return Err(error("Service view is outside the displayed catalog"));
             }
-            state.remote = None;
+            *state = State::Initial;
             reader
                 .published
                 .lock()
@@ -462,30 +434,13 @@ async fn read_operation(
                 .await
                 .map_err(error)?
                 .ok_or(UiError::Retired)?;
-            let result = present(reader, &application, &item)?;
-            state.remote = Some(Remote {
-                application,
-                observation,
-                item,
-            });
-            Ok(result)
+            present(reader, state, application, observation, item, false)
         }
         Operation::Invoke {
             application,
             snapshot,
-            action,
-            value,
-        } => {
-            invoke(
-                reader,
-                state,
-                application,
-                snapshot,
-                action,
-                ActionInput { value, fields },
-            )
-            .await
-        }
+            button,
+        } => invoke(reader, state, application, snapshot, button, fields).await,
     }
 }
 fn catalog_view(reader: &Reader, page: &CatalogPage) -> UiView {
@@ -524,103 +479,116 @@ async fn invoke(
     state: &mut State,
     application: String,
     snapshot: String,
-    action: String,
-    input: ActionInput,
-) -> Result<UiView> {
-    let Some(mut remote) = state.remote.take() else {
+    button: usize,
+    fields: std::collections::BTreeMap<String, String>,
+) -> Result<UiModel> {
+    let current = std::mem::take(state);
+    let State::Remote(mut remote) = current else {
+        *state = current;
         return Err(UiError::Retired);
     };
-    if application != remote.application
-        || snapshot != remote.item.item.snapshot.revision.to_string()
-    {
-        state.remote = Some(remote);
+    let previous = remote.source.revision;
+    if application != remote.source.application || snapshot != previous.to_string() {
+        *state = State::Remote(remote);
         return Err(UiError::Retired);
     }
+    let mut latest = None;
     for _ in 0..16 {
         let Some(next) = remote.observation.next().now_or_never() else {
             break;
         };
-        remote.item = next.map_err(error)?.ok_or(UiError::Retired)?;
+        latest = Some(next.map_err(error)?.ok_or(UiError::Retired)?);
     }
-    if snapshot != remote.item.item.snapshot.revision.to_string() {
-        let mut view = present(reader, &remote.application, &remote.item)?;
+    if let Some(item) = latest {
+        if item.snapshot.revision != previous {
+            return present(reader, state, application, remote.observation, item, true);
+        }
+        remote.ticket = item.ticket;
+    }
+    if button >= remote.buttons.len() {
+        *state = State::Remote(remote);
+        return Err(error("Action is outside displayed service view"));
+    }
+    let (action, value) = remote.buttons.swap_remove(button);
+    let request = Invoke {
+        application: remote.source.application,
+        action: rsi_ui::PresentationAction {
+            presentation: remote.source.presentation,
+            revision: previous,
+            action,
+        },
+        ticket: remote.ticket.ok_or(UiError::Retired)?,
+        input: ActionInput { value, fields },
+    };
+    reader.client.invoke(&request).await.map_err(error)?;
+    for _ in 0..16 {
+        let item = remote
+            .observation
+            .next()
+            .await
+            .map_err(error)?
+            .ok_or(UiError::Retired)?;
+        if item.snapshot.revision > previous && item.ticket.is_some() {
+            return present(reader, state, application, remote.observation, item, false);
+        }
+    }
+    Err(error("Service view did not produce a new bounded snapshot"))
+}
+fn present(
+    reader: &Reader,
+    state: &mut State,
+    application: String,
+    observation: UiObservation,
+    item: Item,
+    changed: bool,
+) -> Result<UiModel> {
+    let snapshot = item.snapshot;
+    let revision = snapshot.revision.to_string();
+    let mut view = snapshot
+        .model
+        .standard_view
+        .ok_or_else(|| error("This extension has no standard terminal presentation"))?;
+    let mut buttons = Vec::new();
+    for element in &mut view.elements {
+        if let UiElement::Button { action, value, .. } = element {
+            let button = buttons.len();
+            buttons.push((std::mem::replace(action, "read".into()), value.take()));
+            *value = serde_json::to_value(Request {
+                revision: reader.revision.clone(),
+                operation: Operation::Invoke {
+                    application: application.clone(),
+                    snapshot: revision.clone(),
+                    button,
+                },
+            })
+            .expect("bounded service action");
+        }
+    }
+    if changed {
         view.elements.insert(
             0,
             UiElement::Text {
                 text: "Service view changed. Review the values and choose the action again.".into(),
             },
         );
-        view.validate().map_err(error)?;
-        state.remote = Some(remote);
-        return Ok(view);
-    }
-    if !remote
-        .item
-        .item
-        .snapshot
-        .model
-        .actions
-        .iter()
-        .any(|a| a.name == action)
-    {
-        state.remote = Some(remote);
-        return Err(error("Action is outside displayed service view"));
-    }
-    let previous = remote.item.item.snapshot.revision;
-    let request = Invoke {
-        application: remote.application.clone(),
-        action: rsi_ui::PresentationAction {
-            presentation: remote.item.item.snapshot.presentation.clone(),
-            revision: previous,
-            action,
-        },
-        ticket: remote.item.item.ticket.take().ok_or(UiError::Retired)?,
-        input,
-    };
-    reader.client.invoke(&request).await.map_err(error)?;
-    for _ in 0..16 {
-        remote.item = remote
-            .observation
-            .next()
-            .await
-            .map_err(error)?
-            .ok_or(UiError::Retired)?;
-        if remote.item.item.snapshot.revision > previous && remote.item.item.ticket.is_some() {
-            let result = present(reader, &remote.application, &remote.item)?;
-            state.remote = Some(remote);
-            return Ok(result);
-        }
-    }
-    Err(error("Service view did not produce a new bounded snapshot"))
-}
-fn present(reader: &Reader, application: &str, item: &UiItem) -> Result<UiView> {
-    let mut view = item
-        .item
-        .snapshot
-        .model
-        .standard_view
-        .clone()
-        .ok_or_else(|| error("This extension has no standard terminal presentation"))?;
-    for element in &mut view.elements {
-        if let UiElement::Button { action, value, .. } = element {
-            *value = serde_json::to_value(Request {
-                revision: reader.revision.clone(),
-                operation: Operation::Invoke {
-                    application: application.into(),
-                    snapshot: item.item.snapshot.revision.to_string(),
-                    action: action.clone(),
-                    value: value.clone(),
-                },
-            })
-            .expect("bounded service action");
-            *action = "read".into();
-        }
     }
     // Closing is local control and must not forward the remote form's editable fields.
     view.elements
         .push(button(reader, "Close service view", Operation::Close));
-    view.validate().map_err(error)?;
-    Ok(view)
+    let mut model = UiModel::standard(view);
+    model.data = snapshot.model.data;
+    model.sources = snapshot.model.sources;
+    *state = State::Remote(Remote {
+        source: RemoteSource {
+            application,
+            presentation: snapshot.presentation,
+            revision: snapshot.revision,
+        },
+        observation,
+        ticket: item.ticket,
+        buttons,
+    });
+    Ok(model)
 }
 
 #[cfg(test)]
