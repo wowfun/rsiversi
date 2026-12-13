@@ -59,3 +59,27 @@ fn catalogs_validate_descriptors_duplicates_and_entry_bound_during_decode() {
         serde_json::from_slice::<OperationCatalog>(&serde_json::to_vec(&entries).unwrap()).is_err()
     );
 }
+
+#[test]
+fn identities_keep_their_exact_width_and_lowercase_hex_wire_form() {
+    use rsi_api_protocol::{DeviceId, LocalCompatibilityKey};
+
+    let device = DeviceId::from_bytes([0x0a; 16]);
+    assert_eq!(device.as_str(), "0a".repeat(16));
+    let encoded = serde_json::to_string(&device).unwrap();
+    assert_eq!(encoded, format!(r#""{}""#, device.as_str()));
+    assert_eq!(serde_json::from_str::<DeviceId>(&encoded).unwrap(), device);
+    assert!(serde_json::from_str::<LocalCompatibilityKey>(&encoded).is_err());
+    let key = LocalCompatibilityKey::from_bytes([0xfa; 32]);
+    assert_eq!(LocalCompatibilityKey::parse(key.as_str()).unwrap(), key);
+    for invalid in [
+        "a".repeat(31),
+        "a".repeat(33),
+        "A".repeat(32),
+        "x".repeat(32),
+        "é".repeat(16),
+    ] {
+        assert!(DeviceId::parse(&invalid).is_err());
+        assert!(serde_json::from_value::<DeviceId>(serde_json::json!(invalid)).is_err());
+    }
+}

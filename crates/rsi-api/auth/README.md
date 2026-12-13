@@ -15,6 +15,16 @@ corpus. It covers empty, managed, retired and ordinary device records using
 synthetic verifier hashes, never credentials. The `persistence` library tests
 check structural shape, actual serializer bytes and current codec replay.
 
+The existing SHA-256 verifier stays in canonical hexadecimal form inline.
+Its format and domain separation are independent of the transport.
+On registration the owner validates the supplied label and slot. With the
+commit lock held, capacity, slot conditions and credential matches use the
+current snapshot. Failed conditions do not construct a replacement document.
+Only a new ID or verifier needs collision checks against existing entries.
+Publication builds the replacement in registration order from the unchanged
+prefix and suffix. The existing snapshot stays readable until commit.
+Loading a stored document still validates every field and cross-record invariant.
+
 Mutations serialize through one commit owner. Once admitted to that owner, the
 explicit executor completes durable publication and updates authentication state
 even if the requesting waiter disappears. Revocation cancels live authentication

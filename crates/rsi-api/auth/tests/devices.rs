@@ -182,6 +182,14 @@ async fn retirement_fences_escaped_access_before_waiting_for_an_owned_commit() {
         registry.authenticate(&device.token),
         Err(ApiError::ShuttingDown)
     ));
+    assert!(matches!(
+        registry.register("late").now_or_never(),
+        Some(Err(ApiError::ShuttingDown))
+    ));
+    assert!(matches!(
+        registry.revoke(&device.record.id).now_or_never(),
+        Some(Err(ApiError::ShuttingDown))
+    ));
     domain.backend.state.release.notify_one();
     let admitted = register.await.unwrap();
     closing.await;
@@ -198,9 +206,21 @@ async fn capacity_and_durable_validation_fail_closed_without_accepting_unknown_d
     for label in ["", "\n", &"a".repeat(129)] {
         assert!(registry.register(label).await.is_err());
     }
-    for index in 0..64 {
+    let managed = registry.rotate_managed("web", "first").await.unwrap();
+    for index in 1..64 {
         registry.register(&format!("device {index}")).await.unwrap();
     }
+    let rotated = registry
+        .rotate_managed_if("web", "new", Some(&managed.record.id))
+        .await
+        .unwrap();
+    let rows = registry.list(None).unwrap();
+    assert_eq!(rows.len(), 64);
+    assert_eq!(rows[0], rotated.record);
+    assert_eq!(rows[1].label, "device 1");
+    assert_eq!(rows[63].label, "device 63");
+    assert!(registry.authenticate(&managed.token).is_err());
+    assert!(registry.authenticate(&rotated.token).is_ok());
     assert_eq!(
         registry.register("overflow").await.unwrap_err(),
         ApiError::Capacity
@@ -218,11 +238,17 @@ async fn capacity_and_durable_validation_fail_closed_without_accepting_unknown_d
     let original = &correct[""];
     let mut duplicate = original.clone();
     duplicate["devices"][1] = duplicate["devices"][0].clone();
+    let mut bad_hash = original.clone();
+    bad_hash["devices"][0]["token_hash"] = json!("F".repeat(64));
+    let mut duplicate_hash = original.clone();
+    duplicate_hash["devices"][1]["token_hash"] = original["devices"][0]["token_hash"].clone();
     let mut extra = original.clone();
     extra["unknown"] = json!(true);
     for malformed in [
         json!({}),
         duplicate,
+        bad_hash,
+        duplicate_hash,
         extra,
         json!({"endpoint":"ff".repeat(16),"devices":[]}),
     ] {

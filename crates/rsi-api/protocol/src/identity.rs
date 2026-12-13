@@ -1,4 +1,5 @@
 use crate::{ApiError, Result};
+use arrayvec::ArrayString;
 use serde::{Deserialize, Serialize};
 
 macro_rules! identity {
@@ -8,28 +9,40 @@ macro_rules! identity {
             Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, schemars::JsonSchema,
         )]
         #[serde(transparent)]
-        pub struct $name(String);
+        pub struct $name(#[schemars(with = "String")] ArrayString<{ $bytes * 2 }>);
 
         impl $name {
             /// Validates the canonical fixed-width lowercase hexadecimal representation.
-            pub fn parse(value: impl Into<String>) -> Result<Self> {
-                let value = value.into();
-                if value.len() != $bytes * 2
-                    || !value
+            pub fn parse(value: impl AsRef<str>) -> Result<Self> {
+                let value = ArrayString::from(value.as_ref()).map_err(|_| Self::invalid())?;
+                Self::checked(value)
+            }
+
+            fn checked(value: ArrayString<{ $bytes * 2 }>) -> Result<Self> {
+                if value.is_full()
+                    && value
                         .bytes()
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
                 {
-                    return Err(ApiError::Invalid(format!(
-                        "{} must be {} lowercase hexadecimal bytes",
-                        stringify!($name),
-                        $bytes * 2
-                    )));
+                    Ok(Self(value))
+                } else {
+                    Err(Self::invalid())
                 }
-                Ok(Self(value))
             }
+
+            fn invalid() -> ApiError {
+                ApiError::Invalid(format!(
+                    "{} must be {} lowercase hexadecimal bytes",
+                    stringify!($name),
+                    $bytes * 2
+                ))
+            }
+
             /// Constructs an identity from entropy supplied by its platform owner.
             pub fn from_bytes(bytes: [u8; $bytes]) -> Self {
-                Self(hex::encode(bytes))
+                let mut text = [0; $bytes * 2];
+                hex::encode_to_slice(bytes, &mut text).expect("two hexadecimal digits per byte");
+                Self(ArrayString::from_byte_string(&text).expect("hexadecimal is ASCII"))
             }
             /// Allocates an unpredictable identity from native OS entropy.
             #[cfg(not(target_family = "wasm"))]
@@ -48,7 +61,8 @@ macro_rules! identity {
             fn deserialize<D: serde::Deserializer<'de>>(
                 deserializer: D,
             ) -> std::result::Result<Self, D::Error> {
-                Self::parse(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+                Self::checked(ArrayString::deserialize(deserializer)?)
+                    .map_err(serde::de::Error::custom)
             }
         }
     };

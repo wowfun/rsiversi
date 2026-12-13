@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 async-trait.workspace = true
 getrandom.workspace = true
+arrayvec.workspace = true
 hex.workspace = true
 rsi-api-protocol = { path = "../protocol" }
 rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }

@@ -119,9 +119,10 @@ retry an unknown mutation or invents a durable request-outcome database.
 
 EndpointId names a persisted deployment across restarts and code upgrades.
 HostEpoch names one running Host generation. DeviceId names one authenticated
-device. Their equal-sized representations are distinct Rust types, validated on
-decode; they are not interchangeable with an operation version or local launch
-key. A transport fence that rejects a stale caller `HostEpoch` before operation
+device. They are distinct types, separate from the local compatibility key
+and operation versions. Identities and compatibility keys retain canonical
+lowercase hexadecimal text inline. Decode validates the width and alphabet.
+Reading or cloning a typed value requires no heap allocation or conversion. A transport fence that rejects a stale caller `HostEpoch` before operation
 admission reports `ApiError::EpochStale`, distinct from `ApiError::ShuttingDown`
 when an admitted or registered generation retires. The shared protocol can
 construct identities from explicitly supplied entropy;

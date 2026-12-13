@@ -1,3 +1,4 @@
+use arrayvec::ArrayString;
 use async_trait::async_trait;
 use rsi_api_protocol::{
     ApiError, AuthenticatedDevice, DeviceAdministration, DeviceAuthentication, DeviceId,
@@ -13,7 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard},
 };
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -25,7 +26,8 @@ const STORAGE_VERSION: u32 = 2;
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 struct StoredDevice {
     record: DeviceRecord,
-    token_hash: String,
+    #[cfg_attr(test, schemars(with = "String"))]
+    token_hash: ArrayString<64>,
     #[serde(default)]
     credential_retired: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,6 +40,23 @@ struct Durable {
     endpoint: EndpointId,
     #[serde(deserialize_with = "deserialize_devices")]
     devices: Vec<StoredDevice>,
+}
+
+impl Durable {
+    // An index at the end appends. No replacement removes the indexed registration.
+    fn replacing(&self, index: usize, replacement: Option<StoredDevice>) -> Self {
+        let (prefix, tail) = self.devices.split_at(index);
+        let devices = prefix
+            .iter()
+            .cloned()
+            .chain(replacement)
+            .chain(tail.iter().skip(1).cloned())
+            .collect();
+        Self {
+            endpoint: self.endpoint.clone(),
+            devices,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -64,6 +83,17 @@ impl Inner {
         }
         self.domain.ensure_available().map_err(storage_error)?;
         Ok(state)
+    }
+
+    async fn begin_write(&self) -> Result<(OwnedMutexGuard<()>, Arc<Durable>)> {
+        let writer = if let Ok(guard) = self.commit.clone().try_lock_owned() {
+            guard
+        } else {
+            // Reject retired calls even while an older writer drains.
+            drop(self.admitted()?);
+            self.commit.clone().lock_owned().await
+        };
+        Ok((writer, self.admitted()?.durable.clone()))
     }
 }
 
@@ -116,11 +146,12 @@ impl DeviceRegistry {
                 .await
                 .map_err(storage_error)?
         };
-        let leases = durable
-            .devices
-            .iter()
-            .map(|device| (device.record.id.clone(), CancellationToken::new()))
-            .collect();
+        let mut leases = BTreeMap::new();
+        for device in &durable.devices {
+            if !device.credential_retired {
+                leases.insert(device.record.id.clone(), CancellationToken::new());
+            }
+        }
         Ok(Self {
             execution,
             inner: Arc::new(Inner {
@@ -144,9 +175,9 @@ impl DeviceRegistry {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.retired = true;
-            state.leases.values().cloned().collect::<Vec<_>>()
+            std::mem::take(&mut state.leases)
         };
-        for lease in leases {
+        for lease in leases.into_values() {
             lease.cancel();
         }
         let _commit = self.inner.commit.lock().await;
@@ -199,7 +230,7 @@ impl DeviceAdministration for DeviceRegistry {
         expected: Option<&DeviceId>,
     ) -> Result<RegisteredDevice> {
         validate_slot(slot)?;
-        self.issue(Some(slot), label, Rotation::Matching(expected.cloned()))
+        self.issue(Some(slot), label, Rotation::Matching(expected))
             .await
     }
 
@@ -236,23 +267,18 @@ impl DeviceAdministration for DeviceRegistry {
     }
 }
 
-enum Rotation {
+enum Rotation<'a> {
     Any,
-    Matching(Option<DeviceId>),
+    Matching(Option<&'a DeviceId>),
 }
 
 impl DeviceRegistry {
     async fn revoke_matching(&self, id: &DeviceId, token: Option<&SecretValue>) -> Result<bool> {
-        drop(self.inner.admitted()?);
-        let commit = self.inner.commit.clone().lock_owned().await;
-        let mut durable = {
-            let state = self.inner.admitted()?;
-            state.durable.as_ref().clone()
-        };
+        let (commit, current) = self.inner.begin_write().await?;
         let expected = token
-            .map(|token| token_hash(&durable.endpoint, token))
+            .map(|token| token_hash(&current.endpoint, token))
             .transpose()?;
-        let Some(index) = durable.devices.iter().position(|device| {
+        let Some(index) = current.devices.iter().position(|device| {
             &device.record.id == id
                 && expected
                     .as_ref()
@@ -260,11 +286,12 @@ impl DeviceRegistry {
         }) else {
             return Ok(false);
         };
-        if expected.is_some() && durable.devices[index].managed.is_some() {
-            durable.devices[index].credential_retired = true;
-        } else {
-            durable.devices.remove(index);
-        }
+        let previous = &current.devices[index];
+        let retained = (expected.is_some() && previous.managed.is_some()).then(|| StoredDevice {
+            credential_retired: true,
+            ..previous.clone()
+        });
+        let durable = current.replacing(index, retained);
         let id = id.clone();
         let inner = self.inner.clone();
         self.execution
@@ -292,80 +319,71 @@ impl DeviceRegistry {
         &self,
         managed: Option<&str>,
         label: &str,
-        rotation: Rotation,
+        rotation: Rotation<'_>,
     ) -> Result<RegisteredDevice> {
         DeviceRecord::validate_label(label)?;
-        drop(self.inner.admitted()?);
-        let commit = self.inner.commit.clone().lock_owned().await;
-        let mut durable = {
-            let state = self.inner.admitted()?;
-            if state.durable.devices.len() == MAX_DEVICES
-                && !state
-                    .durable
-                    .devices
-                    .iter()
-                    .any(|device| managed.is_some() && device.managed.as_deref() == managed)
-            {
-                return Err(ApiError::Capacity);
-            }
-            state.durable.as_ref().clone()
-        };
-        if let Rotation::Matching(expected) = rotation {
-            let actual = durable
+        let (commit, current) = self.inner.begin_write().await?;
+        let existing = managed.and_then(|slot| {
+            current
                 .devices
                 .iter()
-                .find(|device| managed.is_some() && device.managed.as_deref() == managed)
-                .map(|device| &device.record.id);
-            if actual != expected.as_ref() {
-                return Err(ApiError::Invalid(
-                    "managed device slot changed before credential rotation".into(),
-                ));
-            }
+                .position(|device| device.managed.as_deref() == Some(slot))
+        });
+        if existing.is_none() && current.devices.len() == MAX_DEVICES {
+            return Err(ApiError::Capacity);
+        }
+        if let Rotation::Matching(expected) = rotation
+            && existing.map(|index| &current.devices[index].record.id) != expected
+        {
+            return Err(ApiError::Invalid(
+                "managed device slot changed before credential rotation".into(),
+            ));
         }
         let mut entropy = Zeroizing::new([0; 32]);
         getrandom::fill(entropy.as_mut())
             .map_err(|_| ApiError::Backend("OS entropy failed".into()))?;
         let token = SecretValue::new(hex::encode(entropy.as_ref()))
             .map_err(|_| ApiError::Backend("token construction failed".into()))?;
-        let existing = durable
-            .devices
-            .iter()
-            .position(|device| managed.is_some() && device.managed.as_deref() == managed);
         let record = DeviceRecord {
             id: match existing {
-                Some(index) => durable.devices[index].record.id.clone(),
+                Some(index) => current.devices[index].record.id.clone(),
                 None => DeviceId::generate()?,
             },
             label: label.into(),
         };
+        let token_hash = verifier(&current.endpoint, token.expose_secret());
+        if current.devices.iter().any(|other| {
+            other.token_hash == token_hash || (existing.is_none() && other.record.id == record.id)
+        }) {
+            return Err(ApiError::Backend("device credential collision".into()));
+        }
         let stored = StoredDevice {
             record: record.clone(),
-            token_hash: token_hash(&durable.endpoint, &token)?,
+            token_hash,
             credential_retired: false,
             managed: managed.map(str::to_owned),
         };
-        match existing {
-            Some(index) => durable.devices[index] = stored,
-            None => durable.devices.push(stored),
-        }
-        // Entropy is not a proof of uniqueness; never publish a duplicate identity.
-        validate_devices(&durable.devices)?;
+        let durable = current.replacing(existing.unwrap_or(current.devices.len()), Some(stored));
         let inner = self.inner.clone();
         self.execution
             .spawn(async move {
                 let _commit = commit;
                 let durable = publish(&inner.domain, durable).await?;
-                let mut state = inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.durable = durable;
-                let lease = CancellationToken::new();
-                if state.retired {
-                    // No observer has received this fresh token yet.
-                    lease.cancel();
-                }
-                if let Some(previous) = state.leases.insert(record.id.clone(), lease) {
+                let previous = {
+                    let mut state = inner
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.durable = durable;
+                    if state.retired {
+                        None
+                    } else {
+                        state
+                            .leases
+                            .insert(record.id.clone(), CancellationToken::new())
+                    }
+                };
+                if let Some(previous) = previous {
                     previous.cancel();
                 }
                 Ok(RegisteredDevice { record, token })
@@ -387,20 +405,29 @@ fn validate_slot(slot: &str) -> Result<()> {
     Ok(())
 }
 
-fn token_hash(endpoint: &EndpointId, token: &SecretValue) -> Result<String> {
-    let secret = token.expose_secret();
-    if secret.len() != 64
-        || !secret
+fn canonical_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err(ApiError::Unauthorized);
-    }
+}
+
+fn verifier(endpoint: &EndpointId, secret: &str) -> ArrayString<64> {
     let mut hash = Sha256::new();
     hash.update(b"rsi.api.device-token.v1\0");
     hash.update(endpoint.as_str());
     hash.update(secret);
-    Ok(hex::encode(hash.finalize()))
+    let mut encoded = [0; 64];
+    hex::encode_to_slice(hash.finalize(), &mut encoded).expect("two hexadecimal digits per byte");
+    ArrayString::from_byte_string(&encoded).expect("hexadecimal is ASCII")
+}
+
+fn token_hash(endpoint: &EndpointId, token: &SecretValue) -> Result<ArrayString<64>> {
+    let secret = token.expose_secret();
+    if !canonical_hex(secret) {
+        return Err(ApiError::Unauthorized);
+    }
+    Ok(verifier(endpoint, secret))
 }
 
 fn deserialize_devices<'de, D: serde::Deserializer<'de>>(
@@ -430,11 +457,7 @@ fn validate_devices(devices: &[StoredDevice]) -> Result<()> {
         if (device.credential_retired && device.managed.is_none())
             || !ids.insert(&device.record.id)
             || !hashes.insert(&device.token_hash)
-            || device.token_hash.len() != 64
-            || !device
-                .token_hash
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            || !canonical_hex(&device.token_hash)
         {
             return Err(ApiError::Invalid(
                 "device domain has invalid or duplicate identities".into(),
@@ -472,7 +495,7 @@ rsi_persistence_testkit::payload_contract!(
                         id: DeviceId::from_bytes([2; 16]),
                         label: "fixture 中🦀".into(),
                     },
-                    token_hash: "a".repeat(64),
+                    token_hash: ArrayString::from(&"a".repeat(64)).unwrap(),
                     credential_retired: false,
                     managed: None,
                 },
@@ -481,7 +504,7 @@ rsi_persistence_testkit::payload_contract!(
                         id: DeviceId::from_bytes([3; 16]),
                         label: "retired fixture".into(),
                     },
-                    token_hash: "b".repeat(64),
+                    token_hash: ArrayString::from(&"b".repeat(64)).unwrap(),
                     credential_retired: true,
                     managed: Some("web".into()),
                 },
