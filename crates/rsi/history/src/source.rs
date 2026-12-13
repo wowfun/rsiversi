@@ -234,16 +234,17 @@ impl ProductHistorySearch {
             }
         }
         if !missing_indices.is_empty() {
-            let build_one = |entry: &rsi_agent_store_protocol::StoreHistorySource| -> Result<CachedNativeMeta> {
-                Ok(CachedNativeMeta {
-                    header_sha256: entry.header.fingerprint().map_err(invalid)?,
-                    coordinates: entry.header.coordinates().clone(),
-                    protection: entry.header.protection().cloned(),
-                    label: format_coordinates_label(entry.header.coordinates()),
-                    durable_fact_seq: entry.durable_fact_seq,
-                    observed_epoch,
-                })
-            };
+            let build_one =
+                |entry: &rsi_agent_store_protocol::StoreHistorySource| -> Result<CachedNativeMeta> {
+                    Ok(CachedNativeMeta {
+                        header_sha256: entry.header.fingerprint().to_owned(),
+                        coordinates: entry.header.coordinates().clone(),
+                        protection: entry.header.protection().cloned(),
+                        label: format_coordinates_label(entry.header.coordinates()),
+                        durable_fact_seq: entry.durable_fact_seq,
+                        observed_epoch,
+                    })
+                };
             let computed: Vec<(usize, CachedNativeMeta)> = if missing_indices.len() >= 32 {
                 let workers = missing_indices.len().min(4);
                 let chunk_size = missing_indices.len().div_ceil(workers);
@@ -387,7 +388,7 @@ impl ProductHistorySearch {
                     identity: ReferenceSource::Native {
                         binding: ReferenceBinding {
                             session_id: id.clone(),
-                            header_sha256: header.fingerprint().map_err(invalid)?,
+                            header_sha256: header.fingerprint().to_owned(),
                         },
                     },
                     coordinates: header.coordinates().clone(),

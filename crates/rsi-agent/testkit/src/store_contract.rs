@@ -559,7 +559,7 @@ pub async fn assert_mechanical_store_contract(
             .is_none()
     );
     let checkpoint = StoredContextCheckpoint {
-        header_fingerprint: header.fingerprint().unwrap(),
+        header_fingerprint: header.fingerprint().to_owned(),
         through_seq: 3,
         bytes: rsi_api_protocol::ByteBudget::default()
             .copy(b"context-checkpoint-v2".as_slice())
@@ -635,7 +635,7 @@ pub async fn assert_mechanical_store_contract(
     drop(retained_checkpoints);
     assert_eq!(concurrent_budget.used(), 0);
     let replacement = StoredContextCheckpoint {
-        header_fingerprint: header.fingerprint().unwrap(),
+        header_fingerprint: header.fingerprint().to_owned(),
         through_seq: 3,
         bytes: rsi_api_protocol::ByteBudget::default()
             .copy(b"context-checkpoint-v2-replacement".as_slice())
@@ -662,7 +662,7 @@ pub async fn assert_mechanical_store_contract(
                 session_id: session_id.clone(),
                 expected_durable_seq: 2,
                 checkpoint: StoredContextCheckpoint {
-                    header_fingerprint: header.fingerprint().unwrap(),
+                    header_fingerprint: header.fingerprint().to_owned(),
                     through_seq: 2,
                     bytes: rsi_api_protocol::ByteBudget::default()
                         .copy(b"stale-checkpoint-v2".as_slice())
@@ -1229,7 +1229,7 @@ pub async fn assert_mechanical_store_contract(
     let child_origin = |task_name: &str| ForkOrigin {
         parent: rsi_agent_session_protocol::HistoryOrigin {
             parent_session_id: session_id.clone(),
-            parent_header_fingerprint: header.fingerprint().unwrap(),
+            parent_header_fingerprint: header.fingerprint().to_owned(),
             point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                 turn_id: invoking_turn.clone(),
             },
@@ -1254,7 +1254,7 @@ pub async fn assert_mechanical_store_contract(
             None,
         )
         .unwrap();
-    let first_child_fingerprint = first_child_header.fingerprint().unwrap();
+    let first_child_fingerprint = first_child_header.fingerprint().to_owned();
     let child_control = |session_id: &SessionId, message_id: &str| {
         AgentControlRecord::new(
             1,

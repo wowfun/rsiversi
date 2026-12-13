@@ -153,7 +153,7 @@ impl SessionResourceAdapter {
         }
         let response = SessionResourceResponse {
             session_id: header.session_id().clone(),
-            header_sha256: header.fingerprint().map_err(invalid)?,
+            header_sha256: header.fingerprint().to_owned(),
             composition_sha256: self.pin.source_digest().to_owned(),
             request,
             value,

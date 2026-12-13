@@ -184,7 +184,6 @@ pub struct SessionResult {
 #[derive(Debug)]
 struct Entry {
     binding: BrowserBinding,
-    header: String,
     authority: SessionAuthority,
     policy: SessionPolicy,
     native: OnceCell<Arc<BrowserSession>>,
@@ -319,10 +318,7 @@ impl SessionBrowser {
         stop: CancellationToken,
     ) -> Result<SessionResult, String> {
         let session = authority.header().session_id().clone();
-        let header = authority
-            .header()
-            .fingerprint()
-            .map_err(|e| e.to_string())?;
+        let header = authority.header().fingerprint();
         if let SessionOperation::Open { policy, url } = &operation {
             self.runtime.require_ready()?;
             let entry = {
@@ -343,7 +339,6 @@ impl SessionBrowser {
                         service_epoch: self.epoch.clone(),
                         browser_id: identity()?,
                     },
-                    header,
                     authority: authority.clone(),
                     policy: policy.clone(),
                     native: OnceCell::new(),
@@ -439,7 +434,9 @@ impl SessionBrowser {
                 .get(&session)
                 .cloned()
                 .ok_or("browser closed; open a new instance")?;
-            if operation.binding() != Some(&entry.binding) || entry.header != header {
+            if operation.binding() != Some(&entry.binding)
+                || entry.authority.header().fingerprint() != header
+            {
                 return Ok(self.report(
                     Some(&entry),
                     json!({"status":"not_started","reason":"stale_browser"}),
@@ -649,11 +646,7 @@ impl SessionBrowser {
             .cloned()
             .ok_or("browser closed")?;
         if entry.stop.is_cancelled()
-            || entry.header
-                != authority
-                    .header()
-                    .fingerprint()
-                    .map_err(|e| e.to_string())?
+            || entry.authority.header().fingerprint() != authority.header().fingerprint()
             || &entry.binding != binding
             || entry
                 .screenshot
@@ -693,7 +686,6 @@ mod tests {
                 service_epoch: "a".repeat(32),
                 browser_id: "b".repeat(32),
             },
-            header: authority.header().fingerprint().unwrap(),
             authority,
             policy: SessionPolicy::PublicWeb {},
             native: OnceCell::new(),

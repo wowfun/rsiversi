@@ -573,7 +573,7 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
     let origin = ForkOrigin {
         parent: rsi_agent_session_protocol::HistoryOrigin {
             parent_session_id: parent.session_id().clone(),
-            parent_header_fingerprint: parent.fingerprint().unwrap(),
+            parent_header_fingerprint: parent.fingerprint().to_owned(),
             point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                 turn_id: TurnId::new("spawn").unwrap(),
             },
@@ -650,7 +650,7 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
         let origin = ForkOrigin {
             parent: rsi_agent_session_protocol::HistoryOrigin {
                 parent_session_id: child.session_id().clone(),
-                parent_header_fingerprint: child.fingerprint().unwrap(),
+                parent_header_fingerprint: child.fingerprint().to_owned(),
                 point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                     turn_id: TurnId::new("nested-spawn").unwrap(),
                 },
@@ -737,7 +737,7 @@ async fn inherited_last_request_does_not_replay_before_the_selected_interval() {
     let origin = ForkOrigin {
         parent: rsi_agent_session_protocol::HistoryOrigin {
             parent_session_id: parent.session_id().clone(),
-            parent_header_fingerprint: parent.fingerprint().unwrap(),
+            parent_header_fingerprint: parent.fingerprint().to_owned(),
             point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                 turn_id: TurnId::new("spawn").unwrap(),
             },

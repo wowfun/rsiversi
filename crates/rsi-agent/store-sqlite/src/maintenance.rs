@@ -142,10 +142,7 @@ fn preview(
         };
         if fact_seq != target.fact_seq
             || control != target.control_seq
-            || header
-                .fingerprint()
-                .map_err(|e| StoreError::Corrupt(e.to_string()))?
-                != target.header_sha256
+            || header.fingerprint() != target.header_sha256
             || retired
         {
             blockers.push(PurgeBlocker::Changed {
@@ -357,10 +354,7 @@ impl StoreMaintenance for SqliteStore {
                 };
                 if target.fact_seq != 0
                     || target.control_seq != 0
-                    || header
-                        .fingerprint()
-                        .map_err(|e| StoreError::Corrupt(e.to_string()))?
-                        != target.header_sha256
+                    || header.fingerprint() != target.header_sha256
                 {
                     blockers.push(PurgeBlocker::Changed {
                         session_id: target.session_id.clone(),

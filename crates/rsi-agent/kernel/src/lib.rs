@@ -654,7 +654,6 @@ impl SessionLoad {
 struct SessionRuntime {
     working_directory: Option<Arc<rsi_agent_session_protocol::ExecutionCoordinates>>,
     header: Arc<SessionHeader>,
-    header_fingerprint: String,
     composition: AgentCompositionPin,
     generation_rejection: Option<String>,
     generation_rebuilding: bool,
@@ -901,7 +900,6 @@ impl SessionRuntime {
 
     fn new(
         header: impl Into<Arc<SessionHeader>>,
-        header_fingerprint: String,
         composition: AgentCompositionPin,
         durable_seq: u64,
         header_pending: bool,
@@ -917,7 +915,6 @@ impl SessionRuntime {
         Self {
             header: header.into(),
             working_directory: None,
-            header_fingerprint,
             composition,
             generation_rejection: None,
             generation_rebuilding: false,

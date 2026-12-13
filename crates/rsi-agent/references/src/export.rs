@@ -110,12 +110,12 @@ pub(super) fn capture(
             source: ReferenceSource::Native {
                 binding: ReferenceBinding {
                     session_id: source.session_id().clone(),
-                    header_sha256: source.fingerprint().map_err(invalid)?,
+                    header_sha256: source.fingerprint().to_owned(),
                 },
             },
             target: ReferenceBinding {
                 session_id: target.session_id().clone(),
-                header_sha256: target.fingerprint().map_err(invalid)?,
+                header_sha256: target.fingerprint().to_owned(),
             },
             text_bytes: text.len(),
             capture: ReferenceCapture::Suffix {

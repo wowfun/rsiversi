@@ -75,7 +75,7 @@ async fn purging_one_session_preserves_matching_domain_keys_in_another() {
             operation_id: operation_id.clone(),
             targets: vec![PurgeTarget {
                 session_id: retired.session_id().clone(),
-                header_sha256: retired.fingerprint().unwrap(),
+                header_sha256: retired.fingerprint().to_owned(),
                 fact_seq: 3,
                 control_seq: 3,
             }],

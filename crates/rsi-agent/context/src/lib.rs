@@ -802,10 +802,7 @@ impl ContextFold {
                 origin.requested_turns,
                 rsi_agent_session_protocol::ForkTurnSelection::All
             ) || origin.parent_session_id != *previous.session_id()
-                || origin.parent_header_fingerprint
-                    != previous
-                        .fingerprint()
-                        .map_err(|error| ContextError::Invalid(error.to_string()))?
+                || origin.parent_header_fingerprint != previous.fingerprint()
             {
                 return Err(ContextError::Invalid(
                     "fork source chain changed its parent binding".into(),

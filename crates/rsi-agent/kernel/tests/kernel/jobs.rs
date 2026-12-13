@@ -209,7 +209,7 @@ async fn jobs_pages_are_byte_bounded_and_claim_scoped_without_reporting() {
             .publish_job_status(&claim, Arc::downgrade(&erased))
             .is_err()
     );
-    let header = claim.header().fingerprint().unwrap();
+    let header = claim.header().fingerprint();
     let mut request = TurnJobsRequest {
         turn_id: submitted.turn_id,
         generation: None,
@@ -221,7 +221,7 @@ async fn jobs_pages_are_byte_bounded_and_claim_scoped_without_reporting() {
         let page = kernel
             .read_jobs(
                 &submitted.session_id,
-                &header,
+                header,
                 request.clone(),
                 CancellationToken::new(),
             )
@@ -269,7 +269,7 @@ async fn jobs_pages_are_byte_bounded_and_claim_scoped_without_reporting() {
         kernel
             .read_jobs(
                 &submitted.session_id,
-                &header,
+                header,
                 request.clone(),
                 CancellationToken::new()
             )
@@ -288,7 +288,7 @@ async fn jobs_pages_are_byte_bounded_and_claim_scoped_without_reporting() {
         kernel
             .read_jobs(
                 &submitted.session_id,
-                &header,
+                header,
                 request,
                 CancellationToken::new()
             )
@@ -315,7 +315,7 @@ async fn jobs_source_revocation_and_cancellation_fence_sampled_results() {
     kernel
         .publish_job_status(&claim, Arc::downgrade(&erased))
         .unwrap();
-    let header = claim.header().fingerprint().unwrap();
+    let header = claim.header().fingerprint();
     let request = TurnJobsRequest {
         turn_id: submitted.turn_id,
         generation: None,
@@ -326,7 +326,7 @@ async fn jobs_source_revocation_and_cancellation_fence_sampled_results() {
     cancelled.cancel();
     assert!(
         kernel
-            .read_jobs(&submitted.session_id, &header, request.clone(), cancelled)
+            .read_jobs(&submitted.session_id, header, request.clone(), cancelled)
             .await
             .is_err()
     );
@@ -336,7 +336,7 @@ async fn jobs_source_revocation_and_cancellation_fence_sampled_results() {
         kernel
             .read_jobs(
                 &submitted.session_id,
-                &header,
+                header,
                 request.clone(),
                 CancellationToken::new()
             )
@@ -348,7 +348,7 @@ async fn jobs_source_revocation_and_cancellation_fence_sampled_results() {
         kernel
             .read_jobs(
                 &submitted.session_id,
-                &header,
+                header,
                 request,
                 CancellationToken::new()
             )
@@ -377,11 +377,11 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
     kernel
         .publish_job_status(&claim, Arc::downgrade(&erased))
         .unwrap();
-    let header = claim.header().fingerprint().unwrap();
+    let header = claim.header().fingerprint();
     let status = kernel
         .read_jobs(
             &submitted.session_id,
-            &header,
+            header,
             TurnJobsRequest {
                 turn_id: submitted.turn_id.clone(),
                 generation: None,
@@ -403,7 +403,7 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
     let page = kernel
         .peek_job(
             &submitted.session_id,
-            &header,
+            header,
             request.clone(),
             CancellationToken::new(),
         )
@@ -420,7 +420,7 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
         kernel
             .peek_job(
                 &submitted.session_id,
-                &header,
+                header,
                 stale,
                 CancellationToken::new()
             )
@@ -431,7 +431,7 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
         kernel
             .peek_job(
                 &SessionId::new("foreign").unwrap(),
-                &header,
+                header,
                 request.clone(),
                 CancellationToken::new()
             )
@@ -453,7 +453,7 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
     cancelled.cancel();
     assert!(
         kernel
-            .peek_job(&submitted.session_id, &header, request.clone(), cancelled)
+            .peek_job(&submitted.session_id, header, request.clone(), cancelled)
             .await
             .is_err()
     );
@@ -464,7 +464,7 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
         kernel
             .peek_job(
                 &submitted.session_id,
-                &header,
+                header,
                 wrong,
                 CancellationToken::new()
             )
@@ -477,7 +477,7 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
         kernel
             .peek_job(
                 &submitted.session_id,
-                &header,
+                header,
                 too_small,
                 CancellationToken::new()
             )
@@ -489,7 +489,7 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
         kernel
             .peek_job(
                 &submitted.session_id,
-                &header,
+                header,
                 request,
                 CancellationToken::new()
             )

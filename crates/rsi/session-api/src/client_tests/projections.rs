@@ -5,7 +5,7 @@ pub(super) fn snapshot(cursor: ProjectionCursor) -> Value {
     serde_json::to_value(
         SessionProjectionSnapshot::new(
             header().session_id().clone(),
-            header().fingerprint().unwrap(),
+            header().fingerprint(),
             "a".repeat(64),
             cursor,
             Vec::new(),

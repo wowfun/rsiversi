@@ -191,7 +191,7 @@ impl References {
                 let source_header = store.header(&source).await?;
                 check(&stop)?;
                 context.check()?;
-                if source_header.fingerprint().map_err(invalid)? != binding.header_sha256
+                if source_header.fingerprint() != binding.header_sha256
                     || source_header.coordinates() != context.coordinates()
                     || source_header.protection().is_some()
                 {
@@ -296,7 +296,7 @@ impl References {
             let recorded_header = if let Some(fingerprint) = parent {
                 let header = store.header(&request.recorded_session_id).await?;
                 check(&stop)?;
-                if header.fingerprint().map_err(invalid)? != fingerprint {
+                if header.fingerprint() != fingerprint {
                     return Err(invalid("inherited Header changed"));
                 }
                 header
@@ -357,7 +357,7 @@ async fn load(
 ) -> Result<(Arc<ReferenceSnapshotEnvelope>, PreparedCasObject)> {
     reference.validate().map_err(invalid)?;
     if &reference.metadata.target.session_id != target.session_id()
-        || reference.metadata.target.header_sha256 != target.fingerprint().map_err(invalid)?
+        || reference.metadata.target.header_sha256 != target.fingerprint()
     {
         return Err(invalid("reference belongs to another target Header"));
     }

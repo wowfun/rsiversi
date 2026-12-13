@@ -967,7 +967,7 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
         operation_id: MaintenanceOperationId::new("purge-fork").unwrap(),
         targets: vec![PurgeTarget {
             session_id: fork_id.clone(),
-            header_sha256: fork_header.fingerprint().unwrap(),
+            header_sha256: fork_header.fingerprint().to_owned(),
             fact_seq: fork_cut.durable_fact_seq,
             control_seq: fork_cut.durable_control_seq,
         }],
@@ -1009,7 +1009,7 @@ async fn native_feedback_and_plugin_records_idle_fork_and_purge() {
             operation_id: MaintenanceOperationId::new("purge-parent").unwrap(),
             targets: vec![PurgeTarget {
                 session_id: session_id.clone(),
-                header_sha256: parent_header.fingerprint().unwrap(),
+                header_sha256: parent_header.fingerprint().to_owned(),
                 fact_seq: parent_cut.durable_fact_seq,
                 control_seq: parent_cut.durable_control_seq,
             }],

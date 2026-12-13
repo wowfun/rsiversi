@@ -145,7 +145,7 @@ impl SessionProjectionAdapter {
         }
         SessionProjectionSnapshot::with_preset(
             context.header.session_id().clone(),
-            context.header.fingerprint().map_err(invalid)?,
+            context.header.fingerprint(),
             self.pin.source_digest(),
             self.pin.selection().preset().cloned(),
             context.cursor,

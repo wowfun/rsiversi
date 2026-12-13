@@ -1160,11 +1160,9 @@ impl LocalSessionHandle {
             let HandleState::Attached(header) = &*state else {
                 return Err(SessionError::NotFound("published session".into()));
             };
-            let hash = header
-                .fingerprint()
-                .map_err(|error| SessionError::Invalid(error.to_string()))?;
+            let hash = header.fingerprint();
             let id =
-                rsi_agent_turn_protocol::session_job_scope(&hash).map_err(background_job_error)?;
+                rsi_agent_turn_protocol::session_job_scope(hash).map_err(background_job_error)?;
             self.background_scope_id.get_or_init(|| id).clone()
         };
         let scope = jobs.acquire_scope(id).map_err(background_job_error)?;
@@ -1670,9 +1668,7 @@ impl SessionHandle for LocalSessionHandle {
             rsi_agent_session_protocol::ReferenceSource::Native {
                 binding: rsi_agent_session_protocol::ReferenceBinding {
                     session_id: source,
-                    header_sha256: source_header
-                        .fingerprint()
-                        .map_err(|error| SessionError::Invalid(error.to_string()))?,
+                    header_sha256: source_header.fingerprint().to_owned(),
                 },
             },
             source_coordinates.clone(),
@@ -1820,16 +1816,12 @@ impl SessionHandle for LocalSessionHandle {
             .jobs
             .as_ref()
             .ok_or_else(|| SessionError::NotFound("live job output".into()))?;
-        let header = self
-            .header_snapshot()
-            .await?
-            .fingerprint()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
+        let header = self.header_snapshot().await?;
         let cancellation = self.projection_stopped.child_token();
         let _cancel_on_drop = cancellation.clone().drop_guard();
         let page = tokio::select! {
             () = cancellation.cancelled() => return Err(SessionError::ShuttingDown),
-            result = service.peek_job(self.session_id(), &header, request.clone(), cancellation.clone()) => result,
+            result = service.peek_job(self.session_id(), header.fingerprint(), request.clone(), cancellation.clone()) => result,
         }.map_err(|error| match error {
             TurnError::StaleClaim => SessionError::NotFound("live job output".into()),
             error => map_turn_error(error),
@@ -1868,16 +1860,17 @@ impl SessionHandle for LocalSessionHandle {
                 .as_ref()
                 .ok_or_else(|| SessionError::NotFound("current-Turn Jobs".into()))?;
             let reservation = self.jobs_retention.reserve_capture()?;
-            let header = self
-                .header_snapshot()
-                .await?
-                .fingerprint()
-                .map_err(|error| SessionError::Invalid(error.to_string()))?;
+            let header = self.header_snapshot().await?;
             let cancellation = self.projection_stopped.child_token();
             let _cancel_on_drop = cancellation.clone().drop_guard();
             let page = tokio::time::timeout(
                 std::time::Duration::from_secs(30),
-                service.read_jobs(self.session_id(), &header, request.clone(), cancellation),
+                service.read_jobs(
+                    self.session_id(),
+                    header.fingerprint(),
+                    request.clone(),
+                    cancellation,
+                ),
             )
             .await
             .map_err(|_| SessionError::Backend("Jobs status read deadline elapsed".into()))?

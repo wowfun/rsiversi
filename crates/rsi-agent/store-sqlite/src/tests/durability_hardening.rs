@@ -624,7 +624,7 @@ async fn closed_store_backup_copies_logs_checkpoints_and_cas_while_db_only_copy_
                 session_id: id.clone(),
                 expected_durable_seq: 2,
                 checkpoint: StoredContextCheckpoint {
-                    header_fingerprint: header.fingerprint().unwrap(),
+                    header_fingerprint: header.fingerprint().to_owned(),
                     through_seq: 2,
                     bytes: rsi_api_protocol::ByteBudget::default()
                         .copy(b"checkpoint-payload")
@@ -721,7 +721,7 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
             session_id: id_target.clone(),
             expected_durable_seq: 1,
             checkpoint: StoredContextCheckpoint {
-                header_fingerprint: header_target.fingerprint().unwrap(),
+                header_fingerprint: header_target.fingerprint().to_owned(),
                 through_seq: 1,
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(b"ckpt-v1")
@@ -748,7 +748,7 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
             session_id: id_target.clone(),
             expected_durable_seq: 2,
             checkpoint: StoredContextCheckpoint {
-                header_fingerprint: header_target.fingerprint().unwrap(),
+                header_fingerprint: header_target.fingerprint().to_owned(),
                 through_seq: 2,
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(b"ckpt-v2")
@@ -777,7 +777,7 @@ async fn purge_and_checkpoint_reclamation_persist_pending_files_and_preserve_unr
         operation_id: MaintenanceOperationId::new("purge-op-r8").unwrap(),
         targets: vec![PurgeTarget {
             session_id: id_target.clone(),
-            header_sha256: header_target.fingerprint().unwrap(),
+            header_sha256: header_target.fingerprint().to_owned(),
             fact_seq: wm.durable_fact_seq,
             control_seq: wm.durable_control_seq,
         }],

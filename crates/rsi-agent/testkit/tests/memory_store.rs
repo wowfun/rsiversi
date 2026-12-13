@@ -482,7 +482,7 @@ async fn checkpoint_reads_share_backing_and_keep_independent_admission() {
             session_id: session.clone(),
             expected_durable_seq: 1,
             checkpoint: rsi_agent_store_protocol::StoredContextCheckpoint {
-                header_fingerprint: header.fingerprint().unwrap(),
+                header_fingerprint: header.fingerprint().to_owned(),
                 through_seq: 1,
 
                 bytes,

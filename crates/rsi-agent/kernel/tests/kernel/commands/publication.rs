@@ -60,7 +60,7 @@ async fn queued_input_uses_the_last_unstarted_preset_and_keeps_its_identity_on_r
     assert_eq!(cut, before.durable_control_seq + 1);
     let view = initial.projection_snapshot(id).await.unwrap();
     assert_eq!(view.selected_preset(), Some(&next));
-    assert_eq!(view.header_sha256(), origin.fingerprint().unwrap());
+    assert_eq!(view.header_sha256(), origin.fingerprint());
     assert_eq!(initial.prepare_resume(id).await.unwrap().preset_id(), &next);
     assert_eq!(store.session_summary(id).await.unwrap().header, origin);
     let child = initial

@@ -3984,9 +3984,7 @@ impl SessionStore for SqliteStore {
                     MAXIMUM_SESSION_HEADER_BYTES,
                 )?;
                 if write.checkpoint.header_fingerprint
-                    != header.fingerprint().map_err(|error| {
-                        StoreError::Corrupt(format!("stored session header is invalid: {error}"))
-                    })?
+                    != header.fingerprint()
                 {
                     return Err(StoreError::Invalid(
                         "checkpoint header fingerprint differs from the durable session".into(),

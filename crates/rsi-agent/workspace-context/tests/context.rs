@@ -438,7 +438,7 @@ async fn selected_workspace_loads_project_and_user_sources_by_default() {
             ForkOrigin {
                 parent: rsi_agent_session_protocol::HistoryOrigin {
                     parent_session_id: created.session_id().clone(),
-                    parent_header_fingerprint: created.fingerprint().unwrap(),
+                    parent_header_fingerprint: created.fingerprint().to_owned(),
                     point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                         turn_id: TurnId::new("spawn").unwrap(),
                     },

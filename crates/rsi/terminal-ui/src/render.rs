@@ -2051,7 +2051,7 @@ mod tests {
                 rsi_agent_session_protocol::ForkOrigin {
                     parent: rsi_agent_session_protocol::HistoryOrigin {
                         parent_session_id: state.header.session_id().clone(),
-                        parent_header_fingerprint: state.header.fingerprint().unwrap(),
+                        parent_header_fingerprint: state.header.fingerprint().to_owned(),
                         point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                             turn_id: TurnId::new("spawn").unwrap(),
                         },

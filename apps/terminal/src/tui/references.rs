@@ -235,8 +235,7 @@ impl Client {
     fn add_reference(&mut self, reference: FrozenReference) -> Result<()> {
         reference.validate().map_err(error)?;
         if reference.metadata.target.session_id != *self.state.header.session_id()
-            || reference.metadata.target.header_sha256
-                != self.state.header.fingerprint().map_err(error)?
+            || reference.metadata.target.header_sha256 != self.state.header.fingerprint()
         {
             return Err(error("Reference belongs to a different target session"));
         }

@@ -19,10 +19,10 @@ Turn. It can read earlier messages while an existing tool or conversation call
 is running. One region can be in flight per Turn. Its start and settlement
 preserve the conversation's tool-call provenance and scheduling decisions.
 
-Resident Sessions retain their immutable Header fingerprint, computed before
-acquiring the global Kernel lock for publication. Jobs status reads compare that value
-before and after awaiting the current source; both checks retain the live claim,
-executor registration and retirement fences without reserializing the Header.
+Publication computes the fingerprint on the immutable Header before acquiring
+the global Kernel lock. Job status reads borrow the cached digest from the
+resident Header before and after awaiting the current source. Both checks
+retain the live claim, executor registration and retirement fences.
 
 Fork reconstruction captures authenticated inherited intervals once per reader,
 using the Store protocol's interval capture and retained validation leases.

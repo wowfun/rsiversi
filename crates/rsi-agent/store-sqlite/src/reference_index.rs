@@ -552,10 +552,7 @@ pub(super) fn validate_retirement_bindings(
             }
             match read_session_header_row(connection, &target.session_id) {
                 Ok((header, tail))
-                    if header
-                        .fingerprint()
-                        .map_err(|e| StoreError::Corrupt(e.to_string()))?
-                        == target.header_sha256
+                    if header.fingerprint() == target.header_sha256
                         && tail == target.fact_seq
                         && header.coordinates().location() == &location => {}
                 Err(StoreError::NotFound(_)) => {}

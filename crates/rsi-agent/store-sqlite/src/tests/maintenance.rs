@@ -636,7 +636,7 @@ async fn seed_header(store: &dyn SessionStore, header: SessionHeader, turns: u64
         .unwrap(),
         targets: vec![PurgeTarget {
             session_id: header.session_id().clone(),
-            header_sha256: header.fingerprint().unwrap(),
+            header_sha256: header.fingerprint().to_owned(),
             fact_seq: turns * 2,
             control_seq: turns,
         }],
@@ -863,7 +863,7 @@ async fn purge_blockers_are_exact_and_refusals_do_not_latch_cached_proof_checks(
         operation_id: rsi_agent_store_protocol::MaintenanceOperationId::new("busy-purge").unwrap(),
         targets: vec![PurgeTarget {
             session_id: header.session_id().clone(),
-            header_sha256: header.fingerprint().unwrap(),
+            header_sha256: header.fingerprint().to_owned(),
             fact_seq: 1,
             control_seq: 0,
         }],
@@ -1190,7 +1190,7 @@ async fn mixed_program_references_validate_rebuild_and_preserve_cas_roots() {
             .unwrap(),
         targets: vec![PurgeTarget {
             session_id: header.session_id().clone(),
-            header_sha256: header.fingerprint().unwrap(),
+            header_sha256: header.fingerprint().to_owned(),
             fact_seq: watermarks.durable_fact_seq,
             control_seq: watermarks.durable_control_seq,
         }],

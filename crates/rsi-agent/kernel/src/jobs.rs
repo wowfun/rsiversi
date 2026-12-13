@@ -16,8 +16,8 @@ impl AgentKernel {
     pub(super) fn background_jobs(
         &self,
         claim: &TurnClaim,
-        header: &str,
     ) -> TurnResult<rsi_jobs::BackgroundJobs> {
+        let header = claim.header().fingerprint();
         let scope = rsi_agent_turn_protocol::session_job_scope(header)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
         Ok(rsi_jobs::BackgroundJobs {
@@ -47,12 +47,7 @@ impl SessionJobOwner {
             .acquire(&self.session)
             .await?;
         let mut prepared = kernel.prepare_resume(&self.session).await?;
-        if prepared
-            .header()
-            .fingerprint()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?
-            != self.header
-        {
+        if prepared.header().fingerprint() != self.header {
             return Err(TurnError::StaleClaim);
         }
         if let Some(execution) = &self.execution {
@@ -183,7 +178,7 @@ impl AgentKernel {
             .sessions
             .get(session_id)
             .ok_or(TurnError::StaleClaim)?;
-        if session.header_fingerprint != header {
+        if session.header.fingerprint() != header {
             return Err(TurnError::StaleClaim);
         }
         session

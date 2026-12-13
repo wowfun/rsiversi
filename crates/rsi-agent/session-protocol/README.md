@@ -51,9 +51,10 @@ Frozen settings share immutable system prompt text across clones, including
 Headers restored from one compact template. The wire value stays a UTF-8
 string. Independently decoded settings own independent text. A Header's
 fingerprint covers its exact canonical JSON and excludes the in-memory cache.
-Header clones share one immutable value, including a fingerprint computed
-after cloning. Computing the digest streams the canonical representation
-directly into SHA-256. A builder changes only its result, invalidating the
+Header clones share one immutable value. `SessionHeader::fingerprint()`
+borrows its lowercase hexadecimal SHA-256. The first reader streams the
+already admitted canonical representation into the digest. Concurrent readers
+share this computation. A builder changes only its result, invalidating the
 digest on that copy. A derived child is checked in its final form, including
 lineage, role, authority and encoding size. The immutable value retains
 the compact JSON length established at admission. This length excludes
@@ -369,9 +370,7 @@ This records a monotone restriction, not a permission grant or an executable
 generation pin. Initial structured-output contracts are optional;
 follow-up activations do not inherit their schema. Headers carry the selected
 canonical workspace without a workspace-trust field. Header fingerprints and
-fork bindings include the complete Header. `SessionHeader::fingerprint()` caches
-its canonical SHA-256 digest once per immutable Header value (clones share the
-cached value) and clears that cache on any pre-publication builder mutation. All other format versions are
+fork bindings include the complete Header. All other format versions are
 rejected before validating current Header fields, without migration or file
 rewriting. Current Headers reject unknown fields. Construction, rebinding and
 deserialization enforce the Header's field relationships and encoded size limit.

@@ -533,7 +533,7 @@ async fn durable_agent_tree_accepts_exactly_its_declared_node_bound() {
         })
         .await
         .unwrap();
-    let parent_header_fingerprint = root_header.fingerprint().unwrap();
+    let parent_header_fingerprint = root_header.fingerprint().to_owned();
     let child_header = |index: usize| {
         let child_id = SessionId::new(format!("bounded-tree-child-{index}")).unwrap();
         root_header
@@ -1049,7 +1049,7 @@ async fn checkpoint_reads_reassert_immutable_session_metadata() {
             session_id: session.clone(),
             expected_durable_seq: 1,
             checkpoint: StoredContextCheckpoint {
-                header_fingerprint: session_header.fingerprint().unwrap(),
+                header_fingerprint: session_header.fingerprint().to_owned(),
                 through_seq: 1,
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(&b"opaque"[..])
@@ -1077,7 +1077,7 @@ async fn checkpoint_reads_reassert_immutable_session_metadata() {
         .execute(
             "UPDATE sessions SET meta_json = json_set(meta_json, '$.ck.fp', ?1, '$.ck.seq', 2)
              WHERE session_id = ?2",
-            rusqlite::params![session_header.fingerprint().unwrap(), session.as_str()],
+            rusqlite::params![session_header.fingerprint(), session.as_str()],
         )
         .unwrap();
     drop(connection);

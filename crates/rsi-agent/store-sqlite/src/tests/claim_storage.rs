@@ -295,7 +295,7 @@ async fn finish(store: &SqliteStore, header: &SessionHeader) -> PurgeRequest {
         operation_id: MaintenanceOperationId::new("purge-claims").unwrap(),
         targets: vec![PurgeTarget {
             session_id: header.session_id().clone(),
-            header_sha256: header.fingerprint().unwrap(),
+            header_sha256: header.fingerprint().to_owned(),
             fact_seq: 6,
             control_seq: 5,
         }],
@@ -345,7 +345,7 @@ async fn normalized_claim_preserves_selected_fork_history_after_reopen() {
             4,
             HistoryOrigin {
                 parent_session_id: header.session_id().clone(),
-                parent_header_fingerprint: header.fingerprint().unwrap(),
+                parent_header_fingerprint: header.fingerprint().to_owned(),
                 point,
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,

@@ -86,7 +86,7 @@ async fn fork_draft_blocks_source_purge_then_hands_retention_to_its_durable_head
             .unwrap(),
         targets: vec![PurgeTarget {
             session_id: source_id.clone(),
-            header_sha256: header.fingerprint().unwrap(),
+            header_sha256: header.fingerprint().to_owned(),
             fact_seq: cut.durable_fact_seq,
             control_seq: cut.durable_control_seq,
         }],
@@ -422,7 +422,7 @@ async fn purge_scenario(scenario: u8) {
             .unwrap(),
         targets: vec![PurgeTarget {
             session_id: header.session_id().clone(),
-            header_sha256: header.fingerprint().unwrap(),
+            header_sha256: header.fingerprint().to_owned(),
             fact_seq: 2,
             control_seq: 1,
         }],
@@ -493,7 +493,7 @@ async fn purge_scenario(scenario: u8) {
         0,
         PurgeTarget {
             session_id: first.session_id().clone(),
-            header_sha256: first.fingerprint().unwrap(),
+            header_sha256: first.fingerprint().to_owned(),
             fact_seq: 2,
             control_seq: 1,
         },

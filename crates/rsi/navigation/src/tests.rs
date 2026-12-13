@@ -42,7 +42,7 @@ async fn archive_membership_follows_subagent_ancestors_and_stops_at_independent_
     let root = owner.store.header(&root_id).await.unwrap();
     let history = |parent: &SessionHeader| HistoryOrigin {
         parent_session_id: parent.session_id().clone(),
-        parent_header_fingerprint: parent.fingerprint().unwrap(),
+        parent_header_fingerprint: parent.fingerprint().to_owned(),
         point: ForkPoint::before(&TurnId::new("turn").unwrap()),
         resolved_after_seq: 0,
         resolved_terminal_seq: 0,
@@ -2530,7 +2530,7 @@ async fn seed_purge_cleanup(
         operation_id: rsi_agent_store_protocol::MaintenanceOperationId::new("cleanup").unwrap(),
         targets: vec![PurgeTarget {
             session_id: header.session_id().clone(),
-            header_sha256: header.fingerprint().unwrap(),
+            header_sha256: header.fingerprint().to_owned(),
             fact_seq: 2,
             control_seq: 1,
         }],

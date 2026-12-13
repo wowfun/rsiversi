@@ -2251,7 +2251,7 @@ impl SessionHeader {
             origin: ForkOrigin {
                 parent: AgentParent::Session {
                     parent_session_id: self.data.session_id.clone(),
-                    parent_header_fingerprint: self.fingerprint()?,
+                    parent_header_fingerprint: self.fingerprint().to_owned(),
                 },
                 root_session_id: root.clone(),
                 path,
@@ -2367,7 +2367,7 @@ impl SessionHeader {
         history: HistoryOrigin,
     ) -> Result<Self> {
         if history.parent_session_id != self.data.session_id
-            || history.parent_header_fingerprint != self.fingerprint()?
+            || history.parent_header_fingerprint != self.fingerprint()
         {
             return Err(SessionError::Invalid(
                 "independent history differs from its source Header".into(),
@@ -2385,17 +2385,18 @@ impl SessionHeader {
         Self::checked(header)
     }
 
-    /// Returns lowercase SHA-256 of the exact canonical immutable header.
-    pub fn fingerprint(&self) -> Result<String> {
-        if let Some(cached) = self.data.cached_fingerprint.0.get() {
-            return Ok(cached.clone());
-        }
-        let mut hash = Sha256::new();
-        serde_json::to_writer(&mut hash, self)
-            .map_err(|error| SessionError::Encoding(error.to_string()))?;
-        let digest = hex::encode(hash.finalize());
-        let _ = self.data.cached_fingerprint.0.set(digest.clone());
-        Ok(digest)
+    /// Borrows the lowercase SHA-256 of this immutable Header's compact JSON.
+    ///
+    /// # Panics
+    /// If an admitted Header no longer serializes to the same JSON format.
+    /// Admission already encoded the immutable fields and the digest sink is infallible.
+    pub fn fingerprint(&self) -> &str {
+        self.data.cached_fingerprint.0.get_or_init(|| {
+            let mut hash = Sha256::new();
+            serde_json::to_writer(&mut hash, self)
+                .expect("Header admission encoded the same value and SHA-256 writes cannot fail");
+            hex::encode(hash.finalize())
+        })
     }
 }
 
@@ -3707,7 +3708,7 @@ mod fingerprint_cache_tests {
         let cloned = header.clone();
         assert!(std::sync::Arc::ptr_eq(&cloned.data, &header.data));
         let expected = hex::encode(Sha256::digest(serde_json::to_vec(&header).unwrap()));
-        assert_eq!(header.fingerprint().unwrap(), expected);
+        assert_eq!(header.fingerprint(), expected);
         assert!(header.data.cached_fingerprint.0.get().is_some());
 
         assert_eq!(cloned, header);
@@ -3719,9 +3720,9 @@ mod fingerprint_cache_tests {
         let restored: SessionHeader =
             serde_json::from_slice(&serde_json::to_vec(&header).unwrap()).unwrap();
         assert_eq!(restored, header);
-        assert_eq!(restored.fingerprint().unwrap(), expected);
-        assert_eq!(cloned.data.cached_fingerprint.0.get(), Some(&expected));
-        assert_eq!(cloned.fingerprint().unwrap(), expected);
+        assert_eq!(restored.fingerprint(), expected);
+        assert!(std::ptr::eq(header.fingerprint(), cloned.fingerprint()));
+        assert_eq!(cloned.fingerprint(), expected);
 
         let rebound = header
             .clone()
@@ -3729,17 +3730,17 @@ mod fingerprint_cache_tests {
             .unwrap();
         assert!(!std::sync::Arc::ptr_eq(&rebound.data, &cloned.data));
         assert_eq!(cloned.agent_preset_id().as_str(), "default");
-        assert_eq!(cloned.fingerprint().unwrap(), expected);
+        assert_eq!(cloned.fingerprint(), expected);
         assert!(rebound.data.cached_fingerprint.0.get().is_none());
         let rebound_expected = hex::encode(Sha256::digest(serde_json::to_vec(&rebound).unwrap()));
         assert_ne!(rebound_expected, expected);
-        assert_eq!(rebound.fingerprint().unwrap(), rebound_expected);
+        assert_eq!(rebound.fingerprint(), rebound_expected);
 
         let strict = rebound
             .with_execution_policy(SandboxMode::WorkspaceWrite, true)
             .unwrap();
         assert!(strict.data.cached_fingerprint.0.get().is_none());
         let strict_expected = hex::encode(Sha256::digest(serde_json::to_vec(&strict).unwrap()));
-        assert_eq!(strict.fingerprint().unwrap(), strict_expected);
+        assert_eq!(strict.fingerprint(), strict_expected);
     }
 }

@@ -325,7 +325,7 @@ async fn spill_survives_pruning_compaction_source_and_restart_then_expires_expli
             ForkOrigin {
                 parent: HistoryOrigin {
                     parent_session_id: parent.session_id().clone(),
-                    parent_header_fingerprint: parent.fingerprint().unwrap(),
+                    parent_header_fingerprint: parent.fingerprint().to_owned(),
                     point: ForkPoint::BeforeTurn {
                         turn_id: TurnId::new("current").unwrap(),
                     },

@@ -50,7 +50,7 @@ async fn fixture() -> (AgentKernel, SessionId) {
             session_id: id.clone(),
             expected_durable_seq: 1,
             checkpoint: rsi_agent_store_protocol::StoredContextCheckpoint {
-                header_fingerprint: header.fingerprint().unwrap(),
+                header_fingerprint: header.fingerprint().to_owned(),
                 through_seq: 1,
                 bytes: rsi_api_protocol::ByteBudget::default()
                     .copy(b"checkpoint")

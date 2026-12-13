@@ -286,7 +286,7 @@ async fn purging_history_releases_explicit_roots_without_loading_removed_plugins
         operation_id: MaintenanceOperationId::new("purge-generation-history").unwrap(),
         targets: vec![PurgeTarget {
             session_id: header().session_id().clone(),
-            header_sha256: header().fingerprint().unwrap(),
+            header_sha256: header().fingerprint().to_owned(),
             fact_seq: 2,
             control_seq: 4,
         }],

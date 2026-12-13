@@ -334,7 +334,7 @@ async fn idle_commands_advance_the_projection_control_cut_without_manufacturing_
         assert_eq!(after.generation_sha256(), "c".repeat(64));
         assert_eq!(
             after.header_sha256(),
-            header("command-session").fingerprint().unwrap()
+            header("command-session").fingerprint()
         );
         fixture.stop().await;
     }
@@ -540,7 +540,7 @@ async fn pending_capture_capacity_and_drop_shutdown_release_callback_ownership()
     assert!(!fixture.projection.tokens.lock().unwrap()[0].is_cancelled());
     fixture.projection.release.add_permits(1);
     let mut first = None;
-    let header_digest = header(fixture.session_id.as_str()).fingerprint().unwrap();
+    let header_digest = header(fixture.session_id.as_str()).fingerprint().to_owned();
     for task in tasks {
         let snapshot = task.await.unwrap().unwrap();
         assert_eq!(snapshot.header_sha256(), header_digest);

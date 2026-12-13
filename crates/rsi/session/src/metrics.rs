@@ -528,7 +528,7 @@ mod tests {
                     ForkOrigin {
                         parent: rsi_agent_session_protocol::HistoryOrigin {
                             parent_session_id: root.session_id().clone(),
-                            parent_header_fingerprint: root.fingerprint().unwrap(),
+                            parent_header_fingerprint: root.fingerprint().to_owned(),
                             point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                                 turn_id: TurnId::new("turn").unwrap(),
                             },

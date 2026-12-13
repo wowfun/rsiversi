@@ -37,9 +37,7 @@ impl AgentKernel {
             .map_err(turn_store_error)?;
         let history = rsi_agent_session_protocol::HistoryOrigin {
             parent_session_id: source.session_id().clone(),
-            parent_header_fingerprint: source
-                .fingerprint()
-                .map_err(|error| TurnError::Invalid(error.to_string()))?,
+            parent_header_fingerprint: source.fingerprint().to_owned(),
             point,
             resolved_after_seq: boundary.resolved_after_seq,
             resolved_terminal_seq: boundary.resolved_terminal_seq,

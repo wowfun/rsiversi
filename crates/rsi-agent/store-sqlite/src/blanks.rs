@@ -1020,7 +1020,7 @@ mod tests {
             operation_id: MaintenanceOperationId::new("op-purge-blank").unwrap(),
             targets: vec![PurgeTarget {
                 session_id: to_purge.session_id().clone(),
-                header_sha256: to_purge.fingerprint().unwrap(),
+                header_sha256: to_purge.fingerprint().to_owned(),
                 fact_seq: 0,
                 control_seq: 0,
             }],

@@ -699,7 +699,7 @@ async fn checkpoint_after_a_later_acceptance_cannot_cross_the_claim_acceptance_f
             .write_context_checkpoint(
                 &first_claim,
                 ContextCheckpoint {
-                    header_fingerprint: first_claim.header().fingerprint().unwrap(),
+                    header_fingerprint: first_claim.header().fingerprint().to_owned(),
                     through_seq: fold.through_seq(),
                     bytes: fold.checkpoint().unwrap(),
                 },

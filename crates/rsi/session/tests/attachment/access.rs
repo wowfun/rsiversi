@@ -163,7 +163,7 @@ async fn remote_session_reads_are_offline_caller_bound_and_live_streams_recheck_
                 .unwrap(),
             targets: vec![rsi_agent_store_protocol::PurgeTarget {
                 session_id: selected,
-                header_sha256: headers[1].fingerprint().unwrap(),
+                header_sha256: headers[1].fingerprint().to_owned(),
                 fact_seq: 1,
                 control_seq: 0,
             }],
@@ -847,7 +847,7 @@ async fn protected_purge_is_refused_before_execution_admission() {
             .unwrap(),
         targets: vec![rsi_agent_store_protocol::PurgeTarget {
             session_id: header.session_id().clone(),
-            header_sha256: header.fingerprint().unwrap(),
+            header_sha256: header.fingerprint().to_owned(),
             fact_seq: 1,
             control_seq: 0,
         }],

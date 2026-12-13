@@ -2686,7 +2686,7 @@ fn test_child_header(parent: &SessionHeader, id: &str) -> SessionHeader {
             rsi_agent_session_protocol::ForkOrigin {
                 parent: rsi_agent_session_protocol::HistoryOrigin {
                     parent_session_id: parent.session_id().clone(),
-                    parent_header_fingerprint: parent.fingerprint().unwrap(),
+                    parent_header_fingerprint: parent.fingerprint().to_owned(),
                     point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                         turn_id: TurnId::new("turn-1").unwrap(),
                     },
@@ -3559,7 +3559,7 @@ async fn cancelled_checkpoint_read_keeps_deferred_admission_in_actual_worker() {
             checkpoint: StoredContextCheckpoint {
                 header_fingerprint: test_header("checkpoint-worker-credit")
                     .fingerprint()
-                    .unwrap(),
+                    .to_owned(),
                 through_seq: 1,
 
                 bytes: rsi_api_protocol::ByteBudget::default()
@@ -3769,7 +3769,7 @@ async fn write_test_checkpoint(store: &SqliteStore, id: &SessionId, bytes: &[u8]
             session_id: id.clone(),
             expected_durable_seq: 1,
             checkpoint: StoredContextCheckpoint {
-                header_fingerprint: test_header(id.as_str()).fingerprint().unwrap(),
+                header_fingerprint: test_header(id.as_str()).fingerprint().to_owned(),
                 through_seq: 1,
 
                 bytes: rsi_api_protocol::ByteBudget::default().copy(bytes).unwrap(),
@@ -4803,7 +4803,7 @@ async fn closed_45_turn_session_store_root_stays_under_80_kib_budget() {
             session_id: id.clone(),
             expected_durable_seq: fact_seq,
             checkpoint: StoredContextCheckpoint {
-                header_fingerprint: header.fingerprint().unwrap(),
+                header_fingerprint: header.fingerprint().to_owned(),
                 through_seq: fact_seq,
 
                 bytes: rsi_api_protocol::ByteBudget::default()

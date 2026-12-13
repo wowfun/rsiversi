@@ -2284,9 +2284,7 @@ impl AgentKernel {
         let origin = ForkOrigin {
             parent: rsi_agent_session_protocol::HistoryOrigin {
                 parent_session_id: parent_session_id.clone(),
-                parent_header_fingerprint: parent_header
-                    .fingerprint()
-                    .map_err(|error| TurnError::Invalid(error.to_string()))?,
+                parent_header_fingerprint: parent_header.fingerprint().to_owned(),
                 point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                     turn_id: request.caller.turn_id().clone(),
                 },
@@ -2488,12 +2486,7 @@ impl AgentKernel {
                 }))
             })
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        if expected != header
-            || origin.parent.fingerprint()
-                != parent
-                    .fingerprint()
-                    .map_err(|error| TurnError::Invalid(error.to_string()))?
-        {
+        if expected != header || origin.parent.fingerprint() != parent.fingerprint() {
             return Err(TurnError::Invalid(
                 "spawn retry disagrees with existing child Header".into(),
             ));
@@ -2698,7 +2691,7 @@ fn spawn_request_digest(request: &SpawnAgentRequest) -> TurnResult<String> {
         "effort": request.reasoning_effort, "child": request.child_session_id,
         "task": request.task_name, "message_id": request.message_id, "message": request.message,
         "fork": request.fork_turns, "output": request.output_contract,
-        "parent": request.caller.header().fingerprint().map_err(|error| TurnError::Invalid(error.to_string()))?,
+        "parent": request.caller.header().fingerprint(),
         "turn": request.caller.turn_id(), "effect": request.caller.tool_effect_id(),
         "selection": request.caller.source_selection(),
     });

@@ -2184,11 +2184,7 @@ impl SessionStore for MemoryStore {
                 actual,
             });
         }
-        if write.checkpoint.header_fingerprint
-            != session.header.fingerprint().map_err(|error| {
-                StoreError::Corrupt(format!("stored session header is invalid: {error}"))
-            })?
-        {
+        if write.checkpoint.header_fingerprint != session.header.fingerprint() {
             return Err(StoreError::Invalid(
                 "checkpoint header fingerprint differs from the durable session".into(),
             ));

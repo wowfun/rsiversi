@@ -151,12 +151,11 @@ impl AgentKernel {
         let background = if include_background
             && matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. })
         {
-            let header = &state.sessions[claim.session_id()].header_fingerprint;
             let owner = turn.claim.as_ref().expect("validated claim has an owner");
             Some(
                 owner
                     .background
-                    .get_or_init(|| self.background_jobs(claim, header).map(Arc::new))
+                    .get_or_init(|| self.background_jobs(claim).map(Arc::new))
                     .clone()?,
             )
         } else {
@@ -1003,10 +1002,7 @@ impl TurnExecution for AgentKernel {
         checkpoint: ContextCheckpoint,
     ) -> TurnResult<bool> {
         self.validate_issued_claim(claim)?;
-        let expected_fingerprint = claim
-            .header()
-            .fingerprint()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        let expected_fingerprint = claim.header().fingerprint();
         if checkpoint.header_fingerprint != expected_fingerprint {
             return Err(TurnError::Invalid(
                 "checkpoint header fingerprint changed session identity".into(),

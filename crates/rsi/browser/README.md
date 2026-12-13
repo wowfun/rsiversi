@@ -150,8 +150,9 @@ bounds include escaping overhead.
 
 The opt-in Session browser uses a typed Playwright session helper over the same
 restricted runtime. A Service owner retains one single-page, temporary-profile
-instance per immutable Local native Session binding. Automation and Session
-browsers share two slots, including opening and retiring scopes. Either the
+instance per immutable Local native Session binding. Operations and screenshot
+reads compare the caller's Header digest with the one on the retained Session
+authority. Automation and Session browsers share two slots, including opening and retiring scopes. Either the
 Session-entry limit or the shared runtime limit returns `not_started/capacity`
 before launch; this known refusal is retryable. A fenced runtime instead retains
 its failure diagnostic. Actual process settlement releases capacity. Turn completion,

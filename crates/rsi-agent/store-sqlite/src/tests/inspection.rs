@@ -556,7 +556,7 @@ async fn full_inspection_checks_frozen_references_in_controls_and_facts() {
             },
             target: ReferenceBinding {
                 session_id: id.clone(),
-                header_sha256: test_header("frozen-inspection").fingerprint().unwrap(),
+                header_sha256: test_header("frozen-inspection").fingerprint().to_owned(),
             },
             capture: ReferenceCapture::Selected {
                 selection: ReferenceSelection {

@@ -1007,10 +1007,7 @@ impl ContextFold {
                 2
             },
             builder: state.identity.clone(),
-            header_fingerprint: self
-                .header
-                .fingerprint()
-                .map_err(|error| invalid(error.to_string()))?,
+            header_fingerprint: self.header.fingerprint().to_owned(),
             sources: sources.into_values().cloned().collect(),
             selections: selected,
             prior: prior.map(|summary| summary.prior.clone()),
@@ -1401,10 +1398,7 @@ impl ContextFold {
             .header
             .history_origin()
             .is_some_and(|origin| origin.parent_header_fingerprint == plan.header_fingerprint)
-            || self
-                .header
-                .fingerprint()
-                .is_ok_and(|digest| digest == plan.header_fingerprint);
+            || self.header.fingerprint() == plan.header_fingerprint;
         if !header_matches {
             return false;
         }
@@ -1992,7 +1986,7 @@ mod view_tests {
             session: fold.header.session_id().clone(),
             version: 2,
             builder: fold.semantic.as_ref().unwrap().identity.clone(),
-            header_fingerprint: fold.header.fingerprint().unwrap(),
+            header_fingerprint: fold.header.fingerprint().to_owned(),
             sources: vec![CompactionSource {
                 session: affected.session.clone(),
                 turn: affected.turn.clone(),

@@ -228,7 +228,7 @@ impl Client {
             request.validate().map_err(error)?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Pending {
                 owner: self.handle.clone(),
-                header: self.state.header.fingerprint().map_err(error)?,
+                header: self.state.header.fingerprint().to_owned(),
                 request,
                 busy: Arc::new(AtomicBool::new(false)),
                 rejected: false,
@@ -304,16 +304,7 @@ impl Client {
         self.spawn_as(WorkKind::Queue, async move {
             let _working = working;
             let result = async {
-                if pending
-                    .owner
-                    .header()
-                    .await?
-                    .fingerprint()
-                    .map_err(|error| {
-                        rsi_session_protocol::SessionError::Invalid(error.to_string())
-                    })?
-                    != pending.header
-                {
+                if pending.owner.header().await?.fingerprint() != pending.header {
                     return Err(rsi_session_protocol::SessionError::Invalid(
                         "Original queue Session Header changed".into(),
                     ));

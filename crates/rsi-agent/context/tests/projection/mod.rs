@@ -470,7 +470,7 @@ fn header(system: &str) -> SessionHeader {
 fn fork_header(system: &str, terminal_seq: u64, effective_turns: u64) -> SessionHeader {
     let parent = header(system);
     let parent_id = parent.session_id().clone();
-    let parent_fingerprint = parent.fingerprint().unwrap();
+    let parent_fingerprint = parent.fingerprint().to_owned();
     parent
         .forked_child(
             SessionId::new("session-child").unwrap(),
@@ -1064,7 +1064,7 @@ fn nested_full_seed_keeps_ancestor_sources_and_last_refuses_the_ancestor_window(
             panic!("expected inherited history")
         };
         history.parent_session_id = parent.session_id().clone();
-        history.parent_header_fingerprint = parent.fingerprint().unwrap();
+        history.parent_header_fingerprint = parent.fingerprint().to_owned();
         origin.path = AgentPath::new(vec![1, 1]).unwrap();
         history.requested_turns = selection.clone();
         let child = parent

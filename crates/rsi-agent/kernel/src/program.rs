@@ -91,7 +91,7 @@ impl AgentKernel {
             session_id: header.session_id().clone(),
             creator_turn_id: request.caller.turn_id().clone(),
             creator_effect_id: effect,
-            parent_header_sha256: header.fingerprint().map_err(session_error)?,
+            parent_header_sha256: header.fingerprint().to_owned(),
             fork: ProgramForkBoundary {
                 requested_turns: request.fork_turns,
                 resolved_after_seq: boundary.resolved_after_seq,

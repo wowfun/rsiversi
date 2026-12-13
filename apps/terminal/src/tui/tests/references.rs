@@ -19,7 +19,7 @@ pub(super) fn frozen(header: &SessionHeader) -> FrozenReference {
             },
             target: ReferenceBinding {
                 session_id: header.session_id().clone(),
-                header_sha256: header.fingerprint().unwrap(),
+                header_sha256: header.fingerprint().to_owned(),
             },
             text_bytes: 12,
             capture: ReferenceCapture::Suffix {

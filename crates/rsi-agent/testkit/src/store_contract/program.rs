@@ -81,7 +81,7 @@ pub async fn assert_program_store_contract(
             .expect("turn-owned fixture fact")
             .clone(),
         creator_effect_id: EffectId::new("workflow").unwrap(),
-        parent_header_sha256: header.fingerprint().unwrap(),
+        parent_header_sha256: header.fingerprint().to_owned(),
         fork: ProgramForkBoundary {
             requested_turns: ForkTurnSelection::None,
             resolved_after_seq: 0,
@@ -505,7 +505,7 @@ async fn append_terminal_history_run(
     let session = header.session_id();
     let mut descriptor = prototype.clone();
     descriptor.session_id = session.clone();
-    descriptor.parent_header_sha256 = header.fingerprint().unwrap();
+    descriptor.parent_header_sha256 = header.fingerprint().to_owned();
     descriptor.creator_turn_id = TurnId::new(format!("history-turn-{index}")).unwrap();
     descriptor.run_id = ProgramRunId::new(name).unwrap();
     let run = descriptor.run_id.clone();
@@ -706,7 +706,7 @@ async fn reject_nonwaking_or_retired_initial_children(
             ForkOrigin {
                 parent: rsi_agent_session_protocol::HistoryOrigin {
                     parent_session_id: id.clone(),
-                    parent_header_fingerprint: parent.fingerprint().unwrap(),
+                    parent_header_fingerprint: parent.fingerprint().to_owned(),
                     point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                         turn_id: descriptor.creator_turn_id.clone(),
                     },

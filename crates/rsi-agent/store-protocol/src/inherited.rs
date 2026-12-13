@@ -52,7 +52,7 @@ pub async fn capture_inherited_intervals(
                 origin.requested_turns.clone(),
             )
             .await?;
-        if parent.fingerprint()? != origin.parent_header_fingerprint
+        if parent.fingerprint() != origin.parent_header_fingerprint
             || boundary.resolved_after_seq != origin.resolved_after_seq
             || boundary.resolved_terminal_seq != origin.resolved_terminal_seq
             || boundary.resolved_terminal_control_seq != origin.resolved_terminal_control_seq

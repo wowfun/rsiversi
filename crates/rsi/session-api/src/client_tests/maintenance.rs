@@ -18,7 +18,7 @@ fn request() -> PurgeRequest {
         operation_id: MaintenanceOperationId::new("purge").unwrap(),
         targets: vec![PurgeTarget {
             session_id: header().session_id().clone(),
-            header_sha256: header().fingerprint().unwrap(),
+            header_sha256: header().fingerprint().to_owned(),
             fact_seq: 2,
             control_seq: 1,
         }],

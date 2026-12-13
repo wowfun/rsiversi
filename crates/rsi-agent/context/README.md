@@ -378,7 +378,10 @@ current Session and the caller's expected position before decoding pending tool
 context or opening the provider. This envelope owns the Header and limits
 binding for the default projection. The provider cursor must report the same
 position before it replaces the current cursor. Replacement retains the
-existing builder and immutable Header.
+existing builder and immutable Header. Opening an empty state requires no
+digest. Checkpoints borrow the selected builder identity and the shared
+Header fingerprint for writing, and decode both values before accepting a
+restore.
 Providers own their payload schema. Private encoding revisions preserve the
 semantic identity recorded in compaction Facts. A rejected cache leaves the
 current cursor intact and permits rebuilding from canonical Facts.

@@ -80,7 +80,7 @@ pub async fn assert_session_contract(
     assert_eq!(initial_projection.snapshot().session_id(), &session_id);
     assert_eq!(
         initial_projection.snapshot().header_sha256(),
-        header.fingerprint().unwrap()
+        header.fingerprint()
     );
     assert_eq!(
         initial_projection.snapshot().cursor(),

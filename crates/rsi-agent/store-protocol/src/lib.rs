@@ -143,10 +143,7 @@ pub fn validate_agent_parent(header: &SessionHeader, parent: &SessionHeader) -> 
         parent_header_fingerprint,
         ..
     }) = header.fork_origin().map(|origin| &origin.parent)
-        && parent
-            .fingerprint()
-            .map_err(|error| StoreError::Invalid(error.to_string()))?
-            != *parent_header_fingerprint
+        && parent.fingerprint() != *parent_header_fingerprint
     {
         return Err(StoreError::Invalid(
             "plugin child does not match its captured parent Header".into(),

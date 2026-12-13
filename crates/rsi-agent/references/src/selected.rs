@@ -114,7 +114,7 @@ fn envelope(
             source,
             target: ReferenceBinding {
                 session_id: target.session_id().clone(),
-                header_sha256: target.fingerprint().map_err(invalid)?,
+                header_sha256: target.fingerprint().to_owned(),
             },
             capture: ReferenceCapture::Selected { selection },
             text_bytes: text.len(),
@@ -184,7 +184,7 @@ impl References {
                 let header = store.header(&source.session_id).await?;
                 check(&stop)?;
                 context.check()?;
-                if header.fingerprint().map_err(invalid)? != source.header_sha256
+                if header.fingerprint() != source.header_sha256
                     || header.coordinates() != context.coordinates()
                     || header.protection().is_some()
                 {

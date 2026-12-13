@@ -60,7 +60,7 @@ async fn suffix_capture_rechecks_retained_admission_and_exact_source_header() {
     let current = allowed.clone();
     let binding = ReferenceBinding {
         session_id: source.session_id().clone(),
-        header_sha256: source.fingerprint().unwrap(),
+        header_sha256: source.fingerprint().to_owned(),
     };
     let context = CaptureContext::new(
         ReferenceSource::Native {
@@ -141,7 +141,7 @@ fn inherited(parent: &SessionHeader, after: u64, terminal: u64) -> SessionHeader
             ForkOrigin {
                 parent: rsi_agent_session_protocol::HistoryOrigin {
                     parent_session_id: parent.session_id().clone(),
-                    parent_header_fingerprint: parent.fingerprint().unwrap(),
+                    parent_header_fingerprint: parent.fingerprint().to_owned(),
                     point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                         turn_id: TurnId::new("spawn").unwrap(),
                     },
@@ -186,7 +186,7 @@ async fn capture_is_immutable_target_bound_and_only_recorded_references_cross_th
             selected_context(
                 &ReferenceBinding {
                     session_id: source.session_id().clone(),
-                    header_sha256: source.fingerprint().unwrap(),
+                    header_sha256: source.fingerprint().to_owned(),
                 },
                 target.clone(),
             ),
@@ -212,7 +212,7 @@ async fn capture_is_immutable_target_bound_and_only_recorded_references_cross_th
             selected_context(
                 &ReferenceBinding {
                     session_id: source.session_id().clone(),
-                    header_sha256: source.fingerprint().unwrap(),
+                    header_sha256: source.fingerprint().to_owned(),
                 },
                 target.clone(),
             ),
@@ -457,7 +457,7 @@ async fn capture_is_immutable_target_bound_and_only_recorded_references_cross_th
                 selected_context(
                     &ReferenceBinding {
                         session_id: source.session_id().clone(),
-                        header_sha256: source.fingerprint().unwrap()
+                        header_sha256: source.fingerprint().to_owned()
                     },
                     target
                 ),
@@ -518,7 +518,7 @@ async fn exact_old_selection_is_reread_and_frozen_across_growth_with_unicode_and
     };
     let binding = ReferenceBinding {
         session_id: source.session_id().clone(),
-        header_sha256: source.fingerprint().unwrap(),
+        header_sha256: source.fingerprint().to_owned(),
     };
     let owner = References::new(store.clone(), runtime.execution().clone());
     let mut remote = serde_json::to_value(&target).unwrap();
@@ -828,7 +828,7 @@ async fn verified_reference_retains_sqlite_publication_after_capture_owner_close
     let owner = References::new(store.clone(), runtime.execution().clone());
     let binding = ReferenceBinding {
         session_id: source.session_id().clone(),
-        header_sha256: source.fingerprint().unwrap(),
+        header_sha256: source.fingerprint().to_owned(),
     };
     let frozen = owner
         .capture(

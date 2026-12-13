@@ -1244,9 +1244,8 @@ impl AgentKernel {
             .await
             .map_err(turn_kernel_error)?;
         let working_directory = self.stored_working_directory(header).await?;
-        let header_fingerprint = header
-            .fingerprint()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        // Job status reads the cached digest under the Kernel lock.
+        header.fingerprint();
         let publishing = commit.is_some();
         let header = header.clone();
         let composition = composition.clone();
@@ -1268,7 +1267,6 @@ impl AgentKernel {
                 } else {
                     let mut session = SessionRuntime::new(
                         header.clone(),
-                        header_fingerprint,
                         composition.clone(),
                         loaded.fact_seq,
                         false,
@@ -1337,10 +1335,6 @@ impl AgentKernel {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one admission transaction keeps publication and fresh-resident rollback under the same lock"
-    )]
     pub(super) fn accept_turn(
         &self,
         session_selection: SubmitSession,
@@ -1352,17 +1346,12 @@ impl AgentKernel {
             execution_admission::admit(session_selection.header(), execution.as_ref())?;
         let session_id = session_selection.session_id().clone();
         let baseline = match &session_selection {
-            SubmitSession::Fresh(prepared) => initial_controls(prepared)?,
+            SubmitSession::Fresh(prepared) => {
+                let controls = initial_controls(prepared)?;
+                prepared.header().fingerprint();
+                controls
+            }
             SubmitSession::Resume(_) => vec![],
-        };
-        let header_fingerprint = match &session_selection {
-            SubmitSession::Fresh(prepared) => Some(
-                prepared
-                    .header()
-                    .fingerprint()
-                    .map_err(|error| TurnError::Invalid(error.to_string()))?,
-            ),
-            SubmitSession::Resume(_) => None,
         };
         let mut state = lock_state(&self.inner);
         if !state.accepting {
@@ -1382,13 +1371,7 @@ impl AgentKernel {
                         "fresh submission lacks its exact resident reservation".into(),
                     ));
                 }
-                let mut resident = SessionRuntime::new(
-                    header,
-                    header_fingerprint.expect("fresh Header fingerprint"),
-                    composition,
-                    0,
-                    true,
-                );
+                let mut resident = SessionRuntime::new(header, composition, 0, true);
                 resident.pending_initial_controls = baseline;
                 resident.pending_baseline_resources = Some(resources);
                 state.sessions.insert(session_id.clone(), resident);

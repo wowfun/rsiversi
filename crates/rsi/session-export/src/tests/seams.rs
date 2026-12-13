@@ -207,7 +207,7 @@ async fn unpublished_fork_exports_its_captured_prefix_without_creating_the_child
             2,
             HistoryOrigin {
                 parent_session_id: parent.session_id().clone(),
-                parent_header_fingerprint: parent.fingerprint().unwrap(),
+                parent_header_fingerprint: parent.fingerprint().to_owned(),
                 point,
                 resolved_after_seq: boundary.resolved_after_seq,
                 resolved_terminal_seq: boundary.resolved_terminal_seq,
@@ -274,7 +274,7 @@ async fn producer_rejects_each_changed_inherited_binding_before_emitting_start()
         let mut origin = ForkOrigin {
             parent: rsi_agent_session_protocol::HistoryOrigin {
                 parent_session_id: parent.session_id().clone(),
-                parent_header_fingerprint: parent.fingerprint().unwrap(),
+                parent_header_fingerprint: parent.fingerprint().to_owned(),
                 point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                     turn_id: invoking.clone(),
                 },

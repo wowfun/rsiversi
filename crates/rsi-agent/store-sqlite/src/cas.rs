@@ -404,9 +404,7 @@ pub(super) fn decode_context_checkpoint(
         .map_err(|error| StoreError::Corrupt(error.to_string()))?;
     let header: SessionHeader =
         decode_projected_json("session header", header_json, MAXIMUM_SESSION_HEADER_BYTES)?;
-    let expected_fingerprint = header.fingerprint().map_err(|error| {
-        StoreError::Corrupt(format!("stored session header is invalid: {error}"))
-    })?;
+    let expected_fingerprint = header.fingerprint();
     if checkpoint.header_fingerprint != expected_fingerprint {
         return Err(StoreError::Corrupt(
             "checkpoint header fingerprint differs from the durable session".into(),

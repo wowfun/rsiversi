@@ -123,10 +123,7 @@ async fn failures_panic_and_deadline_preserve_other_complete_values_at_the_same_
         .unwrap();
     assert_eq!(snapshot.cursor(), context.cursor());
     assert_eq!(snapshot.selected_preset().unwrap().as_str(), "selected");
-    assert_eq!(
-        snapshot.header_sha256(),
-        header("alpha").fingerprint().unwrap()
-    );
+    assert_eq!(snapshot.header_sha256(), header("alpha").fingerprint());
     assert_eq!(snapshot.entries().len(), 6);
     assert_eq!(snapshot.entries()[0].view(), snapshot.entries()[5].view());
     assert_eq!(snapshot.entries()[0].view().unwrap().value()["state"], true);

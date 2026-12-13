@@ -58,8 +58,8 @@ impl Navigation {
         let Some(jobs) = self.service::<rsi_jobs::JobsContract>() else {
             return Ok(None);
         };
-        let fingerprint = header.fingerprint().map_err(|_| ApiError::Unavailable)?;
-        let id = rsi_agent_turn_protocol::session_job_scope(&fingerprint)
+        let fingerprint = header.fingerprint();
+        let id = rsi_agent_turn_protocol::session_job_scope(fingerprint)
             .map_err(|_| ApiError::Unavailable)?;
         Ok(jobs.find_scope(&id).map(|scope| (jobs, scope)))
     }

@@ -743,7 +743,7 @@ async fn plugin_inspection_opens_the_current_session_preset() {
     let pool = rsi_session_protocol::ProjectionRetention::default();
     let changed = SessionProjectionSnapshot::with_preset(
         header.session_id().clone(),
-        header.fingerprint().unwrap(),
+        header.fingerprint(),
         "b".repeat(64),
         Some(AgentPresetId::new("review").unwrap()),
         ProjectionCursor::Durable {

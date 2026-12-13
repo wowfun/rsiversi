@@ -16,7 +16,8 @@ async fn recorded_fact_reads_use_the_published_session_after_another_writer_chan
         offset: 0,
         maximum: 8192,
     };
-    let target = json!({"session_id":published.session_id(),"header_sha256":published.fingerprint().unwrap()});
+    let target =
+        json!({"session_id":published.session_id(),"header_sha256":published.fingerprint()});
     let mut page = json!({
         "recorded":request,"offset":0,"next_offset":4,"text":"fact","has_more":false,
         "reference":{
@@ -45,7 +46,7 @@ async fn recorded_fact_reads_use_the_published_session_after_another_writer_chan
 fn response() -> Value {
     serde_json::to_value(SessionResourceResponse {
         session_id: header().session_id().clone(),
-        header_sha256: header().fingerprint().unwrap(),
+        header_sha256: header().fingerprint().to_owned(),
         composition_sha256: "a".repeat(64),
         request: SessionResourceRequest::Sources,
         value: SessionResourceValue::Sources {

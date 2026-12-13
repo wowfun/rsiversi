@@ -567,7 +567,7 @@ async fn spawn_rejects_new_child_at_durable_tree_limit() {
         .unwrap();
     let caller = control_tool_caller(&kernel, &root_claim).await;
     let parent_header = root_claim.header().clone();
-    let parent_fingerprint = parent_header.fingerprint().unwrap();
+    let parent_fingerprint = parent_header.fingerprint().to_owned();
     let sessions = (1..rsi_agent_session_protocol::MAXIMUM_DURABLE_AGENT_TREE_NODES).map(|index| {
         let child_id = SessionId::new(format!("session-tree-capacity-child-{index}")).unwrap();
         let origin = rsi_agent_session_protocol::ForkOrigin {

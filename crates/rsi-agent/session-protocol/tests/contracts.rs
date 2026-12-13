@@ -202,7 +202,7 @@ fn idle_plugin_child_records_its_owner_and_inherits_the_protected_parent() {
     assert!(child.history_origin().is_none());
     let origin = child.fork_origin().unwrap();
     assert_eq!(origin.parent.session_id(), parent.session_id());
-    assert_eq!(origin.parent.fingerprint(), parent.fingerprint().unwrap());
+    assert_eq!(origin.parent.fingerprint(), parent.fingerprint());
     assert_eq!(&origin.root_session_id, parent.session_id());
     assert_eq!(child.coordinates(), parent.coordinates());
     assert_eq!(child.protection(), parent.protection());
@@ -271,7 +271,7 @@ fn redirected_plugin_children_keep_the_creation_directory_across_nested_delegati
         let origin = ForkOrigin {
             parent: HistoryOrigin {
                 parent_session_id: child.session_id().clone(),
-                parent_header_fingerprint: child.fingerprint().unwrap(),
+                parent_header_fingerprint: child.fingerprint().to_owned(),
                 point: ForkPoint::before(&TurnId::new("turn").unwrap()),
                 resolved_after_seq: 0,
                 resolved_terminal_seq: 0,
@@ -343,10 +343,7 @@ fn protection_is_bounded_immutable_and_part_of_header_identity() {
     let mut obsolete = serde_json::to_value(&protected).unwrap();
     obsolete["format_version"] = json!(19);
     assert!(serde_json::from_value::<SessionHeader>(obsolete).is_err());
-    assert_ne!(
-        ordinary.fingerprint().unwrap(),
-        protected.fingerprint().unwrap()
-    );
+    assert_ne!(ordinary.fingerprint(), protected.fingerprint());
     assert_eq!(
         serde_json::from_value::<SessionHeader>(serde_json::to_value(&protected).unwrap())
             .unwrap()
@@ -356,7 +353,7 @@ fn protection_is_bounded_immutable_and_part_of_header_identity() {
     let origin = ForkOrigin {
         parent: rsi_agent_session_protocol::HistoryOrigin {
             parent_session_id: protected.session_id().clone(),
-            parent_header_fingerprint: protected.fingerprint().unwrap(),
+            parent_header_fingerprint: protected.fingerprint().to_owned(),
             point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
                 turn_id: TurnId::new("turn").unwrap(),
             },
@@ -715,7 +712,7 @@ fn header_coordinates_bind_machine_without_native_path_interpretation() {
     assert_eq!(local.canonical_cwd(), remote.canonical_cwd());
     assert_ne!(local.coordinates(), remote.coordinates());
     assert_eq!(remote.encoded_len(), compact_json_len(&remote).unwrap());
-    assert_ne!(local.fingerprint().unwrap(), remote.fingerprint().unwrap());
+    assert_ne!(local.fingerprint(), remote.fingerprint());
     wire["coordinates"]["path"] = json!("C:\\workspace");
     assert!(serde_json::from_value::<SessionHeader>(wire).is_err());
     let mut legacy = serde_json::to_value(&local).unwrap();
@@ -1671,7 +1668,7 @@ fn model_output_schemas_share_validation_with_stricter_bytes_and_annotations() {
 fn assert_independent_fork(child: &SessionHeader) {
     let mut history = child.history_origin().unwrap().clone();
     history.parent_session_id = child.session_id().clone();
-    history.parent_header_fingerprint = child.fingerprint().unwrap();
+    history.parent_header_fingerprint = child.fingerprint().to_owned();
     history.point = ForkPoint::through(&TurnId::new("completed-child-turn").unwrap());
     let manual = child
         .forked_independent(SessionId::new("manual-root").unwrap(), 3, history.clone())

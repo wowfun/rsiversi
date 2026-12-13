@@ -265,9 +265,7 @@ impl LocalContract for ModelContextBuilderContract {
 #[derive(Debug)]
 pub struct ModelContextState {
     builder: Arc<dyn ModelContextBuilder>,
-    identity: ContextBuilderIdentity,
     header: SessionHeader,
-    header_fingerprint: String,
     limits: ContextLimits,
     budget: crate::ContextBudget,
     cursor: Box<dyn ModelContextCursor>,
@@ -277,9 +275,9 @@ pub struct ModelContextState {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Metadata {
-    builder: ContextBuilderIdentity,
-    header_fingerprint: String,
+struct Metadata<B, H> {
+    builder: B,
+    header_fingerprint: H,
     limits: ContextLimits,
     through_seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,9 +312,9 @@ impl ModelContextState {
         &self.header
     }
 
-    /// Fingerprint computed when this state opened its immutable header.
+    /// Borrows the immutable Header's fingerprint when required for a checkpoint.
     pub fn header_fingerprint(&self) -> &str {
-        &self.header_fingerprint
+        self.header.fingerprint()
     }
     /// Returns the selected builder's independent raw-retention pressure.
     pub fn raw_pressure(&self) -> Option<RawContextPressure> {
@@ -331,12 +329,8 @@ impl ModelContextState {
         budget: crate::ContextBudget,
     ) -> Result<Self> {
         ContextLimits::new(limits.max_messages, limits.max_bytes)?;
-        let identity = builder.identity().clone();
-        let header_fingerprint = header
-            .fingerprint()
-            .map_err(|error| invalid(&error.to_string()))?;
         let cursor = builder.open(ContextInit {
-            identity: &identity,
+            identity: builder.identity(),
             header: header.clone(),
             limits,
             budget: budget.clone(),
@@ -344,9 +338,7 @@ impl ModelContextState {
         })?;
         Ok(Self {
             builder,
-            identity,
             header,
-            header_fingerprint,
             limits,
             budget,
             cursor,
@@ -443,8 +435,8 @@ impl ModelContextState {
         }
         let (pending, _pending_credit) = self.pending.encode(&self.budget)?;
         let metadata = serde_json::to_vec(&Metadata {
-            builder: self.identity.clone(),
-            header_fingerprint: self.header_fingerprint.clone(),
+            builder: self.builder.identity(),
+            header_fingerprint: self.header_fingerprint(),
             limits: self.limits,
             through_seq,
             pending_bytes: std::num::NonZeroUsize::new(pending.len()),
@@ -493,9 +485,7 @@ impl ModelContextState {
         let (cursor, pending) = self.checkpoint_cursor(bytes, |_| true)?;
         Ok(Self {
             builder: self.builder.clone(),
-            identity: self.identity.clone(),
             header: self.header.clone(),
-            header_fingerprint: self.header_fingerprint.clone(),
             limits: self.limits,
             budget: self.budget.clone(),
             cursor,
@@ -533,10 +523,10 @@ impl ModelContextState {
         if payload.is_empty() {
             return Err(invalid("empty checkpoint payload"));
         }
-        let metadata: Metadata =
+        let metadata: Metadata<ContextBuilderIdentity, String> =
             serde_json::from_slice(metadata).map_err(|error| invalid(&error.to_string()))?;
-        if metadata.builder != self.identity
-            || metadata.header_fingerprint != self.header_fingerprint
+        if &metadata.builder != self.builder.identity()
+            || metadata.header_fingerprint != self.header_fingerprint()
             || metadata.limits != self.limits
             || metadata.through_seq == 0
             || !accepts(metadata.through_seq)
@@ -554,7 +544,7 @@ impl ModelContextState {
             .ok_or_else(|| invalid("invalid pending tool context frame"))?;
         let pending = crate::tool_context::Pending::restore(pending, &self.budget)?;
         let cursor = self.builder.open(ContextInit {
-            identity: &self.identity,
+            identity: self.builder.identity(),
             header: self.header.clone(),
             limits: self.limits,
             budget: self.budget.clone(),

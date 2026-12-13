@@ -1349,7 +1349,7 @@ async fn checkpoint_store_failure_remains_typed_at_the_execution_seam() {
             .write_context_checkpoint(
                 &claim,
                 ContextCheckpoint {
-                    header_fingerprint: claim.header().fingerprint().unwrap(),
+                    header_fingerprint: claim.header().fingerprint().to_owned(),
                     through_seq,
                     bytes: rsi_api_protocol::ByteBudget::default().copy(b"checkpoint".as_slice()).unwrap(),
                 },
@@ -1410,7 +1410,7 @@ async fn tightened_store_read_budget_retains_small_checkpoint_maintenance_end_to
             .write_context_checkpoint(
                 &claim,
                 ContextCheckpoint {
-                    header_fingerprint: claim.header().fingerprint().unwrap(),
+                    header_fingerprint: claim.header().fingerprint().to_owned(),
                     through_seq,
                     bytes: rsi_api_protocol::ByteBudget::default()
                         .copy(b"small-checkpoint".as_slice())

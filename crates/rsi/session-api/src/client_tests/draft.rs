@@ -35,7 +35,7 @@ async fn check_fork_binding(point: rsi_agent_session_protocol::ForkPoint) {
     let parent = header();
     let history = HistoryOrigin {
         parent_session_id: parent.session_id().clone(),
-        parent_header_fingerprint: parent.fingerprint().unwrap(),
+        parent_header_fingerprint: parent.fingerprint().to_owned(),
         point: point.clone(),
         resolved_after_seq: 0,
         resolved_terminal_seq: 0,
