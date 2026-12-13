@@ -138,11 +138,14 @@ try {
   const results = [];
   for (const locale of ['en', 'zh-CN']) {
     const colorScheme = locale === 'en' ? 'light' : 'dark';
-    const context = await browser.newContext({locale, colorScheme, ignoreHTTPSErrors:true, viewport:{width:1000,height:800}});
+    const context = await browser.newContext({locale, colorScheme, ignoreHTTPSErrors:true, viewport:{width:1024,height:800}});
     const page = await context.newPage();
-    await connectWithDeviceReceipt(page, service.origin, service.register(locale + ' notebook verification'));
-    const boot = await page.locator('#rsi-web-boot').textContent();
-    const entry = JSON.parse(boot).modules.find(m => m.id === name);
+    const [entry] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === '/api/v2/login')
+        .then(response => response.json())
+        .then(({boot_manifest}) => boot_manifest.modules.find(item => item.id === name)),
+      connectWithDeviceReceipt(page, service.origin, service.register(locale + ' notebook verification')),
+    ]);
     assert(entry, 'installed and enabled package must appear in the served boot manifest');
     assert.equal(entry.abi, 'rsi-esm-v1');
     const title = locale === 'en' ? 'Notebook' : '笔记本';
@@ -256,7 +259,7 @@ try {
     assert.deepEqual(await dialog.boundingBox(), {x:0,y:0,width:390,height:844});
     await general.press('ArrowRight');
     assert.equal(await list.locator('[data-settings-tab="models"]').getAttribute('aria-selected'), 'true');
-    await page.setViewportSize({width:1000,height:800});
+    await page.setViewportSize({width:1024,height:800});
     await dialog.getByRole('tab', {name:title}).click();
     const panel = dialog.getByRole('tabpanel', {name:title});
     const input = panel.getByRole('textbox', {name:title});
@@ -270,7 +273,11 @@ try {
     await page.keyboard.press('Shift');
     const summary = panel.locator('summary');
     await summary.press('Tab');
-    const headerEditor = page.locator('[data-slot="settings.action"] button');
+    const documentAccess = await rsiApi(page, protocols.picker, 'directory-picker', 'settings-document', 1, 'read', null);
+    assert.equal(documentAccess.status, 200);
+    assert.equal(documentAccess.body, false);
+    assert(await dialog.locator('[data-action="open-settings-file"]').isHidden());
+    const headerEditor = page.locator('[data-slot="settings.action"]').getByRole('button', {name:locale === 'en' ? 'Edit note' : '编辑笔记'});
     assert(await headerEditor.evaluate(el => el === document.activeElement), 'Tab left Settings from a collapsed disclosure');
     await headerEditor.press('Enter');
     const openedEditor = page.getByRole('dialog', {name:locale === 'en' ? 'Edit note' : '编辑笔记', exact:true});
@@ -351,8 +358,7 @@ try {
     await sidebar.locator('[data-action="toggle-navigation"]').click();
     assert(!await bottom.evaluate(el => el.inert));
     await page.screenshot({path:join(report,locale+'-bottom.png')});
-    await page.setViewportSize({width:1000,height:800});
-    await sidebar.locator('[data-action="toggle-navigation"]').click();
+    await page.setViewportSize({width:1023,height:800});
     const railLabel = await action.innerText();
     assert.equal(railLabel, locale === 'en' ? 'N' : '笔');
     assert.equal(await action.getAttribute('aria-expanded'), 'false');

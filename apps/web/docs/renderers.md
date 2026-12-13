@@ -6,6 +6,8 @@ v5) using the non-executing JSON manifest injected into
 `<script id="rsi-web-boot" type="application/json">` on initial load and live
 leased `web-assets/observe-modules/1` / `web-assets/commit-modules/1` offers
 over `/api/v2/mux` thereafter.
+The root workbench uses the same graph from its
+[authenticated bootstrap](runtime.md), including the device login response.
 
 Only `HostProfileDocument`-enabled `web_module` exports enter the leased module
 graph under immutable `/document/modules/<module_digest>/<package>/<file>` URLs

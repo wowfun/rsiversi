@@ -7,7 +7,7 @@ import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
 import { checkPreviewThemes, chooseConversationAction, connectWithLocalLaunch, createWorkspaceSession,
-  isSessionSettled, launchBrowserOptions, submitSessionPrompt, waitForWorkbench } from './workbench-browser.mjs';
+  isSessionSettled, launchBrowserOptions, protocols, rsiApi, submitSessionPrompt, waitForWorkbench } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Provide a fresh RSI_WEB_REPORT directory');
@@ -35,11 +35,26 @@ try {
   browser = await {chromium, firefox}[engine].launch(launchBrowserOptions());
   page = await browser.newPage({ locale: 'en-US', hasTouch:true, viewport: {width: 1440, height: 900} });
   page.setDefaultTimeout(20_000);
-  let documentReads = 0;
+  let documentReads = 0, appReads = 0, capabilityReads = 0;
   page.on('websocket', socket => socket.on('framesent', ({payload}) => {
     if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/files/document/2/read\n')) documentReads++;
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory-picker/apps/1/read\n')) appReads++;
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/directory-picker/settings-document/1/read\n')) capabilityReads++;
   }));
   await connectWithLocalLaunch(page, service.launchUrl);
+  const capability = await rsiApi(page, protocols.picker, 'directory-picker', 'settings-document', 1, 'read', null);
+  assert.equal(capability.status, 200);
+  const settingsDocument = capability.body;
+  assert.equal(typeof settingsDocument, 'boolean');
+  for (let visit = 0; visit < 2; visit++) {
+    await page.locator('[data-action="open-settings"]').click();
+    const button = page.getByRole('button', {name:'Open configuration file', exact:true});
+    await button.waitFor({state:settingsDocument ? 'visible' : 'hidden'});
+    await page.locator('[data-action="close-settings"]').click();
+  }
+  assert.equal(appReads, 0, "Settings must not discover applications");
+  assert.equal(capabilityReads, 1, "reopening Settings must reuse the document capability");
+  const emptyWorkbench = {settingsDocument, appReads, capabilityReads};
   const { sessionId, workspace } = await createWorkspaceSession(page, service.workspace);
   await submitSessionPrompt(page, sessionId, 'Inspect the local notes.');
   await waitUntil(() => isSessionSettled(page, sessionId), 'published session');
@@ -78,7 +93,7 @@ try {
   const viewer = page.frameLocator('.rsi-file-viewer iframe');
   await viewer.getByText('Recorded notes.', {exact:true}).waitFor();
   const beforeTheme = documentReads;
-  const colors = await checkPreviewThemes(page, report);
+  const colors = await checkPreviewThemes(page, report, settingsDocument);
   assert.equal(documentReads,beforeTheme);
   await writeFile(join(service.workspace, renamed), 'Updated notes.');
   await viewer.getByText('Updated notes.', {exact:true}).waitFor();
@@ -151,7 +166,7 @@ try {
   assert.equal(await previous.evaluate(el => el.isConnected),false);
   assert.equal(await page.locator('.rsi-file-viewer iframe').count(),0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
-    ok:true, engine, browser:browser.version(), toolbar, original, renamed, created, watchedPreview:true,
+    ok:true, engine, browser:browser.version(), emptyWorkbench, toolbar, original, renamed, created, watchedPreview:true,
     colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
     staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
   }, null, 2));

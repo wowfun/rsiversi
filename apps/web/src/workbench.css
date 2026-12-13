@@ -2704,6 +2704,24 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   min-width: 0;
 }
 
+.rsi-settings-document:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-items: center;
+  justify-content: end;
+  gap: 4px 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.rsi-settings-document [role="status"] { max-width: 180px; color: var(--rsi-danger); }
+.rsi-settings-document [role="status"]:empty { display: none; }
+.rsi-settings-document button { padding: 4px 10px; background: transparent; }
+.rsi-settings-document button[aria-disabled="true"] { opacity: .6; cursor: progress; }
+@media (hover: hover) {
+  .rsi-settings-document button:hover { background: var(--rsi-hover-bg); }
+}
+
 .rsi-modal > h2 {
   grid-area: title;
   align-self: start;
@@ -2767,7 +2785,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 12px;
 }
 
-.rsi-settings-title { margin: 10px 0 14px; font-size: 18px; line-height: 26px; font-weight: 500; }
+.rsi-settings-title { margin: 8px 0 12px; font-size: 18px; line-height: 28px; font-weight: 500; }
 .rsi-settings-groups { display: grid; gap: 28px; }
 .rsi-preferences-group:not(:has(> section > .rsi-preferences > :not(:empty))) { display: none; }
 .rsi-client-version { padding-block: 16px; line-height: 22px; overflow-wrap: anywhere; }
@@ -2799,6 +2817,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   flex: 1 1 auto;
   padding-inline-end: 48px;
 }
+.rsi-preferences .rsi-field label { font: inherit; }
 .rsi-preferences .rsi-field-text label {
   font-size: 14px;
   line-height: 22px;
@@ -2819,7 +2838,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-preferences > :last-child > .rsi-field:last-child {
   border-bottom: 0;
 }
-.rsi-preferences .rsi-field label { font: inherit; }
 .rsi-select-wrap {
   position: relative;
   display: inline-flex;
@@ -2838,7 +2856,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   appearance: none;
   height: 36px;
   min-height: 36px;
-  padding: 0 32px 0 14px;
+  padding: 0 30px 0 16px;
   border: 0;
   border-radius: var(--rsi-radius-md);
   background-color: var(--rsi-settings-fill);
@@ -2846,15 +2864,17 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   line-height: 22px;
   color: var(--rsi-text);
 }
+.rsi-preferences .rsi-field:has(.rsi-field-text) .rsi-select { min-width: 10em; padding-right: 38px; }
 .rsi-preferences fieldset { min-width: 0; border: 0; margin: 16px 0 17px; padding: 0; }
 .rsi-preferences legend { padding: 0 0 10px; }
-.rsi-font-row { display: flex; align-items: center; gap: 8px; padding-block: 16px; border-top: 0.5px solid var(--rsi-border-l2); }
+.rsi-font-row { display: flex; align-items: center; gap: 6px; padding-block: 16px; border-top: 0.5px solid var(--rsi-border-l2); }
 .rsi-font-row > div { flex: 1; min-width: 0; padding-inline-end: 16px; }
 .rsi-font-row small { display: block; margin-top: 4px; font-size: 12px; line-height: 18px; color: var(--rsi-text-tertiary); }
 .rsi-font-row input {
   width: 72px; min-height: 36px; text-align: center; font: inherit; color: inherit;
   background: var(--rsi-settings-fill); border: 1px solid transparent; border-radius: 8px;
 }
+.rsi-font-row input::-webkit-inner-spin-button { opacity: 1; }
 .rsi-font-row > span { color: var(--rsi-text-muted); }
 #rsi-font-list-help { display: block; color: var(--rsi-text-muted); border-top: 1px solid var(--rsi-border); padding-top: 12px; }
 .rsi-font-family-row { display: grid; gap: 6px; padding-block: 12px; }
@@ -2901,8 +2921,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     border-radius: 0;
   }
   .rsi-modal > h2 { padding: 22px 0 0 16px; }
-  .rsi-modal-header { padding: 14px 8px 0; }
-  .rsi-settings-navigation { flex-direction: row; padding: 12px 8px 14px; }
+  .rsi-modal-header { padding: 12px 8px 0; }
+  .rsi-modal-header button { min-width: 44px; min-height: 44px; }
+  .rsi-modal-header [data-slot="settings.action"] { max-width: 46vw; }
+  .rsi-settings-navigation { flex-direction: row; padding: 4px 8px 10px; }
   .rsi-settings-tabs { flex: 1 0 min-content; }
   .rsi-settings-navigation button {
     flex: 1 0 min-content;

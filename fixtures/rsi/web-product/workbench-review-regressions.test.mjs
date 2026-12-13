@@ -351,6 +351,13 @@ const mockMux = {
       {id:"file-manager",label:"Explorer",category:"file_manager"},
       {id:"vscode",label:"VS Code",category:"editor"},
     ];
+    if (path.endsWith("/directory-picker/settings-document/1/read")) return true;
+    if (path.endsWith("/directory-picker/open-settings/1/mutation")) {
+      return new Promise((resolve, reject) => {
+        window.__E2E__.finishDocument = accepted => accepted ? resolve(null)
+          : reject(new MuxCallError("outcome_unknown", "Unknown"));
+      });
+    }
     if (path.endsWith("/directory-picker/open-app/1/mutation")) return null;
     if (path.endsWith("/directory-picker/reveal/1/mutation")) {
       return new Promise((resolve, reject) => {
@@ -2847,7 +2854,7 @@ window.__E2E__ = {
     await page.keyboard.press('Tab');
     const wrappedToFirst = await page.evaluate(() => {
       const dlg = document.querySelector('dialog.rsi-modal[open]');
-      return dlg?.contains(document.activeElement) && document.activeElement?.getAttribute('data-action') === 'close-settings';
+      return dlg?.contains(document.activeElement) && document.activeElement?.getAttribute('data-action') === 'open-settings-file';
     });
     assert.equal(wrappedToFirst, true, 'Tab on last focusable element inside modal must wrap to first control');
 
@@ -3646,6 +3653,22 @@ async function checkSettingsSections(page, name) {
   await page.keyboard.press('ArrowDown');
   assert(await dialog.getByRole('tab').nth(1).evaluate(el => el === document.activeElement && el.ariaSelected === 'true'));
   await page.keyboard.press('Home');
+  const documentAction = dialog.getByRole("button", {name: name === "Notebook" ? "Open configuration file" : "打开配置文件"});
+  const originalDocument = await documentAction.elementHandle();
+  await documentAction.press("Enter");
+  await documentAction.press("Space");
+  assert.equal(await documentAction.getAttribute("aria-disabled"), "true");
+  assert(await documentAction.evaluate(el => document.activeElement === el));
+  await page.evaluate(() => window.__E2E__.finishDocument(false));
+  const documentStatus = dialog.getByRole("status").filter({hasText:/Host desktop|主机桌面/});
+  await documentStatus.waitFor({state:"visible"});
+  assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+    c.path.endsWith('/directory-picker/open-settings/1/mutation')).map(c => c.req)), [null]);
+  await documentAction.click();
+  await page.evaluate(() => window.__E2E__.finishDocument(true));
+  await documentStatus.waitFor({state:"hidden"});
+  assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+    c.path.endsWith('/directory-picker/settings-document/1/read')).length), 1);
   const presetTab = dialog.getByRole('tab', {name:name === 'Notebook' ? 'Agent presets' : 'Agent 预设', exact:true});
   await presetTab.click();
   const cards = dialog.locator('.rsi-preset-roster li');
@@ -3822,7 +3845,11 @@ async function checkSettingsSections(page, name) {
   assert(await headerAction.evaluate(el => el === document.activeElement));
   await headerAction.press('Enter');
   await headerAction.press('Shift+Tab');
+  assert(await documentAction.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Shift+Tab');
   assert(await dialog.evaluate(el => el.contains(document.activeElement) && !el.querySelector('.rsi-modal-header').contains(document.activeElement)));
+  await page.keyboard.press('Tab');
+  assert(await documentAction.evaluate(el => el === document.activeElement));
   await page.keyboard.press('Tab');
   assert(await headerAction.evaluate(el => el === document.activeElement));
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('notebook-header@1'));
@@ -3835,6 +3862,11 @@ async function checkSettingsSections(page, name) {
   const viewport = page.viewportSize();
   for (const [width, rows] of [[320, 3], [390, 3], [640, 1]]) {
     await page.setViewportSize({width, height:viewport.height});
+    assert(await documentAction.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const close = button.closest("dialog").querySelector('[data-action="close-settings"]').getBoundingClientRect();
+      return rect.height >= 44 && close.width >= 44 && close.height >= 44 && rect.right < close.left && close.right <= innerWidth;
+    }), "compact Settings keeps the configuration and close actions separate");
     const gaps = await dialog.locator('.rsi-settings-navigation button').evaluateAll(buttons =>
       buttons.slice(1).map((button, i) => button.getBoundingClientRect().left - buttons[i].getBoundingClientRect().right));
     assert(gaps.length >= 2 && gaps.every(gap => gap >= 4), `settings target gaps at ${width}px: ${gaps}`);
@@ -3974,6 +4006,10 @@ async function checkSettingsSections(page, name) {
   await page.evaluate(() => window.__settingsProbe.context.props.close());
   assert(await dialog.isHidden());
   assert(await opener.evaluate(el => document.activeElement === el));
+  await originalDocument.evaluate(button => button.click());
+  assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+    c.path.endsWith('/directory-picker/open-settings/1/mutation')).length), 2, 'the retired action must not dispatch');
+  await originalDocument.dispose();
   assert.equal(await page.evaluate(() => window.__settingsProbe.cleanups), 3);
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('notebook@1'));
 }

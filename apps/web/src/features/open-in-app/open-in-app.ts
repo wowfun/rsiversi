@@ -45,7 +45,7 @@ function saveAppChoice(appId: string, storage?: Pick<Storage, "setItem"> | null)
 
 /** One catalog and one in-flight Host handoff for every entry point in a workbench. */
 export function createLocalLauncher(mux: MuxClient, storage?: Pick<Storage, "getItem" | "setItem"> | null) {
-  const state = createStore({apps: [] as LocalApp[], choice: loadSavedAppChoice(storage), busy: false});
+  const state = createStore({apps: [] as LocalApp[], settingsDocument: false, choice: loadSavedAppChoice(storage), busy: false});
   let loading: Promise<void> | undefined;
 
   function load() {
@@ -58,13 +58,26 @@ export function createLocalLauncher(mux: MuxClient, storage?: Pick<Storage, "get
     return loading;
   }
 
-  async function launch(path: string, app?: LocalApp, remember = false) {
+  let checking: Promise<void> | undefined;
+  function loadSettings() {
+    checking ??= mux.call<boolean>(`${DIRECTORY_PICKER_API}/settings-document/1/read`, null).then(
+      ready => {
+        if (ready === true) state.setState(s => ({...s, settingsDocument: true}));
+      },
+      () => { checking = undefined; },
+    );
+    return checking;
+  }
+
+  async function handoff(path: string | null, app?: LocalApp, remember = false) {
     const snapshot = state.getSnapshot();
-    if (snapshot.busy) return;
+    if (snapshot.busy || (path === null && !snapshot.settingsDocument)) return;
     state.setState({...snapshot, busy: true});
     let choice = snapshot.choice;
     try {
-      if (app) {
+      if (path === null) {
+        await mux.call(`${DIRECTORY_PICKER_API}/open-settings/1/mutation`, null);
+      } else if (app) {
         await mux.call(`${DIRECTORY_PICKER_API}/open-app/1/mutation`, {app_id: app.id, path});
         if (remember && choice !== app.id) {
           choice = app.id;
@@ -79,14 +92,19 @@ export function createLocalLauncher(mux: MuxClient, storage?: Pick<Storage, "get
         error.kind === "outcome_unknown" ||
         (error.detail as {kind?: string} | null)?.kind === "reveal_unknown"
       );
-      if (app) return t(uncertain ? "openIn.unknown" : "openIn.failed");
-      return t(uncertain ? "files.revealUnknown" : "files.revealFailed");
+      if (path === null) return uncertain ? "openIn.unknown" : "settings.documentFailed";
+      if (app) return uncertain ? "openIn.unknown" : "openIn.failed";
+      return uncertain ? "files.revealUnknown" : "files.revealFailed";
     } finally {
       state.setState(s => ({...s, busy: false, choice}));
     }
   }
 
-  return {state, load, launch};
+  return {
+    state, load, loadSettings,
+    launch: (path: string, app?: LocalApp, remember?: boolean) => handoff(path, app, remember),
+    openSettings: () => handoff(null),
+  };
 }
 
 export type LocalLauncher = ReturnType<typeof createLocalLauncher>;
@@ -142,7 +160,7 @@ export function mountOpenInAppButton({doc, launcher, getTargetPath, onStatus}: O
     if (!app || !path || disposed || launcher.state.getSnapshot().busy) return;
     onStatus?.(null);
     const notice = await launcher.launch(path, app, remember);
-    if (!disposed && notice && path === getTargetPath()) onStatus?.(notice);
+    if (!disposed && notice && path === getTargetPath()) onStatus?.(t(notice));
   }
 
   function showMenu(last = false) {

@@ -281,9 +281,13 @@ creation directory is only a label. Changing selection discards the previous
 Session's coordinates. Delayed replies cannot redirect actions in another
 Session. File and review actions use these same coordinates.
 
-`Open in` is local only. It queries `directory-picker/apps/1/read` once per workbench. Both
-`directory-picker/open-app/1/mutation` and workspace
-`directory-picker/reveal/1/mutation` use `rsi-directory-picker-api` v7.
+`Open in` is local only. A workspace requests `directory-picker/apps/1/read`
+on demand. The first Settings dialog checks `settings-document/1/read` without
+enumerating apps. Both reads are shared within the workbench. These reads
+and the `open-app/1`, `reveal/1` and `open-settings/1` mutations
+share [Directory Picker v8](../../../crates/rsi/directory-picker-api/README.md).
+A Settings handoff sends null, never a client path, and shares the pending
+desktop action with workspace launches. It does not change the saved launcher.
 Workspace file browsing, mutations (`files/{create,write,rename,delete}/2/mutation`),
 and live change streams (`files/watch/2/stream`) address `rsi-session-files` v13.
 Each Files pane binds its requests and subscriptions to the Session it

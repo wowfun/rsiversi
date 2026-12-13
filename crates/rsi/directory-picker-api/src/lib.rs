@@ -297,6 +297,10 @@ pub enum Operation {
     Apps,
     /// Open an existing local directory or file in a verified local desktop application.
     OpenApp,
+    /// Does this local credential have an editable Host document?
+    SettingsDocument,
+    /// Open the active Settings provider's document using the Host desktop.
+    OpenSettings,
     /// Platform status.
     Status,
     /// Physical directory window.
@@ -318,30 +322,34 @@ impl Operation {
                     Self::Reveal => "reveal",
                     Self::Apps => "apps",
                     Self::OpenApp => "open-app",
+                    Self::SettingsDocument => "settings-document",
+                    Self::OpenSettings => "open-settings",
                     Self::Status => "status",
                     Self::List => "list",
                     Self::Create => "create",
                 },
                 match self {
-                    Self::Reveal | Self::Apps | Self::OpenApp => 1,
-                    _ => 2,
+                    Self::Status | Self::List | Self::Create => 2,
+                    _ => 1,
                 },
             )
             .expect("static operation"),
             access: OperationAccess::Credential,
             class: OperationClass::Data,
             effect: match self {
-                Self::Create | Self::Reveal | Self::OpenApp => OperationEffect::Mutation,
+                Self::Create | Self::Reveal | Self::OpenApp | Self::OpenSettings => {
+                    OperationEffect::Mutation
+                }
                 _ => OperationEffect::Read,
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
-                Self::Apps => 16,
+                Self::Apps | Self::SettingsDocument | Self::OpenSettings => 16,
                 Self::OpenApp => 32 * 1024,
                 _ => 128 * 1024,
             },
             maximum_response_bytes: match self {
-                Self::Reveal | Self::OpenApp => 4096,
+                Self::Reveal | Self::OpenApp | Self::SettingsDocument | Self::OpenSettings => 4096,
                 Self::Apps => 64 * 1024,
                 _ => MAXIMUM_REPLY,
             },
@@ -395,6 +403,14 @@ impl Client {
             }
         }
         Ok(result)
+    }
+    /// Whether the Host can open its settings for the calling credential.
+    pub async fn settings_document(&self) -> rsi_api_protocol::Result<Result<bool>> {
+        self.call(Operation::SettingsDocument, &()).await
+    }
+    /// Asks the Host to prepare and open its editable configuration.
+    pub async fn open_settings(&self) -> rsi_api_protocol::Result<Result<()>> {
+        self.call(Operation::OpenSettings, &()).await
     }
     /// Opens an existing absolute local directory or file in a verified local application.
     pub async fn open_app(&self, request: OpenAppRequest) -> rsi_api_protocol::Result<Result<()>> {
@@ -668,6 +684,16 @@ mod tests {
         assert_eq!(apps.id.version(), 1);
         assert_eq!(apps.access, OperationAccess::Credential);
         assert_eq!(apps.effect, OperationEffect::Read);
+        let document = Operation::SettingsDocument.spec();
+        assert_eq!(document.id.name(), "settings-document");
+        assert_eq!(document.id.version(), 1);
+        assert_eq!(document.access, OperationAccess::Credential);
+        assert_eq!(document.effect, OperationEffect::Read);
+        let settings = Operation::OpenSettings.spec();
+        assert_eq!(settings.id.name(), "open-settings");
+        assert_eq!(settings.id.version(), 1);
+        assert_eq!(settings.access, OperationAccess::Credential);
+        assert_eq!(settings.effect, OperationEffect::Mutation);
         let open = Operation::OpenApp.spec();
         assert_eq!(open.id.name(), "open-app");
         assert_eq!(open.id.version(), 1);

@@ -1,4 +1,5 @@
-import { deviceLocale, t, type LocaleCode } from "../kernel/i18n.ts";
+import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
+import { deviceLocale, localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
 import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, FONT_FAMILIES, fontFamilies, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
 import { PERMISSION_PRESETS, confirmFullAccess } from "../features/composer/permission-presets.ts";
@@ -51,7 +52,46 @@ export function renderGeneralSettings(panel: HTMLElement, slots: SlotRegistry) {
   return mountList(groups, slots, "settings.general.group");
 }
 
-export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButtonElement, controller: WorkbenchController) {
+function documentAction(host: HTMLElement, launcher: LocalLauncher) {
+  const doc = host.ownerDocument;
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = "rsi-btn";
+  button.dataset.action = "open-settings-file";
+  const status = doc.createElement("span");
+  status.setAttribute("role", "status");
+  host.className = "rsi-settings-document";
+  host.append(status, button);
+  let error: string | null = null;
+  function localize() {
+    button.textContent = t("settings.openDocument");
+    status.textContent = error ? t(error) : "";
+  }
+  function update() {
+    const {settingsDocument, busy} = launcher.state.getSnapshot();
+    host.hidden = !settingsDocument;
+    button.setAttribute("aria-disabled", String(busy));
+  }
+  button.onclick = async () => {
+    if (launcher.state.getSnapshot().busy) return;
+    error = null;
+    status.textContent = "";
+    error = await launcher.openSettings() ?? null;
+    localize();
+  };
+  localize();
+  update();
+  const stop = launcher.state.subscribe(update);
+  void launcher.loadSettings();
+  const stopLocale = localeStore.subscribe(localize);
+  return () => {
+    button.onclick = null;
+    stop();
+    stopLocale();
+  };
+}
+
+export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButtonElement, controller: WorkbenchController, launcher: LocalLauncher) {
   const builtins = slots.forGeneration("rsi.settings.general", "rsi.settings.general");
   function group(id: string, order: number, label: string, items: SlotName) {
     return builtins.register({slot:"settings.general.group", id, order, render(host) {
@@ -71,6 +111,7 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
     }});
   }
   const registrations = [
+    builtins.register({slot:"settings.action", id:"open-settings-file", order:0, render:host => documentAction(host, launcher)}),
     group("preferences", 10, "settings.preferences", "settings.general.item"),
     group("display", 20, "settings.display", "settings.general.group.display.item"),
     group("interaction", 30, "settings.interaction", "settings.general.group.interaction.item"),

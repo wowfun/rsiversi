@@ -114,7 +114,7 @@ fn explorer_uri(path: &str) -> Result<String> {
 #[cfg(any(unix, windows))]
 fn launch_failure() -> Failure {
     Failure::Io {
-        message: "The Host file manager could not reveal the directory".into(),
+        message: "The Host could not open the requested item".into(),
     }
 }
 
@@ -128,7 +128,32 @@ pub(super) async fn reveal(path: String, stop: CancellationToken) -> Result<()> 
     if stop.is_cancelled() {
         return Err(Failure::Cancelled);
     }
-    launch_file_manager(&directory, false, &stop).await
+    launch_native(&directory, Intent::Reveal, &stop).await
+}
+
+#[cfg(any(unix, windows))]
+pub(super) async fn open_settings(
+    file: std::sync::Arc<dyn rsi_settings_protocol::SettingsFile>,
+    stop: CancellationToken,
+) -> Result<()> {
+    let checking = stop.clone();
+    let path = tokio::task::spawn_blocking(move || {
+        if checking.is_cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        file.prepare_document()
+            .map(Path::to_owned)
+            .map_err(|err| match err {
+                rsi_settings_protocol::SettingsError::OutcomeUnknown(_) => Failure::RevealUnknown,
+                _ => launch_failure(),
+            })
+    })
+    .await
+    .map_err(|_| launch_failure())??;
+    if stop.is_cancelled() {
+        return Err(Failure::Cancelled);
+    }
+    launch_native(&path, Intent::Edit, &stop).await
 }
 
 #[cfg(any(unix, windows))]
@@ -667,9 +692,16 @@ fn build_direct_argv(
 }
 
 #[cfg(any(unix, windows))]
-fn explorer_command(program: &Path, path: &str, open_directory: bool) -> Result<Command> {
+enum Intent {
+    Open,
+    Reveal,
+    Edit,
+}
+
+#[cfg(any(unix, windows))]
+fn explorer_command(program: &Path, path: &str, intent: Intent) -> Result<Command> {
     let mut launch = command(program);
-    if !open_directory {
+    if matches!(intent, Intent::Reveal) {
         launch.arg("/select,");
     }
     launch.arg(explorer_uri(path)?);
@@ -677,11 +709,7 @@ fn explorer_command(program: &Path, path: &str, open_directory: bool) -> Result<
 }
 
 #[cfg(any(unix, windows))]
-async fn launch_file_manager(
-    target: &Path,
-    open_directory: bool,
-    stop: &CancellationToken,
-) -> Result<()> {
+async fn launch_native(target: &Path, intent: Intent, stop: &CancellationToken) -> Result<()> {
     let explorer = cfg!(windows) || wsl();
     let mut launch = if explorer {
         let (program, path) = if cfg!(windows) {
@@ -706,21 +734,21 @@ async fn launch_file_manager(
                 path.trim_end_matches(['\r', '\n']).to_owned(),
             )
         };
-        explorer_command(&program, &path, open_directory)?
+        explorer_command(&program, &path, intent)?
     } else if cfg!(target_os = "macos") {
         let mut cmd = command("/usr/bin/open");
-        if open_directory {
-            cmd.arg(target);
-        } else {
-            cmd.arg("-R").arg(target);
+        match intent {
+            Intent::Open => &mut cmd,
+            Intent::Reveal => cmd.arg("-R"),
+            Intent::Edit => cmd.arg("-t"),
         }
+        .arg(target);
         cmd
     } else {
         let mut cmd = command("xdg-open");
-        cmd.arg(if open_directory {
-            target
-        } else {
-            target.parent().unwrap_or(target)
+        cmd.arg(match intent {
+            Intent::Reveal => target.parent().unwrap_or(target),
+            _ => target,
         });
         cmd
     };
@@ -753,7 +781,12 @@ pub(super) async fn open_app(request: OpenAppRequest, stop: CancellationToken) -
         return Err(Failure::Cancelled);
     }
     if matches!(entry.kind, AppLaunchKind::FileManager) {
-        return launch_file_manager(&target, is_dir, &stop).await;
+        return launch_native(
+            &target,
+            if is_dir { Intent::Open } else { Intent::Reveal },
+            &stop,
+        )
+        .await;
     }
     let Some((program, args)) = build_direct_argv(&entry.kind, &target, is_dir) else {
         return Err(Failure::DesktopUnavailable);
@@ -828,9 +861,11 @@ mod tests {
             ),
         ] {
             let program = Path::new("explorer.exe");
-            let open = explorer_command(program, path, true).unwrap();
-            assert!(open.as_std().get_args().eq([OsStr::new(uri)]));
-            let reveal = explorer_command(program, path, false).unwrap();
+            for intent in [Intent::Open, Intent::Edit] {
+                let open = explorer_command(program, path, intent).unwrap();
+                assert!(open.as_std().get_args().eq([OsStr::new(uri)]));
+            }
+            let reveal = explorer_command(program, path, Intent::Reveal).unwrap();
             assert!(
                 reveal
                     .as_std()

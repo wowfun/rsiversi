@@ -3,12 +3,19 @@
 The Host desktop operations use the actual authenticated credential. The local
 operator and the Host's managed local-web credential can query verified local
 launchers (`apps` v1 Read), open an existing local workspace directory or file
-in a verified launcher (`open-app` v1 Mutation), or reveal an existing
-local directory (`reveal` v1 Mutation). A regular paired device keeps ordinary
-browsing access under the picker grants below and receives an empty `apps`
-catalog and `ApiError::Unauthorized` on `open-app` / `reveal`.
-When the Host's inherited launch environment carries a non-empty `SSH_CONNECTION`
-or `SSH_TTY`, `apps` returns empty and both mutations return `DesktopUnavailable`.
+in a verified launcher (`open-app` v1 Mutation), reveal an existing local
+directory (`reveal` v1 Mutation) or ask the Host to open its editable Settings
+file (`open-settings` v1 Mutation). The separate `settings-document` v1
+Read returns a boolean. It never discovers applications. Both reads and the
+Settings handoff take JSON null. The handoff returns null on acceptance. It takes no
+path and exposes no file contents. Acceptance says nothing about a later
+edit or a live configuration change. An uncertain handoff is never retried.
+
+An ordinary paired device keeps browsing under the picker grants below.
+It receives an empty catalog, a false document flag and `ApiError::Unauthorized`
+on all desktop mutations. When the Host's inherited launch environment carries
+a non-empty `SSH_CONNECTION` or `SSH_TTY`, reads likewise return an empty list
+and false. Mutations return `DesktopUnavailable`.
 Clients offer workspace reveal when the catalog contains a file manager.
 Installed applications (file managers, VS Code, Cursor, Zed, JetBrains IDEs, and
 system terminals) are resolved lazily in-process via filesystem and `PATH` stat

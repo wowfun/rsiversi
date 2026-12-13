@@ -196,6 +196,7 @@ mod status_tests {
 
 #[derive(Debug)]
 struct Owner {
+    context: rsi_meta::Context,
     devices: Arc<dyn DeviceAdministration>,
     browser_slot: &'static str,
     access: Arc<ConfigurationAccess>,
@@ -206,6 +207,12 @@ struct Owner {
     work: Work,
 }
 impl Owner {
+    fn settings_file(&self) -> Option<Arc<dyn rsi_settings_protocol::SettingsFile>> {
+        self.context
+            .lookup_local::<rsi_settings_protocol::SettingsProviderContract>()?
+            .file()
+    }
+
     fn desktop_available(&self, origin: &CallOrigin) -> rsi_api_protocol::Result<bool> {
         if !self.devices.owns_managed_slot(self.browser_slot, origin)? {
             return Err(ApiError::Unauthorized);
@@ -333,6 +340,7 @@ impl PluginFactory for DirectoryPickerFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let owner = Arc::new(Owner {
+            context: plan.context().clone(),
             devices: plan.local::<DeviceAdministrationContract>()?,
             browser_slot: self.browser_slot,
             access: plan.local::<ConfigurationAccessContract>()?,
@@ -386,6 +394,47 @@ impl PluginFactory for DirectoryPickerFactory {
                             return Ok(Ok::<_, Failure>(Vec::new()));
                         }
                         Ok(Ok::<_, Failure>(desktop::apps()))
+                    }
+                }),
+            )
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
+        let document_owner = owner.clone();
+        let document = registrar
+            .register(
+                Operation::SettingsDocument.spec(),
+                json_handler(move |context, (): ()| {
+                    let owner = document_owner.clone();
+                    async move {
+                        Ok(Ok::<_, Failure>(
+                            owner
+                                .devices
+                                .owns_managed_slot(owner.browser_slot, &context.origin)?
+                                && desktop::available()
+                                && owner.settings_file().is_some(),
+                        ))
+                    }
+                }),
+            )
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
+        let settings_owner = owner.clone();
+        let open_settings = registrar
+            .register(
+                Operation::OpenSettings.spec(),
+                json_handler(move |context, (): ()| {
+                    let owner = settings_owner.clone();
+                    async move {
+                        #[cfg(any(unix, windows))]
+                        if owner.desktop_available(&context.origin)?
+                            && let Some(file) = owner.settings_file()
+                        {
+                            return owner
+                                .work
+                                .run_async(Some(Failure::RevealUnknown), move |stop| {
+                                    desktop::open_settings(file, stop)
+                                })
+                                .await;
+                        }
+                        Ok(Err(Failure::DesktopUnavailable))
                     }
                 }),
             )
@@ -479,7 +528,16 @@ impl PluginFactory for DirectoryPickerFactory {
             "drain actual directory work",
             Box::new(move || {
                 Box::pin(async move {
-                    drop((status, list, create, reveal, apps, open_app));
+                    drop((
+                        status,
+                        list,
+                        create,
+                        reveal,
+                        apps,
+                        open_app,
+                        document,
+                        open_settings,
+                    ));
                     #[cfg(any(unix, windows))]
                     owner.work.close().await;
                     drop(owner);

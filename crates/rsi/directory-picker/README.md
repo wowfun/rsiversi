@@ -58,8 +58,17 @@ The deadline regression starts real blocking work behind explicit entry/release
 barriers, then advances the caller's Tokio clock. It does not depend on an OS
 worker starting within a short wall-clock deadline.
 
-Local `apps` discovery, workspace `reveal` and `open-app` launch share the
+Local `apps` and `settings-document` discovery, workspace `reveal`, `open-app` and `open-settings` share the
 local-operator / managed local-web credential and desktop availability checks.
-An inherited SSH launch disables all three. The Host verifies existing local
+An inherited SSH launch disables all desktop operations. The Host verifies existing local
 targets before launch and invokes verified executables via structured `argv`
 with a scrubbed non-credential environment (zero shell interpolation).
+
+The Settings action checks for the active provider's optional
+[Settings file](../../rsi-settings/protocol/README.md) without touching the
+document or scanning for installed programs. A local edit request checks the
+caller again and uses the current provider. Preparation and native launch
+share one tracked work slot. Only the provider's path reaches the native
+text opener. Windows and WSL use Explorer's file association, graphical Linux
+uses the default desktop opener and macOS requests text editing. Failure
+responses disclose neither paths nor provider details.

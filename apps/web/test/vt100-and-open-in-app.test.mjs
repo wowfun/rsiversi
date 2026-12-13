@@ -633,6 +633,7 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
           { id: "vscode", label: "VS Code", category: "editor" },
         ];
       }
+      if (path.endsWith("/settings-document/1/read")) return true;
       if (refused) throw Error("not installed");
       return null;
     },
@@ -696,11 +697,26 @@ test("mountOpenInAppButton remembers local choice, hides on SSH/empty catalog, a
   ctrl.openSelected();
   assert.equal(calls.length, count + 1);
 
-  const empty = createLocalLauncher({call:async () => []}, storage);
+  await Promise.all([launcher.loadSettings(), launcher.loadSettings()]);
+  await Promise.all([launcher.openSettings(), launcher.openSettings()]);
+  assert.deepEqual(calls.slice(count + 1), [
+    {path:DIRECTORY_PICKER_API + "/settings-document/1/read", payload:null},
+    {path:DIRECTORY_PICKER_API + "/open-settings/1/mutation", payload:null},
+  ]);
+  assert.equal(writes, 1);
+  assert.equal(launcher.state.getSnapshot().choice, "vscode");
+  let reads = 0;
+  const empty = createLocalLauncher({call:async path => {
+    reads++;
+    return path.endsWith("/settings-document/1/read") ? false : [];
+  }}, storage);
   const hiddenCtrl = mountOpenInAppButton({
     doc, launcher:empty, getTargetPath: () => "/work/repo",
   });
   await empty.load();
+  await empty.loadSettings();
+  await empty.openSettings();
+  assert.equal(reads, 2);
   assert.equal(hiddenCtrl.element.hidden, true);
   hiddenCtrl.dispose();
 });

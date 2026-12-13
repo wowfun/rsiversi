@@ -41,7 +41,7 @@ export function colorContrast(foreground, background) {
   return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05);
 }
 
-export async function checkPreviewThemes(page, report) {
+export async function checkPreviewThemes(page, report, settingsDocument) {
   const element = await page.locator('.rsi-file-viewer iframe').elementHandle();
   const frame = await element.contentFrame();
   const text = await frame.locator('pre').elementHandle();
@@ -61,6 +61,13 @@ export async function checkPreviewThemes(page, report) {
   assert.notEqual(colors.dark, colors.light);
   await page.emulateMedia({colorScheme:null});
   await page.locator('[data-action="open-settings"]').click();
+  if (settingsDocument) {
+    const action = page.getByRole('button', {name:/^(Open configuration file|打开配置文件)$/});
+    await action.focus();
+    assert(await action.isEnabled());
+    assert(await action.evaluate(el => el === document.activeElement));
+    await page.screenshot({path:join(report, 'settings-document.png')});
+  }
   for (const choice of ['dark', 'light', 'system']) {
     await page.locator('#rsi-theme-' + choice).check();
     const scheme = choice === 'system' ? await page.evaluate(() =>

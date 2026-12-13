@@ -1012,6 +1012,12 @@ not enter preferences, transcripts or exports.
 
 Unedited provider fields keep their values, including model identifiers
 that match JavaScript object property names.
+The Settings header offers “Open configuration file” in `settings.action`
+only when the Host reports an editable document for this local operator.
+Opening it asks the Host to launch its native editor. A failure or unknown
+outcome is announced inside the dialog. No URL, local path or document body
+appears in the workbench. Closing the dialog retires the control.
+
 While Settings is open, the background workbench cannot take focus. Opening
 Keyboard shortcuts from Settings gives the foreground dialog focus and
 closing it restores the active Settings control. Tab and Shift+Tab wrap

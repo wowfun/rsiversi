@@ -136,6 +136,8 @@ async fn ssh_environment_disables_local_application_handoffs() {
                     ])
                     .env("RSI_TEST_SSH_PICKER", "1")
                     .env("DISPLAY", ":0")
+                    .env("WSL_DISTRO_NAME", "fixture")
+                    .env("PATH", "/usr/bin:/bin")
                     .env_remove("SSH_CONNECTION")
                     .env_remove("SSH_TTY")
                     .env(key, "fixture")
@@ -162,8 +164,20 @@ async fn ssh_environment_disables_local_application_handoffs() {
         .unwrap(),
         json!([])
     );
-    // An invalid target can never launch a real application, even on regression.
+    assert_eq!(
+        wire_at(
+            &running,
+            CallOrigin::Local,
+            Operation::SettingsDocument.spec(),
+            Value::Null
+        )
+        .await
+        .unwrap(),
+        false
+    );
+    // The isolated child has no desktop launcher on its PATH.
     for (op, request) in [
+        (Operation::OpenSettings, Value::Null),
         (Operation::Reveal, json!("")),
         (
             Operation::OpenApp,
@@ -261,6 +275,17 @@ async fn directory_discovery_and_single_creation_require_actual_configuration_gr
         .unwrap(),
         json!([])
     );
+    assert_eq!(
+        wire_at(
+            &running,
+            origin.clone(),
+            Operation::SettingsDocument.spec(),
+            Value::Null
+        )
+        .await
+        .unwrap(),
+        false
+    );
     assert!(matches!(
         wire_at(
             &running,
@@ -304,5 +329,114 @@ async fn directory_discovery_and_single_creation_require_actual_configuration_gr
         .await,
         Err(ApiError::Unauthorized)
     ));
+    assert!(running.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn native_settings_handoff_uses_only_the_provider_document() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(tools) = std::env::var_os("RSI_TEST_DOCUMENT_TOOLS") else {
+        let root = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            (
+                "wslpath",
+                r##"test "$#" = 2 && test "$1" = -w || exit 8
+printf '%s' "$2" > "$0.input"
+printf '%s\n' 'C:\My settings\设置,a=b.json'"##,
+            ),
+            (
+                "explorer.exe",
+                r##"test "$#" = 1 || exit 9
+printf '%s' "$1" >> "$0.input"
+exit 1"##,
+            ),
+        ] {
+            let path = root.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "directory_picker::native_settings_handoff_uses_only_the_provider_document"
+                ])
+                .env("RSI_TEST_DOCUMENT_TOOLS", root.path())
+                .env(
+                    "PATH",
+                    std::env::join_paths([
+                        root.path(),
+                        std::path::Path::new("/usr/bin"),
+                        std::path::Path::new("/bin")
+                    ])
+                    .unwrap()
+                )
+                .env("WSL_DISTRO_NAME", "fixture")
+                .env_remove("SSH_CONNECTION")
+                .env_remove("SSH_TTY")
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    };
+    let tools = std::path::PathBuf::from(tools);
+    let fixture = fixture("http://127.0.0.1:1");
+    let path = fixture.paths.config().join("settings.json");
+    let running =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await
+            .unwrap();
+    let initial = std::fs::read(&path).ok();
+    let available = wire_at(
+        &running,
+        CallOrigin::Local,
+        Operation::SettingsDocument.spec(),
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    assert_eq!(available, true);
+    assert_eq!(std::fs::read(&path).ok(), initial);
+    let edit = |origin, body| wire_at(&running, origin, Operation::OpenSettings.spec(), body);
+    assert!(matches!(
+        edit(CallOrigin::Local, json!({"path":"x"})).await,
+        Err(ApiError::Invalid(_))
+    ));
+    let device = running
+        .device_administration()
+        .unwrap()
+        .register("directory-picker")
+        .await
+        .unwrap();
+    let origin = CallOrigin::Device(
+        running
+            .device_authentication()
+            .unwrap()
+            .authenticate(&device.token)
+            .unwrap(),
+    );
+    set_configuration_grant(&running, &device.record.id, "0", true).await;
+    assert!(matches!(
+        edit(origin, Value::Null).await,
+        Err(ApiError::Unauthorized)
+    ));
+    assert!(!tools.join("wslpath.input").exists());
+    assert_eq!(
+        edit(CallOrigin::Local, Value::Null).await.unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        initial.unwrap_or_else(|| b"{}".to_vec())
+    );
+    assert_eq!(
+        std::fs::read_to_string(tools.join("wslpath.input")).unwrap(),
+        path.to_str().unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(tools.join("explorer.exe.input")).unwrap(),
+        "file:///C:/My%20settings/设置%2Ca%3Db.json"
+    );
     assert!(running.shutdown().await.is_clean());
 }

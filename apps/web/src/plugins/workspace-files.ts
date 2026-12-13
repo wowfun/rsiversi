@@ -961,7 +961,7 @@ export function mountWorkspaceFiles(
     if (!path || launcher.state.getSnapshot().busy) return;
     showActionStatus("");
     const message = await launcher.launch(path);
-    if (message && !lifetime.signal.aborted) showActionStatus(message);
+    if (message && !lifetime.signal.aborted) showActionStatus(t(message));
   });
 
   const stopPermission = permission.subscribe(syncCreationActions);
