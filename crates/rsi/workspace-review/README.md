@@ -36,13 +36,14 @@ performed. On Unix and remote targets, Git inventory uses the ReadOnly source-re
 view so repository ancestors remain visible; on native Windows, local inventory uses
 ReadOnly pipe confinement (`WindowsAclReadOnly`), which keeps repository ancestors
 readable without mounting a private `/tmp` view. Files reads use the same lease's generation-bound,
-no-follow workspace authority and
-reject files that change during reading. Nested repositories, symlinks, binary or
+no-follow workspace authority. Each finite read returns the executable flag
+and bytes together, bounded by the smaller of the file and remaining capture
+limits. A changed version yields no evidence for comparison. Nested repositories, symlinks, binary or
 invalid UTF-8 text, unreadable paths, ignored paths and non-Git workspaces have
 explicit coverage limitations. Captures are not atomic filesystem snapshots.
-Git also lists tracked paths absent from the worktree. A Files open reporting
-absence records no file in that capture, so ordinary deletions remain comparable.
-Other open failures are explicit unreadable omissions.
+Git also lists tracked paths absent from the worktree. Only Files `Missing`
+records absence, so ordinary deletions remain comparable. Capacity failures
+are limit omissions. Other read failures are unreadable omissions.
 Interval completion fences late baseline tasks: a finished interval cannot become
 active again or acquire new scratch.
 

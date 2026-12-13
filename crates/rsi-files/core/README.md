@@ -7,6 +7,12 @@ with retained reads, but consume no token slot and use one blocking job for the
 whole operation. Cancellation or retirement retains that job's permit until its
 actual work finishes. Special files are rejected before content reads.
 
+A finite whole-file read also uses one blocking job without a token. The
+initial open establishes the version and the byte limit is checked before
+allocation. Before publishing bytes the provider verifies the handle and
+its name relative to the retained root. A retained page additionally checks
+its version before reading because the handle can outlive its original call.
+
 `FilesFactory` supplies the read-only Local service defined by the
 [protocol](../protocol/README.md). Each activation has an independent token
 namespace and owns its handles; process-wide job/token permits survive waiter

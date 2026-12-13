@@ -9,7 +9,7 @@ use std::{fmt, path::PathBuf, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 mod path_read;
 mod validation;
-pub use path_read::{BodyPath, PathPage, PathRead, ReadPage, ReadPath};
+pub use path_read::{PathPage, PathRead, ReadPage, ReadPath, WorkspaceFile};
 
 /// Preferred exact file page size.
 pub const PREFERRED_FILE_PAGE_BYTES: usize = 16 * 1024;
@@ -362,15 +362,25 @@ impl DirectoryPage {
 /// Shared reader. Entrypoints must establish current authority before every call.
 #[async_trait]
 pub trait Files: fmt::Debug + Send + Sync + 'static {
-    /// Read one file version using the caller-selected path authority.
-    async fn read_body(
+    /// Read one confined workspace version with its executable flag.
+    async fn read_workspace_file(
         &self,
         binding: FilesBinding,
-        path: BodyPath,
+        path: RelativePath,
+        maximum: usize,
+        cancellation: CancellationToken,
+    ) -> Result<WorkspaceFile> {
+        path_read::read_workspace_file(self, binding, path, maximum, cancellation).await
+    }
+    /// Read one file on the execution host under caller-authorized host scope.
+    async fn read_host_file(
+        &self,
+        binding: FilesBinding,
+        path: ReadPath,
         maximum: usize,
         cancellation: CancellationToken,
     ) -> Result<Vec<u8>> {
-        path_read::read_body(self, binding, path, maximum, cancellation).await
+        path_read::read_host_file(self, binding, path, maximum, cancellation).await
     }
     /// Resolve and read one page on this execution host; caller owns read authority.
     async fn read_path(

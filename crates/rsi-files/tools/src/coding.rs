@@ -10,7 +10,7 @@ use rsi_files_native_fs::{
     open_relative_file_no_follow, resolve_absolute_root_alias,
 };
 use rsi_files_protocol::{
-    BodyPath, DirectoryEntry, FileKind, Files, FilesBinding, FilesCaller, FilesError,
+    DirectoryEntry, FileKind, Files, FilesBinding, FilesCaller, FilesError,
     MAXIMUM_DIRECTORY_PAGE_ENTRIES, MAXIMUM_FILE_PATH_BYTES, PathRead, ReadPage, ReadPath,
     RelativePath,
 };
@@ -203,7 +203,7 @@ async fn read_body_bounded(
         cwd.to_path_buf(),
     )?;
     files
-        .read_body(binding, BodyPath::Host(rel), max_bytes, cancel.clone())
+        .read_host_file(binding, rel, max_bytes, cancel.clone())
         .await
 }
 

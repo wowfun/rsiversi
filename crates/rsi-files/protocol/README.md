@@ -100,9 +100,12 @@ returned native not-found. Missing roots, unavailable providers, expired tokens
 and transport failures do not prove absence. Consumers may infer deletion only
 from `Missing`; all other failures preserve incomplete evidence.
 
-Whole-file display consumers choose the authority when requesting a finite
-regular-file body. A workspace path opens relative to the bound workspace
-using the same confinement as a file snapshot. A host path resolves on the
-selected execution host and requires the caller to authorize that scope.
-Both take a byte ceiling and return one file version. The local provider
-reads the retained file directly into its result.
+Whole-file reads take an inclusive byte ceiling up to 50 MiB. They return
+one version and own all temporary resources through completion or cancellation.
+`read_workspace_file` opens relative to the bound workspace under the same
+confinement as a snapshot. It returns bytes and the executable flag from that
+version. A zero ceiling admits only an empty file. `read_host_file` resolves on
+the selected execution host under caller-authorized host scope and returns
+bytes for a positive ceiling. Exceeding either ceiling yields `Capacity`.
+Providers using the paged protocol assemble validated pages under one open
+token and release it even on failure. A single host page needs no token.

@@ -166,31 +166,25 @@ impl PathPage {
     }
 }
 
-/// Path resolution policy for a caller-authorized whole-file read.
+/// Bytes and permissions from one confined regular-file version.
 #[derive(Debug)]
-pub enum BodyPath {
-    /// Open relative to the bound workspace with the snapshot's confinement.
-    Workspace(crate::RelativePath),
-    /// Resolve native path components on the execution host.
-    Host(ReadPath),
+pub struct WorkspaceFile {
+    /// Complete contents within the caller's byte ceiling.
+    pub bytes: Vec<u8>,
+    /// Executable flag captured when the file was opened.
+    pub executable: bool,
 }
 
-pub(super) async fn read_body<F: crate::Files + ?Sized>(
+pub(super) async fn read_host_file<F: crate::Files + ?Sized>(
     files: &F,
     binding: crate::FilesBinding,
-    path: BodyPath,
+    path: ReadPath,
     maximum: usize,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<Vec<u8>> {
     if !(1..=crate::MAXIMUM_FILE_BODY_BYTES).contains(&maximum) {
         return Err(FilesError::Invalid);
     }
-    let path = match path {
-        BodyPath::Workspace(relative) => {
-            return snapshot_body(files, binding, relative, maximum, cancellation).await;
-        }
-        BodyPath::Host(path) => path,
-    };
     let first = files
         .read_path(
             PathRead::new(
@@ -232,21 +226,27 @@ pub(super) async fn read_body<F: crate::Files + ?Sized>(
         ..binding
     };
     let relative = crate::RelativePath::new(&resolved[split + 1..])?;
-    snapshot_body(files, binding, relative, maximum, cancellation).await
+    Ok(files
+        .read_workspace_file(binding, relative, maximum, cancellation)
+        .await?
+        .bytes)
 }
 
-async fn snapshot_body<F: crate::Files + ?Sized>(
+pub(super) async fn read_workspace_file<F: crate::Files + ?Sized>(
     files: &F,
     binding: crate::FilesBinding,
     relative: crate::RelativePath,
     maximum: usize,
     cancellation: tokio_util::sync::CancellationToken,
-) -> Result<Vec<u8>> {
+) -> Result<WorkspaceFile> {
     struct Hold<'a, F: crate::Files + ?Sized>(&'a F, crate::FilesBinding, crate::FileToken);
     impl<F: crate::Files + ?Sized> Drop for Hold<'_, F> {
         fn drop(&mut self) {
             let _ = self.0.release(&self.1, &self.2);
         }
+    }
+    if maximum > crate::MAXIMUM_FILE_BODY_BYTES {
+        return Err(FilesError::Invalid);
     }
     let opened = files
         .open(
@@ -260,24 +260,29 @@ async fn snapshot_body<F: crate::Files + ?Sized>(
     if opened.length > maximum as u64 {
         return Err(FilesError::Capacity);
     }
-    let mut bytes = vec![0; usize::try_from(opened.length).map_err(|_| FilesError::Capacity)?];
-    for (index, destination) in bytes.chunks_mut(MAXIMUM_FILE_PAGE_BYTES).enumerate() {
-        let offset = (index * MAXIMUM_FILE_PAGE_BYTES) as u64;
+    let length = usize::try_from(opened.length).map_err(|_| FilesError::Capacity)?;
+    let mut bytes = Vec::new();
+    for offset in (0..length).step_by(MAXIMUM_FILE_PAGE_BYTES) {
         let page = files
             .read(
                 hold.1.clone(),
                 hold.2.clone(),
-                offset,
-                destination.len(),
+                offset as u64,
+                MAXIMUM_FILE_PAGE_BYTES,
                 cancellation.clone(),
             )
             .await?;
-        if page.bytes.len() != destination.len() {
-            return Err(FilesError::Invalid);
+        if offset == 0 {
+            bytes = page.bytes.into_vec();
+            bytes.reserve_exact(length - bytes.len());
+        } else {
+            bytes.extend_from_slice(&page.bytes);
         }
-        destination.copy_from_slice(&page.bytes);
     }
-    Ok(bytes)
+    Ok(WorkspaceFile {
+        bytes,
+        executable: opened.executable,
+    })
 }
 
 #[cfg(test)]

@@ -234,15 +234,27 @@ fn check(cancellation: &CancellationToken) -> Result<()> {
 }
 #[async_trait]
 impl Files for LocalFiles {
-    async fn read_body(
+    async fn read_workspace_file(
         &self,
         binding: FilesBinding,
-        path: rsi_files_protocol::BodyPath,
+        path: RelativePath,
+        maximum: usize,
+        cancellation: CancellationToken,
+    ) -> Result<rsi_files_protocol::WorkspaceFile> {
+        self.run(JobAdmission::Immediate, cancellation, move |stop| {
+            platform::read_workspace_file(&binding, path, maximum, &stop)
+        })
+        .await
+    }
+    async fn read_host_file(
+        &self,
+        binding: FilesBinding,
+        path: rsi_files_protocol::ReadPath,
         maximum: usize,
         cancellation: CancellationToken,
     ) -> Result<Vec<u8>> {
         self.run(JobAdmission::Immediate, cancellation, move |stop| {
-            platform::read_body(&binding, path, maximum, &stop)
+            platform::read_host_file(&binding, &path, maximum, &stop)
         })
         .await
     }

@@ -703,6 +703,29 @@ async fn ssh_execution_lease_pins_all_capabilities_and_rechecks_revocation_witho
     };
     assert_eq!(page.bytes.as_ref(), b"target");
     let binding = fixture.binding(FilesCaller::default());
+    let workspace_file = |limit| {
+        files.read_workspace_file(
+            binding.clone(),
+            RelativePath::new(b"script").unwrap(),
+            limit,
+            CancellationToken::new(),
+        )
+    };
+    let script = fixture.root.path().join("script");
+    let data = vec![37; rsi_files_protocol::MAXIMUM_FILE_PAGE_BYTES + 1];
+    std::fs::write(&script, &data).unwrap();
+    std::fs::set_permissions(
+        &script,
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+    )
+    .unwrap();
+    assert!(matches!(
+        workspace_file(data.len() - 1).await,
+        Err(rsi_files_protocol::FilesError::Capacity)
+    ));
+    let captured = workspace_file(data.len()).await.unwrap();
+    assert_eq!(captured.bytes, data);
+    assert!(captured.executable);
     let opened = files
         .open(
             binding.clone(),
@@ -732,6 +755,7 @@ async fn ssh_execution_lease_pins_all_capabilities_and_rechecks_revocation_witho
         b"before\n"
     );
     gate.0.store(true, Ordering::SeqCst);
+    assert!(workspace_file(data.len()).await.is_err());
     assert!(
         files
             .read_path(finite, CancellationToken::new())

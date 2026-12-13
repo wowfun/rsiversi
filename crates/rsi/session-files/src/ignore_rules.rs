@@ -1,7 +1,7 @@
 //! Confined `.gitignore`, `.ignore` and `.git/info/exclude` evaluation with
 //! zero-allocation stack-bitset glob matching and shared immutable rule layers.
 
-use rsi_files_protocol::{BodyPath, Files, FilesBinding, RelativePath};
+use rsi_files_protocol::{Files, FilesBinding, RelativePath};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -155,16 +155,16 @@ async fn read_confined_ignore_file(
     path: RelativePath,
     cancellation: &CancellationToken,
 ) -> Option<String> {
-    let bytes = files
-        .read_body(
+    let file = files
+        .read_workspace_file(
             binding.clone(),
-            BodyPath::Workspace(path),
+            path,
             MAX_IGNORE_FILE_BYTES,
             cancellation.clone(),
         )
         .await
         .ok()?;
-    String::from_utf8(bytes).ok()
+    String::from_utf8(file.bytes).ok()
 }
 
 fn parse_ignore_rules(text: &str) -> Vec<IgnoreRule> {

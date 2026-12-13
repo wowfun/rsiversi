@@ -1,5 +1,5 @@
 use rsi_execution::{ExecutionLease, ExecutionLocation, ResolvedProgram};
-use rsi_files_protocol::{FileKind, Files, FilesBinding, FilesCaller, FilesError, RelativePath};
+use rsi_files_protocol::{Files, FilesBinding, FilesCaller, FilesError, RelativePath};
 use rsi_process::{ManagedProcess, Process, ProcessSpec};
 use rsi_sandbox::{ProcessRequest, ProcessStdio, Sandbox, SandboxMode, WorkspaceReadRequest};
 use rsi_workspace_review_api::{FileChange, Omission, OmissionKind};
@@ -118,6 +118,10 @@ impl Capture {
     fn omit(&mut self, reason: OmissionKind) {
         record_omission(&mut self.omissions, reason, 1);
     }
+    fn exclude(&mut self, path: String, reason: OmissionKind) {
+        self.excluded.insert(path);
+        self.omit(reason);
+    }
     fn known(&self, path: &str) -> bool {
         !self.excluded.contains(path) && (self.listed_complete || self.files.contains_key(path))
     }
@@ -147,15 +151,6 @@ struct Terminate(ManagedProcess);
 impl Drop for Terminate {
     fn drop(&mut self) {
         self.0.terminate();
-    }
-}
-struct CallerLease {
-    files: Arc<dyn Files>,
-    caller: FilesCaller,
-}
-impl Drop for CallerLease {
-    fn drop(&mut self) {
-        self.files.release_caller(&self.caller);
     }
 }
 impl Git {
@@ -405,13 +400,13 @@ impl Git {
         if scratch.directory.is_none() {
             *scratch = self.initialize(base, stop, reclaim).await?;
         }
-        let caller = FilesCaller::default();
-        let _caller = CallerLease {
-            files: files.clone(),
-            caller: caller.clone(),
-        };
-        let binding = FilesBinding::new(caller, "workspace-review", "1", workspace.to_owned())
-            .expect("trusted canonical workspace");
+        let binding = FilesBinding::new(
+            FilesCaller::default(),
+            "workspace-review",
+            "1",
+            workspace.to_owned(),
+        )
+        .expect("trusted canonical workspace");
         let mut bytes = 0;
         let mut batch = ImportBatch::default();
         for path in names {
@@ -421,58 +416,49 @@ impl Git {
                 break;
             }
             let Ok(relative) = RelativePath::new(path.as_bytes()) else {
-                capture.excluded.insert(path);
-                capture.omit(OmissionKind::Unreadable);
+                capture.exclude(path, OmissionKind::Unreadable);
                 continue;
             };
-            let opened = match files
-                .open(binding.clone(), relative, FileKind::File, stop.clone())
+            let maximum = FILE_BYTES.min(CAPTURE_BYTES - bytes);
+            let file = match files
+                .read_workspace_file(binding.clone(), relative, maximum, stop.clone())
                 .await
             {
                 Ok(file) => file,
                 // Git also lists tracked deletions; only Missing proves absence.
                 Err(FilesError::Missing) => continue,
+                Err(FilesError::Capacity) => {
+                    capture.exclude(path, OmissionKind::Limit);
+                    continue;
+                }
                 Err(_) => {
-                    capture.excluded.insert(path);
-                    capture.omit(OmissionKind::Unreadable);
+                    capture.exclude(path, OmissionKind::Unreadable);
                     continue;
                 }
             };
-            let result = async {
-                let length = usize::try_from(opened.length).map_err(|_| OmissionKind::Limit)?;
-                if length > FILE_BYTES || bytes + length > CAPTURE_BYTES {
-                    return Err(OmissionKind::Limit);
-                }
-                bytes += length;
-                let mode = if opened.executable {
-                    0o100_755
-                } else {
-                    0o100_644
-                };
-                let data = Self::read_file(files.as_ref(), &binding, &opened, stop).await?;
-                if data.contains(&0) || std::str::from_utf8(&data).is_err() {
-                    return Err(OmissionKind::Binary);
-                }
-                scratch
-                    .reserve(
-                        &self.quota,
-                        length.saturating_mul(2) + 4096 + path.len() * 128,
-                        reclaim,
-                        stop,
-                    )
-                    .await?;
-                Ok((data, mode))
+            bytes += file.bytes.len();
+            if file.bytes.contains(&0) || std::str::from_utf8(&file.bytes).is_err() {
+                capture.exclude(path, OmissionKind::Binary);
+                continue;
             }
-            .await;
-            let _ = files.release(&binding, &opened.token);
-            match result {
-                Ok((data, mode)) => batch.push(path, &data, mode),
-                Err(reason) => {
-                    capture.excluded.insert(path);
-                    capture.omit(reason);
-                    continue;
-                }
+            if let Err(reason) = scratch
+                .reserve(
+                    &self.quota,
+                    file.bytes.len() * 2 + 4096 + path.len() * 128,
+                    reclaim,
+                    stop,
+                )
+                .await
+            {
+                capture.exclude(path, reason);
+                continue;
             }
+            let mode = if file.executable {
+                0o100_755
+            } else {
+                0o100_644
+            };
+            batch.push(path, &file.bytes, mode);
             if batch.full() {
                 self.import(scratch, &mut capture, std::mem::take(&mut batch), stop)
                     .await;
@@ -531,43 +517,6 @@ impl Git {
                     .extend(batch.files.into_iter().map(|(path, _)| path));
             }
         }
-    }
-    async fn read_file(
-        files: &dyn Files,
-        binding: &FilesBinding,
-        opened: &rsi_files_protocol::OpenedFile,
-        stop: &CancellationToken,
-    ) -> Result<Vec<u8>> {
-        let mut bytes =
-            Vec::with_capacity(usize::try_from(opened.length).map_err(|_| OmissionKind::Limit)?);
-        while (bytes.len() as u64) < opened.length {
-            if stop.is_cancelled() {
-                return Err(OmissionKind::Deadline);
-            }
-            let page = files
-                .read(
-                    binding.clone(),
-                    opened.token.clone(),
-                    bytes.len() as u64,
-                    65536,
-                    stop.clone(),
-                )
-                .await
-                .map_err(|_| OmissionKind::Unreadable)?;
-            let chunk = page.bytes;
-            if page.total != opened.length
-                || page.offset != bytes.len() as u64
-                || chunk.is_empty()
-                || bytes.len() + chunk.len() > FILE_BYTES
-            {
-                return Err(OmissionKind::Unreadable);
-            }
-            bytes.extend(chunk);
-        }
-        files
-            .describe(binding, &opened.token)
-            .map_err(|_| OmissionKind::Unreadable)?;
-        Ok(bytes)
     }
     async fn tree(
         &self,

@@ -5,9 +5,17 @@ use rsi_files_protocol::{FileToken, OpenedFile};
 use tokio_util::sync::CancellationToken;
 #[derive(Debug)]
 pub(super) enum Resource {}
-pub(super) fn read_body(
+pub(super) fn read_workspace_file(
     _: &FilesBinding,
-    _: rsi_files_protocol::BodyPath,
+    _: rsi_files_protocol::RelativePath,
+    _: usize,
+    _: &CancellationToken,
+) -> Result<rsi_files_protocol::WorkspaceFile> {
+    Err(FilesError::Unsupported)
+}
+pub(super) fn read_host_file(
+    _: &FilesBinding,
+    _: &rsi_files_protocol::ReadPath,
     _: usize,
     _: &CancellationToken,
 ) -> Result<Vec<u8>> {

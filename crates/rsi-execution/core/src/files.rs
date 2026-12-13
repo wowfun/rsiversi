@@ -196,17 +196,35 @@ impl BoundFiles {
 }
 #[async_trait]
 impl Files for BoundFiles {
-    async fn read_body(
+    async fn read_workspace_file(
         &self,
         binding: FilesBinding,
-        path: rsi_files_protocol::BodyPath,
+        path: rsi_files_protocol::RelativePath,
+        maximum: usize,
+        cancellation: CancellationToken,
+    ) -> Result<rsi_files_protocol::WorkspaceFile> {
+        let permit = self.admit()?;
+        let inner = self.inner.clone();
+        self.operation(permit, async move {
+            inner
+                .read_workspace_file(binding, path, maximum, cancellation)
+                .await
+        })
+        .await
+    }
+    async fn read_host_file(
+        &self,
+        binding: FilesBinding,
+        path: rsi_files_protocol::ReadPath,
         maximum: usize,
         cancellation: CancellationToken,
     ) -> Result<Vec<u8>> {
         let permit = self.admit()?;
         let inner = self.inner.clone();
         self.operation(permit, async move {
-            inner.read_body(binding, path, maximum, cancellation).await
+            inner
+                .read_host_file(binding, path, maximum, cancellation)
+                .await
         })
         .await
     }

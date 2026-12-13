@@ -4,7 +4,7 @@ use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiResponseCapacity, CallOrigin,
     RetainedBytes,
 };
-use rsi_files_protocol::{BodyPath, FilesError, MAXIMUM_FILE_BODY_BYTES, ReadPath, RelativePath};
+use rsi_files_protocol::{FilesError, MAXIMUM_FILE_BODY_BYTES, ReadPath, RelativePath};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -16,6 +16,11 @@ pub(super) enum DisplayKind {
     WorkspaceImage,
     Document,
     WorkspaceBody,
+}
+
+enum BodyPath {
+    Workspace(RelativePath),
+    Host(ReadPath),
 }
 
 // The binary endpoint admits image content before returning any local bytes.
@@ -115,7 +120,17 @@ impl ApiHandler for DisplayHandler {
             };
             let work = tokio::spawn(async move {
                 let _access = lease;
-                let body = files.read_body(binding, path, maximum, stop).await?;
+                let body = match path {
+                    BodyPath::Workspace(path) => {
+                        files
+                            .read_workspace_file(binding, path, maximum, stop)
+                            .await?
+                            .bytes
+                    }
+                    BodyPath::Host(path) => {
+                        files.read_host_file(binding, path, maximum, stop).await?
+                    }
+                };
                 let mime = match kind {
                     DisplayKind::WorkspaceBody => "application/octet-stream",
                     DisplayKind::Image | DisplayKind::WorkspaceImage => media_type(&body)?,

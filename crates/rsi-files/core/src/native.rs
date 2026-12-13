@@ -57,7 +57,11 @@ fn directory_version(directory: &Dir) -> Result<Version> {
 fn file_version(file: &File) -> Result<Version> {
     #[cfg(unix)]
     {
-        Ok(file.metadata().map_err(io)?.into())
+        let metadata = file.metadata().map_err(io)?;
+        if !metadata.is_file() {
+            return Err(FilesError::Invalid);
+        }
+        Ok(metadata.into())
     }
     #[cfg(windows)]
     {
@@ -162,8 +166,8 @@ fn open_at(
         FileKind::File => {
             let file = open_relative_file_no_follow(&root, &native(&path)?)
                 .map_err(relative_open_error)?;
-            let metadata = file.metadata().map_err(io)?;
-            if !metadata.is_file() {
+            #[cfg(windows)]
+            if !file.metadata().map_err(io)?.is_file() {
                 return Err(FilesError::Invalid);
             }
             let version = file_version(&file)?;
@@ -223,7 +227,7 @@ pub(super) fn read_path(
         resolve(request.cwd(), request.path(), request.kind(), cancellation)?;
     let page = match request.kind() {
         FileKind::File => {
-            ReadPage::File(resource.read(request.offset(), request.maximum(), cancellation)?)
+            ReadPage::File(resource.read_page(request.offset(), request.maximum(), cancellation)?)
         }
         FileKind::Directory => ReadPage::Directory(resource.list(
             usize::try_from(request.offset()).expect("validated directory offset fits usize"),
@@ -268,30 +272,40 @@ fn resolve(
     };
     Ok((resolved, open_at(root, relative, kind, cancellation)?))
 }
-pub(super) fn read_body(
+pub(super) fn read_workspace_file(
     binding: &FilesBinding,
-    path: rsi_files_protocol::BodyPath,
+    path: RelativePath,
+    maximum: usize,
+    cancellation: &CancellationToken,
+) -> Result<rsi_files_protocol::WorkspaceFile> {
+    if maximum > rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES {
+        return Err(FilesError::Invalid);
+    }
+    let resource = open_at(binding.workspace(), path, FileKind::File, cancellation)?;
+    Ok(rsi_files_protocol::WorkspaceFile {
+        bytes: resource.body(maximum, cancellation)?,
+        executable: executable(&resource.version),
+    })
+}
+pub(super) fn read_host_file(
+    binding: &FilesBinding,
+    path: &rsi_files_protocol::ReadPath,
     maximum: usize,
     cancellation: &CancellationToken,
 ) -> Result<Vec<u8>> {
     if !(1..=rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES).contains(&maximum) {
         return Err(FilesError::Invalid);
     }
-    let resource = match path {
-        rsi_files_protocol::BodyPath::Workspace(path) => {
-            check(cancellation)?;
-            open_at(binding.workspace(), path, FileKind::File, cancellation)?
-        }
-        rsi_files_protocol::BodyPath::Host(path) => {
-            resolve(binding.workspace(), &path, FileKind::File, cancellation)?.1
-        }
-    };
-    if resource.length() > maximum as u64 {
-        return Err(FilesError::Capacity);
-    }
-    resource.read_bytes(0, maximum, cancellation)
+    let (_, resource) = resolve(binding.workspace(), path, FileKind::File, cancellation)?;
+    resource.body(maximum, cancellation)
 }
 impl Resource {
+    fn body(&self, maximum: usize, cancellation: &CancellationToken) -> Result<Vec<u8>> {
+        if self.length() > maximum as u64 {
+            return Err(FilesError::Capacity);
+        }
+        self.read_bytes(0, maximum, cancellation)
+    }
     pub(super) fn describe(&self, token: FileToken) -> OpenedFile {
         OpenedFile {
             path: self.path.clone(),
@@ -340,6 +354,15 @@ impl Resource {
         maximum: usize,
         cancellation: &CancellationToken,
     ) -> Result<FilePage> {
+        self.verify(cancellation)?;
+        self.read_page(offset, maximum, cancellation)
+    }
+    fn read_page(
+        &self,
+        offset: u64,
+        maximum: usize,
+        cancellation: &CancellationToken,
+    ) -> Result<FilePage> {
         Ok(FilePage {
             offset,
             total: self.version.length,
@@ -360,7 +383,6 @@ impl Resource {
         if offset > self.version.length {
             return Err(FilesError::Invalid);
         }
-        self.verify(cancellation)?;
         let count = usize::try_from((self.version.length - offset).min(maximum as u64))
             .map_err(|_| FilesError::Invalid)?;
         let mut bytes = vec![0_u8; count];

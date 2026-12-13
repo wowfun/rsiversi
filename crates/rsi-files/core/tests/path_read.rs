@@ -20,21 +20,22 @@ async fn whole_file_reads_use_the_selected_host_and_bound_the_complete_body() {
     let path = ReadPath::new(b"../sample").unwrap();
     assert_eq!(
         files
-            .read_body(
+            .read_workspace_file(
                 binding.clone(),
-                BodyPath::Workspace(RelativePath::new(b"sample").unwrap()),
+                RelativePath::new(b"sample").unwrap(),
                 9,
                 CancellationToken::new()
             )
             .await
-            .unwrap(),
+            .unwrap()
+            .bytes,
         b"workspace"
     );
     assert_eq!(
         files
-            .read_body(
+            .read_host_file(
                 binding.clone(),
-                BodyPath::Host(path.clone()),
+                path.clone(),
                 bytes.len(),
                 CancellationToken::new()
             )
@@ -44,15 +45,66 @@ async fn whole_file_reads_use_the_selected_host_and_bound_the_complete_body() {
     );
     assert_eq!(
         files
-            .read_body(
-                binding,
-                BodyPath::Host(path),
-                bytes.len() - 1,
-                CancellationToken::new()
-            )
+            .read_host_file(binding, path, bytes.len() - 1, CancellationToken::new())
             .await,
         Err(FilesError::Capacity)
     );
+}
+
+#[tokio::test]
+async fn workspace_read_binds_mode_to_bytes_and_distinguishes_absence_from_read_failure() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = rsi_workspace_path::canonical_native_path(temporary.path().canonicalize().unwrap());
+    let file = root.join("entry");
+    let files = LocalFiles::new().unwrap();
+    let binding =
+        FilesBinding::new(FilesCaller::default(), "session", "header", root.clone()).unwrap();
+    let read = |max, stop| {
+        files.read_workspace_file(
+            binding.clone(),
+            RelativePath::new(b"entry").unwrap(),
+            max,
+            stop,
+        )
+    };
+    let stop = CancellationToken::new();
+    assert!(matches!(
+        read(1, stop.clone()).await,
+        Err(FilesError::Missing)
+    ));
+    std::fs::write(&file, []).unwrap();
+    assert!(read(0, stop.clone()).await.unwrap().bytes.is_empty());
+    let data = vec![23; MAXIMUM_FILE_PAGE_BYTES + 1];
+    std::fs::write(&file, &data).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(matches!(
+        read(0, stop.clone()).await,
+        Err(FilesError::Capacity)
+    ));
+    assert!(matches!(
+        read(MAXIMUM_FILE_BODY_BYTES + 1, stop.clone()).await,
+        Err(FilesError::Invalid)
+    ));
+    let captured = read(data.len(), stop.clone()).await.unwrap();
+    assert_eq!(captured.bytes, data);
+    assert_eq!(captured.executable, cfg!(unix));
+    #[cfg(unix)]
+    {
+        let target = root.join("target");
+        std::fs::rename(&file, &target).unwrap();
+        std::os::unix::fs::symlink(target, &file).unwrap();
+        let failed = read(data.len(), stop.clone()).await.unwrap_err();
+        assert_ne!(failed, FilesError::Missing);
+    }
+    stop.cancel();
+    assert!(matches!(
+        read(data.len(), stop).await,
+        Err(FilesError::Cancelled)
+    ));
 }
 
 #[tokio::test]
