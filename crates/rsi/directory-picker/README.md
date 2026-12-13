@@ -30,10 +30,16 @@ roots to uppercase and separators to forward slashes, removing trailing separato
 except the drive root. UNC, device paths and
 reparse entries are not selectable. This also applies when opening an existing
 file with a local application. Windows classifies the final name through a
-retained, no-follow parent handle before handing the path to the desktop. Both platforms retain the same bounds, grant
-leases, cancellation and unknown-mutation-outcome rules.
+retained, no-follow parent handle before handing the path to the desktop.
+Both platforms retain the same bounds, grant leases, cancellation and
+unknown-mutation-outcome rules.
 
-Enumeration applies the API's name window before measuring its encoded reply.
+Enumeration retains a sorted window of selectable names. Ordinary children
+use the already resolved parent and are materialized as absolute paths only
+in the output window. Windows checks the native component independently.
+Unix resolves links before selection so a broken link cannot displace a
+valid directory. Only retained links need a separate physical target.
+The encoded reply bound applies to this name window.
 When a listing opens the captured
 home itself, its home and current path use the same physical resolution.
 

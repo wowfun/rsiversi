@@ -58,6 +58,10 @@ opening their targets, and an absent root child returns `Ok(())`.
 enumeration lifetime. No public signature or dereference exposes cap-std's
 path-based directory operations. An entry exposes its name and closed kind
 classification, not an absolute path or an independently acquired authority.
+Windows enumeration retains the original UTF-16 name. Callers can check
+whether it is a valid child component under the native open grammar without
+revalidating the parent. Names outside that grammar remain observable.
+Only requesting the name converts its native units to an OS string.
 Unix consumers may explicitly borrow its file descriptor or consume it as a
 standard file for their own handle-based operations; this never reopens a path.
 They may also transfer an already opened file into `Directory::from_opened_file`.

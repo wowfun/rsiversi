@@ -55,26 +55,21 @@ pub(super) fn validate_component(name: &[u16]) -> io::Result<()> {
     {
         return Err(invalid("invalid Windows path component"));
     }
-    let mut stem: Vec<_> = name
-        .iter()
-        .copied()
-        .take_while(|unit| *unit != 46)
-        .map(|unit| {
-            if (97..=122).contains(&unit) {
-                unit - 32
-            } else {
-                unit
-            }
-        })
-        .collect();
-    while stem.last() == Some(&32) {
-        stem.pop();
+    let mut stem = name.split(|unit| *unit == 46).next().unwrap_or_default();
+    while let [rest @ .., 32] = stem {
+        stem = rest;
     }
+    let matches = |units: &[u16], device: &str| {
+        units.len() == device.len()
+            && units.iter().zip(device.bytes()).all(|(&unit, byte)| {
+                unit == u16::from(byte) || unit == u16::from(byte.to_ascii_lowercase())
+            })
+    };
     let reserved = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
         .iter()
-        .any(|name| stem.iter().copied().eq(name.encode_utf16()));
+        .any(|device| matches(stem, device));
     let serial = stem.len() == 4
-        && (stem[..3] == [67, 79, 77] || stem[..3] == [76, 80, 84])
+        && (matches(&stem[..3], "COM") || matches(&stem[..3], "LPT"))
         && ((49..=57).contains(&stem[3]) || [178, 179, 185].contains(&stem[3]));
     if reserved || serial {
         return Err(invalid("DOS device names are not file components"));

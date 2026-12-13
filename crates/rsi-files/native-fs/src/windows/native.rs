@@ -3,13 +3,10 @@ use super::{DirectoryEntry, names};
 use crate::EntryKind;
 mod security;
 use std::{
-    ffi::{OsString, c_void},
+    ffi::c_void,
     fs::File,
     io,
-    os::windows::{
-        ffi::OsStringExt as _,
-        io::{AsRawHandle as _, FromRawHandle as _},
-    },
+    os::windows::io::{AsRawHandle as _, FromRawHandle as _},
 };
 
 type Handle = *mut c_void;
@@ -347,7 +344,9 @@ pub(super) fn move_workspace_child(
     };
     match child_kind(destination_parent, destination) {
         Ok(EntryKind::Link) => {
-            return Err(io::Error::from_raw_os_error(ERROR_REPARSE_POINT_ENCOUNTERED));
+            return Err(io::Error::from_raw_os_error(
+                ERROR_REPARSE_POINT_ENCOUNTERED,
+            ));
         }
         Ok(_) if !replace => {
             return Err(io::Error::new(
@@ -959,13 +958,7 @@ fn parse_entry(bytes: &[u8], offset: usize) -> io::Result<(Option<DirectoryEntry
     } else {
         EntryKind::File
     };
-    Ok((
-        Some(DirectoryEntry {
-            name: OsString::from_wide(&units),
-            kind,
-        }),
-        following,
-    ))
+    Ok((Some(DirectoryEntry { units, kind }), following))
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {
@@ -1035,6 +1028,7 @@ pub(super) fn set_junction(file: &File, target: &[u16]) -> io::Result<()> {
 #[cfg(test)]
 mod record_tests {
     use super::*;
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt as _};
 
     fn record(name: &[u16], next: u32) -> Vec<u8> {
         let mut bytes = vec![0; 88 + name.len() * 2];
@@ -1055,8 +1049,50 @@ mod record_tests {
         assert!(dot.is_none());
         assert_eq!(offset, 96);
         let (entry, offset) = parse_entry(&bytes, offset).unwrap();
-        assert_eq!(entry.unwrap().name, OsString::from_wide(&[0xd800, 0x4e2d]));
+        assert_eq!(
+            entry.unwrap().file_name(),
+            OsString::from_wide(&[0xd800, 0x4e2d])
+        );
         assert_eq!(offset, bytes.len());
+    }
+
+    #[test]
+    fn enumeration_preserves_names_outside_the_native_child_grammar() {
+        for name in [
+            "COM1",
+            "con.txt",
+            "PrN .txt",
+            "nuL",
+            "AUX.log",
+            "CoNiN$",
+            "conout$.tmp",
+            "LPT²",
+            "com³.txt",
+            "COM¹",
+            "trailing.",
+            "space ",
+            "bad:stream",
+            "lpt1   .txt",
+            "?",
+            "longname:stream",
+            "valid",
+            "中文.txt",
+            "console",
+            ".hidden",
+            "COM10",
+            "com0",
+            "LPT7a",
+        ] {
+            let units = name.encode_utf16().collect::<Vec<_>>();
+            let (entry, _) = parse_entry(&record(&units, 0), 0).unwrap();
+            let entry = entry.unwrap();
+            assert_eq!(entry.file_name(), name);
+            let valid = matches!(
+                name,
+                "valid" | "中文.txt" | "console" | ".hidden" | "COM10" | "com0" | "LPT7a"
+            );
+            assert_eq!(entry.is_valid_component(), valid, "{name}");
+        }
     }
 
     #[test]

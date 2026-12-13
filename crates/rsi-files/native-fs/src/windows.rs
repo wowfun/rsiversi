@@ -320,14 +320,20 @@ impl Iterator for DirectoryEntries {
 /// One name and kind observed through the retained enumeration authority.
 #[derive(Debug)]
 pub struct DirectoryEntry {
-    name: OsString,
+    units: Vec<u16>,
     kind: EntryKind,
 }
 
 impl DirectoryEntry {
     /// Native single-component name; it does not authorize an open by itself.
     pub fn file_name(&self) -> OsString {
-        self.name.clone()
+        use std::os::windows::ffi::OsStringExt as _;
+        OsString::from_wide(&self.units)
+    }
+
+    /// Whether the observed name is valid as a Windows child path component.
+    pub fn is_valid_component(&self) -> bool {
+        names::validate_component(&self.units).is_ok()
     }
 
     /// Return the kind captured during enumeration without further I/O or failure.
@@ -367,7 +373,7 @@ pub fn remove_child_tree_no_follow(parent: &Directory, name: &std::ffi::OsStr) -
             return Ok(());
         };
         if let Some(entry) = entries.next().transpose()? {
-            next = Some((entry.name, entry.kind));
+            next = Some((entry.file_name(), entry.kind));
         } else if let Some((dir, entries, name)) = directories.pop() {
             drop((entries, dir));
             let parent = directories.last().map_or(parent, |(dir, _, _)| dir);

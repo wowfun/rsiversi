@@ -1,7 +1,7 @@
 use rsi_api_protocol::measure_json;
 use rsi_directory_picker_api::{
     CreateRequest, Created, Entry, Failure, ListRequest, Listing, MAXIMUM_ENTRIES, MAXIMUM_NAME,
-    MAXIMUM_REPLY, Result, validate_name, validate_path,
+    MAXIMUM_PATH, MAXIMUM_REPLY, Result, validate_name, validate_path,
 };
 use rsi_files_native_fs::{
     Directory as Dir, create_directory_no_follow, open_absolute_directory_no_follow,
@@ -190,6 +190,7 @@ mod windows_tests {
         );
         assert!(listing.entries[0].hidden);
         assert!(!listing.path.contains('\\'));
+        listing.validate(&ListRequest { path: None }).unwrap();
         assert!(listing.path.as_bytes()[0].is_ascii_uppercase());
         let request = CreateRequest {
             parent: listing.path.clone(),
@@ -284,62 +285,21 @@ pub(super) fn list(
         truncated: false,
         unrepresentable: false,
     };
-    let mut entries = BTreeMap::<String, (String, bool)>::new();
-    check(&stop)?;
-    for entry in directory.entries().map_err(io)? {
-        check(&stop)?;
-        let entry = entry.map_err(io)?;
-        let kind = entry.file_type().map_err(io)?;
-        if !kind.is_dir() && !kind.is_symlink() {
-            continue;
-        }
-        #[cfg(windows)]
-        if kind.is_symlink() {
-            continue;
-        }
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            listing.unrepresentable = true;
-            continue;
-        };
-        let target = canonical.join(name);
-        #[cfg(windows)]
-        if rsi_files_native_fs::validate_absolute_path(&target).is_err() {
-            continue;
-        }
-        #[cfg(unix)]
-        let target = if kind.is_symlink() {
-            match physical(&target, &stop) {
-                Ok(path) if std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) => path,
-                Err(Failure::Cancelled) => return Err(Failure::Cancelled),
-                _ => continue,
-            }
-        } else {
-            target
-        };
-        let Ok(target) = path_text(&target) else {
-            listing.unrepresentable = true;
-            continue;
-        };
-        if entries.len() == MAXIMUM_ENTRIES
-            && entries
-                .last_key_value()
-                .is_some_and(|(last, _)| name > last.as_str())
-        {
-            listing.truncated = true;
-            continue;
-        }
-        entries.insert(name.to_owned(), (target, kind.is_symlink()));
-        if entries.len() > MAXIMUM_ENTRIES {
-            entries.pop_last();
-            listing.truncated = true;
-        }
-    }
-    check(&stop)?;
+    let entries = window(&directory, &mut listing, &stop)?;
     identity(&directory, &canonical)?;
     let mut bytes = measure_json(&listing, MAXIMUM_REPLY).map_err(|_| Failure::Invalid)?;
     listing.entries.reserve_exact(entries.len());
-    for (name, (path, symlink)) in entries {
+    for (name, link) in entries {
+        let symlink = link.is_some();
+        let path = link.unwrap_or_else(|| {
+            let mut path = String::with_capacity(listing.path.len() + 1 + name.len());
+            path.push_str(&listing.path);
+            if !path.ends_with('/') {
+                path.push('/');
+            }
+            path.push_str(&name);
+            path
+        });
         let row = Entry {
             hidden: name.starts_with('.'),
             name,
@@ -358,6 +318,68 @@ pub(super) fn list(
         listing.entries.push(row);
     }
     Ok(listing)
+}
+
+fn window(
+    directory: &Dir,
+    listing: &mut Listing,
+    stop: &CancellationToken,
+) -> Result<BTreeMap<String, Option<String>>> {
+    let mut entries = BTreeMap::<String, Option<String>>::new();
+    let prefix = listing.path.len() + usize::from(!listing.path.ends_with('/'));
+    check(stop)?;
+    for entry in directory.entries().map_err(io)? {
+        check(stop)?;
+        let entry = entry.map_err(io)?;
+        let kind = entry.file_type().map_err(io)?;
+        if !(kind.is_dir() || cfg!(unix) && kind.is_symlink()) {
+            continue;
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            listing.unrepresentable = true;
+            continue;
+        };
+        #[cfg(windows)]
+        if !entry.is_valid_component() {
+            continue;
+        }
+        if kind.is_dir() && prefix + name.len() > MAXIMUM_PATH {
+            listing.unrepresentable = true;
+            continue;
+        }
+        #[cfg(windows)]
+        let link = None;
+        #[cfg(unix)]
+        let link = if kind.is_symlink() {
+            let target = match physical(&Path::new(&listing.path).join(&name), stop) {
+                Ok(path) if path.is_dir() => path,
+                Err(Failure::Cancelled) => return Err(Failure::Cancelled),
+                _ => continue,
+            };
+            let Ok(path) = path_text(&target) else {
+                listing.unrepresentable = true;
+                continue;
+            };
+            Some(path)
+        } else {
+            None
+        };
+        if entries.len() == MAXIMUM_ENTRIES
+            && entries
+                .last_key_value()
+                .is_some_and(|(last, _)| name > *last)
+        {
+            listing.truncated = true;
+            continue;
+        }
+        entries.insert(name, link);
+        if entries.len() > MAXIMUM_ENTRIES {
+            entries.pop_last();
+            listing.truncated = true;
+        }
+    }
+    check(stop)?;
+    Ok(entries)
 }
 #[allow(clippy::needless_pass_by_value)] // Same task-owned cancellation lifetime as list.
 pub(super) fn create(request: CreateRequest, stop: CancellationToken) -> Result<Created> {
@@ -515,6 +537,19 @@ mod tests {
         assert_eq!(listing.entries.len(), 1000);
         assert!(listing.truncated);
         assert_eq!(listing.entries.last().unwrap().name, "dir-0999");
+        listing.validate(&request).unwrap();
+        // Broken links sorting before the window must not displace selectable children.
+        symlink("absent", parent.join("00-missing")).unwrap();
+        symlink("dir-1004", parent.join("01-first")).unwrap();
+        let linked = list(request.clone(), None, CancellationToken::new()).unwrap();
+        linked.validate(&request).unwrap();
+        assert_eq!(linked.entries.len(), MAXIMUM_ENTRIES);
+        assert!(linked.entries[0].symlink);
+        assert_eq!(
+            linked.entries[0].path,
+            parent.join("dir-1004").to_str().unwrap()
+        );
+        assert_eq!(linked.entries.last().unwrap().name, "dir-0998");
         let stop = CancellationToken::new();
         stop.cancel();
         assert_eq!(list(request, None, stop).unwrap_err(), Failure::Cancelled);
