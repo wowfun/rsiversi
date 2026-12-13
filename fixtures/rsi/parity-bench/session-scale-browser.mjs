@@ -74,6 +74,28 @@ const results = {
 };
 
 // Start on input in both clients, including any debounce and explicit submission.
+export async function resetHistoryIndex(workspace, sessions, resetPage) {
+  const remaining = new Set(sessions.map(row => row.id));
+  let after = null;
+  let pages = 0;
+  do {
+    const {body, status} = await resetPage(after);
+    assert.equal(status, 200, 'history reset failed');
+    assert.equal(body.kind, 'progress');
+    assert(body.sources.length, 'empty reset page');
+    for (const {scope, coverage} of body.sources) {
+      assert.equal(scope.workspace, workspace);
+      assert.equal(scope.conversation.kind, 'native');
+      assert(remaining.delete(scope.conversation.id), 'unexpected or repeated reset source');
+      assert.equal(coverage.indexed_through, '0', 'history source still indexed');
+    }
+    pages++;
+    after = body.next;
+  } while (after);
+  assert.equal(remaining.size, 0, 'incomplete history reset');
+  return {pages, sessions: sessions.length};
+}
+
 export async function measureSearch(page, input, mode, {id, title}, token) {
   const native = mode === 'native';
   const selector = results[mode];
@@ -110,7 +132,9 @@ export async function measureSearch(page, input, mode, {id, title}, token) {
   if (native) await input.press('Enter');
   const ms = await page.evaluate(() => window.__searchReady);
   const rows = page.locator(selector);
-  return {ms, complete: await rows.count() === 1 && (await rows.first().innerText()).includes(token)};
+  const complete = await rows.count() === 1 && (await rows.first().innerText()).includes(token)
+    && (!native || await page.locator('search.rsi-history-search [data-action="index-history"]').count() === 0);
+  return {ms, complete};
 }
 
 // Selection and transcript loading are checked outside the timed response.

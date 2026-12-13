@@ -338,7 +338,13 @@ render all 3,000 session identities and their exact visible titles in descending
 virtualized DOM bounds `<= 48` rows in the native workbench and reload
 persistence of the flat-list view). The FTS5 workload seeds 1,000 sessions with
 body-only search tokens absent from session titles and measures cold index build
-and warm cached queries. Both timers start on the populated field's input event.
+and warm cached queries. Before each timed cold search, the native reset
+must return every seeded native session exactly once at position zero
+in the selected workspace. The reference closes the previous shell
+and removes its derived search database and journal files. The receipt
+records the checked page and session counts outside the timed interval.
+A native result still offering indexing work cannot establish a complete
+search. Both timers start on the populated field's input event.
 Native search includes pressing Enter to request message indexing. Reference
 search includes the automatic debounce. Both finish on a visible, actionable
 result with the expected conversation title and body token. Native results

@@ -23,7 +23,7 @@ import {
   referenceSelection,
   seedReferenceCorpus,
 } from './shell-process.mjs';
-import { hydrateNativeDirectory, measureSearch, openNewestSession, verifyFlatListOrder, openSearchMatch } from './session-scale-browser.mjs';
+import { hydrateNativeDirectory, measureSearch, openNewestSession, resetHistoryIndex, verifyFlatListOrder, openSearchMatch } from './session-scale-browser.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -398,20 +398,6 @@ async function seedNativeSessionsInPage(page, workspaceId, specs, concurrency = 
 
 /* ---------- Native Runner (Part 1: 3,000 List, Part 2: 1,000 FTS5 + 3 Invariants) ---------- */
 
-async function resetNativeHistoryIndex(page, workspaceKey) {
-  let after = null;
-  for (let guard = 0; guard < 128; guard++) {
-    const res = await rsiApi(page, protocols.history, 'history', 'reset', 2, 'mutation', {
-      operation: 'reset',
-      scope: { kind: 'workspace', workspace: workspaceKey },
-      after,
-    });
-    assert.equal(res.status, 200, `history/reset failed: ${res.rawText}`);
-    if (!res.body?.next) break;
-    after = res.body.next;
-  }
-}
-
 async function runNativeList3000() {
   const listReport = join(report, 'list3000');
   await mkdir(listReport, { recursive: true });
@@ -651,6 +637,14 @@ ${winAcpEnv}`,
     await waitForWorkbench(page);
     await openNewestSession(page, product, ftsRows, ftsRows.at(-1).reply);
 
+    const resets = [];
+    const reset = () => resetHistoryIndex(workspace.workspaceKey, ftsRows, after =>
+      rsiApi(page, protocols.history, 'history', 'reset', 2, 'mutation', {
+        operation: 'reset',
+        scope: {kind: 'workspace', workspace: workspace.workspaceKey},
+        after,
+      })
+    );
     const coldSamples = [];
     const warmSamples = [];
     let coldOk = true;
@@ -677,7 +671,7 @@ ${winAcpEnv}`,
     } else {
       // Measure search_1000_cold (each round resets the FTS5 index outside timing and indexes all 1,000 sessions fresh).
       for (let r = 0; r < ROUNDS; r++) {
-        if (r > 0) await resetNativeHistoryIndex(page, workspace.workspaceKey);
+        if (r >= WARMUP) resets.push(await reset());
         const target = COLD_TARGETS[r];
         await page.locator('[data-action="search-history"]').click();
         const search = page.locator('search.rsi-history-search');
@@ -707,7 +701,7 @@ ${winAcpEnv}`,
       await openSearchMatch(page, product, ftsRows[WARM_TARGETS.at(-1).sessionNum - 1]);
 
       // Invariant 1: unfinished_index_resumption
-      await resetNativeHistoryIndex(page, workspace.workspaceKey);
+      await reset();
       const step1 = await rsiApi(page, protocols.history, 'history', 'discover', 2, 'mutation', {
         operation: 'discover',
         scope: { kind: 'accessible_host' },
@@ -880,7 +874,7 @@ ${winAcpEnv}`,
 
     await page.close();
     await context.close();
-    return await recordPhase('search', { coldSamples, warmSamples, coldOk, warmOk, invariants, ceremony });
+    return await recordPhase('search', { coldSamples, warmSamples, coldOk, warmOk, resets, invariants, ceremony });
   } catch (err) {
     failure = err;
     throw err;
@@ -1162,7 +1156,7 @@ const output = ceremonyOnly ? {
     search_1000_cold: search.coldOk,
     search_1000_warm: search.warmOk,
   },
-  ...(native ? { search_invariants: search.invariants } : {}),
+  ...(native ? { cold_resets: search.resets, search_invariants: search.invariants } : {}),
 };
 
 const outFile = join(report, ceremonyOnly ? 'ceremony.json' : 'result.json');

@@ -3,7 +3,7 @@ import {createRequire} from 'node:module';
 import test from 'node:test';
 import {launchBrowserOptions} from '../web-product/workbench-browser.mjs';
 import {referenceSelection} from './shell-process.mjs';
-import {hydrateNativeDirectory, measureSearch, openNewestSession, openSearchMatch, verifyFlatListOrder} from './session-scale-browser.mjs';
+import {hydrateNativeDirectory, measureSearch, openNewestSession, openSearchMatch, resetHistoryIndex, verifyFlatListOrder} from './session-scale-browser.mjs';
 
 const {chromium} = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 
@@ -120,6 +120,41 @@ test('flat-list order covers every identity and title across overlapping viewpor
     await page.evaluate(() => window.swapInterior());
     assert.equal(await verifyFlatListOrder(page, mode, count), false, mode);
   }
+});
+
+test('cold search resets every seeded workspace source once before timing', async () => {
+  const sessions = [{id:'one'}, {id:'two'}];
+  const source = id => ({
+    scope:{workspace:'example', conversation:{kind:'native', id}}, coverage:{indexed_through:'0'},
+  });
+  const reset = (first, second = []) => resetHistoryIndex('example', sessions, async after => ({
+    status:200,
+    body: {kind:'progress', sources:after ? second : first, next:after || !second.length ? null : 'next'},
+  }));
+  assert.deepEqual(await reset([source('two')], [source('one')]), {pages:2, sessions:2});
+  await assert.rejects(reset([source('one')]), /incomplete history reset/);
+  await assert.rejects(reset([source('one')], [source('one')]), /unexpected or repeated/);
+  await assert.rejects(reset([source('one'), source('other')]), /unexpected or repeated/);
+  const stale = source('one');
+  stale.coverage.indexed_through = '1';
+  await assert.rejects(reset([source('two'), stale]), /still indexed/);
+  await assert.rejects(reset([]), /empty reset/);
+});
+
+test('a single native match still fails work equivalence when indexing is incomplete', async t => {
+  const browser = await chromium.launch(launchBrowserOptions());
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setContent('<input><search class="rsi-history-search"><div data-history="messages"></div><button data-action="index-history">Continue</button></search>');
+  await page.evaluate(() => {
+    const field = document.querySelector('input');
+    field.onkeydown = event => {
+      if (event.key === 'Enter') document.querySelector('[data-history]').innerHTML =
+        '<div><button data-session-id="one">First</button><p>needle</p></div>';
+    };
+  });
+  const {complete} = await measureSearch(page, page.locator('input'), 'native', {id:'one',title:'First'}, 'needle');
+  assert.equal(complete, false);
 });
 
 test('search timing requires the right identity, a body match and an actionable row on both clients', async t => {
