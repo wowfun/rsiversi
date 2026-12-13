@@ -545,7 +545,10 @@ async function verifySession(page) {
       }
 
       await page.locator('[data-action="add-workspace"]').click();
-      await page.locator('[data-action="pick-native-directory"]').waitFor({ state: 'visible', timeout: 15000 });
+      const picker = page.locator('.rsi-workspace-picker');
+      await picker.locator('[name="directory"]').fill(workspace);
+      await picker.locator('[data-action="pick-native-directory"] + button').click();
+      await picker.getByRole('button', { name: 'picked-dir', exact:true }).waitFor({ timeout:15000 });
       await Promise.all([
         dialog('folder', pickedDir),
         page.locator('[data-action="pick-native-directory"]').click(),
@@ -558,7 +561,8 @@ async function verifySession(page) {
         pickedDir,
         { timeout: 25000 },
       );
-      const pickedActual = await page.locator('.rsi-workspace-picker input[name="directory"]').inputValue();
+      const pickedActual = await picker.locator('input[name="directory"]').inputValue();
+      assert.equal(await picker.locator('.rsi-directory-list button').count(), 0);
       await page.keyboard.press('Escape');
       await page.locator('.rsi-workspace-picker').waitFor({ state: 'detached', timeout: 10000 });
 
@@ -598,6 +602,7 @@ async function verifySession(page) {
           protocolVersion: protocol.version,
           pickDirectoryCancelled: true,
           pickDirectorySelected: pickedActual,
+          previousListingCleared: true,
           titlebarDragRegionDeep: true,
           titlebarInteractiveAvoided: true,
           nativeFileDropMention: droppedMention.trim(),

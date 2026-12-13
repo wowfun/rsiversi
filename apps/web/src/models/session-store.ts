@@ -1350,10 +1350,11 @@ export class WorkbenchController {
     }
   }
 
-  browseWorkspace(location: WorkspaceLocation, path: string | null): Promise<DirectoryListing> {
+  browseWorkspace(location: WorkspaceLocation, path: string | null, signal: AbortSignal): Promise<DirectoryListing> {
     return this.mux.call<DirectoryListing>(
       `${DIRECTORY_PICKER_API}/list/2/read`,
       { location, request: { path } },
+      signal,
     );
   }
 

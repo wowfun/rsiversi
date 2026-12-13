@@ -57,7 +57,7 @@ def _assert_png_2x2(payload):
     return len(raw)
 
 
-def verify_linux_v10(script, async_script, click, chord, until, workspace, report, protocol):
+def verify_linux_v10(script, async_script, click, enter, chord, until, workspace, report, protocol):
     """Verify v10 pick_directory, read_clipboard_image, titlebar avoidance, and file drop on Linux Xvfb."""
     from session_export import NativeKeys, WindowAttributes
 
@@ -126,6 +126,12 @@ def verify_linux_v10(script, async_script, click, chord, until, workspace, repor
         # 2. Native pick_directory selection via Workspace Picker UI button -> selected directory
         click('[data-action="add-workspace"]')
         until(lambda: script('return Boolean(document.querySelector(\'[data-action="pick-native-directory"]:not([hidden])\'))'), 15)
+        enter('.rsi-workspace-picker input[name="directory"]', str(workspace.resolve()))
+        click('[data-action="pick-native-directory"] + button')
+        until(lambda: script(
+            'return [...document.querySelectorAll(".rsi-directory-list button")]'
+            '.some(el => el.textContent === "picked-dir")'
+        ), 15)
         click('[data-action="pick-native-directory"]')
         until(lambda: find_dialog(b'Select workspace folder'), 20)
         time.sleep(0.15)
@@ -145,6 +151,7 @@ def verify_linux_v10(script, async_script, click, chord, until, workspace, repor
             15,
         )
         assert picked_value == str(picked_target), picked_value
+        assert script('return !document.querySelector(".rsi-directory-list button")')
         chord('\ue00c')
         until(lambda: script('return !document.querySelector(\'.rsi-workspace-picker\')'), 10)
 
@@ -210,6 +217,7 @@ def verify_linux_v10(script, async_script, click, chord, until, workspace, repor
             'protocolVersion': protocol['version'],
             'pickDirectoryCancelled': True,
             'pickDirectorySelected': picked_value,
+            'previousListingCleared': True,
             'readClipboardImagePngBytes': png_bytes,
             'readClipboardImageSize': [2, 2],
             'titlebarDragRegionDeep': True,

@@ -265,6 +265,10 @@ configuration file button in General settings. The handlers capture the
 focused button without asking the operating system to open an editor.
 An SSH launch cannot use this local action.
 
+The Linux and Windows native folder checks first browse the fixture workspace
+in Add workspace. Choosing a folder through the native dialog replaces the
+path and clears the old directory choices.
+
 On Windows `--sandbox-slice` exercises workspace plugin isolation, live
 theme changes in the open file preview and native folder selection. Only `--clipboard` additionally replaces the Windows
 clipboard with a test bitmap and verifies the returned PNG. Use this option

@@ -522,7 +522,11 @@ const mockMux = {
     }
     if (path.endsWith("/history/read/2/read")) return { kind: "original", text: "Source-owned original", has_more: false };
     if (path.endsWith("/directory-picker/list/2/read")) {
-      if (req.location.kind === "local") throw new MuxCallError("domain", "unsupported");
+      if (req.location.kind === "local" && !bridge.isDesktop) throw new MuxCallError("domain", "unsupported");
+      if (req.request.path === "/pending") {
+        window.__E2E__.browseSignal = signal;
+        await new Promise(resolve => { window.__E2E__.finishBrowse = resolve; });
+      }
       return { path: req.request.path ?? "/srv", entries: req.request.path ? [] : [{name:"demo", path:"/srv/demo"}],
         truncated: false, unrepresentable: false };
     }
@@ -3069,9 +3073,51 @@ window.__E2E__ = {
       'clicking recent session in Workspace B must immediately retire Workspace A plugins',
     );
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.locator('[data-action="add-workspace"]').click();
+    await page.evaluate(() => {
+      const { bridge } = window.__E2E__;
+      bridge.isDesktop = true;
+      const choices = [null, "/picked"];
+      bridge.pickDirectory = async () => choices.shift();
+    });
+    const addWorkspace = page.locator('[data-action="add-workspace"]');
+    await addWorkspace.click();
     const picker = page.locator('dialog.rsi-workspace-picker');
     const browse = picker.getByRole('button', {name: locale === 'en' ? 'Browse directories' : '浏览目录'});
+    const nativeFolder = picker.locator('[data-action="pick-native-directory"]');
+    const directoryField = picker.locator('[name="directory"]');
+    await browse.click();
+    const previousFolder = picker.getByRole('button', {name:'demo', exact:true});
+    await previousFolder.waitFor();
+    await nativeFolder.click();
+    assert.equal(await directoryField.inputValue(), '/srv');
+    assert(await previousFolder.isVisible());
+    await nativeFolder.click();
+    assert.equal(await directoryField.inputValue(), '/picked');
+    assert(await directoryField.evaluate(el => el === document.activeElement));
+    const staleEntries = await picker.locator('.rsi-directory-list button').count();
+    await directoryField.fill('/pending');
+    await browse.click();
+    await page.waitForFunction(() => Boolean(window.__E2E__.finishBrowse));
+    await directoryField.fill('/typed');
+    const aborted = await page.evaluate(() => {
+      const fixture = window.__E2E__;
+      fixture.finishBrowse();
+      return fixture.browseSignal?.aborted ?? false;
+    });
+    assert.equal(await directoryField.inputValue(), '/typed');
+    await page.setViewportSize({width:390,height:844});
+    const shortTargets = await picker.locator('button:visible, input:visible, select:visible').evaluateAll(
+      els => els.map(el => el.getBoundingClientRect().height).filter(h => h < 44));
+    assert.deepEqual({staleEntries, aborted, shortTargets}, {staleEntries:0, aborted:true, shortTargets:[]});
+    await page.keyboard.press('Escape');
+    await picker.waitFor({state:'detached'});
+    await page.evaluate(() => {
+      const {bridge} = window.__E2E__;
+      bridge.isDesktop = false;
+      delete bridge.pickDirectory;
+    });
+    await page.setViewportSize({width:1440,height:900});
+    await addWorkspace.click();
     await browse.click();
     await page.waitForFunction(() => document.querySelector('.rsi-workspace-picker [role="status"]')?.textContent.includes('unsupported'));
     await picker.locator('select').selectOption('ssh');

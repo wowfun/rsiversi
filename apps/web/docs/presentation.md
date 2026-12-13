@@ -590,9 +590,14 @@ Selecting a session closes a compact drawer and returns focus to the composer.
 The Add workspace button sits beside the workspace selector and accepts a
 directory on the Host or a named SSH target. Browse reads the directory
 picker on request and displays the returned physical directory and its
-selectable children. When navigation removes the focused directory or Back
-button, focus moves to the displayed path. A failed read keeps that path
-available for manual entry.
+selectable children. A new selection, edit, registration or dismissal cancels
+an outstanding browse. Only the current result may update the dialog.
+Selecting a folder in the native desktop dialog clears the previous listing
+and Back history and focuses the new path. Cancelling the native dialog
+preserves the prior selection. When navigation removes the focused directory
+or Back button, focus moves to the displayed path. A failed read keeps that
+path available for manual entry. On narrow screens or touch devices, fields
+and buttons have a minimum height of 44 pixels.
 Registration selects the returned workspace.
 The blank conversation offers a workspace selector beside the composer.
 Selecting a registered workspace opens its unsent draft, even when it has

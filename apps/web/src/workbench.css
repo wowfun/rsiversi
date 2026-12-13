@@ -3855,6 +3855,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-workspace-picker h2 { margin: 0 0 4px; }
 .rsi-directory-list { display: grid; gap: 4px; max-height: 32vh; overflow-y: auto; }
 .rsi-directory-list button { text-align: start; overflow-wrap: anywhere; }
+@media (max-width: 767px), (pointer: coarse) {
+  .rsi-workspace-picker :is(button, input, select) { min-height: 44px; }
+}
 
 .rsi-tool-result { border-left: 2px solid var(--rsi-border); padding-inline-start: 12px; }
 .rsi-tool-result summary { cursor: pointer; font-weight: 500; }

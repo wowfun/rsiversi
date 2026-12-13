@@ -746,7 +746,7 @@ try:
         assert focus_connected is True
         from native_bridge_v10 import verify_linux_v10
         native_v10_result = verify_linux_v10(
-            script, async_script, click, chord, until, workspace, args.report, BRIDGE_PROTOCOL
+            script, async_script, click, enter, chord, until, workspace, args.report, BRIDGE_PROTOCOL
         )
         sandbox_slice_result = {
             'sandboxMountedAndPrefilled': True,

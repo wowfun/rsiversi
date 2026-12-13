@@ -80,11 +80,16 @@ export function openWorkspacePicker(
   const selectedLocation = (): WorkspaceLocation => location.value === "ssh"
     ? { kind: "ssh", target: target.value }
     : { kind: "local" };
-  let request = 0;
+  let pending: AbortController | undefined;
+  function beginBrowse() {
+    pending?.abort();
+    pending = new AbortController();
+    return pending.signal;
+  }
   let current: string | null = null;
   const history: string[] = [];
   function resetBrowse() {
-    request++;
+    pending?.abort();
     current = null;
     history.length = 0;
     back.hidden = true;
@@ -103,19 +108,19 @@ export function openWorkspacePicker(
 
   nativePick.addEventListener("click", async () => {
     if (!bridge?.isDesktop || nativePick.disabled || selectedLocation().kind !== "local") return;
-    const id = ++request;
+    const signal = beginBrowse();
     nativePick.disabled = true;
     status.textContent = "";
     try {
       const picked = await bridge.pickDirectory();
-      if (id !== request || !dialog.open) return;
+      if (signal.aborted || !dialog.open) return;
       if (picked !== null) {
+        resetBrowse();
         path.value = picked;
-        current = picked;
         path.focus({ preventScroll: true });
       }
     } catch (error) {
-      if (id === request && dialog.open) {
+      if (!signal.aborted && dialog.open) {
         status.textContent = error instanceof Error ? error.message : String(error);
       }
     } finally {
@@ -125,10 +130,10 @@ export function openWorkspacePicker(
 
   async function list(directory: string | null, goingBack = false) {
     if (target.required && !target.reportValidity()) return;
-    const id = ++request;
+    const signal = beginBrowse();
     try {
-      const listing = await controller.browseWorkspace(selectedLocation(), directory);
-      if (id !== request || !dialog.open) return;
+      const listing = await controller.browseWorkspace(selectedLocation(), directory, signal);
+      if (signal.aborted || !dialog.open) return;
       if (goingBack) history.pop();
       else if (current && current !== listing.path) history.push(current);
       current = path.value = listing.path;
@@ -139,16 +144,19 @@ export function openWorkspacePicker(
       directories.replaceChildren();
       for (const entry of listing.entries) {
         const open = button(entry.name);
-        open.addEventListener("click", () => void list(entry.path));
+        open.value = entry.path;
         directories.append(open);
       }
       status.textContent = listing.truncated || listing.unrepresentable ? t("workspace.partial") : "";
     } catch (error) {
-      if (id === request && dialog.open) {
+      if (!signal.aborted && dialog.open) {
         status.textContent = t("workspace.manual") + " " + (error instanceof Error ? error.message : String(error));
       }
     }
   }
+  directories.addEventListener("click", event => {
+    if (event.target instanceof HTMLButtonElement) void list(event.target.value);
+  });
   browse.addEventListener("click", () => void list(path.value || null));
   back.addEventListener("click", () => void list(history.at(-1)!, true));
   form.addEventListener("submit", async event => {
@@ -156,7 +164,7 @@ export function openWorkspacePicker(
     if (add.disabled) return;
     add.disabled = true;
     fields.disabled = true;
-    request++;
+    pending?.abort();
     try {
       const id = await controller.registerWorkspace(selectedLocation(), path.value);
       if (!dialog.open) return;
@@ -172,6 +180,7 @@ export function openWorkspacePicker(
     }
   });
   dialog.addEventListener("close", () => {
+    pending?.abort();
     dialog.remove();
     if (opener instanceof HTMLElement && root.contains(opener) && opener.checkVisibility()) {
       opener.focus();
