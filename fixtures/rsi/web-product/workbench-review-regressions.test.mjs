@@ -3410,8 +3410,18 @@ async function checkSidebarPanels(context, origin, locale) {
     assert.equal((await drawer.boundingBox()).width, 252);
     await page.setViewportSize({width:390, height:844});
     await more.click();
-    const popup = await page.locator('.rsi-panel-choices:popover-open').boundingBox();
+    const choices = page.locator('.rsi-panel-choices:popover-open');
+    const popup = await choices.boundingBox();
     assert.equal(popup.width, 288);
+    const strokes = await choices.evaluate(menu => [document.body, document.querySelector('.rsi-composer'), menu].map(el => {
+      const style = getComputedStyle(el);
+      return {
+        color:style.getPropertyValue('--rsi-elevation-stroke-color').trim(),
+        stroke:style.getPropertyValue('--rsi-elevation-stroke').trim(),
+      };
+    }));
+    assert.equal(new Set(strokes.map(s => s.color)).size, 3);
+    assert(strokes.every(s => s.stroke.endsWith(s.color)), JSON.stringify(strokes));
     const anchor = await more.boundingBox();
     assert.equal(popup.y, anchor.y + anchor.height + 4);
     await schedule.click();

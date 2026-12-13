@@ -19,7 +19,10 @@ static and semantic alias tokens, pointer-vs-keyboard focus-ring suppression via
 `5px` fading scrollbars with a mutually exclusive
 `@supports not selector(::-webkit-scrollbar)` `scrollbar-width: thin` fallback,
 hairline elevation shadows with typography delta tokens, and dual-theme Shiki
-syntax token bindings. Dark mode uses separate colors for danger labels and
+syntax token bindings. Elevation presets inherit from the workbench body.
+The composer and open navigation menu resolve them again with their own
+stroke color. Arbitrary descendants inherit the resolved elevations.
+Dark mode uses separate colors for danger labels and
 filled destructive actions. Disabled action buttons appear muted. Standard
 workbench chrome renders inline dual-weight
 (`regular` / `medium`) SVG icons without an external sprite round trip; file

@@ -162,7 +162,8 @@ body {
 }
 
 body,
-body * {
+.rsi-composer,
+.rsi-panel-choices:popover-open {
   --rsi-elevation-stroke: 0 0 0 0.5px var(--rsi-elevation-stroke-color);
   --rsi-elevation-panel: var(--rsi-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.03), 0 0 16px 0 rgba(0, 0, 0, 0.02);
   --rsi-elevation-prominent: var(--rsi-elevation-stroke), 0 3px 8px 0 rgba(0, 0, 0, 0.04), 0 0 20px 0 rgba(0, 0, 0, 0.05);
