@@ -261,7 +261,11 @@ Commit replies echo the redacted preview. Malformed mutation replies remain unkn
 
 Requests are at most 128 KiB, configuration 64 KiB / depth 32 / 4,096 values,
 catalog pages 64 leaves or profiles, catalog responses 128 KiB, other
-responses 64 KiB and grants 256 exact scopes. Each page lists the caller's
+responses 64 KiB and grants 256 exact scopes. The grant document, including its
+current revision, must fit one reply. A change
+that cannot fit returns `Busy` and leaves the previous revision intact. Every
+accepted request advances the revision once, even when membership stays the
+same. Each page lists the caller's
 allowed changes in operation order from one observation. The list is advisory.
 Preview and commit each acquire their own authority for the exact target. Local,
 Device and Agent each have two short-lived operation slots; writer waiters hold

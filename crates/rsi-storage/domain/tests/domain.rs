@@ -446,6 +446,45 @@ async fn snapshots_share_values_and_lagged_subscribers_resnapshot_without_a_gap(
 }
 
 #[tokio::test]
+async fn global_value_limit_uses_the_encoded_bytes_before_publication() {
+    let fixture = Fixture::new().await;
+    let schema = Schema::default().global::<String>().unwrap();
+    let domain = fixture.facility.open(spec(), schema.clone()).await.unwrap();
+    let global = domain.global::<String>().unwrap();
+    let (_, mut events) = domain.snapshot_and_subscribe().unwrap();
+    // Three UTF-8 bytes, the two-byte newline escape and both quotes.
+    let exact = global.set_if_fits("中\n".into(), 7).await.unwrap().unwrap();
+    events.try_recv().unwrap();
+    assert!(Arc::ptr_eq(&exact, &global.get().unwrap().unwrap()));
+    assert!(
+        global
+            .set_if_fits("中\na".into(), 7)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert!(Arc::ptr_eq(&exact, &global.get().unwrap().unwrap()));
+    domain.close().await;
+    let reopened = fixture.facility.open(spec(), schema).await.unwrap();
+    assert_eq!(
+        reopened
+            .global::<String>()
+            .unwrap()
+            .get()
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        "中\n"
+    );
+    reopened.close().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn global_null_and_multi_table_batch_are_visible_together() {
     let fixture = Fixture::new().await;
     let schema = Schema::default()

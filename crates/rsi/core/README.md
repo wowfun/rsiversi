@@ -208,7 +208,12 @@ startup check finishes, so a configured navigation owner can apply the saved
 archive membership before any reminder wakes its Session.
 
 Product-owned durable values use typed Domain declarations. Profile grants use
-schema 4 with one validated global. A Profile catalog page joins open grants
+schema 4 with one validated global. Readers and successful grant mutations share
+the published immutable document through response encoding. The writer checks
+revision and registration against the current generation, then inserts or
+removes one validated scope in order. The [global write](../../rsi-storage/domain/README.md)
+enforces the [reply limit](../configuration-api/README.md) on those same bytes
+before durable publication. A Profile catalog page joins open grants
 to sorted leaf targets under one read of the live gates. A scope already
 closed for revocation is absent even if the durable writer is still running.
 Device grants check the requested identity

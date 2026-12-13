@@ -11,6 +11,9 @@ mod validate;
 use rsi_api_protocol::HostEpoch;
 pub use validate::validate_leaf;
 
+/// Maximum encoded reply size for operations other than the paged catalog.
+pub const MAXIMUM_REPLY_BYTES: usize = 64 * 1024;
+
 /// Authenticated human identity or a native Tool's Session identity.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(
@@ -424,7 +427,7 @@ impl Operation {
             maximum_response_bytes: if matches!(self, Self::Catalog) {
                 128 * 1024
             } else {
-                64 * 1024
+                MAXIMUM_REPLY_BYTES
             },
         }
     }
@@ -513,13 +516,12 @@ impl Client {
     }
     /// Changes one explicit grant with revision CAS; never available remotely.
     pub async fn set_grant(&self, request: SetGrant) -> Reply<Grants> {
-        request.validate()?;
+        let expected = request.validate()?;
         let result = self.call(Operation::SetGrant, &request).await?;
         if let Ok(grants) = &result {
-            Grants::validate(grants).map_err(|_| ApiError::OutcomeUnknown)?;
-            if super::revision(&request.expected)?.checked_add(1)
-                != Some(super::revision(&grants.revision)?)
-                || grants.scopes.contains(&request.scope) != request.granted
+            let revision = Grants::validate(grants).map_err(|_| ApiError::OutcomeUnknown)?;
+            if expected.checked_add(1) != Some(revision)
+                || grants.scopes.binary_search(&request.scope).is_ok() != request.granted
             {
                 return Err(ApiError::OutcomeUnknown);
             }

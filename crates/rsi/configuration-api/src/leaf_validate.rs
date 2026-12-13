@@ -81,10 +81,11 @@ impl GrantScope {
     }
 }
 impl SetGrant {
-    /// Bounds a grant CAS before admission or durable work.
-    pub fn validate(&self) -> Result<()> {
-        crate::revision(&self.expected)?;
-        self.scope.validate()
+    /// Bounds a grant CAS and returns its expected revision.
+    pub fn validate(&self) -> Result<u64> {
+        let expected = crate::revision(&self.expected)?;
+        self.scope.validate()?;
+        Ok(expected)
     }
 }
 impl Commit {
@@ -99,17 +100,19 @@ impl Commit {
     }
 }
 impl Grants {
-    /// Validates exact revision and bounded, sorted, unique scope identities.
-    pub fn validate(&self) -> Result<()> {
-        crate::revision(&self.revision)?;
-        if self.scopes.len() > 256 || self.scopes.windows(2).any(|p| p[0] >= p[1]) {
+    /// Maximum distinct authority scopes in one document.
+    pub const MAXIMUM_SCOPES: usize = 256;
+
+    /// Checks the wire or stored document and returns its canonical revision.
+    pub fn validate(&self) -> Result<u64> {
+        let revision = crate::revision(&self.revision)?;
+        if self.scopes.len() > Self::MAXIMUM_SCOPES || self.scopes.windows(2).any(|p| p[0] >= p[1])
+        {
             return Err(invalid());
         }
         self.scopes.iter().try_for_each(Grant::validate)?;
-        if serde_json::to_vec(self).map_err(|_| invalid())?.len() > 64 * 1024 {
-            return Err(invalid());
-        }
-        Ok(())
+        rsi_api_protocol::measure_json(self, super::MAXIMUM_REPLY_BYTES).map_err(|_| invalid())?;
+        Ok(revision)
     }
 }
 impl Failure {

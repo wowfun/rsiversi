@@ -224,6 +224,66 @@ async fn exhausted_grant_revision_rejects_revocation_without_closing_its_scope()
 }
 
 #[tokio::test]
+async fn grants_stay_readable_across_an_oversize_mutation_and_restart() {
+    let fixture = fixture("http://127.0.0.1:1");
+    let profile = host_profile(&fixture);
+    let boot = || RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &profile);
+    let running = boot().await.unwrap();
+    let mut current = call::<Grants>(&running, CallOrigin::Local, Operation::Grants, &json!({}))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut rejected = false;
+    for i in 0..Grants::MAXIMUM_SCOPES {
+        let scope = Grant {
+            principal: Principal::Local,
+            scope: GrantScope::Profile {
+                target: Target {
+                    root: "a".repeat(64),
+                    profile: "p".repeat(255),
+                    leaf: format!("{i:03}{}", "\"".repeat(253)),
+                },
+                operation: ChangeKind::Enable,
+            },
+        };
+        let change = SetGrant {
+            expected: current.revision.clone(),
+            scope,
+            granted: true,
+        };
+        match call::<Grants>(&running, CallOrigin::Local, Operation::SetGrant, &change)
+            .await
+            .unwrap()
+        {
+            Ok(next) => current = next,
+            Err(error) => {
+                assert_eq!(error, Failure::Busy);
+                assert_eq!(current.scopes.len(), i);
+                let mut too_large = current.clone();
+                too_large.scopes.push(change.scope);
+                assert!(serde_json::to_vec(&too_large).unwrap().len() > MAXIMUM_REPLY_BYTES);
+                rejected = true;
+                break;
+            }
+        }
+    }
+    assert!(rejected);
+    assert!(running.shutdown().await.is_clean());
+    let running = boot().await.unwrap();
+    let after = call::<Grants>(&running, CallOrigin::Local, Operation::Grants, &json!({}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.revision, current.revision);
+    assert_eq!(after.scopes, current.scopes);
+    let scope = after.scopes[0].clone();
+    grant(&running, scope.clone(), true).await;
+    grant(&running, scope.clone(), false).await;
+    grant(&running, scope, false).await;
+    assert!(running.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn profile_pages_project_exact_open_scopes_in_operation_order() {
     use std::fmt::Write as _;
     let fixture = fixture("http://127.0.0.1:1");

@@ -1,4 +1,4 @@
-use super::{ApiError, Failure, Gate, GrantDocument, Manager, Principal, Reply, wire};
+use super::{ApiError, Arc, Failure, Gate, GrantDocument, Manager, Principal, Reply, wire};
 use rsi_api_protocol::CallOrigin;
 
 impl Manager {
@@ -98,7 +98,7 @@ impl Manager {
             ExecutionOperation::new(permits),
         ))
     }
-    pub(super) fn grants(&self) -> Reply<wire::Grants> {
+    pub(super) fn grants(&self) -> Reply<Arc<GrantDocument>> {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
@@ -107,58 +107,48 @@ impl Manager {
             .lock()
             .expect("Profile grants")
             .document
-            .0
             .clone()))
     }
-    pub(super) async fn set_grant(&self, change: wire::SetGrant) -> Reply<wire::Grants> {
+    pub(super) async fn set_grant(&self, change: wire::SetGrant) -> Reply<Arc<GrantDocument>> {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
-        change.validate()?;
+        let expected = change.validate()?;
         let writer = self
             .writer
             .acquire()
             .await
             .map_err(|_| ApiError::ShuttingDown)?;
-        let mut document = self
-            .state
-            .lock()
-            .expect("Profile grants")
-            .document
-            .0
-            .clone();
-        if document.revision != change.expected {
+        let current = self.state.lock().expect("Profile grants").document.clone();
+        if current.0.revision != change.expected {
             return Ok(Err(Failure::Conflict));
         }
-        if change.granted {
-            if let Principal::Device(device) = &change.scope.principal
-                && !self.administration.contains(device)?
-            {
-                return Err(ApiError::Invalid(
-                    "Profile grants require a registered device".into(),
-                ));
-            }
-            if !document.scopes.contains(&change.scope) {
-                if document.scopes.len() == 256 {
-                    return Ok(Err(Failure::Busy));
-                }
-                document.scopes.push(change.scope.clone());
-                document.scopes.sort();
-            }
-        } else {
-            document.scopes.retain(|scope| scope != &change.scope);
+        if change.granted
+            && let Principal::Device(device) = &change.scope.principal
+            && !self.administration.contains(device)?
+        {
+            return Err(ApiError::Invalid(
+                "Profile grants require a registered device".into(),
+            ));
         }
-        let revision = document
-            .revision
-            .parse::<u64>()
-            .map_err(|_| ApiError::Unavailable)?;
-        document.revision = revision
-            .checked_add(1)
-            .ok_or(ApiError::Capacity)?
-            .to_string();
-        if document.validate().is_err() {
-            return Ok(Err(Failure::Busy));
-        }
+        let revision = expected.checked_add(1).ok_or(ApiError::Capacity)?;
+        let scopes = &current.0.scopes;
+        let (before, after) = match scopes.binary_search(&change.scope) {
+            Ok(index) => (&scopes[..index], &scopes[index + 1..]),
+            Err(_) if change.granted && scopes.len() == wire::Grants::MAXIMUM_SCOPES => {
+                return Ok(Err(Failure::Busy));
+            }
+            Err(index) => scopes.split_at(index),
+        };
+        let document = wire::Grants {
+            revision: revision.to_string(),
+            scopes: before
+                .iter()
+                .chain(change.granted.then_some(&change.scope))
+                .chain(after)
+                .cloned()
+                .collect(),
+        };
         let ssh = matches!(change.scope.scope, wire::GrantScope::SshUse { .. });
         let drain = if change.granted {
             None
@@ -170,13 +160,16 @@ impl Manager {
             }
             drain
         };
-        let committed = self
+        let Some(committed) = self
             .domain
             .global::<GrantDocument>()
             .map_err(rsi_storage_domain::storage_error)?
-            .set(GrantDocument(document))
+            .set_if_fits(GrantDocument(document), wire::MAXIMUM_REPLY_BYTES)
             .await
-            .map_err(rsi_storage_domain::storage_error)?;
+            .map_err(rsi_storage_domain::storage_error)?
+        else {
+            return Ok(Err(Failure::Busy));
+        };
         {
             let mut state = self.state.lock().expect("Profile grant publication");
             state.document = committed.clone();
@@ -194,10 +187,11 @@ impl Manager {
             }
         }
         drop(writer);
+        drop(current);
         if let Some(drain) = drain {
             drain.wait().await;
         }
-        Ok(Ok(committed.0.clone()))
+        Ok(Ok(committed))
     }
 }
 

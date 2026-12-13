@@ -185,7 +185,23 @@ impl<T: Serialize + Send + Sync + 'static> Global<T> {
     /// the shared committed value for publishing an associated consumer cache.
     pub async fn set(&self, value: T) -> Result<Arc<T>> {
         let admission = self.domain.authority.admit().await?;
+        self.publish(PendingRecord::new(value)?, admission).await
+    }
+    /// Returns `None` without submitting a write when the encoded value exceeds
+    /// the caller's limit. The domain's own record and byte limits still apply.
+    pub async fn set_if_fits(&self, value: T, maximum_bytes: usize) -> Result<Option<Arc<T>>> {
+        let admission = self.domain.authority.admit().await?;
         let pending = PendingRecord::new(value)?;
+        if pending.record.encoded_len > maximum_bytes {
+            return Ok(None);
+        }
+        self.publish(pending, admission).await.map(Some)
+    }
+    async fn publish(
+        &self,
+        pending: PendingRecord,
+        admission: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<Arc<T>> {
         let shared = pending.record.get()?;
         self.domain
             .authority

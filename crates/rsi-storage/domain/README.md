@@ -13,7 +13,11 @@ The backend owns the stored bytes. A pending write keeps its
 encoding until the backend accepts it.
 Reads perform no I/O and check retained generation health. Global set returns
 the shared committed value so a consumer can publish its accompanying cache
-without copying the business document. Retaining a table snapshot across writes
+without copying the business document. A consumer with its own compact JSON
+limit can use `Global::set_if_fits`. It compares the pending value's actual byte
+length after the single encoding. An oversize result returns `None` without
+submission, an event or a write. The domain's aggregate limit still applies.
+Retaining a table snapshot across writes
 requires copying that table's key map on its next mutation; values remain shared.
 Table iteration borrows keys and values from that stable snapshot. An individual
 get shares the record independently of the snapshot's lifetime.
