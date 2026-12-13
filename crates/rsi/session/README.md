@@ -463,6 +463,9 @@ their expression and zone. The observer encodes no JSON for comparison and
 keeps no prompts from completed pages.
 Cursor ownership and bounds belong to the
 [Session protocol](../session-protocol/README.md).
+The Host owner's [Schedule command](../../rsi-agent/schedule/README.md) uses
+ordinary durable command admission and receipts. Schedule owns live changes
+through its command publication observer. Session has no timer side effects.
 The service moves Store-validated Header/activity rows through visibility filtering
 without reconstructing summaries, revalidating Store ordering or querying their
 metadata again. Caller and protection leases remain live through publication.

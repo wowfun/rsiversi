@@ -488,6 +488,154 @@ async fn observing_schedule_pages_preserves_every_public_continuation() {
     provider.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn operator_schedules_without_a_turn_and_resumes_one_overdue_occurrence_after_restart() {
+    use rsi_agent_session_protocol::{
+        CommandArguments, ContributionId, DomainRequestId, SessionCommandInvocation,
+    };
+    use serde_json::json;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<serde_json::Value>| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert!(body["messages"].to_string().contains("Revised work"));
+                response(None)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = fixture(&format!("http://{}", listener.local_addr().unwrap()));
+    let provider = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let clock = ManualClock::new();
+    select_clock_profile(&fixture);
+    let boot = || {
+        RunningRsi::boot(
+            composition_with_clock(&fixture, clock.clone()),
+            &fixture.profile,
+        )
+    };
+    let running = boot().await.unwrap();
+    let session = SessionId::new("owner-reminders").unwrap();
+    let handle = create(&running, &fixture, session.as_str()).await;
+    let command = |name: &str, expected_revision, value| SessionCommandInvocation {
+        command: ContributionId::new(rsi_agent_schedule::SCHEDULE_CHANGE).unwrap(),
+        request_id: DomainRequestId::new(name).unwrap(),
+        expected_revision,
+        arguments: CommandArguments::new(value).unwrap(),
+    };
+    let args = json!({"action":"create","prompt":"Original work","rule":{"kind":"every","interval_ms":60000}});
+    let revision = handle.commands().await.unwrap().revision();
+    assert!(
+        handle
+            .execute_command(command("unpublished", revision, args.clone()))
+            .await
+            .is_err()
+    );
+    let durable = handle.prepare_application_commands(Some(0)).await.unwrap();
+    let create = command("new-task", durable, args);
+    let first = handle.execute_command(create.clone()).await.unwrap();
+    assert_eq!(first, handle.execute_command(create).await.unwrap());
+    let initial = state(&handle).await;
+    assert_eq!(initial.reminders.len(), 1);
+    let rule = &initial.reminders[0];
+    assert_eq!(rule.id.as_str(), "new-task");
+    assert_eq!(rule.due_ms, 1_060_000);
+    let edit = command(
+        "edit",
+        first.revision(),
+        json!({
+            "action":"edit","expected":rule,"prompt":"Revised work","active":false
+        }),
+    );
+    let receipt = handle.execute_command(edit.clone()).await.unwrap();
+    let stale = command(
+        "stale",
+        receipt.revision(),
+        json!({
+            "action":"edit","expected":rule,"prompt":"Stale work"
+        }),
+    );
+    assert!(
+        handle
+            .execute_command(stale)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("reminder changed")
+    );
+    let paused = state(&handle).await;
+    assert_eq!(paused.reminders[0].prompt, "Revised work");
+    assert!(!paused.reminders[0].active);
+    assert_eq!(paused.reminders[0].due_ms, rule.due_ms);
+    assert_eq!(paused.allocated_rounds, 0);
+    drop(handle);
+    assert!(running.shutdown().await.is_clean());
+
+    clock.advance(180_000);
+    let restarted = boot().await.unwrap();
+    let handle = restarted
+        .session_service()
+        .unwrap()
+        .attach(&session)
+        .await
+        .unwrap();
+    assert_eq!(receipt, handle.execute_command(edit).await.unwrap());
+    assert_eq!(state(&handle).await, paused);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let resume = command(
+        "enable",
+        receipt.revision(),
+        json!({
+            "action":"edit","expected":paused.reminders[0],"active":true
+        }),
+    );
+    handle.execute_command(resume).await.unwrap();
+    let after = settled(&handle, 1).await;
+    assert_eq!(after.reservation.unwrap().occurrence_ms, 1_180_000);
+    assert_eq!(after.reminders[0].due_ms, 1_240_000);
+
+    let plan = handle
+        .execute_command(SessionCommandInvocation {
+            command: ContributionId::new("rsi.plan-policy.command").unwrap(),
+            request_id: DomainRequestId::new("plan").unwrap(),
+            expected_revision: handle.commands().await.unwrap().revision(),
+            arguments: CommandArguments::new("".into()).unwrap(),
+        })
+        .await
+        .unwrap();
+    let pause = handle
+        .execute_command(command(
+            "pause-in-plan",
+            plan.revision(),
+            json!({"action":"edit","expected":after.reminders[0],"active":false}),
+        ))
+        .await
+        .unwrap();
+    let paused = state(&handle).await;
+    assert!(!paused.reminders[0].active);
+    let denied = command(
+        "resume-in-plan",
+        pause.revision(),
+        json!({"action":"edit","expected":paused.reminders[0],"active":true}),
+    );
+    assert!(
+        handle
+            .execute_command(denied)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("plan mode")
+    );
+    assert_eq!(state(&handle).await, paused);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    drop(handle);
+    assert!(restarted.shutdown().await.is_clean());
+    provider.abort();
+}
+
 fn disable_navigation(profile: &std::path::Path) {
     use std::io::Write as _;
     std::fs::OpenOptions::new()
@@ -822,8 +970,12 @@ impl rsi_agent_schedule::ScheduleController for GatedController {
     ) {
         self.service.hold_delivery(session, task);
     }
-    async fn refresh_pending(&self, session: &SessionId) {
-        self.service.refresh_pending(session).await
+    async fn refresh_pending(
+        &self,
+        session: &SessionId,
+        activate: Option<rsi_agent_session_protocol::DomainRevision>,
+    ) {
+        self.service.refresh_pending(session, activate).await
     }
 
     fn epoch(&self) -> rsi_agent_schedule::ScheduleEpoch {

@@ -14,6 +14,27 @@ existing Turn identity.
 `SCHEDULE_CODEC_VERSION` owns the exact codec shared by domain registration and
 workflow continuation admission.
 
+The Host owner can schedule work in a retained root Session through the
+ordinary `rsi.schedule.change` Session command. It accepts one of two actions.
+
+- `create` takes a prompt and rule. The command request ID identifies the reminder.
+- `edit` takes the exact observed reminder in `expected` and a patch to
+  `prompt`, `rule` or `active`. The command refuses stale edits, including
+  changes to delivery state since the observation. Each patch affects only
+  that reminder. Editing text or toggling a reminder keeps the existing UTC
+  anchor and deadline. An explicit replacement rule starts a new cadence
+  at the controller's current clock reading.
+
+Independent conversations, including independent history forks, can host
+their own reminders. Drafts and delegated children cannot. In Plan mode the
+command only accepts a pause, which affects future occurrences. A consumed one-shot cannot be restarted by an edit. No change replenishes
+the lifetime allowance, discards the last delivery's rate limit or changes an
+already accepted occurrence. The scheduler evaluates the current rule on its
+next admission, including after an overdue paused reminder is resumed. The
+ordinary Session command receipt owns retries. A command publication observer
+notifies the captured controller after durable acceptance. Rejection and
+unknown persistence never activate work. Saving does not submit a Turn.
+
 An operator can delete a retained reminder directly. Deletion removes its future
 occurrences. Any accepted input keeps its exact identity, prompt, lifetime charge
 and settlement, including across Host restart. The confirming client identifies

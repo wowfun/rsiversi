@@ -13,6 +13,8 @@ pub const SCHEDULE_CODEC_VERSION: u32 = 3;
 pub const SCHEDULE_RESERVE: &str = "rsi.schedule.reserve";
 /// Internal terminal settlement command.
 pub const SCHEDULE_SETTLE: &str = "rsi.schedule.settle";
+/// Owner command to create or edit one reminder in a retained root Session.
+pub const SCHEDULE_CHANGE: &str = "rsi.schedule.change";
 /// Operator command to remove one reminder while preserving admitted work.
 pub const SCHEDULE_DELETE: &str = "rsi.schedule.delete";
 /// Operator command to queue one execution without changing the rule.

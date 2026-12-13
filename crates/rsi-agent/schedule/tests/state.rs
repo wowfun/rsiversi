@@ -479,3 +479,83 @@ fn backward_clock_change_crossing_midnight_keeps_the_elapsed_local_date() {
     );
     assert_eq!(state.reminders[0].due_ms, utc("2010-03-05T17:30Z"));
 }
+
+#[test]
+fn editing_a_reminder_preserves_the_admitted_input_and_other_rules() {
+    let mut state = ScheduleState::default();
+    for key in ["first", "other"] {
+        state
+            .create(
+                id(key),
+                key.into(),
+                ScheduleRule::Every {
+                    interval_ms: 60_000,
+                },
+                1,
+            )
+            .unwrap();
+    }
+    let before_delivery = state.reminders[0].clone();
+    let input = state.reserve(60_001).unwrap();
+    let admitted = state.clone();
+    assert!(
+        state
+            .edit(&before_delivery, Some("replace".into()), None, None, 60_002)
+            .is_err()
+    );
+    assert!(
+        state
+            .edit(
+                &admitted.reminders[0],
+                Some("replace".into()),
+                Some(ScheduleRule::At { at_ms: 2 }),
+                None,
+                60_002
+            )
+            .is_err()
+    );
+    assert_eq!(state, admitted);
+
+    state
+        .edit(
+            &admitted.reminders[0],
+            Some("New prompt".into()),
+            None,
+            Some(false),
+            60_003,
+        )
+        .unwrap();
+    assert_eq!(state.reservation, admitted.reservation);
+    assert_eq!(state.reminders[1], admitted.reminders[1]);
+    assert_eq!(state.reminders[0].due_ms, admitted.reminders[0].due_ms);
+    assert_eq!(
+        state.reminders[0].anchor_ms,
+        admitted.reminders[0].anchor_ms
+    );
+    assert!(!state.reminders[0].active);
+    state.validate().unwrap();
+    state.settle(&input.message_id).unwrap();
+
+    let paused = state.reminders[0].clone();
+    state
+        .edit(
+            &paused,
+            None,
+            Some(ScheduleRule::After { delay_ms: 10 }),
+            Some(true),
+            60_004,
+        )
+        .unwrap();
+    assert_eq!(state.reminders[0].id, paused.id);
+    assert_eq!(state.reminders[0].due_ms, 60_014);
+    assert_eq!(state.reminders[0].last_delivery, paused.last_delivery);
+    assert_eq!(state.allocated_rounds, 1);
+    state.delete(&id("other")).unwrap();
+    assert_eq!(state.next_due(), Some(120_001));
+    let delivered = state.reserve(120_001).unwrap();
+    state.settle(&delivered.message_id).unwrap();
+    let ended = state.reminders[0].clone();
+    assert!(state.edit(&ended, None, None, Some(true), 120_002).is_err());
+    assert_eq!(state.next_due(), None);
+    state.validate().unwrap();
+}

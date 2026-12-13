@@ -74,21 +74,39 @@ struct Command {
 enum ScheduleCommand {
     Reserve,
     Settle,
+    Change,
     Delete,
     Run,
 }
 #[derive(Debug)]
-struct TrackDelivery {
-    host: Arc<dyn ScheduleController>,
-    id: DomainRequestId,
+enum OperatorPublication {
+    Delivery {
+        host: Arc<dyn ScheduleController>,
+        id: DomainRequestId,
+    },
+    Timer {
+        host: Arc<dyn ScheduleController>,
+        activate: bool,
+    },
 }
 #[async_trait]
-impl rsi_agent_composition_protocol::PublicationObserver for TrackDelivery {
+impl rsi_agent_composition_protocol::PublicationObserver for OperatorPublication {
     async fn committed(
         &self,
         receipt: &rsi_agent_composition_protocol::PublicationReceipt<'_>,
     ) -> ContributionResult<()> {
-        self.host.hold_delivery(receipt.session_id, &self.id);
+        match self {
+            Self::Delivery { host, id } => host.hold_delivery(receipt.session_id, id),
+            Self::Timer { host, activate } => {
+                let revision = activate.then(|| {
+                    let (_, commit) = receipt
+                        .domain_commit
+                        .expect("Schedule commands update the Schedule domain");
+                    commit.updates()[0].revision()
+                });
+                host.refresh_pending(receipt.session_id, revision).await;
+            }
+        }
         Ok(())
     }
     async fn rejected(&self) -> ContributionResult<()> {
@@ -121,7 +139,7 @@ impl SessionCommand for Command {
         }
         let (view, mut state) = self.plugin.current(&context.domains)?;
         let mut inputs = Vec::new();
-        let mut publications = Vec::new();
+        let mut publication = None;
         match self.kind {
             ScheduleCommand::Reserve => {
                 let args = ReserveSchedule::deserialize(arguments.value()).map_err(invalid)?;
@@ -138,9 +156,22 @@ impl SessionCommand for Command {
                 let args = SettleSchedule::deserialize(arguments.value()).map_err(invalid)?;
                 state.settle(&args.message_id).map_err(invalid)?;
             }
+            ScheduleCommand::Change => {
+                let change = OperatorChange::deserialize(arguments.value()).map_err(invalid)?;
+                let activate =
+                    change.apply(context, &mut state, self.plugin.host.clock().now_ms())?;
+                publication = Some(OperatorPublication::Timer {
+                    host: self.plugin.host.clone(),
+                    activate,
+                });
+            }
             ScheduleCommand::Delete => {
                 let args = OperatorDelete::deserialize(arguments.value()).map_err(invalid)?;
                 let removed = state.delete(&args.id).map_err(invalid)?;
+                publication = Some(OperatorPublication::Timer {
+                    host: self.plugin.host.clone(),
+                    activate: false,
+                });
                 if args.notify {
                     let title = removed.prompt.trim().lines().next().unwrap_or_default();
                     let text = format!(
@@ -195,12 +226,10 @@ impl SessionCommand for Command {
                     content: vec![rsi_agent_session_protocol::AgentMessageContent::Text { text }],
                     attribution: None,
                 });
-                publications.push(rsi_agent_composition_protocol::Publication::new(Arc::new(
-                    TrackDelivery {
-                        host: self.plugin.host.clone(),
-                        id: args.id,
-                    },
-                )));
+                publication = Some(OperatorPublication::Delivery {
+                    host: self.plugin.host.clone(),
+                    id: args.id,
+                });
             }
         }
         Ok(rsi_agent_composition_protocol::SessionCommandOutput {
@@ -211,7 +240,10 @@ impl SessionCommand for Command {
                     .map_err(invalid)?,
             ],
             inputs,
-            publications,
+            publications: publication
+                .into_iter()
+                .map(|action| rsi_agent_composition_protocol::Publication::new(Arc::new(action)))
+                .collect(),
             start_draft: false,
         })
     }
@@ -254,6 +286,55 @@ struct Resume {
 #[serde(deny_unknown_fields)]
 struct Delete {
     id: DomainRequestId,
+}
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum OperatorChange {
+    Create {
+        prompt: String,
+        rule: ScheduleRule,
+    },
+    Edit {
+        expected: crate::Reminder,
+        prompt: Option<String>,
+        rule: Option<ScheduleRule>,
+        active: Option<bool>,
+    },
+}
+impl OperatorChange {
+    fn apply(
+        self,
+        context: &SessionCommandContext,
+        state: &mut ScheduleState,
+        now: u64,
+    ) -> ContributionResult<bool> {
+        if context.header.execution_owner().is_some() {
+            return Err(invalid("Choose an independent Session for this reminder"));
+        }
+        match self {
+            Self::Create { prompt, rule } => {
+                editable_policy(&context.domains).map_err(invalid)?;
+                state
+                    .create(context.request_id.clone(), prompt, rule, now)
+                    .map_err(invalid)?;
+                Ok(true)
+            }
+            Self::Edit {
+                expected,
+                prompt,
+                rule,
+                active,
+            } => {
+                if prompt.is_some() || rule.is_some() || active != Some(false) {
+                    editable_policy(&context.domains).map_err(invalid)?;
+                }
+                state
+                    .edit(&expected, prompt, rule, active, now)
+                    .map_err(invalid)?;
+                Ok(active == Some(true))
+            }
+        }
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -316,7 +397,7 @@ impl ToolExecutor for ScheduleTool {
                 json!({"state": state, "armed": self.plugin.host.armed(caller.session_id()), "failure": self.plugin.host.failure(caller.session_id())}),
             );
         };
-        mutation_policy_guard(&domains)?;
+        editable_policy(&domains).map_err(tool_error)?;
         if !initial_human_root(self.turns.as_ref(), &caller)
             .await
             .map_err(tool_error)?
@@ -499,6 +580,11 @@ impl PluginFactory for ScheduleFactory {
                 ScheduleCommand::Reserve,
             ),
             (SCHEDULE_SETTLE, "schedule-settle", ScheduleCommand::Settle),
+            (
+                crate::SCHEDULE_CHANGE,
+                "schedule-change",
+                ScheduleCommand::Change,
+            ),
             (crate::SCHEDULE_RUN, "schedule-run", ScheduleCommand::Run),
             (
                 crate::SCHEDULE_DELETE,
@@ -510,12 +596,13 @@ impl PluginFactory for ScheduleFactory {
             let descriptor = SessionCommandDescriptor::new(
                 id.clone(),
                 name,
-                if matches!(kind, ScheduleCommand::Run) {
-                    "Run a retained scheduled reminder now"
-                } else if matches!(kind, ScheduleCommand::Delete) {
-                    "Delete a scheduled reminder"
-                } else {
-                    "Internal Schedule transition"
+                match kind {
+                    ScheduleCommand::Change => "Create or edit a scheduled reminder",
+                    ScheduleCommand::Run => "Run a retained scheduled reminder now",
+                    ScheduleCommand::Delete => "Delete a scheduled reminder",
+                    ScheduleCommand::Reserve | ScheduleCommand::Settle => {
+                        "Internal Schedule transition"
+                    }
                 },
                 false,
                 None,
@@ -533,7 +620,7 @@ impl PluginFactory for ScheduleFactory {
                     command.continuation_only(ContinuationCommand::RecoverableReserve)
                 }
                 ScheduleCommand::Settle => command.continuation_only(ContinuationCommand::Settle),
-                ScheduleCommand::Delete | ScheduleCommand::Run => command,
+                ScheduleCommand::Change | ScheduleCommand::Delete | ScheduleCommand::Run => command,
             };
             leases.push(
                 registrar
@@ -623,18 +710,20 @@ fn tool_definitions() -> [(
     ]
 }
 
-fn mutation_policy_guard(
-    domains: &[DomainStateView],
-) -> rsi_tools_protocol::Result<rsi_agent_turn_protocol::DomainReadGuard> {
+fn editable_policy(domains: &[DomainStateView]) -> Result<&DomainStateView, &'static str> {
     let policy = domains
         .iter()
         .find(|view| view.snapshot.identity().id() == "rsi.plan-policy")
-        .ok_or_else(|| tool_error("Schedule requires plan-policy state"))?;
+        .ok_or("Schedule requires plan-policy state")?;
     if policy.snapshot.state().value() == true {
-        return Err(tool_error(
-            "Schedule mutations are unavailable in plan mode",
-        ));
+        return Err("Schedule mutations are unavailable in plan mode");
     }
+    Ok(policy)
+}
+fn mutation_policy_guard(
+    domains: &[DomainStateView],
+) -> rsi_tools_protocol::Result<rsi_agent_turn_protocol::DomainReadGuard> {
+    let policy = editable_policy(domains).map_err(tool_error)?;
     Ok(rsi_agent_turn_protocol::DomainReadGuard {
         domain: policy.snapshot.identity().clone(),
         revision: policy.revision,

@@ -27,6 +27,20 @@ pub enum ScheduleRule {
     Cron(Box<crate::CronSchedule>),
 }
 
+impl ScheduleRule {
+    fn resolve(self, now_ms: u64) -> Result<(u64, Recurrence), String> {
+        Ok(match self {
+            ScheduleRule::After { delay_ms } if delay_ms > 0 =>
+                (now_ms.checked_add(delay_ms).ok_or("Schedule time overflow")?, Recurrence::Once),
+            ScheduleRule::At { at_ms } if at_ms > now_ms => (at_ms, Recurrence::Once),
+            ScheduleRule::Every { interval_ms } if interval_ms >= MIN_INTERVAL_MS =>
+                (now_ms.checked_add(interval_ms).ok_or("Schedule time overflow")?, Recurrence::Every { interval_ms }),
+            ScheduleRule::Cron(cron) => (cron.next_after(now_ms).ok_or("cron has no future occurrence")?, Recurrence::Cron(cron)),
+            _ => return Err("Schedule requires a future instant, positive delay or interval of at least one minute".into()),
+        })
+    }
+}
+
 /// Recurrence retained after the first UTC deadline has been resolved.
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -222,15 +236,7 @@ impl ScheduleState {
         {
             return Err("Schedule allowance, reminder capacity or identity is unavailable".into());
         }
-        let (due_ms, recurrence) = match rule {
-            ScheduleRule::After { delay_ms } if delay_ms > 0 =>
-                (now_ms.checked_add(delay_ms).ok_or("Schedule time overflow")?, Recurrence::Once),
-            ScheduleRule::At { at_ms } if at_ms > now_ms => (at_ms, Recurrence::Once),
-            ScheduleRule::Every { interval_ms } if interval_ms >= MIN_INTERVAL_MS =>
-                (now_ms.checked_add(interval_ms).ok_or("Schedule time overflow")?, Recurrence::Every { interval_ms }),
-            ScheduleRule::Cron(cron) => (cron.next_after(now_ms).ok_or("cron has no future occurrence")?, Recurrence::Cron(cron)),
-            _ => return Err("Schedule requires a future instant, positive delay or interval of at least one minute".into()),
-        };
+        let (due_ms, recurrence) = rule.resolve(now_ms)?;
         self.reminders.push(Reminder {
             id,
             prompt: text,
@@ -241,6 +247,48 @@ impl ScheduleState {
             consumed: false,
             last_delivery: None,
         });
+        Ok(())
+    }
+    /// Applies the operator's patch to precisely the observed reminder. Already
+    /// admitted input and the delivery floor are independent of the next cadence.
+    ///
+    /// # Errors
+    /// Rejects stale or ended reminders, invalid intent and depleted allowance.
+    pub fn edit(
+        &mut self,
+        expected: &Reminder,
+        text: Option<String>,
+        rule: Option<ScheduleRule>,
+        active: Option<bool>,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        if expected.consumed || (self.exhausted() && active.unwrap_or(expected.active)) {
+            return Err("The reminder has ended or its Session allowance is spent".into());
+        }
+        let current = self
+            .reminders
+            .iter_mut()
+            .find(|r| *r == expected)
+            .ok_or("The reminder changed. Review the current reminder before saving")?;
+        if let Some(text) = &text {
+            prompt(text)?;
+        }
+        if let Some(rule) = rule {
+            let (due_ms, recurrence) = rule.resolve(now_ms)?;
+            current.anchor_ms = due_ms;
+            current.due_ms = due_ms;
+            current.recurrence = recurrence;
+        } else if text.as_ref().is_none_or(|s| s == &current.prompt)
+            && active.is_none_or(|value| value == current.active)
+        {
+            return Err("No reminder changes".into());
+        }
+        if let Some(text) = text {
+            current.prompt = text;
+        }
+        if let Some(active) = active {
+            current.active = active;
+        }
         Ok(())
     }
     /// Selects exactly the retained reminders to resume; no budget reset.

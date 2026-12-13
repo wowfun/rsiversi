@@ -80,7 +80,12 @@ struct Inner {
 #[derive(Debug, Default)]
 struct Calendar {
     pending: BTreeMap<SessionId, u64>,
-    running: BTreeMap<SessionId, Arc<Live>>,
+    running: BTreeMap<SessionId, Running>,
+}
+#[derive(Debug)]
+struct Running {
+    live: Arc<Live>,
+    edited: bool,
 }
 #[derive(Debug)]
 struct Live {
@@ -153,7 +158,7 @@ impl ScheduleService {
             self.inner.stop.cancel();
             let mut calendar = self.inner.calendar.lock().unwrap();
             calendar.pending.clear();
-            for live in calendar.running.values() {
+            for Running { live, .. } in calendar.running.values() {
                 live.lease.revoke();
                 live.stop.cancel();
             }
@@ -498,23 +503,35 @@ impl ScheduleController for ScheduleService {
             }
         });
     }
-    async fn refresh_pending(&self, session: &SessionId) {
+    async fn refresh_pending(
+        &self,
+        session: &SessionId,
+        activate: Option<rsi_agent_session_protocol::DomainRevision>,
+    ) {
         let gate = self.session_gate(session);
         let _session = gate.lock().await;
-        if self
-            .inner
-            .calendar
-            .lock()
-            .unwrap()
-            .pending
-            .contains_key(session)
-        {
-            match retry_contention(|| self.snapshot(session)).await {
-                Ok((_, state, _)) => {
-                    self.schedule(session, &state);
-                }
-                Err(error) => self.record_failure(session, &display(error)),
+        let pending = {
+            let mut calendar = self.inner.calendar.lock().unwrap();
+            if let Some(running) = calendar.running.get_mut(session) {
+                running.edited = true;
+                return;
             }
+            calendar.pending.contains_key(session)
+        };
+        if !pending && activate.is_none() {
+            return;
+        }
+        let (view, state, _) = match retry_contention(|| self.snapshot(session)).await {
+            Ok(snapshot) => snapshot,
+            Err(error) => return self.record_failure(session, &display(error)),
+        };
+        if !pending && activate != Some(view.revision) {
+            return;
+        }
+        let _gate = self.inner.gate.lock().unwrap();
+        if !self.inner.stop.is_cancelled() {
+            self.inner.failures.lock().unwrap().remove(session);
+            self.schedule(session, &state);
         }
     }
 
@@ -530,7 +547,7 @@ impl ScheduleController for ScheduleService {
             || calendar
                 .running
                 .get(session)
-                .is_some_and(|live| live.lease.is_armed())
+                .is_some_and(|running| running.live.lease.is_armed())
     }
     fn failure(&self, session: &SessionId) -> Option<String> {
         self.inner.failures.lock().unwrap().get(session).cloned()
@@ -548,7 +565,10 @@ impl ScheduleController for ScheduleService {
         let live = {
             let mut calendar = self.inner.calendar.lock().unwrap();
             calendar.pending.remove(session);
-            let live = calendar.running.get(session).cloned();
+            let live = calendar
+                .running
+                .get(session)
+                .map(|running| running.live.clone());
             if let Some(live) = &live {
                 live.lease.revoke();
                 live.stop.cancel();
@@ -773,7 +793,13 @@ impl ScheduleService {
         {
             let mut calendar = self.inner.calendar.lock().unwrap();
             calendar.pending.remove(session);
-            calendar.running.insert(session.clone(), live.clone());
+            calendar.running.insert(
+                session.clone(),
+                Running {
+                    live: live.clone(),
+                    edited: false,
+                },
+            );
         }
         let service = self.clone();
         let context = context.clone();
@@ -793,8 +819,10 @@ impl ScheduleService {
             };
             let session = live.lease.session_id();
             let mut calendar = service.inner.calendar.lock().unwrap();
-            calendar.running.remove(session);
-            match result.and_then(|next| cleanup.map(|()| next)) {
+            let running = calendar.running.remove(session).expect("driver owns its calendar entry");
+            // A change can commit between the final snapshot and this handoff.
+            // Reuse the dispatcher to read the current deadline after release.
+            match result.and_then(|next| cleanup.map(|()| if running.edited { Some(0) } else { next })) {
                 Ok(Some(at)) if !live.stop.is_cancelled() => {
                     calendar.pending.insert(session.clone(), at);
                 }

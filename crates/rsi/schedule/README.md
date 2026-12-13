@@ -32,6 +32,14 @@ enabled occurrence or outstanding reservation. Observation and UI attachment
 are read-only. Restoring a reminder keeps its original UTC anchor, identity and
 lifetime allowance. UI detach does not stop an embedded Host's drivers.
 
+Operator changes reconcile the timer under the per-Session gate after command
+publication. Only a committed creation or explicit resume can arm a
+disarmed Session, and only at its matching domain revision. Other edits and
+deletion refresh an existing timer. When the
+driver already owns the Session, changes coalesce into a single wake after the
+driver finishes. The wake reads current intent and never displaces a live
+delivery. The ordinary retry and shutdown rules still apply.
+
 The first delivery decision uses the exact Schedule snapshot admitted by the
 continuation lease. After a reserve, settlement or wait for an idle Session the
 driver reads the committed state again. Each delivery attempt prepares the Session once and uses the Store's current

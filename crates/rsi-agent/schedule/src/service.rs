@@ -63,9 +63,13 @@ pub trait ScheduleController: fmt::Debug + Send + Sync + 'static {
     ) -> Result<(), String>;
     /// Tracks an acknowledged follow-up through the target Session's idle boundary.
     fn hold_delivery(&self, session: &SessionId, task: &DomainRequestId);
-    /// Recomputes an existing future timer after an operator edit. An accepted
-    /// delivery keeps its owner; this does not arm a disarmed Session.
-    async fn refresh_pending(&self, session: &SessionId);
+    /// Reconciles a committed operator change. Only an explicit creation or
+    /// resume supplies an activation revision for a previously disarmed Session.
+    async fn refresh_pending(
+        &self,
+        session: &SessionId,
+        activate: Option<rsi_agent_session_protocol::DomainRevision>,
+    );
     /// Revokes and joins the previous owner before a validated human mutation is committed.
     /// A failed mutation leaves retained intent disarmed for explicit reconciliation.
     async fn disarm_for_mutation(

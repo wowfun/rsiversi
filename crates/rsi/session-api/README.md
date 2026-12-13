@@ -15,6 +15,10 @@ Opening a background job starts a `background-job-output` subscription for its
 attached Session and originating Tool invocation. Its bounded initial sample,
 subsequent changes and cancellation follow the [Session contract](../session-protocol/README.md).
 
+The Host owner can author reminders through `execute-command` using the
+[Schedule command](../../rsi-agent/schedule/README.md) and the ordinary
+command predecessor.
+
 The caller can run or delete a scheduled task through the
 `run-scheduled-task` and `delete-scheduled-task` mutations. Run queues one explicit follow-up in the
 linked Session. Delete removes the reminder. Both use the Session protection
