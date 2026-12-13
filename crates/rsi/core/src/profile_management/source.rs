@@ -96,9 +96,13 @@ impl Source {
             let after = request.after.as_deref().unwrap_or_default();
             let mut rows = vec![];
             leaves(snapshot.nodes(), true, after, &mut rows);
+            let more = rows.len() > wire::Catalog::LIMIT;
+            if more {
+                rows.select_nth_unstable_by_key(wire::Catalog::LIMIT, |(node, _)| node.id());
+                rows.truncate(wire::Catalog::LIMIT);
+            }
             rows.sort_unstable_by_key(|(node, _)| node.id());
-            if rows.len() > 64 {
-                rows.truncate(64);
+            if more {
                 result.next = rows.last().map(|(node, _)| node.id().into());
             }
             result.leaves = rows
@@ -116,17 +120,19 @@ impl Source {
                 })
                 .collect();
         } else {
+            let after = request.after.as_deref().unwrap_or_default();
             result.profiles = self
                 .catalog
                 .list_hosts()
                 .map_err(|_| Failure::Source)?
                 .into_iter()
                 .filter(|row| matches!(row.source, crate::ProfileSource::User))
+                .filter(|row| row.id.as_str() > after)
+                .take(wire::Catalog::LIMIT + 1)
                 .map(|row| row.id.as_str().to_owned())
-                .filter(|id| request.after.as_ref().is_none_or(|after| id > after))
                 .collect();
-            if result.profiles.len() > 64 {
-                result.profiles.truncate(64);
+            if result.profiles.len() > wire::Catalog::LIMIT {
+                result.profiles.truncate(wire::Catalog::LIMIT);
                 result.next = result.profiles.last().cloned();
             }
         }
@@ -216,21 +222,25 @@ impl Manager {
         request.validate()?;
         let source = self.source.clone();
         let epoch = self.epoch.clone();
-        let selected = principal.clone();
-        let query = request.clone();
-        let result = self
+        let (result, request) = self
             .context
             .runtime()
             .execution()
-            .prepare(move || source.catalog(selected, epoch, &query))
+            .prepare(move || (source.catalog(principal, epoch, &request), request))
             .await
             .map_err(|_| ApiError::Unavailable)?;
         let mut result = match result {
             Ok(value) => value,
             Err(error) => return Ok(Err(error)),
         };
-        for leaf in &mut result.leaves {
-            leaf.allowed = self.allowed(&principal, &leaf.target)?;
+        if !result.leaves.is_empty() {
+            self.domain
+                .ensure_available()
+                .map_err(rsi_storage_domain::storage_error)?;
+            self.state
+                .lock()
+                .expect("Profile grant observation")
+                .fill_allowed(&mut result);
         }
         result.validate(&request, &self.epoch)?;
         Ok(Ok(result))

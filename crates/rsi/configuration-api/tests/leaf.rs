@@ -269,7 +269,7 @@ fn a_full_page_of_escaped_leaf_identifiers_fits_the_catalog_reply() {
 }
 
 #[test]
-fn prepared_preview_and_catalog_reject_identity_confusion_without_rejecting_byte_limited_pages() {
+fn prepared_preview_checks_identity_before_commit() {
     let epoch = HostEpoch::generate().unwrap();
     let mut preview = Preview {
         host_epoch: epoch.clone(),
@@ -314,6 +314,11 @@ fn prepared_preview_and_catalog_reject_identity_confusion_without_rejecting_byte
         .validate(&epoch)
         .is_err()
     );
+}
+
+#[test]
+fn profiles_and_leaves_require_ordered_progress_from_the_requested_cursor() {
+    let epoch = HostEpoch::generate().unwrap();
     let leaf = Leaf {
         target: target(),
         plugin: "fixture.plugin".into(),
@@ -335,11 +340,44 @@ fn prepared_preview_and_catalog_reject_identity_confusion_without_rejecting_byte
         after: None,
     };
     page.validate(&query, &epoch).unwrap();
+    let mut continuation = CatalogRequest {
+        after: page.next.clone(),
+        ..query.clone()
+    };
+    assert!(page.validate(&continuation, &epoch).is_err());
+    continuation.after = Some("earlier".into());
+    page.validate(&continuation, &epoch).unwrap();
+    let profiles = Catalog {
+        profiles: vec!["alpha".into(), "beta".into()],
+        leaves: vec![],
+        next: Some("beta".into()),
+        ..page.clone()
+    };
+    profiles
+        .validate(&CatalogRequest::default(), &epoch)
+        .unwrap();
+    let repeated = CatalogRequest {
+        after: Some("alpha".into()),
+        ..CatalogRequest::default()
+    };
+    assert!(profiles.validate(&repeated, &epoch).is_err());
+    assert!(
+        Catalog {
+            profiles: vec![],
+            ..profiles
+        }
+        .validate(&CatalogRequest::default(), &epoch)
+        .is_err()
+    );
     page.leaves.push(leaf);
     assert!(page.validate(&query, &epoch).is_err());
     page.leaves.truncate(1);
     page.next = Some("different".into());
     assert!(page.validate(&query, &epoch).is_err());
+}
+
+#[test]
+fn grants_reject_noncanonical_revisions_and_duplicate_scopes() {
     let grant = Grant {
         principal: Principal::Local,
         scope: rsi_configuration_api::leaf::GrantScope::Profile {

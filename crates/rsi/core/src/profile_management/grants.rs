@@ -1,4 +1,4 @@
-use super::{ApiError, Failure, Gate, Grant, GrantDocument, Manager, Principal, Reply, wire};
+use super::{ApiError, Failure, Gate, GrantDocument, Manager, Principal, Reply, wire};
 use rsi_api_protocol::CallOrigin;
 
 impl Manager {
@@ -199,37 +199,33 @@ impl Manager {
         }
         Ok(Ok(committed.0.clone()))
     }
-    pub(super) fn allowed(
-        &self,
-        principal: &Principal,
-        target: &wire::Target,
-    ) -> rsi_api_protocol::Result<Vec<wire::ChangeKind>> {
-        self.domain
-            .ensure_available()
-            .map_err(rsi_storage_domain::storage_error)?;
-        let state = self.state.lock().expect("Profile grant observation");
-        if state.closed {
-            return Ok(vec![]);
+}
+
+impl super::State {
+    pub(super) fn fill_allowed(&self, page: &mut wire::Catalog) {
+        if self.closed {
+            return;
         }
-        Ok([
-            wire::ChangeKind::Enable,
-            wire::ChangeKind::Disable,
-            wire::ChangeKind::Configuration,
-        ]
-        .into_iter()
-        .filter(|operation| {
-            matches!(principal, Principal::Agent(_))
-                || state
-                    .gates
-                    .get(&Grant {
-                        principal: principal.clone(),
-                        scope: wire::GrantScope::Profile {
-                            target: target.clone(),
-                            operation: *operation,
-                        },
-                    })
-                    .is_some_and(|gate| gate.open)
-        })
-        .collect())
+        if matches!(page.principal, Principal::Agent(_)) {
+            for leaf in &mut page.leaves {
+                leaf.allowed = vec![
+                    wire::ChangeKind::Enable,
+                    wire::ChangeKind::Disable,
+                    wire::ChangeKind::Configuration,
+                ];
+            }
+            return;
+        }
+        // One root and profile per sorted page. Grant order supplies operation order.
+        for (grant, gate) in &self.gates {
+            if !gate.open || grant.principal != page.principal {
+                continue;
+            }
+            if let wire::GrantScope::Profile { target, operation } = &grant.scope
+                && let Ok(index) = page.leaves.binary_search_by(|leaf| leaf.target.cmp(target))
+            {
+                page.leaves[index].allowed.push(*operation);
+            }
+        }
     }
 }

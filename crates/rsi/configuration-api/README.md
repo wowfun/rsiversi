@@ -260,7 +260,10 @@ work and must not describe that observation as proof of the original operation.
 Commit replies echo the redacted preview. Malformed mutation replies remain unknown.
 
 Requests are at most 128 KiB, configuration 64 KiB / depth 32 / 4,096 values,
-catalog pages 64 leaves, responses 64 KiB, and grants 256 exact scopes. Local,
+catalog pages 64 leaves or profiles, catalog responses 128 KiB, other
+responses 64 KiB and grants 256 exact scopes. Each page lists the caller's
+allowed changes in operation order from one observation. The list is advisory.
+Preview and commit each acquire their own authority for the exact target. Local,
 Device and Agent each have two short-lived operation slots; writer waiters hold
 those slots. Grant changes have four separate slots. Source/grant publication is
 serialized. There is no per-principal fairness guarantee. Admitted writes survive

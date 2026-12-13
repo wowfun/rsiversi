@@ -208,7 +208,10 @@ startup check finishes, so a configured navigation owner can apply the saved
 archive membership before any reminder wakes its Session.
 
 Product-owned durable values use typed Domain declarations. Profile grants use
-schema 4 with one validated global. Device grants check the requested identity
+schema 4 with one validated global. A Profile catalog page joins open grants
+to sorted leaf targets under one read of the live gates. A scope already
+closed for revocation is absent even if the durable writer is still running.
+Device grants check the requested identity
 through [registry membership](../../rsi-api/protocol/README.md). Removal is
 independent of continued registration. MCP SSH configuration uses schema 3 with
 one revision and a list of [SSH servers](../../rsi-mcp/protocol/README.md).

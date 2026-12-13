@@ -223,6 +223,95 @@ async fn exhausted_grant_revision_rejects_revocation_without_closing_its_scope()
     assert!(running.shutdown().await.is_clean());
 }
 
+#[tokio::test]
+async fn profile_pages_project_exact_open_scopes_in_operation_order() {
+    use std::fmt::Write as _;
+    let fixture = fixture("http://127.0.0.1:1");
+    let sources = ProfileCatalog::new(
+        fixture.paths.clone(),
+        rsi::ApplicationCatalogMetadata::default(),
+    );
+    let path = sources.host_path(&HostProfileId::new("bulk").unwrap());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut document = String::from("format = 1\n");
+    for i in (0..130).rev() {
+        writeln!(document, "[[steps]]\nkind = 'plugin'\nid = 'zz-page-{i:03}'\nplugin = 'rsi.ai.provider.openai-compatible'\nenabled = false").unwrap();
+    }
+    std::fs::write(path, document).unwrap();
+    let running =
+        RunningRsi::boot_host_profile(composition(fixture.paths.clone()), &host_profile(&fixture))
+            .await
+            .unwrap();
+    // Start beyond the linked Host fragments.
+    let page = |after| async {
+        let query = CatalogRequest {
+            profile: Some("bulk".into()),
+            after,
+        };
+        call::<Catalog>(&running, CallOrigin::Local, Operation::Catalog, &query)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let first = page(Some("zz-page-".into())).await;
+    assert_eq!(first.leaves.len(), 64);
+    assert_eq!(first.next.as_deref(), Some("zz-page-063"));
+    let target = Target {
+        leaf: "zz-page-064".into(),
+        ..first.leaves[0].target.clone()
+    };
+    let scope = |target, operation| Grant {
+        principal: Principal::Local,
+        scope: GrantScope::Profile { target, operation },
+    };
+    grant(
+        &running,
+        scope(target.clone(), ChangeKind::Configuration),
+        true,
+    )
+    .await;
+    grant(&running, scope(target.clone(), ChangeKind::Enable), true).await;
+    grant(
+        &running,
+        scope(
+            Target {
+                profile: "another".into(),
+                ..target.clone()
+            },
+            ChangeKind::Disable,
+        ),
+        true,
+    )
+    .await;
+    let second = page(first.next.clone()).await;
+    assert_eq!(second.next.as_deref(), Some("zz-page-127"));
+    assert_eq!(second.leaves[0].target, target);
+    assert_eq!(
+        second.leaves[0].allowed,
+        [ChangeKind::Enable, ChangeKind::Configuration]
+    );
+    assert!(
+        second.leaves[1..]
+            .iter()
+            .all(|leaf| leaf.allowed.is_empty())
+    );
+    grant(&running, scope(target, ChangeKind::Enable), false).await;
+    let updated = page(first.next).await;
+    assert_eq!(updated.leaves[0].allowed, [ChangeKind::Configuration]);
+    let last = page(second.next).await;
+    assert_eq!(last.next, None);
+    let rows = first
+        .leaves
+        .into_iter()
+        .chain(second.leaves)
+        .chain(last.leaves);
+    assert!(
+        rows.map(|leaf| leaf.target.leaf)
+            .eq((0..130).map(|i| format!("zz-page-{i:03}")))
+    );
+    assert!(running.shutdown().await.is_clean());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[expect(
     clippy::too_many_lines,

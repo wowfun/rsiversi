@@ -172,10 +172,16 @@ impl CatalogRequest {
     }
 }
 impl Catalog {
+    /// Maximum entries in a page of profiles or plugin leaves.
+    pub const LIMIT: usize = 64;
+
     /// Validates response progress and excludes mixed-profile or secret fields.
     pub fn validate(&self, request: &CatalogRequest, epoch: &HostEpoch) -> Result<()> {
         request.validate()?;
-        if &self.host_epoch != epoch || self.profiles.len() > 64 || self.leaves.len() > 64 {
+        if &self.host_epoch != epoch
+            || self.profiles.len() > Self::LIMIT
+            || self.leaves.len() > Self::LIMIT
+        {
             return Err(invalid());
         }
         if let Some(root) = &self.root {
@@ -190,12 +196,12 @@ impl Catalog {
         {
             return Err(invalid());
         }
-        let ids = if let Some(selected) = &request.profile {
+        if let Some(selected) = &request.profile {
             if !self.profiles.is_empty() {
                 return Err(invalid());
             }
             for leaf in &self.leaves {
-                leaf.target.validate()?;
+                validate_leaf(&leaf.target.leaf)?;
                 validate_leaf(&leaf.plugin)?;
                 if &leaf.target.profile != selected
                     || Some(&leaf.target.root) != self.root.as_ref()
@@ -206,10 +212,6 @@ impl Catalog {
                     return Err(invalid());
                 }
             }
-            self.leaves
-                .iter()
-                .map(|v| v.target.leaf.as_str())
-                .collect::<Vec<_>>()
         } else {
             if !self.leaves.is_empty() {
                 return Err(invalid());
@@ -217,18 +219,22 @@ impl Catalog {
             for id in &self.profiles {
                 profile(id)?;
             }
-            self.profiles.iter().map(String::as_str).collect()
-        };
-        if ids.windows(2).any(|p| p[0] >= p[1])
-            || request
-                .after
-                .as_ref()
-                .is_some_and(|after| ids.first().is_some_and(|id| *id <= after.as_str()))
-            || self
-                .next
-                .as_ref()
-                .is_some_and(|next| ids.is_empty() || ids.last().copied() != Some(next.as_str()))
+        }
+        let mut last = None;
+        for id in self
+            .profiles
+            .iter()
+            .chain(self.leaves.iter().map(|leaf| &leaf.target.leaf))
         {
+            if last
+                .or(request.after.as_ref())
+                .is_some_and(|previous| id <= previous)
+            {
+                return Err(invalid());
+            }
+            last = Some(id);
+        }
+        if self.next.is_some() && self.next.as_ref() != last {
             return Err(invalid());
         }
         Ok(())
