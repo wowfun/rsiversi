@@ -354,12 +354,7 @@ async fn idle_observer_keeps_its_attachment_and_wakes_on_output() {
     assert_eq!(page.text, "later 界");
     assert_eq!(page.cursor, first.next_cursor);
     assert_eq!(Arc::strong_count(&scope), 1);
-    assert_eq!(
-        lock(&term.inner).followers["writer"]
-            .reading
-            .available_permits(),
-        1
-    );
+    assert!(!lock(&term.inner).followers["writer"].reading());
     assert!(futures_util::poll!(output.next()).is_pending());
     term.detach("writer", None).unwrap();
     assert!(matches!(
@@ -367,6 +362,43 @@ async fn idle_observer_keeps_its_attachment_and_wakes_on_output() {
         Some(Err(PtyError::Unavailable(_)))
     ));
     assert!(output.next().await.is_none());
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_reader_releases_the_attachment_before_a_ready_page_is_taken() {
+    let (scope, term, _) = fixture();
+    let cursor = term.read("writer", 1, 0, false).await.unwrap().next_cursor;
+    let mut pending = Box::pin(term.read("writer", 1, cursor, true));
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let text = "x".repeat(MAXIMUM_OUTPUT_PAGE_BYTES);
+    for chunk in text.as_bytes().chunks(rsi_process::MAXIMUM_PTY_IO_BYTES) {
+        term.feed(chunk).unwrap();
+    }
+    assert!(matches!(
+        term.read("writer", 1, cursor, false).await,
+        Err(PtyError::Capacity)
+    ));
+    drop(pending);
+    let full = term.read("writer", 1, cursor, true).await.unwrap();
+    assert_eq!(full.text, text);
+    assert!(matches!(
+        term.read("writer", 1, full.next_cursor + 1, true).await,
+        Err(PtyError::Invalid(_))
+    ));
+    term.feed("界".as_bytes()).unwrap();
+    let mut partial = Box::pin(term.read("writer", 1, full.next_cursor, false));
+    assert!(futures_util::poll!(&mut partial).is_pending());
+    assert!(matches!(
+        term.read("writer", 1, 0, true).await,
+        Err(PtyError::Capacity)
+    ));
+    term.feed(b"!").unwrap();
+    assert_eq!(partial.await.unwrap().text, "界!");
+    assert!(matches!(
+        term.read("writer", 1, full.next_cursor + 1, false).await,
+        Err(PtyError::Invalid(_))
+    ));
     scope.retire().await.unwrap();
 }
 

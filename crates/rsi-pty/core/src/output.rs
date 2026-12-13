@@ -102,9 +102,13 @@ impl Follower {
             oldest: end,
             end,
             bytes: 0,
-            reading: Arc::new(Semaphore::new(1)),
+            reader: Arc::new(()),
             _queue: queue,
         }
+    }
+    pub(super) fn reading(&self) -> bool {
+        // Only read() clones this token, under the terminal lock. Drop may race.
+        Arc::strong_count(&self.reader) > 1
     }
     fn reset(&mut self, snapshot: Arc<Snapshot>) -> Result<()> {
         self.stream_epoch = self.stream_epoch.checked_add(1).ok_or(PtyError::Capacity)?;
@@ -130,27 +134,16 @@ impl Follower {
         }
         Ok(())
     }
-    fn page(&self, cursor: u64) -> Result<String> {
-        if cursor > self.end {
-            return Err(PtyError::Invalid(
-                "terminal output cursor exceeds the stream".into(),
-            ));
-        }
+    fn page(&self, cursor: u64, available: usize) -> Result<String> {
         if cursor < (self.snapshot.text.len() as u64) {
             return slice(
                 &self.snapshot.text,
                 usize::try_from(cursor).expect("cursor lies in an allocated snapshot"),
             );
         }
-        if cursor < self.oldest {
-            return Err(PtyError::Invalid("terminal output cursor expired".into()));
-        }
         let start = self
             .chunks
             .partition_point(|chunk| chunk.start + chunk.text.len() as u64 <= cursor);
-        let available = usize::try_from(self.end - cursor)
-            .unwrap_or(MAXIMUM_OUTPUT_PAGE_BYTES)
-            .min(MAXIMUM_OUTPUT_PAGE_BYTES);
         let mut page = String::with_capacity(available);
         for chunk in self.chunks.iter().skip(start) {
             let offset = usize::try_from(cursor.saturating_sub(chunk.start))
@@ -268,62 +261,6 @@ impl Term {
             });
         }
     }
-    fn page(&self, attachment: &str, epoch: u64, cursor: u64) -> Result<OutputPage> {
-        let mut state = lock(&self.inner);
-        let follower = state
-            .followers
-            .get_mut(attachment)
-            .ok_or_else(unavailable)?;
-        follower.last_read = std::time::Instant::now();
-        let expired = epoch == follower.stream_epoch
-            && cursor >= follower.snapshot.text.len() as u64
-            && cursor < follower.oldest;
-        if expired {
-            let group = Arc::as_ptr(&follower.snapshot);
-            if state.resizing {
-                return Err(PtyError::Capacity);
-            }
-            let replacement = SnapshotReplacement::reserve(
-                &state,
-                &self.shared.snapshots,
-                state.status.size,
-                Some(group),
-            )?;
-            self.replace_snapshot(&mut state, replacement)?;
-        }
-        let follower = state.followers.get(attachment).expect("validated follower");
-        let reset = epoch != follower.stream_epoch;
-        let cursor = if reset { 0 } else { cursor };
-        let text = follower.page(cursor)?;
-        Ok(OutputPage {
-            terminal: state.status.clone(),
-            attachment: attachment.into(),
-            stream_epoch: follower.stream_epoch,
-            reset,
-            cursor,
-            next_cursor: cursor + text.len() as u64,
-            text,
-        })
-    }
-    fn available_window(&self, attachment: &str, epoch: u64, cursor: u64) -> Result<(usize, bool)> {
-        let state = lock(&self.inner);
-        let follower = state.followers.get(attachment).ok_or_else(unavailable)?;
-        if epoch != follower.stream_epoch
-            || !matches!(state.status.phase, Phase::Running)
-            || (cursor >= follower.snapshot.text.len() as u64 && cursor < follower.oldest)
-        {
-            return Ok((MAXIMUM_OUTPUT_PAGE_BYTES, true));
-        }
-        if cursor > follower.end {
-            return Err(PtyError::Invalid(
-                "terminal output cursor exceeds the stream".into(),
-            ));
-        }
-        let available = usize::try_from(follower.end - cursor)
-            .unwrap_or(MAXIMUM_OUTPUT_PAGE_BYTES)
-            .min(MAXIMUM_OUTPUT_PAGE_BYTES);
-        Ok((available, false))
-    }
     pub(super) async fn read(
         &self,
         attachment: &str,
@@ -331,42 +268,81 @@ impl Term {
         cursor: u64,
         wait_for_output: bool,
     ) -> Result<OutputPage> {
-        let reading = {
-            let state = lock(&self.inner);
-            state
-                .followers
-                .get(attachment)
-                .ok_or_else(unavailable)?
-                .reading
-                .clone()
-        };
-        let _permit = reading
-            .try_acquire_owned()
-            .map_err(|_| PtyError::Capacity)?;
+        let mut reader = None;
+        let mut yields = 2;
         loop {
             let changed = self.changed.notified();
-            let (available, immediate) = self.available_window(attachment, epoch, cursor)?;
-            if immediate || available >= MAXIMUM_OUTPUT_PAGE_BYTES {
-                return self.page(attachment, epoch, cursor);
-            }
-            if available > 0 {
-                // Allow at most two non-sleeping runtime turns so immediately-ready
-                // pipe chunks land in the follower without incurring OS timer ticks.
-                for _ in 0..2 {
-                    tokio::task::yield_now().await;
-                    let (now_avail, now_imm) =
-                        self.available_window(attachment, epoch, cursor)?;
-                    if now_imm || now_avail >= MAXIMUM_OUTPUT_PAGE_BYTES {
-                        break;
-                    }
+            let partial = {
+                let mut guard = lock(&self.inner);
+                let state = &mut *guard;
+                let mut follower = state
+                    .followers
+                    .get_mut(attachment)
+                    .ok_or_else(unavailable)?;
+                // A reader only needs to reserve its place across an await.
+                if reader.is_none() && follower.reading() {
+                    return Err(PtyError::Capacity);
                 }
-                return self.page(attachment, epoch, cursor);
-            }
-            if !wait_for_output {
+                if epoch == follower.stream_epoch
+                    && cursor >= follower.snapshot.text.len() as u64
+                    && cursor < follower.oldest
+                {
+                    if state.resizing {
+                        return Err(PtyError::Capacity);
+                    }
+                    let group = Arc::as_ptr(&follower.snapshot);
+                    let replacement = SnapshotReplacement::reserve(
+                        state,
+                        &self.shared.snapshots,
+                        state.status.size,
+                        Some(group),
+                    )?;
+                    self.replace_snapshot(state, replacement)?;
+                    follower = state
+                        .followers
+                        .get_mut(attachment)
+                        .expect("refreshed follower");
+                }
+                let reset = epoch != follower.stream_epoch;
+                let cursor = if reset { 0 } else { cursor };
+                let available = follower
+                    .end
+                    .checked_sub(cursor)
+                    .ok_or_else(|| {
+                        PtyError::Invalid("terminal output cursor exceeds the stream".into())
+                    })?
+                    .min(MAXIMUM_OUTPUT_PAGE_BYTES as u64);
+                if reset
+                    || available == MAXIMUM_OUTPUT_PAGE_BYTES as u64
+                    || yields == 0
+                    || !matches!(state.status.phase, Phase::Running)
+                {
+                    let text =
+                        follower.page(cursor, usize::try_from(available).expect("bounded page"))?;
+                    follower.last_read = std::time::Instant::now();
+                    return Ok(OutputPage {
+                        terminal: state.status.clone(),
+                        attachment: attachment.into(),
+                        stream_epoch: follower.stream_epoch,
+                        reset,
+                        cursor,
+                        next_cursor: cursor + text.len() as u64,
+                        text,
+                    });
+                }
+                reader.get_or_insert_with(|| follower.reader.clone());
+                available > 0
+            };
+            if partial {
+                // Let ready pipe chunks coalesce without paying for OS timer ticks.
+                yields -= 1;
+                tokio::task::yield_now().await;
+            } else if wait_for_output {
+                changed.await;
+            } else {
                 let _ = tokio::time::timeout(Duration::from_millis(200), changed).await;
-                return self.page(attachment, epoch, cursor);
+                yields = 0;
             }
-            changed.await;
         }
     }
     pub(super) async fn resize(

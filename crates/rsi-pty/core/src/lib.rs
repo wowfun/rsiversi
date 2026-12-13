@@ -218,7 +218,7 @@ impl TermState {
     }
     fn reclaim_followers(&mut self, now: std::time::Instant) {
         self.followers.retain(|_, follower| {
-            follower.reading.available_permits() == 0
+            follower.reading()
                 || now.saturating_duration_since(follower.last_read) < FOLLOWER_IDLE
         });
         if self
@@ -246,7 +246,7 @@ struct Follower {
     oldest: u64,
     end: u64,
     bytes: usize,
-    reading: Arc<Semaphore>,
+    reader: Arc<()>,
     _queue: OwnedSemaphorePermit,
 }
 struct Chunk {
