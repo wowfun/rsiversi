@@ -548,6 +548,7 @@ export function mountWorkbenchApp(
     onOpenRequest: () => {
       void refreshPanelDetails();
     },
+    readTeamTask: (target, task, signal) => controller.readTeamTask(target, task, signal),
     readMcpSummary: signal => controller.readMcpSummary(signal),
   });
 
@@ -1458,7 +1459,7 @@ export function mountWorkbenchApp(
   function updateTeam() {
     teamMode.bind(observations);
     const board = observations?.team.getSnapshot()?.value;
-    sessionPanel.setTeam(observations?.target, board?.enabled && board.total ? board : undefined);
+    sessionPanel.setTeam(observations?.target, board);
   }
   let unsubscribeObservations: (() => void) | undefined;
   let leaving: SessionObservations | undefined;

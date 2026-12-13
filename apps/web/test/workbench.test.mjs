@@ -343,7 +343,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/67/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/68/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -385,7 +385,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     assert.equal(client.diagnostics, undefined);
     client.diagnostics = new LocalDiagnostics();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/67/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/68/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;

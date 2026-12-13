@@ -2959,6 +2959,29 @@ impl SessionHandle for LocalSessionHandle {
         .await
     }
 
+    async fn team_task(&self, task: rsi_session_protocol::TeamTaskRead) -> Result<Option<String>> {
+        self.read_until_retired(async {
+            let _admission = self.admit()?;
+            if !matches!(&*self.reconciled_state().await?,
+                HandleState::Attached(header) if header.fork_origin().is_none()
+            ) {
+                return Ok(None);
+            }
+            let Some((_, view)) = self
+                .turns
+                .domain_state(self.session_id(), rsi_agent_team::DOMAIN)
+                .await
+                .map_err(map_turn_error)?
+            else {
+                return Ok(None);
+            };
+            rsi_agent_team::task_description(&view, task.id.get(), task.revision.get())
+                .map(|text| text.map(str::to_owned))
+                .map_err(|e| SessionError::Backend(e.to_string()))
+        })
+        .await
+    }
+
     async fn workflow_readiness(&self) -> Result<rsi_session_protocol::WorkflowReadiness> {
         self.read_workflow_readiness().await
     }

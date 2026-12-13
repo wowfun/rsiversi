@@ -178,6 +178,9 @@ impl BeforeStepContributor for Team {
 #[derive(Deserialize, Serialize)]
 struct Row<'a> {
     id: u32,
+    revision: u32,
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    blocked: bool,
     subject: &'a str,
     status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -204,11 +207,44 @@ impl SessionProjection for Team {
         }
         let view = current(context.domains())?;
         let enabled = enabled(view)?;
-        let tasks = view.snapshot.state().value()["tasks"]
-            .as_array()
-            .ok_or_else(|| invalid("Missing Team tasks"))?;
-        summary(enabled, tasks)
+        summary(enabled, tasks(view)?)
     }
+}
+
+fn tasks(view: &DomainStateView) -> ContributionResult<&[serde_json::Value]> {
+    view.snapshot.state().value()["tasks"]
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| invalid("Missing Team tasks"))
+}
+
+fn find(tasks: &[serde_json::Value], id: u64) -> Option<&serde_json::Value> {
+    let index = tasks
+        .binary_search_by_key(&Some(id), |task| task["id"].as_u64())
+        .ok()?;
+    Some(&tasks[index])
+}
+
+/// Borrows just the requested revision's description from a root Team snapshot.
+///
+/// # Errors
+/// Reports an unsupported board codec or malformed data in the selected fields.
+pub fn task_description(
+    view: &DomainStateView,
+    id: u32,
+    revision: u32,
+) -> ContributionResult<Option<&str>> {
+    if !enabled(view)? {
+        return Ok(None);
+    }
+    let Some(task) = find(tasks(view)?, id.into()).filter(|t| t["revision"] == revision) else {
+        return Ok(None);
+    };
+    let text = task["description"]
+        .as_str()
+        .ok_or_else(|| invalid("Missing Team task description"))?;
+    super::board::text(text, super::DESCRIPTION_LIMIT).map_err(invalid)?;
+    Ok(Some(text))
 }
 
 fn summary(enabled: bool, tasks: &[serde_json::Value]) -> ContributionResult<ProjectionValue> {
@@ -223,9 +259,21 @@ fn summary(enabled: bool, tasks: &[serde_json::Value]) -> ContributionResult<Pro
         },
     };
     for task in tasks {
-        summary.completed += usize::from(task["status"] == "completed");
         if enabled {
-            summary.tasks.push(Row::deserialize(task).map_err(invalid)?);
+            let mut row = Row::deserialize(task).map_err(invalid)?;
+            if row.status == Status::Pending
+                && let Some(dependencies) = task["blocked_by"].as_array()
+            {
+                row.blocked = dependencies.iter().any(|id| {
+                    id.as_u64()
+                        .and_then(|id| find(tasks, id))
+                        .is_none_or(|dep| dep["status"] != "completed")
+                });
+            }
+            summary.completed += usize::from(row.status == Status::Completed);
+            summary.tasks.push(row);
+        } else {
+            summary.completed += usize::from(task["status"] == "completed");
         }
     }
     summary.tasks.sort_unstable_by_key(|row| match row.status {
@@ -355,9 +403,26 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn projection_tracks_readiness_without_copying_task_contents() {
+        let mut tasks = [
+            json!({"id":2,"revision":1,"subject":"Prepare","status":"in_progress","owner":"lead"}),
+            json!({"id":4,"revision":3,"subject":"Publish","status":"pending","blocked_by":[2],
+                   "description":"Private instructions", "write_scopes":["dist/"]}),
+        ];
+        let first = summary(true, &tasks).unwrap();
+        let mut row =
+            json!({"id":4,"revision":3,"subject":"Publish","status":"pending","blocked":true});
+        assert_eq!(first.value()["tasks"][1], row);
+        tasks[0]["status"] = "completed".into();
+        tasks[0]["revision"] = 2.into();
+        row.as_object_mut().unwrap().remove("blocked");
+        assert_eq!(summary(true, &tasks).unwrap().value()["tasks"][0], row);
+    }
+
+    #[test]
     fn board_projection_prioritizes_active_work_and_retains_counts_on_overflow() {
         let mut tasks: Vec<_> = (1..=100).map(|id| json!({
-            "id":id, "subject":"Check the build", "status":if id==98 {"in_progress"} else if id<4 {"completed"} else {"pending"}
+            "id":id, "revision":1, "subject":"Check the build", "status":if id==98 {"in_progress"} else if id<4 {"completed"} else {"pending"}
         })).collect();
         let first = summary(true, &tasks).unwrap();
         let rows = first.value()["tasks"].as_array().unwrap();

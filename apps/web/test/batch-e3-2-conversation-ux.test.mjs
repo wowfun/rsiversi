@@ -1016,6 +1016,80 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   Object.values(handles).forEach(handle => handle.dispose());
 });
 
+test("shared tasks read one expanded revision, abort on retirement and ignore late replies", async () => {
+  setLocale("en");
+  const {doc} = createFakeDoc();
+  const reads = [];
+  const panel = createSessionPanel({doc, storage:null, onSelectSubagent() {}, onSelectFoldMode() {},
+    readTeamTask(target, task, signal) {
+      return new Promise((resolve, reject) => reads.push({target, task, signal, resolve, reject}));
+    }});
+  const data = {sessionId:"parent",viewMode:"chat",foldMode:"standard",activeSessionRunning:false,
+    location:{kind:"local"},cwd:"/",workspacePluginCount:0};
+  const first = {id:4,revision:2,subject:"Publish",status:"pending",blocked:true};
+  const other = {id:7,revision:1,subject:"Verify",status:"pending"};
+  const update = (...tasks) => panel.setTeam("parent",{total:tasks.length,completed:0,tasks,enabled:true});
+  panel.resize(1600, 700);
+  panel.update(data);
+  update(first,other);
+  const section = panel.panel.querySelector('[data-panel-section="shared-tasks"]');
+  const button = (i = 0) => section.querySelectorAll("li")[i].querySelector("button");
+  assert.equal(reads.length, 0);
+  assert.match(section.textContent, /Blocked/);
+  const open = button();
+  open.focus();
+  open.click();
+  assert.equal(reads[0].target, "parent");
+  assert.equal(reads[0].task.id, 4);
+  assert.equal(reads[0].task.revision, 2);
+  assert.equal(open.getAttribute("aria-expanded"), "true");
+  update({...first,blocked:false}, {...other});
+  assert.doesNotMatch(section.textContent, /Blocked/);
+  assert.equal(reads.length, 1);
+  assert.equal(button(), open);
+  assert.equal(doc.activeElement, open);
+  button(1).click();
+  assert(reads[0].signal.aborted);
+  reads[0].resolve("Late result");
+  reads[1].resolve("Current result");
+  await new Promise(setImmediate);
+  assert.match(section.textContent, /Current result/);
+  assert.doesNotMatch(section.textContent, /Late result/);
+  update({...other}, first);
+  assert.match(section.textContent, /Current result/);
+  assert.equal(button().getAttribute("aria-expanded"), "true");
+  const edited = {...other, revision:2};
+  update(edited,first);
+  assert.doesNotMatch(section.textContent, /Current result/);
+  assert.equal(button().getAttribute("aria-expanded"), "false");
+  button().click();
+  reads[2].reject(new Error("backend details"));
+  await new Promise(setImmediate);
+  assert.doesNotMatch(section.textContent, /backend details/);
+  const retry = section.querySelector('[data-team-retry]');
+  retry.click();
+  reads[3].resolve(null);
+  await new Promise(setImmediate);
+  assert.match(section.textContent, /no longer available/);
+  button().click();
+  button().click();
+  panel.toggleButton.click();
+  assert(reads[4].signal.aborted);
+  panel.toggleButton.click();
+  assert.equal(reads.length, 5);
+  button().click();
+  panel.setTeam("parent", undefined);
+  assert(reads[5].signal.aborted);
+  update(edited,first);
+  button().click();
+  panel.update({...data,sessionId:"other"});
+  assert(reads[6].signal.aborted);
+  panel.update(data);
+  button().click();
+  panel.dispose();
+  assert(reads[7].signal.aborted);
+});
+
 test("shared tasks show owner names, disclose a partial view and reset on a Session change", () => {
   setLocale("en");
   const {doc} = createFakeDoc();
@@ -1025,7 +1099,7 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
   ])};
   const data = {sessionId:"parent", viewMode:"chat", foldMode:"standard", activeSessionRunning:false,
     location:{kind:"local"}, cwd:"/", workspacePluginCount:0, details:{subagents:agents}};
-  const tasks = Array.from({length:16}, (_,i) => ({id:i+1,subject:"Inspect " + i,
+  const tasks = Array.from({length:16}, (_,i) => ({id:i+1,revision:1,subject:"Inspect " + i,
     status:i ? "pending" : "in_progress",owner:i ? undefined : "agent"}));
   panel.resize(1600, 700);
   panel.update(data);
@@ -1035,7 +1109,7 @@ test("shared tasks show owner names, disclose a partial view and reset on a Sess
   assert.match(section.textContent, /17 more/);
   assert.match(section.querySelector("li").textContent, /In progress · Reviewer/);
   assert.equal(section.querySelectorAll("li").length, 5);
-  section.querySelector("button").onclick();
+  section.querySelector("[data-team-fold]").click();
   assert.equal(section.querySelectorAll("li").length, 16);
   panel.update({...data,sessionId:"child",details:undefined});
   assert.equal(panel.panel.querySelector('[data-panel-section="shared-tasks"]'),null);

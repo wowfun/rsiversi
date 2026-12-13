@@ -7,14 +7,16 @@ mod board;
 mod plugin;
 mod tools;
 
-pub use plugin::TeamFactory;
+pub use plugin::{TeamFactory, task_description};
 
 /// Root Session command for selecting the Team mode.
 pub const MODE: &str = "rsi.team.mode";
 /// Root Session projection of mode and current work.
 pub const VIEW: &str = "rsi.team.view";
 
-const DOMAIN: &str = "rsi.team";
+/// Durable root task board.
+pub const DOMAIN: &str = "rsi.team";
+const DESCRIPTION_LIMIT: usize = 16_384;
 const MUTATE: &str = "rsi.team.mutate";
 const CODEC_VERSION: u32 = 1;
 

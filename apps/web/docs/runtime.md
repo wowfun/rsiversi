@@ -317,6 +317,12 @@ The right-dock Browser validates [saved addresses](persistence.md) when
 enabled. Each saved page waits for **Restore** or **Reload** before framing
 its target. Opening a new tab always starts with an empty address.
 
+Only expanding a Shared task requests its [description](../../../crates/rsi/session-api/README.md).
+The activity panel ties the response to the Session, task ID and task revision.
+Closing the row or panel, changing Sessions, hiding the board or replacing
+that revision retires the read and its text. Unrelated activity does not
+reload details. A failed read offers a retry.
+
 A child conversation opened in the right pane authenticates its selection
 against the current parent's finite Agent subtree. It then reads pages of the
 child's own conversation projection using that device's existing Session access.

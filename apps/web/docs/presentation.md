@@ -844,9 +844,12 @@ A draft model selection alone needs no confirmation. The switch uses the display
 and reflects the saved projection. It never clears tasks or interrupts Agents.
 
 Session activity shows Shared tasks below Subagents when the board is enabled
-and nonempty. Labels identify state and owner in text, with an explicit
-remaining count for a partial projection. Large groups fold after five rows.
-Closing the panel keeps the current Session's expansion choice in memory.
+and nonempty. Tasks identify state in text, including pending work blocked by
+dependencies. Each row toggles its description and owner by pointer, Enter
+or Space. One row expands at a time, keeping its control and the start of the
+description in view. The focus ring stays clear of adjacent text. Unassigned
+work has an explicit label. A partial projection shows the remaining count. Large groups fold after five rows. Closing the panel
+keeps the current Session's group expansion choice in memory.
 The model menu and activity section share the existing projection stream.
 Neither task state nor open controls go to browser storage.
 

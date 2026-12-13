@@ -169,6 +169,16 @@ impl SessionApprovalControl for NoApprovalControl {
     }
 }
 
+/// Exact Team task version selected from the root Session's live board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamTaskRead {
+    /// Monotonic ID within the addressed root.
+    pub id: std::num::NonZeroU32,
+    /// Current revision of this task, independent of other activity.
+    pub revision: std::num::NonZeroU32,
+}
+
 /// Request to create one process-local draft without durable mutation.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1151,6 +1161,11 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
     async fn metrics(&self) -> Result<MetricsRead>;
     /// Explicit bounded tree usage cycle; refresh only replaces a completed cycle.
     async fn tree_metrics(&self, refresh: bool) -> Result<TreeMetricsRead>;
+
+    /// Returns just the description while this version remains visible on the root.
+    async fn team_task(&self, _task: TeamTaskRead) -> Result<Option<String>> {
+        Ok(None)
+    }
 
     /// Reads closed Workflow requirements without configuration authority or execution.
     async fn workflow_readiness(&self) -> Result<WorkflowReadiness> {

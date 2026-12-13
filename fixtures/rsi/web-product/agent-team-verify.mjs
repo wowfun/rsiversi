@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {chromium} from 'playwright';
+import {chromium, firefox} from 'playwright';
+import {browserNames} from './task-checks.mjs';
 import {liveTurnTerminal, requireProviderUsage} from './evidence.mjs';
 import {liveFixture} from './live-fixture.mjs';
 import {closePaired, paired} from './paired-env.mjs';
@@ -14,6 +15,7 @@ import {
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Provide a fresh RSI_WEB_REPORT directory');
 const live = process.argv.includes('--live');
+const [engine] = browserNames(process.env.RSI_WEB_BROWSER);
 let service, browser, page, fixture;
 const size = {width:1440,height:900};
 const subject = 'Verify the release checklist';
@@ -51,8 +53,8 @@ try {
     await mkdir(report);
     service = await startService({binary:paired.binary,assets:paired.assets,report,localWeb:true,foregroundHost:true});
   }
-  browser = await chromium.launch(launchBrowserOptions());
-  page = await browser.newPage({locale:'en-US',viewport:size,reducedMotion:'reduce'});
+  browser = await ({chromium, firefox})[engine].launch(launchBrowserOptions());
+  page = await browser.newPage({locale:'en-US',viewport:size,reducedMotion:'reduce',hasTouch:true});
   page.setDefaultTimeout(15_000);
   page.on('pageerror', error => errors.push(error.name));
   await connectWithLocalLaunch(page,service.launchUrl);
@@ -68,8 +70,8 @@ try {
     await summary.focus();
     assert.equal(await summary.evaluate(el => el === document.activeElement),true);
     await page.keyboard.press('Enter');
-    await waitUntil(() => toggle.isEnabled(), 'Team switch ready');
-    assert.equal(await toggle.evaluate(el => el === document.activeElement),true);
+    await waitUntil(() => toggle.evaluate(el => !el.disabled && el === document.activeElement),
+      'Team switch receives focus after the details toggle');
   };
   const select = async () => {
     const group = page.locator(`[data-action="toggle-workspace"][data-workspace-id="${workspace.id}"]`);
@@ -118,6 +120,40 @@ try {
     await section.getByRole('button',{name:'Show fewer'}).click();
   }
   await capture('board',panel);
+  const first = rows.first().locator('button').first();
+  const detail = section.locator('.rsi-team-detail');
+  const description = 'Report the observed result.';
+  assert.equal(await detail.count(), 0);
+  await panel.locator('[data-action="session-details"]').focus();
+  await page.keyboard.press('Tab');
+  assert(await first.evaluate(el => el === document.activeElement && el.matches(':focus-visible')));
+  await page.keyboard.press('Enter');
+  await detail.getByText(description, {exact:true}).waitFor();
+  assert.equal(await first.getAttribute('aria-expanded'), 'true');
+  assert(await first.evaluate(el => el === document.activeElement));
+  assert.match(await first.innerText(),live ? /Pending · Unassigned/ : /In progress · Lead/);
+  await capture('detail',panel);
+  const focus = await first.evaluate(el => {
+    const style = getComputedStyle(el);
+    const ring = parseFloat(style.outlineWidth);
+    const offset = parseFloat(style.outlineOffset);
+    const bottom = el.closest('section').querySelector('h3').getBoundingClientRect().bottom;
+    return {ring, clear:el.getBoundingClientRect().top - ring - offset >= bottom};
+  });
+  assert(focus.ring >= 2 && focus.clear, 'Keyboard outline must not overlap the progress label');
+  metrics.focus = focus;
+  if (!live) {
+    const blocked = section.getByRole('button',{name:/Review keyboard navigation.*Blocked/});
+    await blocked.press('Space');
+    await detail.getByText('Check <details> as text.', {exact:false}).waitFor();
+    assert.equal(await detail.count(), 1);
+    assert.equal(await detail.locator('details').count(), 0);
+    assert.equal(await first.getAttribute('aria-expanded'), 'false');
+    await blocked.press('Space');
+  } else {
+    await first.press('Space');
+  }
+  assert.equal(await detail.count(), 0);
   await service.restart();
   await connectWithLocalLaunch(page,service.launchUrl);
   await select();
@@ -147,9 +183,29 @@ try {
   await page.locator('[data-context-meter]').click();
   await section.getByText(subject,{exact:true}).waitFor();
   await capture('restored-mobile',panel);
+  const touch = live ? first : section.getByRole('button',{name:/Review keyboard navigation.*Blocked/});
+  const targetHeights = await rows.locator(':scope > button').evaluateAll(nodes =>
+    nodes.map(node => node.getBoundingClientRect().height));
+  assert.equal(targetHeights.length, live ? 1 : 5);
+  assert(targetHeights.every(height => height >= 44), 'All task rows need touch targets');
+  metrics.minimumTaskHeight = Math.min(...targetHeights);
+  await touch.tap();
+  await detail.getByText(live ? description : 'Check <details> as text.').waitFor();
+  await capture('detail-mobile',panel);
+  const revealed = await detail.evaluate(el => {
+    const clip = el.closest('[data-session-panel]').getBoundingClientRect();
+    const content = el.getBoundingClientRect();
+    const row = el.previousElementSibling.getBoundingClientRect();
+    return {top:Math.round(row.top - clip.top), visible:Math.round(Math.min(content.bottom,clip.bottom)-content.top),
+      height:Math.round(content.height)};
+  });
+  assert(revealed.top >= -1 && revealed.visible >= Math.min(60,revealed.height),
+    'Expanding a task reveals the first lines with its control: ' + JSON.stringify(revealed));
+  metrics.revealed = revealed;
+  assert.equal(await detail.evaluate(el => el.scrollWidth - el.clientWidth), 0);
   assert.deepEqual(errors,[]);
   await writeFile(join(report,'result.json'),JSON.stringify({
-    live,platform:process.platform,usage,mockRequests:service.provider.requests.length,results:results.length,
+    live,engine,platform:process.platform,usage,mockRequests:service.provider.requests.length,results:results.length,
     restored:true,confirmedDisable:true,cancelKeepsMode:true,keyboardFocus:true,metrics,
   },null,2));
 } catch (error) {

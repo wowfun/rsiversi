@@ -24,7 +24,7 @@ pub(super) const NAMES: &[&str] = &[CREATE, UPDATE, LEAVE, GET, LIST];
 pub(super) fn registrations(team: &Arc<Team>) -> rsi_tools_protocol::Result<Vec<ToolRegistration>> {
     let id = json!({"type":"integer","minimum":1});
     let subject = json!({"type":"string","minLength":1,"maxLength":200});
-    let description = json!({"type":"string","minLength":1,"maxLength":16384});
+    let description = json!({"type":"string","minLength":1,"maxLength":super::DESCRIPTION_LIMIT});
     let dependencies =
         json!({"type":"array","items":id,"description":"Task IDs that must finish before claim."});
     let scopes = json!({"type":"array","items":{"type":"string"},"description":"Advisory workspace-relative file or directory prefixes."});

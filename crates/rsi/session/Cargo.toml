@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 rsi-jobs = { path = "../../rsi-jobs/core" }
 rsi-agent-schedule = { path = "../../rsi-agent/schedule" }
+rsi-agent-team = { path = "../../rsi-agent/team" }
 rsi-spill = { path = "../../rsi-spill/core" }
 getrandom.workspace = true
 hex.workspace = true

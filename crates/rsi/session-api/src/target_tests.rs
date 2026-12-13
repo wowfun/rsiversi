@@ -139,6 +139,7 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
         Operation::WorkspaceConversation,
         Operation::Recent,
         Operation::ReadSummary,
+        Operation::TeamTask,
         Operation::WorkflowReadiness,
         Operation::ListWorkflows,
         Operation::ReadWorkflow,
@@ -150,48 +151,14 @@ async fn actual_dispatch_rejects_cross_session_and_origin_forgery_before_invocat
         Operation::Purge,
         Operation::PurgeStatus,
     ];
-    assert_eq!(
-        local.operations().await.unwrap().operations().len(),
-        Operation::ALL.len() - excluded.len()
-    );
-    for operation in excluded {
-        assert!(
-            !local
-                .operations()
-                .await
-                .unwrap()
-                .operations()
-                .contains(&operation.spec())
-        );
-    }
-    assert!(
-        local
-            .operations()
-            .await
-            .unwrap()
-            .operations()
-            .contains(&Operation::Export.spec())
-    );
-    assert!(
-        local
-            .operations()
-            .await
-            .unwrap()
-            .operations()
-            .contains(&Operation::Resource.spec())
-    );
-    for operation in [
-        Operation::CaptureReference,
-        Operation::PreviewReference,
-        Operation::ReadReference,
-    ] {
-        assert!(
-            local
-                .operations()
-                .await
-                .unwrap()
-                .operations()
-                .contains(&operation.spec())
+    let available = local.operations().await.unwrap();
+    let operations = available.operations();
+    assert_eq!(operations.len(), Operation::ALL.len() - excluded.len());
+    for operation in Operation::ALL {
+        assert_eq!(
+            operations.contains(&operation.spec()),
+            !excluded.contains(&operation),
+            "{operation:?}"
         );
     }
     let local = Arc::new(local);

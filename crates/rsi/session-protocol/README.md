@@ -609,6 +609,12 @@ against the lease and cannot be reconstructed from browser coordinates. Source
 workers retain the acquired lifetime through actual completion; retirement cancels
 subsequent work. Ordinary wire Session clients do not implement this capability.
 
+The Team task read returns only the description of one current task on an
+enabled root board. Task ID and revision are nonzero 32-bit unsigned integers
+from the [Team projection](../../rsi-agent/team/README.md). A draft, child,
+absent or disabled board, missing task or changed revision returns no text.
+This finite read ends on retirement. It carries no Tool or mutation authority.
+
 Workflow readiness, acceptance-ordered history, revision-bound detail and user
 cancellation are finite Session operations. [Session](../session/README.md) owns
 admission and execution behavior; the wire types validate correlation, ordering,

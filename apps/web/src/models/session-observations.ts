@@ -53,11 +53,19 @@ export interface SessionGoal {
 }
 export interface ProjectedGoal { value: SessionGoal; revision: CommandRevisionWire }
 
+export interface TeamTask {
+  id: number;
+  revision: number;
+  subject: string;
+  status: "pending" | "in_progress" | "completed";
+  owner?: string;
+  blocked?: boolean;
+}
 export interface TeamSummary {
   enabled: boolean;
   total: number;
   completed: number;
-  tasks: {id:number; subject:string; status:"pending" | "in_progress" | "completed"; owner?:string}[];
+  tasks: TeamTask[];
 }
 export interface ProjectedTeam {value: TeamSummary; revision: CommandRevisionWire}
 

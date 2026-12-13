@@ -193,6 +193,10 @@ fn handle_operations(service: &Arc<dyn SessionIngress>) -> Vec<(Operation, Arc<d
                 owner.release_reference(snapshot).await
             }
         ),
+        add!(
+            TeamTask,
+            |owner, task: rsi_session_protocol::TeamTaskRead| async move { owner.team_task(task).await }
+        ),
         add!(WorkflowReadiness, |owner, (): ()| async move {
             owner.workflow_readiness().await
         }),

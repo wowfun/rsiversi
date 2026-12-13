@@ -166,6 +166,10 @@ Page semantics and bounds belong to the [shared Jobs contract](../session-protoc
 Model selection, Goal state and workflow readiness read their own named domain
 from a draft or durable Session.
 
+Expanding a [Team](../../rsi-agent/team/README.md) task reads just the named Team
+domain on the attached root under finite read admission. The read releases
+the handle lock before storage access and never follows a child to its root.
+
 Goal controls delegate to the separately owned Host Goal controller. Clearing a Goal
 releases its slot and retires its scheduling lease. The Session
 adapter supplies a narrow `GoalSession` bridge: current typed domain plus command

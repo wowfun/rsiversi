@@ -1225,6 +1225,20 @@ impl SessionHandle for Handle {
         }
         Ok(metrics)
     }
+    async fn team_task(
+        &self,
+        task: rsi_session_protocol::TeamTaskRead,
+    ) -> rsi_session_protocol::Result<Option<String>> {
+        let text: Option<String> = self.call(Operation::TeamTask, &task).await?;
+        if text
+            .as_ref()
+            .is_some_and(|s| s.is_empty() || s.trim() != s || s.chars().nth(16_384).is_some())
+        {
+            return Err(malformed(Operation::TeamTask));
+        }
+        Ok(text)
+    }
+
     async fn workflow_readiness(
         &self,
     ) -> rsi_session_protocol::Result<rsi_session_protocol::WorkflowReadiness> {

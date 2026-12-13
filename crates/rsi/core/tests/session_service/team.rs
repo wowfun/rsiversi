@@ -2,7 +2,7 @@ use super::*;
 use rsi_agent_session_protocol::{
     CommandArguments, ContributionId, DomainRequestId, SessionCommandInvocation,
 };
-use rsi_session_protocol::SessionHandle;
+use rsi_session_protocol::{SessionHandle, TeamTaskRead};
 use serde_json::{Value, json};
 use std::{collections::VecDeque, time::Duration};
 use tokio::sync::Barrier;
@@ -95,6 +95,13 @@ async fn mode(handle: &Arc<dyn SessionHandle>, enabled: bool) -> SessionCommandI
     }
 }
 
+fn task(revision: u32) -> TeamTaskRead {
+    TeamTaskRead {
+        id: 1.try_into().unwrap(),
+        revision: revision.try_into().unwrap(),
+    }
+}
+
 async fn assert_race(running: &RunningRsi, handle: &Arc<dyn SessionHandle>) -> Value {
     let nodes = handle.inspect().await.unwrap().tree.descendants;
     assert_eq!(nodes.len(), 2);
@@ -107,6 +114,7 @@ async fn assert_race(running: &RunningRsi, handle: &Arc<dyn SessionHandle>) -> V
             .attach(&id)
             .await
             .unwrap();
+        assert_eq!(member.team_task(task(2)).await.unwrap(), None);
         let mut events = member.observe(ObservationCursor::default()).await.unwrap();
         let mut claimed = None;
         loop {
@@ -175,7 +183,22 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
         }),
     ));
     run_message_to_terminal(&handle, "create").await;
-    let pending = board(&handle).await;
+    let mut pending = board(&handle).await;
+    assert_eq!(pending["tasks"][0]["revision"], 1);
+    assert_eq!(
+        handle.team_task(task(1)).await.unwrap().as_deref(),
+        Some("Check the integration")
+    );
+    assert_eq!(
+        handle
+            .team_task(TeamTaskRead {
+                id: 2.try_into().unwrap(),
+                ..task(1)
+            })
+            .await
+            .unwrap(),
+        None
+    );
     assert_eq!(pending["total"], 1, "{pending}");
     {
         let mut calls = provider.root.lock().unwrap();
@@ -211,6 +234,11 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
         .await
         .unwrap();
     assert_eq!(board(&handle).await, claimed);
+    assert_eq!(handle.team_task(task(1)).await.unwrap(), None);
+    assert_eq!(
+        handle.team_task(task(2)).await.unwrap().as_deref(),
+        Some("Check the integration")
+    );
     assert_eq!(handle.execute_command(enable).await.unwrap(), original);
     assert_eq!(board(&handle).await, claimed);
     provider.root.lock().unwrap().extend([
@@ -235,11 +263,17 @@ async fn concurrent_team_claims_have_one_owner_after_reopen_and_retries() {
         .unwrap();
     assert_eq!(latest["tasks"][0]["revision"], 4, "{latest}");
     assert_eq!(latest["tasks"][0]["ready"], true);
+    pending["tasks"][0]["revision"] = 4.into();
     assert_eq!(board(&handle).await, pending);
+    assert_eq!(
+        handle.team_task(task(4)).await.unwrap().as_deref(),
+        Some("Check the integration")
+    );
     handle
         .execute_command(mode(&handle, false).await)
         .await
         .unwrap();
+    assert_eq!(handle.team_task(task(4)).await.unwrap(), None);
     run_message_to_terminal(&handle, "ordinary-again").await;
     assert_eq!(provider.offered.lock().unwrap().last(), Some(&0));
     assert_eq!(board(&handle).await["total"], 1);

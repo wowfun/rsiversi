@@ -25,6 +25,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             | Operation::DeleteScheduledTask
             | Operation::RunScheduledTask
             | Operation::ReadSummary
+            | Operation::TeamTask
             | Operation::WorkflowReadiness
             | Operation::ListWorkflows
             | Operation::ReadWorkflow
@@ -257,21 +258,3 @@ fn invalid() -> ApiError {
 #[cfg(test)]
 #[path = "target_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod workflow_tests {
-    use super::*;
-    #[test]
-    fn scoped_plugins_do_not_implicitly_receive_workflow_operations() {
-        let narrowed = operations();
-        for op in [
-            Operation::WorkflowReadiness,
-            Operation::ListWorkflows,
-            Operation::ReadWorkflow,
-            Operation::CancelWorkflow,
-        ] {
-            assert!(!narrowed.contains(&op.spec()));
-        }
-        assert!(narrowed.contains(&Operation::Submit.spec()));
-    }
-}

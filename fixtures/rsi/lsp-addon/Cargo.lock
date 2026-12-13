@@ -4868,6 +4868,7 @@ dependencies = [
  "rsi-agent-schedule",
  "rsi-agent-session-protocol",
  "rsi-agent-store-protocol",
+ "rsi-agent-team",
  "rsi-agent-turn-protocol",
  "rsi-ai-protocol",
  "rsi-api-protocol",

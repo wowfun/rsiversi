@@ -396,6 +396,12 @@ The [summary read](../session-protocol/README.md) returns one `SessionSummary`.
 Its response bound is the Header bound plus 256 bytes for the wrapper and three
 numeric metadata fields; it creates no attached handle or subscription.
 
+`team-task` v1 is an authenticated finite Data read for the addressed Session.
+Its argument contains only `id` and `revision`. The reply is a JSON string or
+`null` under the [Session contract](../session-protocol/README.md). The 128 KiB
+reply bound fits even fully escaped descriptions. Session-scoped plugins
+have no access to this operation.
+
 Workflow-readiness is v1. Read-workflow v2 and list-workflows v3 return each
 run’s acceptance and current control positions as canonical decimal strings. For history,
 an absent cursor requests the latest history, and the response returns its exact

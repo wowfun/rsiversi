@@ -113,7 +113,8 @@ async function startProvider(onRequest, scriptedTool) {
         const calls = count === 0
           ? Array.from({length:11}, (_,i) => ["team_task_create", {
             subject:["Verify the release checklist", "Check translations", "Review keyboard navigation"][i] ?? "Review sample " + (i+1),
-            description:"Report the observed result.",
+            description:i === 2 ? "Check <details> as text.\n" + "界".repeat(180) : "Report the observed result.",
+            ...(i === 2 ? {blocked_by:[1]} : {}),
           }])
           : count === 11 ? updates.map(([action,task_id,expected_revision]) =>
             ["team_task_update", {action, task_id, expected_revision}]) : [];

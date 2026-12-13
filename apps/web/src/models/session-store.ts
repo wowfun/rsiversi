@@ -29,7 +29,7 @@ import {
   type PermissionMode,
 } from "./setup-store.ts";
 import { Vt100Screen } from "../features/terminal/vt100.ts";
-import type { McpSummary, SubagentCatalog, SessionPanelDetails } from "./session-observations.ts";
+import type { McpSummary, SubagentCatalog, SessionPanelDetails, TeamTask } from "./session-observations.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
 type WorkspaceCoordinates = { path: string; location: WorkspaceLocation };
@@ -485,7 +485,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/67";
+export const SESSION_API = "rsi-session-api/68";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -2678,6 +2678,13 @@ export class WorkbenchController {
       snapshot.subagents = catalog;
     }
     return snapshot;
+  }
+
+  async readTeamTask(target: string, {id, revision}: TeamTask, signal: AbortSignal) {
+    const { body } = await this.mux.call<{body: string | null}>(
+      `/api/v2/${SESSION_API}/session/team-task/1/read`, {target, input:{id, revision}}, signal,
+    );
+    return body;
   }
 
   async readMcpSummary(signal: AbortSignal): Promise<McpSummary | null> {

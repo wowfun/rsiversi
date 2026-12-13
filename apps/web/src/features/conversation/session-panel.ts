@@ -5,7 +5,7 @@ import { createSessionActivity, type ActivitySlots } from "./session-activity.ts
 import { localeStore, sandboxLabels, t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
 import { TRANSCRIPT_VIEWS, type TranscriptViewMode } from "../../models/client-preferences.ts";
-import type { SandboxMode, WorkspaceLocation } from "../../models/session-store.ts";
+import type { SandboxMode, WorkspaceLocation, WorkbenchController } from "../../models/session-store.ts";
 
 export const SESSION_PANEL_PINNED_KEY = "rsi.sessionPanel.pinned";
 export const SESSION_PANEL_DOCK_RESERVE = 348;
@@ -139,6 +139,7 @@ export interface SessionPanelOptions {
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
   onEndInsetChange?: (insetPx: number) => void;
   onOpenRequest?: () => void;
+  readTeamTask: WorkbenchController["readTeamTask"];
   readMcpSummary?: (signal: AbortSignal) => Promise<McpSummary | null>;
 }
 
@@ -191,12 +192,17 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   sandboxVal.dataset.sessionSandbox = "default";
   let sandboxMode: SandboxMode = "";
 
-  const sharedTasks = createSharedTasks(doc);
+  let sharedTasks: ReturnType<typeof createSharedTasks> | undefined;
   let teamSession: string | undefined;
   let board: TeamSummary | undefined;
   function showSharedTasks() {
-    if (layoutMode !== "closed") sharedTasks.update(panel, lastData.sessionId,
-      teamSession === lastData.sessionId ? board : undefined, lastData.details?.subagents);
+    if (layoutMode === "closed") return;
+    if (!board?.enabled || !board.total || teamSession !== lastData.sessionId) {
+      sharedTasks?.clear();
+      return;
+    }
+    sharedTasks ??= createSharedTasks(doc, options.readTeamTask);
+    sharedTasks.update(panel, teamSession, board, lastData.details?.subagents);
   }
   let activity: ReturnType<typeof createSessionActivity> | undefined;
   const releaseActivity = () => {
@@ -347,6 +353,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const activeTurns = updateIndicators();
     if (layoutMode === "closed") {
       releaseActivity();
+      sharedTasks?.clear();
       if (panel.childElementCount > 0) panel.replaceChildren();
       return;
     }
@@ -363,7 +370,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if (activeTurns || agents?.byParent.size) {
       if (!activity) {
         activity = createSessionActivity(doc, options.activitySlots ?? {}, options.onSelectSubagent, options.onInspectSubagent);
-        panel.append(activity.element);
+        panel.insertBefore(activity.element, environment.nextSibling);
       }
       activity.update(lastData.sessionId, activeTurns, agents);
     } else {
@@ -600,6 +607,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       onEndInsetChange?.(0);
       closeDetails();
       releaseActivity();
+      sharedTasks?.clear();
       panel.remove();
       toggleButton.remove();
       contextMeterPill.remove();

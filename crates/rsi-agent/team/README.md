@@ -55,10 +55,13 @@ or draft revision. The internal command `rsi.team.mutate` accepts only a
 Kernel-bound Tool call. The root projection `rsi.team.view` reports mode,
 total and completed counts, and summaries while enabled. Work in progress
 comes first, then pending tasks in creation order, then completed tasks in
-reverse creation order. If the summaries exceed the Session projection byte
+reverse creation order. Each row carries its task ID and revision. A pending
+row shows a blocked flag only while a dependency is incomplete. If the summaries exceed the Session projection byte
 bound, the view retains the first 16 and the full counts. This prefix fits
 even for fully escaped subjects and owners. Descriptions and path lists stay
-out of the live Session view. A child projects no local board.
+out of the live Session view. A child projects no local board. The
+[Session read](../../rsi/session-protocol/README.md) selects a single description
+by task ID and revision from the same ordered board representation.
 
 A Step uses the captured root mode, or reads that one domain on behalf of a
 child. Off mode narrows the Tool set. On mode cannot restore Tools excluded

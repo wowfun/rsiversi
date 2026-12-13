@@ -126,7 +126,7 @@ impl Board {
             }
             last = t.id;
             text(&t.subject, 200)?;
-            text(&t.description, 16_384)?;
+            text(&t.description, super::DESCRIPTION_LIMIT)?;
             for scope in &t.write_scopes {
                 check_scope(scope)?;
             }
@@ -318,7 +318,7 @@ fn trimmed(mut value: String) -> String {
     value
 }
 
-fn text(value: &str, limit: usize) -> Result<()> {
+pub(super) fn text(value: &str, limit: usize) -> Result<()> {
     if value.is_empty() || value.trim() != value || value.chars().nth(limit).is_some() {
         Err("TEAM_INVALID_ARGUMENT: invalid subject or description length")
     } else {

@@ -48,6 +48,7 @@ pub enum Operation {
     PurgePreview,
     Purge,
     PurgeStatus,
+    TeamTask,
     WorkflowReadiness,
     ListWorkflows,
     ReadWorkflow,
@@ -127,13 +128,14 @@ pub enum Operation {
 }
 impl Operation {
     /// Current Session operation descriptors.
-    pub const ALL: [Self; 81] = [
+    pub const ALL: [Self; 82] = [
         Self::CasGcPreview,
         Self::CasGc,
         Self::CasGcStatus,
         Self::PurgePreview,
         Self::Purge,
         Self::PurgeStatus,
+        Self::TeamTask,
         Self::WorkflowReadiness,
         Self::ListWorkflows,
         Self::ReadWorkflow,
@@ -225,6 +227,7 @@ impl Operation {
             Self::PurgePreview => ("purge-preview", Data, Read, 256 * 1024, 256 * 1024),
             Self::Purge => ("purge", Data, Mutation, 256 * 1024, 256 * 1024),
             Self::PurgeStatus => ("purge-status", Data, Read, 1024, 4096),
+            Self::TeamTask => ("team-task", Data, Read, 8192, 128 * 1024),
             Self::WorkflowReadiness => ("workflow-readiness", Data, Read, 8192, 8192),
             Self::ListWorkflows => ("list-workflows", Data, Read, 8192, 4 * 1024 * 1024),
             Self::ReadWorkflow => ("read-workflow", Data, Read, 8192, 2 * 1024 * 1024),
