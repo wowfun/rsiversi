@@ -64,7 +64,7 @@ pub trait DeviceAdministration: fmt::Debug + Send + Sync + 'static {
             }
             crate::CallOrigin::Device(device) => Ok(self
                 .managed_device(slot)?
-                .is_some_and(|owner| owner.id == device.id)),
+                .is_some_and(|owner| owner == device.id)),
         }
     }
     /// Durably registers a device and returns its new secret once.
@@ -74,8 +74,8 @@ pub trait DeviceAdministration: fmt::Debug + Send + Sync + 'static {
     async fn rotate_managed(&self, _slot: &str, _label: &str) -> Result<RegisteredDevice> {
         Err(ApiError::Unavailable)
     }
-    /// Reads a Local-owned slot's public identity without rotating its credential.
-    fn managed_device(&self, _slot: &str) -> Result<Option<DeviceRecord>> {
+    /// Reads only the ID reserved by a Local-owned slot, including after credential retirement.
+    fn managed_device(&self, _slot: &str) -> Result<Option<DeviceId>> {
         Err(ApiError::Unavailable)
     }
     /// Rotates only if this slot still names the expected device (None requires absence).
@@ -95,8 +95,10 @@ pub trait DeviceAdministration: fmt::Debug + Send + Sync + 'static {
     }
     /// Revokes a registered device after durable publication; repeated revocation is false.
     async fn revoke(&self, id: &DeviceId) -> Result<bool>;
-    /// Returns at most 64 non-secret device records.
-    fn list(&self) -> Result<Vec<DeviceRecord>>;
+    /// Checks registration independently of whether the device has a live credential.
+    fn contains(&self, id: &DeviceId) -> Result<bool>;
+    /// Returns public records in registration order, optionally excluding one managed slot.
+    fn list(&self, omit_slot: Option<&str>) -> Result<Vec<DeviceRecord>>;
 }
 
 /// Stable endpoint identity supplied by the deployment owner under its exclusive lease.

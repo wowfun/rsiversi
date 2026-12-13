@@ -290,27 +290,22 @@ impl ConfigurationAccess {
         expected: u64,
         granted: bool,
     ) -> Result<GrantSnapshot> {
-        let mut document = self.document()?.as_ref().clone();
-        if document.revision != expected {
+        let current = self.document()?;
+        if current.revision != expected {
             return Err(ApiError::Invalid(
                 "configuration revision conflict; refresh grants".into(),
             ));
         }
-        if granted
-            && !self
-                .administration
-                .list()?
-                .iter()
-                .any(|record| record.id == device)
-        {
+        if granted && !self.administration.contains(&device)? {
             return Err(ApiError::Invalid(
                 "configuration grants require a registered device".into(),
             ));
         }
+        if granted && current.devices.len() == 64 && !current.devices.contains(&device) {
+            return Err(ApiError::Capacity);
+        }
+        let mut document = current.as_ref().clone();
         if granted {
-            if !document.devices.contains(&device) && document.devices.len() == 64 {
-                return Err(ApiError::Capacity);
-            }
             document.devices.insert(device.clone());
         } else {
             let gate = self

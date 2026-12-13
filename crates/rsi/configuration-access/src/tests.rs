@@ -476,7 +476,7 @@ async fn grant_capacity_rejects_the_sixty_fifth_device_without_changing_durable_
             .unwrap();
     }
     let before = domain.backend.values(&domain.id);
-    let retired = devices.list().unwrap()[0].id.clone();
+    let retired = devices.list(None).unwrap()[0].id.clone();
     devices.revoke(&retired).await.unwrap();
     let registered = devices.register("overflow").await.unwrap();
     assert!(matches!(

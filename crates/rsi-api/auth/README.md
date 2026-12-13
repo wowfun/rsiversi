@@ -49,10 +49,9 @@ either kind, including a retired managed slot. Failure to persist retirement lea
 the previous credential and leases intact. Retired managed slots still count toward
 the 64-device bound and remain visible to local administration.
 
-Local managed-slot inspection returns only its non-secret record. Conditional
-rotation compares the expected principal (or expected absence) under the same
-commit lock as publication. A changed slot fails before token replacement; readers
-and failed grants never revoke the existing credential. These operations are not
-registered on the remote device API.
+The [local administration queries](../protocol/README.md) read one admitted
+generation. Membership checks borrow registered IDs directly. Slot lookup and
+filtered directory reads copy only the requested public fields. The credential
+lease set does not establish membership.
 
 Cache availability follows [Storage generation health and recovery](../../rsi-storage/core/README.md).

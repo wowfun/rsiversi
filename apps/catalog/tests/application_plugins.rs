@@ -579,7 +579,7 @@ async fn retained_service_observation_does_not_keep_native_ownership_after_shutd
     assert!(observation.reload().await.is_err());
     assert!(authenticated.revoked.is_cancelled());
     assert!(matches!(
-        administration.list(),
+        administration.list(None),
         Err(rsi_api_protocol::ApiError::Unavailable)
     ));
     assert!(matches!(

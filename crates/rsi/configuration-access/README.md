@@ -12,9 +12,11 @@ The owning `persistence-contract.json` and `persistence` library tests retain
 schema-2 empty and populated grant payloads, checking shape, field order and exact
 serializer bytes. Older Domain versions require explicit reset or fresh state.
 
-The Local-only grant/revoke APIs verify actual registered devices and persist
-before publishing a grant. Revocation first closes admission, then drains all
-admitted configuration mutations and durably removes the grant before replying.
+The Local-only grant API checks the requested ID against the device registry
+before copying the grant document and persisting the new revision. Removal
+also works after the device has left the registry. Revocation first closes
+admission, then drains all admitted configuration mutations and durably removes
+the grant before replying.
 A browser authorization can observe the lifetime of its current grant without
 holding a configuration slot open while the user decides. Closing admission
 signals those observers immediately. A new grant never reopens an old observer.

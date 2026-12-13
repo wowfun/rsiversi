@@ -92,7 +92,7 @@ async fn stored_verifiers_survive_restart_without_plaintext_and_revoke_live_leas
     let registry = open(domain.clone()).await;
     let lease = registry.authenticate(&device.token).unwrap();
     assert_eq!(lease.id, device.record.id);
-    assert_eq!(registry.list().unwrap(), vec![device.record.clone()]);
+    assert_eq!(registry.list(None).unwrap(), vec![device.record.clone()]);
     assert!(registry.revoke(&device.record.id).await.unwrap());
     assert!(lease.revoked.is_cancelled());
     assert!(matches!(
@@ -101,7 +101,7 @@ async fn stored_verifiers_survive_restart_without_plaintext_and_revoke_live_leas
     ));
     assert!(!registry.revoke(&device.record.id).await.unwrap());
     registry.close().await;
-    assert!(open(domain).await.list().unwrap().is_empty());
+    assert!(open(domain).await.list(None).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -121,7 +121,7 @@ async fn failed_publication_preserves_valid_authentication_and_rejects_new_regis
     assert!(!lease.revoked.is_cancelled());
     assert!(registry.authenticate(&device.token).is_ok());
     assert_eq!(domain.backend.values("rsi.api.devices"), snapshot);
-    assert_eq!(registry.list().unwrap(), vec![device.record]);
+    assert_eq!(registry.list(None).unwrap(), vec![device.record]);
     registry.close().await;
 }
 
@@ -155,7 +155,7 @@ async fn dropped_revoke_waiter_does_not_cancel_publication_or_release_commit_own
     domain.backend.state.release.notify_one();
     lease.revoked.cancelled().await;
     registry.close().await;
-    assert!(open(domain).await.list().unwrap().is_empty());
+    assert!(open(domain).await.list(None).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -387,7 +387,7 @@ async fn managed_rotation_preserves_identity_and_failed_publication_preserves_au
     assert!(lease.revoked.is_cancelled());
     assert!(registry.authenticate(&first.token).is_err());
     assert!(registry.authenticate(&second.token).is_ok());
-    assert_eq!(registry.list().unwrap().len(), 1);
+    assert_eq!(registry.list(None).unwrap().len(), 1);
     registry.close().await;
     let registry = open(domain.clone()).await;
     let third = registry
@@ -432,7 +432,7 @@ async fn exact_credential_cleanup_cannot_revoke_a_later_managed_rotation() {
     assert!(!lease.revoked.is_cancelled());
     assert!(registry.revoke_credential(&current).await.unwrap());
     assert!(lease.revoked.is_cancelled());
-    assert_eq!(registry.list().unwrap(), vec![current.record.clone()]);
+    assert_eq!(registry.list(None).unwrap(), vec![current.record.clone()]);
     assert!(registry.authenticate(&current.token).is_err());
     assert!(!registry.revoke_credential(&current).await.unwrap());
     let resumed = registry
@@ -479,12 +479,52 @@ async fn retired_managed_credential_preserves_principal_across_restart_and_faile
     assert!(registry.revoke_credential(&unmanaged).await.unwrap());
     assert!(
         !registry
-            .list()
+            .list(None)
             .unwrap()
             .iter()
             .any(|row| row.id == unmanaged.record.id)
     );
     registry.close().await;
+}
+
+#[tokio::test]
+async fn directory_excludes_only_the_named_slot_and_tracks_registration_across_retirement() {
+    let domain = TestDomain::new().await;
+    let registry = open(domain.clone()).await;
+    let ordinary = registry.register("browser").await.unwrap().record;
+    let owner = registry
+        .rotate_managed("local-web", "browser")
+        .await
+        .unwrap();
+    let other = registry
+        .rotate_managed("other", "browser")
+        .await
+        .unwrap()
+        .record;
+    let id = &owner.record.id;
+    assert!(registry.revoke_credential(&owner).await.unwrap());
+    assert!(registry.contains(id).unwrap());
+    assert_eq!(
+        registry.list(Some("local-web")).unwrap(),
+        [ordinary.clone(), other.clone()]
+    );
+    assert_eq!(
+        registry.list(Some("absent")).unwrap(),
+        registry.list(None).unwrap()
+    );
+    assert!(matches!(registry.list(Some("")), Err(ApiError::Invalid(_))));
+    registry.close().await;
+    assert!(matches!(registry.contains(id), Err(ApiError::ShuttingDown)));
+    let reopened = open(domain).await;
+    assert!(reopened.contains(id).unwrap());
+    assert_eq!(
+        reopened.managed_device("local-web").unwrap().as_ref(),
+        Some(id)
+    );
+    assert!(reopened.revoke(id).await.unwrap());
+    assert!(!reopened.contains(id).unwrap());
+    assert_eq!(reopened.list(Some("local-web")).unwrap(), [ordinary, other]);
+    reopened.close().await;
 }
 
 #[tokio::test]
@@ -497,7 +537,7 @@ async fn managed_rotation_checks_observed_identity_without_revoking_on_conflict(
         .unwrap();
     let lease = registry.authenticate(&first.token).unwrap();
     let observed = registry.managed_device("local-web").unwrap().unwrap();
-    assert_eq!(observed, first.record);
+    assert_eq!(observed, first.record.id);
     assert!(
         registry
             .rotate_managed_if("local-web", "Local Web", None)
@@ -513,7 +553,7 @@ async fn managed_rotation_checks_observed_identity_without_revoking_on_conflict(
         .unwrap();
     assert!(
         registry
-            .rotate_managed_if("local-web", "Local Web", Some(&observed.id))
+            .rotate_managed_if("local-web", "Local Web", Some(&observed))
             .await
             .is_err()
     );
@@ -542,7 +582,11 @@ async fn backend_failure_in_another_domain_blocks_cached_authentication_and_admi
         registry.authenticate(&device.token),
         Err(ApiError::Unavailable)
     ));
-    assert!(matches!(registry.list(), Err(ApiError::Unavailable)));
+    assert!(matches!(registry.list(None), Err(ApiError::Unavailable)));
+    assert!(matches!(
+        registry.contains(&device.record.id),
+        Err(ApiError::Unavailable)
+    ));
     assert!(matches!(
         registry.managed_device("slot"),
         Err(ApiError::Unavailable)

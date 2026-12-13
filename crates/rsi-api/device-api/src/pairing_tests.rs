@@ -14,11 +14,8 @@ const SECRET_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 struct Devices(AtomicUsize);
 #[async_trait]
 impl DeviceAdministration for Devices {
-    fn managed_device(&self, _: &str) -> Result<Option<DeviceRecord>> {
-        Ok(Some(DeviceRecord {
-            id: DeviceId::from_bytes([1; 16]),
-            label: "owner".into(),
-        }))
+    fn managed_device(&self, _: &str) -> Result<Option<DeviceId>> {
+        Ok(Some(DeviceId::from_bytes([1; 16])))
     }
     async fn register(&self, label: &str) -> Result<RegisteredDevice> {
         self.0.fetch_add(1, Ordering::Relaxed);
@@ -31,8 +28,12 @@ impl DeviceAdministration for Devices {
             token: SecretValue::new("c".repeat(64)).unwrap(),
         })
     }
-    fn list(&self) -> Result<Vec<DeviceRecord>> {
-        Ok(vec![self.managed_device("")?.unwrap()])
+    fn contains(&self, _: &DeviceId) -> Result<bool> {
+        panic!("pairing does not query membership separately")
+    }
+    fn list(&self, omit_slot: Option<&str>) -> Result<Vec<DeviceRecord>> {
+        assert_eq!(omit_slot, Some("owner"));
+        Ok(vec![])
     }
     async fn revoke(&self, id: &DeviceId) -> Result<bool> {
         assert_eq!(id, &DeviceId::from_bytes([2; 16]));

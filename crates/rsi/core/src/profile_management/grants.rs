@@ -132,11 +132,7 @@ impl Manager {
         }
         if change.granted {
             if let Principal::Device(device) = &change.scope.principal
-                && !self
-                    .administration
-                    .list()?
-                    .iter()
-                    .any(|record| &record.id == device)
+                && !self.administration.contains(device)?
             {
                 return Err(ApiError::Invalid(
                     "Profile grants require a registered device".into(),

@@ -114,7 +114,7 @@ impl DeviceApi {
             operation("list"),
             json_handler(move |_, _: Empty| {
                 let devices = list_owner.clone();
-                async move { Ok::<_, ApiError>(Ok::<_, Never>(devices.list()?)) }
+                async move { Ok::<_, ApiError>(Ok::<_, Never>(devices.list(None)?)) }
             }),
         )?;
         let revoke = registrar.register(

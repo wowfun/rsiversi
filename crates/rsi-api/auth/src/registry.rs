@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
@@ -53,20 +53,17 @@ struct Inner {
     commit: Arc<AsyncMutex<()>>,
 }
 
-impl State {
-    fn admit(&self, domain: &Domain) -> Result<()> {
-        if self.retired {
+impl Inner {
+    fn admitted(&self) -> Result<MutexGuard<'_, State>> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.retired {
             return Err(ApiError::ShuttingDown);
         }
-        domain.ensure_available().map_err(storage_error)
-    }
-}
-impl Inner {
-    fn ensure_open(&self) -> Result<()> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .admit(&self.domain)
+        self.domain.ensure_available().map_err(storage_error)?;
+        Ok(state)
     }
 }
 
@@ -159,12 +156,7 @@ impl DeviceRegistry {
 
 impl DeviceAuthentication for DeviceRegistry {
     fn authenticate(&self, token: &SecretValue) -> Result<AuthenticatedDevice> {
-        let state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.admit(&self.inner.domain)?;
+        let state = self.inner.admitted()?;
         let hash = token_hash(&state.durable.endpoint, token)?;
         let device = state
             .durable
@@ -190,20 +182,15 @@ impl DeviceAdministration for DeviceRegistry {
         self.issue(Some(slot), label, Rotation::Any).await
     }
 
-    fn managed_device(&self, slot: &str) -> Result<Option<DeviceRecord>> {
+    fn managed_device(&self, slot: &str) -> Result<Option<DeviceId>> {
         validate_slot(slot)?;
-        let state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.admit(&self.inner.domain)?;
+        let state = self.inner.admitted()?;
         Ok(state
             .durable
             .devices
             .iter()
             .find(|device| device.managed.as_deref() == Some(slot))
-            .map(|device| device.record.clone()))
+            .map(|device| device.record.id.clone()))
     }
     async fn rotate_managed_if(
         &self,
@@ -224,19 +211,28 @@ impl DeviceAdministration for DeviceRegistry {
             .await
     }
 
-    fn list(&self) -> Result<Vec<DeviceRecord>> {
-        let state = self
-            .inner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.admit(&self.inner.domain)?;
+    fn contains(&self, id: &DeviceId) -> Result<bool> {
+        let state = self.inner.admitted()?;
         Ok(state
             .durable
             .devices
             .iter()
-            .map(|device| device.record.clone())
-            .collect())
+            .any(|device| &device.record.id == id))
+    }
+
+    fn list(&self, omit_slot: Option<&str>) -> Result<Vec<DeviceRecord>> {
+        if let Some(slot) = omit_slot {
+            validate_slot(slot)?;
+        }
+        let state = self.inner.admitted()?;
+        let devices = &state.durable.devices;
+        let mut records = Vec::with_capacity(devices.len());
+        for device in devices {
+            if omit_slot.is_none() || device.managed.as_deref() != omit_slot {
+                records.push(device.record.clone());
+            }
+        }
+        Ok(records)
     }
 }
 
@@ -247,15 +243,10 @@ enum Rotation {
 
 impl DeviceRegistry {
     async fn revoke_matching(&self, id: &DeviceId, token: Option<&SecretValue>) -> Result<bool> {
-        self.inner.ensure_open()?;
+        drop(self.inner.admitted()?);
         let commit = self.inner.commit.clone().lock_owned().await;
         let mut durable = {
-            let state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.admit(&self.inner.domain)?;
+            let state = self.inner.admitted()?;
             state.durable.as_ref().clone()
         };
         let expected = token
@@ -304,15 +295,10 @@ impl DeviceRegistry {
         rotation: Rotation,
     ) -> Result<RegisteredDevice> {
         DeviceRecord::validate_label(label)?;
-        self.inner.ensure_open()?;
+        drop(self.inner.admitted()?);
         let commit = self.inner.commit.clone().lock_owned().await;
         let mut durable = {
-            let state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.admit(&self.inner.domain)?;
+            let state = self.inner.admitted()?;
             if state.durable.devices.len() == MAX_DEVICES
                 && !state
                     .durable

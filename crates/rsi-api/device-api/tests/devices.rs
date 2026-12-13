@@ -37,7 +37,11 @@ impl DeviceAdministration for Devices {
         records.retain(|record| &record.id != id);
         Ok(records.len() != before)
     }
-    fn list(&self) -> Result<Vec<DeviceRecord>> {
+    fn contains(&self, id: &DeviceId) -> Result<bool> {
+        Ok(self.records.lock().unwrap().iter().any(|row| &row.id == id))
+    }
+    fn list(&self, omit_slot: Option<&str>) -> Result<Vec<DeviceRecord>> {
+        assert!(omit_slot.is_none());
         Ok(self.records.lock().unwrap().clone())
     }
 }

@@ -922,7 +922,7 @@ async fn consolidated_base_store_and_deferred_blanks_preserve_storage_budgets_an
         .lookup_local::<DeviceAdministrationContract>()
         .unwrap();
     assert!(
-        devices.list().unwrap().iter().all(|dev| dev.id != peer_id),
+        !devices.contains(&peer_id).unwrap(),
         "revoked device reappeared in device list after restart"
     );
     let auth = restarted

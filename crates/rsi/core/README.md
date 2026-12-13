@@ -208,7 +208,9 @@ startup check finishes, so a configured navigation owner can apply the saved
 archive membership before any reminder wakes its Session.
 
 Product-owned durable values use typed Domain declarations. Profile grants use
-schema 4 with one validated global. MCP SSH configuration uses schema 3 with
+schema 4 with one validated global. Device grants check the requested identity
+through [registry membership](../../rsi-api/protocol/README.md). Removal is
+independent of continued registration. MCP SSH configuration uses schema 3 with
 one revision and a list of [SSH servers](../../rsi-mcp/protocol/README.md).
 Only target stdio inputs are durable in this domain. The MCP owner validates the
 combined catalog before activation. Older domains require a reset. SSH candidates use

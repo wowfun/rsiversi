@@ -472,12 +472,10 @@ impl BrowserPairing {
     }
 
     fn snapshot(&self) -> Result<Snapshot> {
-        let owner = self.devices.managed_device(self.slot)?;
-        let records = self.devices.list()?;
+        let records = self.devices.list(Some(self.slot))?;
         let mut state = self.state();
         let devices = records
             .into_iter()
-            .filter(|row| owner.as_ref().is_none_or(|device| device.id != row.id))
             .map(|record| ListedDevice {
                 browser: state
                     .connected
@@ -618,7 +616,7 @@ impl BrowserPairing {
         if self
             .devices
             .managed_device(self.slot)?
-            .is_some_and(|owner| owner.id == request.id)
+            .is_some_and(|owner| owner == request.id)
         {
             return Err(ApiError::Unauthorized);
         }

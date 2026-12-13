@@ -316,7 +316,7 @@ impl DeviceAdministration for Service {
             .rotate_managed(slot, label)
             .await
     }
-    fn managed_device(&self, slot: &str) -> rsi_api_protocol::Result<Option<DeviceRecord>> {
+    fn managed_device(&self, slot: &str) -> rsi_api_protocol::Result<Option<DeviceId>> {
         self.current::<rsi_api_protocol::DeviceAdministrationContract>()?
             .managed_device(slot)
     }
@@ -340,9 +340,13 @@ impl DeviceAdministration for Service {
             .revoke(id)
             .await
     }
-    fn list(&self) -> rsi_api_protocol::Result<Vec<DeviceRecord>> {
+    fn contains(&self, id: &DeviceId) -> rsi_api_protocol::Result<bool> {
         self.current::<rsi_api_protocol::DeviceAdministrationContract>()?
-            .list()
+            .contains(id)
+    }
+    fn list(&self, omit_slot: Option<&str>) -> rsi_api_protocol::Result<Vec<DeviceRecord>> {
+        self.current::<rsi_api_protocol::DeviceAdministrationContract>()?
+            .list(omit_slot)
     }
 }
 #[async_trait]
@@ -422,9 +426,9 @@ async fn authorize_browser<F: std::future::Future<Output = rsi_api_protocol::Res
 ) -> rsi_api_protocol::Result<RegisteredDevice> {
     let slot = crate::application_services::LOCAL_WEB_SLOT;
     if let Some(previous) = administration.managed_device(slot)? {
-        grant(previous.id.clone()).await?;
+        grant(previous.clone()).await?;
         return administration
-            .rotate_managed_if(slot, "Local Web browser", Some(&previous.id))
+            .rotate_managed_if(slot, "Local Web browser", Some(&previous))
             .await;
     }
     let device = administration
@@ -456,7 +460,7 @@ impl rsi_api_http::BrowserOwner for BrowserOwner {
                     .devices
                     .managed_device(crate::application_services::LOCAL_WEB_SLOT)?
                 {
-                    return Ok(owner.id);
+                    return Ok(owner);
                 }
                 Ok(self.launcher.launch().await?.record.id)
             })
@@ -574,11 +578,8 @@ mod launch_tests {
         async fn register(&self, _: &str) -> rsi_api_protocol::Result<RegisteredDevice> {
             panic!("launch must use the managed slot")
         }
-        fn managed_device(&self, _: &str) -> rsi_api_protocol::Result<Option<DeviceRecord>> {
-            Ok(self.existing.then(|| DeviceRecord {
-                id: DeviceId::from_bytes([1; 16]),
-                label: "old".into(),
-            }))
+        fn managed_device(&self, _: &str) -> rsi_api_protocol::Result<Option<DeviceId>> {
+            Ok(self.existing.then(|| DeviceId::from_bytes([1; 16])))
         }
         async fn rotate_managed_if(
             &self,
@@ -619,7 +620,10 @@ mod launch_tests {
         async fn revoke(&self, _: &DeviceId) -> rsi_api_protocol::Result<bool> {
             panic!("cleanup must not revoke a newer credential by stable device ID")
         }
-        fn list(&self) -> rsi_api_protocol::Result<Vec<DeviceRecord>> {
+        fn contains(&self, _: &DeviceId) -> rsi_api_protocol::Result<bool> {
+            panic!("launch must use the managed slot")
+        }
+        fn list(&self, _: Option<&str>) -> rsi_api_protocol::Result<Vec<DeviceRecord>> {
             Ok(vec![])
         }
     }
