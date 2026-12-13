@@ -14,9 +14,16 @@ environment allowlist (`SystemRoot`, `WINDIR`, `COMSPEC`, `PATHEXT`, `TEMP`, `TM
 `USERPROFILE`, `LOCALAPPDATA`, `APPDATA` case-insensitively on Windows; `HOME`,
 `TMPDIR`, `PATH`, `LANG`, `LC_ALL`, `SSL_CERT_FILE`, `SSL_CERT_DIR` on Unix;
 rejecting `NODE_*`, `LD_*`, `DYLD_*`, `=`, `\0`, and duplicate keys) without
-executing Node during `prepare`. Activation canonicalizes the regular executable
+executing Node during `prepare`. Each factory reads the borrowed desired
+configuration once and charges only the typed state and its owned capacities
+to Meta's prepared-state allowance. Activation consumes the prepared state.
+The shared runtime canonicalizes the regular executable
 file and probes `process.versions.node >= 22.18.0` and matching `process.arch`
-under a clean environment before publishing `NodeRuntimeContract`.
+under a clean environment before publishing `NodeRuntimeContract`. Only the
+canonical executable and allowed environment survive the probe. Its stdout
+fits one program frame, stderr is discarded, and the five-second timeout
+covers output and exit. A shared program owner borrows the same frozen
+configuration for its lifetime.
 When configuring a Windows Node binary, include the host's `SystemRoot` in
 `environment` so Node can initialize its native crypto provider at startup.
 

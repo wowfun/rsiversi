@@ -255,6 +255,19 @@ async fn workflow_runtime_preview_validates_configuration_by_plugin_identity_not
         HostLeafEdit::Configuration(&json!({"shared_node_runtime": true})),
     )
     .unwrap();
+    let enabled = Fixture::new(&format!(
+        "format=1\n[[steps]]\nkind='plugin'\nid='enabled-node'\nplugin='rsi.node.runtime'\nconfig={{node='{abs_node}'}}\n"
+    ));
+    let original = fs::read(&enabled.path).unwrap();
+    assert!(matches!(
+        enabled.edit(
+            "enabled-node",
+            HostLeafEdit::Configuration(&json!({"node":"relative-node"}))
+        ),
+        Err(ProfileEditError::Preview(_))
+    ));
+    assert_eq!(fs::read(&enabled.path).unwrap(), original);
+    enabled.runtime.shutdown().await;
     let unconfigured = Fixture::new(
         "format=1\n[[steps]]\nkind='plugin'\nid='custom-node'\nplugin='rsi.agent.program.runtime'\nenabled=false\n",
     );

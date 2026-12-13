@@ -5,11 +5,11 @@ use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
 use serde::Deserialize;
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt as _;
 
 /// Plugin and contract identity for the shared Node runtime owner.
 pub const NODE_RUNTIME_PLUGIN_ID: &str = "rsi.node.runtime";
@@ -41,81 +41,56 @@ const WINDOWS_ALLOWED_ENVIRONMENT: &[&str] = &[
     "APPDATA",
 ];
 
-/// Returns whether `name` is permitted in an explicit Node child environment on the current OS.
-pub fn is_allowed_node_environment_variable(name: &str) -> bool {
-    is_allowed_for_platform(name, cfg!(windows))
-}
-
-fn is_allowed_for_platform(name: &str, windows: bool) -> bool {
-    if windows {
-        WINDOWS_ALLOWED_ENVIRONMENT
-            .iter()
-            .any(|allowed| name.eq_ignore_ascii_case(allowed))
-    } else {
-        UNIX_ALLOWED_ENVIRONMENT.contains(&name)
-    }
-}
-
 pub(crate) fn has_batch_extension(path: &Path) -> bool {
     path.extension()
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
-/// Validates an explicit Node child environment against injection rules and platform allowlists.
-///
-/// # Errors
-/// Rejects empty keys, `=`, NUL, duplicate keys, `NODE_*`/`LD_*`/`DYLD_*`, and unallowlisted keys.
-pub fn validate_node_environment_for_platform(
+pub(super) fn validate_node_environment_for_platform(
     environment: &[(String, String)],
     windows: bool,
 ) -> Result<(), String> {
-    let mut seen = BTreeSet::new();
-    for (name, value) in environment {
-        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
-            return Err("invalid or injecting program environment variable".into());
+    let allowed = if windows {
+        WINDOWS_ALLOWED_ENVIRONMENT
+    } else {
+        UNIX_ALLOWED_ENVIRONMENT
+    };
+    for (index, (name, value)) in environment.iter().enumerate() {
+        let matches = |key: &str| {
+            if windows {
+                key.eq_ignore_ascii_case(name)
+            } else {
+                key == name
+            }
+        };
+        if !allowed.iter().any(|key| matches(key)) || value.contains('\0') {
+            return Err("invalid or unsupported program environment variable".into());
         }
-        let upper = name.to_ascii_uppercase();
-        if upper.starts_with("NODE_") || upper.starts_with("LD_") || upper.starts_with("DYLD_") {
-            return Err("invalid or injecting program environment variable".into());
-        }
-        let dedup_key = if windows { upper } else { name.clone() };
-        if !seen.insert(dedup_key) {
+        if environment[..index].iter().any(|(key, _)| matches(key)) {
             return Err("duplicate program environment variable".into());
-        }
-        if !is_allowed_for_platform(name, windows) {
-            return Err(format!(
-                "program environment variable `{name}` is not in the platform allowlist"
-            ));
         }
     }
     Ok(())
 }
 
-/// Parse `"major.minor.patch"` (ignoring optional `-prerelease` or `+build` metadata).
-pub fn parse_node_version(raw: &str) -> Result<(u32, u32, u32), String> {
+fn parse_node_version(raw: &str) -> Result<(u32, u32, u32), String> {
     let trimmed = raw.strip_prefix('v').unwrap_or(raw);
     let core = trimmed
-        .split(['-', '+'])
-        .next()
-        .ok_or_else(|| format!("invalid Node version `{raw}`"))?;
+        .split_once(['-', '+'])
+        .map_or(trimmed, |(version, _)| version);
     let mut parts = core.split('.');
-    let major = parts
-        .next()
-        .and_then(|part| part.parse::<u32>().ok())
-        .ok_or_else(|| format!("invalid Node major version `{raw}`"))?;
-    let minor = parts
-        .next()
-        .and_then(|part| part.parse::<u32>().ok())
-        .ok_or_else(|| format!("invalid Node minor version `{raw}`"))?;
-    let patch = parts
-        .next()
-        .and_then(|part| part.parse::<u32>().ok())
-        .ok_or_else(|| format!("invalid Node patch version `{raw}`"))?;
+    let mut next = |name: &str| {
+        parts
+            .next()
+            .and_then(|part| part.parse::<u32>().ok())
+            .ok_or_else(|| format!("invalid Node {name} version `{raw}`"))
+    };
+    let version = (next("major")?, next("minor")?, next("patch")?);
     if parts.next().is_some() {
         return Err(format!("invalid Node version `{raw}`"));
     }
-    Ok((major, minor, patch))
+    Ok(version)
 }
 
 /// Expected `process.arch` reported by Node for the compiled host architecture.
@@ -140,34 +115,14 @@ struct NodeProbeOutput {
     arch: String,
 }
 
-/// Verified Node binary metadata captured during `rsi.node.runtime` activation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VerifiedNodeBinary {
-    /// Canonical path to the verified regular executable file.
-    pub executable: PathBuf,
-    /// Verified `process.versions.node` string (`>= 22.18.0`).
-    pub version: String,
-    /// Verified `process.arch` matching the host binary architecture.
-    pub arch: String,
-}
-
-/// Shared verified Node runtime consumed by `rsi.agent.program.runtime` and `rsi.plugin.host`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Process-local supply published only after the native Node probe succeeds.
+#[derive(Debug)]
 pub struct NodeRuntime {
-    configuration: ProgramConfiguration,
-    verified: VerifiedNodeBinary,
+    pub(super) configuration: Arc<ProgramConfiguration>,
 }
 
 impl NodeRuntime {
-    /// Verifies static configuration, regular executable permissions, version `>= 22.18.0`, and arch.
-    ///
-    /// # Errors
-    /// Returns a human-readable diagnostic when the executable is missing, not a regular executable,
-    /// wrong architecture, older than `22.18.0`, or fails probing within 5 seconds.
-    pub async fn verify_configuration(
-        configuration: &ProgramConfiguration,
-    ) -> Result<Self, String> {
-        configuration.validate()?;
+    async fn activate(mut configuration: ProgramConfiguration) -> Result<Self, String> {
         let canonical = tokio::fs::canonicalize(&configuration.node)
             .await
             .map_err(|error| format!("Node executable is unavailable: {error}"))?;
@@ -201,23 +156,33 @@ impl NodeRuntime {
             .arg(NODE_PROBE_SCRIPT)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .kill_on_drop(true);
-        let child = command
+        let mut child = command
             .spawn()
             .map_err(|error| format!("failed to launch Node executable for probe: {error}"))?;
-        let output = tokio::time::timeout(NODE_PROBE_TIMEOUT, child.wait_with_output())
-            .await
-            .map_err(|_| "Node executable probe timed out after 5s".to_owned())?
-            .map_err(|error| format!("Node executable probe failed: {error}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "Node executable probe exited with status {}",
-                output.status
-            ));
-        }
-        let probe: NodeProbeOutput = serde_json::from_slice(&output.stdout)
-            .map_err(|error| format!("invalid Node probe output: {error}"))?;
+        let probe = tokio::time::timeout(NODE_PROBE_TIMEOUT, async {
+            let mut bytes = Vec::new();
+            child
+                .stdout
+                .take()
+                .expect("piped probe stdout")
+                .take(crate::runtime::MAXIMUM_FRAME as u64 + 1)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|e| e.to_string())?;
+            if bytes.len() > crate::runtime::MAXIMUM_FRAME {
+                return Err("Node probe output exceeds 1 MiB".to_owned());
+            }
+            let status = child.wait().await.map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("Node executable probe exited with status {status}"));
+            }
+            serde_json::from_slice::<NodeProbeOutput>(&bytes)
+                .map_err(|e| format!("invalid Node probe result: {e}"))
+        })
+        .await
+        .map_err(|_| "Node executable probe timed out after 5s".to_owned())??;
         let parsed = parse_node_version(&probe.version)?;
         if parsed < MINIMUM_NODE_VERSION {
             return Err(format!(
@@ -235,31 +200,15 @@ impl NodeRuntime {
                 probe.arch
             ));
         }
-        let mut resolved = configuration.clone();
-        resolved.node.clone_from(&canonical);
+        configuration.node = canonical;
         Ok(Self {
-            configuration: resolved,
-            verified: VerifiedNodeBinary {
-                executable: canonical,
-                version: probe.version,
-                arch: probe.arch,
-            },
+            configuration: Arc::new(configuration),
         })
-    }
-
-    /// Frozen configuration with canonicalized `node` path and validated allowlisted environment.
-    pub const fn configuration(&self) -> &ProgramConfiguration {
-        &self.configuration
-    }
-
-    /// Verified Node binary identity, version, and architecture.
-    pub const fn verified(&self) -> &VerifiedNodeBinary {
-        &self.verified
     }
 
     /// Canonical path to the verified `node` binary.
     pub fn executable(&self) -> &Path {
-        &self.verified.executable
+        &self.configuration.node
     }
 
     /// Explicit allowlisted child environment pairs.
@@ -284,23 +233,21 @@ pub struct NodeRuntimeFactory;
 #[async_trait]
 impl PluginFactory for NodeRuntimeFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let configuration: ProgramConfiguration = serde_json::from_value(desired.clone())
+        let configuration = ProgramConfiguration::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         configuration.validate().map_err(MetaError::InvalidInput)?;
-        let encoded_bytes = serde_json::to_vec(desired)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?
-            .len();
+        let retained = size_of_val(&configuration) + configuration.heap_bytes();
         Ok(PreparedActivation::with_state(
             desired.clone(),
             configuration,
-            encoded_bytes,
+            retained,
         ))
     }
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let configuration = plan.take_state::<ProgramConfiguration>()?;
         let runtime = Arc::new(
-            NodeRuntime::verify_configuration(&configuration)
+            NodeRuntime::activate(configuration)
                 .await
                 .map_err(MetaError::Activation)?,
         );
@@ -355,6 +302,46 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_rejects_oversized_output_before_status_or_decoding() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().unwrap();
+        let node = root.path().join("probe");
+        std::fs::write(
+            &node,
+            "#!/bin/sh\nprintf '%1048577s' ''\nexit 17\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = ProgramConfiguration {
+            node,
+            environment: vec![],
+        };
+        config.validate().unwrap();
+        let error = NodeRuntime::activate(config).await.unwrap_err();
+        assert_eq!(error, "Node probe output exceeds 1 MiB");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires explicit RSI_TEST_NODE native integration"]
+    async fn shared_probe_publishes_only_the_canonical_path_and_child_environment() {
+        let node = PathBuf::from(std::env::var_os("RSI_TEST_NODE").unwrap());
+        let expected = node.canonicalize().unwrap();
+        #[cfg(windows)]
+        let environment = vec![("SystemRoot".into(), std::env::var("SystemRoot").unwrap())];
+        #[cfg(not(windows))]
+        let environment = vec![("LANG".into(), "C".into())];
+        let config = ProgramConfiguration {
+            node,
+            environment: environment.clone(),
+        };
+        config.validate().unwrap();
+        let runtime = NodeRuntime::activate(config).await.unwrap();
+        assert_eq!(runtime.executable(), expected);
+        assert_eq!(runtime.environment(), environment);
+    }
+
     #[test]
     fn allowlists_and_rejects_injecting_or_unknown_environment_variables() {
         let unix_ok = vec![
@@ -376,6 +363,10 @@ mod tests {
             vec![("LD_PRELOAD".into(), "/tmp/evil.so".into())],
             vec![("DYLD_INSERT_LIBRARIES".into(), "/tmp/evil.dylib".into())],
             vec![("SECRET_KEY".into(), "123".into())],
+            vec![("HOME".into(), "bad\0path".into())],
+            vec![("tmp".into(), "bad\0path".into())],
+            vec![("=PATH".into(), "x".into())],
+            vec![(String::new(), "x".into())],
             vec![("PATH".into(), "a".into()), ("PATH".into(), "b".into())],
         ] {
             assert!(validate_node_environment_for_platform(&bad, false).is_err());
@@ -411,5 +402,8 @@ mod tests {
             (26, 13, 1)
         );
         assert!(parse_node_version("22.17.9").unwrap() < MINIMUM_NODE_VERSION);
+        for invalid in ["", "v", "22", "22.18", "22.18.0.0", "22.18.bad"] {
+            assert!(parse_node_version(invalid).is_err());
+        }
     }
 }

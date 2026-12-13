@@ -1078,6 +1078,10 @@ Enabling a Profile leaf prepares its evaluated saved configuration through the
 resolved factory before publication. ProgramRuntimeFactory rejects missing or
 invalid Node configuration, including for custom instance names.
 Disabled leaves may remain unconfigured until an explicit configuration edit.
+The resolved factory owns static validation for enabled and disabled leaves.
+For an explicit edit to a disabled Node or Program leaf, a factory input
+refusal maps to the leaf editor's configuration error. Resource and lifecycle
+errors remain distinguishable.
 
 The [leaf editor](../configuration-api/README.md) changes only the selected
 root. A final single-field patch for the same leaf and field can be updated

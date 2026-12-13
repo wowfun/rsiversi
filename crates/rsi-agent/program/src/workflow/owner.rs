@@ -840,7 +840,8 @@ mod tests {
             configuration: crate::ProgramConfiguration {
                 node: "/unused-node".into(),
                 environment: vec![],
-            },
+            }
+            .into(),
             jobs,
             tasks: tokio_util::task::TaskTracker::new(),
             cancellation: CancellationToken::new(),
@@ -907,7 +908,8 @@ mod tests {
                 configuration: crate::ProgramConfiguration {
                     node: "/unused-node".into(),
                     environment: vec![],
-                },
+                }
+                .into(),
                 jobs: jobs.clone(),
                 tasks: tokio_util::task::TaskTracker::new(),
                 cancellation: CancellationToken::new(),

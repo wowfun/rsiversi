@@ -7,9 +7,7 @@ pub use error::ProgramError;
 mod node_runtime;
 pub use node_runtime::{
     MINIMUM_NODE_VERSION, NODE_RUNTIME_PLUGIN_ID, NodeRuntime, NodeRuntimeContract,
-    NodeRuntimeFactory, ProgramRuntimeSource, VerifiedNodeBinary, expected_node_arch,
-    is_allowed_node_environment_variable, parse_node_version,
-    validate_node_environment_for_platform,
+    NodeRuntimeFactory, ProgramRuntimeSource, expected_node_arch,
 };
 mod runtime;
 mod tool;
@@ -48,6 +46,16 @@ pub struct ProgramConfiguration {
     pub environment: Vec<(String, String)>,
 }
 impl ProgramConfiguration {
+    fn heap_bytes(&self) -> usize {
+        self.node.capacity()
+            + self.environment.capacity() * size_of::<(String, String)>()
+            + self
+                .environment
+                .iter()
+                .map(|(name, value)| name.capacity() + value.capacity())
+                .sum::<usize>()
+    }
+
     /// Validates static native configuration without starting or probing Node.
     ///
     /// # Errors
@@ -65,7 +73,7 @@ impl ProgramConfiguration {
 /// Process-local preparation service shared by foreground and detached owners.
 #[derive(Debug)]
 pub struct ProgramRuntime {
-    configuration: ProgramConfiguration,
+    configuration: Arc<ProgramConfiguration>,
     jobs: Arc<dyn Jobs>,
     tasks: tokio_util::task::TaskTracker,
     cancellation: CancellationToken,
@@ -278,26 +286,28 @@ pub struct ProgramRuntimeFactory;
 #[async_trait]
 impl PluginFactory for ProgramRuntimeFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let source: ProgramRuntimeSource = serde_json::from_value(desired.clone())
+        let source = ProgramRuntimeSource::deserialize(desired)
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         source.validate().map_err(MetaError::InvalidInput)?;
-        let encoded_bytes = serde_json::to_vec(desired)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?
-            .len();
-        let mut prepared =
-            PreparedActivation::with_state(desired.clone(), source.clone(), encoded_bytes)
-                .requiring_local::<JobsContract>()
-                .requiring_local::<DuplexProcessContract>();
-        if matches!(source, ProgramRuntimeSource::Shared { .. }) {
+        let shared = matches!(source, ProgramRuntimeSource::Shared { .. });
+        let retained = size_of_val(&source)
+            + match &source {
+                ProgramRuntimeSource::Direct(config) => config.heap_bytes(),
+                ProgramRuntimeSource::Shared { .. } => 0,
+            };
+        let mut prepared = PreparedActivation::with_state(desired.clone(), source, retained)
+            .requiring_local::<JobsContract>()
+            .requiring_local::<DuplexProcessContract>();
+        if shared {
             prepared = prepared.requiring_local::<NodeRuntimeContract>();
         }
         Ok(prepared)
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let configuration = match plan.take_state::<ProgramRuntimeSource>()? {
-            ProgramRuntimeSource::Direct(configuration) => configuration,
+            ProgramRuntimeSource::Direct(configuration) => Arc::new(configuration),
             ProgramRuntimeSource::Shared { .. } => {
-                plan.local::<NodeRuntimeContract>()?.configuration().clone()
+                plan.local::<NodeRuntimeContract>()?.configuration.clone()
             }
         };
         let jobs = plan.local::<JobsContract>()?;
