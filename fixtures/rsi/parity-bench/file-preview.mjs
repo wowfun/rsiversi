@@ -6,6 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { startService, fixtureReply } from '../web-product/service.mjs';
 import { png } from '../web-product/png.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
@@ -605,8 +606,11 @@ const formatSpecs = [
 function previewMeasurements() {
   const modes = ['unified_diff', 'split_diff', ...formatSpecs.map(spec => spec.mode)];
   return {
-    samples: Object.fromEntries(modes.map(mode => [mode, []])),
-    workEquivalent: Object.fromEntries(modes.map(mode => [mode, true])),
+    first_view_ms: { unified_diff: [], split_diff: [] },
+    diff_rows: {},
+    diff_pages: {},
+    samples_ms: Object.fromEntries(modes.map(mode => [mode, []])),
+    work_equivalent: Object.fromEntries(modes.map(mode => [mode, true])),
   };
 }
 
@@ -894,7 +898,26 @@ async function armInBrowserTimer(page, kind, arg) {
                 ready = Boolean(el && el.querySelector('pre.shiki') && (el.textContent || '').includes(arg));
               }
               if (ready) {
-                resolve(performance.now() - start);
+                const first = performance.now() - start;
+                if (!kind.endsWith('-diff')) {
+                  resolve(first);
+                  return;
+                }
+                const next = document.querySelector('#rsi-inspector .rsi-diff-pager:not([hidden]) button:last-child');
+                let pages = 1;
+                function advance() {
+                  next.click();
+                  pages++;
+                  if (next.disabled) {
+                    resolve({ first, elapsed: performance.now() - start, pages });
+                  } else if (performance.now() >= deadline) {
+                    reject(new Error('Diff paging timed out for ' + kind));
+                  } else {
+                    requestAnimationFrame(advance);
+                  }
+                }
+                if (next && !next.disabled) requestAnimationFrame(advance);
+                else resolve({ first, elapsed: first, pages });
                 return;
               }
               if (performance.now() >= deadline) {
@@ -913,6 +936,86 @@ async function armInBrowserTimer(page, kind, arg) {
     },
     { kind, arg },
   );
+}
+
+function matchesDiffSource(mode, rows) {
+  const oldLines = buildDiffBaseSource().split('\n');
+  const newLines = buildDiffMutatedSource().split('\n');
+  if (mode === 'split') {
+    return rows.every(([left, right]) =>
+      (left || right) && (!left || oldLines[left[0] - 1] === left[1]) &&
+      (!right || newLines[right[0] - 1] === right[1]));
+  }
+  // Applying every displayed edit must reconstruct the complete file.
+  for (const [sign, line, text] of rows) {
+    if ((sign === '-' ? oldLines : newLines)[line - 1] !== text) return false;
+  }
+  const patched = oldLines.slice();
+  for (const [sign, line] of rows.toReversed()) {
+    if (sign === '-') patched.splice(line - 1, 1);
+  }
+  for (const [sign, line, text] of rows) {
+    if (sign === '+') patched.splice(line - 1, 0, text);
+  }
+  return isDeepStrictEqual(patched, newLines);
+}
+
+async function recordDiff(page, mode, round, measurements) {
+  const { first, elapsed, pages, rows } = await page.evaluate(async ({ mode, product }) => {
+    const timing = await window.__previewSampleMs;
+    const target = document.querySelector(product === 'native' ? '#rsi-inspector' : '[data-changes-review]');
+    const field = target.querySelector('.rsi-diff-pager:not([hidden]) input');
+    const reset = () => {
+      if (!field) return;
+      field.value = '1';
+      field.dispatchEvent(new Event('change'));
+    };
+    const cell = el => el.dataset.ln ? [Number(el.dataset.ln), el.textContent.slice(1)] : null;
+    const rows = [];
+    reset();
+    for (let i = 0; i < timing.pages; i++) {
+      if (i) target.querySelector('.rsi-diff-pager button:last-child').click();
+      if (product === 'native') {
+        if (mode === 'unified') {
+          for (const el of target.querySelectorAll('.rsi-diff-line')) rows.push([el.textContent[0], ...cell(el)]);
+        } else {
+          for (const el of target.querySelectorAll('.rsi-diff-split-row')) rows.push(Array.from(el.children, cell));
+        }
+      } else if (mode === 'unified') {
+        for (const el of target.querySelectorAll('[data-diff-line]')) {
+          const [left, right, sign, text] = el.children;
+          rows.push([sign.textContent, Number(right.textContent || left.textContent), text.textContent]);
+        }
+      } else {
+        const [left, right] = Array.from(target.querySelectorAll('[data-diff-side]'), side =>
+          Array.from(side.querySelectorAll('[data-diff-line]'), el => {
+            const line = el.firstElementChild.textContent;
+            return line ? [Number(line), el.lastElementChild.textContent] : null;
+          }));
+        if (left.length !== right.length) throw new Error('Unaligned split diff columns');
+        for (let j = 0; j < left.length; j++) rows.push([left[j], right[j]]);
+      }
+    }
+    reset();
+    return { ...timing, rows };
+  }, { mode, product });
+
+  const key = mode + '_diff';
+  const { diff_rows, diff_pages, work_equivalent } = measurements;
+  if (!diff_rows[key]) {
+    diff_rows[key] = rows;
+    diff_pages[key] = pages;
+    work_equivalent[key] = matchesDiffSource(mode, rows);
+  } else {
+    work_equivalent[key] &&= pages === diff_pages[key] && isDeepStrictEqual(rows, diff_rows[key]);
+  }
+  if (round >= WARMUP) {
+    measurements.samples_ms[key].push(elapsed);
+    measurements.first_view_ms[key].push(first);
+  }
+  if (captureScreenshots && round === ROUNDS - 1) {
+    await page.screenshot({ path: join(report, mode + '-diff.png') });
+  }
 }
 
 /* ---------- Native Runner ---------- */
@@ -1036,24 +1139,14 @@ async function runNative(page) {
     await page.locator('.rsi-entry-assistant').filter({ hasText: 'The tool result has been reviewed.' }).last().waitFor();
     await page.locator('[data-action="stop-turn"]').waitFor({ state: 'hidden' });
     assert(diffMutated, 'native post-tool hook must mutate a-diff-target.ts before turn settlement');
-    // Wait once (outside timed loop) for async turn-end workspace-review snapshot to finish indexing.
+    // Capture can settle after the turn. The open review follows the Session notification.
     await chooseConversationAction(page, 'button[data-dock-tab="review"]');
-    const deadlineReview = Date.now() + 20_000;
-    while (Date.now() < deadlineReview) {
-      if (await page.locator('#rsi-inspector [data-diff-view="unified"] .rsi-diff-add').first().isVisible().catch(() => false)) {
-        break;
-      }
-      const refreshBtn = page.locator('#rsi-inspector [data-review-control="refresh"]');
-      if (await refreshBtn.isVisible().catch(() => false)) {
-        await refreshBtn.click();
-      }
-      await new Promise(resolve => setTimeout(resolve, 250));
-    }
     await page.locator('#rsi-inspector [data-diff-view="unified"] .rsi-diff-add').filter({ hasText: DIFF_SENTINEL }).first().waitFor({ state: 'visible' });
     await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
     await page.locator('#rsi-inspector').waitFor({ state: 'hidden' });
 
-    const { samples, workEquivalent } = previewMeasurements();
+    const measurements = previewMeasurements();
+    const { samples_ms: samples, work_equivalent: workEquivalent } = measurements;
 
     const inspector = page.locator('#rsi-inspector');
     const closeInspector = inspector.locator('[data-action="close-inspector"]');
@@ -1072,17 +1165,7 @@ async function runNative(page) {
       await revealReviewButton();
       await armInBrowserTimer(page, 'native-unified-diff', DIFF_SENTINEL);
       await reviewTabBtn.click();
-      const elapsedU = await page.evaluate(() => window.__previewSampleMs);
-      const okU = await inspector.evaluate((el, sentinel) => {
-        const adds = el.querySelectorAll('[data-diff-view="unified"] .rsi-diff-add').length;
-        const dels = el.querySelectorAll('[data-diff-view="unified"] .rsi-diff-del').length;
-        const lns = el.querySelectorAll('[data-diff-view="unified"] [data-ln]').length;
-        return adds > 0 && dels > 0 && lns > 0 && (el.textContent || '').includes(sentinel);
-      }, DIFF_SENTINEL);
-      if (i >= WARMUP) {
-        samples.unified_diff.push(elapsedU);
-        workEquivalent.unified_diff &&= okU;
-      }
+      await recordDiff(page, 'unified', i, measurements);
       await closeInspector.click();
       await inspector.waitFor({ state: 'hidden' });
     }
@@ -1100,20 +1183,7 @@ async function runNative(page) {
       await revealReviewButton();
       await armInBrowserTimer(page, 'native-split-diff', DIFF_SENTINEL);
       await reviewTabBtn.click();
-      const elapsedS = await page.evaluate(() => window.__previewSampleMs);
-      const okS = await inspector.evaluate((el, sentinel) => {
-        const rows = el.querySelectorAll('[data-diff-view="split"] .rsi-diff-split-row');
-        const hasTwoCols = rows.length > 0 && rows[0].children.length === 2;
-        const lns = el.querySelectorAll('[data-diff-view="split"] [data-ln]').length;
-        return hasTwoCols && lns > 0 && (el.textContent || '').includes(sentinel);
-      }, DIFF_SENTINEL);
-      if (i >= WARMUP) {
-        samples.split_diff.push(elapsedS);
-        workEquivalent.split_diff &&= okS;
-      }
-      if (captureScreenshots && i === ROUNDS - 1) {
-        await page.screenshot({ path: join(report, 'split-diff.png') });
-      }
+      await recordDiff(page, 'split', i, measurements);
       await closeInspector.click();
       await inspector.waitFor({ state: 'hidden' });
     }
@@ -1152,7 +1222,7 @@ async function runNative(page) {
       await closePreview.click();
     }
 
-    return { samples_ms: samples, work_equivalent: workEquivalent };
+    return measurements;
   } catch (error) {
     failure = error;
     if (!page.isClosed()) {
@@ -1414,42 +1484,22 @@ async function runReference(page) {
     const changedCardBtn = page.locator('[data-changed-files] button').first();
     await changedCardBtn.waitFor({ state: 'visible', timeout: 30_000 });
 
-    const { samples, workEquivalent } = previewMeasurements();
+    const measurements = previewMeasurements();
+    const { samples_ms: samples, work_equivalent: workEquivalent } = measurements;
 
     // 1. Unified & Split Diff (in-browser click-to-paint timing)
     for (let i = 0; i < ROUNDS; i++) {
       // Unified Diff (open review then in-page click unified toggle with zero CDP round-trip)
       await armInBrowserTimer(page, 'ref-unified-diff', DIFF_SENTINEL);
       await changedCardBtn.click();
-      const elapsedU = await page.evaluate(() => window.__previewSampleMs);
-      const okU = await page.locator('[data-changes-review]').evaluate((el, sentinel) => {
-        const adds = el.querySelectorAll('[data-review-view="unified"] [data-diff-line="add"]').length;
-        const dels = el.querySelectorAll('[data-review-view="unified"] [data-diff-line="del"]').length;
-        return adds > 0 && dels > 0 && (el.textContent || '').includes(sentinel);
-      }, DIFF_SENTINEL);
-      if (i >= WARMUP) {
-        samples.unified_diff.push(elapsedU);
-        workEquivalent.unified_diff &&= okU;
-      }
+      await recordDiff(page, 'unified', i, measurements);
       await closeReferenceActiveTab(page);
       await page.locator('[data-changes-review]').waitFor({ state: 'detached' });
 
       // Split Diff (1-click open review in default split mode)
       await armInBrowserTimer(page, 'ref-split-diff', DIFF_SENTINEL);
       await changedCardBtn.click();
-      const elapsedS = await page.evaluate(() => window.__previewSampleMs);
-      const okS = await page.locator('[data-changes-review]').evaluate((el, sentinel) => {
-        const left = el.querySelector('[data-review-view="split"] [data-diff-side="left"]');
-        const right = el.querySelector('[data-review-view="split"] [data-diff-side="right"]');
-        return Boolean(left && right && (right.textContent || '').includes(sentinel));
-      }, DIFF_SENTINEL);
-      if (i >= WARMUP) {
-        samples.split_diff.push(elapsedS);
-        workEquivalent.split_diff &&= okS;
-      }
-      if (captureScreenshots && i === ROUNDS - 1) {
-        await page.screenshot({ path: join(report, 'split-diff.png') });
-      }
+      await recordDiff(page, 'split', i, measurements);
       await closeReferenceActiveTab(page);
       await page.locator('[data-changes-review]').waitFor({ state: 'detached' });
     }
@@ -1484,7 +1534,7 @@ async function runReference(page) {
       await closeReferenceActiveTab(page);
     }
 
-    return { samples_ms: samples, work_equivalent: workEquivalent };
+    return measurements;
   } catch (error) {
     if (!page.isClosed()) {
       await page.screenshot({ path: join(report, 'failure.png') }).catch(() => {});
@@ -1507,6 +1557,10 @@ try {
   if (ceremonyOnly) await observeBrowserOperations(page);
   page.setDefaultTimeout(45_000);
   const evidence = product === 'native' ? await runNative(page) : await runReference(page);
+  if (!ceremonyOnly) {
+    await writeFile(join(home, 'diff-rows.json'), JSON.stringify(evidence.diff_rows));
+    delete evidence.diff_rows;
+  }
   await writeFile(
     join(report, ceremonyOnly ? 'ceremony.json' : 'result.json'),
     JSON.stringify({ product, browser: browser.version(), ...evidence }, null, 2),

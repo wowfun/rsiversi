@@ -302,6 +302,16 @@ all decoded image pixels. After timing, it reopens each measured PDF and
 checks the rendered canvas and text of all 900 pages. It compares text
 in page order, ignoring whitespace and generated list markers, without
 claiming identical font layout or rasterization.
+Before timing, Review opens once after the tool turn. The benchmark waits
+for the expected change without issuing repeated refresh actions.
+Diff timing ends when the last page is present. For a paged view the
+browser advances through the visible next-page control once per frame.
+The reference mounts its whole comparison at once. The first visible page
+is reported separately and cannot stand in for completion. This measures
+the UI work to make the whole patch available, excluding human reading
+and scrolling time. After timing, the fixture compares the ordered line
+numbers and text of the whole patch in both views, including adjacent
+old/new pairing and empty sides. It resets the page before reopening.
 Each sub-mode records five timed samples after warm-up, verifies rendered
 work-equivalence assertions, and must independently meet the 10× feature target.
 A separate instrumented pass observes the workspace directory tree and

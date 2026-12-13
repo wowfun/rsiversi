@@ -15,6 +15,12 @@ def _passing_inputs():
             "work_equivalent": {mode: True for mode in SUB_MODES},
         },
     }
+    for run in runs.values():
+        run["diff_rows"] = {
+            "unified_diff": [["-", 1, "old"], ["+", 1, "new"], ["+", 2, "extra"]],
+            "split_diff": [[[1, "old"], [1, "new"]], [None, [2, "extra"]]],
+        }
+        run["first_view_ms"] = {key: run["samples_ms"][key][:] for key in run["diff_rows"]}
     ceremony_runs = {
         "native": {"lifecycle_totals": {"lifecycle_6": {cat: 0 if cat in ("locking", "fingerprinting", "hashing", "verification") else 5 for cat in CEREMONY_CATEGORIES}}},
         "reference": {"lifecycle_totals": {"lifecycle_6": {cat: 0 if cat in ("locking", "fingerprinting", "hashing", "verification") else 20 for cat in CEREMONY_CATEGORIES}}},
@@ -71,6 +77,43 @@ class FilePreviewGateTest(unittest.TestCase):
         report = evaluate_report(runs, {"native": old, "reference": old})
         self.assertFalse(report["passed"])
         self.assertEqual(report["ceremony"]["verification"]["native"], "unknown")
+
+    def test_same_lines_in_different_split_pairs_do_not_pass(self):
+        runs, ceremony = _passing_inputs()
+        runs["native"]["diff_rows"]["split_diff"] = [[None, [1, "new"]], [[1, "old"], [2, "extra"]]]
+        report = evaluate_report(runs, ceremony)
+        self.assertFalse(report["work_equivalent"]["split_diff"])
+        self.assertFalse(report["sub_modes_passed"]["split_diff"])
+        self.assertTrue(report["sub_modes_passed"]["unified_diff"])
+        self.assertFalse(report["passed"])
+
+    def test_line_numbers_and_last_page_are_part_of_the_work(self):
+        for rows in ([["-", 9, "old"], ["+", 1, "new"], ["+", 2, "extra"]],
+                     [["-", 1, "old"], ["+", 1, "new"]], []):
+            with self.subTest(rows=rows):
+                runs, ceremony = _passing_inputs()
+                runs["native"]["diff_rows"]["unified_diff"] = rows
+                report = evaluate_report(runs, ceremony)
+                self.assertFalse(report["work_equivalent"]["unified_diff"])
+                self.assertFalse(report["passed"])
+
+    def test_absent_work_on_both_sides_is_not_equivalent(self):
+        runs, ceremony = _passing_inputs()
+        for run in runs.values():
+            del run["diff_rows"]
+        self.assertFalse(evaluate_report(runs, ceremony)["passed"])
+
+    def test_fast_first_view_cannot_replace_whole_diff(self):
+        for samples in ([40] * 5, [4] * 4):
+            with self.subTest(samples=samples):
+                runs, ceremony = _passing_inputs()
+                runs["native"]["samples_ms"]["split_diff"] = samples
+                report = evaluate_report(runs, ceremony)
+                self.assertGreater(report["first_view"]["split_diff"]["ratio"], 10)
+                self.assertFalse(report["sub_modes_passed"]["split_diff"])
+                self.assertNotIn("diff_rows", report["runs"]["native"])
+                self.assertEqual(report["runs"]["native"]["diff_row_counts"]["split_diff"], 2)
+                self.assertFalse(report["passed"])
 
     def test_missing_samples_fails_closed(self):
         runs, ceremony_runs = _passing_inputs()
