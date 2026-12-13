@@ -1,14 +1,53 @@
 use super::*;
+
+fn hover_result(request: &serde_json::Value) -> Option<&str> {
+    request["messages"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|row| row["role"] == "tool")?["content"]
+        .as_str()
+}
+
+fn indexing(text: &str) -> bool {
+    text == "language server rejected request (code -32801)"
+        || serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|value| value["result"]["kind"] == "hover" && value["result"]["text"] == "")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the explicitly selected pinned rust-analyzer executable"]
 async fn language_tui_opens_real_definition_and_closes_service_observation() {
-    let (endpoint, state, provider) = gated_provider("lsp_query").await;
-    let fixture = CliFixture::new(&endpoint);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = CliFixture::new(&format!("http://{}", listener.local_addr().unwrap()));
     let position = configure_language(&fixture);
-    *state.arguments.lock().unwrap() = Some(
-        serde_json::json!({"operation":"hover","path":"src/main.rs","line":position["line"],"column":position["column"]}),
+    let arguments = serde_json::json!({
+        "operation":"hover","path":"src/main.rs","line":position["line"],"column":position["column"]
+    });
+    let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let received = requests.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |axum::Json(request): axum::Json<serde_json::Value>| {
+            let arguments = arguments.clone();
+            let ready = hover_result(&request).is_some_and(|result| !indexing(result));
+            let number = {
+                let mut requests = received.lock().unwrap();
+                requests.push(request);
+                requests.len()
+            };
+            async move {
+                if ready || number > 8 {
+                    return chat().await;
+                }
+                if number > 1 {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                tool_response("lsp_query", &arguments, &format!("hover-{number}"))
+            }
+        }),
     );
-    state.release.notify_one();
+    let provider = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
     let mut terminal = TerminalClient::start(&fixture, &["--session-id", "tui-language"]);
     terminal.capture_name = "language".into();
     terminal.until("Ctrl+J adds a line").await;
@@ -40,7 +79,7 @@ async fn language_tui_opens_real_definition_and_closes_service_observation() {
         })
         .await;
     assert!(
-        state.requests.lock().unwrap().is_empty(),
+        requests.lock().unwrap().is_empty(),
         "inspection performs no model work"
     );
     terminal.resize(PtySize {
@@ -51,11 +90,7 @@ async fn language_tui_opens_real_definition_and_closes_service_observation() {
     });
     terminal.send(b"Use the language tool now\r");
     terminal.until("hello from daemon").await;
-    terminal.send(b"\t\x10");
-    terminal.select_menu("Card details").await;
-    terminal.until("lsp_query").await;
-    terminal.send(b"\r");
-    terminal.select_menu("Recorded result").await;
+    terminal.open_recorded_result("lsp_query").await;
     terminal.until("rsi.lsp.query").await;
     terminal.until("Bird").await;
     terminal.send(b"\x1b");
@@ -66,15 +101,15 @@ async fn language_tui_opens_real_definition_and_closes_service_observation() {
         .await;
     terminal.send(b"\x04");
     terminal.finish().await;
-    let requests = state.requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
+    let requests = requests.lock().unwrap();
+    assert!(requests.len() >= 2);
+    for read in &requests[1..requests.len() - 1] {
+        assert!(indexing(hover_result(read).unwrap()));
+    }
     assert!(
-        requests[1]["messages"]
-            .as_array()
+        hover_result(requests.last().unwrap())
             .unwrap()
-            .iter()
-            .any(|message| message["role"] == "tool"
-                && message["content"].to_string().contains("Bird"))
+            .contains("Bird")
     );
     provider.abort();
 }
@@ -136,67 +171,41 @@ async fn find_definition(terminal: &mut TerminalClient, position: &serde_json::V
     terminal.send(b"\r");
     terminal.select_menu("Code intelligence").await;
     terminal.until("Workspace file").await;
-    for attempt in 0..4 {
-        for (label, value) in [
-            ("Line", position["line"].to_string()),
-            ("Column", position["column"].to_string()),
-        ] {
-            terminal.send(b"\r");
-            terminal.select_menu(&format!("Edit {label}")).await;
-            terminal.until("Enter save · Esc discard").await;
-            terminal.send(format!("\x05\x15{value}\r").as_bytes());
-            terminal
-                .until_screen("saved language field", |screen| {
-                    !screen.contains("Enter save") && screen.contains(&format!("{label}: {value}"))
-                })
-                .await;
-        }
+    for (label, value) in [
+        ("Line", position["line"].to_string()),
+        ("Column", position["column"].to_string()),
+    ] {
         terminal.send(b"\r");
-        terminal.select_menu("Find definition").await;
+        terminal.select_menu(&format!("Edit {label}")).await;
+        terminal.until("Enter save · Esc discard").await;
+        terminal.send(format!("\x05\x15{value}\r").as_bytes());
         terminal
-            .until_screen("query or explicit stale form review", |screen| {
-                !screen.contains("Working…")
-                    && (screen.contains("Query: Definition")
-                        || screen.contains("Service view changed"))
+            .until_screen("saved language field", |screen| {
+                !screen.contains("Enter save") && screen.contains(&format!("{label}: {value}"))
             })
             .await;
-        if terminal
-            .screen
-            .lock()
-            .unwrap()
-            .screen()
-            .contents()
-            .contains("Query: Definition")
-        {
-            break;
-        }
-        assert!(
-            attempt < 3,
-            "service presentation never stabilized for explicit review"
-        );
     }
     let deadline = Instant::now() + Duration::from_secs(45);
+    let mut action = "Find definition";
     loop {
-        let empty = terminal
-            .screen
-            .lock()
-            .unwrap()
-            .screen()
-            .contents()
-            .contains("No locations reported.");
-        if !empty {
-            break;
+        terminal.send(b"\r");
+        terminal.select_menu(action).await;
+        terminal
+            .until_screen("completed definition query", |screen| {
+                !screen.contains("Working…")
+                    && (screen.contains("Query: Definition")
+                        || screen.contains("Language read failed:"))
+            })
+            .await;
+        let screen = terminal.screen.lock().unwrap().screen().contents();
+        if !screen.contains("No locations reported.") && !screen.contains("code -32801") {
+            assert!(screen.contains("Query: Definition"), "language read failed");
+            return;
         }
         assert!(
             Instant::now() < deadline,
             "language server never returned definition"
         );
-        terminal.send(b"\r");
-        terminal.select_menu("Repeat query").await;
-        terminal
-            .until_screen("completed repeated definition query", |screen| {
-                screen.contains("Query: Definition") && !screen.contains("Working…")
-            })
-            .await;
+        action = "Repeat query";
     }
 }

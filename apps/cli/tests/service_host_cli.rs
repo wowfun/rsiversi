@@ -507,9 +507,13 @@ async fn gated_chat(
         }
         _ => serde_json::json!({"command":"printf first"}),
     });
+    tool_response(state.tool, &arguments, "cli-tool")
+}
+
+fn tool_response(tool: &str, arguments: &serde_json::Value, id: &str) -> Response {
     let body = format!(
         "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-        serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"cli-tool","type":"function","function":{"name":state.tool,"arguments":arguments.to_string()}}]},"finish_reason":null}]}),
+        serde_json::json!({"choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":tool,"arguments":arguments.to_string()}}]},"finish_reason":null}]}),
         serde_json::json!({"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":2,"completion_tokens":3}})
     );
     Response::builder()

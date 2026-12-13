@@ -25,7 +25,7 @@ The `workbench-addon` Cargo example is a minimal embedder of the same declaratio
 through `standard_application_host`. It accepts explicit Application Profiles,
 uses an inert credential store, and exposes no custom product launcher branches.
 Its browser Profile explicitly composes verified assets and a fixture-owned
-direct Serve factory with the embedded Service. The fixture adapter invokes
+direct Serve factory with the embedded Service. Browser, TUI and headless clients all use
 `--profile` for this embedder; application shutdown retires its owned Service.
 Build it with `cargo build --locked -p rsi-cli --example workbench-addon`. Freeze that
 executable before starting any clients. Set `RSI_WORKBENCH_BINARY` to that absolute
@@ -68,4 +68,5 @@ recorded result using the durable baseline and verifies the generic fields and
 literal Unicode/HTML text in the visible resource Dock at desktop and narrow
 widths, opening the narrow resource overlay through its normal control. The ignored
 `independent_addon_tui_renders_saved_typed_result_and_literal_unicode` target
-exercises the same card in the actual PTY and retains terminal captures.
+selects the visible echo Tool row by name, opens its recorded result in the
+actual PTY and retains terminal captures.

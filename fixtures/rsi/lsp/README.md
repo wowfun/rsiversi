@@ -36,10 +36,15 @@ With the same explicit server and the [shared paired-publication supervisor](../
 `RSI_PAIRED_BUNDLE=/absolute/bundle node
 fixtures/rsi/lsp/browser.mjs /absolute/report` verifies Chromium and Firefox.
 `cargo test -p rsi-cli --test service_host_cli language_tui_opens_real_definition_and_closes_service_observation -- --ignored`
-exercises the actual PTY; `RSI_TUI_PTY_REPORT` retains cell frames. The desktop
+exercises the actual PTY. It checks the definition before model work and
+selects the last language Tool row by name to inspect the recorded hover.
+A separate deterministic provider requests up to eight explicit reads while
+that server reports empty hover or ContentModified. The final hover must
+contain the expected symbol in the recorded result and provider input.
+`RSI_TUI_PTY_REPORT` retains cell frames. The desktop
 [product fixture](../desktop-product/README.md) accepts `--language /absolute/rust-analyzer`.
 All three open the actual definition after an emoji-containing query and preserve
-the source; the browser and TUI perform no provider requests.
+the source. Inspecting the service view makes no provider request on any client.
 
 Web and Desktop also page a real reference result after replacing its source with
 an oversized file: the cached second page must remain available, while explicit

@@ -411,8 +411,7 @@ async fn independent_addon_tui_renders_saved_typed_result_and_literal_unicode() 
     *state.arguments.lock().unwrap() =
         Some(serde_json::json!({"message":"中文 <script>literal</script>"}));
     let mut fixture = CliFixture::new(&endpoint);
-    configure_independent(&mut fixture, binary.into());
-    let mut terminal = TerminalClient::start(&fixture, &["--session-id", "typed-result"]);
+    let mut terminal = independent_terminal(&mut fixture, binary.into(), "typed-result");
     terminal.capture_name = "typed-result".into();
     terminal.until("Ctrl+J adds a line").await;
     terminal.send(b"Record a typed result\r");
@@ -421,12 +420,7 @@ async fn independent_addon_tui_renders_saved_typed_result_and_literal_unicode() 
         .unwrap();
     state.release.notify_one();
     terminal.until("hello from daemon").await;
-    terminal.send(b"\t\x10");
-    terminal.select_menu("Card details").await;
-    terminal.until("fixture_echo").await;
-    terminal.until("Card details · Enter actions").await;
-    terminal.send(b"\r");
-    terminal.select_menu("Recorded result").await;
+    terminal.open_recorded_result("fixture_echo").await;
     terminal.until("Recorded tool result").await;
     terminal.until("fixture.workbench.echo").await;
     terminal.until("Generation label").await;
@@ -464,10 +458,10 @@ async fn plan_application(binary: Option<std::path::PathBuf>) {
     });
     let mut fixture = CliFixture::new(&endpoint);
     let independent = binary.is_some();
-    if let Some(binary) = binary {
-        configure_independent(&mut fixture, binary);
-    }
-    let mut terminal = TerminalClient::start(&fixture, &["--session-id", "pty-plan-command"]);
+    let mut terminal = match binary {
+        Some(binary) => independent_terminal(&mut fixture, binary, "pty-plan-command"),
+        None => TerminalClient::start(&fixture, &["--session-id", "pty-plan-command"]),
+    };
     terminal.until("Ctrl+J adds a line").await;
     inspect_plan_projection(&mut terminal, false, "Draft").await;
     terminal.send(b"\x10");
@@ -524,7 +518,11 @@ async fn plan_application(binary: Option<std::path::PathBuf>) {
     provider.abort();
 }
 
-fn configure_independent(fixture: &mut CliFixture, binary: std::path::PathBuf) {
+fn independent_terminal(
+    fixture: &mut CliFixture,
+    binary: std::path::PathBuf,
+    session: &str,
+) -> TerminalClient {
     fixture.binary = binary;
     let config = fixture.temporary.path().join("config/rsiversi");
     let preset = config.join("agent-presets/workbench");
@@ -536,10 +534,16 @@ fn configure_independent(fixture: &mut CliFixture, binary: std::path::PathBuf) {
         serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
     settings["rsi.agent-presets"] = serde_json::json!({"default":"workbench"});
     std::fs::write(settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    TerminalClient::write_profile(fixture, false);
+    TerminalClient::launch(
+        fixture,
+        &["--session-id", session],
+        &["--profile", "test-tui"],
+    )
 }
 fn independent_headless(fixture: &CliFixture) {
     let output = fixture.assert_success(&[
-        "run",
+        "--profile",
         "test-headless",
         "--commands",
         "--session-id",
@@ -556,7 +560,7 @@ fn independent_headless(fixture: &CliFixture) {
         .unwrap();
     let command = serde_json::json!({"command":descriptor["id"],"request_id":"headless-plan-on","expected_revision":list["revision"],"arguments":""});
     let output = fixture.assert_success(&[
-        "run",
+        "--profile",
         "test-headless",
         "--command",
         &command.to_string(),
@@ -789,10 +793,20 @@ plugin = "rsi.application.tui"
             .unwrap()
             .screen()
             .rows(0, 110)
-            .position(|row| row.contains(text))
-            .unwrap()
-            + 1;
+            .enumerate()
+            .filter_map(|(index, row)| row.contains(text).then_some(index + 1))
+            .last()
+            .unwrap();
         self.send(format!("\x1b[<0;3;{row}M\x1b[<0;3;{row}m").as_bytes());
+    }
+
+    async fn open_recorded_result(&mut self, tool: &str) {
+        self.focus_source(&format!("Called {tool}")).await;
+        self.send(b"\x10");
+        self.select_menu("Card details").await;
+        self.until("Card details · Enter actions").await;
+        self.send(b"\r");
+        self.select_menu("Recorded result").await;
     }
 
     fn action(&mut self, index: usize) {
