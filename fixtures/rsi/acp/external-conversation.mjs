@@ -13,8 +13,9 @@ export async function exerciseDelegation({protocol, epoch}) {
   const listed = await call('list', {after:null});
   check(listed.length === 1 && listed[0].endpoint === 'sdk-agent', 'Expected one SDK delegation');
   const {id, epoch:initial} = listed[0];
-  const receipt = document.querySelector('[data-tool-name=external_agent] .rsi-tool-output pre');
-  check(receipt?.innerText.includes(id) && receipt.innerText.includes('sdk-agent'), 'Wrong Tool receipt');
+  const receipt = document.querySelector('[data-tool-name=external_agent] .rsi-tool-output');
+  check(receipt?.querySelector('pre')?.textContent === id &&
+    receipt.innerText.includes('sdk-agent') && receipt.innerText.includes('Recorded state · Ready'), 'Wrong Tool receipt');
   const run = (name, options = {}) => call(name, {id, ...options}, 'mutation');
   async function waitFor(label, matches) {
     const deadline = performance.now() + 15000;

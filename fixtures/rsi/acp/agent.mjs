@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { toNamespacedPath } from 'node:path';
 import { appendFileSync } from 'node:fs';
 import { Readable, Writable } from 'node:stream';
 import { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
@@ -8,7 +9,7 @@ assert.equal(process.env.FIXTURE_SECRET, 'private-fixture-secret');
 appendFileSync(`${workspace}/peer-pids`, `${process.pid}\n`);
 let release;
 const checkSetup = (params) => {
-  assert.equal(params.cwd, workspace);
+  assert.equal(params.cwd, toNamespacedPath(workspace));
   assert.equal(params.mcpServers.length, 1);
   assert.equal(params.mcpServers[0].env[0].value, 'private-fixture-secret');
 };

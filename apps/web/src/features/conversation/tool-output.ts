@@ -27,6 +27,21 @@ export function renderToolOutput(doc: Document, entry: Pick<ConversationEntry, "
       : "";
   };
   switch (entry.toolName) {
+    case "external_agent": {
+      const snapshot = record(value?.data);
+      if (!snapshot || entry.isError || result?.is_error || typeof value?.conversation !== "string"
+          || snapshot.id !== value.conversation || typeof snapshot.endpoint !== "string"
+          || typeof value.operation !== "string" || typeof snapshot.status !== "string") break;
+      const operation = "tool.external." + value.operation;
+      const state = "tool.external." + snapshot.status;
+      const title = t(operation);
+      const label = t(state);
+      if (title === operation || label === state) break;
+      text("strong", title + " · " + snapshot.endpoint);
+      text("p", t("tool.external.state", {state: label}));
+      text("pre", value.conversation);
+      break;
+    }
     case "report_result": {
       if (value && !entry.isError && !result?.is_error) {
         body.classList.add("rsi-tool-preview");

@@ -321,7 +321,11 @@ heading, including its byte range. Expanding either read shows the returned
 page. Searches keep their coverage notes, patch results
 display only the recorded hunks, Web results show the recorded sources, and
 Todo results list their declared states. A successful `report_result` disclosure
-shows the submitted JSON object. An unknown tool retains its textual
+shows the submitted JSON object. An external Agent start, follow-up, cancel
+or close receipt names the operation, endpoint, state observed at that moment
+and local conversation ID. These snapshots do not imply a live connection,
+an accepted permission or a successful task. History and unrecognized
+receipts retain their original output. An unknown tool retains its textual
 or structured result. These recorded outputs require no follow-up read.
 For a paired local Tool, opening Raw result requests a literal preview and
 the declaration that applied at invocation time. The view marks truncated

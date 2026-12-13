@@ -1,3 +1,4 @@
+import { browserNames } from '../web-product/task-checks.mjs';
 import { exerciseDelegation } from './external-conversation.mjs';
 import { closePaired, paired } from '../web-product/paired-env.mjs';
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ const require = createRequire(new URL('../web-product/package.json', import.meta
 const { chromium, firefox } = require('playwright');
 const binary = paired.binary, assets = paired.assets;
 assert(assets);
-const output = resolve(process.argv[2]);
+const output = resolve(process.argv[2] ?? process.env.RSI_WEB_REPORT);
 await mkdir(output, { recursive: true });
 
 const results = [];
@@ -32,9 +33,34 @@ async function exercise(name, engine) {
     report: destination,
     async configure({ config, workspace }) {
       const quote = JSON.stringify;
+      const systemRoot = process.platform === 'win32'
+        ? 'SystemRoot={kind="literal",value=' + quote(process.env.SystemRoot) + '}\n'
+        : '';
       await appendFile(
         join(config, 'host-profiles/fixture/host.profile.toml'),
-        `\n[[steps]]\nkind='patch'\ntarget='rsi-acp'\n[steps.config]\ndirectory=${quote(join(config, '../../state/rsiversi/acp'))}\n[[steps.config.endpoints]]\nid='sdk-agent'\nenabled=true\ncwd=${quote(workspace)}\nsandbox='danger-full-access'\n[steps.config.endpoints.launch]\nprogram=${quote(process.execPath)}\narguments=[${quote(resolve('fixtures/rsi/acp/agent.mjs'))},${quote(workspace)}]\n[steps.config.endpoints.launch.environment]\nFIXTURE_SECRET={kind='literal',value='private-fixture-secret'}\n[[steps.config.endpoints.mcp_servers]]\nname='fixture-mcp'\n[steps.config.endpoints.mcp_servers.launch]\nprogram='/usr/bin/python3'\n[steps.config.endpoints.mcp_servers.launch.environment]\nMCP_SECRET={kind='literal',value='private-fixture-secret'}\n`,
+        `
+[[steps]]
+kind='patch'
+target='rsi-acp'
+[steps.config]
+directory=${quote(join(config, '../../state/rsiversi/acp'))}
+[[steps.config.endpoints]]
+id='sdk-agent'
+enabled=true
+cwd=${quote(workspace)}
+sandbox='danger-full-access'
+[steps.config.endpoints.launch]
+program=${quote(process.execPath)}
+arguments=[${quote(resolve('fixtures/rsi/acp/agent.mjs'))},${quote(workspace)}]
+[steps.config.endpoints.launch.environment]
+${systemRoot}FIXTURE_SECRET={kind='literal',value='private-fixture-secret'}
+[[steps.config.endpoints.mcp_servers]]
+name='fixture-mcp'
+[steps.config.endpoints.mcp_servers.launch]
+program=${quote(process.execPath)}
+[steps.config.endpoints.mcp_servers.launch.environment]
+MCP_SECRET={kind='literal',value='private-fixture-secret'}
+`,
       );
     },
   });
@@ -42,7 +68,9 @@ async function exercise(name, engine) {
   const errors = [];
   let browser, page;
   try {
-    ({ browser, page } = await openBrowserPage(engine, errors));
+    ({ browser, page } = await openBrowserPage(engine, errors, {
+      locale: 'en', ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 },
+    }));
     await connectWithDeviceReceipt(page, service.origin, service.register(`${name} ACP UI`));
 
     const workspace = await registerWorkspace(page, service.workspace);
@@ -78,6 +106,10 @@ async function exercise(name, engine) {
       catch (error) { if (error.code !== 'ESRCH') throw error; return true; }
     }), 'external process reaping');
 
+    const raw = receipt.locator('.rsi-recorded-result');
+    await raw.locator('summary').press('Enter');
+    const literal = await raw.locator('pre').innerText();
+    assert(literal.includes('sdk-agent') && literal.includes('capabilities') && literal.includes('generation'));
     await disconnectBrowser(page);
     assert.deepEqual(errors, []);
     results.push({
@@ -99,8 +131,7 @@ async function exercise(name, engine) {
   }
 }
 try {
-  await exercise('chromium', chromium);
-  await exercise('firefox', firefox);
+  for (const name of browserNames(process.env.RSI_WEB_BROWSER)) await exercise(name, { chromium, firefox }[name]);
   console.log(JSON.stringify(results));
 } finally {
   await closePaired();

@@ -3895,6 +3895,10 @@ async function checkToolResults(page, locale) {
       ['run_workflow',{run:{run_id:'run-1',session_id:'sess_a'},outcome:{status:'completed'},detached:false,value:42}],
       ['run_workflow',{run:{run_id:'elsewhere',session_id:'sess_b'}},'Recorded foreign locator'],
       ['report_result',{answer:42}],
+      ['external_agent',{operation:'start',conversation:'peer-one',data:{id:'peer-one',endpoint:'research',status:'ready',generation:1}}],
+      ['external_agent',{operation:'follow_up',conversation:'peer-two',data:{id:'peer-two',endpoint:'notes',status:'unknown'}}],
+      ['external_agent',{operation:'read',data:{snapshot:{status:'closed'}}},'Recorded history'],
+      ['external_agent',{operation:'start',data:{status:'new-state'}},'Unknown receipt'],
     ];
     store.setState(s => ({...s,viewMode:'trajectory',entries:tools.map(([toolName,value,output], i) => ({
       id:'tool-sample-'+i, factSeq:i+1, effectId:'effect-'+i, role:'tool', text:'', toolName,
@@ -3979,6 +3983,20 @@ async function checkToolResults(page, locale) {
     await close(9);
     assert.deepEqual(JSON.parse(await (await open(10)).innerText()),{answer:42});
     await close(10);
+    const started = await open(11);
+    assert.equal(await started.locator('strong').innerText(), zh ? '发起会话 · research' : 'Start conversation · research');
+    assert.equal(await started.locator('p').innerText(), zh ? '当时状态 · 已就绪' : 'Recorded state · Ready');
+    assert.equal(await started.locator('pre').innerText(), 'peer-one');
+    assert.doesNotMatch(await started.innerText(), /generation/);
+    await close(11);
+    const followed = await open(12);
+    assert.equal(await followed.locator('p').innerText(), zh ? '当时状态 · 未知' : 'Recorded state · Unknown');
+    await close(12);
+    assert.equal(await (await open(13)).innerText(), 'Recorded history');
+    await close(13);
+    assert.equal(await (await open(14)).innerText(), 'Unknown receipt');
+    await close(14);
+    assert.equal(await rpcCount(), count);
     await details(8).locator(':scope > summary').press('Enter');
     await details(8).getByText('Checked the notes').waitFor();
     assert.equal(await details(8).locator('.rsi-workflow-value').textContent(),'42');
