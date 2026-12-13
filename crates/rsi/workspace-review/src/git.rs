@@ -657,11 +657,7 @@ impl Git {
                 stop,
             )
             .await?;
-        Ok(Some(Comparison {
-            before: old,
-            after: new,
-            files: numstat(&bytes)?,
-        }))
+        numstat(old, new, &bytes)
     }
     pub async fn diff(
         &self,
@@ -699,6 +695,8 @@ pub(super) struct Comparison {
     pub before: String,
     pub after: String,
     pub files: Vec<FileChange>,
+    pub added_lines: u64,
+    pub removed_lines: u64,
 }
 fn object_id(bytes: &[u8]) -> Result<String> {
     let value = std::str::from_utf8(bytes)
@@ -713,7 +711,9 @@ fn object_id(bytes: &[u8]) -> Result<String> {
     }
     Ok(value.into())
 }
-fn numstat(bytes: &[u8]) -> Result<Vec<FileChange>> {
+fn numstat(before: String, after: String, bytes: &[u8]) -> Result<Option<Comparison>> {
+    let mut added_lines = 0u64;
+    let mut removed_lines = 0u64;
     let mut parts = bytes.split(|b| *b == 0);
     let mut files = Vec::new();
     while let Some(line) = parts.next() {
@@ -752,10 +752,21 @@ fn numstat(bytes: &[u8]) -> Result<Vec<FileChange>> {
         if files.len() >= 20_000 {
             return Err(OmissionKind::Limit);
         }
+        added_lines = added_lines.saturating_add(file.added);
+        removed_lines = removed_lines.saturating_add(file.removed);
         files.push(file);
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(files)
+    if files.is_empty() {
+        return Ok(None);
+    }
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Ok(Some(Comparison {
+        before,
+        after,
+        files,
+        added_lines,
+        removed_lines,
+    }))
 }
 
 impl Drop for Scratch {

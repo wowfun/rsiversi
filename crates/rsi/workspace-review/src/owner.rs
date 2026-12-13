@@ -45,7 +45,7 @@ fn decimal_order(value: &str) -> (usize, &str) {
 struct Changes {
     scratch: Scratch,
     comparison: Comparison,
-    patch: tokio::sync::Mutex<Option<(String, Arc<str>)>>,
+    patch: tokio::sync::Mutex<Option<(usize, String)>>,
 }
 #[derive(Debug)]
 struct Entry {
@@ -256,7 +256,14 @@ impl WorkspaceReview {
                     let Some(entry) = state.finished(&scope, &id)? else {
                         return Ok(Reply::Expired { id });
                     };
-                    let changes = entry.runtime.clone().ok_or(ApiError::Unavailable)?;
+                    let changes = entry.runtime.as_ref().ok_or(ApiError::Unavailable)?;
+                    if let Ok(cache) = changes.patch.try_lock()
+                        && let Some((index, text)) = &*cache
+                        && changes.comparison.files[*index].path == path
+                    {
+                        return diff_page(id, path, offset, text);
+                    }
+                    let changes = changes.clone();
                     let owner = self.clone();
                     let stop = self.stop.child_token();
                     let token = stop.clone();
@@ -379,43 +386,36 @@ impl Changes {
             .files
             .binary_search_by(|file| file.path.cmp(&path))
             .map_err(|_| ApiError::Unavailable)?;
+        let mut cache = self.patch.lock().await;
+        if let Some((cached_index, text)) = &*cache
+            && *cached_index == index
+        {
+            return diff_page(id, path, offset, text);
+        }
         let file = &self.comparison.files[index];
-        let text = {
-            let mut patch = self.patch.lock().await;
-            if let Some((cached_path, text)) = &*patch
-                && cached_path == &path
-            {
-                text.clone()
-            } else {
-                let text: Arc<str> = git
-                    .diff(&self.scratch, &self.comparison, file, stop)
-                    .await
-                    .map_err(|_| ApiError::Unavailable)?
-                    .into();
-                *patch = Some((path.clone(), text.clone()));
-                text
-            }
-        };
-        if offset > text.len() {
-            return Err(invalid("diff cursor exceeds captured text"));
-        }
-        let mut start = offset;
-        while !text.is_char_boundary(start) {
-            start -= 1;
-        }
-        let mut end = (start + 65536).min(text.len());
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        Ok(Reply::Diff {
-            id,
-            path,
-            offset: start,
-            next_offset: end,
-            has_more: end < text.len(),
-            text: text[start..end].into(),
-        })
+        let text = git
+            .diff(&self.scratch, &self.comparison, file, stop)
+            .await
+            .map_err(|_| ApiError::Unavailable)?;
+        let (_, text) = cache.insert((index, text));
+        diff_page(id, path, offset, text)
     }
+}
+
+fn diff_page(id: String, path: String, offset: usize, text: &str) -> Result<Reply> {
+    if offset > text.len() {
+        return Err(invalid("diff cursor exceeds captured text"));
+    }
+    let start = text.floor_char_boundary(offset);
+    let end = text.floor_char_boundary(start + 65_536);
+    Ok(Reply::Diff {
+        id,
+        path,
+        offset: start,
+        next_offset: end,
+        has_more: end < text.len(),
+        text: text[start..end].into(),
+    })
 }
 
 impl Interval {
@@ -467,6 +467,23 @@ impl Interval {
             )
             .await
     }
+    async fn compare(
+        &self,
+        scratch: &mut Scratch,
+        before: &Capture,
+        omissions: &mut Vec<Omission>,
+        stop: &CancellationToken,
+    ) -> std::result::Result<Option<Comparison>, OmissionKind> {
+        let _permit = self
+            .capture_permit(stop)
+            .await
+            .map_err(|()| OmissionKind::Deadline)?;
+        let after = self.capture(scratch, stop).await?;
+        for row in &after.omissions {
+            record_omission(omissions, row.kind, row.count);
+        }
+        self.owner.git.compare(scratch, before, &after, stop).await
+    }
     async fn end_work(&self, evidence: ExecutionObservationEnd, stop: &CancellationToken) {
         let mut inner = self.state.lock().await;
         if inner.finished {
@@ -482,7 +499,7 @@ impl Interval {
                 return;
             }
         }
-        if !evidence.begin_completed {
+        if !evidence.begin_completed || inner.before.is_none() {
             record_omission(&mut inner.omissions, OmissionKind::MissingBaseline, 1);
         }
         if evidence.controlled_work != ControlledWorkStatus::Settled {
@@ -494,35 +511,21 @@ impl Interval {
                 record_omission(&mut inner.omissions, row.kind, row.count);
             }
             if evidence.begin_completed && before.can_compare() {
-                if let Ok(_permit) = self.capture_permit(stop).await {
-                    let comparison = async {
-                        let after = self.capture(&mut scratch, stop).await?;
-                        for row in &after.omissions {
-                            record_omission(&mut inner.omissions, row.kind, row.count);
-                        }
-                        self.owner
-                            .git
-                            .compare(&scratch, &before, &after, stop)
-                            .await
+                match self
+                    .compare(&mut scratch, &before, &mut inner.omissions, stop)
+                    .await
+                {
+                    Ok(Some(comparison)) => {
+                        ready = Some(Arc::new(Changes {
+                            scratch,
+                            comparison,
+                            patch: tokio::sync::Mutex::new(None),
+                        }));
                     }
-                    .await;
-                    match comparison {
-                        Ok(Some(comparison)) if !comparison.files.is_empty() => {
-                            ready = Some(Arc::new(Changes {
-                                scratch,
-                                comparison,
-                                patch: tokio::sync::Mutex::new(None),
-                            }));
-                        }
-                        Ok(_) => {}
-                        Err(reason) => record_omission(&mut inner.omissions, reason, 1),
-                    }
-                } else {
-                    record_omission(&mut inner.omissions, OmissionKind::Deadline, 1);
+                    Ok(None) => {}
+                    Err(reason) => record_omission(&mut inner.omissions, reason, 1),
                 }
             }
-        } else {
-            record_omission(&mut inner.omissions, OmissionKind::MissingBaseline, 1);
         }
         let (session, turn) = {
             let mut state = self.owner.state.lock().expect("review publication");
@@ -547,10 +550,8 @@ impl Interval {
             };
             summary.changed_files =
                 u32::try_from(changes.comparison.files.len()).expect("bounded changed files");
-            for file in &changes.comparison.files {
-                summary.added_lines = summary.added_lines.saturating_add(file.added);
-                summary.removed_lines = summary.removed_lines.saturating_add(file.removed);
-            }
+            summary.added_lines = changes.comparison.added_lines;
+            summary.removed_lines = changes.comparison.removed_lines;
             entry.runtime = Some(changes);
             let (ConversationIdentity::Native(session), Some(turn)) =
                 (&summary.scope.conversation, &summary.turn)

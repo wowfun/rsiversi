@@ -56,7 +56,9 @@ the oldest completed comparison with no readers releases its scratch first.
 Current baselines and in-flight reads retain their files. If the available
 scratch cannot cover a capture, its review reports the omission and execution
 continues. Starting a chat consumes no completed comparison by itself.
-Capture stages expire after 30 seconds and preserve omission reasons. Drops and
+Capture stages expire after 30 seconds and preserve omission reasons. One
+missing baseline counts once, including when the start never completed.
+Line totals accumulate while decoding the Git changes, before publication. Drops and
 retirement cancel subsequent steps and drain admitted Process and Files operations.
 
 An interval keeps its turn-start baseline private until the first Tool start,
@@ -94,9 +96,12 @@ worktree paths or refs; no user filters or index writes are involved. Repository
 ignore files apply to listing; ambient global Git configuration is intentionally
 excluded from the fixed execution environment.
 
-Each retained comparison caches its most recently requested file patch (at most
-4 MiB) so adjacent 64 KiB pages share one immutable Git result. Switching files
-replaces that patch; eviction or retirement releases it with the private scratch.
+Each retained comparison keeps the last patch returned by Git (at most
+4 MiB), keyed by the file's position in the immutable comparison. Authorized
+reads of an available patch copy just the requested page, up to 64 KiB,
+without scheduling new work. Concurrent misses still share one generation
+under the comparison lock. Switching files replaces the patch. Eviction or
+retirement releases it with the private scratch.
 
 The scratch writer lease explicitly unlocks on release, including failed recovery
 after lock acquisition. Its persistent lock file is never unlinked; duplicate

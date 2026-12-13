@@ -287,7 +287,17 @@ async fn non_git_summary_expires_after_one_page_of_newer_summary_only_outcomes()
         )
         .await;
     }
-    assert_eq!(owner.state.lock().unwrap().entries.len(), 32);
+    {
+        let state = owner.state.lock().unwrap();
+        assert_eq!(state.entries.len(), 32);
+        for entry in state.entries.values() {
+            let [omission] = entry.summary.omissions.as_slice() else {
+                panic!("expected only the missing baseline")
+            };
+            assert_eq!(omission.kind, OmissionKind::MissingBaseline);
+            assert_eq!(omission.count, 1);
+        }
+    }
     let files = Request::Files {
         scope,
         id: first.id.clone(),
@@ -341,6 +351,37 @@ async fn three_devices_can_list_live_summaries_together() {
     owner.close().await;
     assert!(process.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
+}
+
+#[test]
+fn diff_pages_round_both_cursors_down_to_scalar_boundaries() {
+    let body = format!("{}🪻尾", "a".repeat(65_535));
+    let page = |offset| diff_page("capture".into(), "file".into(), offset, &body);
+    let Reply::Diff {
+        next_offset,
+        has_more,
+        ..
+    } = page(0).unwrap()
+    else {
+        panic!("first page")
+    };
+    assert_eq!(next_offset, 65_535);
+    assert!(has_more);
+    for at in next_offset..next_offset + 4 {
+        let Reply::Diff {
+            offset,
+            text,
+            has_more,
+            ..
+        } = page(at).unwrap()
+        else {
+            panic!("last page")
+        };
+        assert_eq!(offset, next_offset);
+        assert_eq!(text, "🪻尾");
+        assert!(!has_more);
+    }
+    assert!(page(body.len() + 1).is_err());
 }
 
 async fn check_concurrent_diff_shutdown(
@@ -501,13 +542,15 @@ async fn admitted_baseline_waits_for_workers_and_diff_pages_reuse_captured_patch
     let private = ready.scratch.path().join("repository");
     let hidden = ready.scratch.path().join("repository-hidden");
     std::fs::rename(&private, &hidden).unwrap();
-    let next = owner
-        .read(
-            request(next_offset),
-            ExecutionOperation::new(()),
-            CancellationToken::new(),
-        )
-        .await;
+    let mut cached = Box::pin(owner.read(
+        request(next_offset),
+        ExecutionOperation::new(()),
+        CancellationToken::new(),
+    ));
+    let std::task::Poll::Ready(next) = futures_util::poll!(cached.as_mut()) else {
+        panic!("a cached page must not need a worker task")
+    };
+    drop(cached);
     std::fs::rename(hidden, private).unwrap();
     let Reply::Diff { offset, text, .. } = next.unwrap() else {
         panic!("cached diff")
