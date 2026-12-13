@@ -17,10 +17,27 @@ mod document;
 mod owned_root;
 mod source;
 
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Metadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    order: Option<i64>,
+}
+
 fn clean_metadata_text(value: Option<String>) -> Option<String> {
-    value.and_then(|value| {
-        let value = value.trim();
-        (!value.is_empty() && !value.chars().any(char::is_control)).then(|| value.to_owned())
+    let value = value?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(if trimmed.len() == value.len() {
+        value
+    } else {
+        trimmed.to_owned()
     })
 }
 
@@ -29,7 +46,7 @@ pub use catalog::{
     AgentPresetHealth, AgentPresetInspection, AgentPresetLaunchIdentity, AgentPresetLaunchRoot,
     AgentPresetPreview, AgentPresetRoot, AgentPresetRoster, AgentPresetRow, AgentPresetSource,
     AgentPresetTrust, COMPOSITION_FILE, MAX_COPY_BYTES, MAX_COPY_DEPTH, MAX_COPY_ENTRIES,
-    MAX_METADATA_BYTES, MAX_ROOTS, MAX_ROSTER_ROWS, METADATA_FILE, PackagedAgentPreset,
+    MAX_METADATA_BYTES, MAX_ROOTS, MAX_ROSTER_ROWS, METADATA_FILE,
 };
 #[cfg(unix)]
 pub use owned_root::{OwnedPresetRoot, open_existing_preset_root, open_or_create_preset_root};

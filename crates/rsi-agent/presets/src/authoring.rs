@@ -1,10 +1,9 @@
 use crate::{
     AgentPresetId, MAX_COPY_BYTES, MAX_COPY_DEPTH, MAX_COPY_ENTRIES, MAX_METADATA_BYTES,
-    METADATA_FILE, PresetError, Result, clean_metadata_text,
+    METADATA_FILE, Metadata, PresetError, Result, clean_metadata_text,
 };
 #[cfg(unix)]
 use crate::{open_existing_preset_root, open_or_create_preset_root};
-use serde::{Deserialize, Serialize};
 #[cfg(not(unix))]
 use std::fs;
 use std::fs::File;
@@ -12,17 +11,6 @@ use std::io::Read;
 #[cfg(unix)]
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct MetadataWire {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    order: Option<i64>,
-}
 
 #[derive(Debug, Default)]
 struct CopyBudget {
@@ -45,7 +33,7 @@ pub(crate) fn delete_preset(user_root: &Path, target: &AgentPresetId) -> Result<
     delete_preset_platform(user_root, target)
 }
 
-fn render_metadata(metadata: &MetadataWire) -> Result<Vec<u8>> {
+fn render_metadata(metadata: &Metadata) -> Result<Vec<u8>> {
     let input_bytes = metadata
         .name
         .as_deref()
@@ -86,15 +74,14 @@ fn read_copy_metadata(
         path: path.to_path_buf(),
         reason: "metadata cannot be renamed because it is not UTF-8".to_owned(),
     })?;
-    let metadata =
-        toml::from_str::<MetadataWire>(content).map_err(|_| PresetError::UnsafeEntry {
-            path: path.to_path_buf(),
-            reason: "metadata cannot be renamed because it is not valid preset metadata".to_owned(),
-        })?;
+    let metadata = toml::from_str::<Metadata>(content).map_err(|_| PresetError::UnsafeEntry {
+        path: path.to_path_buf(),
+        reason: "metadata cannot be renamed because it is not valid preset metadata".to_owned(),
+    })?;
     render_metadata_with_name(metadata, name)
 }
 
-fn render_metadata_with_name(mut metadata: MetadataWire, name: &str) -> Result<Vec<u8>> {
+fn render_metadata_with_name(mut metadata: Metadata, name: &str) -> Result<Vec<u8>> {
     if name.len() > MAX_METADATA_BYTES {
         return Err(metadata_limit());
     }
@@ -168,7 +155,7 @@ fn copy_preset_platform(
     if let Some(name) = name_override
         && !budget.source_metadata
     {
-        let metadata = render_metadata_with_name(MetadataWire::default(), name)?;
+        let metadata = render_metadata_with_name(Metadata::default(), name)?;
         account_entry(&mut budget)?;
         account_bytes(
             &mut budget,
@@ -821,7 +808,7 @@ fn copy_preset_platform(
     if let Some(name) = name_override
         && !budget.source_metadata
     {
-        let metadata = render_metadata_with_name(MetadataWire::default(), name)?;
+        let metadata = render_metadata_with_name(Metadata::default(), name)?;
         account_entry(&mut budget)?;
         account_bytes(
             &mut budget,

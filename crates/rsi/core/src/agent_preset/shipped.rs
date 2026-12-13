@@ -1,8 +1,6 @@
 use super::DEFAULT_AGENT_PRESET_ID;
 use crate::composition::{SHIPPED_PRESETS, standard_agent_preset_root_candidate};
-use rsi_agent_presets::{
-    AgentPresetCatalogConfig, AgentPresetId, PackagedAgentPreset, PresetError,
-};
+use rsi_agent_presets::{AgentPresetCatalogConfig, AgentPresetId, PresetError};
 use rsi_host::HostPaths;
 use rsi_meta_profile::{ProfileBundle, ProfileLimits};
 use std::sync::{Arc, LazyLock};
@@ -58,11 +56,9 @@ pub(crate) fn shipped_preset_config(
         config = config.with_packaged_preset(
             AgentPresetId::new(id).expect("static preset ID"),
             root.join(id),
-            Arc::new(PackagedAgentPreset {
-                bundle,
-                metadata: std::str::from_utf8(metadata).expect("shipped Agent metadata is UTF-8"),
-                publish: publish.clone(),
-            }),
+            bundle,
+            std::str::from_utf8(metadata).expect("shipped Agent metadata is UTF-8"),
+            publish.clone(),
         );
     }
     config

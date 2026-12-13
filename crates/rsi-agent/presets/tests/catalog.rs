@@ -524,15 +524,21 @@ fn viewing_packaged_source_uses_the_current_document_limit_without_publication()
         AgentPresetCatalogConfig::new(id.clone()).with_packaged_preset(
             id.clone(),
             root.path().join("packaged"),
-            Arc::new(rsi_agent_presets::PackagedAgentPreset {
-                bundle,
-                metadata: "",
-                publish: Arc::new(|| panic!("publishing a read-only preset")),
-            }),
+            bundle,
+            "name = '  Packaged  '\ndescription = \"unsafe\\tlabel\"",
+            Arc::new(|| panic!("publishing a read-only preset")),
         ),
         test_compiler(),
     )
     .unwrap();
+    let metadata = catalog
+        .roster_with_selection(None)
+        .unwrap()
+        .presets
+        .pop()
+        .unwrap();
+    assert_eq!(metadata.name.as_deref(), Some("Packaged"));
+    assert_eq!(metadata.description, None);
     for limit in [source.len(), source.len() - 1] {
         let catalog = catalog
             .clone()
@@ -548,7 +554,10 @@ fn viewing_packaged_source_uses_the_current_document_limit_without_publication()
             ));
         let document = catalog.document(&id);
         if limit == source.len() {
-            assert_eq!(document.unwrap().content.as_bytes(), source);
+            let document = document.unwrap();
+            assert_eq!(document.content.as_bytes(), source);
+            assert_eq!(document.name, metadata.name);
+            assert_eq!(document.description, metadata.description);
         } else {
             assert!(matches!(document, Err(PresetError::BrokenPreset { .. })));
         }

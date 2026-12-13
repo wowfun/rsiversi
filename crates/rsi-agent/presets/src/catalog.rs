@@ -1,8 +1,9 @@
 use crate::authoring;
-use crate::{AgentPresetId, AgentPresetProfileCompiler, PresetError, Result, clean_metadata_text};
+use crate::{
+    AgentPresetId, AgentPresetProfileCompiler, Metadata, PresetError, Result, clean_metadata_text,
+};
 use async_trait::async_trait;
 use rsi_meta_profile::{ProfileBundle, ProfileCandidate, ProfileProgram};
-use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fs;
@@ -110,14 +111,11 @@ pub struct AgentPresetCatalogConfig {
     user_root: Option<PathBuf>,
 }
 
-/// Immutable system sources. Only explicit local file operations require publication.
-pub struct PackagedAgentPreset {
-    /// Source program with its relative include namespace.
-    pub bundle: ProfileBundle,
-    /// Original display metadata.
-    pub metadata: &'static str,
-    /// Publishes the catalog's local file location on explicit request.
-    pub publish: Arc<dyn Fn() -> Result<()> + Send + Sync>,
+struct PackagedAgentPreset {
+    bundle: ProfileBundle,
+    metadata: &'static str,
+    display: OnceLock<Metadata>,
+    publish: Arc<dyn Fn() -> Result<()> + Send + Sync>,
 }
 
 impl std::fmt::Debug for PackagedAgentPreset {
@@ -171,18 +169,26 @@ impl AgentPresetCatalogConfig {
         self
     }
 
-    /// Adds an immutable system preset at its explicit publication location.
+    /// Adds a system profile and immutable TOML metadata. The publisher is only
+    /// used for explicit local file operations at the declared location.
     #[must_use]
     pub fn with_packaged_preset(
         mut self,
         id: AgentPresetId,
         path: PathBuf,
-        package: Arc<PackagedAgentPreset>,
+        bundle: ProfileBundle,
+        metadata: &'static str,
+        publish: Arc<dyn Fn() -> Result<()> + Send + Sync>,
     ) -> Self {
         self.system_sources.push(SystemSourceSpec::Preset {
             id,
             path,
-            package: Some(package),
+            package: Some(Arc::new(PackagedAgentPreset {
+                bundle,
+                metadata,
+                display: OnceLock::new(),
+                publish,
+            })),
         });
         self
     }
@@ -355,7 +361,11 @@ impl RootSpec {
 
     fn metadata(&self, directory: &Path) -> Metadata {
         match &self.package {
-            Some(package) => parse_metadata(package.source.metadata),
+            Some(package) => package
+                .source
+                .display
+                .get_or_init(|| parse_metadata(package.source.metadata))
+                .clone(),
             None => read_metadata(&directory.join(METADATA_FILE)),
         }
     }
@@ -379,29 +389,13 @@ impl RootSpec {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-struct Metadata {
-    name: Option<String>,
-    description: Option<String>,
-    order: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MetadataWire {
-    name: Option<String>,
-    description: Option<String>,
-    order: Option<i64>,
-}
-
-#[derive(Clone, Debug)]
 struct ResolvedPreset<'a> {
-    id: AgentPresetId,
-    path: PathBuf,
+    id: &'a AgentPresetId,
+    path: Cow<'a, Path>,
     root: &'a RootSpec,
 }
 
-impl ResolvedPreset<'_> {
+impl<'a> ResolvedPreset<'a> {
     fn read_content(&self, maximum: u64) -> Result<Cow<'_, str>> {
         match &self.root.package {
             Some(package) => {
@@ -441,7 +435,7 @@ impl ResolvedPreset<'_> {
         Ok(content.into_owned())
     }
 
-    fn location(self) -> Result<PathBuf> {
+    fn location(self) -> Result<Cow<'a, Path>> {
         if let Some(package) = &self.root.package {
             (package.source.publish)()?;
         }
@@ -664,7 +658,7 @@ impl AgentPresetCatalog {
     ///
     /// Returns an error when the preset is missing or its bounded source cannot be read.
     pub fn document(&self, id: &AgentPresetId) -> Result<AgentPresetDocument> {
-        self.document_at(self.resolve_selected(id)?)
+        self.document_at(&self.resolve_selected(id)?)
     }
 
     /// Reads the winning document, returning absence without listing available presets.
@@ -673,11 +667,11 @@ impl AgentPresetCatalog {
     /// Rejects unreadable roots and files outside the document's type and byte bounds.
     pub fn document_if_present(&self, id: &AgentPresetId) -> Result<Option<AgentPresetDocument>> {
         self.find_selected(id)?
-            .map(|preset| self.document_at(preset))
+            .map(|preset| self.document_at(&preset))
             .transpose()
     }
 
-    fn document_at(&self, preset: ResolvedPreset<'_>) -> Result<AgentPresetDocument> {
+    fn document_at(&self, preset: &ResolvedPreset<'_>) -> Result<AgentPresetDocument> {
         let maximum = self.compiler.document_byte_limit();
         #[cfg(any(unix, windows))]
         let (content, revision) = if preset.root.writable {
@@ -690,7 +684,7 @@ impl AgentPresetCatalog {
         let (content, revision) = (preset.read_content(maximum)?.into_owned(), None);
         let metadata = preset.root.metadata(&preset.path);
         Ok(AgentPresetDocument {
-            id: preset.id,
+            id: preset.id.clone(),
             source: preset.root.source,
             trust: preset.root.trust,
             content,
@@ -738,7 +732,9 @@ impl AgentPresetCatalog {
         };
         let metadata = preset.root.metadata(&preset.path);
         Ok(AgentPresetInspection {
-            preset: preset.root.row(preset.id, &default, metadata, health),
+            preset: preset
+                .root
+                .row(preset.id.clone(), &default, metadata, health),
             content,
             origins,
         })
@@ -762,8 +758,7 @@ impl AgentPresetCatalog {
     /// # Errors
     /// Rejects absent, unreadable or invalid current sources, including on cache hits.
     pub fn compile_shared(&self, id: &AgentPresetId) -> Result<Arc<ProfileCandidate>> {
-        let preset = self.resolve_selected(id)?;
-        self.compile_at(id, preset)
+        self.compile_at(&self.resolve_selected(id)?)
     }
 
     /// Checks only the requested native source before consulting an application provider.
@@ -773,7 +768,7 @@ impl AgentPresetCatalog {
     /// Returns discovery and compilation failures for the selected native source.
     pub fn compile_if_present(&self, id: &AgentPresetId) -> Result<Option<Arc<ProfileCandidate>>> {
         self.find_selected(id)?
-            .map(|preset| self.compile_at(id, preset))
+            .map(|preset| self.compile_at(&preset))
             .transpose()
     }
 
@@ -788,16 +783,12 @@ impl AgentPresetCatalog {
         }))
     }
 
-    fn compile_at(
-        &self,
-        id: &AgentPresetId,
-        preset: ResolvedPreset<'_>,
-    ) -> Result<Arc<ProfileCandidate>> {
+    fn compile_at(&self, preset: &ResolvedPreset<'_>) -> Result<Arc<ProfileCandidate>> {
         preset
             .root
             .compile(&preset.path, &self.compiler)
             .map_err(|reason| PresetError::BrokenPreset {
-                id: id.as_str().to_owned(),
+                id: preset.id.as_str().to_owned(),
                 reason,
             })
     }
@@ -826,7 +817,7 @@ impl AgentPresetCatalog {
     ///
     /// Returns an error when root discovery fails or `id` is absent.
     pub fn location(&self, id: &AgentPresetId) -> Result<PathBuf> {
-        self.resolve_selected(id)?.location()
+        self.resolve_selected(id)?.location().map(Cow::into_owned)
     }
 
     /// Returns the user override or the deployment base default beneath it.
@@ -909,7 +900,7 @@ impl AgentPresetCatalog {
         crate::document::replace(&preset.path, expected, content)
     }
 
-    fn authoring_source(&self, id: &AgentPresetId) -> Result<ResolvedPreset<'_>> {
+    fn authoring_source<'a>(&'a self, id: &'a AgentPresetId) -> Result<ResolvedPreset<'a>> {
         self.find_selected(id)?
             .ok_or_else(|| PresetError::PresetNotFound {
                 id: id.to_string(),
@@ -917,7 +908,7 @@ impl AgentPresetCatalog {
             })
     }
 
-    fn writable_preset(&self, id: &AgentPresetId) -> Result<ResolvedPreset<'_>> {
+    fn writable_preset<'a>(&'a self, id: &'a AgentPresetId) -> Result<ResolvedPreset<'a>> {
         let preset = self.authoring_source(id)?;
         if !preset.root.writable {
             return Err(PresetError::ReadOnlyPreset {
@@ -979,7 +970,7 @@ impl AgentPresetCatalog {
         Ok(false)
     }
 
-    fn find_selected(&self, id: &AgentPresetId) -> Result<Option<ResolvedPreset<'_>>> {
+    fn find_selected<'a>(&'a self, id: &'a AgentPresetId) -> Result<Option<ResolvedPreset<'a>>> {
         for root in &self.roots {
             if let Some(preset) = resolve_in_root(root, id)? {
                 return Ok(Some(preset));
@@ -988,7 +979,7 @@ impl AgentPresetCatalog {
         Ok(None)
     }
 
-    fn resolve_selected(&self, id: &AgentPresetId) -> Result<ResolvedPreset<'_>> {
+    fn resolve_selected<'a>(&'a self, id: &'a AgentPresetId) -> Result<ResolvedPreset<'a>> {
         if let Some(preset) = self.find_selected(id)? {
             return Ok(preset);
         }
@@ -1013,7 +1004,7 @@ impl AgentPresetCatalog {
 
 fn resolve_in_root<'a>(
     root: &'a RootSpec,
-    id: &AgentPresetId,
+    id: &'a AgentPresetId,
 ) -> Result<Option<ResolvedPreset<'a>>> {
     let Some(path) = preset_path(root, id) else {
         return Ok(None);
@@ -1041,18 +1032,14 @@ fn resolve_in_root<'a>(
             return Ok(None);
         }
     }
-    Ok(Some(ResolvedPreset {
-        id: id.clone(),
-        path,
-        root,
-    }))
+    Ok(Some(ResolvedPreset { id, path, root }))
 }
 
-fn preset_path(root: &RootSpec, id: &AgentPresetId) -> Option<PathBuf> {
+fn preset_path<'a>(root: &'a RootSpec, id: &AgentPresetId) -> Option<Cow<'a, Path>> {
     match &root.exact_id {
-        Some(exact_id) if exact_id == id => Some(root.path.clone()),
+        Some(exact_id) if exact_id == id => Some(Cow::Borrowed(&root.path)),
         Some(_) => None,
-        None => Some(root.path.join(id.as_str())),
+        None => Some(Cow::Owned(root.path.join(id.as_str()))),
     }
 }
 
@@ -1146,7 +1133,7 @@ fn read_metadata(path: &Path) -> Metadata {
 }
 
 fn parse_metadata(content: &str) -> Metadata {
-    let Ok(wire) = toml::from_str::<MetadataWire>(content) else {
+    let Ok(wire) = toml::from_str::<Metadata>(content) else {
         return Metadata::default();
     };
     Metadata {

@@ -5,8 +5,11 @@ under the same contribution and isolation policy as normal compilation. Its
 origin metadata is independent of the identity pinned by running sessions.
 
 An exact system preset may supply immutable packaged Profile sources and
-display metadata. The catalog reads these directly and shares the compiled
-candidate within its frozen compiler policy. A local directory request or
+display metadata. The catalog reads these directly. The first display read
+interprets the package's embedded metadata. Catalogs sharing that immutable
+package reuse its display fields, including absent or invalid fields. A
+compiler change invalidates only the compiled candidate. Filesystem metadata
+is read afresh for each roster or document request. A local directory request or
 authoring copy asks the package owner to publish its files. Authored presets
 continue to use the current filesystem sources and their transitive includes.
 
@@ -32,7 +35,9 @@ supplies its metadata and composition, even when the composition is broken.
 Shadowed entries count toward the scan limit without opening their files.
 System authority may be either a root or one exact injected
 id/directory pair; an exact pair never discovers or grants System trust to a
-sibling directory. Selection probes only the exact `<root>/<id>` path in the
+sibling directory. Selection borrows the requested identity and a fixed
+preset directory directly. A path is joined only for a directory root.
+Selection probes only the exact `<root>/<id>` path in the
 configured roots. A presence and health lookup examines the winning
 composition directly, including when the catalog exceeds the roster limit.
 Plugin previews use that same selection to obtain the winning root class and
