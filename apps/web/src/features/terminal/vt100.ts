@@ -13,32 +13,17 @@ const MAX_CSI_PARAMS = 16;
 const SPACE = 0x20;
 const WIDE_TAIL = 0xffff_ffff;
 
-// Packed fgFlags bit layout (32-bit unsigned integer):
-//   bits  0..23 : 24-bit RGB (when FG_RGB) or 0..255 index (when FG_INDEXED)
-//   bit  24     : FG_INDEXED
-//   bit  25     : FG_RGB
-//   bit  26     : ATTR_BOLD
-//   bit  27     : ATTR_DIM
-//   bit  28     : ATTR_ITALIC
-//   bit  29     : ATTR_UNDERLINE
-//   bit  30     : ATTR_INVERSE
-//   bit  31     : ATTR_STRIKE
-const FG_INDEXED = 0x0100_0000;
-const FG_RGB = 0x0200_0000;
-const FG_COLOR_MASK = 0x03ff_ffff;
+// Both color words use zero for the theme default. The foreground also
+// carries six rendition flags above the two color tags.
+const INDEXED = 0x0100_0000;
+const RGB = 0x0200_0000;
+const COLOR_MASK = 0x03ff_ffff;
 const ATTR_BOLD = 0x0400_0000;
 const ATTR_DIM = 0x0800_0000;
 const ATTR_ITALIC = 0x1000_0000;
 const ATTR_UNDERLINE = 0x2000_0000;
 const ATTR_INVERSE = 0x4000_0000;
 const ATTR_STRIKE = 0x8000_0000;
-
-// Packed bg bit layout:
-//   0           : default background
-//   bit 24      : BG_INDEXED (low 8 bits = 0..255)
-//   bit 25      : BG_RGB (low 24 bits = 0xRRGGBB)
-const BG_INDEXED = 0x0100_0000;
-const BG_RGB = 0x0200_0000;
 
 const ParseState = {
   Ground: 0,
@@ -54,40 +39,16 @@ const ParseState = {
 } as const;
 type ParseStateValue = (typeof ParseState)[keyof typeof ParseState];
 
-const ANSI_16_RGB: ReadonlyArray<readonly [number, number, number]> = [
-  [0x1c, 0x1f, 0x24], [0xd9, 0x53, 0x4f], [0x3f, 0xb9, 0x50], [0xd2, 0x99, 0x22],
-  [0x4c, 0x8b, 0xf5], [0xb3, 0x6a, 0xe2], [0x39, 0xc5, 0xcf], [0xd0, 0xd7, 0xde],
-  [0x6e, 0x76, 0x81], [0xff, 0x7b, 0x72], [0x56, 0xd3, 0x64], [0xe3, 0xb3, 0x41],
-  [0x79, 0xc0, 0xff], [0xd2, 0xa8, 0xff], [0x56, 0xd4, 0xdd], [0xf0, 0xf6, 0xfc],
-];
-
-function nearestAnsi16(r: number, g: number, b: number): number {
-  let bestIdx = 0;
-  let bestDist = 0x7fff_ffff;
-  for (let i = 0; i < 16; i++) {
-    const rgb = ANSI_16_RGB[i]!;
-    const dr = r - rgb[0];
-    const dg = g - rgb[1];
-    const db = b - rgb[2];
-    const dist = dr * dr + dg * dg + db * db;
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestIdx = i;
-    }
-  }
-  return bestIdx;
+function indexedColor(n: number): number {
+  if (n < 16) return INDEXED | n;
+  if (n >= 232) return RGB | (8 + 10 * (n - 232)) * 0x010101;
+  const cube = n - 16;
+  return RGB | cubeChannel(Math.floor(cube / 36)) << 16
+    | cubeChannel(Math.floor(cube / 6) % 6) << 8 | cubeChannel(cube % 6);
 }
 
-function indexedToAnsi16(index: number): number {
-  const n = index & 0xff;
-  if (n < 16) return n;
-  if (n < 232) {
-    const idx = n - 16;
-    const chan = (v: number) => (v === 0 ? 0 : 55 + v * 40);
-    return nearestAnsi16(chan(Math.floor(idx / 36)), chan(Math.floor((idx % 36) / 6)), chan(idx % 6));
-  }
-  const gray = 8 + (n - 232) * 10;
-  return nearestAnsi16(gray, gray, gray);
+function cubeChannel(level: number): number {
+  return level === 0 ? 0 : 55 + level * 40;
 }
 
 export function clampCols(cols: number): number {
@@ -1325,32 +1286,32 @@ export class Vt100Screen {
       } else if (p === 29) {
         this.#fgFlags = (this.#fgFlags & ~ATTR_STRIKE) >>> 0;
       } else if (p >= 30 && p <= 37) {
-        this.#fgFlags = ((this.#fgFlags & ~FG_COLOR_MASK) | FG_INDEXED | (p - 30)) >>> 0;
+        this.#fgFlags = ((this.#fgFlags & ~COLOR_MASK) | INDEXED | (p - 30)) >>> 0;
       } else if (p === 39) {
-        this.#fgFlags = (this.#fgFlags & ~FG_COLOR_MASK) >>> 0;
+        this.#fgFlags = (this.#fgFlags & ~COLOR_MASK) >>> 0;
       } else if (p >= 90 && p <= 97) {
-        this.#fgFlags = ((this.#fgFlags & ~FG_COLOR_MASK) | FG_INDEXED | (p - 90 + 8)) >>> 0;
+        this.#fgFlags = ((this.#fgFlags & ~COLOR_MASK) | INDEXED | (p - 90 + 8)) >>> 0;
       } else if (p >= 40 && p <= 47) {
-        this.#bg = (BG_INDEXED | (p - 40)) >>> 0;
+        this.#bg = (INDEXED | (p - 40)) >>> 0;
       } else if (p === 49) {
         this.#bg = 0;
       } else if (p >= 100 && p <= 107) {
-        this.#bg = (BG_INDEXED | (p - 100 + 8)) >>> 0;
+        this.#bg = (INDEXED | (p - 100 + 8)) >>> 0;
       } else if (p === 38 || p === 48) {
         const isFg = p === 38;
         const mode = i + 1 < count ? this.#csiParams[i + 1]! : -1;
         if (mode === 5 && i + 2 < count) {
-          const idx = Math.max(0, Math.min(255, this.#csiParams[i + 2]!));
-          if (isFg) this.#fgFlags = ((this.#fgFlags & ~FG_COLOR_MASK) | FG_INDEXED | idx) >>> 0;
-          else this.#bg = (BG_INDEXED | idx) >>> 0;
+          const color = indexedColor(Math.max(0, Math.min(255, this.#csiParams[i + 2]!)));
+          if (isFg) this.#fgFlags = ((this.#fgFlags & ~COLOR_MASK) | color) >>> 0;
+          else this.#bg = color;
           i += 2;
         } else if (mode === 2 && i + 4 < count) {
           const r = Math.max(0, Math.min(255, this.#csiParams[i + 2]!));
           const g = Math.max(0, Math.min(255, this.#csiParams[i + 3]!));
           const b = Math.max(0, Math.min(255, this.#csiParams[i + 4]!));
           const rgb = (r << 16) | (g << 8) | b;
-          if (isFg) this.#fgFlags = ((this.#fgFlags & ~FG_COLOR_MASK) | FG_RGB | rgb) >>> 0;
-          else this.#bg = (BG_RGB | rgb) >>> 0;
+          if (isFg) this.#fgFlags = ((this.#fgFlags & ~COLOR_MASK) | RGB | rgb) >>> 0;
+          else this.#bg = (RGB | rgb) >>> 0;
           i += 4;
         }
       }
@@ -1400,7 +1361,7 @@ export class Vt100Screen {
   }
 
   /** Internal helper for the DOM projector: consumes dirty row flags and projects changed rows. */
-  projectToDom(doc: Document, rowElements: HTMLDivElement[], focused: boolean): boolean {
+  projectToDom(doc: Document, rowElements: HTMLDivElement[]): boolean {
     if (!this.#anyDirty && this.#lastCursorRow === this.#row && this.#lastCursorCol === this.#col) {
       return false;
     }
@@ -1489,8 +1450,7 @@ export class Vt100Screen {
           frag.appendChild(doc.createTextNode(run));
         } else {
           const span = doc.createElement("span");
-          const cls = classNamesFor(fg, bg, isCursor, focused);
-          if (cls) span.className = cls;
+          span.className = classNamesFor(fg, bg, isCursor);
           span.textContent = run;
           frag.appendChild(span);
         }
@@ -1504,34 +1464,31 @@ export class Vt100Screen {
   }
 }
 
-const classCache = new Map<string, string>();
-function classNamesFor(fgFlags: number, bg: number, isCursor: boolean, focused: boolean): string {
-  const baseKey = `${fgFlags}:${bg}`;
-  let base = classCache.get(baseKey);
-  if (base === undefined) {
-    const parts: string[] = [];
-    if ((fgFlags & FG_RGB) !== 0) {
-      parts.push(`rsi-term-fg-${nearestAnsi16((fgFlags >>> 16) & 0xff, (fgFlags >>> 8) & 0xff, fgFlags & 0xff)}`);
-    } else if ((fgFlags & FG_INDEXED) !== 0) {
-      parts.push(`rsi-term-fg-${indexedToAnsi16(fgFlags & 0xff)}`);
-    }
-    if ((bg & BG_RGB) !== 0) {
-      parts.push(`rsi-term-bg-${nearestAnsi16((bg >>> 16) & 0xff, (bg >>> 8) & 0xff, bg & 0xff)}`);
-    } else if ((bg & BG_INDEXED) !== 0) {
-      parts.push(`rsi-term-bg-${indexedToAnsi16(bg & 0xff)}`);
-    }
-    if ((fgFlags & ATTR_INVERSE) !== 0) parts.push("rsi-term-inv");
-    if ((fgFlags & ATTR_BOLD) !== 0) parts.push("rsi-term-bold");
-    if ((fgFlags & ATTR_DIM) !== 0) parts.push("rsi-term-dim");
-    if ((fgFlags & ATTR_ITALIC) !== 0) parts.push("rsi-term-italic");
-    if ((fgFlags & ATTR_UNDERLINE) !== 0) parts.push("rsi-term-underline");
-    if ((fgFlags & ATTR_STRIKE) !== 0) parts.push("rsi-term-strike");
-    base = parts.join(" ");
-    if (classCache.size < 1024) classCache.set(baseKey, base);
+function cellColor(side: "fg" | "bg", color: number): string {
+  if (color === 0) return "";
+  if (color & INDEXED) return " rsi-term-" + side + "-" + (color & 15);
+  // Each hex digit selects one fixed channel contribution in the stylesheet.
+  const hex = color.toString(16);
+  const prefix = side === "fg" ? "tf" : "tb";
+  return ` rsi-term-${side}-rgb ${prefix}0${hex[1]} ${prefix}1${hex[2]} ${prefix}2${hex[3]}` +
+    ` ${prefix}3${hex[4]} ${prefix}4${hex[5]} ${prefix}5${hex[6]}`;
+}
+
+function classNamesFor(flags: number, bg: number, cursor: boolean): string {
+  const fg = flags & COLOR_MASK;
+  let classes = !bg && (fg & INDEXED) ? ` rsi-term-ink-${fg & 15}` : cellColor("fg", fg);
+  if (bg) {
+    classes += cellColor("bg", bg);
+    if (!fg) classes += " rsi-term-contrast";
   }
-  if (!isCursor) return base;
-  const cursorCls = focused ? "rsi-term-cursor is-focused" : "rsi-term-cursor";
-  return base ? `${base} ${cursorCls}` : cursorCls;
+  if (flags & ATTR_INVERSE) classes += " rsi-term-inv";
+  if (flags & ATTR_BOLD) classes += " rsi-term-bold";
+  if (flags & ATTR_DIM) classes += " rsi-term-dim";
+  if (flags & ATTR_ITALIC) classes += " rsi-term-italic";
+  if (flags & ATTR_UNDERLINE) classes += " rsi-term-underline";
+  if (flags & ATTR_STRIKE) classes += " rsi-term-strike";
+  if (cursor) classes += " rsi-term-cursor";
+  return classes.slice(1);
 }
 
 const sharedEncoder = new TextEncoder();
@@ -1610,7 +1567,6 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
   const rowElements: HTMLDivElement[] = [];
   let paintQueued = false;
   let readOnly = false;
-  let focused = false;
   let disposed = false;
 
   const paintChannel =
@@ -1629,7 +1585,7 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
       rowsHost.appendChild(rowEl);
     }
     while (rowElements.length > rows) rowElements.pop()!.remove();
-    screen?.projectToDom(doc, rowElements, focused);
+    screen?.projectToDom(doc, rowElements);
   };
 
   if (paintChannel) {
@@ -1683,14 +1639,10 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
     emitInput(sharedEncoder.encode(ev.data));
   };
 
-  const onFocus = () => { focused = true; schedulePaint(); };
-  const onBlur = () => { focused = false; schedulePaint(); };
 
   root.addEventListener("keydown", onKeyDown);
   root.addEventListener("paste", onPaste);
   root.addEventListener("compositionend", onCompositionEnd);
-  root.addEventListener("focus", onFocus);
-  root.addEventListener("blur", onBlur);
 
   const measure = () => {
     const box = root.getBoundingClientRect();
@@ -1742,8 +1694,6 @@ export function createTerminalViewport(options: TerminalViewportOptions): Termin
       root.removeEventListener("keydown", onKeyDown);
       root.removeEventListener("paste", onPaste);
       root.removeEventListener("compositionend", onCompositionEnd);
-      root.removeEventListener("focus", onFocus);
-      root.removeEventListener("blur", onBlur);
     },
   };
 }

@@ -28,6 +28,19 @@ export async function chooseConversationAction(page, selector) {
   await page.locator('.rsi-topbar :popover-open').locator(selector).click();
 }
 
+export function colorContrast(foreground, background) {
+  function luminance(color) {
+    const [r,g,b] = color.match(/\d+/g).map(channel => {
+      const c = Number(channel)/255;
+      return c <= 0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4;
+    });
+    return 0.2126*r + 0.7152*g + 0.0722*b;
+  }
+  const fg = luminance(foreground);
+  const bg = luminance(background);
+  return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05);
+}
+
 export async function checkPreviewThemes(page, report) {
   const element = await page.locator('.rsi-file-viewer iframe').elementHandle();
   const frame = await element.contentFrame();

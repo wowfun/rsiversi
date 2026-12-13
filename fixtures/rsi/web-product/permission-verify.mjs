@@ -6,7 +6,7 @@ import {browserNames} from './task-checks.mjs';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
-  connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols,
+  colorContrast, connectWithLocalLaunch, isSessionSettled, launchBrowserOptions, protocols,
   registerWorkspace, rsiApi, waitForWorkbench,
 } from './workbench-browser.mjs';
 
@@ -85,18 +85,11 @@ try {
   assert.equal(await other.inputValue(),initial);
 
   async function hintContrast() {
-    const contrast = await page.locator('textarea[name="prompt"]').evaluate(input => {
-      function luminance(color) {
-        const [r,g,b] = color.match(/\d+/g).map(channel => {
-          const c = Number(channel)/255;
-          return c <= 0.04045 ? c/12.92 : ((c+0.055)/1.055)**2.4;
-        });
-        return 0.2126*r + 0.7152*g + 0.0722*b;
-      }
-      const fg = luminance(getComputedStyle(input,'::placeholder').color);
-      const bg = luminance(getComputedStyle(input.closest('.rsi-composer'),'::before').backgroundColor);
-      return (Math.max(fg,bg)+0.05)/(Math.min(fg,bg)+0.05);
-    });
+    const colors = await page.locator('textarea[name="prompt"]').evaluate(input => [
+      getComputedStyle(input,'::placeholder').color,
+      getComputedStyle(input.closest('.rsi-composer'),'::before').backgroundColor,
+    ]);
+    const contrast = colorContrast(...colors);
     assert.ok(contrast >= 4.5,String(contrast));
     return contrast;
   }

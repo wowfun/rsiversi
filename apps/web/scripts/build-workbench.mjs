@@ -23,6 +23,49 @@ export async function localPreviewDocument() {
   return html.replace("<!-- preview script -->", () => "<script>" + script + "</script>");
 }
 
+// The terminal projects an RGB color as six hexadecimal digits, keeping
+// both CSP and the set of rules independent of the PTY byte stream.
+function terminalColors() {
+  // Base palette, then its readable text variants on light and dark screens.
+  const ansi = [
+    ["1c1f24", "1c1f24", "92989f"],
+    ["d9534f", "c33f3c"],
+    ["3fb950", "15803d"],
+    ["d29922", "986100"],
+    ["4c8bf5", "215ecb"],
+    ["b36ae2", "8d3fbb"],
+    ["39c5cf", "00757c"],
+    ["d0d7de", "58616b"],
+    ["6e7681", "6e7681", "82878e"],
+    ["ff7b72", "bd4641"],
+    ["56d364", "128236"],
+    ["e3b341", "925f00"],
+    ["79c0ff", "2563cb"],
+    ["d2a8ff", "8e4ab1"],
+    ["56d4dd", "0a757c"],
+    ["f0f6fc", "73777b"],
+  ];
+  let css = "";
+  for (const [i, [base, light, dark = base]] of ansi.entries()) {
+    css += `.rsi-term-fg-${i}{--rsi-term-fg:#${base}}`;
+    css += `.rsi-term-bg-${i}{--rsi-term-bg:#${base}}`;
+    css += `.rsi-term-ink-${i}{--rsi-term-fg:light-dark(#${light},#${dark})}`;
+  }
+  for (const side of ["fg", "bg"]) {
+    const prefix = side === "fg" ? "tf" : "tb";
+    const channels = [];
+    for (let i = 0; i < 6; i++) {
+      const digit = prefix + i;
+      for (let n = 0; n < 16; n++) {
+        css += `.${digit}${n.toString(16)}{--${digit}:${i % 2 ? n : n * 16}}`;
+      }
+      if (i % 2) channels.push(`calc(var(--${prefix}${i-1}) + var(--${digit}))`);
+    }
+    css += `.rsi-term-${side}-rgb{--rsi-term-${side}:rgb(${channels.join(" ")})}`;
+  }
+  return Buffer.from(css);
+}
+
 async function collectTsModules(srcRoot) {
   const map = new Map();
   async function walk(dir) {
@@ -127,6 +170,7 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
     files.set(cssRelPath, await readFile(join(srcRoot, "workbench.css")));
   }
 
+  files.set(cssRelPath, Buffer.concat([files.get(cssRelPath), terminalColors()]));
   const indexHtml = [
     "<!doctype html>",
     releaseVersion

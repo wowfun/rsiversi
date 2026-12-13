@@ -638,7 +638,14 @@ these composer controls.
 The terminal pane provides interactive multi-tab VT100 emulation (up to 8 live
 tabs per Session) over a typed-array screen grid with 1,000-row scrollback,
 CJK double-width handling, SGR 16/256/24-bit color, alternate screen support,
-and an adaptive character grid. The active writable tab fits complete
+and an adaptive character grid. The default terminal uses the conversation
+background and text colors. Reverse video exchanges the cell colors, including
+the defaults. The cursor uses the light or dark ink with higher contrast
+against the effective background. A focused block keeps the character
+legible in reverse. A basic ANSI foreground on the default background
+uses a theme shade with at least 4.5 to 1 contrast at normal intensity.
+A background without a foreground gets contrasting ink. Extended indexed
+and RGB colors and explicit color pairs keep their requested values. The active writable tab fits complete
 cells to the viewport on selection, takeover, font or container resize.
 The character probe and painted rows use the same line box. A read-only
 or settled tab preserves its Host grid and scrolls when space runs out.
@@ -658,7 +665,7 @@ An open terminal follows output before, during and after command execution.
 Switching Sessions releases the observation and attachment, leaving the
 shell on its Host. On return, opening Terminal shows the Session's live
 tabs and their screens in read-only mode. **Take control** enables input.
-An empty catalog opens a fresh terminal. One add button opens a shell
+Selecting Terminal explicitly with an empty catalog opens a fresh terminal. One add button opens a shell
 using the selected profile. Untitled shells show their position when
 multiple tabs are open. Each tab has its own rename and close actions
 named for that shell. Switching tabs keeps the buttons and keyboard focus.

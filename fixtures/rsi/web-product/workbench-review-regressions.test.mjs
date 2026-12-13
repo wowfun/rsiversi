@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
-import { chooseConversationAction, launchBrowserOptions } from './workbench-browser.mjs';
+import { chooseConversationAction, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
 import { checkServiceExtensions } from './service-extensions-browser.mjs';
 import { checkTurnOutline } from './turn-outline-browser.mjs';
 import { checkActionCards } from './action-cards-browser.mjs';
@@ -2278,7 +2278,10 @@ window.__E2E__ = {
       const {streams,controller:{store}} = window.__E2E__;
       const stream = [...streams.values()].find(s => s.path.includes("session/terminal-output/"));
       const {terminal,attachment,stream_epoch} = stream.req.input;
-      const bytes = new TextEncoder().encode("\x1b[1mactual terminal output\x1b[0m\r\n");
+      const palette = Array.from("0123456789abcdef", (digit, n) => "\x1b[38;5;" + n + "m" + digit);
+      const bytes = new TextEncoder().encode(
+        "\x1b[1;38;2;17;34;51;48;5;226mactual\x1b[0m \x1b[7;38;5;196;48;2;5;8;113mterminal\x1b[0m output\r\n" +
+        palette.join("") + "\x1b[0m\x1b[1;8H");
       stream.handlers.onItem({target:stream.req.target,body:{terminal:{id:terminal}, attachment,stream_epoch,
         cursor:0,next_cursor:bytes.length,reset:false}},new Uint8Array(),bytes);
       store.setState(s => ({...s, reviewHunks:[...s.reviewHunks]}));
@@ -2293,8 +2296,31 @@ window.__E2E__ = {
       };
     });
     assert.deepEqual(terminalDraft, {
-      focused:true, value:'echo unfinished', selection:[3,8], output:'actual terminal output',
+      focused:true, value:'echo unfinished', selection:[3,8], output:'actual terminal output0123456789abcdef',
     });
+    const terminalColors = await painted.evaluate(first => {
+      const view = first.closest(".rsi-terminal-view");
+      const cursor = view.querySelector(".rsi-term-cursor");
+      const colors = el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor];
+      const before = colors(cursor);
+      view.focus();
+      const focused = colors(cursor);
+      view.blur();
+      return [colors(first), before, focused, colors(cursor)];
+    });
+    const inverse = ['rgb(5, 8, 113)', 'rgb(255, 0, 0)'];
+    assert.deepEqual(terminalColors, [
+      ['rgb(17, 34, 51)', 'rgb(255, 255, 0)'], inverse,
+      ['rgb(255, 0, 0)', 'rgb(0, 0, 0)'], inverse,
+    ]);
+    for (const colorScheme of ["dark", "light"]) {
+      await page.emulateMedia({colorScheme});
+      await page.locator('html[data-theme="' + colorScheme + '"]').waitFor();
+      const colors = await page.locator(".rsi-term-row:nth-child(2) > span").evaluateAll(spans =>
+        spans.map(el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]));
+      assert.equal(colors.length, 16);
+      for (const pair of colors) assert(colorContrast(...pair) >= 4.5, pair.join(" on "));
+    }
     await page.locator('[data-action="new-terminal-tab"]').click();
     const terminalTabs = page.locator(".rsi-terminal-tab-btn");
     await terminalTabs.nth(1).waitFor();
