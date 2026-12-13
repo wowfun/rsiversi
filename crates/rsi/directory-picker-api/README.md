@@ -18,6 +18,8 @@ It produces no durable record.
 Windows and WSL use Explorer, including WSL services that inherit no interactive
 shell variables. On graphical Linux, reveal opens the parent directory.
 Opening a directory with the file manager opens the directory itself.
+Explorer receives the target alone for this action. Only a reveal or a file
+selected in its containing directory uses the selection switch.
 
 The standard product's directory picker uses authenticated version-2 `status`,
 `list` and `create` operations. Its ordinary client plugin is shared by Worker

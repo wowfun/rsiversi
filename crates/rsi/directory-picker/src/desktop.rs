@@ -667,6 +667,16 @@ fn build_direct_argv(
 }
 
 #[cfg(any(unix, windows))]
+fn explorer_command(program: &Path, path: &str, open_directory: bool) -> Result<Command> {
+    let mut launch = command(program);
+    if !open_directory {
+        launch.arg("/select,");
+    }
+    launch.arg(explorer_uri(path)?);
+    Ok(launch)
+}
+
+#[cfg(any(unix, windows))]
 async fn launch_file_manager(
     target: &Path,
     open_directory: bool,
@@ -696,9 +706,7 @@ async fn launch_file_manager(
                 path.trim_end_matches(['\r', '\n']).to_owned(),
             )
         };
-        let mut cmd = command(program);
-        cmd.arg("/select,").arg(explorer_uri(&path)?);
-        cmd
+        explorer_command(&program, &path, open_directory)?
     } else if cfg!(target_os = "macos") {
         let mut cmd = command("/usr/bin/open");
         if open_directory {
@@ -809,6 +817,27 @@ mod tests {
             "file://wsl.localhost/Ubuntu/home/my%20files"
         );
         assert!(explorer_uri("relative").is_err());
+    }
+    #[test]
+    fn explorer_selects_only_for_reveal() {
+        for (path, uri) in [
+            (r"C:\work\中, a=b", "file:///C:/work/中%2C%20a%3Db"),
+            (
+                r"\\wsl.localhost\Ubuntu\work\a,b",
+                "file://wsl.localhost/Ubuntu/work/a%2Cb",
+            ),
+        ] {
+            let program = Path::new("explorer.exe");
+            let open = explorer_command(program, path, true).unwrap();
+            assert!(open.as_std().get_args().eq([OsStr::new(uri)]));
+            let reveal = explorer_command(program, path, false).unwrap();
+            assert!(
+                reveal
+                    .as_std()
+                    .get_args()
+                    .eq([OsStr::new("/select,"), OsStr::new(uri)])
+            );
+        }
     }
     #[test]
     fn structured_argv_preserves_spaces_quotes_metacharacters_and_unicode() {
