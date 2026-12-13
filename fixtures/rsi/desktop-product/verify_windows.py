@@ -53,6 +53,7 @@ def main():
     scenario.add_argument('--typed-results', action='store_true')
     scenario.add_argument('--attention', action='store_true')
     scenario.add_argument('--workflows', action='store_true')
+    scenario.add_argument('--tasks', action='store_true')
     scenario.add_argument('--idle-memory', action='store_true')
     scenario.add_argument('--active-memory', action='store_true')
     parser.add_argument('--sandbox-slice', action='store_true')
@@ -64,14 +65,17 @@ def main():
     if bool(args.live_env_file) != bool(args.live_model):
         parser.error('live mode requires both --live-env-file and --live-model')
 
-    if args.live_env_file and (args.typed_results or args.attention or args.workflows):
-        parser.error('catalog, attention and workflows require their deterministic providers')
+    if args.live_env_file and (args.typed_results or args.attention or args.workflows or args.tasks):
+        parser.error('catalog, attention, workflows and tasks require their deterministic providers')
     if args.typed_results:
         import typed_results
     elif args.attention:
         import attention
     elif args.workflows:
         import workflow
+    elif args.tasks:
+        import tasks
+        task_provider = tasks.ProviderControl()
 
     secret = read_deepseek_key(args.live_env_file) if args.live_env_file else None
     limits = live_limits() if args.live_env_file else None
@@ -84,6 +88,11 @@ def main():
             pass
 
         def do_POST(self):
+            if args.tasks and self.path.startswith('/fixture/release/'):
+                task_provider.gates[self.path.rsplit('/', 1)[1]].set()
+                self.send_response(204)
+                self.end_headers()
+                return
             if active_workspace and self.path == '/fixture/release':
                 active_workspace.release.set()
                 self.send_response(204)
@@ -94,6 +103,8 @@ def main():
             requests.append({'model': body.get('model'), 'messages': len(body.get('messages', []))})
             if active_workspace:
                 active_workspace.respond(self, body)
+                return
+            if args.tasks and task_provider.handle(self, body):
                 return
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
@@ -132,6 +143,8 @@ def main():
 
     if active_workspace:
         active_workspace.prepare(dirs['workspace'])
+    if args.tasks:
+        (dirs['workspace'] / 'card.txt').write_bytes(b'before\n')
 
     config = dirs['config'] / 'rsiversi'
     config.mkdir(parents=True, exist_ok=True)
@@ -227,6 +240,9 @@ def main():
             elif args.workflows:
                 prompt_text = workflow.PROMPT
             expected_reply = LIVE_MARKER if secret else 'Desktop conversation verified.'
+            if args.tasks:
+                prompt_text = tasks.FILE
+                expected_reply = 'Native task stream released.'
             picked_dir = (dirs['workspace'] / 'picked-dir').resolve()
             if mode == 'first' and args.sandbox_slice:
                 picked_dir.mkdir()
@@ -251,6 +267,7 @@ def main():
                 'actionCards': args.action_cards,
                 'typedResults': args.typed_results,
                 'workflows': args.workflows,
+                'tasks': dict(goal=tasks.GOAL, release=f'http://127.0.0.1:{provider.server_port}/fixture/release/') if args.tasks else None,
                 'attention': dict(command=attention.COMMAND, shell=attention.SHELL,
                                   prompt=attention.APPROVAL, question=attention.QUESTION) if args.attention else None,
                 'restart': args.restart,
@@ -273,6 +290,8 @@ def main():
             if args.typed_results:
                 for inspection in (['first', 'reload'] if mode == 'first' else ['restart']):
                     typed_results.check(result['typed'][inspection], args.report, requests, inspection)
+            if args.tasks and mode == 'first':
+                task_provider.check(dirs['workspace'], args.report, result.pop('tasks'))
             if args.workflows:
                 workflow.check(result.pop('workflow'), args.report, 'first' if mode == 'first' else 'restart')
             if args.attention:
@@ -338,6 +357,8 @@ def main():
 
         if active_workspace:
             active_workspace.release.set()
+        if args.tasks:
+            task_provider.close()
         run_cleanup(
             [
                 ('desktop stop', stop_desktop),

@@ -129,19 +129,28 @@ a dedicated product fixture.
 on Send. It checks preserved glyph/label child identity, exactly one real click and the
 resulting submission.
 
-`--tasks` additionally drives recorded inline patch evidence, Goal pause/resume/
-cancel and a real background Bash job through the native window. Explicit
-provider gates expose the claimed round and original Jobs scope for observation.
-Resume waits for both the disarmed driver and the settled Paused projection,
-whose creation control is visible only after settlement. Known Goal rejection
-ends every Goal-state wait immediately. The fixture retains bounded control
-inputs (ticket, request ID and displayed revision), matching native replies and
-observed Goal feedback on both success and failure.
-An unreported completed job must fail finalization after its readonly panel was
-used. These deterministic screenshots and native clicks remain separate from
-the opt-in live smoke; `--tasks` cannot be combined with live mode.
-The inline screenshot scrolls the recorded diff into view and records its full
-containment and center hit, so DOM text alone cannot stand in for visible evidence.
+Scenarios that supply the first prompt select one deterministic response
+sequence at a time. Both drivers accept `--tasks` for a deterministic native conversation. The
+WebKitGTK run applies a real patch. Its expanded inline diff must match
+the file, fit inside the viewport and receive a center hit. WebView2
+exercises the native Windows `write` tool and its receipt. The
+[patch helper](../../../crates/rsi-apply-patch/core/README.md) requires Linux.
+Both runs require identical output file bytes.
+Start a Goal with a limit
+of three rounds, pause it while the provider is streaming, resume after
+settlement and clear it during the second round. The provider records which
+rounds actually reached it. Keep the request bodies and capabilities out of
+the receipt.
+
+Use the session's Jobs button to inspect running output from Bash or
+PowerShell. Stop one job from the panel and let a second one finish.
+Inspect retained output and require one completion notice per job at the
+provider. Reading the panel must leave both notices and their status intact.
+This tests session-scoped jobs. Turn-scope unreported work has separate
+[finalization tests](../../../crates/rsi-jobs/local/README.md).
+Each transition uses provider gates and visible product state.
+`tasks.json` records the outcome after these checks.
+This scenario runs separately from the opt-in live smoke.
 
 `performance.py --browser /absolute/MiniBrowser --driver DRIVER --documents DOCUMENTS --report REPORT` compares ten runs of 16/64/128-block scenes, including a near-1-MiB text scene, with actual WebDriver
 input. Prepare the isolated document copies using the Web product fixture.

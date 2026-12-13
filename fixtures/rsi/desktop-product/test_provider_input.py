@@ -11,7 +11,7 @@ from attention import COMMAND, check as check_attention, provider_reply as atten
 from external import provider_reply as external
 from plan_review import FEEDBACK, PROMPT, provider_reply as plan_review
 from provider_input import LIVE_MARKER, current_input, live_prompt, live_receipt
-from tasks import ProviderControl
+from tasks import COMMAND as JOB_COMMAND, FILE, SHELL, TOOL, ProviderControl
 from typed_results import provider_reply as typed_results
 from workflow import provider_reply as workflow
 from workspace_review import reply as workspace_review
@@ -111,10 +111,10 @@ class ProviderInputTest(unittest.TestCase):
 
     def test_task_provider_continues_its_existing_tool_round(self):
         provider = ProviderControl()
-        messages = self.messages('Native inline patch')
+        messages = self.messages(FILE)
         handler = Mock(wfile=io.BytesIO())
         self.assertTrue(provider.handle(handler, {'messages': messages}))
-        self.assertIn('apply_patch', handler.wfile.getvalue().decode())
+        self.assertIn(TOOL, handler.wfile.getvalue().decode())
         messages += [{'role': 'assistant', 'tool_calls': [{'id': 'patch'}]},
                      {'role': 'tool', 'tool_call_id': 'patch', 'content': '{}'},
                      {'role': 'user', 'content': 'Updated runtime context'}]
@@ -122,6 +122,20 @@ class ProviderInputTest(unittest.TestCase):
         self.assertTrue(provider.handle(handler, {'messages': messages}))
         self.assertIn('Native task stream released.', handler.wfile.getvalue().decode())
         self.assertNotIn('tool_calls', handler.wfile.getvalue().decode())
+
+    def test_task_notifications_distinguish_the_command_from_its_output(self):
+        provider = ProviderControl()
+        handler = Mock(wfile=io.BytesIO())
+        self.assertTrue(provider.handle(handler, {'messages': self.messages('Native background job stop')}))
+        event = json.loads(handler.wfile.getvalue().splitlines()[0].removeprefix(b'data: '))
+        call = event['choices'][0]['delta']['tool_calls'][0]['function']
+        self.assertEqual(call['name'], SHELL)
+        self.assertEqual(json.loads(call['arguments']), {'command': JOB_COMMAND, 'run_in_background': True})
+        notice = f'Background job job-1 ({JOB_COMMAND}) completed'
+        with self.assertRaises(AssertionError):
+            provider.handle(handler, {'messages': self.messages(notice)})
+        self.assertFalse(provider.handle(handler, {'messages': self.messages(notice + '\nstdout\njob-ready\njob-done')}))
+        self.assertEqual(provider.observed, ['completed'])
 
     def test_no_current_input_after_completed_reply(self):
         self.assertEqual(current_input([{'role': 'user'}, {'role': 'assistant', 'content': 'done'}]), -1)

@@ -18,7 +18,6 @@ from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
 from provider_input import LIVE_MARKER, live_prompt, live_receipt
 from diagnostics import record_failure, redact_evidence, run_cleanup
-from tasks import ProviderControl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from live import live_limits, read_deepseek_key
@@ -32,34 +31,34 @@ parser.add_argument('--live-env-file', type=Path)
 parser.add_argument('--live-model')
 parser.add_argument('--window-close', action='store_true')
 parser.add_argument('--restart', action='store_true')
-memory_mode = parser.add_mutually_exclusive_group()
-memory_mode.add_argument('--idle-memory', action='store_true')
-memory_mode.add_argument('--active-memory', action='store_true')
+scenario = parser.add_mutually_exclusive_group()
+scenario.add_argument('--idle-memory', action='store_true')
+scenario.add_argument('--active-memory', action='store_true')
 parser.add_argument('--host-loss', action='store_true')
 parser.add_argument('--reload', action='store_true')
 parser.add_argument('--automation-fixture', type=Path)
 parser.add_argument('--automation-grant-probe', type=Path)
 parser.add_argument('--foreign-bundle', type=Path)
 parser.add_argument('--close-veto', action='store_true')
-parser.add_argument('--close-timeout', action='store_true')
+scenario.add_argument('--close-timeout', action='store_true')
 parser.add_argument('--refresh-during-click', action='store_true')
-parser.add_argument('--tasks', action='store_true')
-parser.add_argument('--plan-review', action='store_true')
-parser.add_argument('--workflows', action='store_true')
+scenario.add_argument('--tasks', action='store_true')
+scenario.add_argument('--plan-review', action='store_true')
+scenario.add_argument('--workflows', action='store_true')
 parser.add_argument('--terminals', action='store_true')
 parser.add_argument('--dock', action='store_true')
 parser.add_argument('--presentation', action='store_true')
 parser.add_argument('--ui-alignment', action='store_true')
-parser.add_argument('--queue', action='store_true')
+scenario.add_argument('--queue', action='store_true')
 parser.add_argument('--system-theme', choices=('light', 'dark'))
-parser.add_argument('--external', action='store_true')
+scenario.add_argument('--external', action='store_true')
 parser.add_argument('--profiles', action='store_true')
 parser.add_argument('--profile-probe', type=Path)
 parser.add_argument('--history', action='store_true')
-parser.add_argument('--workspace-review', action='store_true')
+scenario.add_argument('--workspace-review', action='store_true')
 parser.add_argument('--language', type=Path)
-parser.add_argument('--attention', action='store_true')
-parser.add_argument('--typed-results', action='store_true')
+scenario.add_argument('--attention', action='store_true')
+scenario.add_argument('--typed-results', action='store_true')
 parser.add_argument('--file-previews', action='store_true')
 parser.add_argument('--sandbox-slice', action='store_true')
 parser.add_argument('--export', action='store_true')
@@ -72,10 +71,9 @@ if args.profiles and not args.profile_probe:
     parser.error('--profiles requires --profile-probe for explicit Local grant setup')
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
-if (args.queue or args.plan_review or args.typed_results or args.attention or args.workflows) and args.live_env_file:
-    parser.error('queue, plan review, typed results, attention and workflows require their deterministic provider responses')
-if args.tasks and (args.live_env_file or args.close_timeout):
-    parser.error('task mechanisms require the ordinary deterministic product scenario')
+if args.live_env_file and any((args.queue, args.plan_review, args.typed_results, args.attention,
+                               args.workflows, args.tasks, args.external, args.workspace_review)):
+    parser.error('scripted prompts require their deterministic provider responses')
 if args.dock and not args.terminals:
     parser.error('dock gestures require the real terminal scenario')
 if args.host_loss and not args.restart:
@@ -88,7 +86,9 @@ limits = live_limits() if args.live_env_file else None
 args.report.mkdir(parents=True, exist_ok=False)
 requests = []
 active_workspace = ActiveWorkspace() if args.active_memory else None
-task_provider = ProviderControl()
+if args.tasks:
+    from tasks import FILE, ProviderControl, verify as verify_tasks
+    task_provider = ProviderControl()
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -238,6 +238,7 @@ if args.workspace_review:
     (workspace / 'card.txt').write_text('committed\n')
     git('add', '.')
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture')
+if args.workspace_review or args.tasks:
     (workspace / 'card.txt').write_text('before\n')
 if args.external:
     from external import configure as configure_external
@@ -369,15 +370,20 @@ try:
         painted()
         (args.report / name).write_bytes(base64.b64decode(call('GET', root + '/screenshot'), validate=True))
 
-    def element(selector):
+    def element(selector, label=None):
         try:
-            reference = until(lambda: script('return document.querySelector(arguments[0])', [selector]))
+            reference = until(lambda: script("""
+                const [selector, label] = arguments;
+                if (label === null) return document.querySelector(selector);
+                return [...document.querySelectorAll(selector)].find(el =>
+                    el.textContent === label && !el.disabled && el.getClientRects().length);
+            """, [selector, label]))
         except TimeoutError as error:
-            raise TimeoutError(f'Native workbench did not render {selector}') from error
+            raise TimeoutError(f'Native workbench did not render {label or selector}') from error
         return root + '/element/' + reference['element-6066-11e4-a52e-4f735466cecf']
 
-    def click(selector):
-        call('POST', element(selector) + '/click', {})
+    def click(selector, label=None):
+        call('POST', element(selector, label) + '/click', {})
 
     def enter(selector, text):
         call('POST', element(selector) + '/value', {'text': text})
@@ -531,6 +537,8 @@ try:
         elif args.typed_results:
             from typed_results import PROMPT
             prompt_text = PROMPT
+        elif args.tasks:
+            prompt_text = FILE
         elif args.workspace_review:
             prompt_text = 'REVIEW_PATCH'
         elif args.workflows:
@@ -590,7 +598,10 @@ try:
                 phase = 'workflow'
                 from workflow import inspect as inspect_workflow
                 inspect_workflow(script, click, until, screenshot, args.report, 'first')
-            elif not any((args.workspace_review, args.external, args.queue, args.tasks)):
+            elif args.tasks:
+                phase = 'tasks'
+                verify_tasks(script, click, enter, until, screenshot, workspace, args.report, task_provider)
+            elif not any((args.workspace_review, args.external, args.queue)):
                 until(lambda: script("return document.querySelector('.rsi-entry-assistant')?.textContent.includes('Desktop conversation verified.')"), 45)
 
     geometry = script("return {overflow: document.documentElement.scrollWidth - innerWidth, origin: location.origin}")
@@ -903,9 +914,10 @@ finally:
                 raise
     if active_workspace:
         active_workspace.release.set()
+    if args.tasks:
+        task_provider.close()
     run_cleanup(
         [
-            ('task provider', task_provider.close),
             ('WebDriver session', close_session),
             ('WebDriver process', stop_webdriver),
             ('WebDriver log', log.close),

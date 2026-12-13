@@ -206,6 +206,78 @@ async function verifySession(page) {
     return tool;
   }
 
+  async function inspectTasks() {
+    const zh = await page.evaluate(() => document.documentElement.lang.startsWith('zh'));
+    const release = async step => {
+      const response = await fetch(opts.tasks.release + step, {method:'POST'});
+      assert.equal(response.status, 204);
+    };
+    const screenshot = name => page.screenshot({path:join(reportDir, 'tasks-' + name + '.png')});
+    const gate = step => page.locator('.rsi-entry-assistant').filter({hasText:'Native gate ' + step + '.'}).waitFor();
+    const tool = await openTool('write');
+    const pre = tool.locator('.rsi-tool-output pre');
+    await pre.scrollIntoViewIfNeeded();
+    const diff = await pre.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return {text:el.textContent, visible:r.left >= 0 && r.top >= 0 && r.right <= innerWidth &&
+        r.bottom <= innerHeight && el.scrollWidth <= el.clientWidth + 1,
+        centerHit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    });
+    await screenshot('write');
+    await tool.locator(':scope > summary').click();
+    const prompt = page.locator('textarea[name="prompt"]');
+    await prompt.fill('/goal');
+    await page.getByRole('option', {name:/\/goal\b/}).click();
+    const goal = page.getByRole('region', {name:zh ? '目标' : 'Goal', exact:true});
+    const control = (en, cn) => goal.getByRole('button', {name:zh ? cn : en, exact:true}).click();
+    const rounds = goal.getByRole('spinbutton');
+    await rounds.fill('3');
+    assert.equal(await rounds.inputValue(), '3');
+    await goal.getByRole('textbox').fill(opts.tasks.goal);
+    await control('Start goal', '启动目标');
+    await gate('pause');
+    await control('Pause', '暂停');
+    await goal.getByText(zh ? '目标已暂停' : 'Paused goal', {exact:true}).waitFor();
+    await release('pause');
+    await waitForReply();
+    await screenshot('paused');
+    await control('Resume', '恢复');
+    await gate('clear');
+    await control('Clear goal', '清除目标');
+    await goal.waitFor({state:'detached'});
+    await release('clear');
+    await waitForReply();
+    await screenshot('cleared');
+
+    const badge = page.getByRole('button', {name:zh ? '后台任务（1）' : 'Jobs (1)', exact:true});
+    const jobs = page.locator('[data-section="background-jobs"]');
+    for (const step of ['stop', 'finish']) {
+      await prompt.fill('Native background job ' + step);
+      await page.locator('[data-action="send-prompt"]').click();
+      await gate(step);
+      await badge.click();
+      assert(await jobs.evaluate(el => document.activeElement === el));
+      await jobs.locator('button.rsi-job-heading').filter({hasText:zh ? '运行中' : 'Running'}).click();
+      await jobs.locator('pre').filter({hasText:'job-ready'}).waitFor();
+      await screenshot(step + '-running');
+      if (step === 'stop') await jobs.getByRole('button', {name:/^(Stop |停止)/}).click();
+      else await writeFile(join(workspace, 'job-release'), '');
+      await badge.waitFor({state:'hidden'});
+      const finished = jobs.locator('details');
+      if (!await finished.evaluate(el => el.open)) await finished.locator('summary').click();
+      const status = step === 'stop' ? (zh ? '已取消' : 'Cancelled') : (zh ? '已完成' : 'Completed');
+      await finished.getByText(status, {exact:true}).waitFor();
+      if (step === 'finish') await finished.locator('pre').filter({hasText:'job-done'}).waitFor();
+      await screenshot(step + '-terminal');
+      await release(step);
+      const receipts = page.locator('.rsi-entry-assistant').filter({hasText:'Desktop conversation verified.'});
+      await receipts.nth(step === 'stop' ? 0 : 1).waitFor();
+      await waitForReply();
+    }
+    return diff;
+  }
+
+  let tasks;
   const typed = {};
   async function inspectTool(phase) {
     const tool = await openTool('host_profile');
@@ -319,6 +391,7 @@ async function verifySession(page) {
     }
     await waitForReply();
     sessionId = await selected.getAttribute('data-session-id');
+    if (opts.tasks) tasks = await inspectTasks();
     if (opts.workflows) await inspectWorkflow('first');
     if (opts.typedResults) {
       await inspectTool('first');
@@ -542,6 +615,7 @@ async function verifySession(page) {
     negotiated,
     ...(opts.typedResults && {typed}),
     ...(opts.workflows && {workflow}),
+    ...(tasks && {tasks}),
     sandboxSlice,
     clipboard,
     ...(mode === 'reopen' && { savedText: true, savedReply: true, searchShortcut: 'Mod+Alt+KeyY' }),
