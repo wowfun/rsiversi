@@ -42,6 +42,8 @@ that derived socket path and uploads those roots after failures.
 The driver uses the public workbench controls. Real WebDriver key events enter
 the message and activate the application shortcuts. It waits for the expected
 rendered state after asynchronous actions and captures the painted document.
+The restart scenario dismisses the filtered shortcut reference with one Escape
+before closing the application.
 The retired `/_frame`, `/_ack` and `/_call/command` routes must reject a POST.
 The fixture streams each executable once for its receipt check and artifact
 report. The report identifies the resident core, the launched Desktop and the

@@ -3980,8 +3980,10 @@ async function checkSettingsSections(page, name) {
     name === 'Notebook' ? 'View and edit available shortcuts and input actions' : '查看和编辑当前可用的快捷键和输入操作');
   await editShortcuts.focus();
   await editShortcuts.press('Enter');
-  await page.locator('dialog.rsi-shortcuts[open]').waitFor();
+  const reference = page.locator('dialog.rsi-shortcuts[open]');
+  await reference.getByRole('searchbox').fill('unmatched');
   await page.keyboard.press('Escape');
+  assert(await reference.isHidden());
   assert(await editShortcuts.evaluate(el => el === document.activeElement));
   const optionalGroups = ['notifications','data','updates'];
   const names = name === 'Notebook'

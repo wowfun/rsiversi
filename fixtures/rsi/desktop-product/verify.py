@@ -835,7 +835,9 @@ try:
         click('[data-shortcut="search-history"]')
         chord('\ue009', '\ue00a', 'y')
         until(lambda: script("return !!document.querySelector('[data-reset-shortcut=search-history]')"))
+        enter('.rsi-shortcuts [role="searchbox"]', 'unmatched')
         chord('\ue00c')
+        until(lambda: script("return !document.querySelector('.rsi-shortcuts')"))
     if args.host_loss:
         phase = 'desktop-host-loss'
         unsent = 'UNSENT_BEFORE_HOST_LOSS'

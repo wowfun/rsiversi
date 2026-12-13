@@ -3650,7 +3650,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   font-size: 13px;
   line-height: 18px;
 }
-.rsi-shortcut-search input::-webkit-search-cancel-button { -webkit-appearance: none; }
 .rsi-shortcut-clear {
   box-sizing: border-box;
   display: inline-flex;

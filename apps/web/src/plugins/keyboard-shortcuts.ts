@@ -96,7 +96,6 @@ export function toggleKeyboardShortcuts(
   searchBar.setAttribute("role", "search");
   searchBar.setAttribute("aria-label", t("shortcuts.search"));
   const search = doc.createElement("input");
-  search.type = "search";
   search.setAttribute("role", "searchbox");
   search.enterKeyHint = "search";
   search.placeholder = t("shortcuts.search");

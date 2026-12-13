@@ -974,7 +974,9 @@ keycaps for fixed commands). The search field keeps `13px/18px` typography
 across pointer types, receives automatic focus without a focus ring on open,
 and filters commands by label, displayed keys, or alternate names (`workspace`
 and `inspector` match the left and right sidebar commands). The filter lasts
-until the dialog closes. If New Session requires a default model, the workbench
+until the dialog closes. Escape in the search field closes the dialog and
+restores focus to its opener, even with a nonempty filter. During recording
+Escape cancels only the recording. If New Session requires a default model, the workbench
 directs the user to model settings.
 Choosing anywhere on an editable command row opens the inline shortcut editor
 (`Press a shortcut`, `Restore default`, and `Remove` when assigned). A `12px`
