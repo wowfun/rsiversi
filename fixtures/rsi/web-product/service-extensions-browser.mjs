@@ -19,6 +19,7 @@ export async function checkServiceExtensions(page, locale) {
       }
       if (path.endsWith('/ui/invoke/1/mutation')) {
         state.calls.push(req);
+        if (state.hold) return new Promise((resolve, reject) => { state.fail = () => reject(Error('lost')); });
         return true;
       }
       return call.call(this, path, req, signal);
@@ -66,18 +67,36 @@ export async function checkServiceExtensions(page, locale) {
     state.emit(1, 'second');
   });
   assert.equal(await field.inputValue(), 'Bird');
+  await page.evaluate(() => { window.__E2E__.extension.hold = true; });
   await button('Definition').click();
   assert.deepEqual((await requests())[1], ['second', 1, 'read', 'definition', 'Bird']);
-  await page.evaluate(() => {
-    const state = window.__E2E__.extension;
-    state.emit(2, 'third');
-    state.emit(1, 'stale');
-  });
+  const notice = dialog.getByRole('status');
+  const uncertain = locale === 'en' ?
+    'The action may have completed. Check the result before trying again.' : '操作可能已完成，请先检查结果再重试。';
+  await page.evaluate(() => window.__E2E__.extension.emit(2, 'third'));
+  assert(await field.isDisabled(), 'a new ticket cannot settle an earlier request');
+  await page.evaluate(() => window.__E2E__.extension.fail());
+  assert.equal(await notice.textContent(), uncertain);
+  assert(await field.isEnabled());
+  assert.equal((await requests()).length, 2);
+  await button('Definition').click();
+  await page.evaluate(() => window.__E2E__.extension.fail());
+  assert(await field.isDisabled());
+  await page.evaluate(() => window.__E2E__.extension.emit(3, 'fourth'));
+  assert.equal(await notice.textContent(), uncertain);
+  assert(await field.isEnabled());
+  assert.equal((await requests()).length, 3);
+  await page.evaluate(() => window.__E2E__.extension.emit(1, 'stale'));
   assert.equal(await field.count(), 0);
   assert.equal(await page.evaluate(() => window.__E2E__.extension.stopped), 1);
   await button(locale === 'en' ? 'Back' : '返回').click();
   await button('Search').click();
-  await field.waitFor();
+  await button('References').click();
+  await button(locale === 'en' ? 'Back' : '返回').click();
+  await button('Search').click();
+  await page.evaluate(() => window.__E2E__.extension.fail());
+  assert.equal(await notice.count(), 0);
+  assert(await field.isEnabled());
   await page.keyboard.press('Escape');
   await page.locator('dialog.rsi-service-extensions').waitFor({state:'detached'});
   await page.locator('[data-action="conversation-actions"]:focus').waitFor();
@@ -85,7 +104,7 @@ export async function checkServiceExtensions(page, locale) {
     const state = window.__E2E__.extension;
     state.restore();
     return state.stopped;
-  }), 2);
+  }), 3);
 }
 
 export async function inspectWorkflowExtension(page) {

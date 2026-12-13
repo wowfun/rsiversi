@@ -255,9 +255,11 @@ list or close with Escape. The selected extension uses the same plain text,
 code, fields, inputs and buttons as declarative Session surfaces. Its actions
 belong to the [Service presentation](../../../crates/rsi/ui-api/README.md).
 Each click submits the displayed button value and current fields once.
-While the response is pending the form stays visible and unavailable for
-resubmission. Service failures and unsupported views remain visible with a
-route back to the list. Changing Session or closing the dialog releases the
+The form remains visible and disabled until the action settles and a fresh
+ticket arrives, in either order. A refresh cannot hide an uncertain outcome.
+The user can check the latest result and decide whether to act again. Returning
+to the list dismisses that status. Service failures and unsupported views
+remain visible with a route back to the list. Changing Session or closing the dialog releases the
 observation and discards its form. Closing returns focus to More conversation
 actions when the original Session is still selected.
 

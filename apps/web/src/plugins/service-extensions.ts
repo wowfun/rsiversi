@@ -119,6 +119,13 @@ export function openServiceExtensions(root: HTMLElement, mux: MuxClient, session
     let shown: Presentation | undefined;
     let lastRevision = 0;
     let ticket: string | null;
+    let status: "pending" | "unknown" | undefined;
+    let unsubscribe: () => void;
+    function updateForm() {
+      content.disabled = status === "pending" || !ticket;
+      notice.textContent = status === "unknown" ? t("extensions.unknown") :
+        content.disabled ? t("extensions.pending") : "";
+    }
     const unavailable = (message: string) => {
       stop?.();
       stop = undefined;
@@ -142,9 +149,8 @@ export function openServiceExtensions(root: HTMLElement, mux: MuxClient, session
       const view = model.standard_view;
       if (!view) return unavailable(t("extensions.unsupported"));
       ticket = item.ticket;
-      content.disabled = !ticket;
       content.hidden = false;
-      notice.textContent = ticket ? "" : t("extensions.pending");
+      updateForm();
       if (revision === lastRevision) return;
       shown = presentation;
       lastRevision = revision;
@@ -156,15 +162,16 @@ export function openServiceExtensions(root: HTMLElement, mux: MuxClient, session
             if (!dialog.open || !ticket || !content.contains(body)) return;
             const current = ticket;
             ticket = null;
-            content.disabled = true;
-            notice.textContent = t("extensions.pending");
+            status = "pending";
+            updateForm();
             void mux.call(UI + "/invoke/1/mutation", {
               application, ticket: current, action: {presentation, revision, action},
               input: {value, fields: Object.fromEntries(fields)},
-            }, lifetime.signal).then(result => {
-              if (result !== true && content.contains(body)) unavailable(t("extensions.unknown"));
-            }, () => {
-              if (content.contains(body)) unavailable(t("extensions.unknown"));
+            }, lifetime.signal).catch(() => false).then(result => {
+              // A revision may arrive before the reply. The observation owns both.
+              if (stop !== unsubscribe) return;
+              status = result === true ? undefined : "unknown";
+              updateForm();
             });
           };
         },
@@ -174,9 +181,10 @@ export function openServiceExtensions(root: HTMLElement, mux: MuxClient, session
       (body.querySelector<HTMLElement>("input:enabled, textarea:enabled") ?? heading).focus();
     }
     try {
-      stop = mux.subscribe<Item>(UI + "/observe/1/stream", {
+      unsubscribe = mux.subscribe<Item>(UI + "/observe/1/stream", {
         application, selections: [{scope, ...selection}],
       }, {onItem: display, onError: failed, onEnd: failed});
+      stop = unsubscribe;
     } catch {
       failed();
     }

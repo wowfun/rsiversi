@@ -31,7 +31,9 @@ for Service extensions. The session-scoped catalog and one selected standard
 view use the authenticated mux. No observation runs while browsing the list.
 The application nonce, current snapshot and single-use input ticket live only
 with the selected view. A replacement invalidates its predecessor's handlers.
-Transport failure never replays an action.
+A mutation belongs to the selected observation across model revisions.
+Leaving a selection discards its outstanding replies, even if the user reopens
+the same entry before a reply arrives. Transport failure never replays an action.
 
 At launch, `GET /` serves the single-document workbench shell referencing public
 static workbench assets (`/assets/workbench.css`, `/assets/workbench.js`).
