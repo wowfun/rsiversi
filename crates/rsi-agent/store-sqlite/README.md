@@ -62,7 +62,13 @@ eligible 0-fact ordinary root blank Sessions as compact `< 110 B` stubs in the
 `Layout::Single` unit `"rsi.agent.blanks"` on that `StorageHubContract` backend,
 deduplicating immutable `{c, p, s}` (coordinates, preset, `FrozenAgentSettings`)
 templates by content fingerprint in table `"s"` and storing compact
-`[created_at_ms, template_key]` stubs in table `"b"`. All read, summary,
+`[created_at_ms, template_key]` stubs in table `"b"`. A template key locates
+a candidate. Both the short and full key require an exact match of coordinates,
+preset and frozen settings before reuse. Two conflicting occupied keys fail
+the write as corrupt without changing existing identities. Eligibility reads
+the validated Header directly. Lineage, protection, execution ownership,
+delegation or an initial output contract exclude a Header from compact storage.
+All read, summary,
 activity and listing operations merge those blank stubs seamlessly without
 creating `sessions.sqlite3`. The first durable Fact/control append, checkpoint
 write, or maintenance operation touching a blank Session atomically inserts its

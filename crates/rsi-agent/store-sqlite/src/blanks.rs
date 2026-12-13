@@ -21,6 +21,9 @@ const BLANK_UNIT_VERSION: u32 = 1;
 const TABLE_TEMPLATES: &str = "s";
 const TABLE_BLANKS: &str = "b";
 
+pub(super) const IN_CATALOG: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)
+    OR EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)";
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlankTemplate {
@@ -30,7 +33,7 @@ struct BlankTemplate {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-struct BlankStub(u64, String);
+struct BlankStub<K = String>(u64, K);
 
 #[derive(Clone, Debug)]
 struct TemplateEntry {
@@ -81,18 +84,14 @@ pub(super) fn unit_descriptor() -> UnitDescriptor {
     .expect("static blank-session unit descriptor is valid")
 }
 
-/// Returns true iff `header` is an ordinary 0-reference root Header that round-trips
-/// bit-for-bit through `SessionHeader::new(id, created_at_ms, coordinates, preset, settings)`.
+/// Only the fields saved in a stub and its template may be present. A child
+/// creation directory or spawn role already requires a fork origin.
 pub(super) fn is_eligible_ordinary_root(header: &SessionHeader) -> bool {
-    SessionHeader::new(
-        header.session_id().clone(),
-        header.created_at_ms(),
-        header.coordinates().clone(),
-        header.agent_preset_id().clone(),
-        header.settings().clone(),
-    )
-    .ok()
-    .is_some_and(|reconstructed| &reconstructed == header)
+    header.execution_owner().is_none()
+        && header.history_origin().is_none()
+        && header.protection().is_none()
+        && header.delegation_policy().is_none()
+        && header.initial_output().is_none()
 }
 
 fn storage_error(error: StorageError) -> StoreError {
@@ -111,16 +110,73 @@ fn template_hash_hex(encoded: &[u8]) -> String {
     hex::encode(digest)
 }
 
-fn choose_template_key(
-    templates: &BTreeMap<String, TemplateEntry>,
-    template: &BlankTemplate,
-    full_hex: &str,
-) -> String {
-    let short = &full_hex[..8];
-    match templates.get(short) {
-        None => short.to_owned(),
-        Some(existing) if existing.template == *template => short.to_owned(),
-        Some(_) => full_hex.to_owned(),
+impl BlankTemplate {
+    fn matches(&self, header: &SessionHeader) -> bool {
+        self.c == *header.coordinates()
+            && self.p == *header.agent_preset_id()
+            && self.s == *header.settings()
+    }
+}
+
+impl BlankState {
+    fn template_for(
+        &self,
+        header: &SessionHeader,
+        changes: &mut Vec<Mutation>,
+    ) -> Result<(String, Option<BlankTemplate>)> {
+        // Repeated drafts usually share one template. Compare it directly,
+        // without encoding or hashing the same prompt on each save.
+        if self.templates.len() == 1
+            && let Some((key, entry)) = self.templates.first_key_value()
+            && entry.template.matches(header)
+        {
+            return Ok((key.clone(), None));
+        }
+        let template = BlankTemplate {
+            c: header.coordinates().clone(),
+            p: header.agent_preset_id().clone(),
+            s: header.settings().clone(),
+        };
+        let encoded = EncodedValue::encode(&template).map_err(storage_error)?;
+        let hash = template_hash_hex(encoded.as_bytes());
+        let short = &hash[..8];
+        let occupied = self.templates.get(short);
+        if occupied.is_some_and(|entry| entry.template == template) {
+            return Ok((short.to_owned(), None));
+        }
+        if let Some(entry) = self.templates.get(&hash) {
+            if entry.template == template {
+                return Ok((hash, None));
+            }
+            if occupied.is_some() {
+                return Err(StoreError::Corrupt(
+                    "conflicting blank session templates".into(),
+                ));
+            }
+        }
+        let key = if occupied.is_some() {
+            hash
+        } else {
+            short.to_owned()
+        };
+        changes.push(Mutation {
+            address: Address::record(TABLE_TEMPLATES, &key).map_err(storage_error)?,
+            value: Some(encoded),
+        });
+        Ok((key, Some(template)))
+    }
+
+    fn release_template(&mut self, key: &str) -> bool {
+        let entry = self
+            .templates
+            .get_mut(key)
+            .expect("each blank owns a template");
+        entry.refcount -= 1;
+        if entry.refcount > 0 {
+            return false;
+        }
+        self.templates.remove(key);
+        true
     }
 }
 
@@ -178,13 +234,18 @@ impl BlankStore {
     }
 
     pub(super) fn from_opened(opened: OpenedUnit) -> Result<Self> {
-        let mut raw_templates: BTreeMap<String, BlankTemplate> = BTreeMap::new();
+        let mut state = BlankState::default();
         let mut raw_stubs: Vec<(String, BlankStub)> = Vec::new();
         for (address, value) in opened.snapshot.records {
             match address.table() {
                 TABLE_TEMPLATES => {
-                    let template: BlankTemplate = value.decode().map_err(storage_error)?;
-                    raw_templates.insert(address.key().to_owned(), template);
+                    state.templates.insert(
+                        address.key().to_owned(),
+                        TemplateEntry {
+                            template: value.decode().map_err(storage_error)?,
+                            refcount: 0,
+                        },
+                    );
                 }
                 TABLE_BLANKS => {
                     let stub: BlankStub = value.decode().map_err(storage_error)?;
@@ -196,17 +257,6 @@ impl BlankStore {
                     ));
                 }
             }
-        }
-
-        let mut state = BlankState::default();
-        for (key, template) in raw_templates {
-            state.templates.insert(
-                key,
-                TemplateEntry {
-                    template,
-                    refcount: 0,
-                },
-            );
         }
 
         for (id_str, BlankStub(created_at_ms, template_key)) in raw_stubs {
@@ -234,18 +284,15 @@ impl BlankStore {
         }
 
         // Queue any orphaned 0-refcount template entries for cleanup.
-        let orphan_keys: Vec<String> = state
-            .templates
-            .iter()
-            .filter(|(_, entry)| entry.refcount == 0)
-            .map(|(key, _)| key.clone())
-            .collect();
-        for key in orphan_keys {
-            state.templates.remove(&key);
+        state.templates.retain(|key, entry| {
+            if entry.refcount > 0 {
+                return true;
+            }
             if let Ok(address) = Address::record(TABLE_TEMPLATES, key) {
                 state.pending_prunes.insert(address);
             }
-        }
+            false
+        });
 
         Ok(Self {
             unit: Some(opened.unit),
@@ -270,9 +317,7 @@ impl BlankStore {
     }
 
     pub(super) fn get(&self, id: &SessionId) -> Option<SessionHeader> {
-        if self.unit.is_none() {
-            return None;
-        }
+        self.unit.as_ref()?;
         self.state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -281,14 +326,34 @@ impl BlankStore {
             .map(|entry| entry.header.clone())
     }
 
+    pub(super) fn compare_saved(
+        &self,
+        header: &SessionHeader,
+        previous: Option<&AgentPresetId>,
+    ) -> Result<Option<rsi_agent_store_protocol::BlankWrite>> {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .sessions
+            .get(header.session_id())
+            .map(|entry| {
+                rsi_agent_store_protocol::BlankWrite::compare(
+                    Some((&entry.header, true)),
+                    header,
+                    previous,
+                )
+            })
+            .transpose()
+    }
+
     pub(super) fn summary(&self, id: &SessionId) -> Option<StoreRecentSession> {
         self.get(id).map(blank_summary)
     }
 
     pub(super) fn activity_row(&self, id: &SessionId) -> Option<StoreActivityRow> {
-        if self.unit.is_none() {
-            return None;
-        }
+        self.unit.as_ref()?;
         self.state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -297,46 +362,33 @@ impl BlankStore {
             .map(|entry| blank_activity_row(&entry.header))
     }
 
-    /// Reconciles loaded blank stubs against an authoritative SQLite catalog on open.
+    /// Reconciles loaded blank stubs against an authoritative `SQLite` catalog on open.
     /// Any Session already present in `sessions` or `session_tombstones` is removed from
     /// memory and scheduled for best-effort stub pruning.
     pub(super) fn reconcile_with_sqlite(&self, connection: &Connection) -> Result<bool> {
         if self.unit.is_none() {
             return Ok(false);
         }
-        let ids: Vec<SessionId> = {
-            let guard = self
-                .state
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.sessions.is_empty() {
-                return Ok(!guard.pending_prunes.is_empty());
-            }
-            guard.sessions.keys().cloned().collect()
-        };
-        let mut stale = Vec::new();
-        let mut stmt = connection
-            .prepare(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)
-                     OR EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
-            )
-            .map_err(sql_error)?;
-        for id in ids {
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = !state.pending_prunes.is_empty();
+        if state.sessions.is_empty() {
+            return Ok(pending);
+        }
+        let mut promoted = Vec::new();
+        let mut stmt = connection.prepare(IN_CATALOG).map_err(sql_error)?;
+        for id in state.sessions.keys() {
             let exists: bool = stmt
                 .query_row([id.as_str()], |row| row.get(0))
                 .map_err(sql_error)?;
             if exists {
-                stale.push(id);
+                promoted.push(id.clone());
             }
         }
-        if !stale.is_empty() {
-            self.mark_promoted_in_memory(&stale);
-        }
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(!guard.pending_prunes.is_empty())
+        drop(state);
+        Ok(self.mark_promoted_in_memory(&promoted) || pending)
     }
 
     /// Persists an eligible ordinary root blank Header durably into `"rsi.agent.blanks"`
@@ -348,126 +400,83 @@ impl BlankStore {
             ));
         };
         let _gate = self.write_gate.lock().await;
-
-        let template = BlankTemplate {
-            c: header.coordinates().clone(),
-            p: header.agent_preset_id().clone(),
-            s: header.settings().clone(),
-        };
-        let encoded_template = EncodedValue::encode(&template).map_err(storage_error)?;
-        let full_hex = template_hash_hex(encoded_template.as_bytes());
         let session_id = header.session_id().clone();
-        let blank_address =
-            Address::record(TABLE_BLANKS, session_id.as_str()).map_err(storage_error)?;
-
-        let (template_key, need_template_write, old_template_to_delete, mutations, flushed_prunes) = {
-            let guard = self
+        let address = Address::record(TABLE_BLANKS, session_id.as_str()).map_err(storage_error)?;
+        let (template_key, new_template, changes) = {
+            let state = self
                 .state
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let template_key = choose_template_key(&guard.templates, &template, &full_hex);
-            let need_template_write = !guard.templates.contains_key(&template_key);
-            let old_template_to_delete = guard.sessions.get(&session_id).and_then(|existing| {
-                if existing.template_key != template_key
-                    && guard
-                        .templates
-                        .get(&existing.template_key)
-                        .is_some_and(|entry| entry.refcount <= 1)
+            let mut changes = Vec::with_capacity(state.pending_prunes.len() + 2);
+            let (key, template) = state.template_for(&header, &mut changes)?;
+            if let Some(old) = state.sessions.get(&session_id)
+                && old.template_key != key
+                && state.templates[&old.template_key].refcount == 1
+            {
+                changes.push(Mutation {
+                    address: Address::record(TABLE_TEMPLATES, &old.template_key)
+                        .map_err(storage_error)?,
+                    value: None,
+                });
+            }
+            for pending in &state.pending_prunes {
+                if pending != &address
+                    && !(pending.table() == TABLE_TEMPLATES && pending.key() == key)
                 {
-                    Some(existing.template_key.clone())
-                } else {
-                    None
+                    changes.push(Mutation {
+                        address: pending.clone(),
+                        value: None,
+                    });
                 }
+            }
+            changes.push(Mutation {
+                address,
+                value: Some(
+                    EncodedValue::encode(&BlankStub(header.created_at_ms(), &key))
+                        .map_err(storage_error)?,
+                ),
             });
-
-            let stub_value =
-                EncodedValue::encode(&BlankStub(header.created_at_ms(), template_key.clone()))
-                    .map_err(storage_error)?;
-            let mut by_address: BTreeMap<Address, Option<EncodedValue>> = BTreeMap::new();
-            let mut flushed_prunes = Vec::new();
-            for address in &guard.pending_prunes {
-                by_address.insert(address.clone(), None);
-                flushed_prunes.push(address.clone());
-            }
-            if need_template_write {
-                let template_address =
-                    Address::record(TABLE_TEMPLATES, &template_key).map_err(storage_error)?;
-                by_address.insert(template_address, Some(encoded_template));
-            }
-            if let Some(old_key) = &old_template_to_delete {
-                let old_address =
-                    Address::record(TABLE_TEMPLATES, old_key).map_err(storage_error)?;
-                by_address.insert(old_address, None);
-            }
-            by_address.insert(blank_address, Some(stub_value));
-            let mutations: Vec<Mutation> = by_address
-                .into_iter()
-                .map(|(address, value)| Mutation { address, value })
-                .collect();
-            (
-                template_key,
-                need_template_write,
-                old_template_to_delete,
-                mutations,
-                flushed_prunes,
-            )
+            (key, template, changes)
         };
 
-        unit.write(mutations).await.map_err(storage_error)?;
+        unit.write(changes).await.map_err(storage_error)?;
 
-        let mut guard = self
+        // Writer admission excludes promotion until the new rows are visible.
+        // The unit gate also excludes an older cleanup still writing to disk.
+        let mut state = self
             .state
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for address in flushed_prunes {
-            guard.pending_prunes.remove(&address);
-        }
-        if let Some(previous) = guard.sessions.get(&session_id).map(|e| e.template_key.clone()) {
-            if previous != template_key {
-                if let Some(entry) = guard.templates.get_mut(&previous) {
-                    entry.refcount = entry.refcount.saturating_sub(1);
-                    if entry.refcount == 0 {
-                        guard.templates.remove(&previous);
-                    }
-                }
-                if need_template_write {
-                    guard.templates.insert(
-                        template_key.clone(),
-                        TemplateEntry {
-                            template,
-                            refcount: 1,
-                        },
-                    );
-                } else if let Some(entry) = guard.templates.get_mut(&template_key) {
-                    entry.refcount += 1;
-                }
-            }
-        } else if need_template_write {
-            guard.templates.insert(
+        state.pending_prunes.clear();
+        if let Some(template) = new_template {
+            state.templates.insert(
                 template_key.clone(),
                 TemplateEntry {
                     template,
                     refcount: 1,
                 },
             );
-        } else if let Some(entry) = guard.templates.get_mut(&template_key) {
-            entry.refcount += 1;
+        } else {
+            state
+                .templates
+                .get_mut(&template_key)
+                .expect("matched template")
+                .refcount += 1;
         }
-        if let Some(old_key) = old_template_to_delete {
-            guard.templates.remove(&old_key);
-        }
-        guard.sessions.insert(
+        if let Some(old) = state.sessions.insert(
             session_id,
             BlankEntry {
                 header,
                 template_key,
             },
-        );
+        ) {
+            state.release_template(&old.template_key);
+        }
         Ok(())
     }
 
     /// Removes promoted or retired blank Sessions from in-memory visibility immediately
-    /// after SQLite commits, queueing their `"b"` and 0-refcount `"s"` records for disk prune.
+    /// after `SQLite` commits, queueing their `"b"` and 0-refcount `"s"` records for disk prune.
     pub(super) fn mark_promoted_in_memory(&self, ids: &[SessionId]) -> bool {
         if self.unit.is_none() || ids.is_empty() {
             return false;
@@ -485,47 +494,30 @@ impl BlankStore {
             if let Ok(address) = Address::record(TABLE_BLANKS, id.as_str()) {
                 guard.pending_prunes.insert(address);
             }
-            let drop_template = if let Some(tpl) = guard.templates.get_mut(&entry.template_key) {
-                tpl.refcount = tpl.refcount.saturating_sub(1);
-                tpl.refcount == 0
-            } else {
-                false
-            };
-            if drop_template {
-                guard.templates.remove(&entry.template_key);
-                if let Ok(address) = Address::record(TABLE_TEMPLATES, &entry.template_key) {
-                    guard.pending_prunes.insert(address);
-                }
+            if guard.release_template(&entry.template_key)
+                && let Ok(address) = Address::record(TABLE_TEMPLATES, &entry.template_key)
+            {
+                guard.pending_prunes.insert(address);
             }
         }
         removed_any
     }
 
-    /// Best-effort durable deletion of promoted blank stubs after SQLite has already committed.
+    /// Best-effort durable deletion of promoted blank stubs after `SQLite` has already committed.
     pub(super) async fn flush_prunes(&self) {
         let Some(unit) = self.unit.as_ref() else {
             return;
         };
         let _gate = self.write_gate.lock().await;
         let to_prune: Vec<Address> = {
-            let mut guard = self
+            let state = self
                 .state
-                .write()
+                .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let BlankState {
-                templates,
-                sessions,
-                pending_prunes,
-            } = &mut *guard;
-            pending_prunes.retain(|address| match address.table() {
-                TABLE_BLANKS => !sessions.keys().any(|id| id.as_str() == address.key()),
-                TABLE_TEMPLATES => !templates.contains_key(address.key()),
-                _ => true,
-            });
-            if pending_prunes.is_empty() {
+            if state.pending_prunes.is_empty() {
                 return;
             }
-            pending_prunes.iter().cloned().collect()
+            state.pending_prunes.iter().cloned().collect()
         };
         let mutations: Vec<Mutation> = to_prune
             .iter()
@@ -753,6 +745,96 @@ mod tests {
                 }
             }
             Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn occupied_template_keys_never_rebind_a_blank_to_another_preset() {
+        let header = test_header("new-blank");
+        let incoming = BlankTemplate {
+            c: header.coordinates().clone(),
+            p: header.agent_preset_id().clone(),
+            s: header.settings().clone(),
+        };
+        let digest = template_hash_hex(EncodedValue::encode(&incoming).unwrap().as_bytes());
+        let other = EncodedValue::encode(&BlankTemplate {
+            p: AgentPresetId::new("existing").unwrap(),
+            ..incoming
+        })
+        .unwrap();
+        let (_, records) = MemoryBlankUnit::new();
+        for (id, key) in [("short", &digest[..8]), ("full", digest.as_str())] {
+            let mut rows = records.lock().unwrap();
+            rows.insert(
+                Address::record(TABLE_TEMPLATES, key).unwrap(),
+                other.clone(),
+            );
+            rows.insert(
+                Address::record(TABLE_BLANKS, id).unwrap(),
+                EncodedValue::encode(&BlankStub(1, key)).unwrap(),
+            );
+        }
+        let open = || BlankStore::from_opened(MemoryBlankUnit::open_from(records.clone())).unwrap();
+        let store = open();
+        let result = store.save(header.clone()).await;
+        let reopened = open();
+        assert_eq!(
+            reopened.get(header.session_id()),
+            store.get(header.session_id())
+        );
+        assert!(matches!(result, Err(StoreError::Corrupt(_))));
+        assert!(reopened.get(header.session_id()).is_none());
+        assert_eq!(records.lock().unwrap().len(), 4);
+
+        // A short-key collision alone must still allow a distinct template.
+        {
+            let mut rows = records.lock().unwrap();
+            rows.remove(&Address::record(TABLE_TEMPLATES, &digest).unwrap());
+            rows.remove(&Address::record(TABLE_BLANKS, "full").unwrap());
+        }
+        let store = open();
+        store.save(header.clone()).await.unwrap();
+        assert_eq!(open().get(header.session_id()), Some(header.clone()));
+        assert!(store.mark_promoted_in_memory(std::slice::from_ref(header.session_id())));
+        let next = test_header("next-blank");
+        store.save(next.clone()).await.unwrap();
+        store.flush_prunes().await;
+        let reopened = open();
+        assert!(reopened.get(header.session_id()).is_none());
+        assert_eq!(reopened.get(next.session_id()), Some(next));
+        assert_eq!(
+            reopened
+                .get(&SessionId::new("short").unwrap())
+                .unwrap()
+                .agent_preset_id()
+                .as_str(),
+            "existing"
+        );
+    }
+
+    #[test]
+    fn compact_blanks_exclude_fields_absent_from_the_template() {
+        use rsi_agent_session_protocol::{
+            DelegationPolicy, InitialOutputContract, MessageId, OutputContract,
+            SessionProtectionScope,
+        };
+        let header = test_header("root");
+        assert!(is_eligible_ordinary_root(&header));
+        let protection = SessionProtectionScope::new("fixture", "owner").unwrap();
+        let policy = DelegationPolicy::freeze(None, BTreeSet::new(), None).unwrap();
+        let output = InitialOutputContract {
+            message_id: MessageId::new("message").unwrap(),
+            contract: OutputContract::from_model_schema(
+                serde_json::json!({"type":"object","properties":{}}),
+            )
+            .unwrap(),
+        };
+        for candidate in [
+            header.clone().with_protection(protection).unwrap(),
+            header.clone().with_delegation_policy(Some(policy)).unwrap(),
+            header.with_initial_output(Some(output)).unwrap(),
+        ] {
+            assert!(!is_eligible_ordinary_root(&candidate));
         }
     }
 
@@ -996,14 +1078,17 @@ mod tests {
         .unwrap();
         {
             let mut guard = records.lock().unwrap();
-            guard.insert(Address::record(TABLE_TEMPLATES, "stale000").unwrap(), stale_tpl);
+            guard.insert(
+                Address::record(TABLE_TEMPLATES, "stale000").unwrap(),
+                stale_tpl,
+            );
             guard.insert(
                 Address::record(TABLE_BLANKS, parent.session_id().as_str()).unwrap(),
-                EncodedValue::encode(&BlankStub(parent.created_at_ms(), "stale000".into())).unwrap(),
+                EncodedValue::encode(&BlankStub(parent.created_at_ms(), "stale000")).unwrap(),
             );
             guard.insert(
                 Address::record(TABLE_BLANKS, to_purge.session_id().as_str()).unwrap(),
-                EncodedValue::encode(&BlankStub(to_purge.created_at_ms(), "stale000".into())).unwrap(),
+                EncodedValue::encode(&BlankStub(to_purge.created_at_ms(), "stale000")).unwrap(),
             );
         }
         drop(store);

@@ -218,53 +218,41 @@ impl SessionStore for SqliteStore {
     ) -> Result<()> {
         use rsi_agent_store_protocol::BlankWrite;
         if self.inner.blanks.is_enabled() {
-            let writer_permit = self
+            let _writer = self
                 .inner
                 .writer_admission
-                .clone()
-                .acquire_owned()
+                .acquire()
                 .await
                 .map_err(|_| StoreError::Io("SQLite writer admission closed".into()))?;
-            if let Some(existing) = self.inner.blanks.get(header.session_id()) {
-                match BlankWrite::compare(
-                    Some((&existing, true)),
-                    &header,
-                    previous_preset.as_ref(),
-                )? {
-                    BlankWrite::Keep => return Ok(()),
-                    BlankWrite::SelectPreset if blanks::is_eligible_ordinary_root(&header) => {
-                        return self.inner.blanks.save(header).await;
-                    }
-                    BlankWrite::Insert | BlankWrite::SelectPreset => {}
+            if let Some(change) = self
+                .inner
+                .blanks
+                .compare_saved(&header, previous_preset.as_ref())?
+            {
+                if change == BlankWrite::Keep {
+                    return Ok(());
                 }
-            } else if blanks::is_eligible_ordinary_root(&header) {
+                return self.inner.blanks.save(header).await;
+            }
+            if blanks::is_eligible_ordinary_root(&header) {
                 let present_in_sqlite = if self.inner.connections.get().is_none() {
                     false
                 } else {
                     let check_id = header.session_id().clone();
                     self.with_reader(move |connection| {
                         connection
-                            .query_row(
-                                "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id = ?1)
-                                     OR EXISTS(SELECT 1 FROM store_records WHERE record_key = 'st:' || ?1)",
-                                [check_id.as_str()],
-                                |row| row.get::<_, bool>(0),
-                            )
+                            .query_row(blanks::IN_CATALOG, [check_id.as_str()], |row| {
+                                row.get::<_, bool>(0)
+                            })
                             .map_err(sql_error)
                     })
                     .await?
                 };
                 if !present_in_sqlite {
-                    match BlankWrite::compare(None, &header, previous_preset.as_ref())? {
-                        BlankWrite::Insert => {
-                            return self.inner.blanks.save(header).await;
-                        }
-                        BlankWrite::Keep => return Ok(()),
-                        BlankWrite::SelectPreset => {}
-                    }
+                    BlankWrite::compare(None, &header, previous_preset.as_ref())?;
+                    return self.inner.blanks.save(header).await;
                 }
             }
-            drop(writer_permit);
         }
         let owner = Arc::clone(&self.inner);
         let promoted_any = self
@@ -694,7 +682,8 @@ impl SessionStore for SqliteStore {
                 let transaction = connection
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
-                let promoted = owner.promote_blanks_in_tx(&transaction, &[batch.session_id.clone()])?;
+                let promoted = owner
+                    .promote_blanks_in_tx(&transaction, std::slice::from_ref(&batch.session_id))?;
                 let references = reference_index::Writer::new(&transaction, &batch.session_id)?;
                 let durable_seq =
                     append_facts(&owner.root, &transaction, &batch, &references, &mut journal)?;
@@ -3955,7 +3944,7 @@ impl SessionStore for SqliteStore {
                 let transaction = sync
                     .transaction_with_behavior(TransactionBehavior::Immediate)
                     .map_err(sql_error)?;
-                let promoted = owner.promote_blanks_in_tx(&transaction, &[write.session_id.clone()])?;
+                let promoted = owner.promote_blanks_in_tx(&transaction, std::slice::from_ref(&write.session_id))?;
                 let (meta_raw, header_json) = transaction
                     .query_row(
                         "SELECT CASE WHEN octet_length(meta_json) <= ?2 THEN meta_json END,
