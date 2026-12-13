@@ -202,7 +202,7 @@ const streams = new Map();
 const scheduleGroup = {position:{session_id:"sess_a"}, archived:false, exhausted:false, reminders:[
   {rule:{id:"review",prompt:"Send the review notes",active:true,consumed:false,due_ms:1885554000000,
     recurrence:{kind:"cron",expression:"0 9 * * 1-5",time_zone:"America/New_York"}},executing:false},
-  {rule:{id:"hold",prompt:"Paused review",active:false,consumed:false,recurrence:{kind:"every",interval_ms:3600000}},executing:false},
+  {rule:{id:"hold",prompt:"Paused review",active:false,consumed:false,due_ms:1885554000000,recurrence:{kind:"every",interval_ms:3600000}},executing:false},
   {rule:{id:"once",prompt:"Remind me once",active:false,consumed:true,recurrence:{kind:"once"}},executing:false},
 ]};
 let composerSettings = {scope_id:"c".repeat(32), revision:0,
@@ -326,7 +326,14 @@ const mockMux = {
       return {target:req.target,body:{command:{request_id:req.input.request_id,command:"rsi.goal.command"}}};
     }
     if (path.endsWith("/session/command-status/1/read")) return {target:req.target,body:null};
+    if (path.endsWith("/session/prepare-application-commands/1/mutation")) {
+      return {target:req.target,body:{kind:"durable",control_seq:42}};
+    }
     if (path.endsWith("/session/execute-command/3/mutation")) {
+      if (window.__E2E__.unknownReminder && req.input.command === "rsi.schedule.change") {
+        window.__E2E__.unknownReminder = false;
+        throw new MuxCallError("outcome_unknown","Reminder receipt unavailable");
+      }
       if (window.__E2E__.rejectCommand) throw new Error("The command revision changed");
       return {target:req.target, body:{command:req.input.command,request_id:req.input.request_id}};
     }
@@ -1253,6 +1260,8 @@ window.__E2E__ = {
       await row.getByText('Send the review notes').waitFor();
       assert.match(await row.innerText(), /0 9 \* \* 1-5 · America\/New_York/);
       await row.focus();
+      assert(await action('reminder-options').isHidden());
+      await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:true})));
       const stable = await row.evaluate(el => {
         const observer = new MutationObserver(() => {});
         observer.observe(el, {subtree:true, characterData:true, childList:true});
@@ -1285,8 +1294,34 @@ window.__E2E__ = {
         return writes;
       });
       assert.equal(textWrites, 0, 'other pages leave the selected text alone');
+
+      const editor = catalog.locator('dialog.rsi-schedule-editor[open]');
+      const task = editor.locator('textarea[name="task"]');
+      const savedChanges = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+        c.path.includes('/execute-command/') && c.req.input.command === 'rsi.schedule.change').map(c => c.req));
+      await action('edit-reminder').press('Enter');
+      assert(await task.evaluate(el => el === document.activeElement));
+      assert(await action('save-reminder').isDisabled(), 'unchanged edits preserve the deadline');
+      await task.press('Escape');
+      await editor.waitFor({state:'detached'});
+      assert(await action('edit-reminder').evaluate(el => el === document.activeElement));
+      await action('edit-reminder').click();
+      await task.fill('New text for review');
+      await action('save-reminder').click();
+      await editor.waitFor({state:'detached'});
+      const [editRequest] = await savedChanges();
+      assert.equal(editRequest.target, 'sess_a');
+      const patch = editRequest.input.arguments;
+      assert.equal(patch.expected.prompt, 'Send the review notes');
+      assert.equal(patch.expected.recurrence.time_zone, 'America/New_York');
+      assert.deepEqual(Object.keys(patch).sort(), ['action','expected','prompt']);
+      assert.equal(patch.prompt, 'New text for review');
+      await action('toggle-reminder').click();
+      await page.waitForFunction(() => window.__E2E__.rpcLog.some(c => c.req?.input?.arguments?.active === false));
+      assert.deepEqual((await savedChanges()).at(-1).input.arguments,{action:'edit',expected:patch.expected,active:false});
       await action('filter-paused').click();
       await row.getByText('Paused review').waitFor();
+      assert.match(await row.innerText(), locale === 'en' ? /Scheduled for / : /原定 /);
       await action('filter-ended').click();
       await row.getByText('Remind me once').waitFor();
       await action('filter-all').click();
@@ -1305,6 +1340,8 @@ window.__E2E__ = {
       assert(await reminderDetail.getByText('Disconnected in detail').isVisible());
       const reconnect = action('retry-schedules');
       assert(await reconnect.isVisible());
+      assert(await action('edit-reminder').isDisabled());
+      assert(await action('toggle-reminder').isDisabled());
       assert(await action('confirm-delete-reminder').isDisabled());
       await reconnect.press('Enter');
       assert(await reminderDetail.isVisible());
@@ -1358,6 +1395,27 @@ window.__E2E__ = {
       await row.getByText('Paused review').waitFor();
       await searchReminders.fill('');
       await action('filter-active').click();
+      await action('reminder-options').press('Enter');
+      await action('manual-reminder').press('Enter');
+      await task.fill('Daily briefing');
+      await editor.locator('[name="destination"]').selectOption('sess_b');
+      await editor.locator('[name="frequency"]').selectOption('weekdays');
+      await editor.locator('[name="time"]').fill('08:45');
+      await editor.locator('[name="zone"]').fill('Asia/Shanghai');
+      await page.evaluate(() => { window.__E2E__.unknownReminder = true; });
+      await action('save-reminder').click();
+      await editor.getByText('Reminder receipt unavailable').waitFor();
+      assert(await task.isDisabled());
+      await action('save-reminder').click();
+      await editor.waitFor({state:'detached'});
+      const [first, retryRequest] = (await savedChanges()).slice(-2);
+      assert.deepEqual(retryRequest, first);
+      assert.equal(first.target, 'sess_b');
+      assert.deepEqual(first.input.expected_revision,{kind:'durable',control_seq:42});
+      assert.deepEqual(first.input.arguments,{action:'create',prompt:'Daily briefing',
+        rule:{kind:'cron',expression:'45 8 * * 1-5',time_zone:'Asia/Shanghai'}});
+      await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:false})));
+      assert(await action('create-reminder').isHidden());
       const suggested = catalog.locator('[data-template="brief"]');
       const oldPreset = await suggested.elementHandle();
       const oldNew = await action('new-reminder').elementHandle();

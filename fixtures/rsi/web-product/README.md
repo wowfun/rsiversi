@@ -7,6 +7,12 @@ isolated temporary Service Host homes in Chromium.
 
 ## Architecture & Invariants
 
+- The reminders workspace test checks keyboard and pointer access to manual
+  setup, the selected target, preservation of the original schedule on a
+  text-only edit, and command identity across a lost acknowledgement. It
+  also checks that disconnected catalogs retain the list and detail while
+  mutations are unavailable.
+
 - `plugin-settings-verify.mjs` exercises the six Installed settings pages,
   including stale drafts, live scope reads, explicit HTTP MCP refresh and
   in-memory diagnostics. Its isolated loopback server advertises a tool

@@ -207,6 +207,46 @@ async function verifySession(page) {
     return tool;
   }
 
+  async function inspectReminder(reopened) {
+    const action = name => page.locator('[data-action="' + name + '"]');
+    const rows = action('select-reminder');
+    const editor = page.locator('dialog.rsi-schedule-editor[open]');
+    const task = editor.locator('[name=task]');
+    const detail = page.locator('#rsi-reminder-detail');
+    const before = 'Read release notes', after = 'Check release notes';
+    const toggle = async () => {
+      await action('toggle-reminder').click();
+      await detail.waitFor({state:'hidden'});
+    };
+    await action('open-schedules').click();
+    if (!reopened) {
+      await action('create-reminder').click();
+      assert.equal(await editor.locator('[name=destination]').inputValue(), sessionId);
+      await task.fill(before);
+      await page.screenshot({path:join(reportDir, 'reminder-editor.png')});
+      await action('save-reminder').click();
+      await rows.getByText(before, {exact:true}).click();
+      await action('edit-reminder').click();
+      await task.fill(after);
+      await action('save-reminder').click();
+      await detail.getByRole('heading', {name:after}).waitFor();
+      await toggle();
+    }
+    await action('filter-paused').click();
+    await rows.getByText(after, {exact:true}).click();
+    await detail.getByText(/Scheduled for |原定 /).waitFor();
+    await page.screenshot({path:join(reportDir, reopened ? 'reminder-reopened.png' : 'reminder-paused.png')});
+    if (reopened) {
+      await toggle();
+      await action('filter-active').click();
+      await rows.getByText(after, {exact:true}).click();
+      await action('delete-reminder').click();
+      await action('confirm-delete-reminder').click();
+      await action('create-reminder').waitFor();
+    } else await action('close-reminder').click();
+    await action('close-schedules').click();
+  }
+
   async function inspectTasks() {
     const zh = await page.evaluate(() => document.documentElement.lang.startsWith('zh'));
     const release = async step => {
@@ -394,7 +434,10 @@ async function verifySession(page) {
     }
     await waitForReply();
     sessionId = await selected.getAttribute('data-session-id');
-    if (opts.tasks) tasks = await inspectTasks();
+    if (opts.tasks) {
+      tasks = await inspectTasks();
+      await inspectReminder(false);
+    }
     if (opts.workflows) await inspectWorkflow('first');
     if (opts.typedResults) {
       await inspectTool('first');
@@ -573,6 +616,7 @@ async function verifySession(page) {
       throw new Error(`Origin changed across Desktop restart: ${origin} !== ${expectedOrigin}`);
     }
     await reopenConversation();
+    if (opts.tasks) await inspectReminder(true);
     if (opts.typedResults) await inspectTool('restart');
     if (opts.workflows) await inspectWorkflow('restart');
     await page.screenshot({ path: join(reportDir, 'restarted.png') });

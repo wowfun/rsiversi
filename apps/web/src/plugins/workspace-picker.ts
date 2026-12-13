@@ -5,7 +5,7 @@ import type { WorkbenchController, WorkspaceLocation } from "../models/session-s
 export function openWorkspacePicker(
   root: HTMLElement,
   controller: WorkbenchController,
-  conversation: "recent" | "blank" | "create" = "recent",
+  conversation: "recent" | "blank" | "create" | ((id: string) => void) = "recent",
   bridge?: DesktopBridgeClient,
 ) {
   const doc = root.ownerDocument;
@@ -160,7 +160,8 @@ export function openWorkspacePicker(
     try {
       const id = await controller.registerWorkspace(selectedLocation(), path.value);
       if (!dialog.open) return;
-      controller.selectWorkspace(id, conversation === "recent" ? "recent" : "blank");
+      if (typeof conversation === "function") conversation(id);
+      else controller.selectWorkspace(id, conversation === "recent" ? "recent" : "blank");
       dialog.close();
       if (conversation === "create") await controller.startNewSession(id);
     } catch (error) {
@@ -175,6 +176,7 @@ export function openWorkspacePicker(
     if (opener instanceof HTMLElement && root.contains(opener) && opener.checkVisibility()) {
       opener.focus();
     } else {
+      if (typeof conversation === "function") return;
       const fallback = { create: "new-session", blank: "select-blank-workspace", recent: "add-workspace" };
       root.querySelector<HTMLElement>(`[data-action="${fallback[conversation]}"]`)?.focus();
     }

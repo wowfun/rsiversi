@@ -149,7 +149,12 @@ provider. Reading the panel must leave both notices and their status intact.
 This tests session-scoped jobs. Turn-scope unreported work has separate
 [finalization tests](../../../crates/rsi-jobs/local/README.md).
 Each transition uses provider gates and visible product state.
-`tasks.json` records the outcome after these checks.
+The same conversation hosts a manually configured reminder. Both native
+drivers create the reminder, change only its prompt and pause it. With
+`--restart` the new window must find that same reminder paused with its
+scheduled time on the borrowed Host. Resume it and delete it with confirmation. Check the
+original conversation target and capture the editor and the resulting
+state. `tasks.json` records the Goal, file and job results.
 This scenario runs separately from the opt-in live smoke.
 
 `performance.py --browser /absolute/MiniBrowser --driver DRIVER --documents DOCUMENTS --report REPORT` compares ten runs of 16/64/128-block scenes, including a near-1-MiB text scene, with actual WebDriver

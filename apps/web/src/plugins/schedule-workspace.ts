@@ -1,27 +1,20 @@
 import { localeStore, t } from "../kernel/i18n.ts";
-import type { MuxClient } from "../kernel/mux-client.ts";
-import { SESSION_API } from "../models/session-store.ts";
+import { selectStore } from "../kernel/store.ts";
+import { openScheduleEditor, reminderCommand, type Reminder, type ScheduleGroup } from "./schedule-editor.ts";
+import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
 import { schedulePresets } from "./schedule-presets.ts";
 import { icon } from "../primitives/icon.ts";
 
 type Filter = "active" | "paused" | "ended" | "all";
-type Rule = {
-  id: string;
-  prompt: string;
-  active: boolean;
-  consumed: boolean;
-  due_ms: number;
-  recurrence: {kind: "once"} | {kind: "every"; interval_ms: number} |
-    {kind: "cron"; expression: string; time_zone: string};
-};
-type Group = {position: {session_id: string}; archived: boolean; exhausted: boolean;
-  reminders: {rule: Rule; executing: boolean}[]};
-type Update = {kind: "page"; index: number; sessions: Group[]} | {kind: "complete"; pages: number};
-type Entry = {group: Group; rule: Rule; executing: boolean};
+type Update = {kind: "page"; index: number; sessions: ScheduleGroup[]} | {kind: "complete"; pages: number};
+type Entry = {group: ScheduleGroup; rule: Reminder; executing: boolean};
 const api = `/api/v2/${SESSION_API}/session/`;
 
-export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, navigation: HTMLButtonElement, close: () => void,
-  create: (prompt: string) => void, openSession: (id: string) => void) {
+export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchController, navigation: HTMLButtonElement, close: () => void,
+  create: (prompt: string) => void, openSession: (id: string) => void,
+  pickWorkspace: (picked: (id: string) => void) => void) {
+  const {mux} = controller;
+  const owner = selectStore(controller.store, state => state.canArchive);
   const doc = root.ownerDocument;
   const lifetime = new AbortController();
   function button(action: string, callback: () => void, style = "rsi-btn") {
@@ -42,8 +35,34 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
   const title = doc.createElement("h1");
   title.id = "rsi-schedules-title";
   title.tabIndex = -1;
-  const start = button("new-reminder", () => create(t("schedule.prompt")));
-  header.append(navigation, back, title, start);
+  const newGroup = doc.createElement("div");
+  newGroup.className = "rsi-schedule-new";
+  const ask = () => create(t("schedule.prompt"));
+  const start = button("new-reminder", ask, "rsi-btn rsi-btn-primary");
+  const options = doc.createElement("button");
+  options.className = "rsi-btn rsi-btn-primary";
+  options.dataset.action = "reminder-options";
+  options.append(icon(doc, "chevron-down"));
+  const menu = doc.createElement("div");
+  menu.className = "rsi-schedule-options";
+  menu.popover = "auto";
+  options.popoverTargetElement = menu;
+  const chat = button("chat-reminder", ask, "rsi-btn-ghost");
+  const manual = button("manual-reminder", () => {
+    menu.hidePopover();
+    options.focus();
+    showEditor();
+  }, "rsi-btn-ghost");
+  menu.append(chat, manual);
+  menu.ontoggle = event => {
+    if (event.newState !== "open") return;
+    const rect = options.getBoundingClientRect();
+    menu.style.top = rect.bottom + 4 + "px";
+    menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + "px";
+    chat.focus();
+  };
+  newGroup.append(start, options, menu);
+  header.append(navigation, back, title, newGroup);
   const filters = doc.createElement("div");
   filters.className = "rsi-schedule-filters";
   filters.setAttribute("role", "group");
@@ -77,7 +96,8 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
   const suggestions = doc.createElement("div");
   const emptyGlyph = icon(doc, "reminders-empty");
   emptyGlyph.classList.add("rsi-schedule-empty-glyph");
-  column.append(header, filters, field, emptyGlyph, notice, retry, list, suggestions);
+  const setup = button("create-reminder", () => showEditor());
+  column.append(header, filters, field, emptyGlyph, notice, retry, list, setup, suggestions);
   pane.append(column);
 
   const detail = doc.createElement("section");
@@ -97,6 +117,8 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
   const session = button("open-reminder-session", () => {
     if (selected) openSession(selected.entry.group.position.session_id);
   });
+  const edit = button("edit-reminder", () => showEditor(selected?.entry));
+  const toggle = button("toggle-reminder", () => void mutate("toggle"));
   const run = button("run-reminder", () => void mutate("run"));
   const remove = button("delete-reminder", () => {
     confirming.hidden = false;
@@ -119,11 +141,11 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
   });
   const feedback = doc.createElement("p");
   feedback.setAttribute("role", "status");
-  detail.append(detailBack, name, info, session, run, remove, confirming, feedback);
+  detail.append(detailBack, name, info, session, edit, toggle, run, remove, confirming, feedback);
   detail.hidden = confirming.hidden = true;
   root.replaceChildren(pane, detail);
 
-  const pages: Group[][] = [];
+  const pages: ScheduleGroup[][] = [];
   let stop: (() => void) | undefined;
   let ready = false;
   let failure = "";
@@ -133,6 +155,25 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
   let date: Intl.DateTimeFormat;
   const units = new Map<string, Intl.NumberFormat>();
 
+  let editor: ReturnType<typeof openScheduleEditor> | undefined;
+  function showEditor(entry?: Entry) {
+    const source = doc.activeElement;
+    editor = openScheduleEditor(root, controller, entry
+      ? {rule:entry.rule, session:entry.group.position.session_id}
+      : {pages, pickWorkspace, created() {
+          filter = "active";
+          search.value = "";
+          select(null);
+          renderList();
+        }});
+    editor.dialog.onclose = event => {
+      (event.target as HTMLDialogElement).remove();
+      editor = undefined;
+      if (lifetime.signal.aborted) return;
+      if (source instanceof HTMLElement && source.getClientRects().length) source.focus();
+      else (selected ? name : search).focus();
+    };
+  }
   function summary({rule, executing, group}: Entry) {
     const status = executing ? "delivering" : rule.consumed ? "delivered" : !rule.active ? "paused"
       : group.archived ? "archived" : group.exhausted ? "exhausted" : "scheduled";
@@ -152,9 +193,9 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
       cadence = t("schedule.every", {interval: formatter.format(interval / divisor)});
     }
     const parts = [t("tasks." + status), cadence];
-    if (rule.active && !group.archived && !group.exhausted) {
+    if (!rule.consumed && !(rule.active && (group.archived || group.exhausted))) {
       const next = new Date(rule.due_ms);
-      if (Number.isFinite(next.getTime())) parts.push(t("schedule.next", {date: date.format(next)}));
+      if (Number.isFinite(next.getTime())) parts.push(t(rule.active ? "schedule.next" : "schedule.due", {date: date.format(next)}));
     }
     return parts.join(" · ");
   }
@@ -179,10 +220,20 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
   function syncActions() {
     const before = selected && !ready ? session : list;
     if (retry.parentNode !== before.parentNode) before.before(notice, retry);
+    const author = owner.getSnapshot();
+    options.hidden = !author;
+    manual.disabled = !ready;
+    setup.hidden = !author || emptyGlyph.hasAttribute("hidden");
+    editor?.setAvailable(author && ready);
     if (!selected) return;
-    const {group, executing} = selected.entry;
+    const {group, executing, rule} = selected.entry;
     const busy = !ready || pending.has(selected.key);
     session.disabled = group.archived;
+    edit.hidden = toggle.hidden = !author || rule.consumed;
+    edit.disabled = busy;
+    toggle.disabled = busy || !rule.active && group.exhausted;
+    const label = t(rule.active ? "schedule.pause" : "schedule.resume");
+    if (toggle.textContent !== label) toggle.textContent = label;
     run.disabled = busy || executing || group.archived;
     remove.disabled = confirm.disabled = busy;
   }
@@ -237,7 +288,6 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
       cursor = next;
     }
     if (selected && !selected.li.isConnected) select(null);
-    else syncActions();
     if (hadRowFocus && doc.activeElement !== focused) {
       (focused instanceof HTMLElement && focused.isConnected ? focused : search).focus();
     } else if (hadDetailFocus && !selected) search.focus();
@@ -248,6 +298,7 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
     retry.hidden = !failure;
     const offerPresets = ready && !needle && !list.childElementCount && (filter === "active" || filter === "all");
     emptyGlyph.toggleAttribute("hidden", !offerPresets);
+    syncActions();
     notice.classList.toggle("rsi-schedule-empty", offerPresets);
     if (offerPresets && !suggestions.firstChild) suggestions.append(schedulePresets(doc, create, lifetime.signal));
     if (!offerPresets && suggestions.firstChild) suggestions.replaceChildren();
@@ -257,7 +308,7 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
     ready = false;
     failure = "";
     renderList();
-    const changes = new Map<number, Group[]>();
+    const changes = new Map<number, ScheduleGroup[]>();
     function failed(message: string) {
       changes.clear();
       failure = message;
@@ -279,12 +330,21 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
       });
     } catch (error) { failed(error instanceof Error ? error.message : String(error)); }
   }
-  async function mutate(action: "delete" | "run") {
+  async function mutate(action: "delete" | "run" | "toggle") {
     if (!selected || !ready || pending.has(selected.key)) return;
     const {key, entry} = selected;
     pending.add(key);
     syncActions();
     try {
+      if (action === "toggle") {
+        const target = entry.group.position.session_id;
+        const command = await reminderCommand(controller, target, {
+          action:"edit", expected:entry.rule, active:!entry.rule.active,
+        });
+        await controller.dispatchSessionCommand(target, command);
+        if (selected?.key === key) feedback.textContent = "";
+        return;
+      }
       const changed = await mux.call<boolean>(api + action + "-scheduled-task/1/mutation",
         {id: entry.rule.id, session_id: entry.group.position.session_id});
       if (selected?.key === key) {
@@ -308,7 +368,13 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
     navigation.title = t("nav.toggle");
     navigation.setAttribute("aria-label", navigation.title);
     back.setAttribute("aria-label", t("plugins.back"));
-    start.textContent = t("schedule.new");
+    start.replaceChildren(icon(doc, "plus"), t("schedule.short"));
+    start.title = chat.textContent = t("schedule.chat");
+    start.setAttribute("aria-label", start.title);
+    options.setAttribute("aria-label", t("schedule.options"));
+    manual.textContent = t("schedule.manual");
+    setup.textContent = t("schedule.new");
+    edit.textContent = t("schedule.edit");
     filters.setAttribute("aria-label", t("schedule.filter"));
     for (const {tab, value} of tabs) tab.textContent = t("schedule." + value);
     search.placeholder = t("schedule.search");
@@ -325,5 +391,6 @@ export function mountScheduleWorkspace(root: HTMLElement, mux: MuxClient, naviga
   observe();
   title.focus();
   const stopLocale = localeStore.subscribe(() => { localize(); renderList(true); });
-  return {dispose() { lifetime.abort(); stop?.(); stopLocale(); root.replaceChildren(); }};
+  const stopOwner = owner.subscribe(syncActions);
+  return {dispose() { lifetime.abort(); editor?.dialog.close(); stop?.(); stopLocale(); stopOwner(); root.replaceChildren(); }};
 }

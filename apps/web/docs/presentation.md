@@ -755,14 +755,30 @@ Unrelated page updates and reselecting the current filter keep the selected
 reminder, text and keyboard focus intact.
 The list starts with active rules. Users can switch to paused, ended or all
 rules and search their prompts. Rows show the cadence, delivery state and next
-scheduled time in the reader’s labeled time zone. Calendar rows retain their cron expression and IANA time zone.
+scheduled time in the reader’s labeled time zone. Paused rules show their
+scheduled time without implying that the reminder is running. Calendar
+rows retain their cron expression and IANA time zone.
 Selecting a row exposes its linked conversation, Run now and confirmed Delete.
 A disconnected catalog keeps its last published rows and detail through Retry.
 The visible pane shows connection status and Retry, including on narrow screens.
 A retry dismisses any pending delete confirmation. Only a current catalog enables
 mutations. While a request is pending, only that reminder's mutations are
 disabled. Leaving the workspace retires its controls.
-New reminder opens the workspace’s blank conversation and appends to its existing draft so the user can describe the reminder.
+New opens the workspace’s blank conversation and appends to its existing
+draft so the user can describe the reminder. The adjacent creation menu
+and the empty list also offer manual setup to the Host owner. Manual setup
+uses the chosen conversation or a new one in the chosen workspace, without
+submitting the composer or calling a model. A new reminder can target
+a recent conversation or one already linked to a reminder, even before
+its first Turn. When the list is empty the workspace picker opens over
+the editor and preserves the prompt. The destination stays fixed on edit.
+The editor shows the prompt and timing. A one-time local date, a repeating interval or a
+five-field calendar with its time zone can be set directly. The Host owner
+can also edit, pause or resume an existing reminder. Text-only edits
+preserve the timing. Closing the editor leaves the composer unchanged.
+A stale save keeps the local text for review. A save with no confirmed
+receipt can retry the same request. Esc closes the editor and returns focus
+to its launcher when available.
 When the active or all list is empty, suggested reminders prefill the same draft with the selected task and cadence. Search and status-specific empty results keep the filters in view. Closing the workspace restores focus to its visible launcher or the composer.
 
 A settled Turn with a successful `present` call shows its declared files below

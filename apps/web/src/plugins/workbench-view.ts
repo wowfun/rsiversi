@@ -1105,11 +1105,11 @@ export function mountWorkbenchApp(
     renderRightDock();
     const close = () => showConversation(true);
     const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, close)
-      : mountScheduleWorkspace(panelArea, controller.mux, navigationToggle(false), close, startDraftWith, id => {
+      : mountScheduleWorkspace(panelArea, controller, navigationToggle(false), close, startDraftWith, id => {
         showConversation();
         void controller.selectSession(id);
         promptInput.focus();
-      });
+      }, pick => openWorkspacePicker(panelArea, controller, pick, bridge));
     activePanel = {opener, ...mounted};
   }
   function startDraftWith(prompt: string) {

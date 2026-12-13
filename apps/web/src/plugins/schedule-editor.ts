@@ -1,0 +1,250 @@
+import { t } from "../kernel/i18n.ts";
+import { randomHex } from "../kernel/mux-client.ts";
+import { uncertainCommandOutcome, type CommandInput, type WorkbenchController } from "../models/session-store.ts";
+
+export type Reminder = {
+  id: string;
+  prompt: string;
+  active: boolean;
+  consumed: boolean;
+  due_ms: number;
+  recurrence: {kind: "once"} | {kind: "every"; interval_ms: number} |
+    {kind: "cron"; expression: string; time_zone: string};
+};
+
+export type ScheduleGroup = {position: {session_id: string}; archived: boolean; exhausted: boolean;
+  reminders: {rule: Reminder; executing: boolean}[]};
+
+type Timing = {kind:"at"; at_ms:number} | {kind:"every"; interval_ms:number} |
+  {kind:"cron"; expression:string; time_zone:string};
+type Change = {action:"create"; prompt:string; rule:Timing}
+  | {action:"edit"; expected:Reminder; prompt?:string; rule?:Timing; active?:boolean};
+
+export async function reminderCommand(controller: WorkbenchController, target: string, change: Change, workspace?: string) {
+  const revision = await controller.prepareApplicationCommand(target, workspace);
+  return {command:"rsi.schedule.change", request_id:"cmd_" + randomHex(), expected_revision:revision, arguments:change};
+}
+
+function localDate(time: number) {
+  const date = new Date(time);
+  return Number.isFinite(date.getTime()) ? new Date(time - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+}
+
+type EditorTarget = {session: string; rule: Reminder} | {
+  pages: ScheduleGroup[][];
+  pickWorkspace(picked: (id: string) => void): void;
+  created(): void;
+};
+
+export function openScheduleEditor(root: HTMLElement, controller: WorkbenchController, source: EditorTarget) {
+  const expected = "rule" in source ? source.rule : undefined;
+  const doc = root.ownerDocument;
+  const dialog = doc.createElement("dialog");
+  dialog.className = "rsi-modal-form rsi-schedule-editor";
+  dialog.setAttribute("aria-labelledby", "rsi-reminder-title");
+  const form = doc.createElement("form");
+  const heading = doc.createElement("h2");
+  heading.id = "rsi-reminder-title";
+  heading.textContent = t(expected ? "schedule.edit" : "schedule.new");
+  const fields = doc.createElement("fieldset");
+
+  function field<K extends "textarea" | "input" | "select">(tag: K, key: string) {
+    const label = doc.createElement("label");
+    const input = doc.createElement(tag);
+    input.className = tag === "select" ? "rsi-select" : "rsi-input";
+    input.name = key;
+    input.required = true;
+    label.append(t("schedule." + key), input);
+    fields.append(label);
+    return input;
+  }
+  function option(select: HTMLSelectElement, value: string, label: string) {
+    const item = doc.createElement("option");
+    item.value = value;
+    item.textContent = label;
+    select.append(item);
+    return item;
+  }
+  const prompt = field("textarea", "task");
+  prompt.autofocus = true;
+  prompt.rows = 4;
+  prompt.value = expected?.prompt ?? "";
+  let destination: HTMLSelectElement | undefined;
+  if ("pages" in source) {
+    const select = field("select", "destination");
+    destination = select;
+    const state = controller.store.getSnapshot();
+    const linkedConversations = new Map<string, string>();
+    for (const page of source.pages) for (const group of page) {
+      if (!group.archived) linkedConversations.set(group.position.session_id, group.reminders[0]!.rule.prompt);
+    }
+    const addWorkspace = (id: string, name: string) => {
+      const item = option(select, id, t("schedule.newIn", {workspace: name}));
+      item.dataset.workspace = id;
+      return item;
+    };
+    for (const workspace of state.workspaces) {
+      addWorkspace(workspace.id, workspace.name).selected = workspace.id === state.activeWorkspaceId;
+    }
+    for (const item of state.sessions) {
+      if (item.archived || item.draftKind) continue;
+      const session = option(select, item.sessionId, item.title || linkedConversations.get(item.sessionId) || item.cwd);
+      if (item.sessionId === state.activeSessionId) session.selected = true;
+      linkedConversations.delete(item.sessionId);
+    }
+    for (const [id, title] of linkedConversations) option(select, id, title);
+    if (!select.length) {
+      const choose = doc.createElement("button");
+      choose.type = "button";
+      choose.className = "rsi-btn";
+      choose.textContent = t("workspace.choose");
+      choose.dataset.action = "schedule-workspace";
+      select.parentElement!.hidden = select.disabled = true;
+      fields.append(choose);
+      choose.onclick = () => source.pickWorkspace(id => {
+        const workspace = controller.store.getSnapshot().workspaces.find(item => item.id === id)!;
+        addWorkspace(id, workspace.name);
+        choose.remove();
+        select.parentElement!.hidden = select.disabled = false;
+        notice.textContent = "";
+        refresh();
+      });
+    }
+  }
+  const cadence = field("select", "frequency");
+  for (const value of ["once", "interval", "daily", "weekdays", "cron"]) option(cadence, value, t("schedule." + value));
+  const once = field("input", "date");
+  once.type = "datetime-local";
+  const interval = field("input", "minutes");
+  interval.type = "number";
+  interval.min = "1";
+  interval.step = "any";
+  const time = field("input", "time");
+  time.type = "time";
+  const expression = field("input", "expression");
+  const zone = field("input", "zone");
+  zone.spellcheck = expression.spellcheck = false;
+  const recurrence = expected?.recurrence;
+  const calendar = recurrence?.kind === "cron" ? recurrence : null;
+  const simple = calendar && /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5)$/.exec(calendar.expression);
+  cadence.value = calendar ? simple ? simple[3] === "*" ? "daily" : "weekdays" : "cron"
+    : recurrence?.kind === "every" ? "interval" : "once";
+  once.value = localDate(recurrence?.kind === "once" ? expected!.due_ms : Date.now() + 3600000);
+  interval.value = String(recurrence?.kind === "every" ? recurrence.interval_ms / 60000 : 60);
+  time.value = simple ? simple[2]!.padStart(2, "0") + ":" + simple[1]!.padStart(2, "0") : "09:00";
+  expression.value = calendar?.expression ?? "0 9 * * 1-5";
+  zone.value = calendar?.time_zone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+  function timing(): Timing {
+    switch (cadence.value) {
+      case "once": return {kind:"at", at_ms:new Date(once.value).getTime()};
+      case "interval": return {kind:"every", interval_ms:Math.round(interval.valueAsNumber * 60000)};
+      default: {
+        const [hour, minute] = time.value.split(":").map(Number);
+        const cron = cadence.value === "cron" ? expression.value.trim()
+          : minute + " " + hour + " * * " + (cadence.value === "daily" ? "*" : "1-5");
+        return {kind:"cron", expression:cron, time_zone:zone.value.trim()};
+      }
+    }
+  }
+  const initial = timing();
+  function changed(rule: Timing) {
+    switch (rule.kind) {
+      case "at": return initial.kind !== "at" || rule.at_ms !== initial.at_ms;
+      case "every": return initial.kind !== "every" || rule.interval_ms !== initial.interval_ms;
+      case "cron": return initial.kind !== "cron" || rule.expression !== initial.expression || rule.time_zone !== initial.time_zone;
+    }
+  }
+
+  const notice = doc.createElement("p");
+  notice.setAttribute("role", "status");
+  const actions = doc.createElement("footer");
+  const cancel = doc.createElement("button");
+  cancel.type = "button";
+  cancel.className = "rsi-btn";
+  cancel.textContent = t("common.cancel");
+  cancel.onclick = () => dialog.close();
+  const save = doc.createElement("button");
+  save.type = "submit";
+  save.className = "rsi-btn rsi-btn-primary";
+  save.dataset.action = "save-reminder";
+  actions.append(cancel, save);
+  form.append(heading, fields, notice, actions);
+  dialog.append(form);
+  root.append(dialog);
+
+  let busy = false;
+  let available = true;
+  let target = "session" in source ? source.session : "";
+  let workspace: string | undefined;
+  let retry: CommandInput | undefined;
+  function show(input: HTMLInputElement, visible: boolean) {
+    input.parentElement!.hidden = input.disabled = !visible;
+  }
+  function showSchedule() {
+    const value = cadence.value;
+    show(once, value === "once");
+    show(interval, value === "interval");
+    show(time, value === "daily" || value === "weekdays");
+    show(expression, value === "cron");
+    show(zone, !time.disabled || !expression.disabled);
+  }
+  function refresh() {
+    fields.disabled = busy || !!retry;
+    save.textContent = t(retry ? "tasks.retry" : "schedule.save");
+    save.disabled = busy || !available || destination?.value === "" || !prompt.value.trim() ||
+      (!!expected && prompt.value === expected.prompt && !changed(timing()));
+    if (!available) notice.textContent = t("schedule.disconnected");
+  }
+  if (destination) destination.oninput = () => { target = ""; };
+  cadence.oninput = showSchedule;
+  form.oninput = () => { notice.textContent = ""; refresh(); };
+  form.onkeydown = event => {
+    if (event.key === "Enter" && event.isComposing) event.preventDefault();
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    if (!retry && destination?.selectedOptions[0]?.dataset.workspace &&
+        new TextEncoder().encode(prompt.value).length > 2048) {
+      notice.textContent = t("schedule.tooLong");
+      return;
+    }
+    busy = true;
+    refresh();
+    try {
+      if (!retry) {
+        const rule = timing();
+        const change: Change = expected ? {action:"edit", expected,
+          ...(expected.prompt !== prompt.value && {prompt:prompt.value}), ...(changed(rule) && {rule})}
+          : {action:"create", prompt:prompt.value, rule};
+        if (destination && !target) {
+          workspace = destination.selectedOptions[0]!.dataset.workspace;
+          target = workspace ? "sess_" + randomHex() : destination.value;
+        }
+        retry = await reminderCommand(controller, target, change, workspace);
+        if (destination && workspace) destination.disabled = true;
+        workspace = undefined;
+      }
+      await controller.dispatchSessionCommand(target, retry);
+      if (dialog.open) {
+        dialog.close();
+        if ("created" in source) source.created();
+      }
+    } catch (error) {
+      if (!uncertainCommandOutcome(error)) retry = undefined;
+      notice.textContent = error instanceof Error ? error.message : String(error);
+    } finally {
+      busy = false;
+      refresh();
+    }
+  };
+  showSchedule();
+  refresh();
+  dialog.showModal();
+  return {dialog, setAvailable(value: boolean) {
+    if (value === available) return;
+    available = value;
+    refresh();
+  }};
+}

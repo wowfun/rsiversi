@@ -383,6 +383,21 @@ export function uncertainCommandOutcome(error: unknown) {
     error.kind === "domain" && (error.detail as {code?:string} | null)?.code === "command_outcome_unknown");
 }
 
+export type CommandInput = {
+  command: string;
+  request_id: string;
+  expected_revision: CommandRevisionWire | null;
+  arguments: unknown;
+};
+
+export async function commandAccepted(mux: MuxClient, target: string, requestId: string, command: string) {
+  try {
+    const {body} = await mux.call<{body: {request_id: string; command: string} | null}>(
+      `/api/v2/${SESSION_API}/session/command-status/1/read`, {target, input: requestId});
+    return body?.request_id === requestId && body.command === command;
+  } catch { return false; }
+}
+
 export function sameCommandRevision(a: CommandRevisionWire | null, b: CommandRevisionWire | null) {
   if (a === b) return true;
   if (a?.kind === "draft") return b?.kind === "draft" && a.revision === b.revision;
@@ -1572,6 +1587,38 @@ export class WorkbenchController {
       .finally(() => { draft.creating = null; });
   }
 
+  async #createDraft(wsId: string, sessionId: string, presetId: string | null, fork?: ConversationFork | null) {
+    const reply = await this.mux.call<CreatedConversation>(`/api/v2/${SESSION_API}/session/create/12/mutation`, {
+      workspace_id: wsId,
+      session_id: sessionId,
+      agent_preset_id: presetId,
+      ...(fork ? { fork } : {}),
+    });
+    const header = reply?.draft?.header;
+    const cwd = header?.creation_cwd ?? header?.coordinates?.path;
+    if (reply?.creation?.workspace_id !== wsId || reply.creation.session_id !== sessionId ||
+        header?.session_id !== sessionId || typeof cwd !== "string" || !cwd || header.execution_owner != null ||
+        (presetId && reply.draft.revision === 0 && header.agent_preset_id !== presetId)) {
+      throw Error("Session creation target mismatch");
+    }
+    const origin = header.fork_origin;
+    const history = origin?.history;
+    const matchesFork = fork
+      ? origin?.kind === "independent" && history?.parent_session_id === fork.source_session_id &&
+        history.point?.kind === fork.point.kind && history.point.turn_id === fork.point.turn_id &&
+        history.requested_turns === fork.turns
+      : origin == null;
+    if (!matchesFork) throw Error("Session fork history mismatch");
+    return {header, cwd, revision: reply.draft.revision};
+  }
+
+  async prepareApplicationCommand(target: string, newWorkspace?: string) {
+    const input = newWorkspace ? (await this.#createDraft(newWorkspace, target, null)).revision : null;
+    const {body} = await this.mux.call<{body:CommandRevisionWire}>(
+      `/api/v2/${SESSION_API}/session/prepare-application-commands/1/mutation`, {target, input});
+    return body;
+  }
+
   async createSession(
     workspaceIdOverride?: string,
     fork?: ConversationFork | null,
@@ -1592,27 +1639,7 @@ export class WorkbenchController {
     }
     const sessionId = `sess_${randomHex(16)}`;
     try {
-      const reply = await this.mux.call<CreatedConversation>(`/api/v2/${SESSION_API}/session/create/12/mutation`, {
-        workspace_id: wsId,
-        session_id: sessionId,
-        agent_preset_id: preset?.id ?? null,
-        ...(fork ? { fork } : {}),
-      });
-      const header = reply?.draft?.header;
-      const cwd = header?.creation_cwd ?? header?.coordinates?.path;
-      if (reply?.creation?.workspace_id !== wsId || reply.creation.session_id !== sessionId ||
-          header?.session_id !== sessionId || typeof cwd !== "string" || !cwd || header.execution_owner != null ||
-          (preset && reply.draft.revision === 0 && header.agent_preset_id !== preset.id)) {
-        throw Error("Session creation target mismatch");
-      }
-      const origin = header.fork_origin;
-      const history = origin?.history;
-      const matchesFork = fork
-        ? origin?.kind === "independent" && history?.parent_session_id === fork.source_session_id &&
-          history.point?.kind === fork.point.kind && history.point.turn_id === fork.point.turn_id &&
-          history.requested_turns === fork.turns
-        : origin == null;
-      if (!matchesFork) throw Error("Session fork history mismatch");
+      const {header, cwd} = await this.#createDraft(wsId, sessionId, preset?.id ?? null, fork);
       const draftItem: SessionSummaryItem = {sessionId, title:null, draftKind:"local", cwd,
         workspaceId:wsId, workspaceCoordinates:header.coordinates, attention:false};
       this.#localDrafts.set(sessionId, draftItem);
@@ -2702,6 +2729,15 @@ export class WorkbenchController {
     }
   }
 
+  async dispatchSessionCommand(target: string, input: CommandInput) {
+    try {
+      await this.mux.call(`/api/v2/${SESSION_API}/session/execute-command/3/mutation`, {target, input});
+    } catch (error) {
+      if (uncertainCommandOutcome(error) && await commandAccepted(this.mux, target, input.request_id, input.command)) return;
+      throw error;
+    }
+  }
+
   async executeSessionCommand(
     command: string,
     argument: string | boolean,
@@ -2718,28 +2754,20 @@ export class WorkbenchController {
       && retry.files.length === files.length && files.every((file, i) => file === retry.files[i])
       ? retry.requestId : `cmd_${this.#clientMessageTag}_${++this.#nextMessageSeq}`;
     try {
-      await this.mux.call(`/api/v2/${SESSION_API}/session/execute-command/3/mutation`, {
-        target, input:{command, request_id:requestId, expected_revision:revision,
-          arguments:files.length ? {text:argument, attachments:files.map(file => ({type:"file", file}))} : argument},
+      await this.dispatchSessionCommand(target, {
+        command, request_id:requestId, expected_revision:revision,
+        arguments:files.length ? {text:argument, attachments:files.map(file => ({type:"file", file}))} : argument,
       });
     } catch (error) {
-      let accepted = false;
       if (uncertainCommandOutcome(error)) {
         draft.uncertainCommand = {target, command, argument, files, revision, requestId};
-        try {
-          const status = await this.mux.call<{body:{request_id:string; command:string} | null}>(
-            `/api/v2/${SESSION_API}/session/command-status/1/read`, {target, input:requestId});
-          accepted = status.body?.request_id === requestId && status.body.command === command;
-        } catch { /* Keep the same invocation for an explicit retry. */ }
       } else if (draft.uncertainCommand?.requestId === requestId) {
         delete draft.uncertainCommand;
       }
-      if (!accepted) {
-        if (this.store.getSnapshot().activeSessionId === target) {
-          this.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
-        }
-        return false;
+      if (this.store.getSnapshot().activeSessionId === target) {
+        this.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
       }
+      return false;
     }
     if (draft.uncertainCommand?.requestId === requestId) delete draft.uncertainCommand;
     return true;
@@ -3640,13 +3668,7 @@ export class WorkbenchController {
     } catch (err) {
       let confirmed = false;
       if (uncertainCommandOutcome(err)) {
-        try {
-          const status = await this.mux.call<{body: {request_id: string; command: string} | null}>(
-            `/api/v2/${SESSION_API}/session/command-status/1/read`,
-            { target, input: request.request_id },
-          );
-          confirmed = status.body?.request_id === request.request_id && status.body.command === "rsi.model-selection.command";
-        } catch { /* The original request remains available for an explicit retry. */ }
+        confirmed = await commandAccepted(this.mux, target, request.request_id, "rsi.model-selection.command");
       } else {
         if (this.#modelRequests.get(activeSessionId) === request) this.#modelRequests.delete(activeSessionId);
         if (current() && err instanceof MuxCallError && err.kind === "domain") {

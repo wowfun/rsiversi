@@ -207,6 +207,16 @@ at which the editor opened. Changing the Goal or Session releases its editor.
 A lost response keeps the original logical request until its receipt is
 resolved. The Host owns authorization and round allocation.
 
+The reminders workspace uses the managed owner indication from navigation
+to offer manual authoring in the standard workbench. The Host checks the
+caller on every [Schedule command](../../../crates/rsi-agent/schedule/README.md).
+The editor offers retained conversations and creates a new target only on
+Save. It never publishes another composer's draft. Setting up a new target
+publishes its own command baseline. A retry keeps that target. An edit
+submits the original catalog reminder and the changed fields. The catalog
+stream owns the saved result. Lost acknowledgements follow the Session
+command receipt path.
+
 The Review pane opens the most recently accepted comparison in the active
 conversation. A pending capture shows its status until the user refreshes.
 The pane shows omissions alongside partial file lists. A finished comparison

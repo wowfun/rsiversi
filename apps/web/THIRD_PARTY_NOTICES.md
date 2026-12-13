@@ -1,6 +1,7 @@
 # Third-party notices
 
-The workbench adapts the credential matcher, scheduled-reminder illustration and interaction designs from DeepSeek Harness.
+The workbench adapts the credential matcher, reminder illustration, suggested
+reminder text and interaction designs from DeepSeek Harness.
 The remote connection panel uses uqr to draw QR codes locally.
 
 MIT License

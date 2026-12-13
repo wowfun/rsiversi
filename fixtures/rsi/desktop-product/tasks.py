@@ -1,4 +1,4 @@
-"""Gated native Goal, patch and session Jobs scenarios."""
+"""Gated native Goal, patch, session Jobs and reminder scenarios."""
 import json
 import os
 from threading import Event
@@ -186,3 +186,58 @@ def verify(script, click, enter, until, screenshot, workspace, report, provider)
         wait(lambda: ('cancelled' if step == 'stop' else 'completed') in provider.observed)
         settled()
     provider.check(workspace, report, diff)
+
+
+def check_reminder(script, click, enter, until, screenshot, session_id, *, reopened=False):
+    def action(name):
+        return '[data-action="' + name + '"]'
+
+    def visible(selector):
+        return script("return !!document.querySelector(arguments[0])?.getClientRects().length", [selector])
+
+    def select(prompt):
+        until(lambda: script("""
+          const row = document.querySelector('[data-action=select-reminder] strong');
+          return row?.textContent === arguments[0];
+        """, [prompt]))
+        click(action('select-reminder'))
+
+    def save():
+        click(action('save-reminder'))
+        until(lambda: not visible('dialog.rsi-schedule-editor'))
+
+    def toggle():
+        click(action('toggle-reminder'))
+        until(lambda: not visible('#rsi-reminder-detail'))
+
+    before, after = 'Read release notes', 'Check release notes'
+    task = 'dialog.rsi-schedule-editor [name=task]'
+    click(action('open-schedules'))
+    if not reopened:
+        until(lambda: visible(action('create-reminder')))
+        click(action('create-reminder'))
+        assert script("return document.querySelector('.rsi-schedule-editor [name=destination]').value") == session_id
+        enter(task, before)
+        screenshot('reminder-editor.png')
+        save()
+        select(before)
+        click(action('edit-reminder'))
+        script("document.querySelector(arguments[0]).select()", [task])
+        enter(task, after)
+        save()
+        until(lambda: script("return document.querySelector('#rsi-selected-reminder').textContent") == after)
+        toggle()
+    click(action('filter-paused'))
+    select(after)
+    assert script("return /Scheduled for |原定 /.test(document.querySelector('#rsi-reminder-detail p').textContent)")
+    screenshot('reminder-reopened.png' if reopened else 'reminder-paused.png')
+    if reopened:
+        toggle()
+        click(action('filter-active'))
+        select(after)
+        click(action('delete-reminder'))
+        click(action('confirm-delete-reminder'))
+        until(lambda: visible(action('create-reminder')))
+    else:
+        click(action('close-reminder'))
+    click(action('close-schedules'))

@@ -87,7 +87,7 @@ args.report.mkdir(parents=True, exist_ok=False)
 requests = []
 active_workspace = ActiveWorkspace() if args.active_memory else None
 if args.tasks:
-    from tasks import FILE, ProviderControl, verify as verify_tasks
+    from tasks import FILE, ProviderControl, check_reminder, verify as verify_tasks
     task_provider = ProviderControl()
 
 
@@ -607,6 +607,10 @@ try:
             elif args.tasks:
                 phase = 'tasks'
                 verify_tasks(script, click, enter, until, screenshot, workspace, args.report, task_provider)
+                phase = 'manual-reminder'
+                sent = len(requests)
+                check_reminder(script, click, enter, until, screenshot, session_id)
+                assert len(requests) == sent
             elif args.external:
                 phase = 'external-delegation'
                 from external import verify as verify_external
@@ -853,6 +857,10 @@ try:
             profiles.inspect(script, click, until, enabled=False)
             screenshot('profile-restarted.png')
             click('[data-action=close-plugins]')
+        if args.tasks:
+            phase = 'reminder-after-restart'
+            check_reminder(script, click, enter, until, screenshot, session_id, reopened=True)
+            assert len(requests) == sent
         if args.workflows:
             phase = 'workflow-after-restart'
             inspect_workflow(script, click, until, screenshot, args.report, 'restart')
