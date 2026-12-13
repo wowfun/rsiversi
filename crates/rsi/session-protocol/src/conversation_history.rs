@@ -101,7 +101,7 @@ pub struct ConversationToolIntentView {
 }
 
 /// Outcome of a settled Turn without diagnostic bodies or media.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConversationTurnEnd {
     /// Normal completion with its recorded timestamp.
@@ -114,9 +114,15 @@ pub enum ConversationTurnEnd {
     /// Durable cancellation ended the Turn.
     Cancelled,
     /// Failure ended the Turn.
-    Failed,
+    Failed {
+        /// Stable failure category for client explanations.
+        code: String,
+    },
     /// Committed outputs remain after a failure.
-    PartialFailed,
+    PartialFailed {
+        /// Stable failure category for client explanations.
+        code: String,
+    },
     /// Recovery interrupted the Turn.
     Interrupted,
     /// The model reached its output limit.
@@ -592,8 +598,8 @@ impl ConversationHistoryPage {
                         TurnOutcome::Completed => End::Completed { at_ms: ms },
                         TurnOutcome::Blocked => End::Blocked,
                         TurnOutcome::Cancelled => End::Cancelled,
-                        TurnOutcome::Failed { .. } => End::Failed,
-                        TurnOutcome::PartialFailed { .. } => End::PartialFailed,
+                        TurnOutcome::Failed { code, .. } => End::Failed { code },
+                        TurnOutcome::PartialFailed { code, .. } => End::PartialFailed { code },
                         TurnOutcome::Interrupted { .. } => End::Interrupted,
                         TurnOutcome::MaxTokens => End::MaxTokens,
                     });
@@ -738,6 +744,29 @@ mod tests {
                 "left \n[map.png]\nright".to_owned(),
                 Some("left right".to_owned())
             )
+        );
+    }
+
+    #[test]
+    fn failed_turns_explain_the_category_without_the_diagnostic() {
+        let turn_id = TurnId::new("failed").unwrap();
+        let fact = SessionFact::new(
+            1,
+            1,
+            SessionFactBody::TurnTerminal {
+                turn_id: turn_id.clone(),
+                outcome: TurnOutcome::Failed {
+                    code: "provider.authentication".into(),
+                    message: "private diagnostic".into(),
+                },
+                result: None,
+            },
+        )
+        .unwrap();
+        let page = project_facts(true, 0, 2, 1, None, vec![fact]);
+        assert_eq!(
+            serde_json::to_value(&page.turn_usage[&turn_id].end).unwrap(),
+            serde_json::json!({"status":"failed","code":"provider.authentication"})
         );
     }
 

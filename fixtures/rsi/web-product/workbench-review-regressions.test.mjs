@@ -692,7 +692,7 @@ const mockMux = {
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
       ]}}};
     }
-    if (path.includes("session/conversation-history/7") && req.target === "sess_child_1") {
+    if (path.includes("session/conversation-history/8") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -705,7 +705,7 @@ const mockMux = {
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
         next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/7")) {
+    if (path.includes("session/conversation-history/8")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });

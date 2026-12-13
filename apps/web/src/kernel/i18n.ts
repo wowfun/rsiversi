@@ -1044,6 +1044,18 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "fold.took": "Completed in {duration}",
     "fold.working": "Working",
     "fold.failed": "Failed",
+    "failure.tool.not_admitted": "The requested tool is unavailable in this session",
+    "failure.tool.invalid_arguments": "The model supplied invalid tool arguments",
+    "failure.provider.authentication": "Check your provider credentials",
+    "failure.provider.permission": "Check your access to this model",
+    "failure.provider.quota": "Check your provider quota",
+    "failure.provider.rate_limited": "Rate limit reached. Try again later",
+    "failure.provider.context_limit": "Context limit reached. Start a new session or shorten the message",
+    "failure.provider.timeout": "The provider timed out",
+    "failure.provider.transport": "Check the connection to your provider",
+    "failure.provider.server": "The provider returned a server error",
+    "failure.provider.not_found": "Check your model and provider address",
+    "failure.provider.empty_response": "The provider returned an empty response",
     "fold.blocked": "Blocked",
     "fold.cancelled": "Stopped",
     "fold.partial_failed": "Partially failed",
@@ -2140,6 +2152,18 @@ const DICTIONARIES: Record<LocaleCode, Record<string, string>> = {
     "fold.took": "已完成，用时 {duration}",
     "fold.working": "处理中",
     "fold.failed": "处理失败",
+    "failure.tool.not_admitted": "当前会话无法使用模型请求的工具",
+    "failure.tool.invalid_arguments": "模型提供的工具参数无效",
+    "failure.provider.authentication": "请检查服务商凭据",
+    "failure.provider.permission": "请检查该模型的访问权限",
+    "failure.provider.quota": "请检查服务商额度",
+    "failure.provider.rate_limited": "已达到请求频率上限，请稍后重试",
+    "failure.provider.context_limit": "已达到上下文上限，请新建会话或缩短消息",
+    "failure.provider.timeout": "服务商响应超时",
+    "failure.provider.transport": "请检查与服务商的连接",
+    "failure.provider.server": "服务商返回了服务器错误",
+    "failure.provider.not_found": "请检查模型和服务商地址",
+    "failure.provider.empty_response": "服务商返回了空响应",
     "fold.blocked": "已阻止",
     "fold.cancelled": "已停止",
     "fold.partial_failed": "部分失败",
@@ -2235,6 +2259,10 @@ export function t(key: string, params?: Record<string, string | number>): string
   return template.replace(/\{(\w+)\}/g, (_, k: string) =>
     Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : `{${k}}`,
   );
+}
+
+export function turnFailureReason(code: string): string {
+  return DICTIONARIES[localeStore.getSnapshot()]["failure." + code] ?? code;
 }
 
 export function reviewChoiceLabel(choice: {id: string; label: string}): string {

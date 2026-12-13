@@ -62,7 +62,7 @@ test("history, an older page and live settlement share a cursor and release read
     },
     async call(path, req) {
       if (!path.includes("/session/conversation-history/")) return {body:[]};
-      assert.match(path, /conversation-history\/7\/read$/);
+      assert.match(path, /conversation-history\/8\/read$/);
       reads.push(req.input.before);
       const head = req.target === "first" && req.input.before === null;
       return {target:req.target,body:{
@@ -101,6 +101,11 @@ test("history, an older page and live settlement share a cursor and release read
   assert.equal(usage.reasoning_tokens, undefined);
   assert.deepEqual(controller.store.getSnapshot().entries, []);
   assert.deepEqual(reads, [null,8]);
+  publish(18,{type:"turn_terminal",turn_id:"error",outcome:{
+    status:"partial_failed", code:"provider.authentication", message:"untrusted diagnostic", media:[{}],
+  }});
+  assert.deepEqual(controller.turnResult("error").end, {status:"partial_failed",code:"provider.authentication"});
+  assert.equal(controller.canOfferAction("error"),false);
   await controller.selectSession("other");
   assert.equal(controller.canOfferAction("current"),false);
   assert.equal(controller.turnUsage("current"), undefined);

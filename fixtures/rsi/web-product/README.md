@@ -58,7 +58,9 @@ isolated temporary Service Host homes in Chromium.
   published mode across reload and exits at the observed revision. Its receipt
   records the model request count and the draft and published transitions.
   It also starts a Goal, pauses an admitted automatic turn, reloads its state,
-  edits the objective and clears the Goal from the composer.
+  edits the objective and clears the Goal from the composer. An unavailable
+  Tool request then exercises the failure explanation before and after reload
+  at phone width. The recorded provider diagnostic must stay out of Chat.
 - **Local Launch & Recovery (`local-launch.mjs`)**:
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
   fragment stripping before in-place workbench mount at `/`, `HttpOnly` cookie session reuse

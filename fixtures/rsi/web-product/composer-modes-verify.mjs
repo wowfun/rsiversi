@@ -96,10 +96,28 @@ try {
   await goal.getByRole('button',{name:'Clear goal'}).click();
   await goal.waitFor({state:'hidden'});
   assert.equal(service.provider.requests.length, 2);
+  stage = 'failed tool request';
+  await prompt.fill('Request the unavailable tool.');
+  await page.locator('[data-action="send-prompt"]').click();
+  const explanation = page.getByRole('status').filter({hasText:'Failed · The requested tool is unavailable in this session'});
+  for (const phase of ['live','reopen']) {
+    if (phase === 'reopen') {
+      await page.reload();
+      await waitForWorkbench(page);
+      await page.locator('[data-action=toggle-navigation][aria-expanded=false]:visible').first().click();
+      await page.locator(`.rsi-session-item[data-session-id="${id}"]`).click();
+    }
+    await explanation.waitFor();
+    await explanation.scrollIntoViewIfNeeded();
+    assert(await explanation.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+    assert.doesNotMatch(await page.locator('.rsi-transcript').innerText(), /unavailable_fixture_tool/);
+    await page.screenshot({path:join(report,'failure-' + phase + '.png')});
+  }
+  assert.equal(service.provider.requests.length, 3);
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,draft_enter_exit:true,
     draft_model_requests:0,published_after_reload:true,compact_keyboard_exit:true,
     plan_model_requests:1, goal_model_requests:1, goal_paused_reopened_edited_cleared:true,
-    goal_round_limit_created:3,goal_round_limit_after_edit:4},null,2)+'\n');
+    failed_turn_explained_live_and_reopened:true, goal_round_limit_created:3,goal_round_limit_after_edit:4},null,2)+'\n');
 } catch (error) {
   console.error('Failed during '+stage);
   throw error;

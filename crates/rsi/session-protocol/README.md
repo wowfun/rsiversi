@@ -82,9 +82,10 @@ or new persistent state.
 
 For local Turn evidence the page carries the acceptance timestamp and the
 terminal outcome when their Facts fall in the window. A normal completion
-includes its recorded end time. Other outcomes carry just the classification.
-This lets readers join adjacent pages without retaining diagnostics, replaying
-attempts or consulting wall time.
+includes its recorded end time. Failure and partial failure include the
+recorded category code. All other outcomes carry just the classification.
+Readers can join adjacent pages and explain failures without retaining
+diagnostic messages, replaying attempts or consulting wall time.
 
 A surface can follow durable records, model prefixes, interactions, projections
 and live Goal state through one caller-scoped Session attachment. Each item

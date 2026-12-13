@@ -470,7 +470,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/66";
+export const SESSION_API = "rsi-session-api/67";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -634,8 +634,10 @@ function projectConversationFact(
     toolIntentsByEffect.clear();
     sawTurnTerminal = true;
     if (turnId && factBody.outcome) {
-      const {status} = factBody.outcome as TurnEnd;
-      turnUsage.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number} : {status});
+      const end = factBody.outcome as TurnEnd;
+      const {status} = end;
+      turnUsage.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number}
+        : status === "failed" || status === "partial_failed" ? {status, code:end.code} : {status});
     }
   }
 
@@ -2123,7 +2125,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/7/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/8/read`,
       {
         target: sessionId,
         input: {

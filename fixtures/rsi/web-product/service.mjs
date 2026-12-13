@@ -155,6 +155,8 @@ async function startProvider(onRequest, scriptedTool) {
         name = "schedule_create"; argumentsValue = {prompt:"Review the weekly activity", rule:{kind:"every",interval_ms:604800000}};
       } else if (!completedTool && prompt === "Schedule the interrupted delivery fixture.") {
         name = "schedule_create"; argumentsValue = {prompt:"Please hold this turn for the restart fixture.",rule:{kind:"after",delay_ms:1500}};
+      } else if (prompt === "Request the unavailable tool.") {
+        name = "unavailable_fixture_tool"; argumentsValue = {};
       } else if (!completedTool && prompt === "Please record a PowerShell file edit") {
         name = "pwsh";
         argumentsValue = {command: 'Set-Content -LiteralPath card.txt -Value "after · 界`n" -Encoding utf8NoBOM -NoNewline'};

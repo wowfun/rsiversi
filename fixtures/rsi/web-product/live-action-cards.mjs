@@ -43,7 +43,7 @@ try {
   const target = await page.locator('.rsi-session-item[data-session-id]').first().getAttribute('data-session-id');
   assert.ok(target);
   await waitUntil(() => isSessionSettled(page, target), 'live turn settlement', 60_000);
-  const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 7, 'read',
+  const history = await rsiApi(page, protocols.session, 'session', 'conversation-history', 8, 'read',
     {target,input:{before:null,limit:32,include_inherited:true}});
   assert.equal(history.status, 200);
   const answer = history.body.body.entries.findLast(entry => entry.role === 'assistant');

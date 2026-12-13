@@ -382,7 +382,7 @@ impl Operation {
     #[allow(clippy::match_same_arms)]
     const fn version(self) -> u16 {
         match self {
-            Self::ConversationHistory => 7,
+            Self::ConversationHistory => 8,
             Self::Cancel | Self::ModelObserve | Self::SurfaceObserve | Self::TerminalOutput => 5,
             Self::Terminal | Self::MessageStatus => 4,
             Self::Create => 12,
@@ -768,7 +768,7 @@ mod setup_tests {
     }
     #[test]
     fn closed_review_operations_advertise_the_new_wire_version() {
-        assert_eq!(Operation::ConversationHistory.spec().id.version(), 7);
+        assert_eq!(Operation::ConversationHistory.spec().id.version(), 8);
         assert_eq!(Operation::ModelObserve.spec().id.version(), 5);
         assert_eq!(Operation::SurfaceObserve.spec().id.version(), 5);
         assert_eq!(Operation::ListWorkflows.spec().id.version(), 3);

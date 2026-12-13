@@ -1199,7 +1199,10 @@ uses a plain status line. Chat uses the recorded interval from acceptance
 through normal completion, in whole elapsed seconds with a minimum of one
 second. Missing or reversed timestamps leave a completion label without an
 elapsed time. A stop, interruption, failure, blocked request or output limit
-takes precedence over duration. Background model retries that eventually
+takes precedence over duration. Failed and partially failed Turns pair that
+status with a short localized explanation of the cause or what to check.
+Unrecognized categories show the stable error code. The status never
+quotes provider responses or credentials. Background model retries that eventually
 succeed do not change the Turn outcome. The reading uses the existing Turn
 evidence and requires no additional metrics request.
 

@@ -139,7 +139,7 @@ read-summary v1. Create admits an optional fork selection before an accepted Tur
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
 `history` v10 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v7 accepts a
+authoritative raw `SessionFact` page. `conversation-history` v8 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
 projection (`entries` with assembled visible text, reasoning, tool results and
@@ -166,7 +166,9 @@ entry with `is_error`, even if a retry later succeeds.
 The optional `turn_usage` map groups the window's evidence by local Turn ID.
 Each part includes `admitted_ms` for an acceptance in this window and
 `end` for a terminal Fact. The latter uses the Turn outcome's `status`
-and only `completed` includes `at_ms`. A missing boundary belongs outside
+and only `completed` includes `at_ms`. The `failed` and `partial_failed`
+variants include `code` from the [Turn evidence](../session-protocol/README.md).
+A missing boundary belongs outside
 this page or has not yet occurred. Each part
 counts started and settled model attempts, including retries and compaction.
 The Agent matches each settlement to its exact started effect. A positive

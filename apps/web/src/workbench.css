@@ -4650,6 +4650,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font-weight: 600;
 }
 
+.rsi-turn-outcome, .rsi-turn-fold-toggle {
+  overflow-wrap: anywhere;
+}
 .rsi-turn-outcome {
   color: var(--rsi-text-muted);
   line-height: 22px;
@@ -4668,6 +4671,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   gap: 4px;
 }
 .rsi-turn-fold-toggle {
+  max-width: 100%;
+  text-align: start;
   align-self: flex-start;
   display: inline-flex;
   align-items: center;

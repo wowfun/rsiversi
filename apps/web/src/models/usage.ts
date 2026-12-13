@@ -39,7 +39,8 @@ function sum(a: TokenCounts, b: TokenCounts): TokenCounts | undefined {
 }
 
 export type TurnEnd = {status:"completed"; at_ms:number} |
-  {status:"blocked" | "cancelled" | "failed" | "partial_failed" | "interrupted" | "max_tokens"};
+  {status:"failed" | "partial_failed"; code:string} |
+  {status:"blocked" | "cancelled" | "interrupted" | "max_tokens"};
 
 export interface TurnUsagePart {
   admitted_ms?: number;

@@ -1,5 +1,5 @@
 import { isCount, type TurnUsagePart, type TokenCounts } from "../../models/usage.ts";
-import { t } from "../../kernel/i18n.ts";
+import { t, turnFailureReason } from "../../kernel/i18n.ts";
 import type {
   CollapseTiming,
   FoldedReplies,
@@ -209,7 +209,10 @@ const projectedCache = new WeakMap<readonly AssembledTurn[], Map<string, readonl
 export function turnOutcome(part?: Readonly<TurnUsagePart>): string | undefined {
   const end = part?.end;
   if (!end) return;
-  if (end.status !== "completed") return t("fold." + end.status);
+  if (end.status !== "completed") {
+    const label = t("fold." + end.status);
+    return "code" in end ? label + " · " + turnFailureReason(end.code) : label;
+  }
   const start = part.admitted_ms;
   if (!isCount(start) || !isCount(end.at_ms) || end.at_ms < start) return t("fold.completed");
   const seconds = Math.max(1, Math.floor((end.at_ms - start) / 1000));
