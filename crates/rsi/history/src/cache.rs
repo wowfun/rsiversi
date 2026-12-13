@@ -154,45 +154,34 @@ fn write_meta(connection: &Connection, generation: &str, revision: i64) -> Resul
     Ok(())
 }
 
-pub(super) fn decode_coverage(bytes: &str, source: ReferenceSource) -> Result<Coverage> {
-    let coverage: Coverage = serde_json::from_str(bytes).map_err(invalid)?;
+fn decode_coverage(text: &str) -> Result<Coverage> {
+    let coverage: Coverage = serde_json::from_str(text).map_err(invalid)?;
     coverage.validate()?;
-    Ok(if coverage.source == source {
-        coverage
-    } else {
-        initial(source)
-    })
+    Ok(coverage)
 }
 
-fn load_with_exists(
-    connection: &Connection,
-    key: &str,
-    source: ReferenceSource,
-) -> Result<(Coverage, bool)> {
-    let state_key = source_state_key(key);
-    let row: Option<(i64, Option<String>)> = {
-        let mut stmt = connection
-            .prepare_cached(
-                "SELECT length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB)) BETWEEN 1 AND 8192 THEN value END FROM state WHERE key=?1",
-            )
-            .map_err(sql)?;
-        stmt.query_row([&state_key], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()
-            .map_err(sql)?
+fn stored_coverage(connection: &Connection, key: &str) -> Result<Option<Coverage>> {
+    let mut stmt = connection.prepare_cached(
+        "SELECT CASE WHEN length(CAST(value AS BLOB)) BETWEEN 1 AND 8192 THEN value END FROM state WHERE key=?1",
+    ).map_err(sql)?;
+    let mut rows = stmt.query([source_state_key(key)]).map_err(sql)?;
+    let Some(row) = rows.next().map_err(sql)? else {
+        return Ok(None);
     };
-    let Some((length, bytes)) = row else {
-        return Ok((initial(source), false));
-    };
-    if !(1..=8192).contains(&length) {
-        return Err(invalid("history coverage exceeds limit"));
-    }
-    let bytes = bytes.ok_or_else(|| invalid("invalid history coverage"))?;
-    Ok((decode_coverage(&bytes, source)?, true))
+    let text = row
+        .get_ref(0)
+        .map_err(sql)?
+        .as_str()
+        .map_err(|_| invalid("invalid history coverage"))?;
+    decode_coverage(text).map(Some)
 }
 
 fn load(connection: &Connection, key: &str, source: ReferenceSource) -> Result<Coverage> {
-    load_with_exists(connection, key, source).map(|(coverage, _)| coverage)
+    Ok(stored_coverage(connection, key)?
+        .filter(|current| current.source == source)
+        .unwrap_or_else(|| initial(source)))
 }
+
 fn budget(connection: &mut Connection, stop: CancellationToken) -> Result<()> {
     let mut steps = 0;
     connection
@@ -275,9 +264,6 @@ fn valid(connection: &Connection) -> Result<CacheMeta> {
         return Err(invalid("obsolete history cache schema"));
     }
     read_meta(connection)
-}
-fn source_match(key: &str) -> String {
-    format!("source : \"{}\"", key.replace('"', "\"\""))
 }
 fn clear_documents(db: &mut Database, filter: &str, stop: &CancellationToken) -> Result<()> {
     loop {
@@ -402,6 +388,156 @@ fn open_database(path: &Path) -> Result<Database> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Baseline {
+    Exact,
+    RefreshedHorizon,
+}
+
+fn pending_cleanup(tx: &Connection, starts: &[&str]) -> Result<Vec<String>> {
+    let mut filters = Vec::new();
+    if starts.is_empty()
+        || !tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM documents_content LIMIT 1)")
+            .map_err(sql)?
+            .query_row([], |row| row.get::<_, bool>(0))
+            .map_err(sql)?
+    {
+        return Ok(filters);
+    }
+    let mut find = tx
+        .prepare_cached("SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 1")
+        .map_err(sql)?;
+    for group in starts.chunks(64) {
+        let filter = source_filter(group.iter().copied());
+        if find.exists([&filter]).map_err(sql)? {
+            filters.push(filter);
+        }
+    }
+    Ok(filters)
+}
+
+fn append_terms<'a>(
+    expression: &mut String,
+    values: impl Iterator<Item = &'a str>,
+    separator: &str,
+) {
+    for (i, value) in values.enumerate() {
+        if i != 0 {
+            expression.push_str(separator);
+        }
+        expression.push('"');
+        for part in value.split_inclusive('"') {
+            expression.push_str(part);
+            if part.ends_with('"') {
+                expression.push('"');
+            }
+        }
+        expression.push('"');
+    }
+}
+
+fn source_filter<'a>(keys: impl Iterator<Item = &'a str>) -> String {
+    let mut expression = String::from("source : (");
+    append_terms(&mut expression, keys, " OR ");
+    expression.push(')');
+    expression
+}
+
+fn publish_index(
+    db: &mut Database,
+    items: &mut [(String, Coverage, Batch)],
+    baseline: Baseline,
+    stop: &CancellationToken,
+) -> Result<()> {
+    let mut tx = db.connection.transaction().map_err(sql)?;
+    let mut changes = Vec::new();
+    let mut starts = Vec::new();
+    let mut added = 0i64;
+    for (i, (key, position, batch)) in items.iter_mut().enumerate() {
+        check(stop)?;
+        let stored = stored_coverage(&tx, key)?;
+        let exists = stored.is_some();
+        let current = stored
+            .filter(|prior| prior.source == position.source)
+            .unwrap_or_else(|| initial(position.source.clone()));
+        let unchanged = match baseline {
+            Baseline::Exact => current == *position,
+            Baseline::RefreshedHorizon => {
+                current.indexed_through == position.indexed_through
+                    && current.omissions == position.omissions
+            }
+        };
+        if !unchanged {
+            return Err(invalid("history progress changed"));
+        }
+        if position.indexed_through == "0" {
+            starts.push(key.as_str());
+        }
+        position.indexed_through = batch.through.to_string();
+        position.observed_through = batch.horizon.to_string();
+        if batch.omissions != 0 {
+            position.omissions = rsi_history_api::decimal(&position.omissions)?
+                .checked_add(batch.omissions)
+                .ok_or_else(|| invalid("history omission count exhausted"))?
+                .to_string();
+        }
+        position.has_more = batch.has_more;
+        if !batch.documents.is_empty() || *position != current {
+            changes.push(i);
+            added += i64::from(!exists);
+        }
+    }
+    if added != 0 {
+        let current: i64 = tx
+            .prepare_cached("SELECT count(*) FROM state WHERE key>='s:' AND key<'s;'")
+            .map_err(sql)?
+            .query_row([], |row| row.get(0))
+            .map_err(sql)?;
+        if current + added > 4096 {
+            return Err(ApiError::Capacity);
+        }
+    }
+    let stale = pending_cleanup(&tx, &starts)?;
+    if !stale.is_empty() || changes.is_empty() {
+        // The worker retains the only connection while cancellable deletion batches commit.
+        // They remove documents without changing any of the positions just checked.
+        tx.commit().map_err(sql)?;
+        for filter in stale {
+            clear_documents(db, &filter, stop)?;
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        budget(&mut db.connection, stop.clone())?;
+        tx = db.connection.transaction().map_err(sql)?;
+    }
+    {
+        let mut insert_doc = tx
+            .prepare_cached("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)")
+            .map_err(sql)?;
+        let mut upsert = tx.prepare_cached(
+            "INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+        ).map_err(sql)?;
+        for index in changes {
+            check(stop)?;
+            let (key, coverage, batch) = &mut items[index];
+            for document in batch.documents.drain(..) {
+                insert_doc
+                    .execute(params![document.text, key.as_str(), document.metadata_json])
+                    .map_err(sql)?;
+            }
+            upsert
+                .execute(params![
+                    source_state_key(key),
+                    serde_json::to_string(coverage).map_err(invalid)?
+                ])
+                .map_err(sql)?;
+        }
+    }
+    db.meta.commit(tx, Some(generation()?))
+}
+
 impl Cache {
     pub async fn open(directory_path: PathBuf) -> Result<Self> {
         let owner = tokio::task::spawn_blocking(move || {
@@ -478,166 +614,22 @@ impl Cache {
         batch: Batch,
         stop: CancellationToken,
     ) -> Result<Reply> {
-        self.run(stop.clone(),move|db|{
-        let actual=load(&db.connection,&key,previous.source.clone())?;if actual!=previous{return Err(invalid("history progress changed"));}
-        if previous.indexed_through=="0" && db.connection.query_row("SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 1",[source_match(&key)],|row|row.get::<_,i64>(0)).optional().map_err(sql)?.is_some() {clear_documents(db,&source_match(&key),&stop)?;budget(&mut db.connection,stop.clone())?;}
-        let has_documents = !batch.documents.is_empty();
-        let tx=db.connection.transaction().map_err(sql)?;
-        for document in batch.documents {tx.execute("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)",params![document.text,key,document.metadata_json]).map_err(sql)?;}
-        let coverage=Coverage{source:previous.source.clone(),indexed_through:batch.through.to_string(),observed_through:batch.horizon.to_string(),omissions:rsi_history_api::decimal(&previous.omissions)?.checked_add(batch.omissions).ok_or_else(||invalid("history omission count exhausted"))?.to_string(),has_more:batch.has_more};coverage.validate()?;
-        if !has_documents && coverage == previous { return Ok(Reply::Coverage { coverage }); }
-        let state_key = source_state_key(&key);
-        let count:i64=tx.query_row("SELECT count(*) FROM state WHERE key>='s:' AND key<'s;'",[],|row|row.get(0)).map_err(invalid)?;
-        if count>=4096 && tx.query_row("SELECT 1 FROM state WHERE key=?1",[&state_key],|_|Ok(())).optional().map_err(invalid)?.is_none(){return Err(ApiError::Capacity);}
-        tx.execute("INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![state_key,serde_json::to_string(&coverage).map_err(invalid)?]).map_err(sql)?;
-        db.meta.commit(tx, Some(generation()?))?;
-        Ok(Reply::Coverage{coverage})
-    }).await
+        self.run(stop.clone(), move |db| {
+            let mut item = (key, previous, batch);
+            publish_index(db, std::slice::from_mut(&mut item), Baseline::Exact, &stop)?;
+            Ok(Reply::Coverage { coverage: item.1 })
+        })
+        .await
     }
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Batched multi-source advance validates persisted watermarks, runs deferred reset cleanup, and commits all documents in one transaction."
-    )]
+
     pub async fn advance_batch(
         &self,
-        items: Vec<(String, Coverage, Batch)>,
+        mut items: Vec<(String, Coverage, Batch)>,
         stop: CancellationToken,
     ) -> Result<Vec<Coverage>> {
-        if items.is_empty() {
-            return Ok(Vec::new());
-        }
         self.run(stop.clone(), move |db| {
-            // Fast O(1) check: if `documents` is completely empty, no deferred reset cleanup can exist.
-            let has_any_documents: bool = db
-                .connection
-                .prepare_cached("SELECT EXISTS(SELECT 1 FROM documents_content LIMIT 1)")
-                .map_err(sql)?
-                .query_row([], |row| row.get(0))
-                .map_err(sql)?;
-            if has_any_documents
-                && items
-                    .iter()
-                    .any(|(_, previous, _)| previous.indexed_through == "0")
-            {
-                let mut dirty_keys = Vec::new();
-                {
-                    let read_tx = db.connection.transaction().map_err(sql)?;
-                    let mut find_doc = read_tx
-                        .prepare_cached(
-                            "SELECT rowid FROM documents WHERE documents MATCH ?1 LIMIT 1",
-                        )
-                        .map_err(sql)?;
-                    for (source_key, previous, _) in &items {
-                        check(&stop)?;
-                        if previous.indexed_through != "0" {
-                            continue;
-                        }
-                        let (actual, _) =
-                            load_with_exists(&read_tx, source_key, previous.source.clone())?;
-                        if actual.source != previous.source
-                            || actual.indexed_through != previous.indexed_through
-                            || actual.omissions != previous.omissions
-                        {
-                            return Err(invalid("history progress changed"));
-                        }
-                        if find_doc
-                            .query_row([source_match(source_key)], |row| row.get::<_, i64>(0))
-                            .optional()
-                            .map_err(sql)?
-                            .is_some()
-                        {
-                            dirty_keys.push(source_key.clone());
-                        }
-                    }
-                    drop(find_doc);
-                    read_tx.commit().map_err(sql)?;
-                }
-                for source_key in dirty_keys {
-                    clear_documents(db, &source_match(&source_key), &stop)?;
-                    budget(&mut db.connection, stop.clone())?;
-                }
-            }
-            let tx = db.connection.transaction().map_err(sql)?;
-            let mut actuals = Vec::with_capacity(items.len());
-            for (source_key, previous, _) in &items {
-                check(&stop)?;
-                let (actual, existed) =
-                    load_with_exists(&tx, source_key, previous.source.clone())?;
-                if actual.source != previous.source
-                    || actual.indexed_through != previous.indexed_through
-                    || actual.omissions != previous.omissions
-                {
-                    return Err(invalid("history progress changed"));
-                }
-                actuals.push((actual, existed));
-            }
-            let mut state_count: i64 = tx
-                .prepare_cached("SELECT count(*) FROM state WHERE key>='s:' AND key<'s;'")
-                .map_err(invalid)?
-                .query_row([], |row| row.get(0))
-                .map_err(invalid)?;
-            let mut insert_doc = tx
-                .prepare_cached("INSERT INTO documents(body,source,metadata) VALUES (?1,?2,?3)")
-                .map_err(sql)?;
-            let mut upsert_state = tx
-                .prepare_cached(
-                    "INSERT INTO state(key,value) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                )
-                .map_err(sql)?;
-            let mut updated = Vec::with_capacity(items.len());
-            let mut changed_any = false;
-            for ((source_key, previous, batch), (actual, existed)) in items.into_iter().zip(actuals)
-            {
-                check(&stop)?;
-                let has_documents = !batch.documents.is_empty();
-                for document in batch.documents {
-                    insert_doc
-                        .execute(params![
-                            document.text,
-                            source_key,
-                            document.metadata_json
-                        ])
-                        .map_err(sql)?;
-                }
-                let coverage = Coverage {
-                    source: previous.source.clone(),
-                    indexed_through: batch.through.to_string(),
-                    observed_through: batch.horizon.to_string(),
-                    omissions: rsi_history_api::decimal(&previous.omissions)?
-                        .checked_add(batch.omissions)
-                        .ok_or_else(|| invalid("history omission count exhausted"))?
-                        .to_string(),
-                    has_more: batch.has_more,
-                };
-                coverage.validate()?;
-                if !has_documents && coverage == actual {
-                    updated.push(coverage);
-                    continue;
-                }
-                let state_key = source_state_key(&source_key);
-                if !existed {
-                    if state_count >= 4096 {
-                        return Err(ApiError::Capacity);
-                    }
-                    state_count += 1;
-                }
-                upsert_state
-                    .execute(params![
-                        state_key,
-                        serde_json::to_string(&coverage).map_err(invalid)?
-                    ])
-                    .map_err(sql)?;
-                changed_any = true;
-                updated.push(coverage);
-            }
-            drop(insert_doc);
-            drop(upsert_state);
-            if changed_any {
-                db.meta.commit(tx, Some(generation()?))?;
-            } else {
-                tx.commit().map_err(sql)?;
-            }
-            Ok(updated)
+            publish_index(db, &mut items, Baseline::RefreshedHorizon, &stop)?;
+            Ok(items.into_iter().map(|(_, position, _)| position).collect())
         })
         .await
     }
@@ -668,11 +660,7 @@ impl Cache {
                 }
             }
             db.meta.commit(tx, Some(generation()?))?;
-            let filter = keys
-                .iter()
-                .map(|key| source_match(key))
-                .collect::<Vec<_>>()
-                .join(" OR ");
+            let filter = source_filter(keys.iter().map(String::as_str));
             clear_documents(db, &filter, &stop)
         })
         .await
@@ -757,6 +745,160 @@ fn insert_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn progress_batch(through: u64) -> Batch {
+        Batch {
+            documents: Vec::new(),
+            through,
+            horizon: through,
+            omissions: 0,
+            has_more: false,
+            retained: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_discovery_allows_a_refreshed_horizon_and_each_batch_is_atomic() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::open(root.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        let source = ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "one".into(),
+            epoch: 1,
+        };
+        let mut position = initial(source.clone());
+        position.observed_through = "2".into();
+        assert!(matches!(
+            cache
+                .advance(
+                    "a".into(),
+                    position.clone(),
+                    progress_batch(2),
+                    stop.clone()
+                )
+                .await,
+            Err(ApiError::Invalid(_))
+        ));
+        let positions = cache
+            .advance_batch(
+                vec![("a".into(), position, progress_batch(2))],
+                stop.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(positions[0].indexed_through, "2");
+        let mut stale = positions[0].clone();
+        stale.omissions = "1".into();
+        let other = ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "two".into(),
+            epoch: 1,
+        };
+        let initial_other = initial(other.clone());
+        assert!(matches!(
+            cache
+                .advance_batch(
+                    vec![
+                        ("b".into(), initial_other.clone(), progress_batch(3)),
+                        ("a".into(), stale, progress_batch(3))
+                    ],
+                    stop.clone()
+                )
+                .await,
+            Err(ApiError::Invalid(_))
+        ));
+        assert_eq!(
+            cache
+                .coverage("b".into(), other, stop.clone())
+                .await
+                .unwrap(),
+            initial_other
+        );
+        assert_eq!(
+            cache.coverage("a".into(), source, stop).await.unwrap(),
+            positions[0]
+        );
+    }
+
+    #[tokio::test]
+    async fn resumed_advance_cleans_only_restarted_sources_even_without_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::open(root.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        cache.run(stop.clone(), |db| {
+            db.connection.execute("INSERT INTO documents(body,source,metadata) VALUES('old','s0','{}'),('keep','other','{}'),('old','s64','{}')",[]).map_err(sql)?;
+            Ok(())
+        }).await.unwrap();
+        let restarts = (0..65)
+            .map(|n| {
+                let key = format!("s{n}");
+                let previous = initial(ReferenceSource::Observed {
+                    owner: "acp".into(),
+                    id: key.clone(),
+                    epoch: 1,
+                });
+                let mut batch = progress_batch(0);
+                batch.has_more = true;
+                (key, previous, batch)
+            })
+            .collect();
+        let unchanged = cache.advance_batch(restarts, stop.clone()).await.unwrap();
+        assert_eq!(unchanged.len(), 65);
+        cache
+            .run(stop, |db| {
+                let survivors: String = db
+                    .connection
+                    .query_row("SELECT group_concat(body) FROM documents", [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(sql)?;
+                assert_eq!(survivors, "keep");
+                assert_eq!(db.meta.revision, 0);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn source_capacity_allows_existing_positions_and_rejects_new_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = Cache::open(root.path().join("cache")).await.unwrap();
+        let stop = CancellationToken::new();
+        let previous = initial(ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "first".into(),
+            epoch: 1,
+        });
+        let payload = serde_json::to_string(&previous).unwrap();
+        cache.run(stop.clone(),move|db| {
+            db.connection.execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096) INSERT INTO state SELECT 's:'||i,?1 FROM n",
+                [payload]).map_err(sql)?;
+            Ok(())
+        }).await.unwrap();
+        cache
+            .advance(
+                "1".into(),
+                previous.clone(),
+                progress_batch(1),
+                stop.clone(),
+            )
+            .await
+            .unwrap();
+        let other = initial(ReferenceSource::Observed {
+            owner: "acp".into(),
+            id: "next".into(),
+            epoch: 1,
+        });
+        assert!(matches!(
+            cache
+                .advance_batch(vec![("extra".into(), other, progress_batch(1))], stop)
+                .await,
+            Err(ApiError::Capacity)
+        ));
+    }
+
     #[test]
     fn snippets_locate_folded_words_and_reject_mismatched_metadata() {
         let connection = Connection::open_in_memory().unwrap();

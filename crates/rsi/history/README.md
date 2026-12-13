@@ -53,8 +53,13 @@ invalidates coverage for the selected sources and changes the cursor generation.
 The worker then commits deletion in batches of at most 128 documents, each with its own VM
 budget and cancellation check. Interrupted cleanup remains hidden and resumes
 before the next indexing batch; it cannot publish old documents as new coverage.
-A batch with no documents and unchanged coverage performs no cache publication
-and preserves query cursors. Deferred reset cleanup still runs before this check.
+Direct and discovery advances share one publication path under the exclusive
+database lease. Each persisted position is read once per batch. Direct advance
+requires the complete previous coverage. Discovery may have refreshed the
+observed horizon and pending flag, so it compares the admitted source's indexed
+position and omission count. No new coverage is published until cleanup for
+restarted sources finishes. Only new coverage keys consume the 4096-source
+capacity. An unchanged batch with no documents preserves query cursors.
 A malformed database or obsolete schema is rebuilt under the lease, with a new generation,
 without touching source truth. Cache entries cannot authorize original reads or
 supply frozen text. A validated original is always reread at its exact identity.

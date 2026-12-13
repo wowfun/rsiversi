@@ -19,10 +19,6 @@ fn compute_visibility(sources: &[(String, SourceCoverage)]) -> Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn quoted(word: &str) -> String {
-    format!("\"{}\"", word.replace('"', "\"\""))
-}
-
 fn excerpt(text: &str, at: usize) -> &str {
     let start = text.ceil_char_boundary(at.saturating_sub(24));
     let passage = &text[start..];
@@ -125,16 +121,14 @@ pub(super) fn scan_hits<'a, T>(
         .clone()
         .next()
         .expect("validated nonempty history query");
-    let terms = words.map(quoted).collect::<Vec<_>>().join(" AND ");
-    let expression = if keys.len() <= 16 {
-        let keys = keys
-            .map(|k| format!("\"{k}\""))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        format!("source : ({keys}) AND body : ({terms})")
-    } else {
-        format!("body : ({terms})")
-    };
+    let mut expression = String::new();
+    if keys.len() <= 16 {
+        expression = source_filter(keys);
+        expression.push_str(" AND ");
+    }
+    expression.push_str("body : (");
+    append_terms(&mut expression, words, " AND ");
+    expression.push(')');
     let mut statement = connection
         .prepare_cached(
             "SELECT rowid,source,metadata,body FROM documents
@@ -288,25 +282,7 @@ impl Cache {
         self.run(stop, move |db| {
             if let QueryScope::Conversation { source } = range {
                 let source_key = key(&source);
-                let state_key = source_state_key(&source_key);
-                let row: Option<(i64, Option<String>)> = db
-                    .connection
-                    .query_row(
-                        "SELECT length(CAST(value AS BLOB)),CASE WHEN length(CAST(value AS BLOB)) BETWEEN 1 AND 8192 THEN value END FROM state WHERE key=?1",
-                        [&state_key],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(sql)?;
-                let cov = match row {
-                    None => None,
-                    Some((length, Some(bytes))) if (1..=8192).contains(&length) => {
-                        let parsed: Coverage = serde_json::from_str(&bytes).map_err(invalid)?;
-                        parsed.validate()?;
-                        Some(parsed)
-                    }
-                    Some(_) => return Err(invalid("history coverage exceeds limit")),
-                };
+                let cov = stored_coverage(&db.connection, &source_key)?;
                 return Ok(vec![(source_key, source, cov)]);
             }
             let snapshot = match &mut db.catalog_snapshot {
@@ -346,10 +322,7 @@ impl Cache {
                                     return Err(invalid("history coverage exceeds limit"));
                                 }
                                 let encoded: String = row.get(2).map_err(sql)?;
-                                let parsed: Coverage =
-                                    serde_json::from_str(&encoded).map_err(invalid)?;
-                                parsed.validate()?;
-                                coverages.insert(source_key.to_owned(), parsed);
+                                coverages.insert(source_key.to_owned(), decode_coverage(&encoded)?);
                             }
                         }
                     }
