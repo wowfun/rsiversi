@@ -529,3 +529,171 @@ async fn message_exists_during_concurrent_settlement() {
     );
     assert!(store.agent_message_exists(&id, &message).await.unwrap());
 }
+
+#[tokio::test]
+async fn queue_replay_rejects_a_replaced_discard_even_with_matching_index() {
+    use super::log_tamper::{load_raw_records, mutate_index, rewrite_raw_records};
+
+    let (root, store, id) = validation_mailbox().await;
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let (facts, mut controls) = load_raw_records(root.path(), &db, &id);
+    let discard = &mut controls[2];
+    assert!(discard.json.contains("cancelled"));
+    discard.json = discard.json.replace("cancelled", "replaced");
+    discard.encoded_bytes = u32::try_from(discard.json.len()).unwrap();
+    rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
+    mutate_index(&db, &id, |index| {
+        index.settled_messages[0].discarded_reason = Some(MessageDiscardReason::Replaced);
+    });
+    drop(db);
+    let result = SqliteStore::verify(root.path());
+    assert!(
+        matches!(result, Err(StoreError::Corrupt(_))),
+        "standalone replacement: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn queue_replay_edit_and_withdrawal_use_only_the_canonical_stream() {
+    use super::log_tamper::{load_raw_records, rewrite_raw_records};
+    use rsi_agent_session_protocol::{
+        QueueMutationOutcome, QueueMutationReceipt, QueueOperationId, QueueSlot,
+    };
+    let (root, store, id) = summary_mailbox().await;
+    let initial = MessageId::new("turn").unwrap();
+    let edited = MessageId::new("edited").unwrap();
+    let slot = QueueSlot::initial(&initial, 1, 1);
+    let receipt =
+        |name, seq, expected: &MessageId, outcome| AgentControlRecordBody::QueueMutationRecorded {
+            receipt: QueueMutationReceipt {
+                operation_id: QueueOperationId::new(name).unwrap(),
+                request_fingerprint: "a".repeat(64),
+                slot_id: slot.id.clone(),
+                expected_message_id: expected.clone(),
+                control_seq: seq,
+                outcome,
+            },
+        };
+    let controls = vec![
+        AgentControlRecordBody::MessageSuccessor {
+            predecessor_id: initial.clone(),
+            successor_id: edited.clone(),
+            slot: slot.clone(),
+        },
+        AgentControlRecordBody::MessageAccepted {
+            message: AgentMessage {
+                message_id: edited.clone(),
+                source: AgentMessageSource::Human { attribution: None },
+                content: vec![AgentMessageContent::Text {
+                    text: "new text".into(),
+                }],
+                options: MessageOptions::default(),
+            },
+            delivery: MessageDelivery::NextTurn,
+            bound_turn_id: None,
+            root_session_id: id.clone(),
+            target: MessageTarget::NextTurn,
+            wake_required: true,
+        },
+        receipt(
+            "edit",
+            6,
+            &initial,
+            QueueMutationOutcome::Replaced {
+                message_id: edited.clone(),
+                accepted_control_seq: 5,
+            },
+        ),
+        AgentControlRecordBody::MessageDiscarded {
+            message_id: edited.clone(),
+            reason: MessageDiscardReason::Cancelled,
+        },
+        receipt("withdraw", 8, &edited, QueueMutationOutcome::Withdrawn),
+    ];
+    store
+        .commit_agent(settlement::commit(vec![AtomicSessionAppend {
+            session_id: id.clone(),
+            header: None,
+            expected_fact_seq: 0,
+            expected_control_seq: 3,
+            facts: vec![],
+            controls: (4..)
+                .zip(controls)
+                .map(|(seq, body)| AgentControlRecord::new(seq, seq, body).unwrap())
+                .collect(),
+        }]))
+        .await
+        .unwrap();
+    drop(store);
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    crate::session_log::ADMITTED_CONTROL_DECODES.set(0);
+    validation::validate_session(root.path(), &db, &id).unwrap();
+    let rereads = crate::session_log::ADMITTED_CONTROL_DECODES.get();
+    assert_eq!(rereads, 0, "a queue edit or withdrawal reread a control");
+    let (facts, mut controls) = load_raw_records(root.path(), &db, &id);
+    let withdrawal = controls.last_mut().unwrap();
+    assert!(withdrawal.json.contains("\"turn\""));
+    withdrawal.json = withdrawal.json.replace("\"turn\"", "\"gone\"");
+    rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
+    drop(db);
+    assert!(matches!(
+        SqliteStore::verify(root.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+#[tokio::test]
+async fn new_acceptance_does_not_load_the_previous_batch() {
+    let (_root, store, id) = summary_mailbox().await;
+    let message_id = MessageId::new("next-batch").unwrap();
+    let acceptance = AgentControlRecord::new(
+        4,
+        8,
+        AgentControlRecordBody::MessageAccepted {
+            message: AgentMessage {
+                message_id: message_id.clone(),
+                source: AgentMessageSource::Human { attribution: None },
+                content: vec![AgentMessageContent::Text {
+                    text: "later".into(),
+                }],
+                options: MessageOptions::default(),
+            },
+            delivery: MessageDelivery::NextTurn,
+            bound_turn_id: None,
+            root_session_id: id.clone(),
+            target: MessageTarget::NextTurn,
+            wake_required: true,
+        },
+    )
+    .unwrap();
+    store
+        .inner
+        .admitted_control_decodes
+        .store(0, Ordering::Relaxed);
+    store
+        .commit_agent(settlement::commit(vec![AtomicSessionAppend {
+            session_id: id.clone(),
+            header: None,
+            expected_fact_seq: 0,
+            expected_control_seq: 3,
+            facts: vec![],
+            controls: vec![acceptance],
+        }]))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.inner.admitted_control_decodes.load(Ordering::Relaxed),
+        0
+    );
+    let message = store
+        .read_agent_message(&id, &message_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        message.queue_slot,
+        rsi_agent_session_protocol::QueueSlot::initial(&message_id, 8, 4)
+    );
+}

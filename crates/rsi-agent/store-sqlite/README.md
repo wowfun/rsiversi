@@ -205,7 +205,8 @@ the projected routing fields. The protocol defines promotion eligibility.
 Pending and settled rows use the protocol source and delivery enums with
 their existing JSON tags. Settled entries keep overrides in the same
 compact form in memory and on disk. Omitted values are resolved from the
-acceptance when read. A slot read compares the latest pending and settled
+acceptance when read. An acceptance inherits a slot only from the immediately preceding successor
+link in the same append. A slot read compares the latest pending and settled
 acceptances, then materializes the selected row without looking it up again.
 On a validated Session, Step selection, inspection and summary read pending
 metadata without loading acceptance bodies. Step selection and summary skip
@@ -571,9 +572,11 @@ only controls contain the authoritative complete state. Queue receipt indexes
 are checked against the already decoded canonical record's
 operation identity and sequence, without rereading that receipt body. Cold proof
 still grows with session history and may repeat after validation-cache eviction.
-Rejected receipts have no preceding mutation controls to read; successful edits
-also validate their one- or two-control mutation boundary. Receipt retention has
-no expiry, so these costs remain part of opening long-lived sessions.
+Replay binds replacements and conversions to consecutive successor, acceptance
+and receipt controls as they pass. A withdrawal checks the immediately preceding
+cancellation and its original slot. A replaced status comes only from a successor.
+These checks do not seek to adjacent controls or reload the accepted payload.
+Receipt retention has no expiry, so replay still covers every receipt.
 Mailbox index checks compare bounded metadata and state against the already
 replayed acceptance and transitions. They do not reload the canonical acceptance
 body to reconstruct a second message. The acceptance coordinates, source,

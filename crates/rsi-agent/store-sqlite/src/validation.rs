@@ -1,5 +1,6 @@
 use super::session_log::{self, SessionIndex, SessionLogState};
 use super::*;
+use rsi_agent_session_protocol::{QueueMutationOutcome, QueueSlot, QueueSlotId};
 
 pub(super) trait CanonicalObserver {
     fn header(&mut self, _: &SessionHeader) -> Result<()> {
@@ -885,6 +886,8 @@ pub(super) fn session_id_page(
 struct MailboxProjection {
     settled_checked: usize,
     expected_messages: BTreeMap<MessageId, PendingReplay>,
+    edit: Vec<AgentControlRecord>,
+    cancelled: Option<(MessageId, QueueSlotId)>,
 }
 
 struct PendingReplay {
@@ -893,95 +896,83 @@ struct PendingReplay {
 }
 
 impl MailboxProjection {
-    #[allow(clippy::too_many_lines)]
-    fn apply(
+    fn take_pending(&mut self, id: &MessageId) -> Result<StoreAgentMessage> {
+        self.expected_messages
+            .remove(id)
+            .map(|p| p.message)
+            .ok_or_else(|| {
+                StoreError::Corrupt("canonical settlement has no pending message".into())
+            })
+    }
+
+    fn apply_edit(
         &mut self,
-        root: &Path,
         connection: &Connection,
         state: &SessionLogState,
         header: &SessionHeader,
-        record: &AgentControlRecord,
-        slot: Option<&rsi_agent_session_protocol::QueueSlot>,
+        record: AgentControlRecord,
     ) -> Result<()> {
         let session_id = header.session_id();
-        let Self {
-            settled_checked,
-            expected_messages,
-        } = self;
-        match record.body() {
-            AgentControlRecordBody::MessageSuccessor { predecessor_id, .. } => {
-                let mut predecessor = expected_messages
-                    .remove(predecessor_id)
-                    .ok_or_else(|| StoreError::Corrupt("queue predecessor is not pending".into()))?
-                    .message;
-                super::queue::validate_successor(
-                    root,
-                    connection,
-                    session_id,
-                    state,
-                    &predecessor,
-                    record,
-                )?;
-                predecessor.state = StoreAgentMessageState::Discarded {
-                    reason: MessageDiscardReason::Replaced,
-                    control_seq: record.seq(),
-                };
-                validate_indexed_message(connection, session_id, state, &predecessor, None)?;
-                *settled_checked += 1;
-            }
-            AgentControlRecordBody::MessageAccepted {
-                message,
-                delivery,
-                bound_turn_id,
-                root_session_id,
-                target,
-                wake_required,
-            } => {
-                if header
-                    .fork_origin()
-                    .map_or(session_id, |origin| &origin.root_session_id)
-                    != root_session_id
-                {
-                    return Err(StoreError::Corrupt(
-                        "canonical Agent message names a foreign root".into(),
-                    ));
-                }
-                if expected_messages
-                    .insert(
-                        message.message_id.clone(),
-                        PendingReplay {
-                            ready_order: None,
-                            message: StoreAgentMessage {
-                                queue_slot: slot.expect("canonical acceptance slot").clone(),
-                                delivery: *delivery,
-                                bound_turn_id: bound_turn_id.clone(),
-                                accepted_timestamp_ms: record.timestamp_ms(),
-                                message: message.clone(),
-                                encoded_message_bytes: message
-                                    .encoded_len()
-                                    .map_err(|error| StoreError::Corrupt(error.to_string()))?,
-                                root_session_id: root_session_id.clone(),
-                                target: *target,
-                                wake_required: *wake_required,
-                                accepted_control_seq: record.seq(),
-                                state: StoreAgentMessageState::Pending,
-                            },
-                        },
-                    )
-                    .is_some()
-                {
-                    return Err(StoreError::Corrupt(
-                        "canonical controls repeat a mailbox message identity".into(),
-                    ));
-                }
-                if expected_messages.len()
-                    > rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
-                {
-                    return Err(StoreError::Corrupt(
-                        "canonical pending mailbox exceeds its count bound".into(),
-                    ));
-                }
-            }
+        self.edit.push(record);
+        let [link, acceptance, receipt] = self.edit.as_slice() else {
+            return Ok(());
+        };
+        let AgentControlRecordBody::QueueMutationRecorded { receipt: operation } =
+            receipt.body()
+        else {
+            return Err(StoreError::Corrupt("queue edit has no receipt".into()));
+        };
+        let mut predecessor = self
+            .expected_messages
+            .remove(&operation.expected_message_id)
+            .ok_or_else(|| StoreError::Corrupt("queue predecessor is not pending".into()))?
+            .message;
+        rsi_agent_store_protocol::validate_queue_suffix(&self.edit)?;
+        rsi_agent_store_protocol::validate_queue_successor(
+            &predecessor,
+            link,
+            acceptance,
+            receipt,
+        )?;
+        predecessor.state = StoreAgentMessageState::Discarded {
+            reason: MessageDiscardReason::Replaced,
+            control_seq: link.seq(),
+        };
+        validate_indexed_message(connection, session_id, state, &predecessor, None)?;
+        self.settled_checked += 1;
+        let acceptance = self.edit.swap_remove(1);
+        self.edit.clear();
+        self.accept(header, acceptance, Some(predecessor.queue_slot))
+    }
+
+    fn apply(
+        &mut self,
+        connection: &Connection,
+        state: &SessionLogState,
+        header: &SessionHeader,
+        record: AgentControlRecord,
+    ) -> Result<()> {
+        let session_id = header.session_id();
+        let cancelled = self.cancelled.take();
+        // A successful edit is one contiguous link, acceptance and receipt, even across frames.
+        if !self.edit.is_empty()
+            || matches!(
+                record.body(),
+                AgentControlRecordBody::MessageSuccessor { .. }
+            )
+        {
+            return self.apply_edit(connection, state, header, record);
+        }
+
+        if matches!(
+            record.body(),
+            AgentControlRecordBody::MessageAccepted { .. }
+        ) {
+            return self.accept(header, record, None);
+        }
+        let seq = record.seq();
+        let timestamp = record.timestamp_ms();
+        match record.into_body() {
             AgentControlRecordBody::MessageClaimed {
                 message_id,
                 activation_id,
@@ -989,82 +980,125 @@ impl MailboxProjection {
                 step_id,
                 claimed_fact_seq,
             } => {
-                let pending = expected_messages.get_mut(message_id).ok_or_else(|| {
-                    StoreError::Corrupt("canonical claim has no accepted message".into())
-                })?;
-                let expected = &mut pending.message;
-                if !matches!(expected.state, StoreAgentMessageState::Pending) {
+                let mut expected = self.take_pending(&message_id)?;
+                expected.validate_claim_turn(&turn_id)?;
+                expected.state = StoreAgentMessageState::Claimed {
+                    activation_id,
+                    turn_id,
+                    step_id,
+                    claimed_fact_seq,
+                };
+                validate_indexed_message(connection, session_id, state, &expected, None)?;
+                self.settled_checked += 1;
+            }
+            AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
+                if reason == MessageDiscardReason::Replaced {
                     return Err(StoreError::Corrupt(
-                        "canonical claim references a non-pending message".into(),
+                        "a replacement requires a successor link".into(),
                     ));
                 }
-                expected.validate_claim_turn(turn_id)?;
-                expected.state = StoreAgentMessageState::Claimed {
-                    activation_id: activation_id.clone(),
-                    turn_id: turn_id.clone(),
-                    step_id: step_id.clone(),
-                    claimed_fact_seq: *claimed_fact_seq,
+                let mut expected = self.take_pending(&message_id)?;
+                expected.state = StoreAgentMessageState::Discarded {
+                    reason,
+                    control_seq: seq,
                 };
+                validate_indexed_message(connection, session_id, state, &expected, None)?;
+                self.settled_checked += 1;
+                if reason == MessageDiscardReason::Cancelled {
+                    self.cancelled = Some((message_id, expected.queue_slot.id));
+                }
             }
             AgentControlRecordBody::MessagePromoted { message_id } => {
-                let pending = expected_messages.get_mut(message_id).ok_or_else(|| {
+                let pending = self.expected_messages.get_mut(&message_id).ok_or_else(|| {
                     StoreError::Corrupt("canonical promotion has no accepted message".into())
                 })?;
                 let expected = &mut pending.message;
-                if !matches!(expected.state, StoreAgentMessageState::Pending)
-                    || expected.target != MessageTarget::NextStep
-                    || !expected.permits_promotion()
-                {
+                if expected.target != MessageTarget::NextStep || !expected.permits_promotion() {
                     return Err(StoreError::Corrupt(
                         "canonical promotion requires eligible pending next-Step input".into(),
                     ));
                 }
-                pending.ready_order =
-                    Some(expected.promotion_order(record.timestamp_ms(), record.seq()));
+                pending.ready_order = Some(expected.promotion_order(timestamp, seq));
                 expected.target = MessageTarget::NextTurn;
                 expected.wake_required = true;
             }
-            AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
-                let pending = expected_messages.get_mut(message_id).ok_or_else(|| {
-                    StoreError::Corrupt("canonical discard has no accepted message".into())
-                })?;
-                let expected = &mut pending.message;
-                if !matches!(expected.state, StoreAgentMessageState::Pending) {
+            AgentControlRecordBody::QueueMutationRecorded { receipt } => match receipt.outcome {
+                QueueMutationOutcome::Rejected { .. } => {}
+                QueueMutationOutcome::Withdrawn
+                    if cancelled == Some((receipt.expected_message_id, receipt.slot_id)) => {}
+                _ => {
                     return Err(StoreError::Corrupt(
-                        "canonical discard references a non-pending message".into(),
+                        "queue receipt has no matching mutation".into(),
                     ));
                 }
-                expected.state = StoreAgentMessageState::Discarded {
-                    reason: *reason,
-                    control_seq: record.seq(),
-                };
-            }
-            AgentControlRecordBody::QueueMutationRecorded { .. }
-            | AgentControlRecordBody::ActivationStarted { .. }
-            | AgentControlRecordBody::ActivationWaitingForDescendants { .. }
-            | AgentControlRecordBody::ActivationSettled { .. }
-            | AgentControlRecordBody::WaitParked { .. }
-            | AgentControlRecordBody::WaitResumed { .. }
-            | AgentControlRecordBody::CompletionReserved { .. }
-            | AgentControlRecordBody::TurnBoundaryRecorded { .. }
-            | AgentControlRecordBody::DomainStateCommitted { .. }
-            | AgentControlRecordBody::ProgramRun { .. }
-            | AgentControlRecordBody::ProgramCompletionReserved { .. }
-            | AgentControlRecordBody::WorkspaceChangesRecorded { .. }
-            | AgentControlRecordBody::MessageFeedbackChanged { .. }
-            | AgentControlRecordBody::WorkingDirectoryChanged { .. }
-            | AgentControlRecordBody::InboxPaused
-            | AgentControlRecordBody::InboxResumed => {}
+            },
+            _ => {}
         }
-        if let AgentControlRecordBody::MessageClaimed { message_id, .. }
-        | AgentControlRecordBody::MessageDiscarded { message_id, .. } = record.body()
+        Ok(())
+    }
+
+    fn accept(
+        &mut self,
+        header: &SessionHeader,
+        record: AgentControlRecord,
+        slot: Option<QueueSlot>,
+    ) -> Result<()> {
+        let session_id = header.session_id();
+        let seq = record.seq();
+        let timestamp = record.timestamp_ms();
+        let AgentControlRecordBody::MessageAccepted {
+            message,
+            delivery,
+            bound_turn_id,
+            root_session_id,
+            target,
+            wake_required,
+        } = record.into_body()
+        else {
+            return Err(StoreError::Corrupt("queue acceptance is absent".into()));
+        };
+        if header
+            .fork_origin()
+            .map_or(session_id, |origin| &origin.root_session_id)
+            != &root_session_id
         {
-            let expected = expected_messages
-                .remove(message_id)
-                .expect("validated closing message")
-                .message;
-            validate_indexed_message(connection, session_id, state, &expected, None)?;
-            *settled_checked += 1;
+            return Err(StoreError::Corrupt(
+                "canonical Agent message names a foreign root".into(),
+            ));
+        }
+        if self.expected_messages.len()
+            >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
+        {
+            return Err(StoreError::Corrupt(
+                "canonical pending mailbox exceeds its count bound".into(),
+            ));
+        }
+        let queue_slot =
+            slot.unwrap_or_else(|| QueueSlot::initial(&message.message_id, timestamp, seq));
+        let encoded_message_bytes = message
+            .encoded_len()
+            .map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        let id = message.message_id.clone();
+        let entry = PendingReplay {
+            ready_order: None,
+            message: StoreAgentMessage {
+                queue_slot,
+                delivery,
+                bound_turn_id,
+                accepted_timestamp_ms: timestamp,
+                encoded_message_bytes,
+                message,
+                root_session_id,
+                target,
+                wake_required,
+                accepted_control_seq: seq,
+                state: StoreAgentMessageState::Pending,
+            },
+        };
+        if self.expected_messages.insert(id, entry).is_some() {
+            return Err(StoreError::Corrupt(
+                "canonical controls repeat a mailbox message identity".into(),
+            ));
         }
         Ok(())
     }
@@ -1075,9 +1109,13 @@ impl MailboxProjection {
         selected: &SessionId,
         state: &SessionLogState,
     ) -> Result<()> {
+        if !self.edit.is_empty() {
+            return Err(StoreError::Corrupt("incomplete queue edit".into()));
+        }
         let Self {
             settled_checked,
             expected_messages,
+            ..
         } = self;
 
         for pending in expected_messages.values() {
@@ -1710,7 +1748,6 @@ fn validate_agent_indexes_observed(
     let mut inbox_paused = false;
     let mut directory_control_seq = None;
     let mut working_directory = None;
-    let mut successor_link: Option<AgentControlRecord> = None;
     let mut expected_activation_controls: BTreeMap<String, Vec<u64>> = BTreeMap::new();
 
     for seg in &state.index.segments {
@@ -1811,22 +1848,7 @@ fn validate_agent_indexes_observed(
                         "queue receipt index differs from canonical controls".into(),
                     ));
                 }
-                super::queue::validate_receipt_boundary(
-                    root, connection, selected, state, &record,
-                )?;
             }
-            let slot = if matches!(
-                record.body(),
-                AgentControlRecordBody::MessageAccepted { .. }
-            ) {
-                Some(super::queue::acceptance_slot_from_link(
-                    &record,
-                    successor_link.as_ref(),
-                )?)
-            } else {
-                None
-            };
-            mailbox.apply(root, connection, state, header, &record, slot.as_ref())?;
             match record.body() {
                 AgentControlRecordBody::ProgramCompletionReserved { activation_id, .. } => {
                     expected_activation_controls
@@ -1847,12 +1869,7 @@ fn validate_agent_indexes_observed(
             domains.apply(root, connection, selected, state, &record)?;
             programs.apply(selected, &record)?;
             observer.control(selected, &record)?;
-            successor_link = matches!(
-                record.body(),
-                AgentControlRecordBody::MessageSuccessor { .. }
-            )
-            .then_some(record);
-            Ok(())
+            mailbox.apply(connection, state, header, record)
         },
     )?;
 

@@ -2,7 +2,7 @@
 use crate::{Result, StoreAgentMessage, StoreAgentMessageState, StoreError};
 use rsi_agent_session_protocol::{
     AgentControlRecord, AgentControlRecordBody as Body, AgentMessageSource, MessageDelivery,
-    MessageDiscardReason, MessageOptions, QueueMutationOutcome, QueueSlot,
+    MessageDiscardReason, MessageOptions, QueueMutationOutcome,
 };
 
 fn corrupt() -> StoreError {
@@ -72,30 +72,26 @@ pub fn validate_queue_suffix(records: &[AgentControlRecord]) -> Result<()> {
                     return Err(corrupt());
                 }
             }
-            Body::QueueMutationRecorded { receipt } => {
-                receipt.validate().map_err(|_| corrupt())?;
-                match &receipt.outcome {
-                    QueueMutationOutcome::Rejected { .. } => {}
-                    QueueMutationOutcome::Withdrawn => {
-                        if !matches!(index.checked_sub(1).and_then(|i| records.get(i)).map(AgentControlRecord::body), Some(Body::MessageDiscarded { message_id, reason: MessageDiscardReason::Cancelled }) if message_id == &receipt.expected_message_id)
-                        {
-                            return Err(corrupt());
-                        }
-                    }
-                    QueueMutationOutcome::Replaced { .. }
-                    | QueueMutationOutcome::Converted { .. } => {
-                        if !matches!(
-                            index
-                                .checked_sub(2)
-                                .and_then(|i| records.get(i))
-                                .map(AgentControlRecord::body),
-                            Some(Body::MessageSuccessor { .. })
-                        ) {
-                            return Err(corrupt());
-                        }
+            Body::QueueMutationRecorded { receipt } => match &receipt.outcome {
+                QueueMutationOutcome::Rejected { .. } => {}
+                QueueMutationOutcome::Withdrawn => {
+                    if !matches!(index.checked_sub(1).and_then(|i| records.get(i)).map(AgentControlRecord::body), Some(Body::MessageDiscarded { message_id, reason: MessageDiscardReason::Cancelled }) if message_id == &receipt.expected_message_id)
+                    {
+                        return Err(corrupt());
                     }
                 }
-            }
+                QueueMutationOutcome::Replaced { .. } | QueueMutationOutcome::Converted { .. } => {
+                    if !matches!(
+                        index
+                            .checked_sub(2)
+                            .and_then(|i| records.get(i))
+                            .map(AgentControlRecord::body),
+                        Some(Body::MessageSuccessor { .. })
+                    ) {
+                        return Err(corrupt());
+                    }
+                }
+            },
             // Replaced is exclusively derived from MessageSuccessor, never an independent discard.
             Body::MessageDiscarded {
                 reason: MessageDiscardReason::Replaced,
@@ -113,7 +109,7 @@ pub fn validate_queue_successor(
     link: &AgentControlRecord,
     acceptance: &AgentControlRecord,
     receipt: &AgentControlRecord,
-) -> Result<QueueSlot> {
+) -> Result<()> {
     let Body::MessageSuccessor {
         predecessor_id,
         successor_id,
@@ -150,10 +146,10 @@ pub fn validate_queue_successor(
     match &receipt.outcome {
         QueueMutationOutcome::Replaced { .. }
             if *delivery == predecessor.delivery
-                && *bound_turn_id
+                && bound_turn_id.as_ref()
                     == if predecessor.target == rsi_agent_session_protocol::MessageTarget::NextStep
                     {
-                        predecessor.bound_turn_id.clone()
+                        predecessor.bound_turn_id.as_ref()
                     } else {
                         None
                     }
@@ -168,15 +164,15 @@ pub fn validate_queue_successor(
             && message.options == MessageOptions::default() => {}
         _ => return Err(corrupt()),
     }
-    Ok(slot.clone())
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rsi_agent_session_protocol::{
-        AgentMessage, AgentMessageContent, MessageId, MessageTarget, QueueOperationId, SessionId,
-        TurnId,
+        AgentMessage, AgentMessageContent, MessageId, MessageTarget, QueueOperationId, QueueSlot,
+        SessionId, TurnId,
     };
 
     #[test]

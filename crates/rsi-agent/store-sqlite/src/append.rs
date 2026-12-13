@@ -719,14 +719,17 @@ impl ControlIndexer<'_, '_> {
                 "mailbox exceeds its pending-message bound".into(),
             ));
         }
-        let slot = super::queue::acceptance_slot(
-            self.root,
-            self.transaction,
-            self.session_id,
-            self.state,
-            self.control_staged,
-            self.record,
-        )?;
+        let (slot_id, timestamp, seq) =
+            match self.control_staged.last().map(AgentControlRecord::body) {
+                Some(AgentControlRecordBody::MessageSuccessor { slot, .. }) => {
+                    (slot.id.as_str(), slot.timestamp_ms, slot.control_seq)
+                }
+                _ => (
+                    message.message_id.as_str(),
+                    self.record.timestamp_ms(),
+                    self.record.seq(),
+                ),
+            };
         let ready = target == MessageTarget::NextTurn;
         let record = PendingMessageRecord {
             s: Cow::Borrowed(self.session_id.as_str()),
@@ -735,14 +738,14 @@ impl ControlIndexer<'_, '_> {
             r: Cow::Borrowed(root_session_id.as_str()),
             src: message.source.kind(),
             cmd: PendingMessageRecord::command_key(&message.source),
-            rc: ready.then_some(slot.control_seq),
-            rt: ready.then_some(slot.timestamp_ms),
+            rc: ready.then_some(seq),
+            rt: ready.then_some(timestamp),
             d: delivery,
             bt: bound_turn_id.cloned(),
             at: self.record.timestamp_ms(),
-            qs: Cow::Borrowed(slot.id.as_str()),
-            qt: slot.timestamp_ms,
-            qc: slot.control_seq,
+            qs: Cow::Borrowed(slot_id),
+            qt: timestamp,
+            qc: seq,
             o: message.options != rsi_agent_session_protocol::MessageOptions::default(),
         };
         self.transaction

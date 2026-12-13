@@ -583,7 +583,11 @@ Store admission removes the predecessor from the mailbox and scheduler before ac
 successor in one transaction. A full 64-message mailbox can therefore replace an
 entry without temporary capacity overflow; failure rolls the entire transaction
 back. Store graph validation independently rejects a successor whose
-predecessor is no longer pending or belongs to another slot.
+predecessor is no longer pending or belongs to another slot. The successor
+link, acceptance and successful receipt must be consecutive within one append.
+A new append cannot continue a link from a previous batch. Typed controls
+already validate receipt contents. The suffix and predecessor checks own the
+cross-record relationships.
 
 Each admitted queue operation retains a receipt of at most 4 KiB, indexed by
 operation identity into the canonical control stream until Session deletion.
