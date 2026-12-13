@@ -18,7 +18,7 @@ category for plugin preparation and activation failure.
 
 This ordinary provider plugin owns one explicit JSON Settings document. A write
 acquires a same-directory cross-process lock, re-reads the complete bounded
-document, compares the target raw section, and publishes through a synced
+document, compares the target raw section by value, and publishes through a synced
 temporary file and atomic rename. Supporting platforms also sync the parent
 directory. The persistent lock must be a real regular file and preplaced
 symlinks are rejected before permissions are changed. Unloaded namespaces are

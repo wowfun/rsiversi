@@ -24,15 +24,15 @@ impl SettingsProvider for Provider {
     async fn compare_and_set(
         &self,
         namespace: &str,
-        expected: Option<&Value>,
-        replacement: Option<&Value>,
+        expected: Option<SettingsSection>,
+        replacement: Option<SettingsSection>,
     ) -> Result<()> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         let mut raw = self.raw.lock().unwrap();
-        assert_eq!(raw.get(namespace), expected);
+        assert_eq!(raw.get(namespace), expected.as_ref());
         if self.publish.load(Ordering::SeqCst) {
             if let Some(value) = replacement {
-                raw.insert(namespace.into(), value.clone());
+                raw.insert(namespace.into(), value);
             } else {
                 raw.remove(namespace);
             }
@@ -192,11 +192,10 @@ async fn invalid_observation_stays_pending_and_migration_never_fabricates_regist
     ));
     assert!(service.list(None, 10).await.unwrap().namespaces.is_empty());
     provider.fail_reads.store(false, Ordering::SeqCst);
-    provider
-        .raw
-        .lock()
-        .unwrap()
-        .insert("target".into(), json!({"value":"invalid"}));
+    provider.raw.lock().unwrap().insert(
+        "target".into(),
+        json!({"value":"invalid"}).try_into().unwrap(),
+    );
     assert!(matches!(
         service.read("target").await,
         Err(SettingsError::RecoveryRequired(_))
@@ -205,7 +204,7 @@ async fn invalid_observation_stays_pending_and_migration_never_fabricates_regist
         .raw
         .lock()
         .unwrap()
-        .insert("target".into(), json!({"value":2}));
+        .insert("target".into(), json!({"value":2}).try_into().unwrap());
     assert!(matches!(
         service.read("target").await,
         Err(SettingsError::UnknownNamespace(_))

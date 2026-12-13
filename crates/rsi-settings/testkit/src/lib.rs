@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{
     Result, SettingsDocument, SettingsError, SettingsProvider, SettingsProviderContract,
-    validate_document, validate_namespace, validate_section,
+    SettingsSection, validate_document, validate_namespace,
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -35,23 +35,20 @@ impl SettingsProvider for MemoryProvider {
     async fn compare_and_set(
         &self,
         namespace: &str,
-        expected: Option<&Value>,
-        replacement: Option<&Value>,
+        expected: Option<SettingsSection>,
+        replacement: Option<SettingsSection>,
     ) -> Result<()> {
         validate_namespace(namespace)?;
-        if let Some(value) = replacement {
-            validate_section(value)?;
-        }
         let mut document = self
             .document
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if document.get(namespace) != expected {
+        if document.get(namespace) != expected.as_ref() {
             return Err(SettingsError::ConcurrentDocumentChange);
         }
         match replacement {
             Some(value) => {
-                document.insert(namespace.to_owned(), value.clone());
+                document.insert(namespace.to_owned(), value);
             }
             None => {
                 document.remove(namespace);
@@ -64,15 +61,18 @@ impl SettingsProvider for MemoryProvider {
 /// Factory for a deterministic memory Settings provider.
 #[derive(Clone, Debug)]
 pub struct MemorySettingsProviderFactory {
-    initial: SettingsDocument,
+    initial: Result<SettingsDocument>,
 }
 
 impl MemorySettingsProviderFactory {
     /// Creates a provider from a JSON object indexed by namespace.
     pub fn new(initial: Value) -> Self {
         let initial = match initial {
-            Value::Object(object) => object.into_iter().collect(),
-            _ => SettingsDocument::new(),
+            Value::Object(object) => object
+                .into_iter()
+                .map(|(key, value)| Ok((key, SettingsSection::try_from(value)?)))
+                .collect(),
+            _ => Ok(SettingsDocument::new()),
         };
         Self { initial }
     }
@@ -90,9 +90,13 @@ impl PluginFactory for MemorySettingsProviderFactory {
     }
 
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        validate_document(&self.initial).map_err(|e| MetaError::Activation(e.to_string()))?;
+        let initial = self
+            .initial
+            .as_ref()
+            .map_err(|e| MetaError::Activation(e.to_string()))?;
+        validate_document(initial).map_err(|e| MetaError::Activation(e.to_string()))?;
         let provider: Arc<dyn SettingsProvider> = Arc::new(MemoryProvider {
-            document: Mutex::new(self.initial.clone()),
+            document: Mutex::new(initial.clone()),
         });
         let supply = plan
             .context()

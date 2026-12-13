@@ -8,10 +8,9 @@ use async_trait::async_trait;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_settings_protocol::{
     Result, SettingsDocument, SettingsError, SettingsProvider, SettingsProviderContract,
-    validate_document, validate_namespace, validate_section,
+    SettingsSection, validate_document, validate_namespace,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::fs::File;
 #[cfg(not(windows))]
 use std::fs::{self, OpenOptions};
@@ -124,17 +123,12 @@ impl SettingsProvider for LocalProvider {
     async fn compare_and_set(
         &self,
         namespace: &str,
-        expected: Option<&Value>,
-        replacement: Option<&Value>,
+        expected: Option<SettingsSection>,
+        replacement: Option<SettingsSection>,
     ) -> Result<()> {
         validate_namespace(namespace)?;
-        if let Some(replacement) = replacement {
-            validate_section(replacement)?;
-        }
         let config = self.config.clone();
         let namespace = namespace.to_owned();
-        let expected = expected.cloned();
-        let replacement = replacement.cloned();
         let mut gate = self.gate.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || {
             gate.take();
@@ -327,8 +321,12 @@ mod encoding_tests {
         for _ in 0..32 {
             nested = serde_json::json!([nested]);
         }
-        let document =
-            SettingsDocument::from([("test".into(), serde_json::json!({"items":vec![nested;64]}))]);
+        let document = SettingsDocument::from([(
+            "test".into(),
+            serde_json::json!({"items":vec![nested;64]})
+                .try_into()
+                .unwrap(),
+        )]);
         let maximum = 8192;
         assert!(serde_json::to_vec(&document).unwrap().len() < maximum);
         let mut output = DocumentBuffer {
@@ -472,7 +470,11 @@ mod publication_tests {
             let provider = provider.clone();
             async move {
                 provider
-                    .compare_and_set("target", None, Some(&serde_json::json!({"value":1})))
+                    .compare_and_set(
+                        "target",
+                        None,
+                        Some(serde_json::json!({"value":1}).try_into().unwrap()),
+                    )
                     .await
             }
         });
@@ -662,17 +664,56 @@ mod document_tests {
             .unwrap();
             std::fs::write(&path, br#"{"test":2}"#).unwrap();
             if load_first {
-                assert_eq!(provider.load().await.unwrap()["test"], json!(2));
+                assert_eq!(*provider.load().await.unwrap()["test"], json!(2));
             } else {
-                assert_eq!(provider.initial_document().await.unwrap()["test"], json!(1));
+                assert_eq!(
+                    *provider.initial_document().await.unwrap()["test"],
+                    json!(1)
+                );
             }
-            assert_eq!(provider.initial_document().await.unwrap()["test"], json!(2));
+            assert_eq!(
+                *provider.initial_document().await.unwrap()["test"],
+                json!(2)
+            );
             std::fs::write(&path, b"invalid").unwrap();
             assert!(matches!(
                 provider.load().await,
                 Err(SettingsError::Corrupt(_))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn cas_distinguishes_null_from_removal_across_document_reads() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("state").join("settings.json");
+        let provider = LocalProvider::open(LocalSettingsConfig {
+            path: path.clone(),
+            maximum_document_bytes: 128,
+        })
+        .await
+        .unwrap();
+        provider
+            .compare_and_set("key", None, Some(json!(null).try_into().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\n  \"key\": null\n}"
+        );
+        assert_eq!(
+            *provider.initial_document().await.unwrap()["key"],
+            json!(null)
+        );
+        assert_eq!(
+            provider.compare_and_set("key", None, None).await,
+            Err(SettingsError::ConcurrentDocumentChange)
+        );
+        provider
+            .compare_and_set("key", Some(json!(null).try_into().unwrap()), None)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
     }
 
     #[tokio::test]
@@ -943,16 +984,28 @@ mod windows_tests {
             gate: Arc::default(),
         };
         provider
-            .compare_and_set("first", None, Some(&serde_json::json!({"value":1})))
+            .compare_and_set(
+                "first",
+                None,
+                Some(serde_json::json!({"value":1}).try_into().unwrap()),
+            )
             .await
             .unwrap();
         provider
-            .compare_and_set("second", None, Some(&serde_json::json!({"value":2})))
+            .compare_and_set(
+                "second",
+                None,
+                Some(serde_json::json!({"value":2}).try_into().unwrap()),
+            )
             .await
             .unwrap();
         assert!(matches!(
             provider
-                .compare_and_set("first", None, Some(&serde_json::json!({})))
+                .compare_and_set(
+                    "first",
+                    None,
+                    Some(serde_json::json!({}).try_into().unwrap())
+                )
                 .await,
             Err(SettingsError::ConcurrentDocumentChange)
         ));
@@ -963,8 +1016,8 @@ mod windows_tests {
         .load()
         .await
         .unwrap();
-        assert_eq!(reopened["first"], serde_json::json!({"value":1}));
-        assert_eq!(reopened["second"], serde_json::json!({"value":2}));
+        assert_eq!(*reopened["first"], serde_json::json!({"value":1}));
+        assert_eq!(*reopened["second"], serde_json::json!({"value":2}));
         assert_eq!(std::fs::read_dir(directory).unwrap().count(), 3);
     }
     #[tokio::test]
@@ -985,12 +1038,16 @@ mod windows_tests {
             .compare_and_set(
                 "rsi.client",
                 None,
-                Some(&serde_json::json!({"appearance":{"theme":"light"}})),
+                Some(
+                    serde_json::json!({"appearance":{"theme":"light"}})
+                        .try_into()
+                        .unwrap(),
+                ),
             )
             .await
             .unwrap();
         let document = provider.load().await.unwrap();
-        assert_eq!(document["other"], serde_json::json!({"keep":true}));
+        assert_eq!(*document["other"], serde_json::json!({"keep":true}));
         assert_eq!(document["rsi.client"]["appearance"]["theme"], "light");
     }
     #[tokio::test]
@@ -1006,7 +1063,11 @@ mod windows_tests {
         };
         assert!(
             provider
-                .compare_and_set("first", None, Some(&serde_json::json!({})))
+                .compare_and_set(
+                    "first",
+                    None,
+                    Some(serde_json::json!({}).try_into().unwrap())
+                )
                 .await
                 .is_err()
         );

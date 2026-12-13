@@ -15,8 +15,8 @@ use rsi_settings_protocol::{
     Result, Settings, SettingsAccess, SettingsAccessContract, SettingsContract,
     SettingsDescription, SettingsDocument, SettingsError, SettingsLease, SettingsPage,
     SettingsProvider, SettingsProviderContract, SettingsRegistration, SettingsScope,
-    SettingsScopeId, SettingsSnapshot, SettingsSpec, SettingsVersion, validate_namespace,
-    validate_section, validate_settings_page,
+    SettingsScopeId, SettingsSection, SettingsSnapshot, SettingsSpec, SettingsVersion,
+    validate_namespace, validate_section, validate_settings_page,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -154,7 +154,7 @@ struct NamespaceState {
     scope_id: SettingsScopeId,
     revision: u64,
     changes: Option<tokio::sync::watch::Sender<()>>,
-    resolved: Value,
+    resolved: SettingsSection,
     spec: Arc<SettingsSpec>,
     writing: bool,
     retiring: bool,
@@ -165,7 +165,7 @@ impl NamespaceState {
         SettingsSnapshot {
             scope_id: self.scope_id.clone(),
             revision: self.revision,
-            value: self.resolved.clone(),
+            value: (*self.resolved).clone(),
         }
     }
 
@@ -355,13 +355,13 @@ impl Service {
         &self,
         spec: &Arc<SettingsSpec>,
         migration: &dyn rsi_settings_protocol::SettingsMigration,
-        mut raw: Option<Value>,
-    ) -> Result<(Option<Value>, Value)> {
+        mut raw: Option<SettingsSection>,
+    ) -> Result<(Option<SettingsSection>, SettingsSection)> {
         for attempt in 0..3 {
-            let replacement = migration.migrate(raw.as_ref())?;
-            if let Some(value) = &replacement {
-                validate_section(value)?;
-            }
+            let replacement = migration
+                .migrate(raw.as_deref())?
+                .map(SettingsSection::try_from)
+                .transpose()?;
             let resolved = resolve(spec, replacement.as_ref())?;
             if replacement == raw {
                 return Ok((replacement, resolved));
@@ -382,7 +382,7 @@ impl Service {
             };
             let result = self
                 .provider
-                .compare_and_set(&spec.namespace, raw.as_ref(), replacement.as_ref())
+                .compare_and_set(&spec.namespace, raw, replacement.clone())
                 .await;
             if let Err(error @ SettingsError::OutcomeUnknown(_)) = result {
                 publication.uncertain();
@@ -532,7 +532,7 @@ impl Service {
     fn publish_registration(
         &self,
         spec: Arc<SettingsSpec>,
-        resolved: Value,
+        resolved: SettingsSection,
         mut state: std::sync::MutexGuard<'_, ServiceInner>,
     ) -> Result<SettingsRegistration> {
         state.next_registration = state
@@ -658,7 +658,6 @@ impl SettingsScope for Scope {
     }
 
     async fn replace(&self, expected_revision: u64, value: Value) -> Result<SettingsSnapshot> {
-        validate_section(&value)?;
         self.update(expected_revision, |_| Ok(Some(value))).await
     }
 
@@ -673,7 +672,7 @@ impl SettingsScope for Scope {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let entry = active_entry(&inner, &self.namespace, self.registration)?;
-        let section = inner.raw.get(&self.namespace);
+        let section = inner.raw.get(&self.namespace).map(|section| &**section);
         let value = match field {
             Some(key) => section.and_then(|value| value.get(key)),
             None => section,
@@ -745,7 +744,9 @@ impl Scope {
                 Arc::clone(&entry.spec),
             )
         };
-        let replacement = edit(raw.as_ref())?;
+        let replacement = edit(raw.as_deref())?
+            .map(SettingsSection::try_from)
+            .transpose()?;
         let resolved = resolve(&spec, replacement.as_ref())?;
         {
             let mut inner = state
@@ -775,7 +776,7 @@ impl Scope {
         tokio::spawn(async move {
             publication.armed = true;
             let result = provider
-                .compare_and_set(&namespace, raw.as_ref(), replacement.as_ref())
+                .compare_and_set(&namespace, raw, replacement.clone())
                 .await;
             if let Err(error) = result {
                 if matches!(error, SettingsError::OutcomeUnknown(_)) {
@@ -841,15 +842,24 @@ fn active_entry_mut<'a>(
         .ok_or_else(|| SettingsError::StaleRegistration(namespace.to_owned()))
 }
 
-fn resolve(spec: &SettingsSpec, user: Option<&Value>) -> Result<Value> {
-    let mut value = spec.defaults.clone();
-    merge(&mut value, &spec.base);
-    if let Some(user) = user {
-        merge(&mut value, user);
-    }
-    validate_section(&value)?;
-    spec.validator.validate(&value)?;
-    Ok(value)
+fn resolve(spec: &SettingsSpec, user: Option<&SettingsSection>) -> Result<SettingsSection> {
+    let mut inherited = spec.defaults.clone();
+    merge(&mut inherited, &spec.base);
+    let resolved = match user {
+        Some(value)
+            if !value.is_object()
+                || inherited.as_object().is_none_or(serde_json::Map::is_empty) =>
+        {
+            value.clone()
+        }
+        Some(value) => {
+            merge(&mut inherited, value);
+            SettingsSection::try_from(inherited)?
+        }
+        None => SettingsSection::try_from(inherited)?,
+    };
+    spec.validator.validate(&resolved)?;
+    Ok(resolved)
 }
 
 fn merge(target: &mut Value, overlay: &Value) {

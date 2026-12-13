@@ -30,6 +30,28 @@ fn section_validation_measures_encoded_json_bytes() {
 }
 
 #[test]
+fn shared_sections_preserve_json_identity_and_cannot_bypass_the_limit() {
+    use rsi_settings_protocol::SettingsSection;
+    for value in [
+        json!(null),
+        json!(""),
+        json!(17),
+        json!([{}]),
+        json!({"a":true}),
+    ] {
+        let section = SettingsSection::try_from(value.clone()).unwrap();
+        let second = section.clone();
+        assert!(std::ptr::eq(&*section, &*second));
+        assert_eq!(serde_json::to_value(&section).unwrap(), value);
+        assert_eq!(
+            serde_json::from_value::<SettingsSection>(value).unwrap(),
+            section
+        );
+    }
+    assert!(SettingsSection::try_from(json!("x".repeat(MAXIMUM_SETTINGS_SECTION_BYTES))).is_err());
+}
+
+#[test]
 fn projected_versions_validate_identity_and_preserve_exact_revision_numbers() {
     use rsi_settings_protocol::{SettingsScopeId, SettingsVersion};
     for value in [

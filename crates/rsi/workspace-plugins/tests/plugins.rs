@@ -20,6 +20,7 @@ use rsi_session_surfaces_api::SandboxCapability;
 use rsi_settings::SettingsFactory;
 use rsi_settings_protocol::{
     SettingsContract, SettingsDocument, SettingsError, SettingsProvider, SettingsProviderContract,
+    SettingsSection,
 };
 use rsi_ui_protocol::{UiElement, UiView};
 use rsi_workspace_plugins::{
@@ -296,16 +297,16 @@ impl SettingsProvider for DurableTestSettingsProvider {
     async fn compare_and_set(
         &self,
         namespace: &str,
-        expected: Option<&serde_json::Value>,
-        replacement: Option<&serde_json::Value>,
+        expected: Option<SettingsSection>,
+        replacement: Option<SettingsSection>,
     ) -> rsi_settings_protocol::Result<()> {
         let mut doc = self.document.lock().unwrap();
-        if doc.get(namespace) != expected {
+        if doc.get(namespace) != expected.as_ref() {
             return Err(SettingsError::ConcurrentDocumentChange);
         }
         match replacement {
             Some(v) => {
-                doc.insert(namespace.to_owned(), v.clone());
+                doc.insert(namespace.to_owned(), v);
             }
             None => {
                 doc.remove(namespace);

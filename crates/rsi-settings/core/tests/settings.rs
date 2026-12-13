@@ -6,7 +6,7 @@ use rsi_meta::{
 use rsi_settings::SettingsFactory;
 use rsi_settings_protocol::{
     Result as SettingsResult, SettingsContract, SettingsDocument, SettingsError, SettingsProvider,
-    SettingsProviderContract, SettingsSpec, ValidateWith,
+    SettingsProviderContract, SettingsSection, SettingsSpec, ValidateWith,
 };
 use rsi_settings_testkit::MemorySettingsProviderFactory;
 use serde_json::{Value, json};
@@ -36,8 +36,8 @@ impl SettingsProvider for PausingProvider {
     async fn compare_and_set(
         &self,
         namespace: &str,
-        expected: Option<&Value>,
-        replacement: Option<&Value>,
+        expected: Option<SettingsSection>,
+        replacement: Option<SettingsSection>,
     ) -> SettingsResult<()> {
         use std::sync::atomic::Ordering;
         self.attempts.fetch_add(1, Ordering::SeqCst);
@@ -50,12 +50,12 @@ impl SettingsProvider for PausingProvider {
         }
         {
             let mut document = self.document.lock().unwrap();
-            if document.get(namespace) != expected {
+            if document.get(namespace) != expected.as_ref() {
                 return Err(SettingsError::ConcurrentDocumentChange);
             }
             match replacement {
                 Some(value) => {
-                    document.insert(namespace.to_owned(), value.clone());
+                    document.insert(namespace.to_owned(), value);
                 }
                 None => {
                     document.remove(namespace);
@@ -110,8 +110,8 @@ impl SettingsProvider for PanickingProvider {
     async fn compare_and_set(
         &self,
         _namespace: &str,
-        _expected: Option<&Value>,
-        _replacement: Option<&Value>,
+        _expected: Option<SettingsSection>,
+        _replacement: Option<SettingsSection>,
     ) -> SettingsResult<()> {
         panic!("fixture provider panic")
     }
@@ -392,7 +392,7 @@ async fn a_commit_during_retirement_updates_the_next_registrations_cas_source() 
         .await
         .unwrap();
     assert_eq!(
-        pausing.document.lock().unwrap().get("agent"),
+        pausing.document.lock().unwrap().get("agent").map(|v| &**v),
         Some(&json!({"model":"next"}))
     );
     drop(next);
@@ -806,13 +806,14 @@ async fn migration_reloads_competing_host_values_without_overwriting_unrelated_s
         // Another Host writes after this registry's activation-time load.
         provider.document.lock().unwrap().insert(
             "agent".into(),
-            json!({"model":"external","migrated":already_migrated}),
+            json!({"model":"external","migrated":already_migrated})
+                .try_into()
+                .unwrap(),
         );
-        provider
-            .document
-            .lock()
-            .unwrap()
-            .insert("other".into(), json!({"model":"foreign"}));
+        provider.document.lock().unwrap().insert(
+            "other".into(),
+            json!({"model":"foreign"}).try_into().unwrap(),
+        );
         provider.release.notify_one();
         let validated = Arc::new(Mutex::new(Vec::new()));
         let mut migration_spec = spec();
@@ -844,7 +845,7 @@ async fn migration_reloads_competing_host_values_without_overwriting_unrelated_s
         );
         assert_eq!(
             provider.document.lock().unwrap()["other"],
-            json!({"model":"foreign"})
+            json!({"model":"foreign"}).try_into().unwrap()
         );
         assert_eq!(
             provider.attempts.load(std::sync::atomic::Ordering::SeqCst),

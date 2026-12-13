@@ -24,8 +24,30 @@ pub const MAXIMUM_SETTINGS_NAMESPACE_BYTES: usize = 256;
 /// Maximum encoded bytes in one raw namespace section.
 pub const MAXIMUM_SETTINGS_SECTION_BYTES: usize = 4 * 1024 * 1024;
 
+/// Immutable JSON admitted under the per-section byte limit.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "Value")]
+pub struct SettingsSection(Arc<Value>);
+
+impl TryFrom<Value> for SettingsSection {
+    type Error = SettingsError;
+
+    fn try_from(value: Value) -> Result<Self> {
+        validate_section(&value)?;
+        Ok(Self(Arc::new(value)))
+    }
+}
+
+impl std::ops::Deref for SettingsSection {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
 /// Complete raw user document indexed by namespace.
-pub type SettingsDocument = BTreeMap<String, Value>;
+pub type SettingsDocument = BTreeMap<String, SettingsSection>;
 
 /// Closed Settings failure taxonomy.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
@@ -97,8 +119,8 @@ pub trait SettingsProvider: fmt::Debug + Send + Sync + 'static {
     async fn compare_and_set(
         &self,
         namespace: &str,
-        expected: Option<&Value>,
-        replacement: Option<&Value>,
+        expected: Option<SettingsSection>,
+        replacement: Option<SettingsSection>,
     ) -> Result<()>;
 }
 
@@ -367,13 +389,11 @@ impl LocalContract for SettingsContract {
     type Service = dyn Settings;
 }
 
-/// Admits raw namespace keys and encoded section bounds at a provider boundary.
+/// Admits namespace keys from a provider document.
 pub fn validate_document(document: &SettingsDocument) -> Result<()> {
-    for (namespace, section) in document {
+    for namespace in document.keys() {
         validate_namespace(namespace)
             .map_err(|_| SettingsError::Corrupt("invalid namespace".into()))?;
-        validate_section(section)
-            .map_err(|_| SettingsError::Corrupt("invalid namespace section".into()))?;
     }
     Ok(())
 }

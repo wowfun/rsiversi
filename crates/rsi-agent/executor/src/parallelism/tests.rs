@@ -1,6 +1,7 @@
 use super::*;
 use rsi_settings_protocol::{
     Result as SettingsResult, SettingsDocument, SettingsProvider, SettingsProviderContract,
+    SettingsSection,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -29,14 +30,14 @@ impl SettingsProvider for Storage {
     async fn compare_and_set(
         &self,
         namespace: &str,
-        expected: Option<&Value>,
-        replacement: Option<&Value>,
+        expected: Option<SettingsSection>,
+        replacement: Option<SettingsSection>,
     ) -> SettingsResult<()> {
         assert_eq!(expected, None);
         self.document
             .lock()
             .unwrap()
-            .insert(namespace.into(), replacement.unwrap().clone());
+            .insert(namespace.into(), replacement.unwrap());
         self.writes.fetch_add(1, Ordering::SeqCst);
         self.offline.store(true, Ordering::SeqCst);
         Err(SettingsError::OutcomeUnknown("lost acknowledgment".into()))

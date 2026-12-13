@@ -11,7 +11,12 @@ impl SettingsProvider for Provider {
     async fn load(&self) -> Result<SettingsDocument> {
         unreachable!()
     }
-    async fn compare_and_set(&self, _: &str, _: Option<&Value>, _: Option<&Value>) -> Result<()> {
+    async fn compare_and_set(
+        &self,
+        _: &str,
+        _: Option<SettingsSection>,
+        _: Option<SettingsSection>,
+    ) -> Result<()> {
         unreachable!()
     }
 }
@@ -132,12 +137,10 @@ impl rsi_settings_protocol::SettingsValidator for CallbackValidator {
         assert!(state.inner.try_lock().is_ok());
         drop(self.child.lock().unwrap().take());
         if self.replace_raw {
-            state
-                .inner
-                .lock()
-                .unwrap()
-                .raw
-                .insert("parent".into(), serde_json::json!({"concurrent":true}));
+            state.inner.lock().unwrap().raw.insert(
+                "parent".into(),
+                serde_json::json!({"concurrent":true}).try_into().unwrap(),
+            );
         }
         Ok(())
     }
@@ -177,7 +180,7 @@ fn registration_validator_can_withdraw_a_dependency_and_cannot_publish_a_stale_r
             assert!(matches!(result, Err(SettingsError::StaleRegistration(_))));
             assert_eq!(
                 service.state.inner.lock().unwrap().raw["parent"],
-                serde_json::json!({"concurrent":true})
+                serde_json::json!({"concurrent":true}).try_into().unwrap()
             );
         } else {
             assert_eq!(

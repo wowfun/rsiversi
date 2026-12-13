@@ -10,8 +10,11 @@ its original registration identity: retirement makes it stale even if a new
 owner registers the same name. Reads and CAS writes share the owner's validator
 and last committed value.
 
-Providers validate raw namespace keys and encoded section limits when
-admitting a document. A provider which opens its document on activation
+A `SettingsSection` owns one immutable JSON value. Construction and decoding
+admit its encoded size once. Documents and provider CAS share these sections
+across task boundaries, with structural JSON equality for conflict checks.
+The durable representation is still the value itself. Providers validate
+namespace keys on admission. A provider which opens its document on activation
 can transfer that validated value once to the first registry through
 `initial_document`. Other providers load on demand. Further registry
 activations, explicit loads, conflict retries and recovery read current

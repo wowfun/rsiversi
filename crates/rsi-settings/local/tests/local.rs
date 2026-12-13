@@ -109,22 +109,21 @@ async fn nested_settings_writes_preserve_existing_permissions_and_reopen() {
         .root()
         .lookup_local::<SettingsProviderContract>()
         .unwrap();
+    let first: rsi_settings_protocol::SettingsSection = json!(1).try_into().unwrap();
+    let second: rsi_settings_protocol::SettingsSection = json!(2).try_into().unwrap();
     settings
-        .compare_and_set("fixture", None, Some(&json!(1)))
+        .compare_and_set("fixture", None, Some(first.clone()))
         .await
         .unwrap();
     settings
-        .compare_and_set("fixture", Some(&json!(1)), Some(&json!(2)))
+        .compare_and_set("fixture", Some(first), Some(second.clone()))
         .await
         .unwrap();
     assert_eq!(
-        settings.initial_document().await.unwrap().get("fixture"),
-        Some(&json!(2))
+        settings.initial_document().await.unwrap()["fixture"],
+        second
     );
-    assert_eq!(
-        settings.load().await.unwrap().get("fixture"),
-        Some(&json!(2))
-    );
+    assert_eq!(settings.load().await.unwrap()["fixture"], second);
     for created in [root.join("settings-parent"), parent] {
         assert_eq!(
             fs::metadata(created).unwrap().permissions().mode() & 0o777,
