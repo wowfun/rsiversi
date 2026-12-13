@@ -276,7 +276,11 @@ the inspector moves focus inside it. Closing it returns focus to the
 opener or to More when opened from the menu. Reselecting the active
 inspector tab keeps its contents and selection. The workbench remembers
 the Review layout for its lifetime and the visible diff page only until
-the loaded hunks change. Reopening Review without a loaded comparison
+the loaded hunks change. Split aligns each run of deletions with the
+following additions before paging, including replacements longer than
+a page. A context line occupies both columns and unpaired changes leave
+the opposite cell empty. Switching layout keeps the current page,
+clamped to the last available page. Reopening Review without a loaded comparison
 requests it for the current Session. Refresh and new terminal actions
 remain explicit.
 

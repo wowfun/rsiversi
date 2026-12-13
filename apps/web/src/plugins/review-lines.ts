@@ -7,38 +7,89 @@ import {
 import type { ParsedDiffHunk, ParsedDiffLine } from "../models/review-diff.ts";
 
 const pageSize = 48;
-const rowCount = (hunk: ParsedDiffHunk) => Math.max(1, hunk.lines.length);
 
 export interface ReviewView {
   mode: "unified" | "split";
   page: number;
-  pages?: number;
+  unifiedPages?: number;
+  split?: { pages: number; layouts: (SplitLayout | undefined)[] };
 }
 
-interface SplitDiffRow {
-  readonly left: ParsedDiffLine | null;
-  readonly right: ParsedDiffLine | null;
+interface Replacement {
+  row: number;
+  removed: number;
+  added: number;
+  end: number;
 }
 
-export function pairSplitRows(lines: readonly ParsedDiffLine[], start: number, end: number): SplitDiffRow[] {
-  const rows: SplitDiffRow[] = [];
-  let i = start;
-  while (i < end) {
-    const line = lines[i]!;
-    if (line.kind === "del") {
-      let del = i;
-      while (i < end && lines[i]!.kind === "del") i++;
-      const addStart = i;
-      while (i < end && lines[i]!.kind === "add") i++;
-      for (let add = addStart; del < addStart || add < i; del++, add++) {
-        rows.push({ left: del < addStart ? lines[del]! : null, right: add < i ? lines[add]! : null });
-      }
-    } else {
-      rows.push({left: line.kind === "add" ? null : line, right: line});
-      i++;
+interface SplitLayout {
+  rows: number;
+  replacements: Replacement[];
+}
+
+// One range per replacement. A page can begin in the middle of either
+// side, so its own slice of the unified lines cannot establish alignment.
+export function splitLayout({lines, oldLines, newLines}: ParsedDiffHunk): SplitLayout | undefined {
+  if (!oldLines || !newLines) return;
+  let replacements: Replacement[] | undefined;
+  let paired = 0;
+  for (let i = 0; i < lines.length;) {
+    const removed = i;
+    if (lines[i++]!.kind !== "del") continue;
+    while (i < lines.length && lines[i]!.kind === "del") i++;
+    const added = i;
+    while (i < lines.length && lines[i]!.kind === "add") i++;
+    if (i === added) continue;
+    replacements ??= [];
+    replacements.push({row: removed - paired, removed, added, end: i});
+    paired += Math.min(added - removed, i - added);
+  }
+  if (replacements) return {rows: lines.length - paired, replacements};
+}
+
+export function visitSplitRows(
+  lines: readonly ParsedDiffLine[], layout: SplitLayout | undefined, start: number, end: number,
+  emit: (left: ParsedDiffLine | null, right: ParsedDiffLine | null) => void,
+): void {
+  let skip = 0;
+  function singleLines(until: number) {
+    while (start < until) {
+      const line = lines[start++ + skip]!;
+      emit(line.kind === "add" ? null : line, line.kind === "del" ? null : line);
     }
   }
-  return rows;
+  if (layout) {
+    const runs = layout.replacements;
+    let first = 0;
+    if (start) {
+      // Start with the last replacement at or before this page. Its source
+      // offset already accounts for every pair collapsed on earlier pages.
+      let high = runs.length;
+      while (first + 1 < high) {
+        const mid = Math.floor((first + high) / 2);
+        if (runs[mid]!.row <= start) first = mid;
+        else high = mid;
+      }
+      skip = runs[first]!.removed - runs[first]!.row;
+    }
+    for (let i = first; i < runs.length; i++) {
+      const run = runs[i]!;
+      if (run.row >= end) break;
+      singleLines(run.row);
+      const deleted = run.added - run.removed;
+      const inserted = run.end - run.added;
+      const limit = Math.min(end, run.row + Math.max(deleted, inserted));
+      while (start < limit) {
+        const offset = start++ - run.row;
+        emit(
+          offset < deleted ? lines[run.removed + offset]! : null,
+          offset < inserted ? lines[run.added + offset]! : null,
+        );
+      }
+      skip += Math.min(deleted, inserted);
+    }
+  }
+  singleLines(end);
 }
 
 export function renderReviewLines(
@@ -50,7 +101,24 @@ export function renderReviewLines(
   const doc = container.ownerDocument;
   const lang = languageFromPath(filePath);
   const body = doc.createElement("div");
-  const pages = view.pages ??= Math.ceil(hunks.reduce((rows, hunk) => rows + rowCount(hunk), 0) / pageSize);
+  const unifiedPages = view.unifiedPages ??= Math.ceil(
+    hunks.reduce((total, hunk) => total + Math.max(1, hunk.lines.length), 0) / pageSize,
+  );
+  let split: ReviewView["split"];
+  let pages: number;
+  let updatePager: (() => void) | undefined;
+  const rowCount = (index: number) => Math.max(1, split?.layouts[index]?.rows ?? hunks[index]!.lines.length);
+
+  function alignHunks() {
+    let count = 0;
+    const layouts = hunks.map(hunk => {
+      const layout = splitLayout(hunk);
+      count += Math.max(1, layout?.rows ?? hunk.lines.length);
+      return layout;
+    });
+    return {pages: Math.ceil(count / pageSize), layouts};
+  }
+
   let firstHunk = 0;
   let firstRow = 0;
 
@@ -68,7 +136,12 @@ export function renderReviewLines(
   toolbar.append(unifiedBtn, splitBtn);
   container.append(toolbar);
 
-  function syncModeButtons() {
+  function syncMode() {
+    split = view.mode === "split" ? view.split ??= alignHunks() : undefined;
+    pages = split?.pages ?? unifiedPages;
+    view.page = Math.min(view.page, pages);
+    firstHunk = firstRow = 0;
+    updatePager?.();
     unifiedBtn.className = view.mode === "unified" ? "rsi-btn is-active" : "rsi-btn-ghost";
     splitBtn.className = view.mode === "split" ? "rsi-btn is-active" : "rsi-btn-ghost";
     unifiedBtn.setAttribute("aria-pressed", String(view.mode === "unified"));
@@ -80,10 +153,10 @@ export function renderReviewLines(
     const start = (page - 1) * pageSize;
     while (start < firstRow) {
       firstHunk--;
-      firstRow -= rowCount(hunks[firstHunk]!);
+      firstRow -= rowCount(firstHunk);
     }
-    while (firstHunk + 1 < hunks.length && start >= firstRow + rowCount(hunks[firstHunk]!)) {
-      firstRow += rowCount(hunks[firstHunk]!);
+    while (firstHunk + 1 < hunks.length && start >= firstRow + rowCount(firstHunk)) {
+      firstRow += rowCount(firstHunk);
       firstHunk++;
     }
     let skip = start - firstRow;
@@ -111,7 +184,7 @@ export function renderReviewLines(
 
     for (let index = firstHunk; index < hunks.length && left > 0; index++) {
       const hunk = hunks[index]!;
-      const take = Math.min(left, rowCount(hunk) - skip);
+      const take = Math.min(left, rowCount(index) - skip);
       const header = doc.createElement("div");
       header.className = "rsi-diff-header";
       header.textContent = hunk.header;
@@ -122,21 +195,21 @@ export function renderReviewLines(
         warning.textContent = t("review.truncatedLine");
         contents.append(warning);
       }
-      const end = Math.min(skip + take, hunk.lines.length);
+      const end = hunk.lines.length ? skip + take : 0;
       const pre = doc.createElement("pre");
       pre.className = "rsi-diff-lines";
-      if (view.mode === "unified") {
+      if (!split) {
         for (let i = skip; i < end; i++) {
           const line = hunk.lines[i]!;
           pre.append(cell(line, line.newLine ?? line.oldLine));
         }
       } else {
-        for (const {left, right} of pairSplitRows(hunk.lines, skip, end)) {
+        visitSplitRows(hunk.lines, split.layouts[index], skip, end, (left, right) => {
           const row = doc.createElement("div");
           row.className = "rsi-diff-split-row";
           row.append(cell(left, left?.oldLine ?? null), cell(right, right?.newLine ?? null));
           pre.append(row);
-        }
+        });
       }
       contents.append(pre);
       left -= take;
@@ -149,13 +222,13 @@ export function renderReviewLines(
   function choose(mode: ReviewView["mode"]) {
     if (mode === view.mode) return;
     view.mode = mode;
-    syncModeButtons();
+    syncMode();
     paint(view.page);
   }
   unifiedBtn.onclick = () => choose("unified");
   splitBtn.onclick = () => choose("split");
 
-  if (pages > 1) {
+  if (unifiedPages > 1) {
     const pager = doc.createElement("div");
     pager.className = "rsi-diff-pager";
     const label = doc.createElement("label");
@@ -164,10 +237,9 @@ export function renderReviewLines(
     field.className = "rsi-input";
     field.inputMode = "numeric";
     field.min = "1";
-    field.max = String(pages);
-    field.value = String(view.page);
     field.setAttribute("aria-label", t("review.diffPage"));
-    label.append(t("review.diffPage"), field, ` / ${pages}`);
+    const total = doc.createTextNode("");
+    label.append(t("review.diffPage"), field, total);
     const previous = doc.createElement("button");
     const next = doc.createElement("button");
     previous.type = next.type = "button";
@@ -176,8 +248,14 @@ export function renderReviewLines(
     next.textContent = "›";
     previous.setAttribute("aria-label", previous.title = t("page.previous"));
     next.setAttribute("aria-label", next.title = t("page.next"));
-    previous.disabled = view.page === 1;
-    next.disabled = view.page === pages;
+    updatePager = () => {
+      pager.hidden = pages === 1;
+      field.max = String(pages);
+      field.value = String(view.page);
+      total.data = ` / ${pages}`;
+      previous.disabled = view.page === 1;
+      next.disabled = view.page === pages;
+    };
     function show(page: number): void {
       page = Number.isInteger(page) ? Math.min(pages, Math.max(1, page)) : view.page;
       field.value = String(page);
@@ -199,7 +277,7 @@ export function renderReviewLines(
     pager.append(previous, label, next);
     container.append(pager);
   }
-  syncModeButtons();
+  syncMode();
   paint(view.page);
   container.append(body);
 }

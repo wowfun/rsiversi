@@ -6,7 +6,13 @@ import { readPdf } from "../viewers/pdf-parser.js";
 import { readOpenXml } from "../viewers/openxml-sheet.js";
 import { languageFromPath, tokenizeLine } from "../src/primitives/syntax-highlight.ts";
 import { StreamingDiffParser, MAXIMUM_DIFF_LINE_BYTES } from "../src/models/review-diff.ts";
-import { pairSplitRows } from "../src/plugins/review-lines.ts";
+import { visitSplitRows, splitLayout } from "../src/plugins/review-lines.ts";
+
+function splitRows(lines, layout, start, end) {
+  const rows = [];
+  visitSplitRows(lines, layout, start, end, (left, right) => rows.push({left, right}));
+  return rows;
+}
 
 function buildSamplePdf(pageTexts, rotate = 0) {
   const chunks = [];
@@ -351,8 +357,9 @@ test("single-pass syntax tokenizer and unified/split diff pairing handle keyword
 
   const parser = new StreamingDiffParser();
   parser.pushChunk("@@ -10,2 +20,3 @@ fn main()\n const a = 1;\n-const b = 2;\n+const b = 20;\n+const c = 30;\n");
-  const [{lines}] = parser.finish();
-  const split = pairSplitRows(lines, 0, lines.length);
+  const [hunk] = parser.finish();
+  const layout = splitLayout(hunk);
+  const split = splitRows(hunk.lines, layout, 0, layout.rows);
   assert.equal(split.length, 3);
   assert.equal(split[0].left?.oldLine, 10);
   assert.equal(split[0].right?.newLine, 20);
@@ -365,9 +372,61 @@ test("single-pass syntax tokenizer and unified/split diff pairing handle keyword
 test("split review uses parser coordinates after truncation and pairs only the visible lines", () => {
   const parser = new StreamingDiffParser();
   parser.pushChunk("@@ -5,4 +7,3 @@\n-" + "x".repeat(MAXIMUM_DIFF_LINE_BYTES) + "\n before\n-one\n-two\n+next\n+extra\n");
-  const [{lines}] = parser.finish();
-  const page = pairSplitRows(lines, 1, 5);
-  assert.deepEqual(page.map(({left,right}) => [left?.oldLine, right?.newLine]), [[6,7],[7,8],[8,undefined]]);
-  assert.equal(page[1].right, lines[4]);
-  assert.deepEqual(pairSplitRows(lines, 5, 6), [{left:null,right:lines[5]}]);
+  const [hunk] = parser.finish();
+  const layout = splitLayout(hunk);
+  assert.equal(layout.rows, 4);
+  const page = splitRows(hunk.lines, layout, 1, 3);
+  assert.deepEqual(page.map(({left,right}) => [left?.oldLine, right?.newLine]), [[6,7],[7,8]]);
+  assert.equal(page[1].right, hunk.lines[4]);
+  assert.deepEqual(splitRows(hunk.lines, layout, 3, 4), [{left:hunk.lines[3],right:hunk.lines[5]}]);
+});
+
+test("a replacement crossing a split page aligns both sides across the break", () => {
+  const parser = new StreamingDiffParser();
+  const changes = prefix => Array.from({ length: 63 }, (_, n) => `${prefix}value-${n}\n`).join("");
+  parser.pushChunk("@@ -9,64 +29,65 @@\n start\n" + changes("-") + changes("+") + "+extra\n");
+  const [hunk] = parser.finish();
+  const layout = splitLayout(hunk);
+  assert.equal(layout.rows, 65);
+  const atBreak = splitRows(hunk.lines, layout, 47, 49);
+  assert.deepEqual(atBreak.map(({left, right}) => [left?.oldLine, right?.newLine]), [[56,76],[57,77]]);
+  assert.deepEqual(splitRows(hunk.lines, layout, 64, 65), [{left:null, right:hunk.lines.at(-1)}]);
+});
+
+test("split pages align uneven replacements without inspecting unrelated line data on a revisit", () => {
+  const parser = new StreamingDiffParser();
+  parser.pushChunk("@@ -7,6 +8,5 @@\n-old A\n-old B\n+new A\n shared\n-old C\n+new B\n+new C\n end\n-extra\n@@ -0,0 +1 @@\n+created\n");
+  const [mixed, created] = parser.finish();
+  const layout = splitLayout(mixed);
+  assert.equal(layout.rows, 7);
+  const lines = new Proxy(mixed.lines, {
+    get(target, key) {
+      if (Number(key) < 4) assert.fail("read a line preceding the visible page");
+      return target[key];
+    },
+  });
+  const rows = splitRows(lines, layout, 3, layout.rows);
+  assert.deepEqual(rows.map(({left, right}) => [left?.text, right?.text]), [
+    ["old C","new B"], [undefined,"new C"], ["end","end"], ["extra",undefined],
+  ]);
+  assert.equal(splitLayout(created), undefined);
+});
+
+test("jumping to a late split page skips previous replacement ranges", () => {
+  const parser = new StreamingDiffParser();
+  parser.pushChunk("@@ -1,10000 +1,10000 @@\n" + "-old\n+new\n context\n".repeat(5000));
+  const [hunk] = parser.finish();
+  const layout = splitLayout(hunk);
+  let visits = 0;
+  layout.replacements = new Proxy(layout.replacements, {
+    get(ranges, key) {
+      if (typeof key === "string" && /^\d+$/.test(key)) visits++;
+      return ranges[key];
+    },
+  });
+  const page = splitRows(hunk.lines, layout, 9984, layout.rows);
+  assert.equal(page.length, 16);
+  assert.deepEqual(page.map(({left,right}) => [left.oldLine,right.newLine]),
+    Array.from({length:16}, (_, i) => [9985 + i,9985 + i]));
+  assert(visits < 50, `scanned ${visits} replacement ranges for 16 rows`);
 });

@@ -423,9 +423,9 @@ const mockMux = {
       if (window.__E2E__.reviewExpired && req.operation === "files") return {kind:"expired", id:req.id};
       if (req.operation === "files") return {kind:"files", offset:req.offset,
         files:(req.offset ? ["three.txt"] : ["one.txt","two.txt"]).map(path =>
-          path === "two.txt" && window.__E2E__.largeReview ? {path,added:10000,removed:0} : {path,added:1,removed:1}), has_more:!req.offset};
+          path === "two.txt" && window.__E2E__.largeReview ? {path,...window.__E2E__.largeReview.counts} : {path,added:1,removed:1}), has_more:!req.offset};
       if (req.operation === "diff") {
-        const large = window.__E2E__.largeReview;
+        const large = window.__E2E__.largeReview?.text;
         if (large && req.path === "two.txt") {
           const text = large.slice(req.offset, req.offset + 65536);
           const end = req.offset + text.length;
@@ -2281,8 +2281,8 @@ window.__E2E__ = {
     assert.equal(await reviewFile.locator("option").count(),2);
 
     await page.evaluate(() => {
-      window.__E2E__.largeReview = "@@ -0,0 +1,10000 @@\n" +
-        Array.from({length:10000}, (_, i) => "+line " + (i + 1) + "\n").join("");
+      window.__E2E__.largeReview = {counts:{added:10000,removed:0},text:"@@ -0,0 +1,10000 @@\n" +
+        Array.from({length:10000}, (_, i) => "+line " + (i + 1) + "\n").join("")};
     });
     await page.evaluate(() => window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"}));
     const diffRow = page.locator(".rsi-diff-line");
@@ -2362,8 +2362,8 @@ window.__E2E__ = {
     await diffRow.filter({hasText:"+++ one.txt"}).waitFor();
     assert.equal(await reviewRequests(), pageReads + 3);
     await page.evaluate(async () => {
-      window.__E2E__.largeReview = Array.from({length:180}, (_, i) =>
-        "@@ -0,0 +" + (i+1) + " @@\n+fragment " + (i+1) + "\n").join("");
+      window.__E2E__.largeReview = {counts:{added:180,removed:0},text:Array.from({length:180}, (_, i) =>
+        "@@ -0,0 +" + (i+1) + " @@\n+fragment " + (i+1) + "\n").join("")};
       await window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"});
     });
     await diffRow.filter({hasText:/^\+fragment 1$/}).waitFor();
@@ -2377,6 +2377,38 @@ window.__E2E__ = {
     assert(mountedNodes < 500, `mounted ${mountedNodes} elements for a page of short fragments`);
     if (process.env.RSI_WEB_REPORT) await writeFile(join(process.env.RSI_WEB_REPORT, `review-fragments-${locale}.json`),
       JSON.stringify({mountedNodes,offPageReads}));
+
+    async function openDiffReplacement(count) {
+      await page.evaluate(async n => {
+        const rows = prefix => Array.from({length:n}, (_, i) => prefix + (i + 1) + "\n").join("");
+        window.__E2E__.largeReview = {counts:{added:n,removed:n},text:`@@ -1,${n} +1,${n} @@\n` + rows("-before ") + rows("+after ")};
+        await window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"});
+      }, count);
+    }
+    const split = page.locator('[data-diff-mode="split"]');
+    const unified = page.locator('[data-diff-mode="unified"]');
+    await openDiffReplacement(63);
+    assert.equal(await linePage.getAttribute("max"), "3");
+    await linePage.fill("3");
+    await linePage.press("Enter");
+    await split.click();
+    assert.equal(await linePage.getAttribute("max"), "2");
+    assert.equal(await linePage.inputValue(), "2");
+    const pairs = page.locator(".rsi-diff-split-row");
+    assert.equal(await pairs.count(), 15);
+    assert.deepEqual(await pairs.first().locator(".rsi-diff-cell").allTextContents(), ["-before 49","+after 49"]);
+    assert.deepEqual(await pairs.last().locator(".rsi-diff-cell").allTextContents(), ["-before 63","+after 63"]);
+    assert.equal(await split.evaluate(button => button === document.activeElement), true);
+    if (process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-aligned-${locale}.png`)});
+    }
+    await openDiffReplacement(33);
+    assert.equal(await pairs.count(), 33);
+    assert.equal(await linePage.isVisible(), false, "a comparison with one split page needs no pager");
+    await unified.click();
+    assert.equal(await linePage.getAttribute("max"), "2");
+    assert.equal(await linePage.inputValue(), "1");
+    assert.equal(await unified.evaluate(button => button === document.activeElement), true);
 
     const expectedRemoteKey = createHash('sha256').update('ssh\0build\0/repo/a').digest('hex');
     await page.evaluate(() => { void window.__E2E__.controller.selectSession('remote-review'); });
