@@ -1,7 +1,10 @@
+#[path = "../support/daemon.rs"]
+mod daemon;
 #[cfg(windows)]
 use std::fmt::Write as _;
 struct CliFixture {
     temporary: TempDir,
+    paths: rsi_host::HostPaths,
     workspace: std::path::PathBuf,
     binary: std::path::PathBuf,
 }
@@ -23,10 +26,19 @@ impl CliFixture {
             std::env::temp_dir().canonicalize().unwrap(),
         ))
         .unwrap();
-        let config = temporary.path().join("config/rsiversi");
+        let root = temporary.path();
+        let paths = rsi_host::HostPaths::new(
+            root.join("config/rsiversi"),
+            root.join("data/rsiversi"),
+            root.join("state/rsiversi"),
+            root.join("cache/rsiversi"),
+            root.join("tmp"),
+        )
+        .unwrap();
+        let config = paths.config();
         let workspace = temporary.path().join("workspace");
-        std::fs::create_dir_all(temporary.path().join("tmp")).unwrap();
-        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(paths.tmp()).unwrap();
+        std::fs::create_dir_all(config).unwrap();
         std::fs::write(
             config.join("rsi.toml"),
             "format = 1\n[service]\nkind = 'catalog'\nid = 'fixture'\n",
@@ -105,6 +117,7 @@ max_output_reserve_tokens = 16384
         .unwrap();
         Self {
             temporary,
+            paths,
             workspace,
             binary: support::product_binary(),
         }
@@ -121,9 +134,9 @@ max_output_reserve_tokens = 16384
             .env("HOME", self.temporary.path().join("home"))
             .env("XDG_CONFIG_HOME", self.temporary.path().join("config"))
             .env("XDG_DATA_HOME", self.temporary.path().join("data"))
-            .env("TMPDIR", self.temporary.path().join("tmp"))
-            .env("TMP", self.temporary.path().join("tmp"))
-            .env("TEMP", self.temporary.path().join("tmp"))
+            .env("TMPDIR", self.paths.tmp())
+            .env("TMP", self.paths.tmp())
+            .env("TEMP", self.paths.tmp())
             .env("XDG_STATE_HOME", self.temporary.path().join("state"))
             .env("XDG_CACHE_HOME", self.temporary.path().join("cache"))
             .env("XDG_RUNTIME_DIR", self.temporary.path().join("runtime"))
@@ -132,29 +145,12 @@ max_output_reserve_tokens = 16384
     }
 
     fn tokio_command(&self) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(&self.binary);
-        command
-            .current_dir(&self.workspace)
-            .env_remove("DEEPSEEK_API_KEY")
-            .env_remove("OPENAI_API_KEY")
-            .env_remove("RSI_DEEPSEEK_API_KEY")
-            .env_remove("RSI_OPENAI_API_KEY")
-            .env("HOME", self.temporary.path().join("home"))
-            .env("XDG_CONFIG_HOME", self.temporary.path().join("config"))
-            .env("XDG_DATA_HOME", self.temporary.path().join("data"))
-            .env("TMPDIR", self.temporary.path().join("tmp"))
-            .env("TMP", self.temporary.path().join("tmp"))
-            .env("TEMP", self.temporary.path().join("tmp"))
-            .env("XDG_STATE_HOME", self.temporary.path().join("state"))
-            .env("XDG_CACHE_HOME", self.temporary.path().join("cache"))
-            .env("XDG_RUNTIME_DIR", self.temporary.path().join("runtime"))
-            .env("RSI_OPENAI_COMPATIBLE_API_KEY", "fixture-secret");
-        command
+        self.command().into()
     }
 
     fn require_approval(&self) {
         std::fs::write(
-            self.temporary.path().join("config/rsiversi/settings.json"),
+            self.paths.config().join("settings.json"),
             serde_json::to_vec(&serde_json::json!({
                 "rsi.agent": {
                     "default_model": {"deployment": "fixture", "model": "fixture-model"},
@@ -170,7 +166,7 @@ max_output_reserve_tokens = 16384
         let root = self.temporary.path().join("configured-agent-presets");
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
-            self.temporary.path().join("config/rsiversi/settings.json"),
+            self.paths.config().join("settings.json"),
             serde_json::to_vec(&serde_json::json!({
                 "rsi.agent": {
                     "default_model": {"deployment": "fixture", "model": "fixture-model"}
@@ -195,10 +191,7 @@ max_output_reserve_tokens = 16384
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let owner = self
-            .temporary
-            .path()
-            .join("state/rsiversi/session-host/owner.json");
+        let owner = self.paths.state().join("session-host/owner.json");
         let pid = child.id().unwrap();
         tokio::time::timeout(rsi::PRODUCT_TRANSITION_TIMEOUT, async {
             loop {
@@ -252,10 +245,7 @@ max_output_reserve_tokens = 16384
     fn owner_log(&self) -> String {
         use std::io::Read as _;
         let mut log = String::new();
-        let path = self
-            .temporary
-            .path()
-            .join("state/rsiversi/session-host/owner.log");
+        let path = self.paths.state().join("session-host/owner.log");
         let result = std::fs::File::open(path)
             .and_then(|file| file.take(64 * 1024).read_to_string(&mut log));
         result.map_or_else(|error| format!("unavailable: {error}"), |_| log)
@@ -264,8 +254,7 @@ max_output_reserve_tokens = 16384
 
 impl Drop for CliFixture {
     fn drop(&mut self) {
-        #[cfg(any(target_os = "linux", windows))]
-        let _ = self.command().args(["host", "stop", "--force"]).output();
+        daemon::stop_daemon(&self.paths);
     }
 }
 

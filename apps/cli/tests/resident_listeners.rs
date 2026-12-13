@@ -20,6 +20,24 @@ mod frontend;
 #[path = "resident_listeners/source_build.rs"]
 mod source_build;
 
+#[test]
+fn dropping_a_fixture_stops_its_daemon_even_if_the_executable_is_gone() {
+    let mut fixture = CliFixture::new("http://127.0.0.1:9");
+    fixture.assert_success(&["host", "start"]);
+    let owner = rsi_service_host::ServiceHostPaths::from_host_paths(&fixture.paths)
+        .unwrap()
+        .read_lifecycle_identity()
+        .unwrap()
+        .unwrap();
+    assert!(owner.is_current().unwrap());
+    fixture.binary = fixture.temporary.path().join("removed-binary");
+    drop(fixture);
+    if owner.is_current().unwrap() {
+        owner.force_stop().unwrap();
+        panic!("fixture left the daemon running");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watch_clients_share_existing_host_and_last_exit_stops_observation() {
     use std::time::Duration;
@@ -615,15 +633,7 @@ async fn leased_listener_capacity_preserves_status_and_stop_commands() {
     use rsi_web_control::{Command as WebCommand, Reply};
     let fixture = CliFixture::new("http://127.0.0.1:9");
     fixture.assert_success(&["host", "start"]);
-    let paths = rsi_host::HostPaths::new(
-        fixture.temporary.path().join("config/rsiversi"),
-        fixture.temporary.path().join("data/rsiversi"),
-        fixture.temporary.path().join("state/rsiversi"),
-        fixture.temporary.path().join("cache/rsiversi"),
-        fixture.temporary.path().join("tmp"),
-    )
-    .unwrap();
-    let owner = rsi_service_host::ServiceHostPaths::from_host_paths(&paths)
+    let owner = rsi_service_host::ServiceHostPaths::from_host_paths(&fixture.paths)
         .unwrap()
         .read_metadata()
         .unwrap()
@@ -664,17 +674,21 @@ async fn leased_listener_capacity_preserves_status_and_stop_commands() {
     drop(leases);
     let mut watchers = Vec::new();
     for _ in 0..16 {
-        watchers.push(rsi::acquire_configuration_watch(&paths).await.unwrap());
+        watchers.push(
+            rsi::acquire_configuration_watch(&fixture.paths)
+                .await
+                .unwrap(),
+        );
     }
     assert!(
-        rsi::acquire_configuration_watch(&paths)
+        rsi::acquire_configuration_watch(&fixture.paths)
             .await
             .unwrap_err()
             .to_string()
             .contains("lease capacity")
     );
     assert_eq!(
-        serde_json::to_value(rsi::reload_service_host(&paths).await.unwrap()).unwrap()["status"],
+        serde_json::to_value(rsi::reload_service_host(&fixture.paths).await.unwrap()).unwrap()["status"],
         "reloaded"
     );
     drop(watchers);

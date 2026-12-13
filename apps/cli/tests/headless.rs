@@ -2,6 +2,9 @@
 
 #[path = "headless/child.rs"]
 mod child;
+#[cfg(target_os = "linux")]
+#[path = "support/daemon.rs"]
+mod daemon;
 use child::CommandOutput as _;
 
 use child::ObservedChild;
@@ -266,18 +269,10 @@ impl Fixture {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Fixture {
     fn drop(&mut self) {
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            if !self.paths.state().join("session-host/owner.json").exists() {
-                return;
-            }
-            let _ = binary_command(env!("CARGO_BIN_EXE_rsi"), self)
-                .args(["host", "stop", "--force"])
-                .as_std_mut()
-                .output();
-        }
+        daemon::stop_daemon(&self.paths);
     }
 }
 

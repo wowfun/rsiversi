@@ -1,4 +1,6 @@
 #![cfg(any(target_os = "linux", windows))]
+#[path = "support/daemon.rs"]
+mod daemon;
 mod support;
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -122,7 +124,7 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = self.command().args(["host", "stop", "--force"]).output();
+        daemon::stop_daemon(&self.paths);
     }
 }
 fn hash(path: &Path) -> String {

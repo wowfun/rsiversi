@@ -75,7 +75,10 @@ must contain its paired `rsi`, `assets/` and receipt. Missing inputs fail explic
 these tests never fall back to an ordinary Cargo executable and arbitrary assets.
 
 Headless process tests synchronize the phase they exercise before sending a
-signal. Preset CLI tests stop any Host they start before removing its home.
+signal. CLI tests stop any Host they start before removing its isolated home.
+Cleanup of a detached test daemon uses its recorded lifecycle identity directly
+so an unavailable test executable cannot strand it. Explicit CLI stop cases
+continue to exercise the launcher.
 Windows ACP integration exercises the built native binary with isolated
 XDG paths and a loopback model fixture, including model/effort selection, cold
 resume and stdio EOF. Linux MCP fixtures remain Linux-only. Tests of unavailable
