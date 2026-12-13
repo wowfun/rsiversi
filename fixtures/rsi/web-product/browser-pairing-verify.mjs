@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import jsQR from 'jsqr';
-import {chromium} from 'playwright';
+import {chromium, firefox} from 'playwright';
 import {paired, closePaired} from './paired-env.mjs';
 import {startService} from './service.mjs';
 import {connectWithLocalLaunch, launchBrowserOptions, protocols, readCallerIdentity, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
@@ -10,7 +10,8 @@ import {connectWithLocalLaunch, launchBrowserOptions, protocols, readCallerIdent
 const report = process.env.RSI_WEB_REPORT;
 const route = '/api/v2/browser-pairing';
 const results = [];
-const browser = await chromium.launch(launchBrowserOptions());
+const engine = process.env.RSI_WEB_BROWSER === 'firefox' ? firefox : chromium;
+const browser = await engine.launch(launchBrowserOptions());
 
 async function remotePanel(page) {
   if (!await page.locator('[data-action="open-settings"]:visible').count()) {
@@ -74,6 +75,20 @@ async function exercise(locale, width, height, colorScheme) {
   }
   try {
     const [owner, first, second] = await Promise.all([open(), open(), open()]);
+    let observation;
+    let subscribed = 0;
+    let closed = 0;
+    let statusReads = 0;
+    owner.on('websocket', socket => socket.on('framesent', ({payload}) => {
+      if (typeof payload !== 'string') return;
+      const header = payload.split('\n', 1)[0];
+      if (header.endsWith('/browser-pairing/observe/1/stream')) {
+        observation = header.split(':', 2)[1];
+        subscribed++;
+      }
+      if (header.endsWith('/browser-pairing/status/1/read')) statusReads++;
+      if (header === '07:' + observation) closed++;
+    }));
     await owner.addInitScript(() => {
       Object.defineProperty(navigator, 'clipboard', {value:{
         async writeText(text) { window.copiedAddress = text; },
@@ -179,7 +194,7 @@ async function exercise(locale, width, height, colorScheme) {
     assert(await accepted.evaluate(() => !document.cookie && !location.hash));
     const identity = await readCallerIdentity(accepted);
     assert(identity.deviceId && identity.deviceId !== ownerId);
-    const denied = await rsiApi(accepted, protocols.device, 'browser-pairing', 'status', 1, 'read', {devices:true});
+    const denied = await rsiApi(accepted, protocols.device, 'browser-pairing', 'invite', 1, 'mutation', {listener:1, label:'Guest'});
     assert.equal(denied.status, 401);
     const limits = await rsiApi(accepted, protocols.session, 'session', 'chat-import-limits', 1, 'read', null);
     assert.equal(limits.status, 200);
@@ -214,12 +229,31 @@ async function exercise(locale, width, height, colorScheme) {
     assert((await readCallerIdentity(accepted)).deviceId === identity.deviceId);
 
     const record = panel.getByRole('listitem').filter({hasText:'Office laptop'});
+    await record.locator('[data-connected="true"]').waitFor();
+    await record.screenshot({path:join(dir,'device.png'), mask:[record.locator('small').last()]});
+    assert(await panel.locator('button:visible').evaluateAll(buttons => buttons.every(b =>
+      b.getBoundingClientRect().height >= 44 && b.getBoundingClientRect().width >= 44)));
     await record.getByRole('button').click();
     const cancel = record.getByRole('button', {name:/^(Cancel|取消)$/});
     assert(await cancel.evaluate(el => document.activeElement === el));
+    const online = record.locator('[data-connected="true"]');
+    await online.waitFor();
+    assert.match(await online.innerText(), engine === firefox ? /Firefox \d+/ : /Chrome \d+/);
+    const another = await accepted.context().newPage();
+    await another.goto(service.origin);
+    await waitForWorkbench(another);
+    await accepted.goto('about:blank');
+    assert(await online.isVisible());
+    await another.close();
+    await record.locator('[data-connected="false"]').waitFor();
+    assert(await cancel.evaluate(el => document.activeElement === el));
+    await accepted.goto(service.origin);
+    await waitForWorkbench(accepted);
+    await online.waitFor();
+    assert(await cancel.evaluate(el => document.activeElement === el));
     await cancel.click();
     await record.getByRole('button').click();
-    await owner.screenshot({path:join(dir,'revoke.png'), mask:[record.locator('small')]});
+    await owner.screenshot({path:join(dir,'revoke.png'), mask:[record.locator('small').last()]});
     await record.getByRole('button', {name:/^(Revoke access|确认撤销)$/}).click();
     await record.waitFor({state:'detached'});
     assert(await local.isVisible());
@@ -227,7 +261,10 @@ async function exercise(locale, width, height, colorScheme) {
     await accepted.reload();
     await accepted.locator('#pair-form').waitFor();
     assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-    results.push({locale, width, height, colorScheme, browser:browser.version(), rejectedRequests:invalid,
+    await owner.keyboard.press('Escape');
+    await panel.waitFor({state:'detached'});
+    assert.deepEqual({subscribed, closed, statusReads}, {subscribed:1, closed:1, statusReads:0});
+    results.push({locale, width, height, colorScheme, subscribed, closed, statusReads, overlappingTabs:true, revokeFocusRetained:true, engine:engine.name(), browser:browser.version(), rejectedRequests:invalid,
       attempts:5, cancellation:true, qrDecoded:true, originOnlyCopies:2, explicitClaims:claims.length, approvals:1,
       pendingFocusRetained:true, guestManagement:denied.status, guestImport:attempted.status, reloaded:true, revoked:true});
   } finally {

@@ -22,6 +22,7 @@ pub use upstream::{
     application_body_bytes, application_body_empty, application_body_stream,
 };
 mod bounded_io;
+mod browser_description;
 mod browser_stream;
 #[cfg(any(unix, windows))]
 mod local;

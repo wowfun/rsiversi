@@ -57,6 +57,7 @@ pub(crate) struct PendingMux {
     upgrade: OnUpgrade,
     caller: Caller,
     browser_owner: DeviceId,
+    guest: Option<(DeviceId, rsi_api_device_api::BrowserDescription)>,
     scratch: rsi_api_protocol::ByteReservation,
     delivery: Option<Arc<Delivery>>,
 }
@@ -104,38 +105,53 @@ pub(crate) async fn prepare_h1(
     ] {
         one(headers, name)?;
     }
-    let protocol = one(headers, "sec-websocket-protocol")?
-        .ok_or(ApiError::Unauthorized)?
-        .to_owned();
-    let preface = MuxPreface::parse(&protocol)?;
     let mut response =
         tokio_tungstenite::tungstenite::handshake::server::create_response_with_body(
             &request,
             || full(Bytes::new()),
         )
         .map_err(|_| ApiError::Invalid("invalid mux handshake".into()))?;
-    response.headers_mut().insert(
-        "sec-websocket-protocol",
-        protocol.parse().map_err(|_| ApiError::Unauthorized)?,
-    );
+    let (pending, protocol) = prepare_mux(state, &mut request, delivery).await?;
+    response
+        .headers_mut()
+        .insert("sec-websocket-protocol", protocol);
+    Ok((response, pending))
+}
+
+async fn prepare_mux(
+    state: &State,
+    request: &mut Request<Incoming>,
+    delivery: &Delivery,
+) -> Result<(PendingMux, http::HeaderValue)> {
+    let headers = request.headers();
+    let protocol = one(headers, "sec-websocket-protocol")?.ok_or(ApiError::Unauthorized)?;
+    let preface = MuxPreface::parse(protocol)?;
     let caller = state
         .access
-        .authenticate_mux_socket(request.headers(), &preface.device)?;
+        .authenticate_mux_socket(headers, &preface.device)?;
     if preface.epoch != state.epoch {
         return Err(ApiError::ShuttingDown);
     }
     let browser_owner = state.browser_principal().await?;
+    let guest = (state.pairing.is_some() && preface.device != browser_owner).then(|| {
+        (
+            preface.device,
+            crate::browser_description::describe(headers),
+        )
+    });
+    let protocol = headers[http::header::SEC_WEBSOCKET_PROTOCOL].clone();
     let scratch = state.socket_scratch.reserve(MUX_SCRATCH_BYTES)?;
     delivery.admit(ApiAdmission::new(Arc::new(())));
     Ok((
-        response,
         PendingMux {
-            upgrade: hyper::upgrade::on(&mut request),
+            upgrade: hyper::upgrade::on(request),
             caller,
             browser_owner,
+            guest,
             scratch,
             delivery: None,
         },
+        protocol,
     ))
 }
 
@@ -157,28 +173,8 @@ pub(crate) async fn prepare_h2(
         return Err(ApiError::Unauthorized);
     }
     check_forbidden_headers(request.headers())?;
-    let protocol = one(request.headers(), "sec-websocket-protocol")?
-        .ok_or(ApiError::Unauthorized)?
-        .to_owned();
-    let preface = MuxPreface::parse(&protocol)?;
-    let caller = state
-        .access
-        .authenticate_mux_socket(request.headers(), &preface.device)?;
-    if preface.epoch != state.epoch {
-        return Err(ApiError::ShuttingDown);
-    }
-    let browser_owner = state.browser_principal().await?;
-    let scratch = state.socket_scratch.reserve(MUX_SCRATCH_BYTES)?;
-    delivery.admit(ApiAdmission::new(Arc::new(())));
-    let header_value: http::HeaderValue = protocol.parse().map_err(|_| ApiError::Unauthorized)?;
-    let upgrade = hyper::upgrade::on(&mut request);
-    let pending = PendingMux {
-        upgrade,
-        caller,
-        browser_owner,
-        scratch,
-        delivery: Some(delivery),
-    };
+    let (mut pending, header_value) = prepare_mux(state, &mut request, &delivery).await?;
+    pending.delivery = Some(delivery);
     let owner = state.clone();
     drop(state.execution.spawn(async move {
         pending.run(owner, stop).await;
@@ -270,6 +266,7 @@ impl PendingMux {
             upgrade,
             caller,
             browser_owner,
+            guest,
             scratch,
             delivery,
         } = self;
@@ -289,6 +286,11 @@ impl PendingMux {
         let socket =
             WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config))
                 .await;
+        let _presence = state
+            .pairing
+            .as_ref()
+            .zip(guest.as_ref())
+            .map(|(endpoint, (id, description))| endpoint.connect(id, *description));
         let (sink, mut source) = socket.split();
         let session_stop = stop.child_token();
         let (control_tx, control_rx) = mpsc::channel::<OutFrame>(32);
@@ -625,12 +627,11 @@ impl MuxSession {
             .get(&mux_id)
             .map(|s| (s.available.clone(), s.credits.clone()));
         if let Some((available, notify)) = stream {
-            let updated =
-                available.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                    current
-                        .checked_add(header.credits)
-                        .filter(|&next| next <= MUX_MAX_STREAM_CREDITS)
-                });
+            let updated = available.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                current
+                    .checked_add(header.credits)
+                    .filter(|&next| next <= MUX_MAX_STREAM_CREDITS)
+            });
             if updated.is_err() {
                 return Err(ApiError::Invalid("stream credit window overflow".into()));
             }

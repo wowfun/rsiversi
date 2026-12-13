@@ -391,3 +391,12 @@ resource work. Dropping the guard or retiring the application also releases
 its retained resources. The transport
 does not choose that principal or upgrade it to local authority. Browser cookies
 and expected-device checks still apply to every incoming browser request.
+
+Both HTTP/1.1 and HTTP/2 browser mux adapters publish [presence](../device-api/README.md#owner-approved-browsers)
+only after authentication and a successful upgrade at a pairing-enabled
+listener. The original credential identifies the connection before any shared
+principal substitution. Read a coarse, optional description from the bounded
+User-Agent header once per connection. Unrecognized or reduced headers never
+prevent access. Only named browser and platform families, a numeric major
+version and device class cross into the directory. Drop the connection lease
+on every mux exit, including cancellation and revocation.

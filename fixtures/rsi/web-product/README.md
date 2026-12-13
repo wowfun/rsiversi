@@ -167,3 +167,8 @@ With the same explicit live settings as the other product probes,
 `chat-import-verify.mjs --live` also submits one prompt about the synthetic
 history after restart. It checks a marker known only from the archived
 answer and a durable native model settlement. It uses no real user archive.
+
+The pairing probe uses simultaneous tabs under one paired credential. It
+checks presence until the last socket closes and after reconnection, checks
+that status changes preserve the owner's confirmation focus and counts
+pairing calls separately from the anonymous claimant's HTTP exchanges.

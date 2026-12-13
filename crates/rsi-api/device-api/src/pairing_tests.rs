@@ -54,7 +54,7 @@ fn invite(endpoint: &PairingEndpoint) -> (u64, String) {
     })
     .unwrap();
     let offer = hub
-        .snapshot(false)
+        .snapshot()
         .unwrap()
         .listeners
         .pop()
@@ -87,7 +87,7 @@ async fn only_the_active_owner_credential_can_manage_devices() {
     ));
     let caller = device(owner.clone());
     hub.authorize(&caller).unwrap();
-    assert!(hub.snapshot(true).unwrap().devices.unwrap().is_empty());
+    assert!(hub.snapshot().unwrap().devices.is_empty());
     assert!(matches!(
         hub.revoke(Revoke { id: owner }).await,
         Err(ApiError::Unauthorized)
@@ -147,7 +147,7 @@ async fn simultaneous_applicants_and_decisions_issue_one_cookie_only_to_the_winn
     left.unwrap();
     right.unwrap();
     assert_eq!(devices.0.load(Ordering::Relaxed), 1);
-    let receipt = serde_json::to_string(&hub.snapshot(true).unwrap()).unwrap();
+    let receipt = serde_json::to_string(&hub.snapshot().unwrap()).unwrap();
     assert!(!receipt.contains(winner) && !receipt.contains(&"c".repeat(64)));
     assert!(matches!(
         endpoint.exchange("status", loser, None).unwrap(),
@@ -193,7 +193,7 @@ async fn inviting_the_next_browser_preserves_only_live_approved_deliveries() {
     .unwrap();
     let (_, next) = invite(&endpoint);
     // This registry snapshot predates the approval, as when listing overlaps it.
-    assert!(hub.snapshot(true).unwrap().devices.unwrap().is_empty());
+    assert!(hub.snapshot().unwrap().devices.is_empty());
     assert!(matches!(
         endpoint.exchange("status", SECRET_A, None).unwrap(),
         PairingReply::Completed { .. }
@@ -295,6 +295,55 @@ async fn wrong_attempts_expiry_and_cancellation_never_register_or_extend_an_invi
         PairingReply::Cancelled
     ));
     drop(endpoint);
-    assert!(hub.snapshot(false).unwrap().listeners.is_empty());
+    assert!(hub.snapshot().unwrap().listeners.is_empty());
     assert_eq!(devices.0.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn overlapping_tabs_keep_one_presence_until_the_last_socket_drops() {
+    let (_, endpoint) = open();
+    let hub = &endpoint.service;
+    let mut changes = hub.changes.subscribe();
+    let id = DeviceId::from_bytes([2; 16]);
+    assert!(hub.state().connected.is_empty());
+    let first = endpoint.connect(
+        &id,
+        BrowserDescription {
+            name: Some("Firefox"),
+            major: Some(130),
+            platform: Some("Linux"),
+            form_factor: Some("desktop"),
+        },
+    );
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    let second = endpoint.connect(&id, BrowserDescription::default());
+    drop(first);
+    assert!(!changes.has_changed().unwrap());
+    let presence = hub.state().connected[&id].presence;
+    assert!(presence.secure && presence.since_ms > 0);
+    assert_eq!(presence.description.name, Some("Firefox"));
+    drop(second);
+    assert!(changes.has_changed().unwrap());
+    assert!(hub.state().connected.is_empty());
+}
+
+#[test]
+fn guest_reads_do_not_wake_the_owner_and_deadlines_belong_to_open_invitations() {
+    let (_, endpoint) = open();
+    let hub = &endpoint.service;
+    let (_, code) = invite(&endpoint);
+    let expires = hub.snapshot().unwrap().expires.unwrap();
+    let mut changes = hub.changes.subscribe();
+    endpoint.exchange("claim", SECRET_A, Some(&code)).unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.borrow_and_update();
+    for _ in 0..3 {
+        endpoint.exchange("status", SECRET_A, None).unwrap();
+    }
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(hub.snapshot().unwrap().expires.unwrap(), expires);
+    endpoint.exchange("cancel", SECRET_A, None).unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert!(hub.snapshot().unwrap().expires.is_none());
 }

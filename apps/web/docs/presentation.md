@@ -1430,3 +1430,12 @@ duplicate behavior before submission. Expose progress, skipped conversations
 and completion or failure to assistive technology. Support stopping between
 Sessions. Already saved Sessions remain available. Keep archive details out
 of errors and let the owner replace a selection or try again.
+
+## Browser presence
+
+Remote connection distinguishes active browser connections from registered
+devices with no connected browser. Display available browser, platform and
+connection details beside the user-assigned name. Keep the identifier suffix
+for disambiguation. Changes to connection details preserve focus, confirmation
+and the pairing dialog while an owner is making a decision. A browser
+description is a device hint and cannot grant access.

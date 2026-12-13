@@ -365,3 +365,12 @@ malformed or missing ones until the Host limit or end of index. Stop on lost
 authority, missing workspace, unknown outcome or incomplete enrollment. Do
 not retry an uncertain write. Stopping prevents the next submission and lets
 an in-flight write settle. Refresh recent Sessions once after the run.
+
+## Remote device settings
+
+While Remote connection is open, one authenticated [pairing observation](../../../crates/rsi-api/device-api/README.md#owner-approved-browsers)
+owns the live view. The browser advances the visible invitation countdown
+locally from the supplied remaining duration. Only the Host admits claims
+and decides expiry. Closing the section releases the subscription. A connection
+error requires refresh before management actions resume. Reopening or
+refreshing reads current state without replaying a write.

@@ -3474,6 +3474,7 @@ dependencies = [
 name = "rsi-api-device-api"
 version = "0.0.1"
 dependencies = [
+ "async-stream",
  "async-trait",
  "getrandom 0.3.4",
  "rsi-api-contract-build",
@@ -3483,6 +3484,7 @@ dependencies = [
  "serde",
  "serde_json",
  "subtle",
+ "tokio",
 ]
 
 [[package]]

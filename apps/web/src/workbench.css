@@ -3322,8 +3322,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-remote > .rsi-remote-row .rsi-btn-ghost {
   display: grid;
   place-items: center;
-  min-width: 32px;
-  min-height: 32px;
+  min-width: 44px;
   margin-block: -4px;
   padding: 0;
 }
@@ -3373,7 +3372,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-remote-card :is(h4, p) { margin: 0; }
 .rsi-remote .rsi-remote-address button {
   flex: none;
-  min-height: 32px;
   font-size: 13px;
   background: transparent;
   border: var(--rsi-hairline-width) solid var(--rsi-border);
@@ -3382,7 +3380,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-remote fieldset > h4 { margin: 28px 0 12px; }
 .rsi-remote label { display: grid; gap: 6px; font-weight: 500; }
 .rsi-remote :is(.rsi-select, .rsi-input) { min-width: 0; width: 100%; font-weight: 400; }
-.rsi-remote .rsi-btn { min-height: 38px; }
+.rsi-remote .rsi-btn { min-height: 44px; }
 .rsi-remote .rsi-btn:hover:not(:disabled, .rsi-btn-danger, .rsi-btn-primary) { background: var(--rsi-hover-bg); }
 .rsi-remote-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .rsi-remote-row > :first-child { margin-inline-end: auto; }
@@ -3417,12 +3415,10 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-remote li p { margin: 4px 0 0 24px; font-size: 13px; line-height: 20px; }
 .rsi-remote li > div { flex: 1 1 120px; min-width: 0; }
-.rsi-remote small { display: block; font-family: var(--rsi-code-font); }
+.rsi-remote small { display: block; margin-top: 3px; font-size: 12px; line-height: 18px; }
+.rsi-remote [data-connected="true"] { color: var(--rsi-text); }
 @container (max-width: 420px) {
   .rsi-remote-address { flex-direction: column; gap: 8px; align-items: stretch; }
-}
-@media (pointer: coarse) {
-  .rsi-remote :is(.rsi-btn, .rsi-remote-address button) { min-height: 44px; }
 }
 .rsi-preset-intro { margin: 4px 0 24px; color: var(--rsi-text-muted); line-height: 22px; }
 .rsi-preset-roster { min-width: 0; max-width: 720px; padding: 0; margin: 0; border: 0; }

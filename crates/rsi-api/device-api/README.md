@@ -25,7 +25,7 @@ another device's credential.
 ## Owner-approved browsers
 
 When the deployment supplies its managed browser slot, device API v4 also
-publishes `browser-pairing/{status,invite,decide,revoke}/1`. Only Local or
+publishes `browser-pairing/{observe,invite,decide,revoke}/1`. Only Local or
 the current credential of that managed slot may manage pairing. Decisions
 check the original credential before looking up an invitation. Sharing the
 browser Session principal conveys no authority to approve or revoke.
@@ -56,3 +56,20 @@ Revocation remains effective even for previously approved exchanges.
 Expiry, cancellation and exhausted attempts release unclaimed authority.
 Invitation state is volatile and expires on access, without a polling task,
 click log, additional verifier store or persisted guest secret.
+
+Observation accepts JSON null. One owner subscription yields an initial snapshot
+then the latest visible state on invitation transitions, listener changes,
+expiry and first or last authenticated browser connection for a guest device.
+Writes acknowledge completion without returning another snapshot. A repeated
+guest status read does not wake the owner. Manual refresh resubscribes, also
+picking up out-of-band registry changes. Admission and credential retirement
+govern this read for its entire lifetime.
+
+The existing Device registry owns enrollment and revocation. Browser presence
+belongs to the active mux connection. The first connection for an identity
+supplies optional browser family and major version, platform, form factor,
+transport and the start time of continuous presence. Overlapping tabs share a
+single row. The last disconnection discards its display fields. Absence means
+no active browser connection, with no inference about other API transports.
+The directory omits the owner and exposes neither addresses of clients nor raw
+headers. No display field establishes identity, authorization or recognition.

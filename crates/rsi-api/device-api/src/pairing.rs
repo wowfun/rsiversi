@@ -1,16 +1,17 @@
 //! Single-use browser invitations. The listener owns the lifetime of its offer.
 use crate::{DeviceApi, Never, Revoke};
 use rsi_api_protocol::{
-    ApiError, ApiRegistrar, CallOrigin, DeviceAdministration, DeviceRecord, OperationAccess,
-    OperationClass, OperationEffect, OperationId, OperationSpec, RegisteredDevice, RequestEncoding,
-    Result, json_handler,
+    ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrar, ApiResponseCapacity,
+    CallOrigin, DeviceAdministration, DeviceId, DeviceRecord, OperationAccess, OperationClass,
+    OperationEffect, OperationId, OperationSpec, RegisteredDevice, RequestEncoding, Result,
+    RetainedBytes, json_handler,
 };
 use rsi_credentials_protocol::SecretValue;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use subtle::ConstantTimeEq as _;
 
@@ -36,6 +37,7 @@ pub struct BrowserPairing {
     devices: Arc<dyn DeviceAdministration>,
     slot: &'static str,
     state: Mutex<State>,
+    changes: tokio::sync::watch::Sender<()>,
 }
 
 impl std::fmt::Debug for BrowserPairing {
@@ -48,6 +50,61 @@ impl std::fmt::Debug for BrowserPairing {
 struct State {
     sequence: u64,
     listeners: BTreeMap<u64, Listener>,
+    connected: BTreeMap<DeviceId, ActiveBrowser>,
+}
+
+/// Optional, non-authoritative display facts from the authenticated browser transport.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct BrowserDescription {
+    /// Recognized browser family.
+    pub name: Option<&'static str>,
+    /// Major version belonging to that family.
+    pub major: Option<u16>,
+    /// Recognized operating system family.
+    pub platform: Option<&'static str>,
+    /// Coarse device class.
+    pub form_factor: Option<&'static str>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Presence {
+    #[serde(flatten)]
+    description: BrowserDescription,
+    since_ms: u128,
+    secure: bool,
+}
+
+struct ActiveBrowser {
+    tabs: usize,
+    presence: Presence,
+}
+
+#[derive(Serialize)]
+struct ListedDevice {
+    #[serde(flatten)]
+    record: DeviceRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browser: Option<Presence>,
+}
+
+/// One upgraded socket. The listener and authenticated identity outlive this lease.
+#[must_use]
+#[derive(Debug)]
+pub struct BrowserConnection<'a> {
+    service: &'a BrowserPairing,
+    id: &'a DeviceId,
+}
+
+impl Drop for BrowserConnection<'_> {
+    fn drop(&mut self) {
+        let mut state = self.service.state();
+        let active = state.connected.get_mut(self.id).expect("live connection");
+        active.tabs -= 1;
+        if active.tabs == 0 {
+            state.connected.remove(self.id);
+            self.service.changed();
+        }
+    }
 }
 
 struct Listener {
@@ -188,6 +245,7 @@ pub struct PairingEndpoint {
 impl Drop for PairingEndpoint {
     fn drop(&mut self) {
         self.service.state().listeners.remove(&self.id);
+        self.service.changed();
     }
 }
 
@@ -228,6 +286,34 @@ pub enum PairingReply {
 }
 
 impl PairingEndpoint {
+    /// Records a guest browser for the lifetime of its authenticated mux.
+    pub fn connect<'a>(
+        &'a self,
+        id: &'a DeviceId,
+        description: BrowserDescription,
+    ) -> BrowserConnection<'a> {
+        let service = self.service.as_ref();
+        let mut state = service.state();
+        if let Some(active) = state.connected.get_mut(id) {
+            active.tabs += 1;
+        } else {
+            let listener = &state.listeners[&self.id];
+            let presence = Presence {
+                description,
+                since_ms: SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis(),
+                secure: listener.origin.starts_with("https://"),
+            };
+            state
+                .connected
+                .insert(id.clone(), ActiveBrowser { tabs: 1, presence });
+            service.changed();
+        }
+        BrowserConnection { service, id }
+    }
+
     /// Processes one anonymous exchange on this listener. No incoming authority is persisted.
     pub fn exchange(&self, action: &str, key: &str, code: Option<&str>) -> Result<PairingReply> {
         if key.len() != 64
@@ -264,15 +350,21 @@ impl PairingEndpoint {
         let Some(offer) = &mut listener.invitation else {
             return Ok(PairingReply::Expired);
         };
-        offer.exchange(action, key)
+        let phase = std::mem::discriminant(&offer.phase);
+        let reply = offer.exchange(action, key)?;
+        if phase != std::mem::discriminant(&offer.phase) {
+            self.service.changed();
+        }
+        Ok(reply)
     }
 }
 
 #[derive(Serialize)]
 struct Snapshot {
     listeners: Vec<Surface>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    devices: Option<Vec<DeviceRecord>>,
+    devices: Vec<ListedDevice>,
+    #[serde(skip)]
+    expires: Option<Instant>,
 }
 #[derive(Serialize)]
 struct Surface {
@@ -299,12 +391,6 @@ enum Display {
     Expired,
     Exhausted,
     Revoked,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Status {
-    #[serde(default)]
-    devices: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -343,7 +429,12 @@ impl BrowserPairing {
             devices,
             slot,
             state: Mutex::default(),
+            changes: tokio::sync::watch::channel(()).0,
         })
+    }
+
+    fn changed(&self) {
+        let _ = self.changes.send(());
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -365,6 +456,7 @@ impl BrowserPairing {
                 previous: Vec::new(),
             },
         );
+        self.changed();
         PairingEndpoint {
             service: Arc::clone(self),
             id,
@@ -379,18 +471,24 @@ impl BrowserPairing {
         }
     }
 
-    fn snapshot(&self, devices: bool) -> Result<Snapshot> {
-        let devices = if devices {
-            let owner = self.devices.managed_device(self.slot)?;
-            let mut devices = self.devices.list()?;
-            devices.retain(|row| owner.as_ref().is_none_or(|device| device.id != row.id));
-            Some(devices)
-        } else {
-            None
-        };
+    fn snapshot(&self) -> Result<Snapshot> {
+        let owner = self.devices.managed_device(self.slot)?;
+        let records = self.devices.list()?;
+        let mut state = self.state();
+        let devices = records
+            .into_iter()
+            .filter(|row| owner.as_ref().is_none_or(|device| device.id != row.id))
+            .map(|record| ListedDevice {
+                browser: state
+                    .connected
+                    .get(&record.id)
+                    .map(|active| active.presence),
+                record,
+            })
+            .collect();
         let now = Instant::now();
-        let listeners = self
-            .state()
+        let mut expires = None;
+        let listeners = state
             .listeners
             .iter_mut()
             .map(|(&id, listener)| {
@@ -398,11 +496,23 @@ impl BrowserPairing {
                 Surface {
                     id,
                     origin: listener.origin.clone(),
-                    invitation: listener.invitation.as_mut().map(|offer| offer.view(now)),
+                    invitation: listener.invitation.as_mut().map(|offer| {
+                        let view = offer.view(now);
+                        if matches!(offer.phase, Phase::Waiting { .. } | Phase::Pending { .. }) {
+                            expires = Some(
+                                expires.map_or(offer.expires, |at: Instant| at.min(offer.expires)),
+                            );
+                        }
+                        view
+                    }),
                 }
             })
             .collect();
-        Ok(Snapshot { listeners, devices })
+        Ok(Snapshot {
+            listeners,
+            devices,
+            expires,
+        })
     }
 
     fn invite(&self, request: Invite) -> Result<()> {
@@ -471,6 +581,7 @@ impl BrowserPairing {
                     },
                 ) if !*approving && confirmation == seen => {
                     *approving = true;
+                    self.changed();
                     offer.label.clone()
                 }
                 _ => return Ok(()),
@@ -529,14 +640,20 @@ impl BrowserPairing {
     where
         I: serde::de::DeserializeOwned + Send + 'static,
         F: Fn(Arc<Self>, I) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Snapshot>> + Send + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
     {
         let service = self.clone();
         json_handler(move |context, request| {
+            let service = service.clone();
             let work = service
                 .authorize(&context.origin)
                 .map(|()| action(service.clone(), request));
-            async move { Ok(Ok::<_, Never>(work?.await?)) }
+            async move {
+                let result = work?.await;
+                service.changed();
+                result?;
+                Ok(Ok::<_, Never>(()))
+            }
         })
     }
 
@@ -545,56 +662,91 @@ impl BrowserPairing {
         registrar: &dyn ApiRegistrar,
         api: &mut DeviceApi,
     ) -> Result<()> {
+        use OperationClass::{Control, Subscription};
         use OperationEffect::{Mutation, Read};
         let handlers = [
             (
-                "status",
+                "observe",
+                Subscription,
                 Read,
-                self.handler(
-                    |service, query: Status| async move { service.snapshot(query.devices) },
-                ),
+                Arc::new(Observe(self.clone())) as Arc<dyn ApiHandler>,
             ),
             (
                 "invite",
+                Control,
                 Mutation,
-                self.handler(|service, request| async move {
-                    service.invite(request)?;
-                    service.snapshot(false)
-                }),
+                self.handler(|service, request| async move { service.invite(request) }),
             ),
             (
                 "decide",
+                Control,
                 Mutation,
-                self.handler(|service, request| async move {
-                    service.decide(request).await?;
-                    service.snapshot(true)
-                }),
+                self.handler(|service, request| async move { service.decide(request).await }),
             ),
             (
                 "revoke",
+                Control,
                 Mutation,
-                self.handler(|service, request| async move {
-                    service.revoke(request).await?;
-                    service.snapshot(true)
-                }),
+                self.handler(|service, request| async move { service.revoke(request).await }),
             ),
         ];
-        for (name, effect, handler) in handlers {
+        for (name, class, effect, handler) in handlers {
             api.0.push(registrar.register(
                 OperationSpec {
                     protocol: rsi_api_protocol::wire_contract!(),
                     id: OperationId::new("browser-pairing", name, 1)?,
                     access: OperationAccess::Credential,
-                    class: OperationClass::Control,
+                    class,
                     effect,
                     encoding: RequestEncoding::Json,
                     maximum_request_bytes: 1024,
-                    maximum_response_bytes: 128 * 1024,
+                    maximum_response_bytes: if class == Subscription {
+                        128 * 1024
+                    } else {
+                        16
+                    },
                 },
                 handler,
             )?);
         }
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct Observe(Arc<BrowserPairing>);
+
+#[async_trait::async_trait]
+impl ApiHandler for Observe {
+    async fn invoke(
+        &self,
+        context: ApiContext,
+        input: RetainedBytes,
+        output: ApiResponseCapacity,
+    ) -> Result<ApiOutput> {
+        self.0.authorize(&context.origin)?;
+        serde_json::from_slice::<()>(input.as_bytes())
+            .map_err(|_| ApiError::Invalid("expected null for pairing observation".into()))?;
+        let ApiResponseCapacity::Subscription { budget, maximum } = output else {
+            return Err(ApiError::Backend("expected pairing subscription".into()));
+        };
+        let service = self.0.clone();
+        let mut updates = service.changes.subscribe();
+        Ok(ApiOutput::Stream(Box::pin(async_stream::try_stream! {
+            loop {
+                updates.borrow_and_update();
+                let snapshot = service.snapshot()?;
+                let expires = snapshot.expires;
+                let json = budget.encode(&snapshot, maximum)?;
+                drop(snapshot);
+                yield ApiMessage { json, binary: None };
+                if let Some(at) = expires {
+                    let _ = tokio::time::timeout_at(at.into(), updates.changed()).await;
+                } else {
+                    let _ = updates.changed().await;
+                }
+            }
+        })))
     }
 }
 

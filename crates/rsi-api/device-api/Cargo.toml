@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+async-stream.workspace = true
 async-trait.workspace = true
 getrandom.workspace = true
 rsi-api-protocol = { path = "../protocol" }
@@ -15,6 +16,7 @@ rsi-meta = { path = "../../rsi-meta/core" }
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
 rsi-api = { path = "../core" }

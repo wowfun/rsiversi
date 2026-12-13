@@ -16,7 +16,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeSet, sync::Arc};
 
 mod pairing;
-pub use pairing::{BrowserPairing, BrowserPairingContract, PairingEndpoint, PairingReply};
+pub use pairing::{
+    BrowserConnection, BrowserDescription, BrowserPairing, BrowserPairingContract, PairingEndpoint,
+    PairingReply,
+};
 
 fn operation(name: &str) -> OperationSpec {
     OperationSpec {
