@@ -8,12 +8,14 @@ use rsi_lsp::{LanguageContract, Location, Operation, Output, Query, QueryResult}
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
 };
+use rsi_session_protocol::SessionSourceLease;
 use rsi_ui::{
     ActionContribution, ActionInput, ActionTarget, Contributions, Result, SurfaceContribution,
     SurfaceRenderer, TargetKind, UiAction, UiContract, UiElement, UiError, UiView,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Borrow,
     collections::VecDeque,
     path::PathBuf,
     sync::{Arc, Mutex, Weak},
@@ -210,119 +212,104 @@ async fn read(
     input: ActionInput,
     stop: CancellationToken,
 ) -> Result<UiView> {
+    let mut fields = input.fields;
     let action: Action = serde_json::from_value(input.value)
         .map_err(|_| UiError::Invalid("Invalid language action".into()))?;
     let controller = context
         .lookup_local::<rsi_client::SessionControllerContract>()
         .ok_or(UiError::Retired)?;
-    let source = Arc::new(
-        context
-            .lookup_local::<rsi_session_protocol::SessionSourceContract>()
-            .ok_or(UiError::Retired)?
-            .acquire()
-            .await
-            .map_err(error)?,
-    );
-    if source.header().session_id() != controller.session_id() {
-        return Err(UiError::Retired);
-    }
+    let source = context
+        .lookup_local::<rsi_session_protocol::SessionSourceContract>()
+        .ok_or(UiError::Retired)?;
     let service = context
         .lookup_local::<LanguageContract>()
         .ok_or(UiError::Retired)?;
-    let header = source.header();
-    let authority = protocol::LanguageWorkspace::new(
-        header.coordinates().clone(),
-        Some(source.execution().clone()),
-    )
-    .map_err(error)?
-    .retaining(source.clone());
-    let binding = Binding {
+    if !matches!(action, Action::Query { .. }) && !fields.is_empty() {
+        return Err(error("Unexpected language fields"));
+    }
+    let acquire = || async {
+        let lease = source.acquire().await.map_err(error)?;
+        if lease.header().session_id() != controller.session_id() || lease.fence().is_retiring() {
+            return Err(UiError::Retired);
+        }
+        Ok(lease)
+    };
+    let binding = |lease: &SessionSourceLease| Binding {
         session: controller.session_id().as_str().into(),
-        workspace: header.canonical_cwd().into(),
-        execution_generation: source.execution().binding().lease_generation(),
+        workspace: lease.header().canonical_cwd().into(),
+        execution_generation: lease.execution().binding().lease_generation(),
         provider: Arc::downgrade(&service),
     };
-    let work = async {
-        match action {
-            Action::Start => {
-                if !input.fields.is_empty() {
-                    return Err(error("Unexpected language fields"));
-                }
-                Ok(start())
+    let authority = |lease: &Arc<SessionSourceLease>| {
+        protocol::LanguageWorkspace::new(
+            lease.header().coordinates().clone(),
+            Some(lease.execution().clone()),
+        )
+        .map(|workspace| workspace.retaining(lease.clone()))
+        .map_err(error)
+    };
+    let query = match action {
+        Action::Start => return Ok(start()),
+        Action::Query { operation } => {
+            if fields.len() != 3 {
+                return Err(error("Language query requires file, line and column"));
             }
-            Action::Query { operation } => {
-                if input.fields.len() != 3 {
-                    return Err(error("Language query requires file, line and column"));
-                }
-                let field = |name: &str| {
-                    input
-                        .fields
-                        .get(name)
-                        .ok_or_else(|| error("Missing language input"))
-                };
-                let query = Query {
-                    operation,
-                    path: field("path")?.clone(),
-                    line: field("line")?.parse().map_err(|_| error("Invalid line"))?,
-                    column: field("column")?
-                        .parse()
-                        .map_err(|_| error("Invalid column"))?,
-                };
-                let output = service.query(authority, query.clone(), stop).await;
-                query_view(results, binding, output, query)
-            }
-            Action::Repeat { query } => {
-                if !input.fields.is_empty() {
-                    return Err(error("Unexpected language fields"));
-                }
-                let output = service.query(authority, query.clone(), stop).await;
-                query_view(results, binding, output, query)
-            }
-            Action::Page { result, offset } => {
-                if !input.fields.is_empty() || offset > 128 {
-                    return Err(error("Invalid language result cursor"));
-                }
-                let output = results
-                    .lock()
-                    .expect("language results")
-                    .get(&binding, &result)?;
-                if !matches!(&output.result, QueryResult::Locations{ locations } if offset < locations.len())
-                {
-                    return Err(error("Invalid language result cursor"));
-                }
-                Ok(result_view(&output, &result, offset))
-            }
-            Action::Open { location } => {
-                if !input.fields.is_empty() {
-                    return Err(error("Opening a location accepts no editable fields"));
-                }
-                protocol::relative(&location.path).map_err(error)?;
-                location.range.validate().map_err(error)?;
-                let source = service
-                    .current_file(authority, location.path.clone(), stop)
-                    .await
-                    .map_err(error)?;
-                current_view(&location, &source)
+            let mut field = |name: &str| {
+                fields
+                    .remove(name)
+                    .ok_or_else(|| error("Missing language input"))
+            };
+            Query {
+                operation,
+                path: field("path")?,
+                line: field("line")?.parse().map_err(|_| error("Invalid line"))?,
+                column: field("column")?
+                    .parse()
+                    .map_err(|_| error("Invalid column"))?,
             }
         }
-    };
-    tokio::select! { biased; () = source.fence().retired() => Err(UiError::Retired), result = work => result }
-}
-fn query_view(
-    results: &Mutex<Results>,
-    binding: Binding,
-    output: rsi_lsp::Result<Output>,
-    query: Query,
-) -> Result<UiView> {
-    match output {
-        Ok(output) => {
-            let output = Arc::new(output);
-            let key = results
+        Action::Repeat { query } => query,
+        Action::Page { result, offset } => {
+            let lease = acquire().await?;
+            let binding = binding(&lease);
+            let output = results
                 .lock()
                 .expect("language results")
-                .insert(binding, output.clone())?;
-            Ok(result_view(&output, &key, 0))
+                .get(&binding, &result)?;
+            if !matches!(&output.result, QueryResult::Locations { locations } if offset < locations.len())
+            {
+                return Err(error("Invalid language result cursor"));
+            }
+            return result_view(output, offset, |_| Ok(result));
         }
+        Action::Open { location } => {
+            location.range.validate().map_err(error)?;
+            let lease = Arc::new(acquire().await?);
+            let workspace = authority(&lease)?;
+            return tokio::select! {
+                biased;
+                () = lease.fence().retired() => Err(UiError::Retired),
+                source = service.current_file(workspace, location.path.clone(), stop) =>
+                    current_view(&location, &source.map_err(error)?),
+            };
+        }
+    };
+    let lease = Arc::new(acquire().await?);
+    let workspace = authority(&lease)?;
+    let output = tokio::select! {
+        biased;
+        () = lease.fence().retired() => return Err(UiError::Retired),
+        result = service.query(workspace, query.clone(), stop) => result,
+    };
+    match output {
+        Ok(output) => result_view(output, 0, |output| {
+            let owner = binding(&lease);
+            let output = Arc::new(output);
+            results
+                .lock()
+                .expect("language results")
+                .insert(owner, output)
+        }),
         Err(error) => Ok(view(vec![
             button("New language query", Action::Start),
             button("Repeat query", Action::Repeat { query }),
@@ -331,10 +318,19 @@ fn query_view(
     }
 }
 fn current_view(location: &Location, source: &str) -> Result<UiView> {
-    let offset = protocol::byte_offset(source, location.range.start).map_err(error)?;
-    let end = protocol::byte_offset(source, location.range.end).map_err(error)?;
-    if end < offset {
-        return Err(error("Invalid location range"));
+    let protocol::Range { start, end } = location.range;
+    let offset = protocol::byte_offset(source, start).map_err(error)?;
+    if end != start {
+        // The action already admitted an ordered range. Continue at the validated start.
+        let tail = protocol::Position {
+            line: end.line - start.line,
+            character: if start.line == end.line {
+                end.character - start.character
+            } else {
+                end.character
+            },
+        };
+        protocol::byte_offset(&source[offset..], tail).map_err(error)?;
     }
     let line_start = source[..offset].rfind('\n').map_or(0, |n| n + 1);
     let column = source[line_start..offset].chars().count() + 1;
@@ -342,9 +338,7 @@ fn current_view(location: &Location, source: &str) -> Result<UiView> {
     let end = source.floor_char_boundary((window_start + 12 * 1024).min(source.len()));
     Ok(view(vec![
         button("New language query", Action::Start),
-        text(
-            "Current file at the reported position. Later edits can make a language result stale.",
-        ),
+        text("Current source. Edits may have moved the match."),
         UiElement::Field {
             label: "Location".into(),
             value: format!(
@@ -354,19 +348,17 @@ fn current_view(location: &Location, source: &str) -> Result<UiView> {
                 column
             ),
         },
-        UiElement::Field {
-            label: "Selected bytes in current file".into(),
-            value: format!(
-                "{offset}..{}",
-                protocol::byte_offset(source, location.range.end).map_err(error)?
-            ),
-        },
         UiElement::Code {
             text: source[window_start..end].into(),
         },
     ]))
 }
-fn result_view(output: &Output, key: &str, offset: usize) -> UiView {
+fn result_view<T: Borrow<Output>>(
+    result: T,
+    offset: usize,
+    continuation: impl FnOnce(T) -> Result<String>,
+) -> Result<UiView> {
+    let output = result.borrow();
     let path = &output.query.path[..output
         .query
         .path
@@ -392,51 +384,85 @@ fn result_view(output: &Output, key: &str, offset: usize) -> UiView {
             text("No hover reported.")
         } else {
             UiElement::Code {
-                text: content.clone(),
+                text: hover_code(content).unwrap_or_else(|| content.clone()),
             }
         }),
         QueryResult::Locations { locations } => {
             if locations.is_empty() {
-                elements.push(text("No locations reported. A newly started server may still be indexing; Repeat query reads current files again."));
+                elements.push(text(
+                    "No locations reported. The server may still be indexing.",
+                ));
             }
-            let total = locations.len();
-            let mut shown = 0;
-            let mut bytes = 0;
-            for location in locations.iter().skip(offset).take(16) {
-                let action = button(
-                    format!(
-                        "Open {}:{} (UTF-16 column {})",
-                        location.path,
-                        location.range.start.line + 1,
-                        location.range.start.character + 1
-                    ),
-                    Action::Open {
-                        location: location.clone(),
-                    },
-                );
-                let length = serde_json::to_vec(&action)
-                    .expect("closed location button")
-                    .len();
-                if bytes + length > 80 * 1024 {
-                    break;
+            // Paths occur in both the label and action, with up to six JSON bytes per
+            // byte. Leave space for the query, controls and snapshot envelope.
+            let mut paths = 0;
+            let page = &locations[offset..];
+            let shown = page
+                .iter()
+                .take(16)
+                .take_while(|location| {
+                    paths += location.path.len();
+                    paths <= 6 * 1024
+                })
+                .count();
+            for group in page[..shown].chunk_by(|a, b| a.path == b.path) {
+                let shared = group.len() > 1;
+                if shared {
+                    elements.push(UiElement::Field {
+                        label: "File · line:column (UTF-16)".into(),
+                        value: group[0].path.clone(),
+                    });
                 }
-                bytes += length;
-                shown += 1;
-                elements.push(action);
+                for location in group {
+                    let line = location.range.start.line + 1;
+                    let column = location.range.start.character + 1;
+                    let label = if shared {
+                        format!("Open {line}:{column}")
+                    } else {
+                        format!("Open {}:{line} (UTF-16 column {column})", location.path)
+                    };
+                    elements.push(button(
+                        label,
+                        Action::Open {
+                            location: location.clone(),
+                        },
+                    ));
+                }
             }
-            if offset + shown < total {
-                elements.push(text("More locations from this query are available. Repeat query reads current files again."));
+            if shown < page.len() {
                 elements.push(button(
                     "More locations",
                     Action::Page {
-                        result: key.into(),
+                        result: continuation(result)?,
                         offset: offset + shown,
                     },
                 ));
             }
         }
     }
-    view(elements)
+    Ok(view(elements))
+}
+
+// A plain-code view can omit Markdown fences only when all content is fenced.
+fn hover_code(content: &str) -> Option<String> {
+    let mut rest = content.trim();
+    let mut out = String::new();
+    while !rest.is_empty() {
+        let (language, body) = rest.strip_prefix("```")?.split_once('\n')?;
+        if language.contains('`') {
+            return None;
+        }
+        let (code, after) = body.split_once("\n```")?;
+        if !after.is_empty() && !after.starts_with(['\r', '\n']) {
+            return None;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(code.trim_end_matches('\r'));
+        rest = after.trim_start();
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 #[cfg(test)]
@@ -481,9 +507,17 @@ mod tests {
         let key = results.insert(binding.clone(), output(0)).unwrap();
         results.insert(binding.clone(), output(100)).unwrap();
         let original = results.get(&binding, &key).unwrap();
-        let second = result_view(&original, &key, 16);
+        let second = result_view(original.as_ref(), 16, |_| {
+            panic!("last page has no continuation")
+        })
+        .unwrap();
         second.validate().unwrap();
-        assert!(second.elements.iter().any(|e| matches!(e, UiElement::Button{label,..} if label == "Open src/main.rs:17 (UTF-16 column 1)")));
+        assert!(
+            second
+                .elements
+                .iter()
+                .any(|e| matches!(e, UiElement::Button{label,..} if label == "Open 17:1"))
+        );
         assert!(
             !second
                 .elements
@@ -539,6 +573,14 @@ mod tests {
         let view = current_view(&location, source).unwrap();
         view.validate().unwrap();
         assert!(view.elements.iter().any(|e|matches!(e,UiElement::Field{label,value}if label=="Location"&&value=="src/main.rs:1:18")));
+        let mut across = location.clone();
+        across.range.end = rsi_lsp::Position {
+            line: 1,
+            character: 1,
+        };
+        assert!(current_view(&across, "let emoji = \"😀\"; Bird\r\n😀\n").is_err());
+        across.range.end.character = 2;
+        assert!(current_view(&across, "let emoji = \"😀\"; Bird\r\n😀\n").is_ok());
         let invalid = Location {
             path: location.path,
             range: rsi_lsp::Range {
@@ -553,6 +595,128 @@ mod tests {
             },
         };
         assert!(current_view(&invalid, source).is_err());
+    }
+    fn location(path: String, line: u32) -> Location {
+        let start = rsi_lsp::Position { line, character: 0 };
+        Location {
+            path,
+            range: rsi_lsp::Range { start, end: start },
+        }
+    }
+
+    #[test]
+    fn self_contained_results_never_request_cache_space() {
+        for result in [
+            QueryResult::Hover {
+                text: "struct Bird;".into(),
+                range: None,
+            },
+            QueryResult::Locations { locations: vec![] },
+            QueryResult::Locations {
+                locations: vec![location("bird.rs".into(), 0)],
+            },
+        ] {
+            let output = Output {
+                query: Query {
+                    operation: Operation::Definition,
+                    path: "bird.rs".into(),
+                    line: 1,
+                    column: 1,
+                },
+                result,
+            };
+            let view = result_view(output, 0, |_| panic!("result fits on one page")).unwrap();
+            view.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn adjacent_matches_share_a_heading_and_keep_exact_actions() {
+        let locations = ["bird.rs", "bird.rs", "fish.rs", "bird.rs"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| location(path.into(), i as u32))
+            .collect::<Vec<_>>();
+        let output = Output {
+            query: Query {
+                operation: Operation::References,
+                path: "bird.rs".into(),
+                line: 1,
+                column: 1,
+            },
+            result: QueryResult::Locations {
+                locations: locations.clone(),
+            },
+        };
+        let view = result_view(output, 0, |_| panic!("one page")).unwrap();
+        assert_eq!(
+            view.elements
+                .iter()
+                .filter(|el| matches!(el, UiElement::Field{value,..} if value=="bird.rs"))
+                .count(),
+            1
+        );
+        let mut opened = Vec::new();
+        for element in view.elements {
+            if let UiElement::Button { value, .. } = element
+                && let Action::Open { location } = serde_json::from_value(value).unwrap()
+            {
+                opened.push(location);
+            }
+        }
+        assert_eq!(opened, locations);
+    }
+
+    #[test]
+    fn escaped_filenames_fit_the_full_model_on_every_page() {
+        let path = "\u{1}".repeat(4096);
+        let output = Output {
+            query: Query {
+                operation: Operation::References,
+                path: path.clone(),
+                line: 1,
+                column: 1,
+            },
+            result: QueryResult::Locations {
+                locations: (0..4).map(|line| location(path.clone(), line)).collect(),
+            },
+        };
+        let mut offset = 0;
+        loop {
+            let view = result_view(&output, offset, |_| Ok("cursor".into())).unwrap();
+            let next = view.elements.iter().find_map(|el| match el {
+                UiElement::Button { value, .. } if value["kind"] == "page" => {
+                    value["offset"].as_u64()
+                }
+                _ => None,
+            });
+            let shown = view
+                .elements
+                .iter()
+                .filter(|el| matches!(el,UiElement::Button {value,..} if value["kind"]=="open"))
+                .count();
+            assert!(shown > 0);
+            rsi_ui::UiModel::standard(view).unwrap();
+            offset += shown;
+            let Some(next) = next else { break };
+            assert_eq!(next, offset as u64);
+        }
+        assert_eq!(offset, 4);
+    }
+
+    #[test]
+    fn hover_removes_only_standalone_fences() {
+        assert_eq!(
+            hover_code("```rust\nstruct Bird;\n```\n\n```rust\nimpl Bird {}\n```").as_deref(),
+            Some("struct Bird;\n\nimpl Bird {}")
+        );
+        for literal in [
+            "plain",
+            "```rust\nunfinished",
+            "```rust\nfn f() {}\n```\nSee also bird.rs",
+        ] {
+            assert_eq!(hover_code(literal), None);
+        }
     }
     #[test]
     fn result_pages_and_long_unicode_source_stay_inside_shared_view_bounds() {
@@ -582,9 +746,10 @@ mod tests {
                 query,
                 result: QueryResult::Locations { locations },
             },
-            "1",
             0,
-        );
+            |_| Ok("1".into()),
+        )
+        .unwrap();
         view.validate().unwrap();
         assert_eq!(
             view.elements
