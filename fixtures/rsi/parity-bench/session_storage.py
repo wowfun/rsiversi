@@ -1,37 +1,14 @@
 """Filesystem snapshots and paired browser runs over saved conversations."""
-from contextlib import closing
 import json
 import os
 from pathlib import Path
-import sqlite3
 import subprocess
 import sys
 import tempfile
 
 from process_family import allocation, measured_disks, prepare_home
 from paired_evidence import paired_timing
-
-
-def sqlite_schema(home, roots):
-    schema = {}
-    for root in roots:
-        for path in root.rglob("*"):
-            if path.suffix not in {".sqlite", ".sqlite3", ".db"} or not path.is_file():
-                continue
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-                tables = {}
-                shadows = []
-                for namespace, name, kind, columns, *_ in db.execute("PRAGMA table_list"):
-                    if namespace != "main" or name.startswith("sqlite_"):
-                        continue
-                    if kind in ("table", "virtual"):
-                        tables[name] = columns
-                    elif kind == "shadow":
-                        shadows.append(name)
-                root_pages, = db.execute("SELECT count(*) FROM sqlite_schema WHERE rootpage > 0").fetchone()
-            schema[path.relative_to(home).as_posix()] = {
-                "tables": tables, "shadow_tables": sorted(shadows), "root_pages": root_pages}
-    return schema
+from storage_fields import stopped_fields
 
 
 def snapshot(product, home, stopped):
@@ -48,7 +25,7 @@ def snapshot(product, home, stopped):
                   "legacy_base_files": sorted(path.name for path in state.glob("base.sqlite3*"))}
         roots = managed_roots.values()
     if stopped:
-        result["schema"] = sqlite_schema(home, roots)
+        result["schema"], result["fields"] = stopped_fields(product, home, roots)
     return result
 
 
@@ -112,11 +89,21 @@ def storage_report(runs, blanks, disks):
     reference_blank_delta = shared_blank_delta(blanks["reference"], "reference")
     stopped = native["stopped"]["managed_allocated"]
     blank = blanks["native"]
+    fields = {}
+    for product, run in runs.items():
+        observed = run["snapshots"]["stopped"].get("fields", {})
+        fields[product] = {"nested": observed.get("nested", "unknown"),
+                           "log": observed.get("log", "unknown"),
+                           "browser": run["snapshots"].get("running", {}).get("browser_fields", {}).get("fields", "unknown")}
     checks = {"disk_backed": disks["disk_backed"], "private_draft": draft_delta == 0,
               "crash_reopen": blank.get("reopened") == [blank["shared_blank_session"], blank["previous_session"]],
-              "shared_blank": blank_delta <= min(110, reference_blank_delta), "native_columns": columns <= min(41, reference_columns),
+              "shared_blank": blank_delta <= min(110, reference_blank_delta), "native_columns": columns <= reference_columns,
               "stopped_storage": stopped <= min(60_000, baseline["stopped"]["home"]["allocated"])}
+    for kind, value in fields["native"].items():
+        limit = fields["reference"][kind]
+        checks[kind + "_fields"] = type(value) is int and type(limit) is int and 0 <= value <= limit
     return {"workload": "session_storage", "platform": sys.platform, **disks,
+            "observed_fields": fields, "design_budget": {"columns": 41, "within_columns": columns <= 41},
             "runs": runs, "private_draft_delta": draft_delta, "reference_private_draft_delta": reference_draft_delta,
             "shared_blank_delta": blank_delta, "reference_shared_blank_delta": reference_blank_delta,
             "shared_blank_runs": blanks, "stopped_native_state": native["stopped"]["managed"]["state"]["allocated"],

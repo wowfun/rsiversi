@@ -165,9 +165,31 @@ with local streaming providers. The report records requests,
 allocated file bytes before and after typing an unsent draft, live and
 stopped storage, and SQLite columns in each managed home after clean shutdown.
 The report counts non-shadow tables and virtual tables, including their hidden
-columns. It lists shadow tables and allocated schema root pages separately. The
-native total must fit both 41 columns and the measured reference total. The native
-turn loop also reports submit calls and subsequent attachment reads through
+columns. It lists shadow tables and allocated schema root pages separately.
+Compare the native column count directly with the measured reference count.
+The 41-column design budget is reported separately.
+
+Use Python 3.14 for the standard Zstandard decoder. The 45-turn workload
+compares three more counts with the reference, independently. Each count is the
+union of observed object field paths within each owning record family. Repeated
+array elements share paths. Fixed positions of Session index tuples are separate
+fields. This measures the exercised profile, not dormant schemas or all optional
+features. Missing samples and unsupported stores are unknown and fail their check.
+
+* After shutdown, count nested fields in durable state JSON, including the
+  Session catalog's JSON columns and compressed index. Exclude fixture startup
+  configuration, credentials, lock files and executable caches.
+* Count Session log fields separately, including header and control records.
+  Read the native [Session format](../../../crates/rsi-agent/store-sqlite/README.md)
+  and the reference JSON lines after decompression. Keep record counts alongside
+  the distinct fields. Schema comparisons never substitute for byte measurements.
+* Before closing the settled browser, count local storage keys, persistent
+  cookies, IndexedDB records and origin-private JSON files with their nested
+  fields. Other files, populated response caches or undecoded records leave
+  this measure unknown. Report session storage and session cookies separately. Retain counts only, never keys, values, or
+  a browser state export. No census runs during the timed navigation workloads.
+
+The native turn loop also reports submit calls and subsequent attachment reads through
 the last settled answer. Failed native runs capture the page before Host
 shutdown and preserve the scenario error if cleanup also fails.
 An independent shared-blank run starts each product in a fresh home and

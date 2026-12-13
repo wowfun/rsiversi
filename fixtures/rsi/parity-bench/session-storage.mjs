@@ -8,6 +8,7 @@ import { startService } from '../web-product/service.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import { connectWithLocalLaunch, launchBrowserOptions, protocols, readSessionHistory,
   registerWorkspace, rsiApi, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { measureBrowserFields } from './browser-storage.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 import { launchShell } from './shell-process.mjs';
@@ -119,6 +120,7 @@ async function nativeCorpus(page) {
     const switch_ms = measureSwitch ? await measureTrajectorySwitch(page, prompts.at(-1), product) : undefined;
     assert.equal(service.provider.requests.length, measureTiming ? seedRequests : prompts.length);
     sample(root, 'running');
+    if (!measureTiming) snapshots.running.browser_fields = await measureBrowserFields(page);
     if (captureScreenshots) await page.screenshot({ path: join(report, 'conversation.png') });
     await page.close();
     finished = true;
@@ -204,6 +206,7 @@ async function referenceCorpus(page) {
       if (measureSwitch) switch_ms = await measureTrajectorySwitch(page, prompts.at(-1), product);
       assert.equal(provider.requests.length, seedRequests, 'viewing saved history sent a model request');
       sample(home, 'running');
+      if (!measureTiming) snapshots.running.browser_fields = await measureBrowserFields(page);
       if (captureScreenshots) await page.screenshot({ path: join(report, 'conversation.png') });
       await page.close();
     } catch (error) {

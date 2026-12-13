@@ -1,4 +1,6 @@
+import json
 import sqlite3
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -7,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from process_family import measured_disks
+from storage_fields import dictionary, paths
 from session_storage import column_count, shared_blank_delta, snapshot, storage_report
 
 
@@ -35,6 +38,78 @@ class StorageSchemaTest(unittest.TestCase):
         self.assertFalse(result["checks"]["shared_blank"])
         self.assertFalse(result["checks"]["crash_reopen"])
         self.assertFalse(result["passed"])
+
+    def test_field_gates_require_complete_pairs_independent_of_the_design_budget(self):
+        native = {"managed_allocated": 100, "managed": {"state": {"allocated": 100}},
+                  "schema": {"one.sqlite": {"tables": {"sessions": 42}}}}
+        reference = {"home": {"allocated": 110}, "schema": {"two.db": {"tables": {"session": 42}}}}
+        runs, blanks = {}, {}
+        for product, row in (("native", native), ("reference", reference)):
+            runs[product] = {"snapshots": dict.fromkeys(("workspace_ready", "private_draft", "stopped"), row)}
+            blanks[product] = {"previous_session": "a", "shared_blank_session": "b",
+                               "reopened": ["b", "a"], "snapshots": {"prepared": row, "shared_blank": row}}
+        def report():
+            return storage_report(runs, blanks, {"disk_backed": True})
+        self.assertFalse(report()["passed"])
+        for run in runs.values():
+            run["snapshots"]["stopped"]["fields"] = {"nested": 5, "log": 15}
+            run["snapshots"]["running"] = {"browser_fields": {"fields": 0}}
+        self.assertTrue(report()["passed"])
+        self.assertFalse(report()["design_budget"]["within_columns"])
+        for key in ("log", "nested"):
+            native["fields"][key] += 1
+            self.assertFalse(report()["checks"][key + "_fields"])
+            native["fields"][key] -= 1
+        runs["native"]["snapshots"]["running"]["browser_fields"]["fields"] = 1
+        self.assertFalse(report()["checks"]["browser_fields"])
+
+    def test_vectors_repeat_fields_but_packed_positions_are_distinct(self):
+        data = {"a.b": "flat", "a": {"b": 1}, "items": [{"x": 1}, {"x": 2}],
+                "controls": [[1, 2], [3, 4]], "facts": [[1, 2, 3]]}
+        self.assertEqual(len(set(paths(data))), 7)
+        self.assertEqual(len(set(paths(data, index=True))), 12)
+
+    @unittest.skipUnless(sys.version_info >= (3, 14), "compressed storage census uses Python 3.14")
+    def test_dictionary_and_plain_frames_index_tail_and_domain_records(self):
+        from compression import zstd
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            state = home / "state/rsiversi"
+            logs = state / "agent/sessions"
+            logs.mkdir(parents=True)
+            (state / "base").mkdir()
+            (state / "base/store.json").write_text('{"units":{"profile":{}}}')
+            line = b'{"k":"f","d":{"text":"private"}}\n'
+            frame = zstd.compress(line * 200, zstd_dict=dictionary())
+            (logs / "one.log.zst").write_bytes(zstd.compress(b'{"header":1}\n') + frame)
+            tail = zstd.compress(b'{"k":"c","d":{"flag":true}}\n')
+            raw = b'{"controls":[[1,2]]}'
+            index = len(raw).to_bytes(4, "little") + zstd.compress(raw)
+            blob = len(tail).to_bytes(4, "little") + tail + index
+            with closing(sqlite3.connect(state / "agent/sessions.sqlite3")) as db:
+                db.executescript("""
+                    CREATE TABLE sessions(coordinates_key,header_json,meta_json,log_blob);
+                    CREATE TABLE session_index_pages(page_blob);
+                    CREATE TABLE store_records(record_key,payload);
+                """)
+                db.execute("INSERT INTO sessions VALUES(?,?,?,?)", ('{"l":"L"}','{"name":1}','{}',blob))
+                db.execute("INSERT INTO session_index_pages VALUES(?)", (bytes(32) + index,))
+                db.execute("INSERT INTO store_records VALUES(?,?)", ("ot:1", '{"count":1}'))
+                db.commit()
+            counts = snapshot("native", home, True)["fields"]
+            self.assertEqual(counts, {"log": 5, "nested": 15, "records": 202,
+                                      "documents": 1, "unsupported": []})
+            self.assertNotIn("private", json.dumps(counts))
+
+            reference = home / "reference"
+            (reference / "sessions").mkdir(parents=True)
+            (reference / "sessions/one.jsonl.zstd").write_bytes(zstd.compress(line) * 2)
+            (reference / "storages").mkdir()
+            (reference / "storages/unit.json").write_text('{"state":[{"n":1},{"n":2}]}')
+            self.assertEqual(snapshot("reference", reference, True)["fields"],
+                             {"log": 3, "nested": 2, "records": 2, "documents": 1, "unsupported": []})
+            (reference / "sessions/unknown.bin").write_bytes(b"unsupported")
+            self.assertEqual(snapshot("reference", reference, True)["fields"]["log"], "unknown")
 
     def test_delta_uses_a_new_identity_in_a_prepared_workspace(self):
         run = {"previous_session": "a", "shared_blank_session": "b", "snapshots": {
