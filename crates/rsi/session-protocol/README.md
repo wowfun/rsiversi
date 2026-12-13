@@ -11,8 +11,8 @@ Chat import takes one normalized conversation and the chosen workspace ID.
 The Host assigns a fresh Session ID for every successful request. The reply
 identifies the durable Session and whether it joined the requested workspace.
 A missing membership leaves it available through global navigation.
-The service advertises per-archive selection and per-conversation admission
-limits only to the Host owner. The [Store](../../rsi-agent/store-protocol/README.md)
+The service advertises per-archive selection, maximum title bytes, exchange count
+and encoded request bytes only to the Host owner. The [Store](../../rsi-agent/store-protocol/README.md)
 owns the atomic creation and chronology rules.
 
 The preset view reports the active Agent preset and its editable predecessor.

@@ -5,7 +5,7 @@ import jsQR from 'jsqr';
 import {chromium} from 'playwright';
 import {paired, closePaired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithLocalLaunch, launchBrowserOptions, protocols, readCallerIdentity, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithLocalLaunch, launchBrowserOptions, protocols, readCallerIdentity, registerWorkspace, rsiApi, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const route = '/api/v2/browser-pairing';
@@ -80,6 +80,7 @@ async function exercise(locale, width, height, colorScheme) {
       }});
     });
     await connectWithLocalLaunch(owner, service.launchUrl);
+    const target = await registerWorkspace(owner, service.workspace);
     const ownerId = (await readCallerIdentity(owner)).deviceId;
     const panel = await remotePanel(owner);
     const field = panel.locator('form input');
@@ -180,6 +181,14 @@ async function exercise(locale, width, height, colorScheme) {
     assert(identity.deviceId && identity.deviceId !== ownerId);
     const denied = await rsiApi(accepted, protocols.device, 'browser-pairing', 'status', 1, 'read', {devices:true});
     assert.equal(denied.status, 401);
+    const limits = await rsiApi(accepted, protocols.session, 'session', 'chat-import-limits', 1, 'read', null);
+    assert.equal(limits.status, 200);
+    assert.equal(limits.body, null);
+    const attempted = await rsiApi(accepted, protocols.session, 'session', 'import-chat', 1, 'mutation', {
+      workspace_id: target.id, created_at_ms: 1, title: null,
+      exchanges: [{asked_at_ms: 1, ended_at_ms: 2, question: 'Probe', reply: {kind: 'missing'}}],
+    });
+    assert.equal(attempted.status, 401);
     const access = await rsiApi(accepted, protocols.configuration, 'configuration', 'status', 1, 'read', {});
     assert.equal(access.status, 200);
     assert.equal(access.body.allowed, false);
@@ -220,7 +229,7 @@ async function exercise(locale, width, height, colorScheme) {
     assert(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     results.push({locale, width, height, colorScheme, browser:browser.version(), rejectedRequests:invalid,
       attempts:5, cancellation:true, qrDecoded:true, originOnlyCopies:2, explicitClaims:claims.length, approvals:1,
-      pendingFocusRetained:true, guestManagement:denied.status, reloaded:true, revoked:true});
+      pendingFocusRetained:true, guestManagement:denied.status, guestImport:attempted.status, reloaded:true, revoked:true});
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     await service.close();

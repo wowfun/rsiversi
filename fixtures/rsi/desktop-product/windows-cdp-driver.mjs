@@ -417,6 +417,17 @@ async function verifySession(page) {
     await page.locator('.rsi-workspace-picker button[type="submit"]').click();
     await page.locator('.rsi-workspace-picker').waitFor({ state: 'detached', timeout: 20000 });
 
+    if (opts.chatImport) {
+      await page.locator('[data-action="open-settings"]').click();
+      const row = page.locator('.rsi-chat-import');
+      await row.locator('input[type=file]').setInputFiles({
+        name: 'export.zip', mimeType: 'application/zip', buffer: Buffer.from(opts.chatImport, 'base64'),
+      });
+      await row.locator('[data-action="import-chat"]').click();
+      await page.locator('.rsi-session-item').filter({hasText: 'Desktop archive'}).waitFor();
+      await page.screenshot({path: join(reportDir, 'chat-import.png')});
+      await page.keyboard.press('Escape');
+    }
     await page.locator('[data-action="new-session"]').click();
     const selected = page.locator('.rsi-session-item.is-active[data-session-id]');
     await selected.waitFor();
@@ -622,6 +633,7 @@ async function verifySession(page) {
     }
     await reopenConversation();
     if (opts.tasks) await inspectReminder(true);
+    if (opts.chatImport) await page.locator('.rsi-session-item').filter({hasText: 'Desktop archive'}).waitFor();
     if (opts.typedResults) await inspectTool('restart');
     if (opts.workflows) await inspectWorkflow('restart');
     await page.screenshot({ path: join(reportDir, 'restarted.png') });

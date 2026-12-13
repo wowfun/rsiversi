@@ -43,3 +43,8 @@ Community Edition (Apache License 2.0). The local document viewer uses
 SheetJS for formatting, fflate (MIT), xmlchars (MIT), and saxes (ISC with inherited
 notices). The package includes their license
 texts in `preview-sheet-LICENSE.txt`. [saxes 6.0.0 license](https://github.com/lddubeau/saxes/blob/211fa0ebec9b628affc09219199639887174bfc3/LICENSE)
+
+## Chat import
+
+The chat import worker uses unzipit (MIT). Its license text ships in
+`chat-import-LICENSE.txt`.

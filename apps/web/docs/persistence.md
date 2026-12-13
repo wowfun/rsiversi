@@ -72,3 +72,10 @@ Presentation-only layout and transcript view preferences live in browser-local
   saved tab clears it. Reload, explicit restore, sandbox changes and blank
   tabs cause no checkpoint writes. Disabling the feature releases all its
   pages and keeps the saved addresses available for re-enabling.
+
+## Chat archive ownership
+
+The [chat importer](runtime.md#deepseek-chat-archives) retains its file selection
+only while the settings view is open. No archive, account metadata, file bodies,
+retry ledger or local copy of converted history goes into application storage.
+Only normalized conversations cross to the Host. Reimport creates fresh Sessions.

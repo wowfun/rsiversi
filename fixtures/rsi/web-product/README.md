@@ -158,3 +158,12 @@ tool and session paths in the [paired visual checks](../parity-bench/README.md).
   Their navigation and displayed results are checked against the recorded children.
   The independent cancellation request starts a new Turn.
   The live conversation check reads the operator's messages through `session/history`.
+
+The chat import check uses a synthetic version 3 ZIP with a branched conversation,
+a long answer, filtered and unfinished text and an unreadable entry. It checks
+workspace registration, history and restart, duplicate imports, cancellation
+and the paired device boundary without a real export or model account.
+With the same explicit live settings as the other product probes,
+`chat-import-verify.mjs --live` also submits one prompt about the synthetic
+history after restart. It checks a marker known only from the archived
+answer and a durable native model settlement. It uses no real user archive.

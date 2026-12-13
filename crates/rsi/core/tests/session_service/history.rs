@@ -634,14 +634,11 @@ async fn imported_history_resumes_from_the_saved_workspace_without_running_its_r
         .unwrap()
         .id;
     let service = host.session_service().unwrap();
+    let limits = service.chat_import_limits().await.unwrap().unwrap();
+    assert_eq!(limits.max_sessions, 1000);
     assert_eq!(
-        service
-            .chat_import_limits()
-            .await
-            .unwrap()
-            .unwrap()
-            .max_sessions,
-        1000
+        limits.max_conversation_bytes,
+        rsi_session_protocol::MAXIMUM_CHAT_IMPORT_BYTES
     );
     let make = || ChatImport {
         workspace_id: workspace.clone(),

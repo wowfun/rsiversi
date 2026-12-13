@@ -379,3 +379,9 @@ status without waiting for the watchdog. The driver starts a new Host
 generation on the same private roots and checks the original Origin, saved
 conversation and shortcut. The unsent edit belongs to the old document and
 must be absent from the reopened composer and transcript.
+
+Both native drivers accept `--chat-import --restart`. A synthetic version 3
+archive enters the actual file input after workspace registration. Each
+engine loads the dedicated importer, saves one active branch and finds the
+imported Session again after restart. The ordinary fixture conversation is
+separate. No real chat export or operating system file picker is needed.

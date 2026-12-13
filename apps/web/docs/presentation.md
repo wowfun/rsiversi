@@ -1420,3 +1420,13 @@ A selected Session command displays its catalog name and invokes its registered
 ID at the catalog revision. Commands accepting files receive the staged file
 references in order. A failed submission preserves the command and its input.
 A successful receipt clears only the submitted attachments and untouched text.
+
+## Import from DeepSeek chat
+
+The owner can choose a version 3 ZIP and a registered Workspace in General
+settings under Data management. The [import](runtime.md#deepseek-chat-archives)
+identifies the destination, active-branch scope, attachment limitations and
+duplicate behavior before submission. Expose progress, skipped conversations
+and completion or failure to assistive technology. Support stopping between
+Sessions. Already saved Sessions remain available. Keep archive details out
+of errors and let the owner replace a selection or try again.

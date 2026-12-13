@@ -2845,6 +2845,29 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-settings-groups { display: grid; gap: 28px; }
 .rsi-preferences-group:not(:has(> section > .rsi-preferences > :not(:empty))) { display: none; }
 .rsi-client-version { padding-block: 16px; line-height: 22px; overflow-wrap: anywhere; }
+.rsi-chat-import button { min-height: 44px; }
+.rsi-chat-import .rsi-field button { flex-shrink: 0; }
+.rsi-chat-import .rsi-field .rsi-field-text { padding-inline-end: 0; }
+.rsi-chat-import .rsi-field:has(.rsi-field-text) { border-bottom: none; }
+.rsi-import-selection:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-bottom: 16px;
+  gap: 6px;
+}
+.rsi-import-selection bdi { overflow-wrap: anywhere; margin-bottom: 8px; }
+.rsi-chat-import .rsi-import-selection .rsi-select {
+  min-height: 44px;
+  width: 100%;
+  max-width: none;
+  appearance: auto;
+  text-overflow: ellipsis;
+}
+.rsi-import-selection #rsi-import-path { font-size: 12px; }
+.rsi-import-selection small { line-height: 18px; color: var(--rsi-text-muted); }
+.rsi-import-selection > div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.rsi-chat-import [role=status]:not(:empty) { padding: 0 0 16px; line-height: 20px; }
+
 .rsi-preferences-title { margin: 0 0 10px; font-size: 13px; line-height: 22px; font-weight: 500; }
 .rsi-preferences {
   padding: 0 16px;

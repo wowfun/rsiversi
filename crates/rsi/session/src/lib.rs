@@ -815,6 +815,7 @@ impl SessionService for LocalSessionService {
         )?
         .then_some(rsi_session_protocol::ChatImportLimits {
             max_sessions: 1000,
+            max_conversation_bytes: rsi_session_protocol::MAXIMUM_CHAT_IMPORT_BYTES,
             max_exchanges: rsi_agent_store_protocol::MAXIMUM_STORE_BATCH_FACTS,
             max_title_bytes: rsi_agent_session_protocol::MAXIMUM_IMPORTED_TITLE_BYTES,
         }))

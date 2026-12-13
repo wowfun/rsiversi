@@ -54,6 +54,7 @@ def main():
     scenario.add_argument('--attention', action='store_true')
     scenario.add_argument('--workflows', action='store_true')
     scenario.add_argument('--tasks', action='store_true')
+    scenario.add_argument('--chat-import', action='store_true')
     scenario.add_argument('--idle-memory', action='store_true')
     scenario.add_argument('--active-memory', action='store_true')
     parser.add_argument('--sandbox-slice', action='store_true')
@@ -65,6 +66,8 @@ def main():
     if bool(args.live_env_file) != bool(args.live_model):
         parser.error('live mode requires both --live-env-file and --live-model')
 
+    if args.chat_import:
+        from chat_archive import archive
     if args.live_env_file and (args.typed_results or args.attention or args.workflows or args.tasks):
         parser.error('catalog, attention, workflows and tasks require their deterministic providers')
     if args.typed_results:
@@ -265,6 +268,7 @@ def main():
                 'prompt': prompt_text,
                 'expected': expected_reply,
                 'actionCards': args.action_cards,
+                'chatImport': archive() if args.chat_import else None,
                 'typedResults': args.typed_results,
                 'workflows': args.workflows,
                 'tasks': dict(goal=tasks.GOAL, release=f'http://127.0.0.1:{provider.server_port}/fixture/release/') if args.tasks else None,

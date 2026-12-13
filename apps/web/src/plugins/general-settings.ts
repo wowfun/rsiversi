@@ -1,3 +1,4 @@
+import { chatImportRow } from "./chat-import.ts";
 import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { deviceLocale, localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
@@ -117,6 +118,8 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
     group("interaction", 30, "settings.interaction", "settings.general.group.interaction.item"),
     group("notifications", 40, "settings.notifications", "settings.general.group.notifications.item"),
     group("data", 50, "settings.data", "settings.general.group.data.item"),
+    builtins.register({slot:"settings.general.group.data.item", id:"chat-import", order:0,
+      render:host => chatImportRow(host, controller)}),
     group("updates", 60, "settings.updates", "settings.general.group.updates.item"),
     builtins.register({slot:"settings.general.item", id:"language", order:0, render:host => languageRow(host, controller)}),
     builtins.register({slot:"settings.general.item", id:"appearance", order:10, render:host => appearanceRow(host, controller)}),

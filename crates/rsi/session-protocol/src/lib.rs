@@ -200,6 +200,8 @@ pub struct CreateSession {
 pub struct ChatImportLimits {
     /// Most successful conversations selected from one archive.
     pub max_sessions: usize,
+    /// Largest encoded conversation including the destination.
+    pub max_conversation_bytes: usize,
     /// Maximum complete exchanges in one atomic write.
     pub max_exchanges: usize,
     /// Maximum encoded title length.

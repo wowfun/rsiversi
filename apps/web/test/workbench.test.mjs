@@ -837,7 +837,7 @@ test("sanitizeLinkHref blocks javascript: and data: URIs while admitting https: 
   assert.equal(sanitizeLinkHref("mailto:dev@example.com"), "mailto:dev@example.com");
 });
 
-test("compiled workbench modules link and the classic spreadsheet workers run in their own realms", async () => {
+test("compiled workbench modules link and the classic workers run in their own realms", async () => {
   const { mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { dirname, join } = await import("node:path");
@@ -853,11 +853,16 @@ test("compiled workbench modules link and the classic spreadsheet workers run in
     }
     for (const [rel] of files) {
       if (!rel.endsWith(".js") || rel === "assets/main.js") continue;
-      if (rel === "assets/preview-delimited.js" || rel === "assets/preview-xls.js") {
+      if (["assets/preview-delimited.js", "assets/preview-xls.js", "assets/chat-import.js"].includes(rel)) {
         const { runInNewContext } = await import("node:vm");
         let result;
         const self = {postMessage: message => { result = message; }};
         runInNewContext(files.get(rel).toString(), { self, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer });
+        if (rel === "assets/chat-import.js") {
+          await self.onmessage({data: {file: new Blob(["invalid"]) }});
+          assert.equal(result.error, "invalid");
+          continue;
+        }
         const format = rel.includes("xls") ? "xls" : "csv";
         self.onmessage({data: {format, bytes: new TextEncoder().encode("cell,7")}});
         if (format === "csv") assert.equal(result.sheets[0].rows[0][1], "7");

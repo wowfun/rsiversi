@@ -131,13 +131,15 @@ export async function compileOwnedWorkbenchAssets({ minify = false, releaseVersi
 
   let entryRelPath;
   const { build } = await import("esbuild");
-  const sheet = await build({
-    absWorkingDir: webDir, entryPoints: ["viewers/preview-delimited.js", "viewers/preview-xls.js"], outdir: "assets",
+  const workers = await build({
+    absWorkingDir: webDir, entryPoints: ["viewers/preview-delimited.js", "viewers/preview-xls.js", "workers/chat-import.js"],
+    entryNames: "[name]", outdir: "assets",
     bundle: true, minify: true, sourcemap: "linked", format: "iife", write: false,
   });
-  for (const file of sheet.outputFiles) {
+  for (const file of workers.outputFiles) {
     files.set(relative(webDir, file.path).split("\\").join("/"), Buffer.from(file.contents));
   }
+  files.set("assets/chat-import-LICENSE.txt", await readFile(join(webDir, "node_modules/unzipit/LICENSE.md")));
   const licenses = await Promise.all(["dompurify", "papaparse", "fflate", "xlsx", "xmlchars"].map(async name =>
     name + "\n\n" + await readFile(join(webDir, "node_modules", name, "LICENSE"), "utf8")));
   // saxes 6.0.0 omits its upstream LICENSE from the npm tarball.

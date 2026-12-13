@@ -43,6 +43,7 @@ parser.add_argument('--close-veto', action='store_true')
 scenario.add_argument('--close-timeout', action='store_true')
 parser.add_argument('--refresh-during-click', action='store_true')
 scenario.add_argument('--tasks', action='store_true')
+scenario.add_argument('--chat-import', action='store_true')
 scenario.add_argument('--plan-review', action='store_true')
 scenario.add_argument('--workflows', action='store_true')
 parser.add_argument('--terminals', action='store_true')
@@ -520,6 +521,28 @@ try:
     enter('.rsi-workspace-picker input[name="directory"]', str(workspace.resolve()))
     click('.rsi-workspace-picker button[type="submit"]')
     until(lambda: script("return !document.querySelector('.rsi-workspace-picker')"))
+    if args.chat_import:
+        from chat_archive import archive
+        phase = 'chat-import'
+        click('[data-action="open-settings"]')
+        field = '.rsi-chat-import input[type=file]'
+        element(field)
+        script("""
+            const input = document.querySelector(arguments[0]);
+            const bytes = Uint8Array.from(atob(arguments[1]), c => c.charCodeAt(0));
+            const transfer = new DataTransfer();
+            transfer.items.add(new File([bytes], 'export.zip', {type: 'application/zip'}));
+            input.files = transfer.files;
+            input.dispatchEvent(new Event('change', {bubbles:true}));
+        """, [field, archive()])
+        click('[data-action="import-chat"]:enabled')
+        until(lambda: script("""
+            return [...document.querySelectorAll('.rsi-session-item')].some(el =>
+              el.textContent.includes('Desktop archive'))
+        """))
+        screenshot('chat-import.png')
+        chord('\ue00c')
+        assert not requests
     phase = 'session-creation'
     click('textarea[name="prompt"]')
     chord('\ue009', 'n')
@@ -859,6 +882,11 @@ try:
         if args.host_loss:
             assert script("""return document.querySelector('textarea[name="prompt"]').value === '' &&
                 !document.querySelector('.rsi-transcript').textContent.includes(arguments[0])""", [unsent])
+        if args.chat_import:
+            until(lambda: script("""
+                return [...document.querySelectorAll('.rsi-session-item')].some(el =>
+                  el.textContent.includes('Desktop archive'))
+            """))
         screenshot('restarted.png')
         if args.profiles:
             phase = 'host-profile-after-restart'

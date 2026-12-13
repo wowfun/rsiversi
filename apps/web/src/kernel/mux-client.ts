@@ -826,7 +826,8 @@ export class MuxClient {
     includeEpoch = true,
     isMutation = path.endsWith("/mutation"),
   ): Promise<Uint8Array> {
-    const body = payload instanceof Uint8Array ? new Uint8Array(payload) : JSON.stringify(payload);
+    const body = payload instanceof Blob ? payload
+      : payload instanceof Uint8Array ? new Uint8Array(payload) : JSON.stringify(payload);
     if (includeEpoch && !this.#hostEpoch) {
       await this.ensureHostEpoch(signal);
     }

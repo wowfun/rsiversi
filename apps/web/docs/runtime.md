@@ -338,3 +338,30 @@ fixed event category. Addresses, request and session identifiers, payloads,
 error details and credentials are never part of this log. There is no upload
 or storage write. Disabling diagnostics, closing the workbench or reloading
 discards the entries. Reconnecting the same client keeps the log.
+
+## DeepSeek chat archives
+
+[General settings](presentation.md) asks the [Session API](../../../crates/rsi/session-api/README.md)
+for the current owner's import limits. On confirmation a dedicated, same-origin
+worker reads the selected ZIP (up to 5 GiB) by range. The ZIP directory and
+each uncompressed entry must fit 256 MiB. Duplicate entry names, unreadable
+metadata and formats other than export version 3 stop the import. Only
+manifest, chat index and indexed conversation JSON enter conversion.
+
+Use the first index row per ID. Prefer the most recent update, then creation,
+then ascending ID. Follow parents from the current message or the greatest
+message ID. Pair each question with its immediately following assistant message.
+Omit withdrawn pairs, ignore orphan replies and keep unrecognized fragments
+out of the transcript. Display attachment names and sizes and source links as
+text. Keep finished answer text separate from reasoning. Preserve the disposition
+of unfinished, empty and template answers without admitting them to model context.
+Clamp exchange times in order and shorten the title on a UTF-8 boundary.
+
+The worker serializes a single normalized conversation into an immutable Blob,
+checks its actual size against the advertised request ceiling and submits
+it through HTTP to avoid the smaller WebSocket frame limit.
+The worker proceeds on acknowledgment, substituting older conversations for
+malformed or missing ones until the Host limit or end of index. Stop on lost
+authority, missing workspace, unknown outcome or incomplete enrollment. Do
+not retry an uncertain write. Stopping prevents the next submission and lets
+an in-flight write settle. Refresh recent Sessions once after the run.
