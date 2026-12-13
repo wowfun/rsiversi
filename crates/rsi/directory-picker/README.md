@@ -64,6 +64,20 @@ An inherited SSH launch disables all desktop operations. The Host verifies exist
 targets before launch and invokes verified executables via structured `argv`
 with a scrubbed non-credential environment (zero shell interpolation).
 
+The application catalog belongs to one activation. Cold discovery uses a
+tracked blocking worker. Lists use the installed entries in menu order.
+Search follows platform precedence. Windows probes its known installation
+roots before searching PATH. Linux probes PATH before fixed install paths.
+Within PATH, earlier directories win even over a preferred filename in a
+later directory. Only known names are probed. On Linux each search directory
+is opened once per PATH position for relative metadata lookups, including
+through symlinks. Handles are released as the search advances.
+
+If a launch reports a missing executable, only that application is looked
+up again. The next catalog read reflects its replacement or removal. A
+concurrent refresh cannot overwrite a newer resolution. Never retry after
+an accepted launch, another process error or an uncertain outcome.
+
 The Settings action checks for the active provider's optional
 [Settings file](../../rsi-settings/protocol/README.md) without touching the
 document or scanning for installed programs. A local edit request checks the

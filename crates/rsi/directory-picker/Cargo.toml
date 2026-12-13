@@ -14,7 +14,7 @@ async-trait.workspace = true
 rsi-meta = { path = "../../rsi-meta/core" }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-settings-protocol = { path = "../../rsi-settings/protocol" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 rsi-directory-picker-api = { path = "../directory-picker-api" }
 rsi-configuration-access = { path = "../configuration-access" }
@@ -23,6 +23,9 @@ tokio-util.workspace = true
 
 [target.'cfg(any(unix, windows))'.dependencies]
 rsi-files-native-fs = { path = "../../rsi-files/native-fs" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

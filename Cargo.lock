@@ -6584,6 +6584,7 @@ dependencies = [
  "rsi-process",
  "rsi-sandbox",
  "rsi-settings-protocol",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "tempfile",

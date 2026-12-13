@@ -21,7 +21,9 @@ Installed applications (file managers, VS Code, Cursor, Zed, JetBrains IDEs, and
 system terminals) are resolved lazily in-process via filesystem and `PATH` stat
 without spawning registry or shell probes, and `open-app` executes strictly via
 structured `Command::new(bin).args(...)` with a credential-scrubbed environment.
-It produces no durable record.
+It produces no durable record. If a verified executable disappears before
+launch, the Host may retry once with a new resolution of that application.
+A subsequent catalog read omits an application that no longer resolves.
 Windows and WSL use Explorer, including WSL services that inherit no interactive
 shell variables. On graphical Linux, reveal opens the parent directory.
 Opening a directory with the file manager opens the directory itself.

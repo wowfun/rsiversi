@@ -3,10 +3,9 @@
 #![warn(missing_docs)]
 #![allow(clippy::missing_errors_doc)]
 use async_trait::async_trait;
-use rsi_api_protocol::ApiError;
 use rsi_api_protocol::{
-    ApiRegistrarContract, CallOrigin, DeviceAdministration, DeviceAdministrationContract,
-    json_handler,
+    ApiError, ApiRegistrar, ApiRegistrarContract, ApiRegistration, CallOrigin,
+    DeviceAdministration, DeviceAdministrationContract, json_handler,
 };
 use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
 use rsi_directory_picker_api::{
@@ -15,7 +14,7 @@ use rsi_directory_picker_api::{
 };
 use rsi_execution::{ExecutionResolver, ExecutionResolverContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
-use std::{path::PathBuf, sync::Arc};
+use std::{future::ready, path::PathBuf, sync::Arc};
 #[cfg(any(unix, windows))]
 use std::{sync::Mutex, time::Duration};
 #[cfg(any(unix, windows))]
@@ -205,7 +204,15 @@ struct Owner {
     home: Option<PathBuf>,
     #[cfg(any(unix, windows))]
     work: Work,
+    #[cfg(any(unix, windows))]
+    catalog: Arc<desktop::Catalog>,
 }
+enum Handoff {
+    Reveal(String),
+    App(OpenAppRequest),
+    Settings,
+}
+
 impl Owner {
     fn settings_file(&self) -> Option<Arc<dyn rsi_settings_protocol::SettingsFile>> {
         self.context
@@ -213,11 +220,77 @@ impl Owner {
             .file()
     }
 
-    fn desktop_available(&self, origin: &CallOrigin) -> rsi_api_protocol::Result<bool> {
-        if !self.devices.owns_managed_slot(self.browser_slot, origin)? {
+    fn can_discover(&self, origin: &CallOrigin) -> rsi_api_protocol::Result<bool> {
+        Ok(self.devices.owns_managed_slot(self.browser_slot, origin)? && desktop::available())
+    }
+
+    async fn handoff(
+        self: Arc<Self>,
+        origin: CallOrigin,
+        action: Handoff,
+    ) -> rsi_api_protocol::Result<rsi_directory_picker_api::Result<()>> {
+        if !self.devices.owns_managed_slot(self.browser_slot, &origin)? {
             return Err(ApiError::Unauthorized);
         }
-        Ok(desktop::available())
+        if !desktop::available() {
+            return Ok(Err(Failure::DesktopUnavailable));
+        }
+        #[cfg(any(unix, windows))]
+        match action {
+            Handoff::Reveal(path) => {
+                if let Err(failure) = rsi_directory_picker_api::validate_path(&path) {
+                    return Ok(Err(failure));
+                }
+                self.work
+                    .run_async(Some(Failure::RevealUnknown), move |stop| {
+                        desktop::reveal(path, stop)
+                    })
+                    .await
+            }
+            Handoff::App(request) => {
+                if let Err(failure) = rsi_directory_picker_api::validate_app_id(&request.app_id)
+                    .and_then(|()| rsi_directory_picker_api::validate_path(&request.path))
+                {
+                    return Ok(Err(failure));
+                }
+                let catalog = self.catalog.clone();
+                self.work
+                    .run_async(Some(Failure::RevealUnknown), move |stop| {
+                        desktop::open_app(catalog, request, stop)
+                    })
+                    .await
+            }
+            Handoff::Settings => {
+                let Some(file) = self.settings_file() else {
+                    return Ok(Err(Failure::DesktopUnavailable));
+                };
+                self.work
+                    .run_async(Some(Failure::RevealUnknown), move |stop| {
+                        desktop::open_settings(file, stop)
+                    })
+                    .await
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(Err(Failure::DesktopUnavailable))
+    }
+
+    fn status(
+        &self,
+        origin: &CallOrigin,
+        location: &ExecutionLocation,
+    ) -> rsi_api_protocol::Result<rsi_directory_picker_api::Result<Status>> {
+        let (supported, allowed) = match location {
+            ExecutionLocation::Local => (
+                cfg!(any(unix, windows)),
+                access_allowed(self.access.admit(origin))?,
+            ),
+            ExecutionLocation::Ssh { .. } => (
+                cfg!(target_os = "linux"),
+                access_allowed(self.execution.admit(origin, location))?,
+            ),
+        };
+        Ok(Ok(Status { supported, allowed }))
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -309,6 +382,98 @@ impl Owner {
             .run(grant, true, move |stop| native::create(request, stop))
             .await
     }
+
+    fn register(
+        self: &Arc<Self>,
+        registrar: &dyn ApiRegistrar,
+    ) -> rsi_api_protocol::Result<[ApiRegistration; 8]> {
+        let register = |op: Operation, handler| registrar.register(op.spec(), handler);
+        let reveal = self.clone();
+        let apps = self.clone();
+        let document = self.clone();
+        let settings = self.clone();
+        let open = self.clone();
+        let status = self.clone();
+        let list = self.clone();
+        let create = self.clone();
+        Ok([
+            register(
+                Operation::Reveal,
+                json_handler(move |context, path| {
+                    reveal
+                        .clone()
+                        .handoff(context.origin, Handoff::Reveal(path))
+                }),
+            )?,
+            register(
+                Operation::Apps,
+                json_handler(move |context, (): ()| {
+                    let owner = apps.clone();
+                    async move {
+                        #[cfg(any(unix, windows))]
+                        {
+                            if owner.can_discover(&context.origin)? {
+                                return owner.catalog.list(&owner.work).await;
+                            }
+                            Ok(Ok(Arc::default()))
+                        }
+                        #[cfg(not(any(unix, windows)))]
+                        Ok(Ok::<_, Failure>(
+                            Vec::<rsi_directory_picker_api::LocalApp>::new(),
+                        ))
+                    }
+                }),
+            )?,
+            register(
+                Operation::SettingsDocument,
+                json_handler(move |context, (): ()| {
+                    ready(document.can_discover(&context.origin).map(|visible| {
+                        Ok::<_, Failure>(visible && document.settings_file().is_some())
+                    }))
+                }),
+            )?,
+            register(
+                Operation::OpenSettings,
+                json_handler(move |context, (): ()| {
+                    settings.clone().handoff(context.origin, Handoff::Settings)
+                }),
+            )?,
+            register(
+                Operation::OpenApp,
+                json_handler(move |context, request| {
+                    open.clone().handoff(context.origin, Handoff::App(request))
+                }),
+            )?,
+            register(
+                Operation::Status,
+                json_handler(move |context, request: AtLocation<()>| {
+                    ready(status.status(&context.origin, &request.location))
+                }),
+            )?,
+            register(
+                Operation::List,
+                json_handler(move |context, request: AtLocation<ListRequest>| {
+                    let owner = list.clone();
+                    async move {
+                        owner
+                            .list(&context.origin, &request.location, request.request)
+                            .await
+                    }
+                }),
+            )?,
+            register(
+                Operation::Create,
+                json_handler(move |context, request: AtLocation<CreateRequest>| {
+                    let owner = create.clone();
+                    async move {
+                        owner
+                            .create(&context.origin, &request.location, request.request)
+                            .await
+                    }
+                }),
+            )?,
+        ])
+    }
 }
 /// Ordinary Service factory; no ambient home is read during activation.
 #[derive(Clone, Debug)]
@@ -319,7 +484,7 @@ pub struct DirectoryPickerFactory {
 impl DirectoryPickerFactory {
     /// Captures composition's explicit default browse directory.
     pub fn new(home: Option<PathBuf>, browser_slot: &'static str) -> Self {
-        Self { home, browser_slot }
+        Self { browser_slot, home }
     }
 }
 #[async_trait]
@@ -349,195 +514,18 @@ impl PluginFactory for DirectoryPickerFactory {
             home: self.home.clone(),
             #[cfg(any(unix, windows))]
             work: Work::new(Duration::from_secs(5)),
+            #[cfg(any(unix, windows))]
+            catalog: Arc::default(),
         });
         let registrar = plan.local::<ApiRegistrarContract>()?;
-        let desktop_owner = owner.clone();
-        let reveal = registrar
-            .register(
-                Operation::Reveal.spec(),
-                json_handler(move |context, path: String| {
-                    let owner = desktop_owner.clone();
-                    async move {
-                        if !owner.desktop_available(&context.origin)? {
-                            return Ok(Err(Failure::DesktopUnavailable));
-                        }
-                        if let Err(failure) = rsi_directory_picker_api::validate_path(&path) {
-                            return Ok(Err(failure));
-                        }
-                        #[cfg(any(unix, windows))]
-                        {
-                            owner
-                                .work
-                                .run_async(Some(Failure::RevealUnknown), move |stop| {
-                                    desktop::reveal(path, stop)
-                                })
-                                .await
-                        }
-                        #[cfg(not(any(unix, windows)))]
-                        {
-                            Ok(Err(Failure::DesktopUnavailable))
-                        }
-                    }
-                }),
-            )
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let apps_owner = owner.clone();
-        let apps = registrar
-            .register(
-                Operation::Apps.spec(),
-                json_handler(move |context, (): ()| {
-                    let owner = apps_owner.clone();
-                    async move {
-                        if !owner.devices.owns_managed_slot(owner.browser_slot, &context.origin)?
-                            || !desktop::available()
-                        {
-                            return Ok(Ok::<_, Failure>(Vec::new()));
-                        }
-                        Ok(Ok::<_, Failure>(desktop::apps()))
-                    }
-                }),
-            )
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let document_owner = owner.clone();
-        let document = registrar
-            .register(
-                Operation::SettingsDocument.spec(),
-                json_handler(move |context, (): ()| {
-                    let owner = document_owner.clone();
-                    async move {
-                        Ok(Ok::<_, Failure>(
-                            owner
-                                .devices
-                                .owns_managed_slot(owner.browser_slot, &context.origin)?
-                                && desktop::available()
-                                && owner.settings_file().is_some(),
-                        ))
-                    }
-                }),
-            )
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let settings_owner = owner.clone();
-        let open_settings = registrar
-            .register(
-                Operation::OpenSettings.spec(),
-                json_handler(move |context, (): ()| {
-                    let owner = settings_owner.clone();
-                    async move {
-                        #[cfg(any(unix, windows))]
-                        if owner.desktop_available(&context.origin)?
-                            && let Some(file) = owner.settings_file()
-                        {
-                            return owner
-                                .work
-                                .run_async(Some(Failure::RevealUnknown), move |stop| {
-                                    desktop::open_settings(file, stop)
-                                })
-                                .await;
-                        }
-                        Ok(Err(Failure::DesktopUnavailable))
-                    }
-                }),
-            )
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let open_app_owner = owner.clone();
-        let open_app = registrar
-            .register(
-                Operation::OpenApp.spec(),
-                json_handler(move |context, request: OpenAppRequest| {
-                    let owner = open_app_owner.clone();
-                    async move {
-                        if !owner.desktop_available(&context.origin)? {
-                            return Ok(Err(Failure::DesktopUnavailable));
-                        }
-                        if let Err(failure) =
-                            rsi_directory_picker_api::validate_app_id(&request.app_id)
-                                .and_then(|()| rsi_directory_picker_api::validate_path(&request.path))
-                        {
-                            return Ok(Err(failure));
-                        }
-                        #[cfg(any(unix, windows))]
-                        {
-                            owner
-                                .work
-                                .run_async(Some(Failure::RevealUnknown), move |stop| {
-                                    desktop::open_app(request, stop)
-                                })
-                                .await
-                        }
-                        #[cfg(not(any(unix, windows)))]
-                        {
-                            Ok(Err(Failure::DesktopUnavailable))
-                        }
-                    }
-                }),
-            )
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let status_owner = owner.clone();
-        let status = registrar
-            .register(
-                Operation::Status.spec(),
-                json_handler(move |context, request: AtLocation<()>| {
-                    let owner = status_owner.clone();
-                    async move {
-                        Ok(Ok::<_, Failure>(Status {
-                            supported: match request.location {
-                                ExecutionLocation::Local => cfg!(any(unix, windows)),
-                                ExecutionLocation::Ssh { .. } => cfg!(target_os = "linux"),
-                            },
-                            allowed: if request.location == ExecutionLocation::Local {
-                                access_allowed(owner.access.admit(&context.origin))?
-                            } else {
-                                access_allowed(
-                                    owner.execution.admit(&context.origin, &request.location),
-                                )?
-                            },
-                        }))
-                    }
-                }),
-            )
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let list_owner = owner.clone();
-        let list = registrar
-            .register(
-                Operation::List.spec(),
-                json_handler(move |context, request: AtLocation<ListRequest>| {
-                    let owner = list_owner.clone();
-                    async move {
-                        owner
-                            .list(&context.origin, &request.location, request.request)
-                            .await
-                    }
-                }),
-            )
-            .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let create_owner = owner.clone();
-        let create = registrar
-            .register(
-                Operation::Create.spec(),
-                json_handler(move |context, request: AtLocation<CreateRequest>| {
-                    let owner = create_owner.clone();
-                    async move {
-                        owner
-                            .create(&context.origin, &request.location, request.request)
-                            .await
-                    }
-                }),
-            )
+        let registrations = owner
+            .register(registrar.as_ref())
             .map_err(|error| MetaError::Activation(error.to_string()))?;
         plan.defer(
             "drain actual directory work",
             Box::new(move || {
                 Box::pin(async move {
-                    drop((
-                        status,
-                        list,
-                        create,
-                        reveal,
-                        apps,
-                        open_app,
-                        document,
-                        open_settings,
-                    ));
+                    drop(registrations);
                     #[cfg(any(unix, windows))]
                     owner.work.close().await;
                     drop(owner);
