@@ -42,7 +42,8 @@ def policy_checks(async_script, report):
     (report / 'preview-policy.json').write_text(json.dumps(directives, indent=2))
 
 
-def verify(script, async_script, click, until, screenshot, frame, workspace, report):
+def verify(script, async_script, click, enter, chord, until, screenshot, frame, workspace, report):
+    from presentation import appearance
     policy_checks(async_script, report)
     code = '// Native preview · 界\nfn main() { println!("hello"); }\n'
     updated = code.replace('hello', 'updated')
@@ -71,7 +72,7 @@ def verify(script, async_script, click, until, screenshot, frame, workspace, rep
         """)
         screenshot(f'preview-{name}.png')
 
-    with open_file('sample.rs'):
+    with open_file('sample.rs') as code_frame:
         assert script("return document.querySelector('pre.code-pre')?.textContent") == code
         highlights = script("return Number(document.querySelector('pre').dataset.highlighted || 0)")
         if script("return Boolean(CSS.highlights && window.Highlight && window.StaticRange)"):
@@ -79,6 +80,19 @@ def verify(script, async_script, click, until, screenshot, frame, workspace, rep
         click('.preview-bar button')
         assert script("return !!document.querySelector('pre.is-wrapped')")
         capture('code')
+        colors = {}
+        for theme in ('dark', 'light', 'system'):
+            frame(None)
+            click('textarea[name="prompt"]')
+            resolved = appearance(script, click, enter, chord, until, theme)
+            background = script('return getComputedStyle(document.body).backgroundColor')
+            frame(code_frame)
+            until(lambda: script('return getComputedStyle(document.body).backgroundColor') == background)
+            assert script("return document.querySelector('pre.is-wrapped')?.textContent") == code
+            colors[resolved] = background
+            if theme != 'system':
+                capture('code-' + theme)
+        assert colors['light'] != colors['dark']
         (workspace / 'sample.rs').write_text(updated, encoding='utf-8')
         until(lambda: script("return document.querySelector('pre')?.textContent") == updated)
     with open_file('report.md'):
@@ -123,7 +137,7 @@ def verify(script, async_script, click, until, screenshot, frame, workspace, rep
                 violations.filter(d => d === 'object-src').length >= 2 && violations;
         """))
     assert original not in script("return [...document.querySelectorAll('.rsi-file-viewer iframe')]")
-    result = {'formats': list(files), 'wrap': True, 'highlights': highlights, 'watch': True,
+    result = {'formats': list(files), 'colors': colors, 'wrap': True, 'highlights': highlights, 'watch': True,
               'opaque': True, 'source': True, 'frameRetired': True, 'violations': sorted(violations)}
     (report / 'previews.json').write_text(json.dumps(result, indent=2))
     return result

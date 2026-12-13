@@ -61,6 +61,13 @@ function parentDirOf(relPath: string): string {
   return idx >= 0 ? relPath.slice(0, idx) : "";
 }
 
+export function syncPreviewTheme(inspector: HTMLElement) {
+  const theme = inspector.ownerDocument.documentElement.dataset.theme;
+  for (const frame of inspector.querySelectorAll<HTMLIFrameElement>(".rsi-file-viewer > iframe:not([hidden])")) {
+    frame.contentWindow!.postMessage({type:"theme", theme}, "*");
+  }
+}
+
 export function mountWorkspaceFiles(
   content: HTMLElement,
   closeInspector: HTMLButtonElement,

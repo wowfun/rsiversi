@@ -699,7 +699,7 @@ try:
     if args.file_previews:
         from file_previews import verify as verify_previews
         phase = 'file-previews'
-        previews = verify_previews(script, async_script, click, until, screenshot, switch_frame, workspace, args.report)
+        previews = verify_previews(script, async_script, click, enter, chord, until, screenshot, switch_frame, workspace, args.report)
 
     sandbox_slice_result = None
     if args.sandbox_slice:

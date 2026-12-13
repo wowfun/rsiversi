@@ -134,6 +134,13 @@ and enforce the complete client composition contract:
     Closing resets the viewer, releasing per-document listeners, observers,
     workers, highlights and Blob URLs. Leaving HTML retires the entire frame
     and all of its retained bytes. A later preview creates its replacement.
+    Preview controls and text follow the workbench color scheme while open,
+    including explicit overrides of the system preference. The text canvas
+    matches the conversation background. Changing theme keeps the live
+    document and its selection. The parent sends the current scheme when
+    showing a file and a theme-only message to each open preview on a
+    scheme change, without reading or resending file data.
+    Authored HTML and paper surfaces keep their own content colors.
     The pane removes the frame on
     dispose or session switch, binds `file-drag` gesture tokens with
     deterministic Blob URL cleanup on cancel, session switch, tab close, or

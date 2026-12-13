@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { wireDescriptor } from '../../../apps/devtools/wire-descriptors.mjs';
 
@@ -25,6 +26,38 @@ const hostEpochs = new WeakMap();
 export async function chooseConversationAction(page, selector) {
   await page.locator('[data-action="conversation-actions"]').click();
   await page.locator('.rsi-topbar :popover-open').locator(selector).click();
+}
+
+export async function checkPreviewThemes(page, report) {
+  const element = await page.locator('.rsi-file-viewer iframe').elementHandle();
+  const frame = await element.contentFrame();
+  const text = await frame.locator('pre').elementHandle();
+  const colors = {};
+  async function check(scheme) {
+    await page.locator('html[data-theme="' + scheme + '"]').waitFor();
+    const background = await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor);
+    await frame.waitForFunction(color => getComputedStyle(document.body).backgroundColor === color, background);
+    assert(await text.evaluate(el => el.isConnected));
+    return background;
+  }
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({colorScheme});
+    colors[colorScheme] = await check(colorScheme);
+    await page.screenshot({path:join(report, 'preview-' + colorScheme + '.png')});
+  }
+  assert.notEqual(colors.dark, colors.light);
+  await page.emulateMedia({colorScheme:null});
+  await page.locator('[data-action="open-settings"]').click();
+  for (const choice of ['dark', 'light', 'system']) {
+    await page.locator('#rsi-theme-' + choice).check();
+    const scheme = choice === 'system' ? await page.evaluate(() =>
+      matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : choice;
+    assert.equal(await check(scheme), colors[scheme]);
+  }
+  await page.keyboard.press('Escape');
+  await text.dispose();
+  await element.dispose();
+  return colors;
 }
 
 export function launchBrowserOptions(extra = {}) {

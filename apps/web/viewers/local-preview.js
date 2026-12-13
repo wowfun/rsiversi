@@ -1576,7 +1576,9 @@ if (window !== window.top) {
       resetPreviewState();
       return;
     }
-    const {type, pathKey, bytes: received} = event.data ?? {};
+    const {type, theme, pathKey, bytes: received} = event.data ?? {};
+    if (theme === "light" || theme === "dark") document.documentElement.style.colorScheme = theme;
+    if (type === "theme") return;
     if (type === "forget") {
       frameByteCache.delete(pathKey);
       return;
@@ -1585,9 +1587,8 @@ if (window !== window.top) {
     if (!(bytes instanceof Uint8Array)) return;
     if (pathKey !== undefined && received) frameByteCache.set(pathKey, received);
     resetPreviewState();
-    const { mime, theme, name, locale, parser, format } = event.data;
+    const { mime, name, locale, parser, format } = event.data;
     currentPreviewName = name || "";
-    document.documentElement.style.colorScheme = theme === "dark" ? "dark" : "light";
     document.documentElement.lang = locale === "zh-CN" ? locale : "en";
     const strings = labels[document.documentElement.lang];
     const ext = /\.([a-z0-9]+)$/i.exec(name || "")?.[1]?.toLowerCase() || "";

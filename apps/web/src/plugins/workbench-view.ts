@@ -44,7 +44,7 @@ import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
 import { renderReviewLines, type ReviewView } from "./review-lines.ts";
-import { mountWorkspaceFiles, type WorkspaceFileSelection } from "./workspace-files.ts";
+import { mountWorkspaceFiles, syncPreviewTheme, type WorkspaceFileSelection } from "./workspace-files.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
 import {
   isSidebarBrowserEnabled,
@@ -3566,7 +3566,10 @@ export function mountWorkbenchApp(
     settingsDialog.rerender();
   });
 
-  const unsubTheme = bindSystemThemeListener(doc, controller.preferences.store, () => sessionSurfacesView.sync());
+  const unsubTheme = bindSystemThemeListener(doc, controller.preferences.store, () => {
+    syncPreviewTheme(rightAside);
+    sessionSurfacesView.sync();
+  });
 
   readPluginTabs();
   const unsubInspectorSlots = slots.subscribe("sidebar.right.tab", () => {

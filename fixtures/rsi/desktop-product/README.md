@@ -224,7 +224,7 @@ then restores the original and verifies Repeat query recovers.
 
 The `--file-previews` scenario opens code, Markdown, SVG and HTML in the
 workspace Files inspector through WebDriver. It checks the main document bridge,
-a watched code refresh, wrap, rendered Markdown and exact source, SVG decode and
+a watched code refresh, wrap across live theme changes, rendered Markdown and exact source, SVG decode and
 zoom, static HTML, source and disposal. The opaque child must lack native
 access and fail to reach the parent's bridge. The fixture records browser
 violations for nested frames, objects, embeds and network access. The
@@ -255,8 +255,8 @@ Xvfb display. The Windows driver targets only the launched Desktop process's
 named dialog, verifies the destination in its file name control before
 confirming and writes into the new fixture report directory.
 
-On Windows `--sandbox-slice` exercises workspace plugin isolation and native
-folder selection. Only `--clipboard` additionally replaces the Windows
+On Windows `--sandbox-slice` exercises workspace plugin isolation, live
+theme changes in the open file preview and native folder selection. Only `--clipboard` additionally replaces the Windows
 clipboard with a test bitmap and verifies the returned PNG. Use this option
 in an isolated Windows session.
 

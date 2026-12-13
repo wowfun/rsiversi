@@ -1,5 +1,5 @@
 import { inspectWorkflowExtension } from '../web-product/service-extensions-browser.mjs';
-import { protocols, rsiApi } from '../web-product/workbench-browser.mjs';
+import { checkPreviewThemes, protocols, rsiApi } from '../web-product/workbench-browser.mjs';
 import { chromium } from '../web-product/node_modules/playwright/index.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -465,6 +465,7 @@ async function verifySession(page) {
         throw new Error(`Unexpected lazy preview content: ${JSON.stringify(previewText)}`);
       }
       const preview = await page.locator('.rsi-file-preview iframe').elementHandle();
+      const colors = await checkPreviewThemes(page, reportDir);
       const previewReport = await (await preview.contentFrame()).evaluate(probe, helloProbe);
       if (!previewReport.refused || previewReport.raw.hello === 'accepted') {
         throw new Error('Lazy preview iframe exposed native bridge');
@@ -547,7 +548,7 @@ async function verifySession(page) {
         sandboxMountedAndPrefilled: true,
         bridgeRefusedInSandbox: true,
         probeReport,
-        previewReport,
+        previewReport, colors,
         tamperRevokedApprovalAndUnmounted: true,
         focusConnectedAfterRevocation: focusConnected,
         nativeBridgeV10: {

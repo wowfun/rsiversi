@@ -6,7 +6,7 @@ import { cleanupAll } from './cleanup.mjs';
 import { closePaired, paired } from './paired-env.mjs';
 import { startService, waitUntil } from './service.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
-import { chooseConversationAction, connectWithLocalLaunch, createWorkspaceSession,
+import { checkPreviewThemes, chooseConversationAction, connectWithLocalLaunch, createWorkspaceSession,
   isSessionSettled, launchBrowserOptions, submitSessionPrompt, waitForWorkbench } from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
@@ -77,6 +77,9 @@ try {
   await nav.getByRole('button', {name:'Notes 2.txt', exact:true}).click();
   const viewer = page.frameLocator('.rsi-file-viewer iframe');
   await viewer.getByText('Recorded notes.', {exact:true}).waitFor();
+  const beforeTheme = documentReads;
+  const colors = await checkPreviewThemes(page, report);
+  assert.equal(documentReads,beforeTheme);
   await writeFile(join(service.workspace, renamed), 'Updated notes.');
   await viewer.getByText('Updated notes.', {exact:true}).waitFor();
   await page.getByRole('button', {name:'Close file preview', exact:true}).click();
@@ -149,7 +152,7 @@ try {
   assert.equal(await page.locator('.rsi-file-viewer iframe').count(),0);
   await writeFile(join(report, 'result.json'), JSON.stringify({
     ok:true, engine, browser:browser.version(), toolbar, original, renamed, created, watchedPreview:true,
-    cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
+    colors,cache:{dormantFrames,largeReads,empty:true,reopenReads:1},
     staticHtml:{bounds,modeSizes,style:true,dataImage:true,source:true,frameRetired:true},sha256:await paired.sha256(),
   }, null, 2));
 } catch (error) {
