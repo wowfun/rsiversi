@@ -90,10 +90,17 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
     )
     .unwrap();
     let base_state = session_log::load_any_session_log_state(writer, &id).unwrap();
-    validation::validate_indexed_message(writer, &id, &base_state, &expected, None).unwrap();
+    let check = |entry: &session_log::SettledMessageEntry, message: &StoreAgentMessage| {
+        validation::validate_settled_message(
+            entry,
+            message,
+            3,
+            Some(MessageDiscardReason::Cancelled),
+        )
+    };
+    check(&base_state.index.settled_messages[0], &expected).unwrap();
     for case in 0..13_u8 {
-        let mut mutated = base_state.clone();
-        let settled = &mut mutated.index.settled_messages[0];
+        let mut settled = base_state.index.settled_messages[0].clone();
         match case {
             0 => settled.message_id = "different".into(),
             1 => settled.message_source = Some(AgentMessageSourceKind::Application),
@@ -110,10 +117,7 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
             _ => settled.settled_control_seq = 2,
         }
         assert!(
-            matches!(
-                validation::validate_indexed_message(writer, &id, &mutated, &expected, None),
-                Err(StoreError::Corrupt(_))
-            ),
+            matches!(check(&settled, &expected), Err(StoreError::Corrupt(_))),
             "case {case}"
         );
     }
@@ -153,13 +157,7 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
             .unwrap();
         assert!(
             matches!(
-                validation::validate_indexed_message(
-                    &transaction,
-                    &id,
-                    &base_state,
-                    &pending_expected,
-                    None,
-                ),
+                validation::validate_pending_message(&transaction, &id, &pending_expected, None),
                 Err(StoreError::Corrupt(_))
             ),
             "{change}"
@@ -169,7 +167,7 @@ async fn mailbox_index_check_rejects_each_changed_coordinate_and_state() {
     let mut oversized = expected;
     oversized.encoded_message_bytes = MAXIMUM_STORE_MAILBOX_PAGE_BYTES + 1;
     assert!(matches!(
-        validation::validate_indexed_message(writer, &id, &base_state, &oversized, None),
+        check(&base_state.index.settled_messages[0], &oversized),
         Err(StoreError::Corrupt(_))
     ));
 }
@@ -696,4 +694,66 @@ async fn new_acceptance_does_not_load_the_previous_batch() {
         message.queue_slot,
         rsi_agent_session_protocol::QueueSlot::initial(&message_id, 8, 4)
     );
+}
+
+#[tokio::test]
+async fn settled_messages_keep_unique_identities_and_canonical_order() {
+    use super::log_tamper::{load_raw_records, mutate_index, rewrite_raw_records};
+    for duplicate in [false, true] {
+        let (root, store, id) = validation_mailbox().await;
+        let message_id = MessageId::new("displaced").unwrap();
+        let accepted = AgentControlRecordBody::MessageAccepted {
+            message: AgentMessage {
+                message_id: message_id.clone(),
+                source: AgentMessageSource::Human { attribution: None },
+                content: vec![AgentMessageContent::Text { text: "new".into() }],
+                options: MessageOptions::default(),
+            },
+            delivery: MessageDelivery::NextTurn,
+            bound_turn_id: None,
+            root_session_id: id.clone(),
+            target: MessageTarget::NextTurn,
+            wake_required: true,
+        };
+        let discarded = AgentControlRecordBody::MessageDiscarded {
+            message_id,
+            reason: MessageDiscardReason::Cancelled,
+        };
+        store
+            .commit_agent(settlement::commit(vec![AtomicSessionAppend {
+                session_id: id.clone(),
+                header: None,
+                expected_fact_seq: 0,
+                expected_control_seq: 3,
+                facts: vec![],
+                controls: vec![
+                    AgentControlRecord::new(4, 4, accepted).unwrap(),
+                    AgentControlRecord::new(5, 5, discarded).unwrap(),
+                ],
+            }]))
+            .await
+            .unwrap();
+        drop(store);
+        SqliteStore::verify(root.path()).unwrap();
+        let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+        if duplicate {
+            let (facts, mut controls) = load_raw_records(root.path(), &db, &id);
+            for row in &mut controls[3..] {
+                assert!(row.json.contains("displaced"));
+                row.json = row.json.replace("displaced", "discarded");
+            }
+            rewrite_raw_records(root.path(), &db, &id, true, facts, controls);
+            mutate_index(&db, &id, |index| {
+                index.settled_messages[1].message_id = "discarded".into();
+            });
+        } else {
+            mutate_index(&db, &id, |index| index.settled_messages.swap(0, 1));
+        }
+        drop(db);
+        let result = SqliteStore::verify(root.path());
+        assert!(
+            matches!(result, Err(StoreError::Corrupt(_))),
+            "duplicate={duplicate}: {result:?}"
+        );
+    }
 }

@@ -577,8 +577,11 @@ and receipt controls as they pass. A withdrawal checks the immediately preceding
 cancellation and its original slot. A replaced status comes only from a successor.
 These checks do not seek to adjacent controls or reload the accepted payload.
 Receipt retention has no expiry, so replay still covers every receipt.
-Mailbox index checks compare bounded metadata and state against the already
-replayed acceptance and transitions. They do not reload the canonical acceptance
+Mailbox index checks match each settlement in order, including its exact
+control sequence and disposition. Replay checks message identity uniqueness
+across settled and pending entries. The pending row check and the surplus
+probe establish that no settled entry remains pending. Each comparison
+uses the replayed acceptance and transitions. They do not reload the canonical acceptance
 body to reconstruct a second message. The acceptance coordinates, source,
 options presence, route, queue slot, and final state must all agree.
 Completed pending payloads

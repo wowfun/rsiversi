@@ -467,3 +467,24 @@ async fn normalized_claim_rejects_broken_references_and_false_byte_projections()
         }
     }
 }
+
+#[tokio::test]
+async fn cold_verification_rejects_a_claim_pointing_to_activation_start() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let (header, _) = seed(&store, true).await;
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    mutate_index(&db, header.session_id(), |index| {
+        let entry = &mut index.settled_messages[0];
+        assert_eq!(entry.settled_control_seq, 3);
+        entry.settled_control_seq = 2;
+    });
+    drop(db);
+    let result = SqliteStore::verify(root.path());
+    assert!(
+        matches!(result, Err(StoreError::Corrupt(_))),
+        "claim settlement: {result:?}"
+    );
+}

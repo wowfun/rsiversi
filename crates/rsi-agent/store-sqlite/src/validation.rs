@@ -1,4 +1,4 @@
-use super::session_log::{self, SessionIndex, SessionLogState};
+use super::session_log::{self, SessionIndex, SessionLogState, SettledMessageEntry};
 use super::*;
 use rsi_agent_session_protocol::{QueueMutationOutcome, QueueSlot, QueueSlotId};
 
@@ -883,8 +883,8 @@ pub(super) fn session_id_page(
 }
 
 #[derive(Default)]
-struct MailboxProjection {
-    settled_checked: usize,
+struct MailboxProjection<'a> {
+    settled: std::slice::Iter<'a, SettledMessageEntry>,
     expected_messages: BTreeMap<MessageId, PendingReplay>,
     edit: Vec<AgentControlRecord>,
     cancelled: Option<(MessageId, QueueSlotId)>,
@@ -895,7 +895,19 @@ struct PendingReplay {
     ready_order: Option<(u64, u64)>,
 }
 
-impl MailboxProjection {
+impl MailboxProjection<'_> {
+    fn settle(
+        &mut self,
+        expected: &StoreAgentMessage,
+        seq: u64,
+        reason: Option<MessageDiscardReason>,
+    ) -> Result<()> {
+        let entry = self.settled.next().ok_or_else(|| {
+            StoreError::Corrupt("canonical mailbox control has no indexed settled message".into())
+        })?;
+        validate_settled_message(entry, expected, seq, reason)
+    }
+
     fn take_pending(&mut self, id: &MessageId) -> Result<StoreAgentMessage> {
         self.expected_messages
             .remove(id)
@@ -905,14 +917,7 @@ impl MailboxProjection {
             })
     }
 
-    fn apply_edit(
-        &mut self,
-        connection: &Connection,
-        state: &SessionLogState,
-        header: &SessionHeader,
-        record: AgentControlRecord,
-    ) -> Result<()> {
-        let session_id = header.session_id();
+    fn apply_edit(&mut self, header: &SessionHeader, record: AgentControlRecord) -> Result<()> {
         self.edit.push(record);
         let [link, acceptance, receipt] = self.edit.as_slice() else {
             return Ok(());
@@ -922,7 +927,7 @@ impl MailboxProjection {
         else {
             return Err(StoreError::Corrupt("queue edit has no receipt".into()));
         };
-        let mut predecessor = self
+        let predecessor = self
             .expected_messages
             .remove(&operation.expected_message_id)
             .ok_or_else(|| StoreError::Corrupt("queue predecessor is not pending".into()))?
@@ -934,25 +939,17 @@ impl MailboxProjection {
             acceptance,
             receipt,
         )?;
-        predecessor.state = StoreAgentMessageState::Discarded {
-            reason: MessageDiscardReason::Replaced,
-            control_seq: link.seq(),
-        };
-        validate_indexed_message(connection, session_id, state, &predecessor, None)?;
-        self.settled_checked += 1;
+        self.settle(
+            &predecessor,
+            link.seq(),
+            Some(MessageDiscardReason::Replaced),
+        )?;
         let acceptance = self.edit.swap_remove(1);
         self.edit.clear();
         self.accept(header, acceptance, Some(predecessor.queue_slot))
     }
 
-    fn apply(
-        &mut self,
-        connection: &Connection,
-        state: &SessionLogState,
-        header: &SessionHeader,
-        record: AgentControlRecord,
-    ) -> Result<()> {
-        let session_id = header.session_id();
+    fn apply(&mut self, header: &SessionHeader, record: AgentControlRecord) -> Result<()> {
         let cancelled = self.cancelled.take();
         // A successful edit is one contiguous link, acceptance and receipt, even across frames.
         if !self.edit.is_empty()
@@ -961,7 +958,7 @@ impl MailboxProjection {
                 AgentControlRecordBody::MessageSuccessor { .. }
             )
         {
-            return self.apply_edit(connection, state, header, record);
+            return self.apply_edit(header, record);
         }
 
         if matches!(
@@ -975,21 +972,12 @@ impl MailboxProjection {
         match record.into_body() {
             AgentControlRecordBody::MessageClaimed {
                 message_id,
-                activation_id,
                 turn_id,
-                step_id,
-                claimed_fact_seq,
+                ..
             } => {
-                let mut expected = self.take_pending(&message_id)?;
+                let expected = self.take_pending(&message_id)?;
                 expected.validate_claim_turn(&turn_id)?;
-                expected.state = StoreAgentMessageState::Claimed {
-                    activation_id,
-                    turn_id,
-                    step_id,
-                    claimed_fact_seq,
-                };
-                validate_indexed_message(connection, session_id, state, &expected, None)?;
-                self.settled_checked += 1;
+                self.settle(&expected, seq, None)?;
             }
             AgentControlRecordBody::MessageDiscarded { message_id, reason } => {
                 if reason == MessageDiscardReason::Replaced {
@@ -997,13 +985,8 @@ impl MailboxProjection {
                         "a replacement requires a successor link".into(),
                     ));
                 }
-                let mut expected = self.take_pending(&message_id)?;
-                expected.state = StoreAgentMessageState::Discarded {
-                    reason,
-                    control_seq: seq,
-                };
-                validate_indexed_message(connection, session_id, state, &expected, None)?;
-                self.settled_checked += 1;
+                let expected = self.take_pending(&message_id)?;
+                self.settle(&expected, seq, Some(reason))?;
                 if reason == MessageDiscardReason::Cancelled {
                     self.cancelled = Some((message_id, expected.queue_slot.id));
                 }
@@ -1112,31 +1095,30 @@ impl MailboxProjection {
         if !self.edit.is_empty() {
             return Err(StoreError::Corrupt("incomplete queue edit".into()));
         }
-        let Self {
-            settled_checked,
-            expected_messages,
-            ..
-        } = self;
-
-        for pending in expected_messages.values() {
-            validate_indexed_message(
-                connection,
-                selected,
-                state,
-                &pending.message,
-                pending.ready_order,
-            )?;
-        }
-        if state.index.settled_messages.len() != settled_checked {
+        if self.settled.len() != 0 {
             return Err(StoreError::Corrupt(
                 "settled mailbox index cardinality differs from canonical controls".into(),
             ));
         }
+        let expected_messages = self.expected_messages;
+        let settled = &state.index.settled_messages;
+        if !settled.is_empty() {
+            let mut ids = Vec::with_capacity(settled.len() + expected_messages.len());
+            ids.extend(settled.iter().map(|entry| entry.message_id.as_str()));
+            ids.extend(expected_messages.keys().map(MessageId::as_str));
+            ids.sort_unstable();
+            if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(StoreError::Corrupt(
+                    "canonical controls repeat a mailbox message identity".into(),
+                ));
+            }
+        }
+        for pending in expected_messages.values() {
+            validate_pending_message(connection, selected, &pending.message, pending.ready_order)?;
+        }
         let pending = i64::try_from(expected_messages.len()).expect("bounded pending mailbox");
-        let (pm_lo, pm_hi) = catalog_records::session_prefix_bounds(
-            catalog_records::PM_PREFIX,
-            selected.as_str(),
-        );
+        let (pm_lo, pm_hi) =
+            catalog_records::session_prefix_bounds(catalog_records::PM_PREFIX, selected.as_str());
         let surplus = connection
             .prepare_cached(
                 "SELECT 1 FROM store_records
@@ -1167,10 +1149,9 @@ pub(super) fn read_indexed_agent_message(
         })
 }
 
-pub(super) fn validate_indexed_message(
+pub(super) fn validate_pending_message(
     connection: &Connection,
     session_id: &SessionId,
-    state: &SessionLogState,
     expected: &StoreAgentMessage,
     ready_order: Option<(u64, u64)>,
 ) -> Result<()> {
@@ -1181,88 +1162,57 @@ pub(super) fn validate_indexed_message(
     }
     let expected_has_options =
         expected.message.options != rsi_agent_session_protocol::MessageOptions::default();
-    if matches!(expected.state, StoreAgentMessageState::Pending) {
-        let (timestamp, seq) = expected
-            .wake_required
-            .then(|| {
-                ready_order.unwrap_or((
-                    expected.queue_slot.timestamp_ms,
-                    expected.queue_slot.control_seq,
-                ))
-            })
-            .unzip();
-        let rec =
-            super::append::read_pending_row(connection, session_id, &expected.message.message_id)?
-                .ok_or_else(|| {
-                    StoreError::Corrupt(
-                        "mailbox pending index projection differs from canonical controls".into(),
-                    )
-                })?;
-        let matches = rec.s == session_id.as_str()
-            && rec.m == expected.message.message_id.as_str()
-            && rec.src == expected.message.source.kind()
-            && rec.r == expected.root_session_id.as_str()
-            && rec.rc == seq
-            && rec.rt == timestamp
-            && rec.ac == expected.accepted_control_seq
-            && rec.d == expected.delivery
-            && rec.bt == expected.bound_turn_id
-            && rec.at == expected.accepted_timestamp_ms
-            && rec.qs == expected.queue_slot.id.as_str()
-            && rec.qt == expected.queue_slot.timestamp_ms
-            && rec.qc == expected.queue_slot.control_seq
-            && rec.o == expected_has_options
-            && rec.cmd
-                == catalog_records::PendingMessageRecord::command_key(&expected.message.source);
-        if !matches {
-            return Err(StoreError::Corrupt(
-                "mailbox pending index projection differs from canonical controls".into(),
-            ));
-        }
-        return Ok(());
-    }
-
-    let pending_exists: bool = {
-        let mut stmt = connection
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)")
-            .map_err(sql_error)?;
-        stmt.query_row(
-            [catalog_records::pm_key(
-                session_id.as_str(),
-                expected.message.message_id.as_str(),
-            )],
-            |row| row.get(0),
-        )
-        .map_err(sql_error)?
-    };
-    if pending_exists {
+    let (timestamp, seq) = expected
+        .wake_required
+        .then(|| {
+            ready_order.unwrap_or((
+                expected.queue_slot.timestamp_ms,
+                expected.queue_slot.control_seq,
+            ))
+        })
+        .unzip();
+    let rec =
+        super::append::read_pending_row(connection, session_id, &expected.message.message_id)?
+            .ok_or_else(|| {
+                StoreError::Corrupt(
+                    "mailbox pending index projection differs from canonical controls".into(),
+                )
+            })?;
+    let matches = rec.s == session_id.as_str()
+        && rec.m == expected.message.message_id.as_str()
+        && rec.src == expected.message.source.kind()
+        && rec.r == expected.root_session_id.as_str()
+        && rec.rc == seq
+        && rec.rt == timestamp
+        && rec.ac == expected.accepted_control_seq
+        && rec.d == expected.delivery
+        && rec.bt == expected.bound_turn_id
+        && rec.at == expected.accepted_timestamp_ms
+        && rec.qs == expected.queue_slot.id.as_str()
+        && rec.qt == expected.queue_slot.timestamp_ms
+        && rec.qc == expected.queue_slot.control_seq
+        && rec.o == expected_has_options
+        && rec.cmd == catalog_records::PendingMessageRecord::command_key(&expected.message.source);
+    if !matches {
         return Err(StoreError::Corrupt(
-            "settled message remains in pending_messages".into(),
+            "mailbox pending index projection differs from canonical controls".into(),
         ));
     }
-    let settled = state
-        .index
-        .settled_messages
-        .iter()
-        .find(|entry| entry.message_id == expected.message.message_id.as_str())
-        .ok_or_else(|| {
-            StoreError::Corrupt("canonical mailbox control has no indexed settled message".into())
-        })?;
-    let state_matches = match (&expected.state, settled.discarded_reason) {
-        (StoreAgentMessageState::Claimed { .. }, None) => {
-            settled.settled_control_seq > settled.accepted_control_seq
-                && settled.settled_control_seq <= state.control_seq
-        }
-        (
-            StoreAgentMessageState::Discarded {
-                reason,
-                control_seq,
-            },
-            Some(stored),
-        ) => settled.settled_control_seq == *control_seq && stored == *reason,
-        _ => false,
-    };
-    if !state_matches
+    Ok(())
+}
+
+pub(super) fn validate_settled_message(
+    settled: &SettledMessageEntry,
+    expected: &StoreAgentMessage,
+    seq: u64,
+    reason: Option<MessageDiscardReason>,
+) -> Result<()> {
+    let expected_has_options =
+        expected.message.options != rsi_agent_session_protocol::MessageOptions::default();
+    if expected.encoded_message_bytes > MAXIMUM_STORE_MAILBOX_PAGE_BYTES
+        || settled.settled_control_seq != seq
+        || settled.discarded_reason != reason
+        || settled.message_id != expected.message.message_id.as_str()
         || settled.accepted_control_seq != expected.accepted_control_seq
         || settled.accepted_timestamp_ms != expected.accepted_timestamp_ms
         || settled.delivery() != expected.delivery
@@ -1734,7 +1684,10 @@ fn validate_agent_indexes_observed(
 ) -> Result<ControlReplaySummary> {
     let header = &session.header;
     let selected = header.session_id();
-    let mut mailbox = MailboxProjection::default();
+    let mut mailbox = MailboxProjection {
+        settled: state.index.settled_messages.iter(),
+        ..Default::default()
+    };
     let mut activation = ActivationProjection::default();
     let mut domains = super::domain::Projection::default();
     let mut programs = super::program::Projection::default();
@@ -1869,7 +1822,7 @@ fn validate_agent_indexes_observed(
             domains.apply(root, connection, selected, state, &record)?;
             programs.apply(selected, &record)?;
             observer.control(selected, &record)?;
-            mailbox.apply(connection, state, header, record)
+            mailbox.apply(header, record)
         },
     )?;
 
