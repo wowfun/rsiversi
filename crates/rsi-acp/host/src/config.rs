@@ -117,8 +117,7 @@ impl Launch {
                     bytes += value.len();
                 }
                 Environment::Credential { reference } => {
-                    reference.validate().map_err(|_| Error::Input)?;
-                    if reference.owner.as_str() != "rsi.acp" {
+                    if reference.owner().as_str() != "rsi.acp" {
                         return Err(Error::Input);
                     }
                 }

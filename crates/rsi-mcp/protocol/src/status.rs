@@ -138,15 +138,11 @@ impl McpStatus {
             return Err("Invalid MCP status".into());
         }
         for server in &self.servers {
-            if let Some(reference) = &server.credential {
-                reference
-                    .validate()
-                    .map_err(|_| "Invalid MCP credential reference")?;
-                if reference.owner.as_str() != super::CREDENTIAL_OWNER
-                    || server.transport != McpTransportKind::Http
-                {
-                    return Err("Invalid MCP credential status binding".into());
-                }
+            if let Some(reference) = &server.credential
+                && (reference.owner().as_str() != super::CREDENTIAL_OWNER
+                    || server.transport != McpTransportKind::Http)
+            {
+                return Err("Invalid MCP credential status binding".into());
             }
             if !super::name(&server.id, 64)
                 || !server

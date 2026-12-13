@@ -23,9 +23,9 @@ pub const MAXIMUM_SECRET_BYTES: usize = 64 * 1024;
 pub struct CredentialRef {
     /// Stable owner plugin identity.
     #[schemars(with = "String")]
-    pub owner: PluginId,
+    owner: PluginId,
     /// Owner-local slot.
-    pub slot: String,
+    slot: String,
 }
 
 impl<'de> Deserialize<'de> for CredentialRef {
@@ -48,18 +48,21 @@ impl<'de> Deserialize<'de> for CredentialRef {
 impl CredentialRef {
     /// Creates and validates an exact owner/slot address.
     pub fn new(owner: impl Into<PluginId>, slot: impl Into<String>) -> Result<Self> {
-        let reference = Self {
-            owner: owner.into(),
-            slot: slot.into(),
-        };
-        reference.validate()?;
-        Ok(reference)
+        let owner = owner.into();
+        let slot = slot.into();
+        validate_segment("credential owner", owner.as_str())?;
+        validate_segment("credential slot", &slot)?;
+        Ok(Self { owner, slot })
     }
 
-    /// Validates this deserialized address.
-    pub fn validate(&self) -> Result<()> {
-        validate_segment("credential owner", self.owner.as_str())?;
-        validate_segment("credential slot", &self.slot)
+    /// Stable owner plugin identity.
+    pub fn owner(&self) -> &PluginId {
+        &self.owner
+    }
+
+    /// Owner-local slot.
+    pub fn slot(&self) -> &str {
+        &self.slot
     }
 
     /// Returns the stable non-secret address string.

@@ -23,9 +23,6 @@ pub struct HttpClientConfig {
 impl HttpClientConfig {
     /// Performs pure configuration validation before credentials or network access.
     pub fn validate(&self) -> Result<()> {
-        self.credential
-            .validate()
-            .map_err(|_| ApiError::Invalid("invalid credential reference".into()))?;
         if self.origin.len() > 2048 {
             return Err(ApiError::Invalid("origin exceeds bound".into()));
         }

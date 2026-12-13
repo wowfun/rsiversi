@@ -628,7 +628,7 @@ impl SecretStore for LiveFixtureSecrets {
         &self,
         reference: &rsi_credentials_protocol::CredentialRef,
     ) -> CredentialResult<Option<SecretValue>> {
-        Ok(match reference.owner.as_str() {
+        Ok(match reference.owner().as_str() {
             "rsi.automation" => Some(SecretValue::new("isolated-webhook-secret").unwrap()),
             "rsi.ai.provider.deepseek" => Some(self.0.clone()),
             _ => None,

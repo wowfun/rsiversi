@@ -4,6 +4,13 @@ This package owns stable credential references, redacted resolved values, and
 separate Resolve/Admin Local contracts. It contains no provider, keyring,
 environment read, logging, or plugin lifecycle.
 
+A credential address is immutable. Construction and deserialization admit
+each owner and slot once as a nonempty ASCII identifier of at most 256 bytes
+using letters, digits, dots, underscores or hyphens. The serialized fields
+remain `owner` and `slot`. In-process consumers borrow validated components.
+Each consumer still checks its own authority to access a particular owner
+or slot. A syntactically valid address confers no access.
+
 Status is a separate read capability returning configured/missing/unavailable,
 effective source, editability and an optional bounded store location. Unavailable
 includes a closed, safe failure category, never backend error text or document

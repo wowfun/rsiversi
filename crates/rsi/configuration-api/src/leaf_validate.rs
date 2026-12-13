@@ -71,8 +71,7 @@ impl GrantScope {
                     return Err(invalid());
                 }
                 for reference in credentials {
-                    reference.validate().map_err(|_| invalid())?;
-                    if reference.owner.as_str() != rsi_mcp_protocol::CREDENTIAL_OWNER {
+                    if reference.owner().as_str() != rsi_mcp_protocol::CREDENTIAL_OWNER {
                         return Err(invalid());
                     }
                 }

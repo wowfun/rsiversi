@@ -67,9 +67,6 @@ impl PluginFactory for PortableProviderFactory {
             return Err(invalid_config());
         }
         config.registration().map_err(|_| invalid_config())?;
-        if let Some(credential) = &config.credential {
-            credential.validate().map_err(|_| invalid_config())?;
-        }
         let language = config.language;
         let image = config.image;
         let requirement = Requirement::new(

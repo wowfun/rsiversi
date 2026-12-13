@@ -92,7 +92,6 @@ impl CredentialsLocalConfig {
         }
         let mut references = HashSet::new();
         for binding in &self.environment {
-            binding.reference.validate()?;
             validate_environment_name(&binding.variable)?;
             if !references.insert(&binding.reference) {
                 return Err(CredentialsError::InvalidInput(format!(
@@ -181,7 +180,6 @@ impl CredentialsStatus for Service {
 
 impl Service {
     async fn lookup(&self, reference: &CredentialRef) -> Result<Option<Effective<'_>>> {
-        reference.validate()?;
         let stored = tokio::time::timeout(self.resolution_timeout, self.read(reference))
             .await
             .map_err(|_| CredentialsError::Timeout(reference.account()))??;
@@ -251,7 +249,6 @@ impl Service {
         reference: &CredentialRef,
         change: impl FnOnce(&dyn SecretStore, &CredentialRef) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        reference.validate()?;
         let operation = Operation {
             _permit: self.admit().await,
             reference: reference.clone(),
@@ -334,9 +331,9 @@ impl PluginFactory for CredentialsLocalFactory {
             .environment
             .iter()
             .map(|binding| {
-                binding.reference.owner.as_str().len()
+                binding.reference.owner().as_str().len()
                     + 1
-                    + binding.reference.slot.len()
+                    + binding.reference.slot().len()
                     + binding.variable.len()
             })
             .sum::<usize>();

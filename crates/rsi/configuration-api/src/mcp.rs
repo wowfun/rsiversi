@@ -126,10 +126,7 @@ impl McpCredentialTarget {
     /// Validates both identities before checking the current configuration binding.
     pub fn validate(&self) -> Result<()> {
         server(&self.server)?;
-        self.reference
-            .validate()
-            .map_err(|_| ApiError::Invalid("Invalid MCP credential reference".into()))?;
-        if self.reference.owner.as_str() != rsi_mcp_protocol::CREDENTIAL_OWNER {
+        if self.reference.owner().as_str() != rsi_mcp_protocol::CREDENTIAL_OWNER {
             return Err(ApiError::Unauthorized);
         }
         Ok(())

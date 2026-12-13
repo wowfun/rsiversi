@@ -146,10 +146,7 @@ pub enum EnvironmentValue {
     },
 }
 fn credential(reference: &CredentialRef) -> Result<()> {
-    reference
-        .validate()
-        .map_err(|_| "Invalid MCP credential reference")?;
-    if reference.owner.as_str() != CREDENTIAL_OWNER {
+    if reference.owner().as_str() != CREDENTIAL_OWNER {
         return Err("MCP credentials must use the rsi.mcp owner".into());
     }
     Ok(())
@@ -172,7 +169,7 @@ impl McpConfig {
                 oauth,
                 ..
             } = &server.transport
-                && let Some(dedicated) = slots.insert(&reference.slot, oauth.is_some())
+                && let Some(dedicated) = slots.insert(reference.slot(), oauth.is_some())
                 && (dedicated || oauth.is_some())
             {
                 return Err("An OAuth connector needs its own credential slot".into());

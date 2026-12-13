@@ -2,13 +2,36 @@ use rsi_credentials_protocol::{CredentialRef, CredentialSource};
 use serde_json::json;
 
 #[test]
-fn credential_addresses_and_sources_revalidate_during_deserialization() {
-    serde_json::from_value::<CredentialRef>(json!({
-        "owner": "rsi.ai.openai",
-        "slot": "not a slot"
-    }))
-    .expect_err("invalid slot must not enter the typed contract");
+fn construction_and_deserialization_admit_the_same_addresses() {
+    let longest = "a".repeat(256);
+    let valid = CredentialRef::new("db.backend-A_3", longest.clone()).unwrap();
+    assert_eq!(valid.owner().as_str(), "db.backend-A_3");
+    assert_eq!(valid.slot(), longest);
+    let wire = json!({"owner":"db.backend-A_3", "slot":longest});
+    assert_eq!(serde_json::to_value(&valid).unwrap(), wire);
+    assert_eq!(
+        serde_json::from_value::<CredentialRef>(wire).unwrap(),
+        valid
+    );
+    for invalid in ["", "a/b", "not a slot", "密码", &"a".repeat(257)] {
+        for (owner, slot) in [(invalid, "slot"), ("owner", invalid)] {
+            assert!(CredentialRef::new(owner, slot).is_err());
+            assert!(
+                serde_json::from_value::<CredentialRef>(json!({ "owner":owner, "slot":slot }))
+                    .is_err()
+            );
+        }
+    }
+    assert!(
+        serde_json::from_value::<CredentialRef>(json!({
+            "owner":"provider", "slot":"default", "other":false
+        }))
+        .is_err()
+    );
+}
 
+#[test]
+fn source_revalidates_during_deserialization() {
     serde_json::from_value::<CredentialSource>(json!({
         "kind": "environment",
         "variable": "9INVALID"

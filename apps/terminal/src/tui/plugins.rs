@@ -166,7 +166,7 @@ impl State {
                             reference: reference.clone(),
                         };
                         actions.push((
-                            format!("Credential for {} · {}", server.id, reference.slot),
+                            format!("Credential for {} · {}", server.id, reference.slot()),
                             Action::IntegrationCredential(setup::IntegrationCredential::Mcp(
                                 target.clone(),
                             )),

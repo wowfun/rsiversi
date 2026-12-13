@@ -174,7 +174,8 @@ impl IntegrationCredential {
         match self {
             Self::Mcp(target) => format!(
                 "MCP credential · {} · {}",
-                target.server, target.reference.slot
+                target.server,
+                target.reference.slot()
             ),
             Self::Exa => "Exa search credential".into(),
         }

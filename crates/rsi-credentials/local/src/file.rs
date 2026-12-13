@@ -51,15 +51,12 @@ impl FileSecretStore {
 
 impl SecretStore for FileSecretStore {
     fn get(&self, reference: &CredentialRef) -> Result<Option<SecretValue>> {
-        reference.validate()?;
         platform::get(&self.operation_path()?, reference)
     }
     fn set(&self, reference: &CredentialRef, secret: &SecretValue) -> Result<()> {
-        reference.validate()?;
         platform::modify(&self.operation_path()?, reference, Some(secret)).map(|_| ())
     }
     fn unset(&self, reference: &CredentialRef) -> Result<bool> {
-        reference.validate()?;
         platform::modify(&self.operation_path()?, reference, None)
     }
     fn location(&self) -> Option<String> {

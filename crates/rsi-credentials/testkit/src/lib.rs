@@ -22,7 +22,6 @@ struct MemoryCredentials {
 #[async_trait]
 impl CredentialsResolve for MemoryCredentials {
     async fn resolve(&self, reference: &CredentialRef) -> Result<ResolvedCredential> {
-        reference.validate()?;
         self.values
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -39,7 +38,6 @@ impl CredentialsResolve for MemoryCredentials {
 #[async_trait]
 impl CredentialsAdmin for MemoryCredentials {
     async fn set(&self, reference: &CredentialRef, secret: SecretValue) -> Result<()> {
-        reference.validate()?;
         self.values
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -48,7 +46,6 @@ impl CredentialsAdmin for MemoryCredentials {
     }
 
     async fn unset(&self, reference: &CredentialRef) -> Result<bool> {
-        reference.validate()?;
         Ok(self
             .values
             .lock()

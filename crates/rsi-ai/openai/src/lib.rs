@@ -312,10 +312,6 @@ impl rsi_meta::PluginFactory for OpenAiFactory {
             .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
         rsi_ai_protocol::validate_identifier("deployment", &config.deployment)
             .map_err(rsi_meta::MetaError::InvalidInput)?;
-        config
-            .credential
-            .validate()
-            .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
         if !config.language && !config.image {
             return Err(rsi_meta::MetaError::InvalidInput(
                 "OpenAI deployment must enable Language, Image, or both".into(),

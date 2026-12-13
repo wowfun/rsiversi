@@ -494,14 +494,14 @@ impl CredentialsResolve for Secrets {
         &self,
         reference: &CredentialRef,
     ) -> rsi_credentials_protocol::Result<ResolvedCredential> {
-        if reference.owner.as_str() != rsi_mcp::CREDENTIAL_OWNER {
+        if reference.owner().as_str() != rsi_mcp::CREDENTIAL_OWNER {
             return Err(CredentialsError::NotConfigured(
                 "ACP session credential".into(),
             ));
         }
         let secret = self
             .0
-            .get(&reference.slot)
+            .get(reference.slot())
             .cloned()
             .ok_or_else(|| CredentialsError::NotConfigured("ACP session credential".into()))?;
         Ok(ResolvedCredential {

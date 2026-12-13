@@ -18,8 +18,8 @@ impl PluginFactory for HttpClientFactory {
             .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
         let bytes = std::mem::size_of::<HttpClientConfig>()
             + config.origin.len()
-            + config.credential.owner.as_str().len()
-            + config.credential.slot.len()
+            + config.credential.owner().as_str().len()
+            + config.credential.slot().len()
             + config
                 .tls_ca
                 .as_ref()

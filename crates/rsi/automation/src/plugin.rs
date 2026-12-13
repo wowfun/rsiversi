@@ -74,8 +74,7 @@ impl PluginFactory for AutomationFactory {
         let mut ids = std::collections::BTreeSet::new();
         for source in c.sources {
             crate::protocol::identity(&source.id).map_err(invalid)?;
-            source.credential.validate().map_err(invalid)?;
-            if source.credential.owner.as_str() != "rsi.automation" || !ids.insert(source.id) {
+            if source.credential.owner().as_str() != "rsi.automation" || !ids.insert(source.id) {
                 return Err(invalid(
                     "Automation sources require unique identities and owner-local credentials",
                 ));

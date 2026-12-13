@@ -23,7 +23,7 @@ impl CredentialsResolve for Credentials {
         &self,
         reference: &CredentialRef,
     ) -> rsi_credentials_protocol::Result<ResolvedCredential> {
-        assert_eq!(reference.owner.as_str(), "rsi.acp");
+        assert_eq!(reference.owner().as_str(), "rsi.acp");
         Ok(ResolvedCredential {
             secret: SecretValue::new("private-fixture-secret").unwrap(),
             source: CredentialSource::File,

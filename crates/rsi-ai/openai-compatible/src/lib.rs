@@ -426,10 +426,6 @@ impl rsi_meta::PluginFactory for OpenAiCompatibleFactory {
             .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
         rsi_ai_protocol::validate_identifier("deployment", &config.deployment)
             .map_err(rsi_meta::MetaError::InvalidInput)?;
-        config
-            .credential
-            .validate()
-            .map_err(|error| rsi_meta::MetaError::InvalidInput(error.to_string()))?;
         if config.language_models.is_empty() {
             return Err(rsi_meta::MetaError::InvalidInput(
                 "OpenAI-compatible deployment requires a nonempty exact model map".into(),
