@@ -103,6 +103,8 @@ impl State {
                 .bind(
                     context.origin.clone(),
                     selection.scope,
+                    &selection.bundle,
+                    &selection.surface,
                     session.stop.clone(),
                 )
                 .await?;

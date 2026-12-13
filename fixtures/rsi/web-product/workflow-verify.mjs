@@ -161,6 +161,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await waitUntil(async () => (await nativePrograms(service)).length === 1, 'one live Node');
     const identity = (await nativePrograms(service))[0];
 
+    await chooseConversationAction(page, '[data-action="service-extensions"]');
+    const extension = page.locator('dialog.rsi-service-extensions[open]');
+    await extension.getByRole('button', {name:'Workflows', exact:true}).click();
+    const runRow = extension.locator('.rsi-surface-field-row')
+      .filter({has:page.getByText('Workflow ' + running.run_id, {exact:true})});
+    await runRow.getByText(/running · accepted/i).waitFor();
     const stopped = await rsiApi(page, protocols.session, 'session', 'cancel-workflow', 2, 'mutation',
       { target, input: running.run_id });
     assert.equal(stopped.status, 200);
@@ -176,6 +182,10 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       catch (err) { return err.code === 'ESRCH'; }
     }, 'actual Node reaped');
 
+    await runRow.getByText(/^Cancelled · accepted/).waitFor();
+    await page.screenshot({ path: join(folder, 'cancelled-extension.png') });
+    await page.keyboard.press('Escape');
+    await extension.waitFor({state:'detached'});
     await workflows.getByRole('button', { name: 'Refresh' }).click();
     await workflows.getByText('Cancelled', { exact: true }).waitFor();
     await page.screenshot({ path: join(folder, 'cancelled-wide.png') });
@@ -186,7 +196,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       version: browser.version(),
       node: identity,
       completed: { run_id: completed.run_id, status: completed.outcome.status, members, childValues },
-      cancelled: { run_id: cancelled.run_id, status: cancelled.outcome.status },
+      cancelled: { run_id: cancelled.run_id, status: cancelled.outcome.status, extensionUpdated: true },
       ok: true,
     });
   } catch (error) {

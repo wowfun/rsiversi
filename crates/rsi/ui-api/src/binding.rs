@@ -54,6 +54,8 @@ pub trait UiTargetBinder: fmt::Debug + Send + Sync + 'static {
         &self,
         origin: CallOrigin,
         scope: ExportScope,
+        bundle: &str,
+        surface: &str,
         stop: CancellationToken,
     ) -> Result<UiBinding>;
 }

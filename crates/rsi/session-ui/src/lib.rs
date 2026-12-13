@@ -15,7 +15,7 @@ mod workflow;
 pub use binding::SessionUiBinderFactory;
 
 use async_trait::async_trait;
-use futures_util::future::BoxFuture;
+use futures_util::{StreamExt as _, future::BoxFuture};
 use rsi_client::{SessionController, SessionControllerContract};
 use rsi_conversation::{FieldWindow, SourceRef};
 use rsi_meta::{
@@ -67,7 +67,7 @@ impl PluginFactory for SessionUiTargetFactory {
             .map_err(meta)?;
         let supply = plan.context().provide_local::<UiTargetContract>(target)?;
         let lease = Arc::new(lease);
-        let watching = watch_target(&plan, &lease)?;
+        let watching = watch_target(&plan, &lease, Feed::Controller)?;
         plan.defer(
             "withdraw Session UI target",
             Box::new(move || {
@@ -85,35 +85,71 @@ impl PluginFactory for SessionUiTargetFactory {
         )
     }
 }
+const BUNDLE: &str = "rsi.session.inspection";
+const SESSION: &str = "session";
+const WORKFLOW: &str = "workflow";
+
+#[derive(Clone, Copy, Debug)]
+enum Feed {
+    Fixed,
+    Workflow,
+    Controller,
+}
+
 fn watch_target(
     plan: &ActivationPlan,
     lease: &Arc<rsi_ui::ContributionLease>,
+    feed: Feed,
 ) -> rsi_meta::Result<BoxFuture<'static, std::result::Result<(), String>>> {
-    let weak = Arc::downgrade(lease);
     let controller = plan.local::<SessionControllerContract>()?;
-    let mut projections = controller.projection_changes();
-    let mut workflow = controller.workflow_changes();
-    let mut goal = controller.goal_changes();
-    let mut control = controller.goal_control_changes();
+    let weak = Arc::downgrade(lease);
+    let invalidate = move || {
+        weak.upgrade()
+            .is_some_and(|lease| lease.invalidate().is_ok())
+    };
     let stop = CancellationToken::new();
     let stopping = stop.clone();
-    let task = plan.context().runtime().execution().spawn(async move {
-        loop {
-            tokio::select! {
-                () = stopping.cancelled() => break,
-                result = workflow.changed() => { if result.is_err() { break; } },
-                result = projections.changed() => { if result.is_err() { break; } },
-                result = goal.changed() => { if result.is_err() { break; } },
-                result = control.changed() => { if result.is_err() { break; } },
-            }
-            let Some(lease) = weak.upgrade() else {
-                break;
-            };
-            if lease.invalidate().is_err() {
-                break;
-            }
+    let exec = plan.context().runtime().execution().clone();
+    let task = match feed {
+        Feed::Fixed => return Ok(Box::pin(async { Ok(()) })),
+        Feed::Workflow => {
+            // Subscribe after caller-scoped attach, before the first canonical read.
+            let mut changes = plan
+                .local::<rsi_agent_turn_protocol::SessionProjectionsContract>()?
+                .watch_projection_changes(controller.session_id())
+                .map_err(meta)?;
+            exec.spawn(async move {
+                loop {
+                    tokio::select! {
+                        () = stopping.cancelled() => break,
+                        item = changes.next() => {
+                            if item.is_none() || !invalidate() { break; }
+                        }
+                    }
+                }
+            })
         }
-    });
+        Feed::Controller => {
+            let mut projections = controller.projection_changes();
+            let mut workflow = controller.workflow_changes();
+            let mut goal = controller.goal_changes();
+            let mut control = controller.goal_control_changes();
+            exec.spawn(async move {
+                loop {
+                    tokio::select! {
+                        () = stopping.cancelled() => break,
+                        result = workflow.changed() => { if result.is_err() { break; } },
+                        result = projections.changed() => { if result.is_err() { break; } },
+                        result = goal.changed() => { if result.is_err() { break; } },
+                        result = control.changed() => { if result.is_err() { break; } },
+                    }
+                    if !invalidate() {
+                        break;
+                    }
+                }
+            })
+        }
+    };
     Ok(Box::pin(async move {
         stop.cancel();
         task.await.map_err(|error| error.to_string())
@@ -137,16 +173,16 @@ impl PluginFactory for SessionUiFactory {
             .register(
                 &plan,
                 Contributions {
-                    name: "rsi.session.inspection".into(),
+                    name: BUNDLE.into(),
                     surfaces: vec![
                         SurfaceContribution {
-                            name: "workflow".into(),
+                            name: WORKFLOW.into(),
                             title: "Workflows".into(),
                             target: TargetKind::Surface,
                             renderer: Arc::new(workflow::Card),
                         },
                         SurfaceContribution {
-                            name: "session".into(),
+                            name: SESSION.into(),
                             title: "Session details".into(),
                             target: TargetKind::Surface,
                             renderer: Arc::new(SessionCard),
@@ -171,7 +207,7 @@ impl PluginFactory for SessionUiFactory {
                             handler: rsi_session_tree_ui::history_action(),
                         },
                         ActionContribution {
-                            name: "workflow".into(),
+                            name: WORKFLOW.into(),
                             target: TargetKind::Surface,
                             handler: Arc::new(workflow::Action),
                         },

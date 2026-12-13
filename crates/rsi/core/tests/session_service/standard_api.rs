@@ -590,11 +590,13 @@ async fn dropped_ui_binding_releases_profile(
             .await,
         Err(rsi_api_protocol::ApiError::Unavailable)
     ));
-    for _ in 0..24 {
+    for index in 0..24 {
         let binding = binder
             .bind(
                 rsi_api_protocol::CallOrigin::Local,
                 scope.clone(),
+                "rsi.session.inspection",
+                ["session", "workflow", "goal", "jobs"][index % 4],
                 tokio_util::sync::CancellationToken::new(),
             )
             .await

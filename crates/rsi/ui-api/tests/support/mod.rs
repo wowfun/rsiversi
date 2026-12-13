@@ -225,6 +225,8 @@ impl UiTargetBinder for Binder {
         &self,
         origin: CallOrigin,
         requested: ExportScope,
+        _bundle: &str,
+        _surface: &str,
         stop: CancellationToken,
     ) -> Result<UiBinding> {
         if stop.is_cancelled() {

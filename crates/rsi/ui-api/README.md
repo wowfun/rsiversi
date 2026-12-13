@@ -3,7 +3,9 @@
 Authenticated UI operations bind a semantic export scope through an explicitly
 injected `UiTargetBinder`. Only trusted `ApiContext.origin` enters that binder;
 request JSON cannot supply a Context, Local contract key or caller authority.
-Each binding owns a real Meta target and its domain dependencies. Its owner
+The binder receives the logical bundle and surface names to select observation
+sources. These names grant no access. Each binding owns a real Meta target
+and its domain dependencies. Its owner
 retires synchronously and joins admitted actions before closing those dependencies.
 The generic adapter imports no Session or application implementation.
 

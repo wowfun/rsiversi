@@ -1,3 +1,4 @@
+use super::Feed;
 use async_trait::async_trait;
 use futures_util::FutureExt as _;
 use rsi_agent_session_protocol::SessionId;
@@ -33,16 +34,23 @@ impl LocalContract for TargetLease {
 #[derive(Debug)]
 struct Target {
     origin: CallOrigin,
+    feed: Feed,
     invalidation: Arc<Invalidation>,
 }
 #[async_trait]
 impl PluginFactory for Target {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        Ok(super::no_config(config)?
+        let prepared = super::no_config(config)?
             .requiring_local::<UiContract>()
             .requiring_local::<SessionControllerContract>()
             .requiring_local::<ApiDispatchContract>()
-            .requiring_local::<ConnectionDescriptionContract>())
+            .requiring_local::<ConnectionDescriptionContract>();
+        Ok(match self.feed {
+            Feed::Workflow => {
+                prepared.requiring_local::<rsi_agent_turn_protocol::SessionProjectionsContract>()
+            }
+            _ => prepared,
+        })
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let session = plan
@@ -73,7 +81,7 @@ impl PluginFactory for Target {
             .register_target(&plan, TargetKind::Surface)
             .map_err(super::meta)?;
         let lease = Arc::new(lease);
-        let watching = super::watch_target(&plan, &lease)?;
+        let watching = super::watch_target(&plan, &lease, self.feed)?;
         *self
             .invalidation
             .0
@@ -232,6 +240,7 @@ impl Binder {
         &self,
         id: SessionId,
         origin: CallOrigin,
+        feed: Feed,
         stop: CancellationToken,
         slot: OwnedSemaphorePermit,
     ) -> Result<UiBinding> {
@@ -241,11 +250,11 @@ impl Binder {
             ProfileEntry::new(
                 "controller",
                 "rsi.client.session-controller",
-                serde_json::json!({"session_id": id}),
+                serde_json::json!({"session_id": id, "defer_observation": !matches!(feed, Feed::Controller)}),
             ),
             ProfileEntry::new("target", "rsi.session.ui.target", ConfigValue::Null),
         ]));
-        let host = host(origin, id).map_err(|_| ApiError::Unavailable)?;
+        let host = host(origin, id, feed).map_err(|_| ApiError::Unavailable)?;
         let profile = ScopedProfile::start(&host, &self.parent, program)
             .await
             .map_err(|_| ApiError::Unavailable)?;
@@ -329,6 +338,8 @@ impl UiTargetBinder for Binding {
         &self,
         origin: CallOrigin,
         scope: ExportScope,
+        bundle: &str,
+        surface: &str,
         stop: CancellationToken,
     ) -> Result<UiBinding> {
         let id = self.session(&origin, scope)?;
@@ -341,13 +352,18 @@ impl UiTargetBinder for Binding {
             .clone()
             .try_acquire_owned()
             .map_err(|_| ApiError::Capacity)?;
+        let feed = match (bundle, surface) {
+            (super::BUNDLE, super::SESSION) => Feed::Fixed,
+            (super::BUNDLE, super::WORKFLOW) => Feed::Workflow,
+            _ => Feed::Controller,
+        };
         let binder = self.0.clone();
         let token = binder.tasks.token();
         let (sender, receiver) = oneshot::channel();
         let execution = binder.parent.runtime().execution().clone();
         execution.spawn(async move {
             let _token = token;
-            let result = binder.start(id, origin, stop, slot).await;
+            let result = binder.start(id, origin, feed, stop, slot).await;
             if let Err(Ok(binding)) = sender.send(result) {
                 let _ = binding.close().await;
             }
@@ -355,7 +371,7 @@ impl UiTargetBinder for Binding {
         receiver.await.map_err(|_| ApiError::Unavailable)?
     }
 }
-fn host(origin: CallOrigin, session: SessionId) -> rsi_host::Result<Host> {
+fn host(origin: CallOrigin, session: SessionId, feed: Feed) -> rsi_host::Result<Host> {
     let mut builder = HostBuilder::without_paths(std::env::consts::OS);
     let invalidation = Arc::new(Invalidation::default());
     builder.register_local_contract::<SessionContract>()?;
@@ -385,6 +401,7 @@ fn host(origin: CallOrigin, session: SessionId) -> rsi_host::Result<Host> {
             "rsi.session.ui.target",
             Arc::new(Target {
                 origin,
+                feed,
                 invalidation,
             }),
         ),

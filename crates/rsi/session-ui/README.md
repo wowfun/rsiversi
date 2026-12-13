@@ -95,7 +95,13 @@ sink and target slots. It retains the ordinary Session controller and its domain
 facets; observation delivery invalidates only this binding's target through a
 private weak registration lease, attached after target activation. Before that
 activation no presentation exists; an early notice needs no retained replay.
-Session details shows the fixed Session ID and ignores target data changes.
+Session details shows the fixed Session ID. Its export attaches the controller
+without opening live feeds. The Workflows export also defers controller feeds.
+After the controller attaches under the actual caller it subscribes to the
+Kernel's coalesced change hints for that Session before reading the first view.
+Each change rereads canonical Workflow data. Neither a live Goal baseline nor
+an initial projection can invalidate its displayed input ticket. Other exports
+use the ordinary controller feeds.
 The controller publishes the latest projection once its sink accepts it. This
 publication alone invalidates projection readers, so they see the new value.
 The export sink does not invalidate readers before the cache update. Presentations never retain
@@ -132,7 +138,7 @@ Only a Host owner sees actions to cancel an automatic round or a running Workflo
 Pausing a Goal lets the admitted round finish.
 
 Workflows is a shared Session surface for Web, native Desktop and TUI (`/workflows`).
-Its controller watches ProgramRun invalidations on the existing Session observer
+The local controller watches ProgramRun invalidations on the existing Session observer
 and rereads Kernel snapshots; there is no client lifecycle reducer. Latest history
 captures a new server watermark in its history request; older pages retain their
 seed. One bounded pane
