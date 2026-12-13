@@ -141,13 +141,21 @@ Workflows is a shared Session surface for Web, native Desktop and TUI (`/workflo
 The local controller watches ProgramRun invalidations on the existing Session observer
 and rereads Kernel snapshots; there is no client lifecycle reducer. Latest history
 captures a new server watermark in its history request; older pages retain their
-seed. One bounded pane
-selection retains only a history cursor, detail request or admitted child identity.
+seed. A list entry shows the state, any named phase and child settlement when
+there are children. Each Open action identifies its row within the page and
+carries the exact run ID. Detail exposes that ID. Control positions stay in
+typed navigation and cancellation data.
+One bounded pane selection retains only the current list cursor, setup view,
+detail request or admitted child identity.
 Each render captures that selection once before I/O. Child actions carry the
 displayed canonical revision, so navigation needs only its selected child page
 and rejects a stale snapshot instead of silently recapturing a newer revision.
-The surface displays coarse Host readiness separately from captured Session tools
-and plan state, finite child receipts, frozen script/result pages and user cancel.
+The setup action and empty history show coarse Host readiness separately
+from captured Session tools and plan state. Opening a populated page, inspecting
+a run or displaying a lifecycle update to either requests only its own data.
+Run detail includes finite child receipts, frozen script/result pages and user
+cancel. Refresh reads an unpinned first page once. Refreshing a pinned fragment
+first obtains the latest revision for the selected run.
 A fragment request omits child rows and keeps navigation back to the children
 at the displayed revision.
 Orphaned runs require startup recovery. The cancellation receipt confirms acceptance;

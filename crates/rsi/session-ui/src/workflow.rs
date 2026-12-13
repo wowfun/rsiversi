@@ -10,8 +10,9 @@ pub(super) struct Card;
 impl SurfaceRenderer for Card {
     fn model(&self, target: Context) -> BoxFuture<'_, Result<rsi_ui::UiModel>> {
         Box::pin(async move {
+            let controller = controller(&target)?;
             Ok(rsi_ui::UiModel::standard(
-                read(&target, controller(&target)?.as_ref(), None).await?,
+                read(&target, &controller, controller.workflow_selection(), None).await?,
             ))
         })
     }
@@ -20,6 +21,7 @@ impl SurfaceRenderer for Card {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Input {
     Latest,
+    Setup,
     Refresh,
     History { cursor: WorkflowCursor },
     Detail { request: WorkflowRead },
@@ -39,15 +41,14 @@ fn field(label: impl Into<String>, value: impl Into<String>) -> UiElement {
         value: value.into(),
     }
 }
-fn status(run: &rsi_agent_turn_protocol::ProgramOverview) -> String {
+fn status(run: &rsi_agent_turn_protocol::ProgramOverview) -> &'static str {
     if let Some(outcome) = &run.outcome {
         return match outcome {
             ProgramOutcome::Completed => "Completed",
             ProgramOutcome::Cancelled => "Cancelled",
             ProgramOutcome::Interrupted => "Interrupted",
             ProgramOutcome::Failed { .. } => "Failed",
-        }
-        .into();
+        };
     }
     if run.orphaned {
         "Orphaned · restart required"
@@ -60,7 +61,6 @@ fn status(run: &rsi_agent_turn_protocol::ProgramOverview) -> String {
     } else {
         "Accepted"
     }
-    .into()
 }
 fn detail_request(run: ProgramRunId) -> WorkflowRead {
     WorkflowRead {
@@ -115,32 +115,36 @@ fn readiness_text(ready: &rsi_session_protocol::WorkflowReadiness) -> String {
         }
     )
 }
+async fn setup(controller: &SessionController, elements: &mut Vec<UiElement>) {
+    match controller.workflow_readiness().await {
+        Ok(ready) => {
+            elements.push(field("Readiness", readiness_text(&ready)));
+            if ready.runtime.host_restart_required {
+                elements.push(UiElement::Text { text: "Host configuration requires an explicit restart. Running workflows will be interrupted.".into() });
+            }
+            elements.push(UiElement::Text { text: if ready.local_execution { "Run a workflow in this Session to verify Node execution. Saving configuration does not execute Node." } else { "The selected target needs its own Node execution verification." }.into() });
+        }
+        Err(error) => elements.push(field("Readiness unavailable", diagnostic(error))),
+    }
+    elements.push(UiElement::Text { text: "Each Session can run one workflow at a time. A Host can run up to 8. Background runs have no time limit.".into() });
+}
+
 async fn read(
     target: &Context,
     controller: &SessionController,
+    selection: WorkflowSelection,
     receipt: Option<String>,
 ) -> Result<UiView> {
-    let selection = controller.workflow_selection();
-    let mut elements = vec![
-        button("Latest workflows", Input::Latest),
-        button("Refresh current view", Input::Refresh),
-    ];
+    let mut elements = Vec::new();
+    if !matches!(selection, WorkflowSelection::Latest) {
+        elements.push(button("Latest workflows", Input::Latest));
+    }
+    elements.push(button("Refresh current view", Input::Refresh));
     if let Some(receipt) = receipt {
         elements.push(UiElement::Text { text: receipt });
     }
-    if !matches!(&selection, WorkflowSelection::Child { .. }) {
-        match controller.workflow_readiness().await {
-            Ok(ready) => {
-                elements.push(field("Readiness", readiness_text(&ready)));
-                if ready.runtime.host_restart_required {
-                    elements.push(UiElement::Text { text: "Host configuration requires an explicit restart. Running workflows will be interrupted.".into() });
-                }
-                elements.push(UiElement::Text { text: if ready.local_execution { "Run a workflow in this Session to verify Node execution. Saving configuration does not execute Node." } else { "The selected target needs its own Node execution verification." }.into() });
-            }
-            Err(error) => elements.push(field("Readiness unavailable", diagnostic(error))),
-        }
-    }
     match selection {
+        WorkflowSelection::Setup => setup(controller, &mut elements).await,
         selected @ (WorkflowSelection::Latest | WorkflowSelection::History(_)) => {
             let cursor = match selected {
                 WorkflowSelection::History(cursor) => Some(cursor),
@@ -149,28 +153,30 @@ async fn read(
             match controller.list_workflows(cursor).await {
                 Ok(page) => {
                     if page.runs.is_empty() {
-                        elements.push(UiElement::Text { text: "No accepted workflows on this page. Select the workflow preset after configuring your Host Node runtime, then ask the agent to use a local Workflow Skill.".into() });
+                        elements.push(UiElement::Text { text: "No workflows on this page. Configure the Host Node runtime and select the workflow preset to use a local Workflow Skill.".into() });
+                        setup(controller, &mut elements).await;
+                    } else {
+                        elements.push(button("Workflow setup", Input::Setup));
                     }
-                    if page.runs.iter().any(|run| run.outcome.is_none()) {
-                        elements.push(UiElement::Text { text: "This Session's Workflow slot is occupied until its unfinished run ends. A Host admits at most 8 live workflows; background runs have no total time limit.".into() });
-                    }
-                    for run in page.runs {
-                        elements.push(field(
-                            format!("Workflow {}", run.run_id),
-                            format!(
-                                "{} · accepted {} · control {} · children {}/{}",
-                                status(&run),
-                                run.accepted_control_seq,
-                                run.control_seq,
-                                run.settled_children,
-                                run.children
-                            ),
-                        ));
-                        if let Some(phase) = &run.phase {
-                            elements.push(field("Phase", phase));
+                    for (index, run) in page.runs.into_iter().enumerate() {
+                        let number = index + 1;
+                        let mut summary = status(&run).to_owned();
+                        if let Some(phase) = run.phase.filter(|p| !p.is_empty()) {
+                            summary.push_str(" · ");
+                            summary.push_str(&phase);
                         }
+                        if run.children != 0 {
+                            use std::fmt::Write as _;
+                            write!(
+                                summary,
+                                " · {}/{} children settled",
+                                run.settled_children, run.children
+                            )
+                            .unwrap();
+                        }
+                        elements.push(field(format!("Workflow {number}"), summary));
                         elements.push(button(
-                            "Open workflow",
+                            format!("Open workflow {number}"),
                             Input::Detail {
                                 request: detail_request(run.run_id),
                             },
@@ -185,25 +191,26 @@ async fn read(
         }
         WorkflowSelection::Child { session_id, .. } => {
             let mut view = rsi_session_tree_ui::inspect_history(target, session_id).await?;
-            view.elements
-                .insert(0, button("Latest workflows", Input::Latest));
-            view.elements
-                .insert(1, button("Refresh current view", Input::Refresh));
-            return Ok(view);
+            elements.append(&mut view.elements);
+            return Ok(UiView {
+                title: view.title,
+                elements,
+            });
         }
-        WorkflowSelection::Detail(request) => {
-            match controller.read_workflow(request.clone()).await {
-                Ok(detail) => {
-                    let can_cancel = detail.run.outcome.is_none()
-                        && !detail.run.orphaned
-                        && controller.is_host_owner().await.unwrap_or(false);
-                    detail_elements(&mut elements, detail, can_cancel);
+        WorkflowSelection::Detail(request) => match controller.read_workflow(request).await {
+            Ok(detail) => {
+                let can_cancel = detail.run.outcome.is_none()
+                    && !detail.run.orphaned
+                    && controller.is_host_owner().await.unwrap_or(false);
+                let running = detail.run.outcome.is_none();
+                detail_elements(&mut elements, detail, can_cancel);
+                if running {
+                    elements.push(UiElement::Text { text: "Stop cancels a foreground workflow. After detachment, Stop affects the conversation. Plan mode revokes running workflows.".into() });
                 }
-                Err(error) => elements.push(field("Detail unavailable", diagnostic(error))),
             }
-        }
+            Err(error) => elements.push(field("Detail unavailable", diagnostic(error))),
+        },
     }
-    elements.push(UiElement::Text { text: "Stop cancels foreground observation and its workflow. After detachment, Stop affects the conversation. Plan mode revokes running workflows.".into() });
     Ok(UiView {
         title: "Workflows".into(),
         elements,
@@ -329,8 +336,10 @@ impl UiAction for Action {
             let mut receipt = None;
             match input {
                 Input::Latest => controller.select_workflow_view(WorkflowSelection::Latest),
+                Input::Setup => controller.select_workflow_view(WorkflowSelection::Setup),
                 Input::Refresh => {
                     if let WorkflowSelection::Detail(mut request) = controller.workflow_selection()
+                        && request.expected_control_seq.is_some()
                     {
                         let current = controller
                             .read_workflow(detail_request(request.run_id.clone()))
@@ -391,7 +400,13 @@ impl UiAction for Action {
                     });
                 }
             }
-            read(target.context(), &controller, receipt).await
+            read(
+                target.context(),
+                &controller,
+                controller.workflow_selection(),
+                receipt,
+            )
+            .await
         })
     }
 }
@@ -411,14 +426,15 @@ impl SurfaceRenderer for Link {
     fn model(&self, target: Context) -> BoxFuture<'_, Result<rsi_ui::UiModel>> {
         Box::pin(async move {
             let controller = controller(&target)?;
-            let selected = match controller.workflow_selection() {
+            let selection = controller.workflow_selection();
+            let selected = match &selection {
                 WorkflowSelection::Detail(request) => request.run_id == self.0,
-                WorkflowSelection::Child { run_id, .. } => run_id == self.0,
+                WorkflowSelection::Child { run_id, .. } => run_id == &self.0,
                 _ => false,
             };
             if selected {
                 return Ok(rsi_ui::UiModel::standard(
-                    read(&target, &controller, None).await?,
+                    read(&target, &controller, selection, None).await?,
                 ));
             }
             Ok(rsi_ui::UiModel::standard(UiView {

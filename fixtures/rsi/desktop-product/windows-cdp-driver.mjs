@@ -330,7 +330,7 @@ async function verifySession(page) {
       await pre.waitFor({state:'detached'});
     }
     await tool.locator(':scope > summary').click();
-    const view = await inspectWorkflowExtension(page);
+    const view = await inspectWorkflowExtension(page, 'Completed · Native Desktop');
     assert.equal(view.script, workflow.script);
   }
 

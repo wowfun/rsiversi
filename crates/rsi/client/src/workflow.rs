@@ -9,6 +9,7 @@ use rsi_session_protocol::{
 #[allow(missing_docs)]
 pub enum WorkflowSelection {
     Latest,
+    Setup,
     History(WorkflowCursor),
     Detail(WorkflowRead),
     Child {

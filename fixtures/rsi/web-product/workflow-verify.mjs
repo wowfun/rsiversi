@@ -89,7 +89,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     await toggle.waitFor();
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
     await page.locator(`.rsi-session-item[data-session-id="${sessionId}"]`).click();
-    const serviceView = await inspectWorkflowExtension(page);
+    const serviceView = await inspectWorkflowExtension(page, 'Completed · Collect evidence · 2/2 children settled');
     assert.equal(serviceView.id, restored.run_id);
     assert(serviceView.script.startsWith("await workflow.phase('Collect evidence'"));
     const call = page.locator('details[data-tool-name="run_workflow"]');
@@ -165,8 +165,11 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const extension = page.locator('dialog.rsi-service-extensions[open]');
     await extension.getByRole('button', {name:'Workflows', exact:true}).click();
     const runRow = extension.locator('.rsi-surface-field-row')
-      .filter({has:page.getByText('Workflow ' + running.run_id, {exact:true})});
-    await runRow.getByText(/running · accepted/i).waitFor();
+      .filter({has:page.getByText('Workflow 1', {exact:true})});
+    await runRow.getByText(/running · Await cancellation/i).waitFor();
+    assert.equal(await extension.getByText(running.run_id, {exact:false}).count(), 0);
+    assert.equal(await extension.getByText(/accepted \d+|control \d+/i).count(), 0);
+    await extension.getByRole('button', {name:'Open workflow 2', exact:true}).waitFor();
     const stopped = await rsiApi(page, protocols.session, 'session', 'cancel-workflow', 2, 'mutation',
       { target, input: running.run_id });
     assert.equal(stopped.status, 200);
@@ -182,8 +185,11 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       catch (err) { return err.code === 'ESRCH'; }
     }, 'actual Node reaped');
 
-    await runRow.getByText(/^Cancelled · accepted/).waitFor();
+    await runRow.getByText('Cancelled · Await cancellation', {exact:true}).waitFor();
     await page.screenshot({ path: join(folder, 'cancelled-extension.png') });
+    await extension.getByRole('button', {name:'Open workflow 1', exact:true}).click();
+    await extension.getByText(running.run_id, {exact:true}).waitFor();
+    await extension.getByText('Cancelled', {exact:true}).waitFor();
     await page.keyboard.press('Escape');
     await extension.waitFor({state:'detached'});
     await workflows.getByRole('button', { name: 'Refresh' }).click();
@@ -196,7 +202,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       version: browser.version(),
       node: identity,
       completed: { run_id: completed.run_id, status: completed.outcome.status, members, childValues },
-      cancelled: { run_id: cancelled.run_id, status: cancelled.outcome.status, extensionUpdated: true },
+      cancelled: { run_id: cancelled.run_id, status: cancelled.outcome.status, extensionUpdated: true, openedExactRun: true, setupVerified: true },
       ok: true,
     });
   } catch (error) {

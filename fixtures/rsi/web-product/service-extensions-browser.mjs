@@ -107,14 +107,21 @@ export async function checkServiceExtensions(page, locale) {
   }), 3);
 }
 
-export async function inspectWorkflowExtension(page) {
+export async function inspectWorkflowExtension(page, firstSummary) {
   await chooseConversationAction(page, '[data-action="service-extensions"]');
   const dialog = page.locator('dialog.rsi-service-extensions[open]');
   const open = name => dialog.getByRole('button', {name, exact:true}).click();
   const field = label => dialog.locator('.rsi-surface-field-row')
     .filter({has:page.getByText(label, {exact:true})}).locator('.rsi-surface-field-value').textContent();
   await open('Workflows');
-  await open('Open workflow');
+  await dialog.getByRole('button', {name:'Open workflow 1', exact:true}).waitFor();
+  assert.equal(await dialog.getByText('Readiness', {exact:true}).count(), 0);
+  assert.equal(await dialog.getByRole('button', {name:'Latest workflows'}).count(), 0);
+  assert.equal(await field('Workflow 1'), firstSummary);
+  await open('Workflow setup');
+  assert.match(await field('Readiness'), /Runtime: Available/);
+  await open('Latest workflows');
+  await open('Open workflow 1');
   assert.equal(await field('State'), 'Completed');
   const id = await field('Run');
   await open('Read frozen script');
