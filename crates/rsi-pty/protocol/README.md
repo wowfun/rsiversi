@@ -11,9 +11,13 @@ Read cursors count UTF-8 bytes in one attachment stream epoch. The receiver
 checks each page's byte extent and matches the terminal, attachment and
 starting cursor. A reset starts at zero in a strictly newer epoch. The optional
 `wait_for_output` flag makes an idle read wait for data, a reset or exit.
-Snapshot pages
-precede live output. Epoch changes reset the cursor and presentation; stale or
-expired output cursors require a fresh snapshot. Input epochs are independent
+A scope output stream takes the admitted read coordinates once. Each successful
+page supplies the next epoch and cursor. Subsequent reads wait for a change
+and the last empty page after exit ends the stream. Between pages, the stream
+owns neither the live scope nor an attachment read permit.
+
+Snapshot pages precede live output. Epoch changes reset the cursor and presentation.
+Stale or expired output cursors require a fresh snapshot. Input epochs are independent
 controller authority. An input sequence is submitted at most once and its
 bounded receipt distinguishes accepted bytes, pending work and an unknown result.
 `PtyError::OutcomeUnknown` preserves a lost effect acknowledgement or worker result,

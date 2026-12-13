@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::StreamExt as _;
 use rsi_process::{ManagedPtyProcess, ProcessOutcome, PtyControl, PtyRead, PtySize};
 use rsi_pty_protocol::MAXIMUM_INPUT_BYTES;
 
@@ -334,8 +335,9 @@ async fn cancelled_waiter_keeps_one_write_and_exact_receipt_no_replay() {
 #[tokio::test]
 async fn idle_observer_keeps_its_attachment_and_wakes_on_output() {
     let (scope, term, _) = fixture();
-    let first = term.read("writer", 1, 0, false).await.unwrap();
-    let mut next = Box::pin(term.read("writer", first.stream_epoch, first.next_cursor, true));
+    let mut output = scope.output("pty".into(), "writer".into(), 1, 0, false);
+    let first = output.next().await.unwrap().unwrap();
+    let mut next = output.next();
     assert!(
         tokio::time::timeout(Duration::from_millis(250), &mut next)
             .await
@@ -343,30 +345,67 @@ async fn idle_observer_keeps_its_attachment_and_wakes_on_output() {
     );
     {
         let mut state = lock(&term.inner);
-        let now = std::time::Instant::now();
-        state.followers.get_mut("writer").unwrap().last_read = now - FOLLOWER_IDLE;
-        state.reclaim_followers(now);
+        let idle = state.followers["writer"].last_read + FOLLOWER_IDLE;
+        state.reclaim_followers(idle);
         assert!(state.followers.contains_key("writer"));
     }
     term.feed("later 界".as_bytes()).unwrap();
-    let page = next.await.unwrap();
+    let page = next.await.unwrap().unwrap();
     assert_eq!(page.text, "later 界");
     assert_eq!(page.cursor, first.next_cursor);
+    assert_eq!(Arc::strong_count(&scope), 1);
+    assert_eq!(
+        lock(&term.inner).followers["writer"]
+            .reading
+            .available_permits(),
+        1
+    );
+    assert!(futures_util::poll!(output.next()).is_pending());
+    term.detach("writer", None).unwrap();
+    assert!(matches!(
+        output.next().await,
+        Some(Err(PtyError::Unavailable(_)))
+    ));
+    assert!(output.next().await.is_none());
     scope.retire().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_paused_output_stream_cannot_pin_or_revive_a_closed_terminal() {
+    let (scope, term, _) = fixture();
+    let mut output = scope.output("pty".into(), "writer".into(), 1, 0, false);
+    output.next().await.unwrap().unwrap();
+    let weak = Arc::downgrade(&term);
+    drop(term);
+    op(
+        &scope,
+        Operation::Close {
+            terminal: "pty".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(weak.upgrade().is_none());
+    assert!(matches!(
+        output.next().await,
+        Some(Err(PtyError::Unavailable(_)))
+    ));
+    assert!(output.next().await.is_none());
+    scope.retire().await.unwrap();
+}
+
 #[tokio::test]
 async fn slow_follower_resets_to_bounded_unicode_screen_and_queue_accounts_tiny_chunks() {
-    let (scope, term, _) = fixture();
-    let initial = term.read("writer", 1, 0, false).await.unwrap();
+    let (scope, term, process) = fixture();
+    let mut output = scope.output("pty".into(), "writer".into(), 1, 0, false);
+    let initial = output.next().await.unwrap().unwrap();
+    assert!(!initial.reset);
     // One-byte writes also charge their retained allocation/queue metadata.
     for _ in 0..50_000 {
         term.feed(b"x").unwrap();
     }
     term.feed("\x1b[2J\x1b[H界e\u{301}".as_bytes()).unwrap();
-    let page = term
-        .read("writer", 1, initial.next_cursor, false)
-        .await
-        .unwrap();
+    let page = output.next().await.unwrap().unwrap();
     assert!(page.reset);
     assert_eq!(page.cursor, 0);
     assert_eq!(page.stream_epoch, 2);
@@ -387,6 +426,19 @@ async fn slow_follower_resets_to_bounded_unicode_screen_and_queue_accounts_tiny_
                 <= MAXIMUM_FOLLOWER_BYTES
         );
     }
+    term.feed("done".as_bytes()).unwrap();
+    process.terminate();
+    term.closed().await.unwrap();
+    let last = output.next().await.unwrap().unwrap();
+    assert_eq!(last.stream_epoch, page.stream_epoch);
+    assert_eq!(last.cursor, page.next_cursor);
+    assert_eq!(last.text, "done");
+    assert!(!last.reset);
+    let drained = output.next().await.unwrap().unwrap();
+    assert_eq!(drained.cursor, last.next_cursor);
+    assert!(drained.text.is_empty());
+    assert!(matches!(drained.terminal.phase, Phase::Exited { .. }));
+    assert!(output.next().await.is_none());
     scope.retire().await.unwrap();
 }
 #[tokio::test]

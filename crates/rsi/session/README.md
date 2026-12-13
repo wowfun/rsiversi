@@ -408,9 +408,13 @@ before Kernel submission. Validation neither clones the replacement payload nor
 converts it through an intermediate wire representation; committed retries still
 resolve their receipt before reading media or workspace state.
 
-Output observation retains the terminal caller's admission. Session retirement
-or projection shutdown cancels an idle read. Terminal creation resolves one
-execution lease for the authenticated caller, verifies the durable workspace
+Output observation resolves the Session's existing scope once and delegates
+paging to the [PTY stream](../../rsi-pty/protocol/README.md). The ordinary
+Session stream guard admits publication for the current caller and cancels
+an idle read on revocation, Session retirement or projection shutdown.
+
+Terminal creation resolves one execution lease for the authenticated caller,
+verifies the durable workspace
 through that lease, and freezes the terminal
 program/environment and restricted plan. Remote shells use the target's
 `terminal` selector; native-only embeddings retain their explicit Local path.

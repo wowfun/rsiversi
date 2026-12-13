@@ -1902,6 +1902,7 @@ name = "rsi-pty-protocol"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures-util",
  "rsi-execution",
  "rsi-meta-contract",
  "rsi-process",

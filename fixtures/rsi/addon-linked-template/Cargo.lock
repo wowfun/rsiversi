@@ -4684,6 +4684,7 @@ dependencies = [
 name = "rsi-pty"
 version = "0.0.1"
 dependencies = [
+ "async-stream",
  "async-trait",
  "futures-util",
  "getrandom 0.3.4",
@@ -4703,6 +4704,7 @@ name = "rsi-pty-protocol"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "futures-util",
  "rsi-execution",
  "rsi-meta-contract",
  "rsi-process",

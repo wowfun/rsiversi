@@ -1564,7 +1564,8 @@ impl SessionHandle for LocalSessionHandle {
         &self,
         request: rsi_session_protocol::terminal::Request,
     ) -> Result<rsi_session_protocol::terminal::TerminalOutputStream> {
-        use rsi_session_protocol::terminal::{Operation as PtyOperation, Phase, Request};
+        use futures_util::StreamExt as _;
+        use rsi_session_protocol::terminal::{Operation as PtyOperation, PtyError, Request};
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
         request.validate()?;
@@ -1576,9 +1577,9 @@ impl SessionHandle for LocalSessionHandle {
                 PtyOperation::Read {
                     terminal,
                     attachment,
-                    mut stream_epoch,
-                    mut cursor,
-                    mut wait_for_output,
+                    stream_epoch,
+                    cursor,
+                    wait_for_output,
                 },
         } = request
         else {
@@ -1590,36 +1591,17 @@ impl SessionHandle for LocalSessionHandle {
         let terminals = self
             .terminals
             .as_ref()
-            .ok_or_else(|| {
-                rsi_session_protocol::terminal::PtyError::Unavailable(
-                    "terminal provider is absent".into(),
-                )
-            })?
+            .ok_or_else(|| PtyError::Unavailable("terminal provider is absent".into()))?
             .clone();
         let session_id = self.session_id.clone();
-        let stopped = self.projection_stopped.clone();
         Ok(self.guard_stream(async_stream::try_stream! {
-            loop {
-                let page = tokio::select! {
-                    biased;
-                    () = stopped.cancelled() => Err(SessionError::ShuttingDown),
-                    page = terminals.read_output(
-                        &session_id,
-                        &terminal,
-                        &attachment,
-                        stream_epoch,
-                        cursor,
-                        wait_for_output,
-                    ) => page,
-                }?;
-                let done = page.text.is_empty() && !matches!(page.terminal.phase, Phase::Running);
-                cursor = page.next_cursor;
-                stream_epoch = page.stream_epoch;
-                wait_for_output = true;
-                yield page;
-                if done {
-                    break;
-                }
+            let mut source = terminals.existing_scope(&session_id)?
+                .ok_or_else(|| PtyError::Unavailable(
+                    "live terminal ID is unavailable in this service generation".into(),
+                ))?
+                .output(terminal, attachment, stream_epoch, cursor, wait_for_output);
+            while let Some(page) = source.next().await {
+                yield page?;
             }
         }))
     }

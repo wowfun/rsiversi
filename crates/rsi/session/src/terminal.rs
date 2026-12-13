@@ -124,35 +124,12 @@ impl Terminals {
             entry,
         }))
     }
-    pub(super) async fn read_output(
-        &self,
-        session: &SessionId,
-        terminal: &str,
-        attachment: &str,
-        stream_epoch: u64,
-        cursor: u64,
-        wait_for_output: bool,
-    ) -> Result<rsi_pty_protocol::OutputPage> {
-        let Some(scope) = self.scope(session, false)? else {
-            return Err(unavailable(
-                "live terminal ID is unavailable in this service generation",
-            ));
-        };
-        match scope
-            .entry
-            .scope
-            .execute(Operation::Read {
-                terminal: terminal.to_owned(),
-                attachment: attachment.to_owned(),
-                stream_epoch,
-                cursor,
-                wait_for_output,
-            })
-            .await?
-        {
-            Reply::Output(page) => Ok(page),
-            _ => Err(PtyError::OutcomeUnknown.into()),
-        }
+    pub(super) fn existing_scope(&self, session: &SessionId) -> Result<Option<Arc<dyn PtyScope>>> {
+        Ok(self
+            .running()?
+            .scopes
+            .get(session)
+            .map(|entry| entry.scope.clone()))
     }
     async fn operate(
         &self,
@@ -244,7 +221,7 @@ impl LocalSessionHandle {
             .terminals
             .as_ref()
             .ok_or_else(|| unavailable("terminal provider is absent"))?
-            .scope(&self.session_id, false)?
+            .existing_scope(&self.session_id)?
             .ok_or_else(|| {
                 if create {
                     SessionError::TerminalKeyRetired
@@ -252,10 +229,7 @@ impl LocalSessionHandle {
                     unavailable("terminal scope retired")
                 }
             })?;
-        Ok(Box::new(creation::Held {
-            scope: scope.entry.scope.clone(),
-            attachment,
-        }))
+        Ok(Box::new(creation::Held { scope, attachment }))
     }
     fn terminal_owner(&self) -> Option<&rsi_api_protocol::DeviceId> {
         match &self.origin {
@@ -978,6 +952,16 @@ mod tests {
     }
     #[async_trait]
     impl PtyScope for Scope {
+        fn output(
+            &self,
+            _: String,
+            _: String,
+            _: u64,
+            _: u64,
+            _: bool,
+        ) -> rsi_pty_protocol::OutputStream {
+            panic!("cleanup must not subscribe to output")
+        }
         fn release_attachment(&self, _terminal: &str, _attachment: &str) {}
         async fn create_execution(
             &self,

@@ -394,6 +394,9 @@ fn identifier(value: &str) -> Result<()> {
     }
     Ok(())
 }
+/// Ordered pages from one admitted attachment, through its final drained page.
+pub type OutputStream = futures_util::stream::BoxStream<'static, Result<OutputPage>>;
+
 /// Trusted live scope, owned by a product service rather than a UI pane.
 #[async_trait]
 pub trait PtyScope: fmt::Debug + Send + Sync + 'static {
@@ -409,6 +412,15 @@ pub trait PtyScope: fmt::Debug + Send + Sync + 'static {
         &self,
         spec: rsi_process::PtyProcessSpec<rsi_execution::PreparedProcess>,
     ) -> Result<Attachment>;
+    /// Follows validated read coordinates on this scope without retaining it between pages.
+    fn output(
+        &self,
+        terminal: String,
+        attachment: String,
+        stream_epoch: u64,
+        cursor: u64,
+        wait_for_output: bool,
+    ) -> OutputStream;
     /// Dispatches with current caller authority for location-bound input and resize.
     async fn execute_with(
         &self,

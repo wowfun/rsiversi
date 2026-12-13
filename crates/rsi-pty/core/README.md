@@ -22,8 +22,11 @@ screen emulation catches up lazily from a bounded 2 MiB unparsed queue before
 snapshot serialization or resize so active live output streams do not pay eager
 double-emulation under the state lock. Finite reads wait at most
 200 ms. A follower can wait for the next change and holds the attachment's single
-reader permit while waiting. Overflow starts a new snapshot stream
-epoch; neither transcript acknowledgements nor a browser's claimed controller
+reader permit while waiting. A subscription keeps a weak reference to its
+original scope and owns the two identifiers. Each demanded page resolves
+the live terminal and borrows those identifiers. Closing a terminal, detaching
+the follower or retiring the scope makes subsequent reads unavailable. Overflow
+starts a new snapshot stream epoch. Neither transcript acknowledgements nor a browser's claimed controller
 state participates in this data path.
 
 There is at most one admitted native input per terminal and 32 retained receipts.

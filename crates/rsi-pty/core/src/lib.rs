@@ -366,6 +366,31 @@ impl PtyScope for Scope {
     ) -> Result<Attachment> {
         self.create_launch(Launch::Execution(spec)).await
     }
+    fn output(
+        &self,
+        terminal: String,
+        attachment: String,
+        mut stream_epoch: u64,
+        mut cursor: u64,
+        mut wait_for_output: bool,
+    ) -> rsi_pty_protocol::OutputStream {
+        let scope = self.self_weak.clone();
+        Box::pin(async_stream::try_stream! {
+            loop {
+                let page = scope.upgrade().ok_or_else(unavailable)?
+                    .term(&terminal)?
+                    .read(&attachment, stream_epoch, cursor, wait_for_output).await?;
+                let done = page.text.is_empty() && !matches!(page.terminal.phase, Phase::Running);
+                cursor = page.next_cursor;
+                stream_epoch = page.stream_epoch;
+                wait_for_output = true;
+                yield page;
+                if done {
+                    break;
+                }
+            }
+        })
+    }
     async fn execute_with(
         &self,
         operation: Operation,
