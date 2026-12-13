@@ -1545,6 +1545,8 @@ fn validate_canonical_facts(
     state: &SessionLogState,
     observer: &mut impl CanonicalObserver,
 ) -> Result<u64> {
+    use rsi_agent_session_protocol::{LanguageAttemptStage, ModelEventPurpose};
+
     session_log::verify_session_log_file(
         root,
         connection,
@@ -1589,6 +1591,7 @@ fn validate_canonical_facts(
 
     session_log::stream_merged_facts(root, connection, session_id, state, |fact, turn_ord| {
         observer.checkpoint()?;
+        let attempt = fact.body().language_attempt();
         if let (Some(turn_ord), Some((role, _))) = (
             turn_ord,
             rsi_agent_store_protocol::store_fact_turn_role(fact.body()),
@@ -1615,7 +1618,9 @@ fn validate_canonical_facts(
                 }
                 _ => {}
             }
-            if let Some((bit, effect_id)) = session_log::model_effect_bit(fact.body()) {
+            if let Some(attempt) = attempt {
+                let bit = session_log::model_effect_bit(attempt.stage);
+                let effect_id = attempt.effect.as_str();
                 let slot = observed_turn_effects
                     .entry(turn_ord)
                     .or_default()
@@ -1629,14 +1634,14 @@ fn validate_canonical_facts(
                 *slot |= bit;
             }
         }
-        match session_log::intent_purpose(fact.body()) {
-            Some("conversation") if conversation.next() != Some(&fact.seq()) => {
+        if let Some(LanguageAttemptStage::Prepared(_, purpose, _)) = attempt.map(|a| a.stage) {
+            let expected = match purpose {
+                ModelEventPurpose::Conversation => conversation.next(),
+                ModelEventPurpose::ContextCompaction => compaction.next(),
+            };
+            if expected != Some(&fact.seq()) {
                 return Err(intent_mismatch());
             }
-            Some("context_compaction") if compaction.next() != Some(&fact.seq()) => {
-                return Err(intent_mismatch());
-            }
-            _ => {}
         }
         previous_command = match fact.body() {
             SessionFactBody::ManualCompaction {

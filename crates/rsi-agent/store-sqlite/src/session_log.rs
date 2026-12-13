@@ -73,18 +73,12 @@ const fn is_false(val: &bool) -> bool {
     !*val
 }
 
-pub(super) fn model_effect_bit(body: &SessionFactBody) -> Option<(u8, &str)> {
-    match body {
-        SessionFactBody::ModelIntent { effect_id, .. } => {
-            Some((MODEL_EFFECT_INTENT, effect_id.as_str()))
-        }
-        SessionFactBody::ModelStarted { effect_id, .. } => {
-            Some((MODEL_EFFECT_STARTED, effect_id.as_str()))
-        }
-        SessionFactBody::ModelAttemptSettled { effect_id, .. } => {
-            Some((MODEL_EFFECT_SETTLED, effect_id.as_str()))
-        }
-        _ => None,
+pub(super) fn model_effect_bit(stage: rsi_agent_session_protocol::LanguageAttemptStage<'_>) -> u8 {
+    use rsi_agent_session_protocol::LanguageAttemptStage;
+    match stage {
+        LanguageAttemptStage::Prepared(..) => MODEL_EFFECT_INTENT,
+        LanguageAttemptStage::Started => MODEL_EFFECT_STARTED,
+        LanguageAttemptStage::Settled(..) => MODEL_EFFECT_SETTLED,
     }
 }
 
@@ -409,7 +403,7 @@ impl SessionIndex {
         self.turns
             .iter()
             .enumerate()
-            .find(|(_, entry)| entry.turn_id == turn_id)
+            .rfind(|(_, entry)| entry.turn_id == turn_id)
             .map(|(local, entry)| (base + local, entry))
     }
 
@@ -419,7 +413,7 @@ impl SessionIndex {
         self.turns
             .iter_mut()
             .enumerate()
-            .find(|(_, entry)| entry.turn_id == turn_id)
+            .rfind(|(_, entry)| entry.turn_id == turn_id)
             .map(|(local, entry)| (base + local, entry))
     }
 
@@ -560,19 +554,6 @@ enum ReferencedFact<T = TurnId, S = StepId> {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClaimAcceptance {
     MessageAccepted { message: AgentMessage },
-}
-
-pub(super) fn intent_purpose(body: &SessionFactBody) -> Option<&'static str> {
-    use rsi_agent_session_protocol::{LanguageAttemptStage, ModelEventPurpose};
-    match body.language_attempt()?.stage {
-        LanguageAttemptStage::Prepared(_, ModelEventPurpose::Conversation, _) => {
-            Some("conversation")
-        }
-        LanguageAttemptStage::Prepared(_, ModelEventPurpose::ContextCompaction, _) => {
-            Some("context_compaction")
-        }
-        _ => None,
-    }
 }
 
 /// Conservative upper bound on a valid single-frame checksummed Zstandard payload for `raw_len`.

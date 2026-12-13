@@ -17,7 +17,7 @@ use super::{
     params, read_session_header_row, sql_error, sqlite_u64, validate_message_claim_fact,
 };
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 fn read_active_activation(
     connection: &Connection,
@@ -101,71 +101,6 @@ pub(super) fn validate_sqlite_quiescence_guard(
         return Ok(Some(snapshot));
     }
     Ok(None)
-}
-
-fn validate_and_record_model_effect_and_intent(
-    transaction: &Transaction<'_>,
-    session_id: &SessionId,
-    index: &mut SessionIndex,
-    seen_unopened: &mut BTreeSet<(String, String, u8)>,
-    fact: &SessionFact,
-) -> Result<()> {
-    if let Some((bit, effect_id)) = session_log::model_effect_bit(fact.body())
-        && let Some(turn_id) = fact.body().turn_id()
-    {
-        if let Some((global_ord, turn)) = index.find_turn(turn_id.as_str()) {
-            if super::session_index_pages::turn_contains_model_effect(
-                transaction,
-                session_id,
-                index,
-                global_ord,
-                turn,
-                effect_id,
-                bit,
-            )? {
-                return Err(StoreError::Invalid(
-                    "duplicate model effect coordinate".into(),
-                ));
-            }
-            let (_, turn_mut) = index
-                .find_turn_mut(turn_id.as_str())
-                .expect("located hot turn");
-            *turn_mut
-                .model_effects
-                .entry(effect_id.to_owned())
-                .or_insert(0) |= bit;
-        } else if let Some((global_ord, turn)) = super::session_index_pages::find_turn_anywhere(
-            transaction,
-            session_id,
-            index,
-            turn_id.as_str(),
-        )? {
-            if super::session_index_pages::turn_contains_model_effect(
-                transaction,
-                session_id,
-                index,
-                global_ord,
-                &turn,
-                effect_id,
-                bit,
-            )? || !seen_unopened.insert((turn_id.to_string(), effect_id.to_owned(), bit))
-            {
-                return Err(StoreError::Invalid(
-                    "duplicate model effect coordinate".into(),
-                ));
-            }
-        } else if !seen_unopened.insert((turn_id.to_string(), effect_id.to_owned(), bit)) {
-            return Err(StoreError::Invalid(
-                "duplicate model effect coordinate".into(),
-            ));
-        }
-    }
-    match session_log::intent_purpose(fact.body()) {
-        Some("conversation") => index.conversation_intents.push(fact.seq()),
-        Some("context_compaction") => index.compaction_intents.push(fact.seq()),
-        _ => {}
-    }
-    Ok(())
 }
 
 fn validate_and_record_compaction_fact(
@@ -313,7 +248,6 @@ pub(super) fn apply_atomic_sqlite_append(
         None
     };
 
-    let mut seen_unopened_effects = BTreeSet::new();
     let mut pending_facts = Vec::with_capacity(suffix.len());
 
     let mut prompt_title = None;
@@ -354,18 +288,12 @@ pub(super) fn apply_atomic_sqlite_append(
             }
         };
 
-        validate_and_record_model_effect_and_intent(
-            transaction,
-            &append.session_id,
-            &mut state.index,
-            &mut seen_unopened_effects,
-            fact,
-        )?;
-        validate_and_record_compaction_fact(
+        let meta = index_fact(
             transaction,
             &append.session_id,
             &mut state.index,
             fact,
+            acceptance,
         )?;
         if state.needs_prompt_title && prompt_title.is_none() {
             prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
@@ -381,18 +309,10 @@ pub(super) fn apply_atomic_sqlite_append(
             _ => StagedFactBody::Encoded(session_log::fact_line(fact, acceptance)?),
         };
 
-        let turn_ord = update_turn_index(transaction, &append.session_id, &mut state.index, fact)?;
-
         if let Some(domain_facts) = &mut domain_facts {
             domain_facts.push(fact)?;
         }
-        let logical_bytes =
-            u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
-        pending_facts.push((
-            fact.seq(),
-            FactEntryMeta(logical_bytes, turn_ord, acceptance.unwrap_or(0)),
-            body,
-        ));
+        pending_facts.push((fact.seq(), meta, body));
     }
     if let Some(domain_facts) = domain_facts {
         domain_facts.finish()?;
@@ -1738,16 +1658,28 @@ pub(super) fn derived_session_root(
     ))
 }
 
-pub(super) fn update_turn_index(
+fn index_fact(
     transaction: &Transaction<'_>,
     session_id: &SessionId,
     index: &mut SessionIndex,
     fact: &SessionFact,
-) -> Result<u32> {
+    acceptance: Option<u64>,
+) -> Result<FactEntryMeta> {
+    use rsi_agent_session_protocol::{LanguageAttemptStage, ModelEventPurpose};
+
+    let bytes = u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
+    let attempt = fact.body().language_attempt();
+    if let Some(LanguageAttemptStage::Prepared(_, purpose, _)) = attempt.map(|a| a.stage) {
+        match purpose {
+            ModelEventPurpose::Conversation => index.conversation_intents.push(fact.seq()),
+            ModelEventPurpose::ContextCompaction => index.compaction_intents.push(fact.seq()),
+        }
+    }
     let Some((role, turn_id)) = rsi_agent_store_protocol::store_fact_turn_role(fact.body()) else {
-        return Ok(FactEntryMeta::NO_TURN);
+        validate_and_record_compaction_fact(transaction, session_id, index, fact)?;
+        return Ok(FactEntryMeta(bytes, FactEntryMeta::NO_TURN, 0));
     };
-    match role {
+    let turn_ord = match role {
         StoreFactTurnRole::Acceptance => {
             if super::session_index_pages::find_turn_anywhere(
                 transaction,
@@ -1778,49 +1710,53 @@ pub(super) fn update_turn_index(
                 model_effects: BTreeMap::new(),
                 has_spilled_effects: false,
             });
-            Ok(ord)
+            ord
         }
-        StoreFactTurnRole::Terminal => {
-            let changed = transaction
-                .execute(
-                    "DELETE FROM store_records
-                     WHERE substr(record_key, 1, 3) = 'ot:'
-                       AND substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1) = ?1
-                       AND payload = ?2",
-                    params![session_id.as_str(), turn_id.as_str()],
-                )
-                .map_err(sql_error)?;
-            let Some((ord, entry)) = index.find_turn_mut(turn_id.as_str()) else {
+        StoreFactTurnRole::Terminal | StoreFactTurnRole::Event => {
+            // Only a completed prefix can spill. Every open Turn is still hot.
+            let page_count = index.page_count;
+            let Some((ord, turn)) = index.find_turn_mut(turn_id.as_str()) else {
                 return Err(StoreError::Corrupt(role.rejected_message().into()));
             };
-            if changed != 1 || entry.terminal_seq.is_some() || fact.seq() <= entry.accepted_seq {
+            if turn.terminal_seq.is_some() || fact.seq() <= turn.accepted_seq {
                 return Err(StoreError::Corrupt(role.rejected_message().into()));
             }
-            entry.terminal_seq = Some(fact.seq());
-            Ok(u32::try_from(ord).expect("bounded turn ordinal"))
-        }
-        StoreFactTurnRole::Event => {
-            let open_in_sql: bool = transaction
-                .query_row(
-                    "SELECT EXISTS(
-                        SELECT 1 FROM store_records
-                        WHERE substr(record_key, 1, 3) = 'ot:'
-                          AND substr(record_key, 4, instr(substr(record_key, 4), char(1)) - 1) = ?1
-                          AND payload = ?2
-                     )",
-                    params![session_id.as_str(), turn_id.as_str()],
-                    |row| row.get(0),
-                )
-                .map_err(sql_error)?;
-            let Some((ord, entry)) = index.find_turn(turn_id.as_str()) else {
-                return Err(StoreError::Corrupt(role.rejected_message().into()));
-            };
-            if !open_in_sql || entry.terminal_seq.is_some() || fact.seq() <= entry.accepted_seq {
-                return Err(StoreError::Corrupt(role.rejected_message().into()));
+            if role == StoreFactTurnRole::Terminal {
+                let changed = transaction
+                    .execute(
+                        "DELETE FROM store_records WHERE record_key = ?1 AND payload = ?2",
+                        params![
+                            ot_key(session_id.as_str(), turn.accepted_seq),
+                            turn_id.as_str()
+                        ],
+                    )
+                    .map_err(sql_error)?;
+                if changed != 1 {
+                    return Err(StoreError::Corrupt(role.rejected_message().into()));
+                }
+                turn.terminal_seq = Some(fact.seq());
+            } else if let Some(attempt) = attempt {
+                let bit = session_log::model_effect_bit(attempt.stage);
+                let effect_id = attempt.effect.as_str();
+                if super::session_index_pages::turn_contains_model_effect(
+                    transaction,
+                    session_id,
+                    page_count,
+                    ord,
+                    turn,
+                    effect_id,
+                    bit,
+                )? {
+                    return Err(StoreError::Invalid(
+                        "duplicate model effect coordinate".into(),
+                    ));
+                }
+                *turn.model_effects.entry(effect_id.to_owned()).or_insert(0) |= bit;
             }
-            Ok(u32::try_from(ord).expect("bounded turn ordinal"))
+            u32::try_from(ord).expect("bounded turn ordinal")
         }
-    }
+    };
+    Ok(FactEntryMeta(bytes, turn_ord, acceptance.unwrap_or(0)))
 }
 
 pub(super) fn append_facts(
@@ -1843,37 +1779,17 @@ pub(super) fn append_facts(
         batch.header.as_ref(),
         references,
     )?;
-    let mut seen_unopened_effects = BTreeSet::new();
     let mut records = Vec::with_capacity(batch.facts.len());
 
     let mut prompt_title = None;
     for fact in &batch.facts {
-        validate_and_record_model_effect_and_intent(
-            transaction,
-            &batch.session_id,
-            &mut state.index,
-            &mut seen_unopened_effects,
-            fact,
-        )?;
-        validate_and_record_compaction_fact(
-            transaction,
-            &batch.session_id,
-            &mut state.index,
-            fact,
-        )?;
+        let meta = index_fact(transaction, &batch.session_id, &mut state.index, fact, None)?;
         if state.needs_prompt_title && prompt_title.is_none() {
             prompt_title = rsi_agent_store_protocol::prompt_title(fact.body());
         }
         references.fact(fact)?;
         let json = session_log::fact_line(fact, None)?;
-        let turn_ord = update_turn_index(transaction, &batch.session_id, &mut state.index, fact)?;
-        let logical_bytes =
-            u32::try_from(fact.encoded_len()).expect("bounded Fact logical byte count");
-        records.push(RawLogRecord::fact(
-            fact.seq(),
-            FactEntryMeta(logical_bytes, turn_ord, 0),
-            json,
-        ));
+        records.push(RawLogRecord::fact(fact.seq(), meta, json));
     }
 
     let pending_write = session_log::append_records_to_state(

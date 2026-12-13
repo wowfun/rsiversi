@@ -374,8 +374,9 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
         let store = SqliteStore::open(root.path()).unwrap();
         store.with_writer(|connection| {
             connection.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(|event: TraceEvent<'_>| {
-                if let TraceEvent::Stmt(statement, _) = event
-                    && statement.sql().contains("FROM store_records WHERE record_key = ?1")
+                if let TraceEvent::Stmt(_, sql) = event
+                    && sql.trim_start().starts_with("SELECT")
+                    && sql.contains("FROM store_records WHERE record_key = ?1")
                 {
                     SPILL_ACTIVATION_LOOKUPS.fetch_add(1, Ordering::Relaxed);
                 }

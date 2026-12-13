@@ -448,7 +448,7 @@ impl SessionStore for SqliteStore {
             turn_contains_model_effect(
                 &transaction,
                 &session_id,
-                &state.index,
+                state.index.page_count,
                 turn_ord,
                 &turn,
                 effect_id.as_str(),

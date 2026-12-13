@@ -350,10 +350,13 @@ The first human text label is projected in the Fact append transaction. Once
 present, later appends skip label extraction. Recent listings and activity
 queries read the bounded label alongside their other metadata.
 
-Both append paths enforce unique Session/Turn/effect/role coordinates for
-ModelIntent, ModelStarted and ModelAttemptSettled across the open Turn's facts
-and current batch, returning an invalid append and rolling back the whole
-transaction on conflict. Bounded Turn-scoped segment reads answer Kernel's
+Both append paths index each Fact in sequence. Every open Turn stays in the
+hot index. Acceptance and terminal writes maintain the open-Turn rows in the
+same transaction. Between them, events use the validated index and changes
+from earlier Facts in this batch. They need no separate SQL membership read.
+ModelIntent, ModelStarted and ModelAttemptSettled must have unique
+Session/Turn/effect/role coordinates across the open Turn's current and
+spilled effects. A duplicate invalidates the entire transaction. Bounded Turn-scoped segment reads answer Kernel's
 pre-publication durable intent lookup.
 
 Public Store preparation and open require native filesystem protection on Unix

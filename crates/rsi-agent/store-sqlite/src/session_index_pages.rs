@@ -1161,7 +1161,7 @@ pub(super) fn find_turn_anywhere(
 pub(super) fn turn_contains_model_effect(
     connection: &Connection,
     session_id: &SessionId,
-    index: &SessionIndex,
+    page_count: u64,
     turn_ord: usize,
     turn: &IndexedTurn,
     effect_id: &str,
@@ -1170,26 +1170,20 @@ pub(super) fn turn_contains_model_effect(
     if (turn.model_effects.get(effect_id).copied().unwrap_or(0) & bit) != 0 {
         return Ok(true);
     }
-    if !turn.has_spilled_effects || index.page_count == 0 {
+    if !turn.has_spilled_effects || page_count == 0 {
         return Ok(false);
     }
     let ord_u32 = u32::try_from(turn_ord).unwrap_or(u32::MAX);
     let mut matched = false;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, page| {
-            if let Some(effects) = page.turn_model_effects.get(&ord_u32)
-                && (effects.get(effect_id).copied().unwrap_or(0) & bit) != 0
-            {
-                matched = true;
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
+    stream_index_pages(connection, session_id, page_count, true, |_, _, page| {
+        if let Some(effects) = page.turn_model_effects.get(&ord_u32)
+            && (effects.get(effect_id).copied().unwrap_or(0) & bit) != 0
+        {
+            matched = true;
+            return Ok(ControlFlow::Break(()));
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
     Ok(matched)
 }
 

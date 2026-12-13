@@ -98,6 +98,76 @@ async fn ordinary_appends_read_the_session_head_once() {
 }
 
 #[tokio::test]
+async fn both_writers_resolve_events_in_the_open_turn_index() {
+    static OPEN_QUERIES: AtomicUsize = AtomicUsize::new(0);
+    fn trace(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(_, sql) = event
+            && sql.trim_start().starts_with("SELECT")
+            && sql.contains("'ot:'")
+        {
+            OPEN_QUERIES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "indexed-events").await;
+    store
+        .with_writer(|db| {
+            db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(trace))
+                .map_err(sql_error)
+        })
+        .await
+        .unwrap();
+    let events = |start: u64| {
+        (start..start + 8)
+            .map(|seq| {
+                SessionFact::new(
+                    seq,
+                    seq,
+                    SessionFactBody::ModelStarted {
+                        turn_id: TurnId::new("turn-1").unwrap(),
+                        effect_id: rsi_agent_session_protocol::EffectId::new(format!(
+                            "attempt-{seq}"
+                        ))
+                        .unwrap(),
+                    },
+                )
+                .unwrap()
+                .into()
+            })
+            .collect()
+    };
+    store
+        .append(AppendBatch {
+            session_id: id.clone(),
+            expected_seq: 1,
+            header: None,
+            facts: events(2),
+        })
+        .await
+        .unwrap();
+    let direct = OPEN_QUERIES.swap(0, Ordering::Relaxed);
+    store
+        .commit_agent(AtomicAgentCommit {
+            sessions: vec![AtomicSessionAppend {
+                session_id: id.clone(),
+                expected_fact_seq: 9,
+                expected_control_seq: 0,
+                header: None,
+                facts: events(10),
+                controls: vec![],
+            }],
+            required_active_activations: vec![],
+            quiescent_descendants_of: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!([direct, OPEN_QUERIES.load(Ordering::Relaxed)], [0, 0]);
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+}
+
+#[tokio::test]
 async fn append_conflicts_precede_log_index_decoding() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
