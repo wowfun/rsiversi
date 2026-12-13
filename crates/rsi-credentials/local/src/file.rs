@@ -53,7 +53,7 @@ impl SecretStore for FileSecretStore {
     fn get(&self, reference: &CredentialRef) -> Result<Option<SecretValue>> {
         platform::get(&self.operation_path()?, reference)
     }
-    fn set(&self, reference: &CredentialRef, secret: &SecretValue) -> Result<()> {
+    fn set(&self, reference: &CredentialRef, secret: SecretValue) -> Result<()> {
         platform::modify(&self.operation_path()?, reference, Some(secret)).map(|_| ())
     }
     fn unset(&self, reference: &CredentialRef) -> Result<bool> {
@@ -75,7 +75,7 @@ mod platform {
     pub(super) fn get(_: &Path, _: &CredentialRef) -> Result<Option<SecretValue>> {
         Err(CredentialsError::Store(Failure::Unsupported))
     }
-    pub(super) fn modify(_: &Path, _: &CredentialRef, _: Option<&SecretValue>) -> Result<bool> {
+    pub(super) fn modify(_: &Path, _: &CredentialRef, _: Option<SecretValue>) -> Result<bool> {
         Err(CredentialsError::Store(Failure::Unsupported))
     }
 }
@@ -105,7 +105,7 @@ mod platform {
     #[cfg(test)]
     use std::io::{Read, Write};
 
-    use super::codec::{Entries, encode, read_document};
+    use super::codec::{Document, encode, read_document};
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
     fn failure(kind: Failure) -> CredentialsError {
@@ -180,10 +180,12 @@ mod platform {
     fn name(path: &Path) -> Result<&std::ffi::OsStr> {
         path.file_name().ok_or_else(|| failure(Failure::UnsafePath))
     }
-    fn read(dir: &Dir, path: &Path) -> Result<Entries> {
+    fn read(dir: &Dir, path: &Path) -> Result<Document> {
         let file = match open_relative_file_no_follow(dir, Path::new(name(path)?)) {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Entries::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Document::empty());
+            }
             Err(error) => return Err(io(&error)),
         };
         let length = validated_length(&file)?;
@@ -193,7 +195,7 @@ mod platform {
         let Some(dir) = directory(path, false)? else {
             return Ok(None);
         };
-        Ok(read(&dir, path)?.remove(reference))
+        Ok(read(&dir, path)?.take(reference))
     }
     fn lock(dir: &Dir, path: &Path) -> Result<File> {
         let lock_name = format!(
@@ -234,23 +236,18 @@ mod platform {
     pub(super) fn modify(
         path: &Path,
         reference: &CredentialRef,
-        secret: Option<&SecretValue>,
+        secret: Option<SecretValue>,
     ) -> Result<bool> {
         let dir = directory(path, true)?.ok_or_else(|| failure(Failure::Io))?;
         let _lock = lock(&dir, path)?;
         let mut entries = read(&dir, path)?;
-        let existed = if let Some(secret) = secret {
-            entries.insert(reference.clone(), secret.clone()).is_some()
-        } else {
-            entries.remove(reference).is_some()
-        };
-        if secret.is_none() && !existed {
+        if !entries.change(reference, secret)? {
             return Ok(false);
         }
         publish(&dir, path, &entries)?;
-        Ok(existed)
+        Ok(true)
     }
-    fn publish(dir: &Dir, path: &Path, entries: &Entries) -> Result<()> {
+    fn publish(dir: &Dir, path: &Path, entries: &Document) -> Result<()> {
         let (temporary, mut file) = temporary(dir)?;
         let result = (|| {
             #[cfg(test)]
@@ -397,7 +394,7 @@ mod platform {
             let store = FileSecretStore::new(path);
             for n in 0..8 {
                 store
-                    .set(&reference(&format!("writer-{writer}-{n}")), &key("fixture"))
+                    .set(&reference(&format!("writer-{writer}-{n}")), key("fixture"))
                     .unwrap();
             }
         }
@@ -409,11 +406,11 @@ mod platform {
             let store = FileSecretStore::new(&path);
             let reference = CredentialRef::new("fixture", "primary").unwrap();
             store
-                .set(&reference, &SecretValue::new("original").unwrap())
+                .set(&reference, SecretValue::new("original").unwrap())
                 .unwrap();
             for stage in [4, 1, 2, 3] {
                 FAILURE_STAGE.set(stage);
-                let result = store.set(&reference, &SecretValue::new("replacement").unwrap());
+                let result = store.set(&reference, SecretValue::new("replacement").unwrap());
                 FAILURE_STAGE.set(0);
                 if stage == 3 {
                     assert_eq!(result, Err(CredentialsError::OutcomeUnknown));

@@ -528,7 +528,7 @@ impl rsi_credentials_local::SecretStore for FixtureSecret {
     fn set(
         &self,
         _reference: &rsi_credentials_protocol::CredentialRef,
-        _: &rsi_credentials_protocol::SecretValue,
+        _: rsi_credentials_protocol::SecretValue,
     ) -> rsi_credentials_protocol::Result<()> {
         unreachable!("read-only fixture")
     }

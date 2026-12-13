@@ -43,7 +43,7 @@ fn reset_state_cli_archives_owned_state_and_preserves_credentials_and_settings()
     rsi_credentials_local::FileSecretStore::new(&credentials)
         .set(
             &rsi_credentials_protocol::CredentialRef::new("fixture", "retained").unwrap(),
-            &rsi_credentials_protocol::SecretValue::new("isolated-secret").unwrap(),
+            rsi_credentials_protocol::SecretValue::new("isolated-secret").unwrap(),
         )
         .unwrap();
     let secrets = std::fs::read(&credentials).unwrap();

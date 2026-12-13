@@ -169,7 +169,7 @@ impl SecretStore for NoCredentialStore {
     fn set(
         &self,
         _reference: &rsi_credentials_protocol::CredentialRef,
-        _: &SecretValue,
+        _: SecretValue,
     ) -> rsi_credentials_protocol::Result<()> {
         Err(CredentialsError::Store(
             rsi_credentials_protocol::CredentialStoreFailure::Io,

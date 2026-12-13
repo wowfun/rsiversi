@@ -1,4 +1,4 @@
-use super::codec::{Entries, encode, read_document};
+use super::codec::{Document, encode, read_document};
 use super::{CredentialRef, CredentialsError, Failure, Path, Result, SecretValue};
 use rsi_files_native_fs as native;
 #[cfg(test)]
@@ -71,17 +71,17 @@ fn open_read(dir: &native::Directory, path: &Path) -> Result<Option<(File, u64)>
     let length = validated_length(&file)?;
     Ok(Some((file, length)))
 }
-fn read(dir: &native::Directory, path: &Path) -> Result<Entries> {
+fn read(dir: &native::Directory, path: &Path) -> Result<Document> {
     match open_read(dir, path)? {
         Some((file, length)) => read_document(file, length, io),
-        None => Ok(Entries::new()),
+        None => Ok(Document::empty()),
     }
 }
 pub(super) fn get(path: &Path, reference: &CredentialRef) -> Result<Option<SecretValue>> {
     let Some(dir) = directory(path, false)? else {
         return Ok(None);
     };
-    Ok(read(&dir, path)?.remove(reference))
+    Ok(read(&dir, path)?.take(reference))
 }
 fn lock(dir: &native::Directory, path: &Path) -> Result<File> {
     let lock_name = PathBuf::from(format!(
@@ -113,18 +113,13 @@ fn lock(dir: &native::Directory, path: &Path) -> Result<File> {
 pub(super) fn modify(
     path: &Path,
     reference: &CredentialRef,
-    secret: Option<&SecretValue>,
+    secret: Option<SecretValue>,
 ) -> Result<bool> {
     let dir = directory(path, true)?.ok_or_else(|| failure(Failure::Io))?;
     let namespace = dir.pin_namespace().map_err(io)?;
     let _lock = lock(&dir, path)?;
     let mut entries = read(&dir, path)?;
-    let existed = if let Some(secret) = secret {
-        entries.insert(reference.clone(), secret.clone()).is_some()
-    } else {
-        entries.remove(reference).is_some()
-    };
-    if secret.is_none() && !existed {
+    if !entries.change(reference, secret)? {
         return Ok(false);
     }
     let (temporary, mut file) = temporary(&dir)?;
@@ -149,7 +144,7 @@ pub(super) fn modify(
     namespace
         .sync_all()
         .map_err(|_| CredentialsError::OutcomeUnknown)?;
-    Ok(existed)
+    Ok(true)
 }
 fn temporary(dir: &native::Directory) -> Result<(PathBuf, File)> {
     for _ in 0..64 {
@@ -185,10 +180,10 @@ mod tests {
         let path = root.path().join("private/credentials.json");
         let store = FileSecretStore::new(&path);
         let reference = reference("one");
-        store.set(&reference, &key("original")).unwrap();
+        store.set(&reference, key("original")).unwrap();
         let dir = directory(&path, false).unwrap().unwrap();
         let (old, length) = open_read(&dir, &path).unwrap().unwrap();
-        store.set(&reference, &key("replacement")).unwrap();
+        store.set(&reference, key("replacement")).unwrap();
         assert_eq!(
             store.get(&reference).unwrap().unwrap().expose_secret(),
             "replacement"
@@ -197,7 +192,11 @@ mod tests {
         assert!(store.unset(&reference).unwrap());
         assert!(store.get(&reference).unwrap().is_none());
         assert_eq!(
-            read_document(old, length, io).unwrap()[&reference].expose_secret(),
+            read_document(old, length, io)
+                .unwrap()
+                .take(&reference)
+                .unwrap()
+                .expose_secret(),
             "original"
         );
         drop(current);
@@ -209,9 +208,9 @@ mod tests {
         let store = FileSecretStore::new(&path);
         assert!(store.get(&reference("one")).unwrap().is_none());
         assert!(!path.parent().unwrap().exists());
-        store.set(&reference("one"), &key("first")).unwrap();
-        store.set(&reference("two"), &key("second")).unwrap();
-        store.set(&reference("one"), &key("replacement")).unwrap();
+        store.set(&reference("one"), key("first")).unwrap();
+        store.set(&reference("two"), key("second")).unwrap();
+        store.set(&reference("one"), key("replacement")).unwrap();
         let reopened = FileSecretStore::new(&path);
         assert_eq!(
             reopened
@@ -249,7 +248,7 @@ mod tests {
         assert_eq!(error, failure(Failure::Corrupt));
         assert!(!format!("{error:?} {error}").contains("secret-marker"));
         assert_eq!(
-            store.set(&reference("one"), &key("replacement")),
+            store.set(&reference("one"), key("replacement")),
             Err(failure(Failure::Corrupt))
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
@@ -259,7 +258,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("private/credentials.json");
         let store = FileSecretStore::new(&path);
-        store.set(&reference("one"), &key("fixture")).unwrap();
+        store.set(&reference("one"), key("fixture")).unwrap();
         let alias = root.path().join("alias");
         std::fs::hard_link(&path, &alias).unwrap();
         assert!(matches!(
@@ -270,7 +269,7 @@ mod tests {
         let lock_path = path.parent().unwrap().join(".credentials.json.lock");
         std::fs::hard_link(lock_path, root.path().join("lock-alias")).unwrap();
         assert_eq!(
-            store.set(&reference("two"), &key("fixture")),
+            store.set(&reference("two"), key("fixture")),
             Err(failure(Failure::UnsafePath))
         );
         assert_eq!(
@@ -292,7 +291,7 @@ mod tests {
             Err(CredentialsError::Store(Failure::Permissions))
         ));
         assert_eq!(
-            store.set(&reference("one"), &key("first")),
+            store.set(&reference("one"), key("first")),
             Err(failure(Failure::Permissions))
         );
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
@@ -312,7 +311,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("private/credentials.json");
         FileSecretStore::new(&path)
-            .set(&reference("seed"), &key("seed"))
+            .set(&reference("seed"), key("seed"))
             .unwrap();
         let threads: Vec<_> = (0..8)
             .map(|i| {
@@ -321,7 +320,7 @@ mod tests {
                     let store = FileSecretStore::new(path);
                     let deadline = Instant::now() + Duration::from_secs(10);
                     loop {
-                        match store.set(&reference(&i.to_string()), &key("fixture")) {
+                        match store.set(&reference(&i.to_string()), key("fixture")) {
                             Err(CredentialsError::Store(Failure::LockTimeout))
                                 if Instant::now() < deadline => {}
                             result => {
@@ -351,7 +350,7 @@ mod tests {
         let guard = lock(&dir, &path).unwrap();
         let start = Instant::now();
         assert_eq!(
-            store.set(&reference("blocked"), &key("fixture")),
+            store.set(&reference("blocked"), key("fixture")),
             Err(failure(Failure::LockTimeout))
         );
         assert!(start.elapsed() < Duration::from_secs(3));

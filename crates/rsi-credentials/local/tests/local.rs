@@ -21,7 +21,7 @@ async fn redacted_status_preserves_source_precedence_and_admin_editability() {
             store
                 .set(
                     &reference,
-                    &SecretValue::new("stored-secret-marker").unwrap(),
+                    SecretValue::new("stored-secret-marker").unwrap(),
                 )
                 .unwrap();
         }
@@ -130,7 +130,7 @@ impl SecretStore for FailingStore {
     fn set(
         &self,
         _reference: &rsi_credentials_protocol::CredentialRef,
-        _secret: &SecretValue,
+        _secret: SecretValue,
     ) -> rsi_credentials_protocol::Result<()> {
         Err(CredentialsError::Store(
             rsi_credentials_protocol::CredentialStoreFailure::Io,
@@ -161,8 +161,8 @@ impl SecretStore for OldReadStore {
         }
         Ok(Some(value))
     }
-    fn set(&self, _: &CredentialRef, secret: &SecretValue) -> rsi_credentials_protocol::Result<()> {
-        *self.value.lock().unwrap() = secret.clone();
+    fn set(&self, _: &CredentialRef, secret: SecretValue) -> rsi_credentials_protocol::Result<()> {
+        *self.value.lock().unwrap() = secret;
         Ok(())
     }
     fn unset(&self, _: &CredentialRef) -> rsi_credentials_protocol::Result<bool> {
@@ -237,7 +237,7 @@ impl SecretStore for PanickingStore {
     fn set(
         &self,
         _reference: &rsi_credentials_protocol::CredentialRef,
-        _secret: &SecretValue,
+        _secret: SecretValue,
     ) -> rsi_credentials_protocol::Result<()> {
         unreachable!("panic cleanup test does not mutate credentials")
     }
@@ -288,7 +288,7 @@ impl SecretStore for BlockingStore {
     fn set(
         &self,
         _reference: &rsi_credentials_protocol::CredentialRef,
-        _secret: &SecretValue,
+        _secret: SecretValue,
     ) -> rsi_credentials_protocol::Result<()> {
         self.block();
         Ok(())
@@ -705,7 +705,7 @@ async fn file_precedence_replacement_and_redaction_are_explicit() {
     let reference = CredentialRef::new("rsi.ai.openai", "primary").unwrap();
     let store = Arc::new(MemorySecretStore::default());
     store
-        .set(&reference, &SecretValue::new("file-secret").unwrap())
+        .set(&reference, SecretValue::new("file-secret").unwrap())
         .unwrap();
     let factory = CredentialsLocalFactory::with_store(
         store.clone(),

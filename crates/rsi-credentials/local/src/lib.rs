@@ -31,8 +31,8 @@ pub use file::FileSecretStore;
 pub trait SecretStore: fmt::Debug + Send + Sync + 'static {
     /// Reads one full owner/slot reference.
     fn get(&self, reference: &CredentialRef) -> Result<Option<SecretValue>>;
-    /// Replaces one entry independently of other configuration.
-    fn set(&self, reference: &CredentialRef, secret: &SecretValue) -> Result<()>;
+    /// Takes ownership of a replacement for this exact entry.
+    fn set(&self, reference: &CredentialRef, secret: SecretValue) -> Result<()>;
     /// Deletes a stored entry, allowing environment fallback again.
     fn unset(&self, reference: &CredentialRef) -> Result<bool>;
     /// Safe bounded filesystem location, absent for non-file test stores.
@@ -290,7 +290,7 @@ impl Drop for Operation {
 #[async_trait]
 impl CredentialsAdmin for Service {
     async fn set(&self, reference: &CredentialRef, secret: SecretValue) -> Result<()> {
-        self.write(reference, move |store, key| store.set(key, &secret))
+        self.write(reference, move |store, key| store.set(key, secret))
             .await
     }
 
@@ -407,11 +407,11 @@ impl SecretStore for MemorySecretStore {
             .cloned())
     }
 
-    fn set(&self, reference: &CredentialRef, secret: &SecretValue) -> Result<()> {
+    fn set(&self, reference: &CredentialRef, secret: SecretValue) -> Result<()> {
         self.values
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(reference.clone(), secret.clone());
+            .insert(reference.clone(), secret);
         Ok(())
     }
 

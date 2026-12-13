@@ -637,7 +637,7 @@ impl SecretStore for LiveFixtureSecrets {
     fn set(
         &self,
         _: &rsi_credentials_protocol::CredentialRef,
-        _: &SecretValue,
+        _: SecretValue,
     ) -> CredentialResult<()> {
         Err(CredentialsError::Store(
             rsi_credentials_protocol::CredentialStoreFailure::Io,

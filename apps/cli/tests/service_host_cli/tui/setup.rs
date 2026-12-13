@@ -146,7 +146,7 @@ async fn unavailable_credential_store_retry_does_not_add_a_navigation_step() {
     rsi_credentials_local::FileSecretStore::new(&credential_path)
         .set(
             &rsi_credentials_protocol::CredentialRef::new("fixture", "unused").unwrap(),
-            &rsi_credentials_protocol::SecretValue::new("fixture").unwrap(),
+            rsi_credentials_protocol::SecretValue::new("fixture").unwrap(),
         )
         .unwrap();
     std::fs::write(&credential_path, "{broken").unwrap();
@@ -398,12 +398,9 @@ impl rsi_credentials_local::SecretStore for TestSecrets {
     fn set(
         &self,
         reference: &rsi_credentials_protocol::CredentialRef,
-        secret: &rsi_credentials_protocol::SecretValue,
+        secret: rsi_credentials_protocol::SecretValue,
     ) -> rsi_credentials_protocol::Result<()> {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(reference.clone(), secret.clone());
+        self.0.lock().unwrap().insert(reference.clone(), secret);
         Ok(())
     }
     fn unset(

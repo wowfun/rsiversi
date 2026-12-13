@@ -399,7 +399,7 @@ impl SecretStore for GatedFileSecrets {
     fn set(
         &self,
         reference: &rsi_credentials_protocol::CredentialRef,
-        secret: &SecretValue,
+        secret: SecretValue,
     ) -> CredentialResult<()> {
         self.entered.notify_one();
         let mut released = self.released.lock().unwrap();
@@ -498,7 +498,7 @@ async fn credential_file_failure_is_redacted_and_does_not_use_environment_or_cla
     store
         .set(
             &rsi_credentials_protocol::CredentialRef::new("fixture", "unused").unwrap(),
-            &SecretValue::new("fixture").unwrap(),
+            SecretValue::new("fixture").unwrap(),
         )
         .unwrap();
     std::fs::write(&path, "{ corrupt-file-secret-marker").unwrap();
@@ -593,12 +593,9 @@ impl SecretStore for MemorySecrets {
     fn set(
         &self,
         reference: &rsi_credentials_protocol::CredentialRef,
-        secret: &SecretValue,
+        secret: SecretValue,
     ) -> CredentialResult<()> {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(reference.clone(), secret.clone());
+        self.0.lock().unwrap().insert(reference.clone(), secret);
         Ok(())
     }
     fn unset(&self, reference: &rsi_credentials_protocol::CredentialRef) -> CredentialResult<bool> {

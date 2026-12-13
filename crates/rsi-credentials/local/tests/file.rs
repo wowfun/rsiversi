@@ -47,9 +47,9 @@ fn saved_credentials_survive_reopen_and_isolate_full_references() {
         !path.parent().unwrap().exists(),
         "read must not create state"
     );
-    store.set(&reference("primary"), &key("first")).unwrap();
+    store.set(&reference("primary"), key("first")).unwrap();
     let other = CredentialRef::new("another.provider", "primary").unwrap();
-    store.set(&other, &key("other")).unwrap();
+    store.set(&other, key("other")).unwrap();
     let reopened = FileSecretStore::new(&path);
     assert_eq!(
         reopened
@@ -60,7 +60,7 @@ fn saved_credentials_survive_reopen_and_isolate_full_references() {
         "first"
     );
     reopened
-        .set(&reference("primary"), &key("replacement"))
+        .set(&reference("primary"), key("replacement"))
         .unwrap();
     assert_eq!(
         store
@@ -107,7 +107,7 @@ fn invalid_documents_are_never_overwritten_or_echoed() {
         assert_eq!(error, CredentialsError::Store(Failure::Corrupt));
         assert!(!format!("{error:?} {error}").contains("secret-marker"));
         assert_eq!(
-            store.set(&reference("a"), &key("replacement")),
+            store.set(&reference("a"), key("replacement")),
             Err(CredentialsError::Store(Failure::Corrupt))
         );
         assert_eq!(fs::read(&path).unwrap(), contents.as_bytes());
@@ -146,7 +146,7 @@ fn writes_exceeding_document_or_record_limits_preserve_the_previous_file() {
             serde_json::to_vec(&serde_json::json!({"version":1,"entries":entries})).unwrap();
         private_file(&path, &original);
         assert_eq!(
-            store.set(&reference("new"), &key(&value)),
+            store.set(&reference("new"), key(&value)),
             Err(CredentialsError::Store(Failure::TooLarge))
         );
         assert_eq!(fs::read(&path).unwrap(), original);
@@ -162,7 +162,7 @@ fn permissive_files_and_directories_are_rejected_without_repair() {
     let root = temp_root();
     let path = root.path().join("credentials/credentials.json");
     let store = FileSecretStore::new(&path);
-    store.set(&reference("a"), &key("fixture")).unwrap();
+    store.set(&reference("a"), key("fixture")).unwrap();
     for target in [&path, path.parent().unwrap()] {
         let original = fs::metadata(target).unwrap().permissions();
         fs::set_permissions(
@@ -175,7 +175,7 @@ fn permissive_files_and_directories_are_rejected_without_repair() {
             CredentialsError::Store(Failure::Permissions)
         );
         assert_eq!(
-            store.set(&reference("a"), &key("replacement")),
+            store.set(&reference("a"), key("replacement")),
             Err(CredentialsError::Store(Failure::Permissions))
         );
         assert_ne!(fs::metadata(target).unwrap().permissions(), original);
@@ -201,7 +201,7 @@ fn links_and_special_files_cannot_redirect_reads_or_writes() {
         store.get(&reference("a")).unwrap_err(),
         CredentialsError::Store(Failure::UnsafePath)
     );
-    assert!(store.set(&reference("a"), &key("fixture")).is_err());
+    assert!(store.set(&reference("a"), key("fixture")).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "untouched");
     fs::remove_file(&path).unwrap();
     fs::hard_link(&outside, &path).unwrap();
@@ -220,14 +220,14 @@ fn links_and_special_files_cannot_redirect_reads_or_writes() {
     symlink(path.parent().unwrap(), &alias).unwrap();
     assert!(
         FileSecretStore::new(alias.join("credentials.json"))
-            .set(&reference("a"), &key("fixture"))
+            .set(&reference("a"), key("fixture"))
             .is_err()
     );
     let lock = path.parent().unwrap().join(".credentials.json.lock");
     fs::remove_file(&lock).unwrap();
     symlink(&outside, lock).unwrap();
     assert_eq!(
-        store.set(&reference("a"), &key("fixture")),
+        store.set(&reference("a"), key("fixture")),
         Err(CredentialsError::Store(Failure::UnsafePath))
     );
 }
@@ -237,17 +237,17 @@ fn held_writer_lock_times_out_without_changing_the_document() {
     let root = temp_root();
     let path = root.path().join("credentials/credentials.json");
     let store = FileSecretStore::new(&path);
-    store.set(&reference("a"), &key("fixture")).unwrap();
+    store.set(&reference("a"), key("fixture")).unwrap();
     let original = fs::read(&path).unwrap();
     let lock = fs::File::open(path.parent().unwrap().join(".credentials.json.lock")).unwrap();
     lock.lock().unwrap();
     assert_eq!(
-        store.set(&reference("a"), &key("replacement")),
+        store.set(&reference("a"), key("replacement")),
         Err(CredentialsError::Store(Failure::LockTimeout))
     );
     assert_eq!(fs::read(&path).unwrap(), original);
     lock.unlock().unwrap();
-    store.set(&reference("a"), &key("replacement")).unwrap();
+    store.set(&reference("a"), key("replacement")).unwrap();
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn trusted_root_alias_keeps_nested_links_rejected() {
         store.get(&reference("a")),
         Err(CredentialsError::Store(Failure::UnsafePath))
     ));
-    assert!(store.set(&reference("a"), &key("fixture")).is_err());
+    assert!(store.set(&reference("a"), key("fixture")).is_err());
     assert!(!target.join("credentials.json").exists());
 }
 
@@ -272,9 +272,9 @@ fn trusted_macos_root_alias_preserves_strict_default() {
     let root = tempfile::tempdir_in("/var/tmp").unwrap();
     let path = root.path().join("credentials/credentials.json");
     let strict = FileSecretStore::new(&path);
-    assert!(strict.set(&reference("a"), &key("fixture")).is_err());
+    assert!(strict.set(&reference("a"), key("fixture")).is_err());
     let selected = FileSecretStore::with_trusted_root_alias(&path);
-    selected.set(&reference("a"), &key("fixture")).unwrap();
+    selected.set(&reference("a"), key("fixture")).unwrap();
     assert_eq!(
         selected
             .get(&reference("a"))

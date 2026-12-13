@@ -22,9 +22,14 @@ fields or references, invalid content and oversized files fail closed.
 Both platforms read the length observed while checking the opened file's
 link count. The file codec bounds this length before allocating, reads exactly
 that many bytes and checks for growth before decoding the document.
-The file codec writes compact JSON in one pass to the private temporary file.
+The codec accepts any entry order and rejects duplicate full addresses.
+It uses the same ordered entries for lookup, modification and compact JSON
+output to the private temporary file. A missing deletion does not republish.
+Publication orders entries by owner then slot. The local store takes
+ownership of an administrative replacement so storage can consume it
+directly. The private file codec explicitly encodes the secret text.
 It enforces the document size while writing and wipes its output buffer on
-success and error. The authenticated credential API explicitly encodes secret text.
+success and error. The authenticated credential API separately encodes secret text.
 Secret wrappers and the file codec's owned input/output buffers are zeroized on
 drop. Serde's escape scratch space and API/transport buffers do not promise
 zeroization; this is not a guarantee that every transient plaintext copy is erased.

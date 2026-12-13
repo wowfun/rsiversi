@@ -88,7 +88,7 @@ impl rsi_credentials_local::SecretStore for EmptyStore {
     fn set(
         &self,
         _reference: &rsi_credentials_protocol::CredentialRef,
-        _: &rsi_credentials_protocol::SecretValue,
+        _: rsi_credentials_protocol::SecretValue,
     ) -> rsi_credentials_protocol::Result<()> {
         Err(rsi_credentials_protocol::CredentialsError::Store(
             rsi_credentials_protocol::CredentialStoreFailure::Io,
