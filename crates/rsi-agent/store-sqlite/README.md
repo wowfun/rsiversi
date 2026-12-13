@@ -120,7 +120,11 @@ by the reader's page and replay limits.
 For an append that fits the open tail, decode into space for the committed
 bytes and the incoming batch together. The committed length chooses the
 dictionary and must match the decoded bytes exactly before appending. The
-additional capacity does not admit extra bytes from storage.
+additional capacity does not admit extra bytes from storage. A tail is already
+one unfinished chunk. Sealing checks its record framing, Fact and control
+coordinates and counts against the index before reusing its decoded bytes and
+metadata. Only incoming records need splitting. An individual record at or
+above the isolation threshold cannot be part of that open tail.
 Intra-turn appends stage small records in a
 crash-safe compressed `tail_frame` packed ahead of `session_index` in
 `sessions.log_blob` (`[u32_le tail_len][tail_frame][session_index]`, empty `X''`

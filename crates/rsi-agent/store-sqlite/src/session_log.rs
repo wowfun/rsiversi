@@ -1553,61 +1553,34 @@ enum ChunkEntry {
 
 struct BuiltChunk {
     raw: Vec<u8>,
-    first_fact_seq: u64,
-    facts: Vec<FactEntryMeta>,
-    first_control_seq: u64,
-    controls: Vec<ControlEntryMeta>,
-    isolated: bool,
+    meta: TailMeta,
 }
 
-struct ChunkBuilder {
-    chunks: Vec<BuiltChunk>,
-    next_fact: u64,
-    next_control: u64,
-}
-
-impl ChunkBuilder {
-    fn push(&mut self, entry: ChunkEntry, bytes: std::borrow::Cow<'_, [u8]>) -> Result<()> {
-        let isolated = bytes.len() >= SESSION_LOG_ISOLATE_RECORD_BYTES;
-        if let Some(chunk) = self.chunks.last_mut()
-            && !isolated
-            && !chunk.isolated
-            && chunk.raw.len() + bytes.len() < SESSION_LOG_SEAL_BYTES
-        {
-            chunk.raw.extend_from_slice(&bytes);
+fn check_tail_records(raw: &[u8], meta: &TailMeta) -> Result<()> {
+    let mut facts = 0;
+    let mut controls = 0;
+    iter_frame_records(raw, |_, _, record| {
+        let (first, seen) = if record.fact_watermark.is_some() {
+            (meta.first_control_seq, &mut controls)
         } else {
-            self.chunks.push(BuiltChunk {
-                raw: bytes.into_owned(),
-                first_fact_seq: self.next_fact,
-                facts: Vec::new(),
-                first_control_seq: self.next_control,
-                controls: Vec::new(),
-                isolated,
-            });
+            (meta.first_fact_seq, &mut facts)
+        };
+        if record.line_bytes >= SESSION_LOG_ISOLATE_RECORD_BYTES
+            || record.seq.checked_sub(first) != Some(*seen)
+        {
+            return Err(StoreError::Corrupt(
+                "invalid record in open session tail".into(),
+            ));
         }
-        let chunk = self.chunks.last_mut().expect("a record starts a chunk");
-        match entry {
-            ChunkEntry::Fact(seq, meta) => {
-                if seq != self.next_fact {
-                    return Err(StoreError::Corrupt(
-                        "noncontiguous Fact sequence while sealing session chunk".into(),
-                    ));
-                }
-                chunk.facts.push(meta);
-                self.next_fact += 1;
-            }
-            ChunkEntry::Control(seq, meta) => {
-                if seq != self.next_control {
-                    return Err(StoreError::Corrupt(
-                        "noncontiguous control sequence while sealing session chunk".into(),
-                    ));
-                }
-                chunk.controls.push(meta);
-                self.next_control += 1;
-            }
-        }
+        *seen += 1;
         Ok(())
+    })?;
+    if facts != meta.facts.len() as u64 || controls != meta.controls.len() as u64 {
+        return Err(StoreError::Corrupt(
+            "tail_frame record count disagrees with tail metadata".into(),
+        ));
     }
+    Ok(())
 }
 
 pub(super) fn read_header_frame(
@@ -1851,8 +1824,6 @@ fn prepare_sealed_chunks_in_memory(
         let compressed = compress_sealed_frame(&chunk.raw)?;
         let byte_len = u32::try_from(compressed.len())
             .map_err(|_| StoreError::Invalid("compressed segment exceeds u32".into()))?;
-        let raw_len = u32::try_from(chunk.raw.len())
-            .map_err(|_| StoreError::Invalid("uncompressed segment exceeds u32".into()))?;
         let byte_offset = *log_bytes;
         *log_bytes = log_bytes
             .checked_add(u64::from(byte_len))
@@ -1860,11 +1831,11 @@ fn prepare_sealed_chunks_in_memory(
         segments.push(LogSegmentMeta {
             byte_offset,
             byte_len,
-            raw_len,
-            first_fact_seq: chunk.first_fact_seq,
-            facts: chunk.facts,
-            first_control_seq: chunk.first_control_seq,
-            controls: chunk.controls,
+            raw_len: chunk.meta.raw_len,
+            first_fact_seq: chunk.meta.first_fact_seq,
+            facts: chunk.meta.facts,
+            first_control_seq: chunk.meta.first_control_seq,
+            controls: chunk.meta.controls,
         });
         frames.push(compressed);
     }
@@ -1875,19 +1846,19 @@ fn prepare_sealed_chunks_in_memory(
     }))
 }
 
-fn tail_append_len(existing_len: usize, records: &[RawLogRecord]) -> Option<usize> {
+/// Number of small records and bytes that fit before the next frame boundary.
+fn tail_prefix(existing: usize, records: &[RawLogRecord]) -> (usize, usize) {
     let mut added = 0;
-    for record in records {
+    for (i, record) in records.iter().enumerate() {
         let len = record.line.len();
-        if len >= SESSION_LOG_ISOLATE_RECORD_BYTES {
-            return None;
+        if len >= SESSION_LOG_ISOLATE_RECORD_BYTES
+            || existing + added + len >= SESSION_LOG_SEAL_BYTES
+        {
+            return (i, added);
         }
         added += len;
-        if existing_len + added >= SESSION_LOG_SEAL_BYTES {
-            return None;
-        }
     }
-    Some(added)
+    (records.len(), added)
 }
 
 /// Appends new canonical Fact/control records to a session's staged tail and prepares any sealed
@@ -1899,143 +1870,72 @@ pub(super) fn append_records_to_state(
     records: Vec<RawLogRecord>,
     force_seal: bool,
 ) -> Result<Option<PendingLogWrite>> {
-    let SessionLogState {
-        index,
-        tail_frame,
-        log_bytes,
-        ..
-    } = state;
-    let next_fact_seq = index.fact_count()? + 1;
-    let next_control_seq = index.control_count()? + 1;
-
-    let existing_len = index.tail.raw_len as usize;
-    if !force_seal
-        && !records.is_empty()
-        && let Some(added_raw) = tail_append_len(existing_len, &records)
-    {
-        let was_empty = index.tail.is_empty();
-        let mut raw = if let Some(frame) = tail_frame.as_deref() {
-            decode_frame(frame, existing_len, added_raw)?
+    let index = &mut state.index;
+    let mut next_fact = index.fact_count()? + 1;
+    let mut next_control = index.control_count()? + 1;
+    let mut records = records.into_iter();
+    let mut sealed = Vec::new();
+    while state.tail_frame.is_some() || records.len() != 0 {
+        let mut meta = std::mem::take(&mut index.tail);
+        let existing = meta.raw_len as usize;
+        let (count, added) = tail_prefix(existing, records.as_slice());
+        // A large first record owns its frame. An existing prefix seals before it.
+        let isolated = existing == 0 && count == 0;
+        let count = if isolated { 1 } else { count };
+        let seal = force_seal || isolated || count < records.len();
+        let mut raw = if let Some(frame) = state.tail_frame.take() {
+            let raw = decode_frame(&frame, existing, added)?;
+            if seal {
+                check_tail_records(&raw, &meta)?;
+            }
+            raw
         } else {
-            Vec::with_capacity(added_raw)
+            meta.first_fact_seq = next_fact;
+            meta.first_control_seq = next_control;
+            Vec::with_capacity(if count > 1 { added } else { 0 })
         };
-        if was_empty {
-            index.tail.first_fact_seq = next_fact_seq;
-            index.tail.first_control_seq = next_control_seq;
-        }
-        let mut expected_f = next_fact_seq;
-        let mut expected_c = next_control_seq;
-        for record in records {
-            raw.extend_from_slice(&record.line);
+        for record in records.by_ref().take(count) {
+            if existing == 0 && count == 1 {
+                raw = record.line;
+            } else {
+                raw.extend_from_slice(&record.line);
+            }
             match record.entry {
-                ChunkEntry::Fact(seq, meta) => {
-                    if seq != expected_f {
+                ChunkEntry::Fact(seq, entry) => {
+                    if seq != next_fact {
                         return Err(StoreError::Corrupt(
-                            "noncontiguous Fact sequence in session tail".into(),
+                            "noncontiguous Fact sequence in session log".into(),
                         ));
                     }
-                    index.tail.facts.push(meta);
-                    expected_f += 1;
+                    meta.facts.push(entry);
+                    next_fact += 1;
                 }
-                ChunkEntry::Control(seq, meta) => {
-                    if seq != expected_c {
+                ChunkEntry::Control(seq, entry) => {
+                    if seq != next_control {
                         return Err(StoreError::Corrupt(
-                            "noncontiguous control sequence in session tail".into(),
+                            "noncontiguous control sequence in session log".into(),
                         ));
                     }
-                    index.tail.controls.push(meta);
-                    expected_c += 1;
+                    meta.controls.push(entry);
+                    next_control += 1;
                 }
             }
         }
-        index.tail.raw_len = u32::try_from(raw.len())
-            .map_err(|_| StoreError::Invalid("tail raw length overflow".into()))?;
-        *tail_frame = Some(compress_frame(&raw)?);
-        return Ok(None);
-    }
-
-    let (next_fact, next_control) = match index.segments.last() {
-        Some(seg) => (
-            seg.first_fact_seq.saturating_add(seg.facts.len() as u64),
-            seg.first_control_seq
-                .saturating_add(seg.controls.len() as u64),
-        ),
-        None => (index.base_fact_seq + 1, index.base_control_seq + 1),
-    };
-
-    let mut builder = ChunkBuilder {
-        chunks: Vec::new(),
-        next_fact,
-        next_control,
-    };
-    if let Some(frame) = tail_frame.take() {
-        let raw = decompress_frame(&frame, existing_len)?;
-        let mut facts = index.tail.facts.iter();
-        let mut controls = index.tail.controls.iter();
-        iter_frame_records(&raw, |start, end, record| {
-            let entry = if record.fact_watermark.is_some() {
-                let meta = controls
-                    .next()
-                    .ok_or_else(|| StoreError::Corrupt("tail control metadata mismatch".into()))?;
-                ChunkEntry::Control(record.seq, *meta)
-            } else {
-                let meta = facts
-                    .next()
-                    .ok_or_else(|| StoreError::Corrupt("tail Fact metadata mismatch".into()))?;
-                ChunkEntry::Fact(record.seq, *meta)
-            };
-            builder.push(entry, (&raw[start..end]).into())
-        })?;
-        if facts.len() != 0 || controls.len() != 0 {
-            return Err(StoreError::Corrupt(
-                "tail_frame record count disagrees with tail metadata".into(),
-            ));
+        meta.raw_len = u32::try_from(raw.len()).expect("bounded session frame");
+        if !seal {
+            index.tail = meta;
+            state.tail_frame = Some(compress_frame(&raw)?);
+            break;
         }
-        index.tail = TailMeta::default();
+        sealed.push(BuiltChunk { raw, meta });
     }
-
-    for record in records {
-        builder.push(record.entry, record.line.into())?;
-    }
-
-    let mut chunks = builder.chunks;
-    if chunks.is_empty() {
-        return Ok(None);
-    }
-
-    let keep_last_in_tail = !force_seal
-        && chunks
-            .last()
-            .is_some_and(|last| !last.isolated && last.raw.len() < SESSION_LOG_SEAL_BYTES);
-
-    let trailing = if keep_last_in_tail {
-        chunks.pop()
-    } else {
-        None
-    };
-
-    let pending_write = prepare_sealed_chunks_in_memory(
+    prepare_sealed_chunks_in_memory(
         connection,
         session_id,
-        log_bytes,
+        &mut state.log_bytes,
         &mut index.segments,
-        chunks,
-    )?;
-
-    if let Some(tail) = trailing {
-        index.tail = TailMeta {
-            raw_len: u32::try_from(tail.raw.len()).expect("bounded tail length"),
-            first_fact_seq: tail.first_fact_seq,
-            facts: tail.facts,
-            first_control_seq: tail.first_control_seq,
-            controls: tail.controls,
-        };
-        *tail_frame = Some(compress_frame(&tail.raw)?);
-    } else {
-        index.tail = TailMeta::default();
-        *tail_frame = None;
-    }
-    Ok(pending_write)
+        sealed,
+    )
 }
 
 fn prepare_seal_one_session_in_tx(
@@ -3342,11 +3242,11 @@ mod frame_tests {
     fn a_batch_seals_at_the_tail_limit_or_the_first_isolated_record() {
         let row = |len| RawLogRecord::fact(1, FactEntryMeta(0, 0, 0), vec![0; len]);
         let rows = [row(3), row(5)];
-        assert_eq!(tail_append_len(SESSION_LOG_SEAL_BYTES - 9, &rows), Some(8));
-        assert_eq!(tail_append_len(SESSION_LOG_SEAL_BYTES - 8, &rows), None);
+        assert_eq!(tail_prefix(SESSION_LOG_SEAL_BYTES - 9, &rows), (2, 8));
+        assert_eq!(tail_prefix(SESSION_LOG_SEAL_BYTES - 8, &rows), (1, 3));
         let large = SESSION_LOG_ISOLATE_RECORD_BYTES;
-        assert_eq!(tail_append_len(0, &[row(large - 1)]), Some(large - 1));
-        assert_eq!(tail_append_len(0, &[row(1), row(large), row(2)]), None);
+        assert_eq!(tail_prefix(0, &[row(large - 1)]), (1, large - 1));
+        assert_eq!(tail_prefix(0, &[row(1), row(large), row(2)]), (1, 1));
     }
 
     #[test]
@@ -3389,6 +3289,37 @@ mod frame_tests {
             writeln!(raw, r#"{{"k":"c","s":{seq},"fs":1,"ms":1,"d":{json}}}"#).unwrap();
         }
         raw
+    }
+
+    #[test]
+    fn sealing_rejects_a_different_record_order_count_or_isolated_line() {
+        let mut meta = TailMeta {
+            first_fact_seq: 2,
+            first_control_seq: 31,
+            controls: vec![ControlEntryMeta(1, 4); 2],
+            ..Default::default()
+        };
+        let raw = controls(&[(31, "null"), (32, "true")]);
+        check_tail_records(&raw, &meta).unwrap();
+        for invalid in [
+            controls(&[(32, "true"), (31, "null")]),
+            controls(&[(31, "null")]),
+            controls(&[(31, "null"), (32, "true"), (33, "null")]),
+            controls(&[
+                (31, &"1".repeat(SESSION_LOG_ISOLATE_RECORD_BYTES)),
+                (32, "true"),
+            ]),
+        ] {
+            assert!(matches!(
+                check_tail_records(&invalid, &meta),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+        meta.facts.push(FactEntryMeta(4, 0, 0));
+        assert!(matches!(
+            check_tail_records(&raw, &meta),
+            Err(StoreError::Corrupt(_))
+        ));
     }
 
     #[test]
