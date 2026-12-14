@@ -538,9 +538,9 @@ export function mountWorkbenchApp(
     doc,
     activitySlots: composition.handles,
     onSelectSubagent: id => { void controller.selectSession(id); },
-    onInspectSubagent(id, label) {
+    onInspectSubagent(agent) {
       const parent = controller.store.getSnapshot().activeSessionId;
-      if (parent) childChat.open(parent, id, label);
+      if (parent) childChat.open(parent, agent, agent.taskName || agent.sessionId);
     },
     onSelectFoldMode: mode => {
       controller.preferences.setDisplay("transcript_view", mode);

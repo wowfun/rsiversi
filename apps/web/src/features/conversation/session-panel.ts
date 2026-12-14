@@ -1,5 +1,5 @@
 import type { SessionMetrics } from "../../models/usage.ts";
-import type { TeamSummary, SessionPanelDetails, McpSummary } from "../../models/session-observations.ts";
+import type { TeamSummary, SessionPanelDetails, McpSummary, Subagent } from "../../models/session-observations.ts";
 import { createSharedTasks } from "./shared-tasks.ts";
 import { createSessionActivity, type ActivitySlots } from "./session-activity.ts";
 import { localeStore, sandboxLabels, t } from "../../kernel/i18n.ts";
@@ -135,7 +135,7 @@ export interface SessionPanelOptions {
   storage?: SessionPanelStorage | null;
   activitySlots?: ActivitySlots;
   onSelectSubagent: (id: string) => void;
-  onInspectSubagent?: (id: string, label: string) => void;
+  onInspectSubagent?: (agent: Subagent) => void;
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
   onEndInsetChange?: (insetPx: number) => void;
   onVisibilityChange?: (visible: boolean) => void;

@@ -4808,21 +4808,28 @@ async function checkToolResults(page, locale) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'workflow-detail-'+locale+'.png')});
     }
     await page.evaluate(() => { window.__E2E__.childPaneProbe = true; });
+    const workflowEntry = await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().entries[8]);
     const childRows = details(8).locator('[data-action="open-child-chat"]');
     const childPane = page.getByRole('region', {name:zh ? '子会话' : 'Child conversation',exact:true});
     const closePane = page.locator('#rsi-inspector .rsi-dock-header').getByRole('button',{name:zh ? '关闭' : 'Close',exact:true});
     const childReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x => ['sess_child_1','sess_child_2'].includes(x.req?.target)
       && x.path.includes('/conversation-history/')).length);
+    const treeReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(x =>
+      x.req?.target === "sess_a" && x.path.endsWith("/session/inspect/10/read")).length);
+    const initialInspections = await treeReads();
     const initialReads = await childReads();
     await childRows.nth(1).click();
     await childPane.getByText(zh ? '当前会话的智能体树中没有此子会话。' : 'This child is no longer in the selected conversation’s agent tree.').waitFor();
     assert.equal(await childReads(),initialReads);
+    assert.equal(await treeReads(),initialInspections+1);
     await closePane.click();
     await childRows.first().click();
     await childPane.getByText('complete',{exact:true}).waitFor();
+    assert.equal(await treeReads(),initialInspections+2);
     assert.equal(await childReads(),initialReads+1);
     await childPane.getByRole('button',{name:zh ? '加载更早的消息' : 'Load earlier messages'}).click();
     await childPane.locator('li').first().getByText('Review the notes').waitFor();
+    assert.equal(await treeReads(),initialInspections+2);
     assert.equal(await childPane.locator('textarea').count(),0);
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId),'sess_a');
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'child-chat-'+locale+'.png')});
@@ -4830,6 +4837,8 @@ async function checkToolResults(page, locale) {
     const refreshChild = childPane.getByRole('button',{name:zh ? '刷新':'Refresh'});
     await refreshChild.click();
     await childPane.getByRole('status').getByText(zh ? /智能体树/ : /agent tree/).waitFor();
+    assert.equal(await treeReads(), initialInspections + 3);
+    assert.equal(await childReads(), initialReads + 2);
     assert.equal(await childPane.locator('li').count(),0);
     assert.equal(await childPane.getByRole('button',{name:zh ? '加载更早的消息':'Load earlier messages'}).count(),0);
     await page.evaluate(() => { window.__E2E__.childRemoved = false; window.__E2E__.holdChildHistory = true; });
@@ -4966,16 +4975,35 @@ async function checkToolResults(page, locale) {
     await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("activity@1"));
     assert.equal(await page.evaluate(() => window.__activityAction.isActionValid()), false);
     assert.equal(await rpcCount(), callsBeforeBranch);
+    const beforeAsideInspection = await treeReads();
     const beforeAside = await childReads();
     await beside.press("Enter");
     await childPane.getByText("complete", {exact:true}).waitFor();
-    assert.equal(await childReads(), beforeAside + 1);
+    const inspected = await treeReads() - beforeAsideInspection;
+    const history = await childReads() - beforeAside;
+    console.log("child conversation reads", JSON.stringify({locale, inspected, history}));
+    assert.equal(inspected, 0);
+    assert.equal(history, 1);
+    const childTab = page.locator('#rsi-inspector .rsi-dock-header [aria-selected=true]');
+    assert.equal(await childTab.getAttribute("title"), "Review");
     assert.equal(await panelToggle.getAttribute("aria-expanded"), "false");
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId),"sess_a");
     await closePane.click();
     await fallback.evaluate(el => el.click());
     assert.equal(await childReads(), beforeAside + 1);
-    await page.evaluate(() => { window.__E2E__.childPaneProbe = false; });
+    await page.evaluate(entry => {
+      const state = window.__E2E__;
+      state.childRemoved = true;
+      state.controller.store.setState(s => ({...s,viewMode:'trajectory',entries:[entry]}));
+    }, workflowEntry);
+    await details(8).locator(':scope > summary').press('Enter');
+    await childRows.first().click();
+    await childPane.getByRole('status').getByText(zh ? /智能体树/ : /agent tree/).waitFor();
+    assert.equal(await childTab.getAttribute("title"), await childRows.first().innerText());
+    assert.equal(await treeReads(), beforeAsideInspection + 1);
+    assert.equal(await childReads(), beforeAside + 1);
+    await closePane.click();
+    await page.evaluate(() => { window.__E2E__.childPaneProbe = false; window.__E2E__.childRemoved = false; });
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       const paths = ['Notes/笔记 1.txt','Diagram.svg','Financial statements.xlsx','Readme.md','Summary.pdf','Final notes.txt'];

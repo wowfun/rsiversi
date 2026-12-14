@@ -14,7 +14,7 @@ interface ActivityLevel {
 
 function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select: (id: string) => void,
   mountLevel: (host: HTMLElement, parent: string) => ActivityLevel,
-  dismissOverlay: () => void, inspect?: (id: string, label: string) => void) {
+  dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
   const element = doc.createElement("li");
   const open = doc.createElement("button");
   open.type = "button";
@@ -33,7 +33,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
     beside.append(icon(doc, "chevron-down"));
     beside.onclick = () => {
       if (beside.parentNode !== actions) return;
-      inspect(item.sessionId, open.textContent || item.sessionId);
+      inspect(item);
       dismissOverlay();
     };
   }
@@ -98,6 +98,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
   return {
     element,
     update(next: Subagent, children: number) {
+      item = next;
       childCount = children;
       open.textContent = next.taskName || next.sessionId;
       if (beside) {
@@ -130,7 +131,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
 }
 
 export function createSessionActivity(doc: Document, slots: ActivitySlots, select: (id: string) => void,
-  dismissOverlay: () => void, inspect?: (id: string, label: string) => void) {
+  dismissOverlay: () => void, inspect?: (agent: Subagent) => void) {
   const element = doc.createElement("section");
   element.className = "rsi-session-panel-section";
   element.dataset.panelSection = "activity";

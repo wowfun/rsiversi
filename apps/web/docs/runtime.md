@@ -364,10 +364,17 @@ Closing the row or panel, changing Sessions, hiding the board or replacing
 that revision retires the read and its text. Unrelated activity does not
 reload details. A failed read offers a retry.
 
-A child conversation opened in the right pane authenticates its selection
-against the current parent's finite Agent subtree. It then reads pages of the
-child's own conversation projection using that device's existing Session access.
-The pane owns the cancellation signal for both reads. It creates no child
+A child conversation in the right pane must belong to the selected parent's
+Agent subtree. A mounted activity row already holds that parent's inspection.
+Its initial history read uses the selected descendant directly. A workflow
+link supplies only an ID, so the client inspects the current subtree before
+reading history. Refresh always repeats that check. Paging continues the
+admitted child's own history cursor.
+
+[Subtree membership and retirement](../../../crates/rsi-agent/store-protocol/README.md)
+prevent reparenting or reusing a retired Session identity. Each history page
+still requires the device's Session access and a live target. Closing the
+pane or changing parents cancels the read. The pane creates no child
 controller, background subscription or writable attachment.
 
 ## Local diagnostics

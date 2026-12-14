@@ -29,7 +29,7 @@ import {
   type PermissionMode,
 } from "./setup-store.ts";
 import { Vt100Screen } from "../features/terminal/vt100.ts";
-import type { McpSummary, SubagentCatalog, SessionPanelDetails, TeamTask } from "./session-observations.ts";
+import type { McpSummary, Subagent, SubagentCatalog, SessionPanelDetails, TeamTask } from "./session-observations.ts";
 
 export type WorkspaceLocation = { kind: "local" } | { kind: "ssh"; target: string };
 type WorkspaceCoordinates = { path: string; location: WorkspaceLocation };
@@ -2150,12 +2150,13 @@ export class WorkbenchController {
     );
   }
 
-  async openChildHistory(root: string, child: string, signal: AbortSignal) {
-    const {body} = await this.mux.call<{body:{tree:{descendants:{status:{session_id:string}}[]}}}>(
-      `/api/v2/${SESSION_API}/session/inspect/10/read`, {target:root, input:null}, signal);
-    if (!body.tree.descendants.some(row => row.status.session_id === child)) throw new Error(t("childChat.outsideTree"));
-    return (before: number | null) =>
-      this.#readHistoryPage(child, before, false, signal, {limit:32, includeInherited:false});
+  async readChildHistory(root: string, target: string | Subagent, before: number | null, signal: AbortSignal) {
+    if (typeof target === "string" && before === null) {
+      const {body} = await this.#inspectSession(root, signal);
+      if (!body?.tree.descendants.some(row => row.status.session_id === target)) throw new Error(t("childChat.outsideTree"));
+    }
+    const child = typeof target === "string" ? target : target.sessionId;
+    return this.#readHistoryPage(child, before, false, signal, {limit:32, includeInherited:false});
   }
 
   async #readHistoryPage(
@@ -2701,9 +2702,8 @@ export class WorkbenchController {
     return snapshot;
   }
 
-  async readSessionPanelDetails(sessionId: string, signal?: AbortSignal): Promise<SessionPanelDetails> {
-    const snapshot: SessionPanelDetails = {};
-    const inspectRes = await this.mux.call<{
+  #inspectSession(sessionId: string, signal?: AbortSignal) {
+    return this.mux.call<{
       body?: {
         active_turn_id: string | null;
         tree: {descendants: Array<{task_name: string; parent_session_id: string; status: {
@@ -2712,8 +2712,12 @@ export class WorkbenchController {
           has_waking_message: boolean; has_active_program: boolean;
         }}>};
       };
-    }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal).catch(() => null);
+    }>(`/api/v2/${SESSION_API}/session/inspect/10/read`, { target: sessionId, input: null }, signal);
+  }
 
+  async readSessionPanelDetails(sessionId: string, signal?: AbortSignal): Promise<SessionPanelDetails> {
+    const snapshot: SessionPanelDetails = {};
+    const inspectRes = await this.#inspectSession(sessionId, signal).catch(() => null);
     const inspect = inspectRes?.body;
     if (inspect) {
       snapshot.runningTurns = inspect.active_turn_id ? 1 : 0;

@@ -1,6 +1,7 @@
 import { pluginDockKey, type createDockStore } from "../../kernel/dockkit.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { SlotRegistry } from "../../kernel/slots.ts";
+import type { Subagent } from "../../models/session-observations.ts";
 import type { WorkbenchController } from "../../models/session-store.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
@@ -8,7 +9,8 @@ import { createToolDisclosure } from "./tool-output.ts";
 
 export type OpenChildChat = (parent: string, child: string, label: string) => void;
 
-function mountHistory(host: HTMLElement, controller: WorkbenchController, parent: string, child: string) {
+function mountHistory(host: HTMLElement, controller: WorkbenchController, parent: string, initial: string | Subagent) {
+  const child = typeof initial === "string" ? initial : initial.sessionId;
   const doc = host.ownerDocument;
   const region = doc.createElement("section");
   region.className = "rsi-child-chat";
@@ -34,14 +36,12 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
   const scope = new AbortController();
   const { signal } = scope;
   const renderUser = createUserText().render;
-  let reader: Awaited<ReturnType<WorkbenchController["openChildHistory"]>> | undefined;
   let before: number | null = null;
-  async function load(earlier: boolean) {
+  async function load(earlier: boolean, target: string | Subagent = child) {
     refresh.disabled = older.disabled = true;
     region.setAttribute("aria-busy", "true");
     try {
-      if (!earlier || !reader) reader = await controller.openChildHistory(parent, child, signal);
-      const page = await reader(earlier ? before : null);
+      const page = await controller.readChildHistory(parent, target, earlier ? before : null, signal);
       if (signal.aborted) return;
       const rows = doc.createDocumentFragment();
       for (const { entry } of page.entries) {
@@ -68,7 +68,6 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
     } catch (error) {
       if (signal.aborted) return;
       if (!earlier) {
-        reader = undefined;
         before = null;
         older.hidden = true;
         scroll.replaceChildren();
@@ -81,7 +80,7 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
   }
   older.onclick = () => void load(true);
   refresh.onclick = () => void load(false);
-  void load(false);
+  void load(false, initial);
   return () => { scope.abort(); region.remove(); };
 }
 
@@ -89,17 +88,17 @@ export function createChildChat(controller: WorkbenchController, slots: SlotRegi
   const plugin = "rsi.subagent-chat";
   const registrar = slots.forGeneration(plugin, plugin);
   const key = pluginDockKey(plugin, "chat");
-  let current: { parent: string; child: string; remove: () => void } | undefined;
+  let current: { parent: string; target: string | Subagent; label: string; remove: () => void } | undefined;
   const close = () => { current?.remove(); current = undefined; };
-  const open: OpenChildChat = (parent, child, label) => {
+  const open = (parent: string, target: string | Subagent, label: string) => {
     if (controller.store.getSnapshot().activeSessionId !== parent) return;
-    if (current?.parent !== parent || current.child !== child) {
+    if (current?.parent !== parent || current.target !== target || current.label !== label) {
       close();
       const remove = registrar.register({
         slot: "sidebar.right.tab", id: "chat", title: label, order: 90,
-        render: host => mountHistory(host, controller, parent, child),
+        render: host => mountHistory(host, controller, parent, target),
       });
-      current = { parent, child, remove };
+      current = { parent, target, label, remove };
     }
     dock.autoOpenPluginTab(key);
   };
