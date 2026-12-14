@@ -126,6 +126,8 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
     let owner = runtime.root().lookup_local::<McpOwnerContract>().unwrap();
     assert!(owner.seed().is_ok());
     assert!(owner.is_stdio("private-local"));
+    assert_eq!(owner.http_transport("private-local").unwrap(), None);
+    assert_eq!(owner.http_transport("fixture").unwrap(), None);
     check_unchanged_remote_keeps_seed(&owner, Vec::new()).await;
     check_remote_rejection_and_abandonment(&runtime, &owner, stdio.clone()).await;
     let access = runtime
@@ -153,6 +155,11 @@ async fn saved_http_settings_require_explicit_verification_and_stdio_is_never_ex
         .await
         .unwrap();
     assert!(owner.settings_pending());
+    assert_eq!(
+        owner.http_transport("fixture").unwrap(),
+        Some(fixture.config().servers.remove(0).transport)
+    );
+    assert_eq!(owner.http_transport("Fixture").unwrap(), None);
     assert!(owner.seed().is_err());
     owner
         .refresh(Some("fixture"), CancellationToken::new())

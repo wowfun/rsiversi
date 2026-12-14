@@ -29,6 +29,13 @@ settlement. The ordinary global factory and private factory use the same Tool,
 Domain and contribution registration path; private providers never modify the
 Host's configured endpoints or inherit its credentials implicitly.
 
+HTTP management reads the requested transport from the current admitted
+Settings section by exact server ID. Credential and authorization checks
+do not hydrate other endpoints, tool selections or Local stdio. A saved
+edit is visible before refresh. Connection refresh still assembles the
+complete set. The Local profile is decoded from borrowed configuration
+during preparation and activation.
+
 The ordinary MCP owner retains connection work through cancellation and retirement.
 Fresh composition obtains a verified manifest snapshot; offline restoration receives
 its saved Domain seed. HTTP and managed stdio implement the same finite RPC owner,

@@ -94,9 +94,18 @@ impl McpOwner {
         }
         self.service.generation_seed()
     }
-    /// Reads saved HTTP endpoint configuration for an explicitly granted configuration flow.
-    pub fn http_config(&self) -> std::result::Result<McpConfig, McpError> {
-        http(&self.settings.get().map_err(|_| McpError::Protocol)?.value)
+    /// Reads one saved HTTP transport, including changes pending refresh.
+    pub fn http_transport(
+        &self,
+        id: &str,
+    ) -> std::result::Result<Option<TransportConfig>, McpError> {
+        let snapshot = self.settings.get().map_err(|_| McpError::Protocol)?;
+        snapshot.value["servers"]
+            .as_array()
+            .and_then(|servers| servers.iter().find(|server| server["id"] == id))
+            .map(|server| TransportConfig::deserialize(&server["transport"]))
+            .transpose()
+            .map_err(|_| McpError::Protocol)
     }
     /// Whether this exact configured endpoint is Local stdio.
     pub fn is_stdio(&self, id: &str) -> bool {
@@ -271,8 +280,8 @@ impl PluginFactory for McpFactory {
         } else {
             config.clone()
         };
-        let stdio: McpConfig = serde_json::from_value(config.clone())
-            .map_err(|_| meta("Invalid Local MCP configuration"))?;
+        let stdio =
+            McpConfig::deserialize(&config).map_err(|_| meta("Invalid Local MCP configuration"))?;
         stdio.validate().map_err(meta)?;
         if stdio
             .servers
@@ -290,8 +299,7 @@ impl PluginFactory for McpFactory {
             .requiring_local::<SandboxContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let stdio: McpConfig =
-            serde_json::from_value(plan.config().as_ref().clone()).map_err(meta)?;
+        let stdio = McpConfig::deserialize(plan.config().as_ref()).map_err(meta)?;
         let registration = plan.local::<SettingsContract>()?.register(SettingsSpec {
             namespace: SETTINGS_NAMESPACE.into(), defaults: json!({"servers":[]}), base: json!({}),
             metadata: SettingsMetadata { applies: SettingsApply::Live, description: "Save HTTP endpoints, then refresh their connections in Plugins. New Sessions capture verified catalogs; existing Sessions retain their original schemas. Configure stdio only in the Local Host Profile. Store secrets through Credentials, never in URL or settings text.".into(), schema: json!({"type":"object","properties":{"servers":{"type":"array","maxItems":rsi_mcp_protocol::MAXIMUM_SERVERS,"items":{"type":"object","required":["id","transport"],"properties":{"id":{"type":"string","maxLength":64},"enabled":{"type":"boolean","default":false},"resource_templates":{"type":"boolean","default":false},"tools":{"type":"array","maxItems":rsi_mcp_protocol::MAXIMUM_TOOLS,"items":{"type":"string"}},"transport":{"type":"object","required":["kind","url"],"properties":{"kind":{"const":"streamable_http"},"url":{"type":"string"},"oauth":{"type":"object","required":["authorization_endpoint","token_endpoint","client_id"],"properties":{"authorization_endpoint":{"type":"string"},"token_endpoint":{"type":"string"},"client_id":{"type":"string"},"scope":{"type":"string"}},"additionalProperties":false},"credential":{"type":"object","required":["owner","slot"],"properties":{"owner":{"const":"rsi.mcp"},"slot":{"type":"string"}},"additionalProperties":false}},"additionalProperties":false}},"additionalProperties":false}}},"additionalProperties":false}), sensitive_fields: vec![] },

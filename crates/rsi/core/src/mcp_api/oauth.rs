@@ -100,12 +100,11 @@ async fn authorize(
 
 impl Flows {
     fn connector(&self, server: &str) -> Result<Connector> {
-        let config = self
+        match self
             .owner
-            .http_config()
-            .map_err(|_| ApiError::Unavailable)?;
-        let entry = config.servers.into_iter().find(|item| item.id == server);
-        match entry.map(|item| item.transport) {
+            .http_transport(server)
+            .map_err(|_| ApiError::Unavailable)?
+        {
             Some(TransportConfig::StreamableHttp {
                 url,
                 oauth: Some(client),

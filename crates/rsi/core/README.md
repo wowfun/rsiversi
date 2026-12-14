@@ -133,7 +133,9 @@ it does not wait for a daemon discovery endpoint.
 The MCP status read holds a configuration grant while observing the current owner.
 HTTP refresh, credential management and
 [connector authorization](../configuration-api/README.md#connector-authorization)
-use that same HTTP configuration on Linux and Windows. Only SSH stdio
+use that same HTTP configuration on Linux and Windows. Credential operations
+and pending authorization rechecks use the [current saved transport](../../rsi-mcp/core/README.md)
+for that server, including unapplied changes. Only SSH stdio
 configuration requires the Unix Profile-management authority.
 
 An explicit connector attempt uses a [loopback redirect](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)

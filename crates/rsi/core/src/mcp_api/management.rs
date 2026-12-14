@@ -29,8 +29,13 @@ fn secret<'de, D: serde::Deserializer<'de>>(
 }
 fn target(owner: &McpOwner, target: &McpCredentialTarget) -> Result<()> {
     target.validate()?;
-    let config = owner.http_config().map_err(|_| ApiError::Unavailable)?;
-    if !config.servers.iter().any(|server|server.id==target.server && matches!(&server.transport,TransportConfig::StreamableHttp{credential:Some(reference),..} if reference==&target.reference)) {return Err(ApiError::Unauthorized);}
+    let transport = owner
+        .http_transport(&target.server)
+        .map_err(|_| ApiError::Unavailable)?;
+    if !matches!(transport, Some(TransportConfig::StreamableHttp {credential: Some(reference), ..}) if reference == target.reference)
+    {
+        return Err(ApiError::Unauthorized);
+    }
     Ok(())
 }
 fn mutation<T>(
