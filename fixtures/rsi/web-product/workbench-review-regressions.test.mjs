@@ -1155,6 +1155,13 @@ window.__E2E__ = {
         const label = button.querySelector('span');
         return button.offsetHeight >= 44 && label.scrollWidth <= label.clientWidth;
       })), [true, true]);
+      assert.match(await prompt.getAttribute('placeholder'), locale === 'en' ? /@.*files.*sessions/ : /@.*文件.*会话/);
+      const touchControls = touchPage.locator('.rsi-composer-bar .rsi-composer-icon');
+      assert.deepEqual(await touchControls.evaluateAll(buttons => buttons.map(button => {
+        const target = button.getBoundingClientRect();
+        const card = button.closest('.rsi-composer').getBoundingClientRect();
+        return target.width >= 44 && target.height >= 44 && target.left >= card.left && target.right <= card.right;
+      })), [true, true]);
       if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'blank-touch-'+locale+'.png')});
       await touchPage.evaluate(workspaces => {
         window.__E2E__.controller.store.setState(s => ({...s, workspaces}));
@@ -1169,19 +1176,21 @@ window.__E2E__ = {
       if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'workspace-touch-'+locale+'.png')});
       await touchTarget.tap();
       await touchMenu.waitFor({state:'hidden'});
-      const editor = touchPage.locator('.rsi-composer-input');
-      const initialHeight = (await editor.boundingBox()).height;
-      await editor.fill(Array(6).fill('行 Draft').join('\n'));
-      assert((await editor.boundingBox()).height > initialHeight * 2);
-      await editor.fill(Array(40).fill('行 Draft').join('\n'));
-      const fullHeight = (await editor.boundingBox()).height;
-      assert(await editor.evaluate(el => el.scrollHeight > el.clientHeight));
+      await touchPage.setViewportSize({width:320,height:844});
+      const initialHeight = (await prompt.boundingBox()).height;
+      await prompt.fill('A');
+      assert.equal((await prompt.boundingBox()).height, initialHeight, 'the hint must not displace the first line');
+      await prompt.fill(Array(6).fill('行 Draft').join('\n'));
+      assert((await prompt.boundingBox()).height > initialHeight * 2);
+      await prompt.fill(Array(40).fill('行 Draft').join('\n'));
+      const fullHeight = (await prompt.boundingBox()).height;
+      assert(await prompt.evaluate(el => el.scrollHeight > el.clientHeight));
       await touchPage.setViewportSize({width:390,height:390});
-      assert((await editor.boundingBox()).height < fullHeight);
+      assert((await prompt.boundingBox()).height < fullHeight);
       const sendBox = await touchPage.locator('[data-action="send-prompt"]').boundingBox();
       assert(sendBox.y + sendBox.height <= 390, JSON.stringify(sendBox));
-      await editor.fill('');
-      assert.equal((await editor.boundingBox()).height, initialHeight);
+      await prompt.fill('');
+      assert.equal((await prompt.boundingBox()).height, initialHeight);
       await touchPage.setViewportSize({width:390,height:844});
       const trigger = touchPage.locator('[data-action="model-options"]');
       await trigger.focus();

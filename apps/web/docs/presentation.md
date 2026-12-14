@@ -194,9 +194,13 @@ least 16 pixels of side clearance. Chat text sits 16 pixels inside each edge
 of the composer, allowing space for the scrollbar. With a docked Session
 panel the column shifts only as far as needed to clear the panel. The reply,
 composer, statistics and width handles follow the same horizontal position.
-The composer's rounded surface carries the keyboard focus ring. Its input hints at commands
-and file mentions with a contrast ratio of at least 4.5 to 1 against the
-composer in each built-in theme. The model button opens the model, reasoning effort and
+The composer's rounded surface carries the keyboard focus ring. Its input
+identifies the command shortcut and how to mention files or Sessions. The
+hint fits a single line at 320 pixels with the default type size and has
+a contrast ratio of at least 4.5 to 1 in each built-in theme.
+On narrow touchscreens the attachment and send controls keep the same
+32 pixel circles inside 44 pixel touch targets before and after the first
+message. The model button opens the model, reasoning effort and
 scope controls together. A narrow composer with a Session permission choice
 shows distinct permission and model icons with chevrons, keeping the full
 selection in each accessible name. Read-only, workspace write and full access
