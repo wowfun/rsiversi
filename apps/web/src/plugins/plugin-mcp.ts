@@ -1,3 +1,4 @@
+import { oauthEditor } from "./plugin-connectors.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import {
@@ -11,7 +12,7 @@ interface Status {
   servers: { id: string; ready: boolean; tools: { name: string }[] }[];
 }
 
-export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, connectors: () => void) {
+export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
   const lifetime = new AbortController();
   const {signal} = lifetime;
   const doc = panel.ownerDocument;
@@ -24,6 +25,13 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, connectors:
   panel.append(notice, reload, controls);
   let current: Configuration<Servers>;
   let status: Status | undefined;
+  let accounts: AbortController | undefined;
+
+  function leaveList() {
+    accounts?.abort();
+    accounts = undefined;
+    dismissCredentialEditors(controls);
+  }
 
   function showError(error: unknown) {
     if (signal.aborted) return;
@@ -47,27 +55,66 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, connectors:
     }
   }
 
-  function list(message = "") {
+  function list(message = "", targetId?: string) {
+    leaveList();
+    accounts = new AbortController();
+    const scope = accounts.signal;
     reload.hidden = true;
     notice.textContent = message || (status?.settings_pending ? t("mcp.pending") : status ? "" : t("mcp.unavailable"));
     const actions = element("div", "", "rsi-inline-row");
-    actions.append(button(t("mcp.add"), () => edit(), "rsi-btn-primary"));
-    if (current.value.servers.some(item => item.enabled) || status?.settings_pending || !status) {
-      actions.append(button(t("mcp.refresh"), refresh));
-    }
-    dismissCredentialEditors(controls);
+    const add = button(t("mcp.add"), () => edit(), "rsi-btn-primary");
+    const refresh = button(t("mcp.refreshAll"), async () => {
+      controls.disabled = true;
+      notice.textContent = t("mcp.checking");
+      try {
+        const ready = await refreshTools(null);
+        if (scope.aborted) return;
+        notice.textContent = t(ready ? "mcp.refreshed" : "mcp.failure");
+      } catch (error) {
+        showError(error);
+      } finally {
+        controls.disabled = false;
+      }
+      if (doc.activeElement === doc.body) (refresh.hidden ? add : refresh).focus();
+    });
+    actions.append(add, refresh);
     controls.replaceChildren(actions);
+    const badges: [HttpServer, HTMLElement][] = [];
+
+    function readiness() {
+      const ready = new Set<string>();
+      for (const item of status?.servers ?? []) if (item.ready) ready.add(item.id);
+      for (const [server, badge] of badges) {
+        const state = !server.enabled ? "disabled" : status?.settings_pending ? "waiting"
+          : ready.has(server.id) ? "ready" : "offline";
+        badge.textContent = t("mcp." + state);
+        badge.classList.toggle("is-ok", state === "ready");
+      }
+      refresh.hidden = !!status && !status.settings_pending && !current.value.servers.some(item => item.enabled);
+    }
+    async function refreshTools(server: string | null) {
+      const result = await mcp<{error: string | null; status: Status}>(mux, "refresh", {server}, scope);
+      if (scope.aborted) return false;
+      status = result.status;
+      if (server) notice.textContent = "";
+      readiness();
+      return !result.error;
+    }
+
+    let target = add;
     for (const server of current.value.servers) {
       const row = element("section", "", "rsi-mcp-server");
       row.dataset.server = server.id;
+      row.setAttribute("role", "group");
+      row.setAttribute("aria-label", server.id);
       const header = element("div", "", "rsi-card-header");
       const label = element("strong", server.id);
-      const observed = status?.servers.find(item => item.id === server.id);
-      const ready = observed?.ready && !status?.settings_pending;
-      const state = !server.enabled ? "disabled" : ready ? "ready" : status?.settings_pending ? "waiting" : "offline";
-      header.append(label, element("span", t("mcp." + state), ready ? "rsi-pill is-ok" : "rsi-pill"));
+      const badge = element("span", "", "rsi-pill");
+      badges.push([server, badge]);
+      header.append(label, badge);
       const buttons = element("div", "", "rsi-inline-row");
       const change = button(t("settings.models.edit"), () => edit(server));
+      if (server.id === targetId) target = change;
       const remove = button(t("settings.models.remove"), () => {
         const cancel = button(t("common.cancel"), () => {
           buttons.replaceChildren(change, remove);
@@ -79,41 +126,29 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, connectors:
       });
       buttons.append(change, remove);
       row.append(header, element("p", server.transport.url, "rsi-muted-note"), buttons);
-      if (server.transport.oauth) row.append(button(t("plugins.connectors"), connectors));
-      else if (server.transport.credential) row.append(credentialEditor(doc, mux, signal, server));
+      if (server.transport.oauth) row.append(oauthEditor(doc, mux, scope, server, () => refreshTools(server.id)));
+      else if (server.transport.credential) row.append(credentialEditor(doc, mux, scope, server));
       controls.append(row);
     }
+    readiness();
+    return target;
   }
 
-  async function refresh() {
-    controls.disabled = true;
-    notice.textContent = t("mcp.checking");
-    try {
-      const result = await mcp<{error: string | null; status: Status}>(mux, "refresh", {server: null}, signal);
-      if (signal.aborted) return;
-      status = result.status;
-      list(t(result.error ? "mcp.failure" : "mcp.refreshed"));
-      controls.querySelectorAll("button")[1]?.focus();
-    } catch (error) {
-      showError(error);
-    } finally {
-      controls.disabled = false;
-    }
-  }
-
-  async function save(servers: HttpServer[]) {
+  async function save(servers: HttpServer[], targetId?: string) {
+    let target;
     controls.disabled = true;
     notice.textContent = t("pluginSettings.saving");
     try {
       current = await changeSettings<Servers>(mux, "rsi.mcp", current, { servers }, signal);
       if (signal.aborted) return;
       status = { servers: status?.servers ?? [], settings_pending: true };
-      list(t("mcp.saved"));
+      target = list(t("mcp.saved"), targetId);
     } catch (error) {
       showError(error);
     } finally {
       controls.disabled = false;
     }
+    if (doc.activeElement === doc.body) target?.focus();
   }
 
   function edit(server?: HttpServer) {
@@ -189,8 +224,7 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, connectors:
     const submit = element("button", t("preset.save"), "rsi-btn rsi-btn-primary");
     submit.type = "submit";
     actions.append(submit, button(t("common.cancel"), () => {
-      list();
-      controls.querySelector("button")?.focus();
+      list("", server?.id).focus();
     }));
     form.append(choices, actions);
     form.addEventListener("submit", event => {
@@ -206,13 +240,13 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient, connectors:
         token_endpoint: token.input.value.trim(), scope: scope.input.value.trim() || undefined,
       };
       const servers = current.value.servers;
-      void save(server ? servers.map(item => item === server ? next : item) : [...servers, next]);
+      void save(server ? servers.map(item => item === server ? next : item) : [...servers, next], id);
     });
-    dismissCredentialEditors(controls);
+    leaveList();
     controls.replaceChildren(form);
     (server ? address : name).input.focus();
   }
 
   void load();
-  return () => lifetime.abort();
+  return () => { lifetime.abort(); accounts?.abort(); };
 }

@@ -21,9 +21,11 @@ isolated temporary Service Host homes in Chromium.
 
 - `plugin-settings-verify.mjs` exercises clearing unsaved credentials across
   disclosure, tab and page boundaries while retaining ordinary fields.
-  It covers the six Installed settings pages,
-  including stale drafts, live scope reads, explicit HTTP MCP refresh and
-  in-memory diagnostics. The search toggles are read and changed only after
+  It covers all six Installed shortcuts, including stale drafts, live
+  scope reads, explicit HTTP MCP refresh and in-memory diagnostics.
+  The MCP shortcut and Connectors must share the same server editor.
+  Check direct Add, draft continuity across tabs and keyboard focus
+  after save, cancel, refresh and removal in both locales. The search toggles are read and changed only after
   the accepted settings are visible. An unsaved toggle survives opening and
   closing the compact navigation drawer. Its isolated loopback server advertises a tool
   without receiving model or application credentials.
@@ -153,8 +155,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   - `archive-verify.mjs` exercises pin, unpin, cancellation, stop-and-archive, inline sidebar search, restore and Undo through a local Host on desktop and touch viewports. A separately paired device checks that it can edit a visible pin and that the Host's archive capability governs the sidebar action and shortcut. Linux Web starts without an archive binding. The fixture assigns a supported chord through the shortcut editor in each isolated browser context.
   - `market-verify.mjs` serves locally signed repositories to Discover. It checks the empty catalog and keyboard access to source setup before any repository request, explicit discovery, owner access, local search, stale reviews, tampered content, dependency admission and exact removal.
   - `connector-verify.mjs` hosts an isolated OAuth authorization server.
-    Moving keyboard focus past Connectors preserves authorization.
-    Selecting another page closes the pending callback. Two browsers exercise initiation, PKCE, callback binding, cancellation, device and grant revocation, credential removal and reopening. Callback parameters and authorization links stay out of evidence.
+    Moving keyboard focus past Connectors preserves authorization. Account
+    controls respect focus moved during a request.
+    Selecting another page or editing the server closes the pending callback. Two browsers exercise initiation, PKCE, callback binding, cancellation, device and grant revocation, credential removal and reopening. Callback parameters and authorization links stay out of evidence.
   - `workspace-plugins-verify.mjs` opens a declarative plugin in two independently registered browsers. Approving and disabling it in one browser must update the other's open inventory.
   - `settings-module-verify.mjs` installs a portable Web module into an isolated Host. It checks the module and ABI in the device login response and verifies that the paired device cannot open the Host settings file. In both locales it opens the module's Settings page, checks its contributed heading and close label and restores the defaults. It activates footer and More menu actions by keyboard and edits a root dialog across a viewport change. The module opens the editor from the bottom row and verifies that the compact drawer isolates that row from keyboard input. It checks the automatic rail at 1,023 CSS pixels and the expanded sidebar at 1,024 pixels, then replaces the Settings launcher in both layouts.
   - `provider-edit-verify.mjs` opens one provider in two registered editors and exercises named key storage and removal against the isolated Host. A third authenticated device without configuration access reads redacted statuses but cannot change either key. One editor commits a change and the other refreshes and tries to submit a stale draft. The committed configuration must remain intact.

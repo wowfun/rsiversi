@@ -36,7 +36,7 @@ async function openPlugins(page) {
     await page.locator(`[data-plugin-tab="${surface}"]`).click();
     const panel = page.locator('#rsi-plugins-' + surface);
     if (surface === 'discover') await panel.getByRole('heading', {name:/^(No plugin sources yet|尚未添加插件源)$/}).waitFor();
-    else await panel.getByText(/Add an HTTP server with OAuth|请先在 MCP 设置中添加/).waitFor();
+    else await panel.getByRole('button', {name:/^(Add HTTP server|添加 HTTP 服务器)$/}).waitFor();
     return;
   }
   await page.getByRole('button', {name:/^(Plugins|插件)$/}).click();

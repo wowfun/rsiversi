@@ -1236,19 +1236,28 @@ permissions. Credential controls read availability on demand, erase the
 input when saving, collapsing the editor or leaving its page, and confirm
 deletion by name. This also applies to MCP bearer tokens. Retired controls
 cannot submit a saved or discarded value.
-Saving an MCP server and refreshing its tool catalog are separate decisions.
-The MCP page edits HTTP connections and explicit Tool selections. Empty
+Connectors and the Installed MCP shortcut open the same HTTP server page.
+A tab selection keeps focus in the tab list. The shortcut moves focus to
+the heading. The server list owns Add, Edit, Remove, explicit Tool selection
+and per-server authentication. Cancelling an edit returns focus to its
+opener. A save returns focus to that server, removal to Add and a refresh
+to its trigger unless focus has moved elsewhere. Ordinary server drafts
+survive switching tabs. Leaving the list or the workspace retires its
+credential controls and cancels pending authorization.
+
+Saving an MCP server and refreshing its tool catalog are separate decisions. Empty
 selection exposes no tools. A bearer token is sent separately to the saved
 credential slot. Removing a server leaves its stored credential intact.
 Local diagnostics has an explicit switch and Clear action, and describes
 the [short-lived, local record](runtime.md#local-diagnostics).
-Connectors groups configured OAuth servers under MCP with a direct route
-to their settings. Start a connection to receive
-a browser link to open on the host computer. Leaving the workspace cancels
-pending authorization. The page reports cancellation, expiry and loss of
-access. Refresh tools contacts only the selected, enabled server and uses
-its saved credential. Signing in never initiates discovery by itself.
-Removing a saved credential is a separate confirmed action.
+Open a server's OAuth disclosure to check its saved credential on demand.
+Starting a connection provides a browser link to open on the host computer. The page reports cancellation, expiry and loss of
+access. Refresh tools inside OAuth contacts only that enabled server and
+uses its saved credential. Only an explicitly enabled server offers this
+action. The list action refreshes all enabled servers and applies pending
+changes, including removals. Signing in never initiates discovery by itself.
+Removing a saved credential is a separate confirmed action. A delayed
+account response leaves keyboard focus wherever the user moved it.
 Workspace shows the selected workspace's
 plugin declarations and approval controls. Host profile loads the editable
 profile and its leaves when selected. More profiles and leaves are loaded on

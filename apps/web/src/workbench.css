@@ -4401,9 +4401,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-market-review dt { color: var(--rsi-text-muted); font-size: .9rem; margin: 10px 0 2px; }
 .rsi-market-review dd { font: .9rem/1.45 monospace; margin: 0; }
 .rsi-market-review footer { justify-content: end; }
-.rsi-connector-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
-.rsi-connector-header h2 { margin: 0; }
-.rsi-connector-header + [role="status"] { color: var(--rsi-text-muted); }
 .rsi-connector { border-bottom: 1px solid var(--rsi-border); padding-block: 12px; overflow-wrap: anywhere; }
 .rsi-connector summary { cursor: pointer; font-weight: 500; padding-block: 8px; }
 .rsi-connector p { margin: 12px 0; }

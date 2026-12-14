@@ -55,7 +55,8 @@ The same matrix covers `plugins`, `discover`, `connectors` and
 inventory and enable the appropriate optional tab on the reference only
 when needed. Compare the first usable view, including differences in which
 catalog entries and controls ship. Capture Discover before starting source
-setup. No package is installed or account linked.
+setup. For Connectors wait for the native Add HTTP server action and the
+reference custom-server section. No package is installed or account linked.
 
 For pairing, open the owner's settings before creating any invitation.
 Reuse the first authenticated browser's cookies and IndexedDB profile in

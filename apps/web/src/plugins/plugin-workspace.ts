@@ -1,7 +1,6 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
-import { mountConnectors } from "./plugin-connectors.ts";
 import { dismissCredentialEditors } from "./plugin-configuration.ts";
 import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
@@ -220,6 +219,11 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   }
 
   function openSettings(page: PluginPage) {
+    if (page === "mcp") {
+      select("connectors");
+      panels.get("connectors")!.querySelector("h2")!.focus();
+      return;
+    }
     select("installed");
     stopSettings?.();
     overview.hidden = true;
@@ -228,10 +232,6 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     stopSettings = mountPluginSettings(detail, page, controller.mux, () => {
       showOverview();
       shortcuts.querySelector<HTMLButtonElement>('[data-settings-page="' + page + '"]')?.focus();
-    }, () => {
-      showOverview();
-      select("connectors");
-      panels.get("connectors")!.focus();
     });
   }
 
@@ -322,9 +322,11 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   function select(tab: PluginTab) {
     notice.hidden = true;
     if (tab !== "installed" && !detail.hidden) dismissCredentialEditors(detail);
-    if (tab !== "connectors" && stopConnectors) {
+    const connectors = panels.get("connectors")!;
+    if (tab !== "connectors" && stopConnectors && !connectors.querySelector("form")) {
       stopConnectors();
       stopConnectors = undefined;
+      connectors.replaceChildren();
     }
     for (const button of bar.querySelectorAll<HTMLButtonElement>("button")) {
       const active = button.dataset.pluginTab === tab;
@@ -339,7 +341,12 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     }
     if (tab === "installed") panel.append(overview, detail);
     if (tab === "discover") stopMarket = mountPackageMarket(panel, controller.mux);
-    if (tab === "connectors") stopConnectors = mountConnectors(panel, controller.mux, () => openSettings("mcp"));
+    if (tab === "connectors") {
+      const servers = doc.createElement("div");
+      servers.className = "rsi-plugin-detail";
+      panel.append(servers);
+      stopConnectors = mountPluginSettings(servers, "mcp", controller.mux);
+    }
     if (tab === "workspace") {
       renderWorkspace(panel, controller);
       void controller.refreshWorkspacePlugins();

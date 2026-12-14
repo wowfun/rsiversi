@@ -11,10 +11,11 @@ import { connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi } fro
 const report = process.env.RSI_WEB_REPORT;
 await mkdir(report, {recursive:true});
 let service, browser, phase = 'startup';
-let requests = 0;
+let requests = 0, holdRefresh;
 const endpoint = createServer(async (request, response) => {
   requests++;
   assert.equal(request.headers.authorization, undefined);
+  if (holdRefresh) await holdRefresh;
   return replyToMcp(request,response);
 });
 await new Promise(resolve => endpoint.listen(0,'127.0.0.1',resolve));
@@ -38,13 +39,13 @@ async function exercise(locale) {
     assert.equal(response.status,200);
     return response.body;
   }
-  const detail = page.locator('.rsi-plugin-detail');
+  const detail = page.locator('[role=tabpanel]:visible .rsi-plugin-detail');
   const shortcuts = page.locator('.rsi-plugin-shortcuts');
   const button = name => detail.getByRole('button',{name,exact:true});
   const input = name => detail.locator('[name="' + name + '"]');
   const submit = () => detail.locator('button[type=submit]').click();
   async function capture(name) {
-    const section = page.locator('#rsi-plugins-installed');
+    const section = page.locator('[id^=rsi-plugins-][role=tabpanel]:visible');
     assert(await section.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
     assert(await section.locator('button:visible').evaluateAll(buttons =>
       buttons.every(b => b.getBoundingClientRect().height >= 24 && b.scrollWidth <= b.clientWidth + 1)));
@@ -188,11 +189,26 @@ async function exercise(locale) {
   assert.equal(await status(),'missing');
   await page.setViewportSize(desktop);
   phase = locale + ' MCP shortcut';
-  await page.locator('[data-plugin-tab=connectors]').click();
-  await page.locator('#rsi-plugins-connectors').getByRole('button',{name:zh ? '配置 MCP':'Configure MCP'}).click();
-  await button(zh ? '添加 HTTP 服务器':'Add HTTP server').click();
+  const connectors = page.locator('[data-plugin-tab=connectors]');
+  const add = button(zh ? '添加 HTTP 服务器':'Add HTTP server');
+  const edit = button(zh ? '编辑':'Edit');
+  const cancel = button(zh ? '取消':'Cancel');
+  const focused = target => target.evaluate(node => document.activeElement === node);
+  await open('mcp');
+  assert.equal(await connectors.getAttribute('aria-selected'), 'true');
+  await add.click();
+  await cancel.click();
+  assert(await focused(add));
+  await installed.click();
+  await connectors.click();
+  await add.waitFor();
+  assert(await focused(connectors));
+  await add.click();
   await input('id').fill('example');
   await input('url').fill(origin + '/mcp');
+  await installed.click();
+  await connectors.click();
+  assert.equal(await input('id').inputValue(), 'example');
   await input('enabled').check();
   await input('authentication').selectOption('oauth');
   await input('client_id').fill('public');
@@ -205,17 +221,33 @@ async function exercise(locale) {
   await submit();
   await detail.locator('[data-server=example]').waitFor();
   assert.equal(requests,before);
-  const refresh = () => button(zh ? '刷新工具':'Refresh tools').click();
+  assert(await focused(edit));
+  await edit.click();
+  await cancel.click();
+  assert(await focused(edit));
+  const refresh = button(zh ? '刷新全部工具':'Refresh all tools');
   phase = locale + ' tool discovery';
-  await refresh();
+  await refresh.click();
   await detail.getByText(zh ? '已就绪':'Ready',{exact:true}).waitFor();
   assert(requests > before);
-  await button(zh ? '编辑':'Edit').click();
+  assert(await focused(refresh));
+  await edit.click();
   await input('tool').check();
   await submit();
   await detail.locator('[data-server=example]').waitFor();
-  await refresh();
+  const initial = requests;
+  const gate = Promise.withResolvers();
+  holdRefresh = gate.promise;
+  try {
+    await refresh.click();
+    await waitUntil(() => requests > initial, 'in-flight tool discovery');
+    await connectors.focus();
+  } finally {
+    holdRefresh = undefined;
+    gate.resolve();
+  }
   await detail.getByText(zh ? '已就绪':'Ready',{exact:true}).waitFor();
+  assert(await focused(connectors));
   assert.deepEqual((await read('rsi.mcp')).value.servers[0].tools,['read_example']);
   const active = await api('mcp-configuration','status','read',{});
   assert(active.body.servers.some(server => server.id === 'example' && server.tools.some(tool => tool.name === 'read_example' && tool.selected)));
@@ -225,10 +257,11 @@ async function exercise(locale) {
   await button(zh ? '移除服务器':'Remove server').click();
   await detail.locator('[data-server=example]').waitFor({state:'detached'});
   assert.deepEqual((await read('rsi.mcp')).value.servers,[]);
-  await refresh();
+  assert(await focused(add));
+  await refresh.click();
   await detail.getByText(zh ? '工具已刷新。':'Tools refreshed.',{exact:true}).waitFor();
   await page.setViewportSize(desktop);
-  await back();
+  await installed.click();
   await open('diagnostics');
   await input('diagnostics').check();
   await page.reload();
@@ -244,7 +277,7 @@ try {
   browser = await chromium.launch(launchBrowserOptions());
   for (const locale of ['en','zh-CN']) await exercise(locale);
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,shots,
-    settingsPages:6,discardedCredentials:true,staleDraftKept:true,explicitMcpRefresh:true,selectedTool:true,clearedOnReload:true}));
+    settingsPages:6,serverFocus:true,serverDraftKept:true,discardedCredentials:true,staleDraftKept:true,explicitMcpRefresh:true,selectedTool:true,clearedOnReload:true}));
 } catch(error) {
   const line = error.stack?.match(/plugin-settings-verify.mjs:(\d+)/)?.[1];
   throw Error('Plugin settings failed in ' + phase + ' at line ' + line + ' (' + error.name + ')');

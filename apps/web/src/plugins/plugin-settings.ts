@@ -14,17 +14,19 @@ const settings = {
 } satisfies Record<string, { namespace:string; fields: [string, number?, number?][] }>;
 
 export function mountPluginSettings(panel: HTMLElement, page: PluginPage, mux: MuxClient,
-    back: () => void, connectors: () => void) {
+    back?: () => void) {
   const { element, button } = pluginControls(panel.ownerDocument);
   const title = element("h2", t("pluginSettings." + page));
   title.tabIndex = -1;
   const body = element("div");
   panel.dataset.pluginSettings = page;
-  panel.replaceChildren(button(t("pluginSettings.back"), back, "rsi-btn-ghost"), title,
-    element("p", t("pluginSettings." + page + ".hint"), "rsi-muted-note"), body);
-  title.focus();
+  panel.replaceChildren(title, element("p", t("pluginSettings." + page + ".hint"), "rsi-muted-note"), body);
+  if (back) {
+    panel.prepend(button(t("pluginSettings.back"), back, "rsi-btn-ghost"));
+    title.focus();
+  }
   if (page === "diagnostics") return diagnostics(body, mux);
-  const stop = page === "mcp" ? mountMcpSettings(body, mux, connectors) : options(body, mux, settings[page]);
+  const stop = page === "mcp" ? mountMcpSettings(body, mux) : options(body, mux, settings[page]);
   return () => {
     dismissCredentialEditors(body);
     stop();

@@ -120,14 +120,37 @@ try {
   assert.equal((await rpc(page,'oauth-cancel',request)).body.status,'cancelled');
   await closed(started.body.authorization_url);
 
-  phase = 'browser cancellation';
+  async function moveDuring(button) {
+    await button.evaluate(trigger => {
+      trigger.focus();
+      trigger.click();
+      document.querySelector('[data-plugin-tab=installed]').focus();
+    });
+  }
+  function stillOnTab(view) {
+    return view.locator('[data-plugin-tab=installed]').evaluate(tab => tab === document.activeElement);
+  }
+
   const row = await open(page);
-  const cancelled = await begin(row);
+  phase = 'leaving the account while connecting';
+  await moveDuring(row.getByRole('button',{name:'Connect',exact:true}));
+  const cancelled = await row.getByRole('link').getAttribute('href');
+  assert(await stillOnTab(page));
+  phase = 'browser cancellation';
   await row.getByRole('button',{name:'Cancel'}).click();
   await row.getByText('Connection cancelled.').waitFor();
   await closed(cancelled);
   assert.equal(await state(page),'missing');
 
+  phase = 'editing the selected server';
+  const beforeEdit = await begin(row);
+  const target = page.locator('[data-server="notes"]');
+  const edit = target.getByRole('button',{name:'Edit',exact:true});
+  await edit.click();
+  await closed(beforeEdit);
+  await page.locator('#rsi-plugins-connectors form').getByRole('button',{name:'Cancel'}).click();
+  assert(await edit.evaluate(button => document.activeElement === button));
+  await row.locator('summary').click();
   phase = 'leaving connectors';
   const abandoned = await begin(row);
   phase = 'moving focus past a pending authorization';
@@ -202,13 +225,24 @@ try {
   await service.restart();
   const next = await registered('Reopened');
   assert.equal(await state(next.page),'configured');
+  const original = await rsiApi(next.page,protocols.settings,'settings','read',1,'read',{namespace:'rsi.mcp'});
+  const {enabled, ...inactive} = server;
+  assert(enabled);
+  assert.equal((await rsiApi(next.page,protocols.settings,'settings','set_fields',2,'mutation', {
+    namespace:'rsi.mcp', expected:{scope_id:original.body.scope_id, revision:original.body.revision},
+    fields:{servers:[inactive]},
+  })).status,200);
   const after = await open(next.page);
+  await after.getByRole('button',{name:'Disconnect'}).waitFor();
+  assert.equal(await after.getByRole('button',{name:'Refresh tools'}).count(),0);
   await after.getByRole('button',{name:'Disconnect'}).click();
-  await after.getByRole('button',{name:'Remove credential'}).click();
+  phase = 'leaving the account while removing a credential';
+  await moveDuring(after.getByRole('button',{name:'Remove credential'}));
   await after.getByText('No saved credential').waitFor();
+  assert(await stillOnTab(next.page));
   assert.equal(await state(next.page),'missing');
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,deviceBound:true,
-    nonceBound:true,invalidState:400,duplicateState:400,pkceExchanges:challenges,explicitCancel:true,focusKeptAuthorization:true,exitCancelled:true,credentialedToolRequests:toolRequests,
+    nonceBound:true,invalidState:400,duplicateState:400,pkceExchanges:challenges,explicitCancel:true,explicitEnable:true,editCancelled:true,focusKeptAuthorization:true,accountFocusPreserved:true,exitCancelled:true,credentialedToolRequests:toolRequests,
     grantRevoked:true,deviceRevoked:true,oldGrantPreserved:true,reopened:true,disconnected:true}));
 } catch (error) {
   throw Error('Connector check failed in ' + phase + ' (' + error.name + (Number.isInteger(error.actual)?' status '+error.actual:'') + ')');
