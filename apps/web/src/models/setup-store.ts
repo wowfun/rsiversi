@@ -347,7 +347,7 @@ export class SetupController {
     lastDiagnostic: null,
   });
 
-  #catalogGeneration = 0;
+  #modelRead?: AbortController;
   readonly #descriptions = new Map<string, LanguageModelDescriptionWire>();
   #describeInFlight = new Map<string, Promise<LanguageModelDescriptionWire | null>>();
 
@@ -367,16 +367,21 @@ export class SetupController {
     }));
   }
 
-  async refreshConfiguredModels(): Promise<void> {
-    const generation = ++this.#catalogGeneration;
+  #beginModelRead(): AbortSignal {
+    this.#modelRead?.abort();
+    this.#modelRead = new AbortController();
+    return this.#modelRead.signal;
+  }
+
+  async refreshConfiguredModels(signal = this.#beginModelRead()): Promise<void> {
     const routes: ModelRefWire[] = [];
     let after: ModelRefWire | null = null;
     try {
       for (;;) {
         const page = await this.mux.call<{ models: ModelRefWire[]; has_more: boolean }>(
-          `/api/v2/${MODELS_API}/models/list/1/read`, { after, limit: 256 },
+          `/api/v2/${MODELS_API}/models/list/1/read`, { after, limit: 256 }, signal,
         );
-        if (generation !== this.#catalogGeneration) return;
+        if (signal.aborted) return;
         if (!Array.isArray(page.models) || page.models.length > 256 || typeof page.has_more !== "boolean" ||
             (page.has_more && page.models.length !== 256)) {
           throw Error("Invalid model catalog page.");
@@ -396,7 +401,7 @@ export class SetupController {
         after = next;
       }
     } catch (error) {
-      if (generation === this.#catalogGeneration) throw error;
+      if (!signal.aborted) throw error;
       return;
     }
     this.#describeInFlight = new Map();
@@ -462,11 +467,11 @@ export class SetupController {
     }));
   }
 
-  async refreshAgentDefaults(): Promise<void> {
+  async refreshAgentDefaults(signal?: AbortSignal): Promise<void> {
     try {
       const snap = await this.mux.call<AgentDefaults>(
-        `/api/v2/${SETTINGS_API}/settings/read/1/read`, {namespace:"rsi.agent"});
-      if (typeof snap?.scope_id === "string" && Number.isSafeInteger(snap.revision) && snap.value) {
+        `/api/v2/${SETTINGS_API}/settings/read/1/read`, {namespace:"rsi.agent"}, signal);
+      if (!signal?.aborted && typeof snap?.scope_id === "string" && Number.isSafeInteger(snap.revision) && snap.value) {
         this.#adoptAgentDefaults(snap);
       }
     } catch {
@@ -474,13 +479,18 @@ export class SetupController {
     }
   }
 
-  async refreshModelChoices(): Promise<boolean> {
+  async refreshModelChoices(): Promise<void> {
+    if (!this.store.getSnapshot().loading) await this.#readModelChoices(this.#beginModelRead());
+  }
+
+  async #readModelChoices(signal: AbortSignal): Promise<boolean> {
     const [access] = await Promise.all([
-      this.mux.call<{ allowed: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {})
+      this.mux.call<{ allowed: boolean }>(`/api/v2/${CONFIG_API}/configuration/status/1/read`, {}, signal)
         .catch(() => ({ allowed: false })),
-      this.refreshConfiguredModels().catch(() => {}),
-      this.refreshAgentDefaults(),
+      this.refreshConfiguredModels(signal).catch(() => {}),
+      this.refreshAgentDefaults(signal),
     ]);
+    if (signal.aborted) return false;
     this.store.setState(s => s.allowed === access.allowed ? s : { ...s, allowed: access.allowed });
     return access.allowed;
   }
@@ -562,15 +572,18 @@ export class SetupController {
   }
 
   async refreshProviderSettings(): Promise<void> {
+    const signal = this.#beginModelRead();
     this.store.setState(s => ({ ...s, loading: true, lastDiagnostic: null }));
     try {
-      const allowed = await this.refreshModelChoices();
+      const allowed = await this.#readModelChoices(signal);
+      if (signal.aborted) return;
       let providersSnapshot: ProvidersSnapshotWire | null = null;
       const credentialByKey: Record<string, CredentialStatusWire> = {};
       if (allowed) {
         providersSnapshot = await this.mux.call<ProvidersSnapshotWire>(
-          `/api/v2/${CONFIG_API}/providers/read/1/read`, {},
+          `/api/v2/${CONFIG_API}/providers/read/1/read`, {}, signal,
         );
+        if (signal.aborted) return;
         const credTargets = new Map<string, { provider: ProviderKind; slot: string }>();
         credTargets.set("deepseek:default", { provider: "deepseek", slot: "default" });
         for (const dep of providersSnapshot?.deployments ?? []) {
@@ -583,7 +596,7 @@ export class SetupController {
             const st = await this.mux
               .call<CredentialStatusWire>(
                 `/api/v2/${CONFIG_API}/provider-credentials/status/2/read`,
-                target,
+                target, signal,
               )
               .catch(() => null);
             if (st) {
@@ -593,6 +606,7 @@ export class SetupController {
         );
       }
 
+      if (signal.aborted) return;
       this.store.setState(s => ({
         ...s,
         loading: false,
@@ -601,6 +615,7 @@ export class SetupController {
         credentialByKey,
       }));
     } catch (err) {
+      if (signal.aborted) return;
       this.store.setState(s => ({
         ...s,
         loading: false,
@@ -815,7 +830,7 @@ export class SetupController {
           deployments: nextDeployments,
         },
       );
-      this.store.setState(s => ({ ...s, providersSnapshot: updated }));
+      this.#acceptProviderWrite(updated);
       if (
         updated.applying ||
         updated.applied_revision !== updated.desired_revision ||
@@ -869,7 +884,7 @@ export class SetupController {
           deployments: nextDeployments,
         },
       );
-      this.store.setState(s => ({ ...s, providersSnapshot: updated }));
+      this.#acceptProviderWrite(updated);
       this.#pushReceipt(
         "providers-remove",
         "confirmed",
@@ -895,6 +910,11 @@ export class SetupController {
     } finally {
       this.store.setState(s => ({ ...s, busyOperation: null }));
     }
+  }
+
+  #acceptProviderWrite(providersSnapshot: ProvidersSnapshotWire): void {
+    this.#modelRead?.abort();
+    this.store.setState(s => ({ ...s, loading: false, providersSnapshot }));
   }
 
   async #refreshAfterProviderWrite(): Promise<void> {

@@ -63,6 +63,46 @@ test("permission edits share the model revision, reconcile conflicts and lost re
   }
 });
 
+test("superseded Models reads cannot replace access, providers or diagnostics", async () => {
+  for (const stage of ["access", "providers", "failure", "edit"]) {
+    const started = Promise.withResolvers();
+    const held = Promise.withResolvers();
+    const deployment = {provider:"openai",config:{deployment:"lab"}};
+    const current = {desired_revision:"2", applied_revision:"2", deployments:[deployment]};
+    const previous = {...current,desired_revision:"1",applied_revision:"1"};
+    let first = true;
+    const setup = new SetupController({async call(path, _req, signal) {
+      if (path.includes("models/list")) return {models:[],has_more:false};
+      if (path.includes("settings/read")) return null;
+      if (path.includes("providers/replace")) return current;
+      if (path.includes("provider-credentials/status")) return null;
+      const access = path.includes("configuration/status");
+      if (first && (stage === "access") === access) {
+        first = false;
+        started.resolve(signal);
+        return held.promise;
+      }
+      return access ? {allowed:true} : current;
+    }});
+    if (stage === "edit") setup.store.setState(s => ({...s, providersSnapshot:previous, allowed:true}));
+    const pending = setup.refreshProviderSettings();
+    const signal = await started.promise;
+    await setup.refreshModelChoices();
+    assert.equal(signal.aborted, false, 'startup must not interrupt an open Models page');
+    if (stage === "edit") assert.equal(await setup.saveProviderDeployment(deployment,"1","lab"),current);
+    else await setup.refreshProviderSettings();
+    if (stage === "failure") held.reject(Error("old failure"));
+    else held.resolve(stage === "access" ? {allowed:false} : previous);
+    await pending;
+    const state = setup.store.getSnapshot();
+    assert.equal(state.allowed, true, stage);
+    assert.equal(state.providersSnapshot, current, stage);
+    assert.equal(state.lastDiagnostic, null, stage);
+    assert.equal(state.loading, false, stage);
+    assert.ok(signal?.aborted, stage);
+  }
+});
+
 test("model choices follow the last catalog page and obsolete reads cannot replace newer choices", async () => {
   const models = Array.from({length:4097}, (_,i) => ({deployment:"lab",model:String(i).padStart(4,"0")}));
   const held = Promise.withResolvers();
