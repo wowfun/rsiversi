@@ -77,11 +77,11 @@ fn read(dir: &native::Directory, path: &Path) -> Result<Document> {
         None => Ok(Document::empty()),
     }
 }
-pub(super) fn get(path: &Path, reference: &CredentialRef) -> Result<Option<SecretValue>> {
+pub(super) fn load(path: &Path) -> Result<Document> {
     let Some(dir) = directory(path, false)? else {
-        return Ok(None);
+        return Ok(Document::empty());
     };
-    Ok(read(&dir, path)?.take(reference))
+    read(&dir, path)
 }
 fn lock(dir: &native::Directory, path: &Path) -> Result<File> {
     let lock_name = PathBuf::from(format!(

@@ -15,7 +15,11 @@ Status is a separate read capability returning configured/missing/unavailable,
 effective source, editability and an optional bounded store location. Unavailable
 includes a closed, safe failure category, never backend error text or document
 contents. A local provider may inspect resolution internally, but the resolved
-value never crosses Status. Environment credentials may be replaced by Admin.
+value never crosses Status. A request for multiple addresses returns one
+status per address in input order, including repeated addresses. Each
+address retains its own owner and environment fallback. No status result
+is retained by the provider after the read. Environment credentials may
+be replaced by Admin.
 Unavailable status does not assert that a key is absent. File is the current
 stored provenance; Keyring remains a historical durable fact.
 

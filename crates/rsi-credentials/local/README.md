@@ -72,6 +72,11 @@ range 1..=64. Resolve and Status for one full reference share the same
 in-flight store read. A single blocking job owns that read and its permit.
 The provider drops the entry before waking waiters, including on backend
 failure. It retains no settled lookup. Status takes only the effective source.
+A multi-address status read owns one admitted job. The private file store
+opens and validates one document, checks membership in that document and
+drops it inside the job. No secret or file snapshot leaves that job. A
+file failure applies to all its lookups. The job retains its permit until
+completion even if the requesting page has gone away.
 Only Resolve needs an owned secret, and only a missing entry consults the
 captured environment. `resolution_timeout_ms` defaults to 30 seconds, range 1 ms through
 5 minutes. A timeout detaches only that waiter; admitted blocking work retains

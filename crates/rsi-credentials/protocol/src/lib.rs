@@ -291,6 +291,15 @@ impl<'de> Deserialize<'de> for CredentialStatus {
 pub trait CredentialsStatus: fmt::Debug + Send + Sync + 'static {
     /// Reads one bounded exact reference without returning any secret or store error text.
     async fn status(&self, reference: &CredentialRef) -> Result<CredentialStatus>;
+
+    /// Returns the redacted statuses in request order. Providers can share a snapshot.
+    async fn statuses(&self, references: Vec<CredentialRef>) -> Result<Vec<CredentialStatus>> {
+        let mut results = Vec::with_capacity(references.len());
+        for reference in references {
+            results.push(self.status(&reference).await?);
+        }
+        Ok(results)
+    }
 }
 
 /// Nominal Local contract for redacted setup information.

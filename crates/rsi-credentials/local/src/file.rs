@@ -50,8 +50,26 @@ impl FileSecretStore {
 }
 
 impl SecretStore for FileSecretStore {
+    #[cfg(any(unix, windows))]
     fn get(&self, reference: &CredentialRef) -> Result<Option<SecretValue>> {
-        platform::get(&self.operation_path()?, reference)
+        Ok(platform::load(&self.operation_path()?)?.take(reference))
+    }
+    #[cfg(not(any(unix, windows)))]
+    fn get(&self, _: &CredentialRef) -> Result<Option<SecretValue>> {
+        Err(CredentialsError::Store(Failure::Unsupported))
+    }
+    #[cfg(any(unix, windows))]
+    fn presence(&self, references: &[CredentialRef]) -> Vec<Result<bool>> {
+        let document = self.operation_path().and_then(|path| platform::load(&path));
+        references
+            .iter()
+            .map(|reference| {
+                document
+                    .as_ref()
+                    .map(|doc| doc.contains(reference))
+                    .map_err(Clone::clone)
+            })
+            .collect()
     }
     fn set(&self, reference: &CredentialRef, secret: SecretValue) -> Result<()> {
         platform::modify(&self.operation_path()?, reference, Some(secret)).map(|_| ())
@@ -72,9 +90,6 @@ impl SecretStore for FileSecretStore {
 #[cfg(not(any(unix, windows)))]
 mod platform {
     use super::{CredentialRef, CredentialsError, Failure, Path, Result, SecretValue};
-    pub(super) fn get(_: &Path, _: &CredentialRef) -> Result<Option<SecretValue>> {
-        Err(CredentialsError::Store(Failure::Unsupported))
-    }
     pub(super) fn modify(_: &Path, _: &CredentialRef, _: Option<SecretValue>) -> Result<bool> {
         Err(CredentialsError::Store(Failure::Unsupported))
     }
@@ -191,11 +206,11 @@ mod platform {
         let length = validated_length(&file)?;
         read_document(file, length, |error| io(&error))
     }
-    pub(super) fn get(path: &Path, reference: &CredentialRef) -> Result<Option<SecretValue>> {
+    pub(super) fn load(path: &Path) -> Result<Document> {
         let Some(dir) = directory(path, false)? else {
-            return Ok(None);
+            return Ok(Document::empty());
         };
-        Ok(read(&dir, path)?.take(reference))
+        read(&dir, path)
     }
     fn lock(dir: &Dir, path: &Path) -> Result<File> {
         let lock_name = format!(

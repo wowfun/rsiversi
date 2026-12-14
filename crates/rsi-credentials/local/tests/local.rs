@@ -11,6 +11,78 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
 
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn status_page_keeps_exact_order_and_rereads_one_private_file() {
+    use rsi_credentials_local::FileSecretStore;
+    use rsi_credentials_protocol::{
+        CredentialAvailability, CredentialStoreFailure, CredentialsStatusContract,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("private/credentials.json");
+    let store = Arc::new(FileSecretStore::new(&path));
+    let stored = CredentialRef::new("fixture.one", "primary").unwrap();
+    let environment = CredentialRef::new("fixture.two", "primary").unwrap();
+    let missing = CredentialRef::new("fixture.one", "other").unwrap();
+    store
+        .set(&stored, SecretValue::new("stored-fixture").unwrap())
+        .unwrap();
+    let runtime = Runtime::default();
+    let factory = CredentialsLocalFactory::with_store(
+        store.clone(),
+        BTreeMap::from([(
+            "FIXTURE_KEY".into(),
+            SecretValue::new("environment-fixture").unwrap(),
+        )]),
+    );
+    runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked(
+                "credentials",
+                "test",
+                UpdateMode::Replayable,
+                Arc::new(factory),
+            ),
+            json!({ "environment":[{"reference":environment, "variable":"FIXTURE_KEY"}] }),
+        )
+        .await
+        .unwrap();
+    let status = runtime
+        .root()
+        .lookup_local::<CredentialsStatusContract>()
+        .unwrap();
+    let references = vec![missing, stored.clone(), environment.clone(), stored.clone()];
+    let page = status.statuses(references.clone()).await.unwrap();
+    for (i, reference) in references.iter().enumerate() {
+        assert_eq!(page[i], status.status(reference).await.unwrap());
+    }
+    assert_eq!(page.len(), references.len());
+    let encoded = serde_json::to_string(&page).unwrap();
+    assert!(!encoded.contains("stored-fixture") && !encoded.contains("environment-fixture"));
+    store.unset(&stored).unwrap();
+    store
+        .set(&environment, SecretValue::new("override").unwrap())
+        .unwrap();
+    let changed = status.statuses(references.clone()).await.unwrap();
+    assert_eq!(changed[1].availability, CredentialAvailability::Missing);
+    assert_eq!(
+        changed[2].availability,
+        CredentialAvailability::Configured {
+            source: CredentialSource::File
+        }
+    );
+
+    std::fs::write(&path, b"{").unwrap();
+    let broken = status.statuses(references).await.unwrap();
+    assert_eq!(broken.len(), 4);
+    assert!(broken.iter().all(|s| !s.editable
+        && s.availability
+            == CredentialAvailability::Unavailable {
+                reason: CredentialStoreFailure::Corrupt,
+            }));
+}
+
 #[tokio::test]
 async fn redacted_status_preserves_source_precedence_and_admin_editability() {
     use rsi_credentials_protocol::{CredentialAvailability, CredentialsStatusContract};
@@ -480,7 +552,7 @@ async fn resolve_and_status_share_only_an_in_flight_read_even_at_capacity() {
     // Poll both waiters while the original read still holds the only permit.
     let (second, summary, ()) = tokio::join!(biased;
         resolve.resolve(&reference),
-        status.status(&reference),
+        status.statuses(vec![reference.clone()]),
         async { store.release() },
     );
     assert_eq!(
@@ -489,7 +561,7 @@ async fn resolve_and_status_share_only_an_in_flight_read_even_at_capacity() {
     );
     assert_eq!(second.unwrap().secret.expose_secret(), "secret");
     assert_eq!(
-        summary.unwrap().availability,
+        summary.unwrap()[0].availability,
         CredentialAvailability::Configured {
             source: CredentialSource::File
         }
@@ -658,6 +730,48 @@ async fn timed_out_unadmitted_reference_does_not_leave_background_work() {
 
     drop(resolve);
     assert!(fiber.dispose().await.is_clean());
+}
+
+#[tokio::test]
+async fn timed_out_status_page_holds_admission_until_its_store_read_finishes() {
+    use rsi_credentials_protocol::{
+        CredentialAvailability, CredentialStoreFailure, CredentialsStatusContract,
+    };
+    let first = CredentialRef::new("fixture", "first").unwrap();
+    let second = CredentialRef::new("fixture", "second").unwrap();
+    let store = Arc::new(BlockingStore::default());
+    let runtime = Runtime::default();
+    let factory = CredentialsLocalFactory::with_store(store.clone(), BTreeMap::new());
+    runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked(
+                "credentials",
+                "test",
+                UpdateMode::Replayable,
+                Arc::new(factory),
+            ),
+            json!({"maximum_concurrent_store_operations":1,"resolution_timeout_ms":100}),
+        )
+        .await
+        .unwrap();
+    let status = runtime
+        .root()
+        .lookup_local::<CredentialsStatusContract>()
+        .unwrap();
+    let page = status.statuses(vec![first.clone(), second.clone()]).await;
+    let queued = status.statuses(vec![first, second]).await;
+    let reads = store.calls.load(Ordering::SeqCst);
+    store.release();
+    assert_eq!(reads, 1);
+    for statuses in [page.unwrap(), queued.unwrap()] {
+        assert_eq!(statuses.len(), 2);
+        assert!(statuses.iter().all(|row| !row.editable
+            && row.availability
+                == CredentialAvailability::Unavailable {
+                    reason: CredentialStoreFailure::Timeout,
+                }));
+    }
 }
 
 #[tokio::test]

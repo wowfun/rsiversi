@@ -45,6 +45,10 @@ impl Document {
             .binary_search_by(|entry| entry.reference.cmp(reference))
     }
 
+    pub(super) fn contains(&self, reference: &CredentialRef) -> bool {
+        self.find(reference).is_ok()
+    }
+
     pub(super) fn take(mut self, reference: &CredentialRef) -> Option<SecretValue> {
         let index = self.find(reference).ok()?;
         Some(self.entries.swap_remove(index).secret)

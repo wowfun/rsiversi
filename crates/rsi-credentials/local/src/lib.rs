@@ -31,6 +31,13 @@ pub use file::FileSecretStore;
 pub trait SecretStore: fmt::Debug + Send + Sync + 'static {
     /// Reads one full owner/slot reference.
     fn get(&self, reference: &CredentialRef) -> Result<Option<SecretValue>>;
+    /// Returns one membership result per requested reference, in input order.
+    fn presence(&self, references: &[CredentialRef]) -> Vec<Result<bool>> {
+        references
+            .iter()
+            .map(|reference| self.get(reference).map(|value| value.is_some()))
+            .collect()
+    }
     /// Takes ownership of a replacement for this exact entry.
     fn set(&self, reference: &CredentialRef, secret: SecretValue) -> Result<()>;
     /// Deletes a stored entry, allowing environment fallback again.
@@ -158,10 +165,59 @@ impl CredentialsResolve for Service {
 #[async_trait]
 impl CredentialsStatus for Service {
     async fn status(&self, reference: &CredentialRef) -> Result<CredentialStatus> {
-        let availability = match self.lookup(reference).await {
-            Ok(Some(value)) => CredentialAvailability::Configured {
-                source: value.source(),
-            },
+        let value = self.lookup(reference).await;
+        self.redacted(value.map(|value| value.map(|v| v.source())))
+    }
+
+    async fn statuses(&self, references: Vec<CredentialRef>) -> Result<Vec<CredentialStatus>> {
+        let count = references.len();
+        match references.as_slice() {
+            [] => return Ok(Vec::new()),
+            [one] => return Ok(vec![self.status(one).await?]),
+            _ => {}
+        }
+        let read = async {
+            let permit = self.admit().await;
+            let store = Arc::clone(&self.store);
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let presence = store.presence(&references);
+                (references, presence)
+            })
+            .await
+        };
+        let failed = |reason| {
+            self.redacted(Err(CredentialsError::Store(reason)))
+                .map(|status| vec![status; count])
+        };
+        let (references, presence) = match tokio::time::timeout(self.resolution_timeout, read).await
+        {
+            Ok(Ok(rows)) => rows,
+            Ok(Err(_)) => return failed(CredentialStoreFailure::Io),
+            Err(_) => return failed(CredentialStoreFailure::Timeout),
+        };
+        references
+            .iter()
+            .zip(presence)
+            .map(|(reference, result)| {
+                self.redacted(result.map(|stored| {
+                    if stored {
+                        Some(CredentialSource::File)
+                    } else {
+                        self.environment
+                            .get(reference)
+                            .map(|e| Effective::Environment(e).source())
+                    }
+                }))
+            })
+            .collect()
+    }
+}
+
+impl Service {
+    fn redacted(&self, source: Result<Option<CredentialSource>>) -> Result<CredentialStatus> {
+        let availability = match source {
+            Ok(Some(source)) => CredentialAvailability::Configured { source },
             Ok(None) | Err(CredentialsError::NotConfigured(_)) => CredentialAvailability::Missing,
             Err(CredentialsError::Store(reason)) => CredentialAvailability::Unavailable { reason },
             Err(CredentialsError::Timeout(_)) => CredentialAvailability::Unavailable {
@@ -176,9 +232,7 @@ impl CredentialsStatus for Service {
             store_path: self.store.location(),
         })
     }
-}
 
-impl Service {
     async fn lookup(&self, reference: &CredentialRef) -> Result<Option<Effective<'_>>> {
         let stored = tokio::time::timeout(self.resolution_timeout, self.read(reference))
             .await
@@ -405,6 +459,17 @@ impl SecretStore for MemorySecretStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(reference)
             .cloned())
+    }
+
+    fn presence(&self, references: &[CredentialRef]) -> Vec<Result<bool>> {
+        let values = self
+            .values
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        references
+            .iter()
+            .map(|key| Ok(values.contains_key(key)))
+            .collect()
     }
 
     fn set(&self, reference: &CredentialRef, secret: SecretValue) -> Result<()> {
