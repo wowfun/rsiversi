@@ -4,7 +4,7 @@ import { join } from 'node:path';
 async function selectCards(compact) {
   const fixture = window.__E2E__;
   const {controller, wsA} = fixture;
-  if (compact) await controller.preferences.save('appearance', 'theme', 'dark');
+  if (compact) await controller.preferences.setTheme('dark');
   const {mux} = controller;
   const call = mux.call.bind(mux);
   const plugin = 'rsi.notes';

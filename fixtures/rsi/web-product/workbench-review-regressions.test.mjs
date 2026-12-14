@@ -677,6 +677,7 @@ const mockMux = {
         return presetSettings;
       }
       if (req.namespace === "rsi.client") {
+        if (req.fields.theme && window.__E2E__.themeWrite) await window.__E2E__.themeWrite.promise;
         const value = composerSettings.value;
         const patch = req.parent ? {[req.parent]:{...value[req.parent],...req.fields}} : req.fields;
         composerSettings = {...composerSettings, revision:composerSettings.revision + 1, value:{...value,...patch}};
@@ -1472,8 +1473,8 @@ window.__E2E__ = {
       const calls = () => rpcLog.filter(c => c.req?.parent === 'appearance').length;
       const start = calls();
       try {
-        await set('theme','dark');
-        await set('theme','dark');
+        await controller.preferences.setTheme('dark');
+        await controller.preferences.setTheme('dark');
         await set('content_font_size',20);
         await set('content_font_size',20);
         await set('code_font_size',15);
@@ -1488,7 +1489,7 @@ window.__E2E__ = {
         await set('content_font_size',14);
         await set('code_font_size',11);
         await set('terminal_font_size',13);
-        await set('theme','system');
+        await controller.preferences.setTheme('system');
       }
     });
     assert.deepEqual(writes,{writes:4,local:null,pixels:['14px','20px','15px','15px','15px','19px'],theme:'dark'});
@@ -1722,11 +1723,11 @@ window.__E2E__ = {
         return stringify.call(this, value, ...args);
       };
       try {
-        await prefs.save('appearance','theme',document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+        await prefs.setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
         return { retained: card.isConnected, focused: document.activeElement === control, payloadEncodes };
       } finally {
         JSON.stringify = stringify;
-        await prefs.save('appearance','theme',previous);
+        await prefs.setTheme(previous);
       }
     });
     assert.deepEqual(appearance, { retained: true, focused: true, payloadEncodes: 0 });
@@ -3943,6 +3944,25 @@ async function checkSettingsSections(page, name) {
     window.__E2E__.controller.setup.store.setState(s => ({...s, allowed:true}));
   });
   assert.equal(await reader.count(), 0);
+  const previous = await page.evaluate(() => {
+    window.__E2E__.themeWrite = Promise.withResolvers();
+    return window.__E2E__.controller.preferences.store.getSnapshot().appearance.theme;
+  });
+  const theme = previous === 'dark' ? 'light' : 'dark';
+  await dialog.locator('.rsi-theme-choices label:has(#rsi-theme-'+theme+')').click();
+  await page.keyboard.press('Escape');
+  await opener.click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
+  assert(await dialog.locator('#rsi-theme-'+theme).isChecked());
+  if (process.env.RSI_WEB_REPORT) await dialog.screenshot({
+    path:join(process.env.RSI_WEB_REPORT,'theme-pending-'+await page.locator('html').getAttribute('lang')+'.png'),
+  });
+  await page.evaluate(async previous => {
+    window.__E2E__.themeWrite.resolve();
+    delete window.__E2E__.themeWrite;
+    await window.__E2E__.controller.preferences.setTheme(previous);
+  }, previous);
+  assert(await dialog.locator('#rsi-theme-'+previous).isChecked());
   const fonts = dialog.locator('.rsi-font-toggle');
   const language = dialog.locator('#rsi-setting-lang');
   const displayed = await page.locator('html').getAttribute('lang');

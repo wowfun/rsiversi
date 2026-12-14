@@ -24,6 +24,7 @@ export interface DisplayPreferences {
 }
 type Sections = {web: ComposerKeys; appearance: Appearance};
 type Values = Sections & {locale?: LocaleCode | null};
+type Profile = Values & {version: SettingsVersionWire | null};
 export type ClientPreferenceSnapshot = SettingsVersionWire & {value: Values};
 const defaults: ComposerKeys = {submit_key: "enter", busy_submit: "queue"};
 const isDesktopCarrier = typeof globalThis !== "undefined" && typeof (globalThis as {__RSI_DESKTOP_INVOKE__?: unknown}).__RSI_DESKTOP_INVOKE__ === "function";
@@ -131,14 +132,21 @@ export function submitDelivery(web: ComposerKeys, busy: boolean, alternate: bool
 }
 
 export function clientPreferences(mux: MuxClient, report: (error: string) => void, boot?: ClientPreferenceSnapshot) {
-  const initial = {web: defaults, appearance:defaultAppearance, locale:null, version:null};
-  const store = createStore<Values & {version: SettingsVersionWire | null}>(initial);
+  const initial: Profile = {web: defaults, appearance:defaultAppearance, locale:null, version:null};
+  let accepted = initial;
+  let choice: Pick<Appearance, "theme"> | undefined;
+  const store = createStore(initial);
   const displayStore = createStore<DisplayPreferences>({
     ...defaultDisplayPreferences,
     ...loadSavedTranscriptDisplay(),
   });
   let stop: (() => void) | undefined;
   let lastSave: Promise<void> = Promise.resolve();
+  function publish() {
+    const {appearance} = accepted;
+    store.setState(choice && choice.theme !== appearance.theme
+      ? {...accepted, appearance:{...appearance,...choice}} : accepted);
+  }
   function adopt(snapshot: ClientPreferenceSnapshot) {
     const web = snapshot?.value?.web;
     if (typeof snapshot?.scope_id !== "string" || !Number.isSafeInteger(snapshot.revision) ||
@@ -147,10 +155,12 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       report(t("settings.composerInvalid"));
       return;
     }
-    const previous = store.getSnapshot().version;
+    const previous = accepted.version;
     if (previous?.scope_id === snapshot.scope_id && previous.revision >= snapshot.revision) return;
-    store.setState({web, appearance:snapshot.value.appearance ?? defaultAppearance, locale:snapshot.value.locale ?? null,
-      version: {scope_id: snapshot.scope_id, revision: snapshot.revision}});
+    if (previous?.scope_id !== snapshot.scope_id) choice = undefined;
+    accepted = {web, appearance:snapshot.value.appearance ?? defaultAppearance, locale:snapshot.value.locale ?? null,
+      version: {scope_id: snapshot.scope_id, revision: snapshot.revision}};
+    publish();
   }
   function setDisplay<K extends keyof DisplayPreferences>(key: K, value: DisplayPreferences[K]) {
     displayStore.setState(current => {
@@ -163,7 +173,11 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
   function disconnect() {
     stop?.();
     stop = undefined;
-    store.setState(state => state.version ? {...state, version:null} : state);
+    if (accepted.version) {
+      choice = undefined;
+      accepted = {...accepted, version:null};
+      publish();
+    }
   }
   function connect() {
     if (stop) disconnect();
@@ -171,19 +185,33 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
       onItem: adopt,
       onError(error) {
         const code = error.kind === "domain" && (error.detail as {code?: string} | null)?.code;
-        if (code === "stale_registration" && store.getSnapshot().version && mux.connected) {
+        if (code === "stale_registration" && accepted.version && mux.connected) {
           connect();
           return;
         }
         disconnect();
         if (code === "unknown_namespace") {
-          store.setState(initial);
+          accepted = initial;
+          publish();
         } else if (error.kind !== "disconnected") report(error.message);
       },
       onEnd() { disconnect(); report(t("settings.composerEnded")); },
     });
   }
-  function save<S extends keyof Sections, K extends keyof Sections[S]>(section: S, key: K, value: Sections[S][K]) {
+  function setTheme(theme: Appearance["theme"]) {
+    if (!accepted.version || store.getSnapshot().appearance.theme === theme) return lastSave;
+    const selection = choice = {theme};
+    const saved = edit("appearance", ({appearance}) =>
+      choice === selection && appearance.theme !== theme ? selection : undefined);
+    publish();
+    return saved.then(() => {
+      if (choice === selection) {
+        choice = undefined;
+        publish();
+      }
+    });
+  }
+  function save<S extends keyof Sections, K extends Exclude<keyof Sections[S], "theme">>(section: S, key: K, value: Sections[S][K]) {
     return edit(section, current => current[section][key] === value ? undefined : {[key]:value});
   }
   function saveLocale(locale: LocaleCode) {
@@ -200,18 +228,17 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     });
   }
   function edit(section: keyof Sections | undefined, changes: (current: Values) => Record<string,unknown> | undefined) {
-    const scope = store.getSnapshot().version?.scope_id;
+    const scope = accepted.version?.scope_id;
     return lastSave = lastSave.then(async () => {
-      const current = store.getSnapshot();
-      const {version} = current;
+      const {version} = accepted;
       if (!version || version.scope_id !== scope) return;
-      const fields = changes(current);
+      const fields = changes(accepted);
       if (!fields) return;
       try {
         const snapshot = await mux.call<ClientPreferenceSnapshot>(`/api/v2/${SETTINGS_API}/settings/set_fields/2/mutation`, {
           namespace, expected:version, parent:section, fields,
         });
-        if (store.getSnapshot().version?.scope_id === version.scope_id && snapshot.scope_id === version.scope_id) adopt(snapshot);
+        if (accepted.version?.scope_id === version.scope_id && snapshot.scope_id === version.scope_id) adopt(snapshot);
       } catch (error) {
         report(error instanceof Error ? error.message : String(error));
         if (error instanceof MuxCallError && error.kind === "outcome_unknown" && mux.connected) connect();
@@ -219,5 +246,5 @@ export function clientPreferences(mux: MuxClient, report: (error: string) => voi
     });
   }
   if (boot) adopt(boot);
-  return {store, displayStore, connect, disconnect, save, saveLocale, setDisplay, adjustFontSizes};
+  return {store, displayStore, connect, disconnect, setTheme, save, saveLocale, setDisplay, adjustFontSizes};
 }

@@ -258,10 +258,7 @@ function appearanceRow(host: HTMLElement, controller: WorkbenchController) {
     radio.type = "radio";
     radio.name = "rsi-theme";
     radio.id = "rsi-theme-" + pref;
-    radio.addEventListener("change", async () => {
-      await controller.preferences.save("appearance", "theme", pref);
-      sync();
-    });
+    radio.addEventListener("change", () => { void controller.preferences.setTheme(pref); });
     label.append(radio, icon(doc, pref), settingLabel(doc.createElement("span"), `settings.theme.${pref}`));
     choices.append(label);
   }

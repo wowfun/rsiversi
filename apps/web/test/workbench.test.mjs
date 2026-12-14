@@ -177,6 +177,54 @@ test("the served profile applies before connecting and its first observation cau
   assert.equal(prefs.store.getSnapshot().appearance.theme,"system");
 });
 
+test("the latest theme previews across peer edits and reverts to the accepted profile on failure or disconnect", async () => {
+  let observer;
+  const writes = [], errors = [];
+  const snapshot = (revision, theme, locale = "en") => ({scope_id:"profile", revision, value:{
+    web:{submit_key:"enter",busy_submit:"queue"}, locale, appearance:{...defaultAppearance,theme},
+  }});
+  const prefs = clientPreferences({
+    subscribe(_path,_request,handlers) { observer = handlers; return () => {}; },
+    call(_path, request) {
+      const reply = Promise.withResolvers();
+      writes.push({request,...reply});
+      return reply.promise;
+    },
+  }, error => errors.push(error), snapshot(1,"system"));
+  prefs.connect();
+  const read = prefs.store.getSnapshot;
+  const dark = prefs.setTheme("dark");
+  assert.equal(read().appearance.theme,"dark");
+  await Promise.resolve();
+  const intermediate = prefs.setTheme("system");
+  const light = prefs.setTheme("light");
+  assert.equal(read().appearance.theme,"light");
+  observer.onItem(snapshot(3,"dark","zh-CN"));
+  assert.equal(read().appearance.theme,"light");
+  assert.equal(read().locale,"zh-CN");
+  writes[0].resolve(snapshot(2,"dark"));
+  await intermediate;
+  await dark;
+  assert.deepEqual(writes.map(({request}) => [request.expected.revision,request.fields]),[
+    [1,{theme:"dark"}],[3,{theme:"light"}],
+  ]);
+  writes[1].reject(new Error("refused"));
+  await light;
+  assert.deepEqual(errors,["refused"]);
+  assert.equal(read().appearance.theme,"dark");
+
+  const pending = prefs.setTheme("system");
+  await Promise.resolve();
+  prefs.disconnect();
+  assert.equal(read().appearance.theme,"dark");
+  assert.equal(read().version,null);
+  writes[2].resolve(snapshot(4,"system"));
+  await pending;
+  assert.equal(read().appearance.theme,"dark");
+  await prefs.setTheme("light");
+  assert.equal(writes.length,3);
+});
+
 test("desktop font steps commit only changed roles at the current profile revision", async () => {
   const writes = [];
   let snapshot = {scope_id:"profile",revision:7,value:{
