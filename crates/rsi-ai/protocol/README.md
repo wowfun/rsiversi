@@ -86,7 +86,9 @@ Failed, MaxTokens, or Cancelled stream is admissible evidence; validation alone
 never authorizes Tool execution. `push(Finished)` checks terminal relationships
 before accepting the terminal event; `finish()` verifies terminal presence.
 Both the validator and assembler accept a borrowed run of consecutive deltas
-for the same open block. A run must contain at least one fragment. Every
+for the same open block. The caller may use any stable string storage that
+dereferences to UTF-8 text. Neither operation requires converting the run to
+owned strings. A run must contain at least one fragment. Every
 fragment makes nonempty progress and the whole run fits the same assembled
 byte bound as individual deltas. A rejected event or run leaves the accepted
 prefix intact. A caller replacing a

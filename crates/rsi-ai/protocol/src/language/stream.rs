@@ -147,7 +147,7 @@ impl LanguageStreamValidator {
         &mut self,
         index: u32,
         kind: ContentDeltaKind,
-        fragments: &[String],
+        fragments: &[impl std::ops::Deref<Target = str>],
     ) -> Result<(), StreamError> {
         self.require_open()?;
         let mut bytes = 0;

@@ -543,7 +543,7 @@ fn packed_deltas_match_individual_events_and_leave_rejected_runs_out() {
 
     let mut packed = LanguageAssembler::new();
     let mut individual = LanguageAssembler::new();
-    let fragments = ["a".to_owned(), "中".to_owned(), "🙂".to_owned()];
+    let fragments = ["a", "中", "🙂"];
     let malformed = ["not accepted".to_owned(), String::new()];
     for (index, content, kind) in [
         (0, ContentStart::Text, Text),
@@ -562,7 +562,7 @@ fn packed_deltas_match_individual_events_and_leave_rejected_runs_out() {
         packed.push(&open).unwrap();
         individual.push(&open).unwrap();
         assert!(packed.push_deltas(index, kind, &malformed).is_err());
-        assert!(packed.push_deltas(index, kind, &[]).is_err());
+        assert!(packed.push_deltas(index, kind, &[] as &[&str]).is_err());
         assert!(packed.push_deltas(u32::MAX, kind, &fragments).is_err());
         let other = if kind == Text { Reasoning } else { Text };
         assert!(packed.push_deltas(index, other, &fragments).is_err());
@@ -571,7 +571,7 @@ fn packed_deltas_match_individual_events_and_leave_rejected_runs_out() {
             individual
                 .push(&LanguageEvent::ContentDelta {
                     index,
-                    delta: kind.delta(text.clone()),
+                    delta: kind.delta((*text).to_owned()),
                 })
                 .unwrap();
         }

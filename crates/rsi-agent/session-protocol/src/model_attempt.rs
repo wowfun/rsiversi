@@ -6,6 +6,7 @@ use rsi_ai_protocol::{
     LanguageOutput, LanguageStreamValidator, TokenUsage,
 };
 use serde::{Deserialize, Serialize};
+use smol_str::SmolStr;
 use std::{collections::BTreeMap, io, sync::Arc};
 
 /// Complete encoded settlement body ceiling, including identities and terminal reserve.
@@ -35,7 +36,7 @@ const fn run_prefix_len(kind: DeltaKind) -> usize {
 }
 
 impl ModelStreamRecord {
-    fn run(kind: DeltaKind, i: u32, t0: u64, dt: Vec<u64>, s: Vec<String>) -> Self {
+    fn run(kind: DeltaKind, i: u32, t0: u64, dt: Vec<u64>, s: Vec<SmolStr>) -> Self {
         match kind {
             DeltaKind::Text => Self::Text { i, t0, dt, s },
             DeltaKind::Reasoning => Self::Reasoning { i, t0, dt, s },
@@ -45,7 +46,7 @@ impl ModelStreamRecord {
 }
 
 impl ModelLiveRecord {
-    fn run(kind: DeltaKind, i: u32, t0: u64, dt: Vec<u64>, s: Vec<String>) -> Self {
+    fn run(kind: DeltaKind, i: u32, t0: u64, dt: Vec<u64>, s: Vec<SmolStr>) -> Self {
         match kind {
             DeltaKind::Text => Self::Text { i, t0, dt, s },
             DeltaKind::Reasoning => Self::Reasoning { i, t0, dt, s },
@@ -113,7 +114,7 @@ const fn char_json_len(ch: char) -> usize {
     }
 }
 
-fn delta_run_json_len(kind: DeltaKind, index: u32, t0: u64, dt: &[u64], s: &[String]) -> usize {
+fn delta_run_json_len(kind: DeltaKind, index: u32, t0: u64, dt: &[u64], s: &[SmolStr]) -> usize {
     let mut len = run_prefix_len(kind)
         + u64_decimal_len(u64::from(index))
         + 6 // `,"t0":`
@@ -150,7 +151,8 @@ pub enum ModelStreamRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 text fragments preserving exact stream boundaries.
-        s: Vec<String>,
+        #[schemars(with = "Vec<String>")]
+        s: Vec<SmolStr>,
     },
     /// Consecutive reasoning deltas for one content block index.
     Reasoning {
@@ -162,7 +164,8 @@ pub enum ModelStreamRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 reasoning fragments preserving exact stream boundaries.
-        s: Vec<String>,
+        #[schemars(with = "Vec<String>")]
+        s: Vec<SmolStr>,
     },
     /// Consecutive tool-argument deltas for one content block index.
     ToolArgs {
@@ -174,7 +177,8 @@ pub enum ModelStreamRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 argument fragments preserving exact stream boundaries.
-        s: Vec<String>,
+        #[schemars(with = "Vec<String>")]
+        s: Vec<SmolStr>,
     },
     /// One non-delta structural `LanguageEvent` and its elapsed millisecond offset.
     Event {
@@ -185,7 +189,7 @@ pub enum ModelStreamRecord {
     },
 }
 
-type DeltaRun<'a> = (DeltaKind, u32, u64, &'a [u64], &'a [String]);
+type DeltaRun<'a> = (DeltaKind, u32, u64, &'a [u64], &'a [SmolStr]);
 
 impl ModelStreamRecord {
     fn delta_parts(&self) -> Option<DeltaRun<'_>> {
@@ -232,7 +236,8 @@ pub enum ModelLiveRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 text fragments.
-        s: Vec<String>,
+        #[schemars(with = "Vec<String>")]
+        s: Vec<SmolStr>,
     },
     /// Complete consecutive reasoning deltas for one content block index.
     Reasoning {
@@ -244,7 +249,8 @@ pub enum ModelLiveRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 reasoning fragments.
-        s: Vec<String>,
+        #[schemars(with = "Vec<String>")]
+        s: Vec<SmolStr>,
     },
     /// Complete consecutive tool-argument deltas for one content block index.
     ToolArgs {
@@ -256,7 +262,8 @@ pub enum ModelLiveRecord {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         dt: Vec<u64>,
         /// Non-empty ordered UTF-8 argument fragments.
-        s: Vec<String>,
+        #[schemars(with = "Vec<String>")]
+        s: Vec<SmolStr>,
     },
     /// One UTF-8 piece of a single oversized text delta split across live pages.
     TextPart {
@@ -728,7 +735,7 @@ impl Iterator for RecordEvents<'_> {
             };
             next
         };
-        let delta = kind.delta(s[self.frag_idx].clone());
+        let delta = kind.delta(s[self.frag_idx].as_str().to_owned());
         self.frag_idx += 1;
         if self.frag_idx == s.len() {
             self.record_idx += 1;
@@ -1015,13 +1022,7 @@ impl ModelPrefixDecoder {
             self.partial = Some(PartialRecord { delta, t, text });
             Ok(())
         } else if let Some((kind, index)) = delta {
-            self.builder.push(
-                t,
-                LanguageEvent::ContentDelta {
-                    index,
-                    delta: kind.delta(text),
-                },
-            )
+            self.builder.push_delta(t, index, kind, text)
         } else {
             let event = serde_json::from_str(&text)
                 .map_err(|_| invalid("invalid structural event JSON"))?;
@@ -1035,7 +1036,7 @@ impl ModelPrefixDecoder {
         index: u32,
         t0: u64,
         dt: &[u64],
-        s: Vec<String>,
+        s: Vec<SmolStr>,
     ) -> Result<()> {
         if s.len() != dt.len() + 1 {
             return Err(invalid("malformed live delta run"));
@@ -1048,13 +1049,7 @@ impl ModelPrefixDecoder {
             elapsed = elapsed
                 .checked_add(gap)
                 .ok_or_else(|| invalid("clock overflow"))?;
-            self.builder.push(
-                elapsed,
-                LanguageEvent::ContentDelta {
-                    index,
-                    delta: kind.delta(frag),
-                },
-            )?;
+            self.builder.push_delta(elapsed, index, kind, frag)?;
         }
         Ok(())
     }
@@ -1083,7 +1078,7 @@ struct OpenDeltaRun {
     start_event: u64,
     t0: u64,
     dt: Vec<u64>,
-    s: Vec<String>,
+    s: Vec<SmolStr>,
     json_bytes: usize,
 }
 
@@ -1132,78 +1127,97 @@ impl ModelAttemptBuilder {
 
     /// Appends exactly one original event and its clock offset.
     pub fn push(&mut self, elapsed_ms: u64, event: LanguageEvent) -> Result<()> {
-        if elapsed_ms < self.elapsed_ms {
-            return Err(invalid("clock moved backwards"));
-        }
-        let encoded = self.encoded_len();
-        let separator = usize::from(self.events != 0);
         if let LanguageEvent::ContentDelta { index, delta } = event {
             let (kind, text) = delta.into_parts();
-            let fragment = json_escaped_str_len(&text);
-            let gap = elapsed_ms - self.elapsed_ms;
-            let open = self
-                .open
-                .as_mut()
-                .filter(|r| r.kind == kind && r.index == index);
-            let added = if let Some(run) = &open {
-                // The first gap introduces the dt array. Later gaps add a comma.
-                (if run.dt.is_empty() { 8 } else { 1 }) + u64_decimal_len(gap) + 1 + fragment
-            } else {
-                separator
-                    + run_prefix_len(kind)
-                    + u64_decimal_len(u64::from(index))
-                    + 6
-                    + u64_decimal_len(elapsed_ms)
-                    + 8
-                    + fragment
-            };
-            check_capacity(
-                encoded + added,
-                STREAM_BYTES - MODEL_ATTEMPT_TERMINAL_RESERVE,
-            )?;
-            self.validator
-                .push_deltas(index, kind, std::slice::from_ref(&text))
-                .map_err(|error| invalid(error.to_string()))?;
-            if let Some(run) = open {
-                run.dt.push(gap);
-                run.s.push(text);
-                run.json_bytes += added;
-            } else {
-                self.seal_open();
-                self.open = Some(OpenDeltaRun {
-                    kind,
-                    index,
-                    start_event: self.events,
-                    t0: elapsed_ms,
-                    dt: Vec::new(),
-                    s: vec![text],
-                    json_bytes: added - separator,
-                });
-            }
-            self.records_json_bytes += added;
-        } else {
-            let bytes = event_record_json_len(elapsed_ms, &event)?;
-            let reserve = if is_terminal(&event) {
-                0
-            } else {
-                MODEL_ATTEMPT_TERMINAL_RESERVE
-            };
-            check_capacity(encoded + separator + bytes, STREAM_BYTES - reserve)?;
-            self.validator
-                .push(&event)
-                .map_err(|error| invalid(error.to_string()))?;
-            self.seal_open();
-            self.sealed.push(Arc::new(PrefixRecord {
-                start_event: self.events,
-                end_ms: elapsed_ms,
-                json_bytes: bytes,
-                record: ModelStreamRecord::Event {
-                    t: elapsed_ms,
-                    e: event,
-                },
-            }));
-            self.records_json_bytes += separator + bytes;
+            return self.push_delta(elapsed_ms, index, kind, text);
         }
+        self.gap(elapsed_ms)?;
+        let encoded = self.encoded_len();
+        let separator = usize::from(self.events != 0);
+        let bytes = event_record_json_len(elapsed_ms, &event)?;
+        let reserve = if is_terminal(&event) {
+            0
+        } else {
+            MODEL_ATTEMPT_TERMINAL_RESERVE
+        };
+        check_capacity(encoded + separator + bytes, STREAM_BYTES - reserve)?;
+        self.validator
+            .push(&event)
+            .map_err(|error| invalid(error.to_string()))?;
+        self.seal_open();
+        self.sealed.push(Arc::new(PrefixRecord {
+            start_event: self.events,
+            end_ms: elapsed_ms,
+            json_bytes: bytes,
+            record: ModelStreamRecord::Event {
+                t: elapsed_ms,
+                e: event,
+            },
+        }));
+        self.records_json_bytes += separator + bytes;
+        self.elapsed_ms = elapsed_ms;
+        self.events += 1;
+        Ok(())
+    }
+
+    fn gap(&self, elapsed_ms: u64) -> Result<u64> {
+        elapsed_ms
+            .checked_sub(self.elapsed_ms)
+            .ok_or_else(|| invalid("clock moved backwards"))
+    }
+
+    fn push_delta(
+        &mut self,
+        elapsed_ms: u64,
+        index: u32,
+        kind: DeltaKind,
+        text: impl std::ops::Deref<Target = str> + Into<SmolStr>,
+    ) -> Result<()> {
+        let gap = self.gap(elapsed_ms)?;
+        let encoded = self.encoded_len();
+        let separator = usize::from(self.events != 0);
+        let fragment = json_escaped_str_len(&text);
+        let open = self
+            .open
+            .as_mut()
+            .filter(|r| r.kind == kind && r.index == index);
+        let added = if let Some(run) = &open {
+            // The first gap introduces the dt array. Later gaps add a comma.
+            (if run.dt.is_empty() { 8 } else { 1 }) + u64_decimal_len(gap) + 1 + fragment
+        } else {
+            separator
+                + run_prefix_len(kind)
+                + u64_decimal_len(u64::from(index))
+                + 6
+                + u64_decimal_len(elapsed_ms)
+                + 8
+                + fragment
+        };
+        check_capacity(
+            encoded + added,
+            STREAM_BYTES - MODEL_ATTEMPT_TERMINAL_RESERVE,
+        )?;
+        self.validator
+            .push_deltas(index, kind, std::slice::from_ref(&text))
+            .map_err(|error| invalid(error.to_string()))?;
+        if let Some(run) = open {
+            run.dt.push(gap);
+            run.s.push(text.into());
+            run.json_bytes += added;
+        } else {
+            self.seal_open();
+            self.open = Some(OpenDeltaRun {
+                kind,
+                index,
+                start_event: self.events,
+                t0: elapsed_ms,
+                dt: Vec::new(),
+                s: vec![text.into()],
+                json_bytes: added - separator,
+            });
+        }
+        self.records_json_bytes += added;
+
         self.elapsed_ms = elapsed_ms;
         self.events += 1;
         if self.open.as_ref().is_some_and(|run| {
@@ -1429,6 +1443,60 @@ mod tests {
         let log = builder.finish(false).unwrap();
         assert_eq!(serde_json::to_vec(&log).unwrap().len(), expected_prefix_len);
         assert!(serde_json::to_vec(&data).unwrap().len() > STREAM_ENVELOPE_BASE_BYTES);
+    }
+
+    #[test]
+    fn growing_live_runs_keep_small_text_inline_and_share_long_fragments() {
+        let mut builder = ModelAttemptBuilder::new();
+        builder
+            .push(
+                0,
+                LanguageEvent::ContentStarted {
+                    index: 0,
+                    content: ContentStart::Text,
+                },
+            )
+            .unwrap();
+        let opening = builder.prefix();
+        let long = "界🦀".repeat(100);
+        let delta = |text| LanguageEvent::ContentDelta {
+            index: 0,
+            delta: ContentDelta::Text(text),
+        };
+        builder.push(1, delta("界".into())).unwrap();
+        builder.push(2, delta(long.clone())).unwrap();
+        let first = builder.prefix();
+        builder.push(5, delta("!".into())).unwrap();
+        let second = builder.prefix();
+
+        let (_, _, _, gaps, earlier) = first.records[1].record.delta_parts().unwrap();
+        assert_eq!(gaps, &[1]);
+        assert_eq!(earlier, &["界", long.as_str()]);
+        assert!(!earlier[0].is_heap_allocated());
+        let (_, _, _, gaps, later) = second.records[1].record.delta_parts().unwrap();
+        assert_eq!(gaps, &[1, 3]);
+        assert_eq!(later, &["界", long.as_str(), "!"]);
+        assert_eq!(earlier[1].as_ptr(), later[1].as_ptr());
+
+        let page = second.live_pages_after(1).pop().unwrap();
+        let ModelLiveRecord::Text { s, .. } = &page[0] else {
+            panic!("expected packed text")
+        };
+        assert_eq!(s[1].as_ptr(), earlier[1].as_ptr());
+        let mut decoder = ModelPrefixDecoder::default();
+        decoder
+            .append(
+                opening.live_pages_after(0).pop().unwrap(),
+                opening.encoded_len(),
+            )
+            .unwrap();
+        decoder.append(page, second.encoded_len()).unwrap();
+        let restored = decoder.prefix(4).unwrap();
+        assert_eq!(restored, second);
+        assert_eq!(
+            restored.records[1].record.delta_parts().unwrap().4[1].as_ptr(),
+            earlier[1].as_ptr()
+        );
     }
 
     #[test]
@@ -1900,8 +1968,7 @@ mod tests {
     }
 
     #[test]
-    fn corpus_equivalence_covers_cancel_failed_retry_tool_calls_and_extraction() {
-        // 1. Tool calls + reasoning + text roundtrip and extraction.
+    fn packed_tool_calls_round_trip_without_exposing_arguments_as_text() {
         let tool_events = vec![
             (
                 0,
@@ -1994,8 +2061,10 @@ mod tests {
             decoded.events().collect::<Result<Vec<_>>>().unwrap(),
             tool_events
         );
+    }
 
-        // 2. Failed attempt with scheduled retry.
+    #[test]
+    fn failed_attempt_round_trip_preserves_usage_and_scheduled_retry() {
         let mut retry_builder = ModelAttemptBuilder::new();
         let usage = TokenUsage::new(400, 0, Some(240), None, None).unwrap();
         retry_builder

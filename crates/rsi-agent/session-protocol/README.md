@@ -300,6 +300,11 @@ fragments preserving exact stream boundaries), while structural non-delta events
 `event` (`t`, `e`). No Base64 wrapping, custom binary varints, or secondary
 canonical-JSON byte re-serialization is used. In-process attempts share immutable
 packed records with their event offsets and page sizes across prefix snapshots.
+An active run stores short fragments inline so copying its bounded tail for
+a reader does not allocate a string for each token. Longer fragments share
+immutable text across snapshots and live pages. Conversion from a provider's
+owned string follows admission. Live and durable arrays preserve the same
+UTF-8 strings, boundaries and JSON byte accounting.
 Sealing a durable attempt
 coalesces adjacent same-`(kind, index)` runs into minimal packed records for Zstd-friendly
 UTF-8 storage. Readers preserve the original event index and elapsed time within its

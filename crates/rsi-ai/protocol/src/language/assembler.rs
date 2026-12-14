@@ -80,7 +80,7 @@ impl LanguageAssembler {
         &mut self,
         index: u32,
         kind: ContentDeltaKind,
-        fragments: &[String],
+        fragments: &[impl std::ops::Deref<Target = str>],
     ) -> Result<(), StreamError> {
         self.grammar.push_deltas(index, kind, fragments)?;
         let buffer = self.content_buffer(index);
