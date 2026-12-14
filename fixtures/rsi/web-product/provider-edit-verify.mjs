@@ -13,10 +13,10 @@ let service, browser;
 try {
   service = await startService({binary:paired.binary, assets:paired.assets, report});
   browser = await chromium.launch(launchBrowserOptions());
-  async function device(label, locale) {
+  async function device(label, locale, options) {
     const context = await browser.newContext({locale,ignoreHTTPSErrors:true,viewport:{width:1120,height:850}});
     const page = await context.newPage();
-    await connectWithDeviceReceipt(page, service.origin, service.register(label));
+    await connectWithDeviceReceipt(page, service.origin, service.register(label, options));
     return page;
   }
   const first = await device('first provider editor','en');
@@ -42,10 +42,12 @@ try {
   const secret = first.locator('#rsi-prov-secret');
   const clear = first.locator('[data-action="unset-credential"]');
   const keyLabel = first.locator('label[for="rsi-prov-secret"]');
-  const readKeys = async () => {
-    const {status, body} = await rsiApi(first,protocols.configuration,'provider-credentials','status',3,'read',
+  const fixtureKey = 'isolated-provider-fixture';
+  const readKeys = async page => {
+    const {status, body, rawText} = await rsiApi(page,protocols.configuration,'provider-credentials','status',3,'read',
       ['provider-edit-test','other'].map(slot => ({provider:'deepseek',slot})));
     assert.equal(status,200);
+    assert(!rawText.includes(fixtureKey));
     return body.map(s => s.availability.kind);
   };
   assert.equal(await name.inputValue(),'provider-edit-test');
@@ -53,17 +55,28 @@ try {
   await name.press('Tab');
   await keyLabel.filter({hasText:'Key Missing'}).waitFor();
   assert.equal(await name.inputValue(),'other');
-  await secret.fill('isolated-provider-fixture');
+  await secret.fill(fixtureKey);
   await first.locator('[data-action="save-credential"]').click();
   await clear.waitFor();
   assert.equal(await secret.inputValue(),'');
-  assert.deepEqual(await readKeys(),['missing','configured']);
+  const reader = await device('status reader','en',{configuration:false});
+  assert.deepEqual(await readKeys(reader),['missing','configured']);
+  const denied = {};
+  for (const [action,input] of [['set',{slot:'provider-edit-test',secret:fixtureKey}],['unset',{slot:'other'}]]) {
+    const result = await rsiApi(reader, protocols.configuration, 'provider-credentials', action, 3,
+      'mutation', {provider:'deepseek',...input});
+    assert.equal(result.status,401);
+    assert.equal(result.body.code,'unauthorized');
+    denied[action] = result.status;
+  }
+  await reader.context().close();
+  assert.deepEqual(await readKeys(first),['missing','configured']);
   await name.fill('provider-edit-test');
   assert(await clear.isHidden());
   await name.fill('  other  ');
   await clear.click();
   await keyLabel.filter({hasText:'Key Missing'}).waitFor();
-  assert.deepEqual(await readKeys(),['missing','missing']);
+  assert.deepEqual(await readKeys(first),['missing','missing']);
   await name.fill('provider-edit-test');
   await name.press('Tab');
   const winner = 'https://second-editor.invalid';
@@ -132,7 +145,7 @@ try {
   await writeFile(join(report,'result.json'),JSON.stringify({
     platform:process.platform, browser:browser.version(),opened:seeded.body.desired_revision,
     winner:committed.desired_revision,after:observed.desired_revision,endpoint:observed.deployments[0].config.endpoint,
-    selected_model:modelId, independentNamedKey:true,
+    selected_model:modelId, independentNamedKey:true, redactedStatus:true, denied,
     draft_visible:await first.locator('#rsi-prov-endpoint').isVisible(), provider_requests:service.provider.requests.length,
   },null,2));
   assert.deepEqual(observed, committed, 'a refreshed older editor must leave the committed provider unchanged');

@@ -230,8 +230,9 @@ export async function startService({ binary, assets, report, configure, registra
   };
   const registerBeforeStart = embedded && process.platform === 'win32';
   const deviceProfile = registerBeforeStart ? 'fixture-devices' : 'devices';
-  const register = label => {
+  const register = (label, {configuration = true} = {}) => {
     const receipt = JSON.parse(run(["run", deviceProfile, "register", label]).stdout);
+    if (!configuration) return receipt;
     const grants = JSON.parse(run(["run", deviceProfile, "configuration", "list"]).stdout);
     run(["run", deviceProfile, "configuration", "grant", receipt.id, grants.revision]);
     return receipt;
