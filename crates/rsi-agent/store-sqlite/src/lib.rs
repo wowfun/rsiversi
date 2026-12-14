@@ -94,7 +94,7 @@ const EXPECTED_TABLES: [(&str, &str); 5] = [
     ),
     (
         "cas_objects",
-        "CREATE TABLE cas_objects(generation INTEGER NOT NULL DEFAULT 1 CHECK(generation>0),sha256 TEXT PRIMARY KEY NOT NULL,byte_len INTEGER NOT NULL CHECK(byte_len>0))STRICT",
+        "CREATE TABLE cas_objects(generation INTEGER NOT NULL DEFAULT 1 CHECK(generation>0),sha256 TEXT PRIMARY KEY NOT NULL,byte_len INTEGER NOT NULL CHECK(byte_len>0))STRICT,WITHOUT ROWID",
     ),
     (
         "store_records",

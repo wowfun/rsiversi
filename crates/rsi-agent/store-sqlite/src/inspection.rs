@@ -62,8 +62,8 @@ pub enum CasInspectionStream {
 pub enum CasInspectionLocation {
     /// Registry row; invalid or oversized digest keys are omitted.
     Metadata {
-        /// `SQLite` rowid, also supporting negative values.
-        rowid: i64,
+        /// One-based position in this digest-ordered inspection.
+        position: u64,
         /// Valid lowercase digest, when present.
         sha256: Option<String>,
         /// Stored key length, without materializing an oversized key.
@@ -270,71 +270,51 @@ impl<V: FnMut(CasInspectionEvent) -> ControlFlow<()>> Inspection<'_, V> {
         Ok(())
     }
     fn registry(&mut self) -> Result<()> {
-        let columns = "SELECT rowid, typeof(sha256), octet_length(sha256),
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT octet_length(sha256),
                     CASE WHEN typeof(sha256) = 'text' AND octet_length(sha256) = 64 THEN sha256 END,
-                    typeof(byte_len), CASE WHEN typeof(byte_len) = 'integer' THEN byte_len END
-                 FROM cas_objects";
-        // An unfiltered first page includes i64::MIN. Subsequent pages retain
-        // the indexed rowid seek instead of adding an OR to the paging predicate.
-        let first_page = format!("{columns} ORDER BY rowid LIMIT 256");
-        let next_page = format!("{columns} WHERE rowid > ?1 ORDER BY rowid LIMIT 256");
-        let mut cursor: Option<i64> = None;
-        loop {
-            self.checkpoint()?;
-            let sql = if cursor.is_some() {
-                &next_page
-            } else {
-                &first_page
-            };
-            let mut statement = self.connection.prepare_cached(sql).map_err(sql_error)?;
-            let mut rows = if let Some(cursor) = cursor {
-                statement.query([cursor])
-            } else {
-                statement.query([])
-            }
+                    CASE WHEN typeof(byte_len) = 'integer' THEN byte_len END
+             FROM cas_objects ORDER BY sha256",
+            )
             .map_err(sql_error)?;
-            let mut seen = 0;
-            while let Some(row) = rows.next().map_err(sql_error)? {
-                self.checkpoint()?;
-                let rowid: i64 = row.get(0).map_err(sql_error)?;
-                let key_bytes = row
-                    .get::<_, Option<i64>>(2)
-                    .map_err(sql_error)?
-                    .and_then(|value| u64::try_from(value).ok());
-                let digest = match row.get_ref(3).map_err(sql_error)? {
-                    rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes)
-                        .ok()
-                        .filter(|value| validate_sha256("CAS identity", value).is_ok())
-                        .map(str::to_owned),
-                    _ => None,
-                };
-                let length = row
-                    .get::<_, Option<i64>>(5)
-                    .map_err(sql_error)?
-                    .and_then(valid_length);
-                add(&mut self.summary.metadata_rows, 1)?;
-                let issue = if let (Some(digest), Some(length)) = (&digest, length) {
-                    add(&mut self.summary.registered_bytes, length)?;
-                    self.check_file(digest, length, self.mode == CasInspectionMode::Full)?
-                } else {
-                    Some(CasInspectionIssue::InvalidMetadata)
-                };
-                self.emit(CasInspectionEvent {
-                    location: CasInspectionLocation::Metadata {
-                        rowid,
-                        sha256: digest,
-                        key_bytes,
-                    },
-                    byte_len: length,
-                    issue,
-                })?;
-                cursor = Some(rowid);
-                seen += 1;
-            }
-            if seen == 0 {
-                return Ok(());
-            }
+        let mut rows = statement.query([]).map_err(sql_error)?;
+        while let Some(row) = rows.next().map_err(sql_error)? {
+            self.checkpoint()?;
+            let key_bytes = row
+                .get::<_, Option<i64>>(0)
+                .map_err(sql_error)?
+                .and_then(|value| u64::try_from(value).ok());
+            let digest = match row.get_ref(1).map_err(sql_error)? {
+                rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+                    .ok()
+                    .filter(|value| validate_sha256("CAS identity", value).is_ok())
+                    .map(str::to_owned),
+                _ => None,
+            };
+            let length = row
+                .get::<_, Option<i64>>(2)
+                .map_err(sql_error)?
+                .and_then(valid_length);
+            add(&mut self.summary.metadata_rows, 1)?;
+            let issue = if let (Some(digest), Some(length)) = (&digest, length) {
+                add(&mut self.summary.registered_bytes, length)?;
+                self.check_file(digest, length, self.mode == CasInspectionMode::Full)?
+            } else {
+                Some(CasInspectionIssue::InvalidMetadata)
+            };
+            self.emit(CasInspectionEvent {
+                location: CasInspectionLocation::Metadata {
+                    position: self.summary.metadata_rows,
+                    sha256: digest,
+                    key_bytes,
+                },
+                byte_len: length,
+                issue,
+            })?;
         }
+        Ok(())
     }
     fn check_file(
         &mut self,

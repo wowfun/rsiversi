@@ -1,0 +1,33 @@
+{
+  "session_format": 54,
+  "store_schema": 72,
+  "schema_sha256": "b1771db8d75f6a13d6f653a3c8bf0d253849f714316384081b711409292d5f5e",
+  "files": {
+    "domains/.writer.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "domains/sessions.sqlite3": "bdd58308245b58ff5727ad5840ae14aede00653c797f6a9887d1299ff4882012",
+    "generations/.writer.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "generations/sessions.sqlite3": "74cae72cacd7655451dc402bbf98eb2468052c1d70697ff372673706a69d4941",
+    "mechanical/.writer.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "mechanical/cas/84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882": "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882",
+    "mechanical/cas/a48cc7e0a304bd81152c334aa512c26591b920374a743cb2b167d679991d22d7": "a48cc7e0a304bd81152c334aa512c26591b920374a743cb2b167d679991d22d7",
+    "mechanical/sessions.sqlite3": "0cd9a59d812819043852488268c3f4e6d225ee10ab841140798e3990d64800c5",
+    "mechanical/sessions.sqlite3-shm": "fd4c9fda9cd3f9ae7c962b0ddf37232294d55580e1aa165aa06129b8549389eb",
+    "mechanical/sessions.sqlite3-wal": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "mechanical/sessions/96/96ae0f875bd9062d5e263473590877f82d65b160571e0d4385c65d9a3e3c081f.2.ckpt.zst": "248806d02bb56b03c86caf24b1aa2544c5e8294d2837b2f41fb401ab3e4ff1b6",
+    "mechanical/sessions/96/96ae0f875bd9062d5e263473590877f82d65b160571e0d4385c65d9a3e3c081f.log.zst": "0a3871e6df219b34d31f078adb5431ccffd60fe1b1a81ebcea7c0cd4a7ec40ff",
+    "mechanical/sessions/9d/9d960032f4ef16c77fd114c7fa6badba648c013d1a5bbdce6a74483c76992bca.log.zst": "1ff6b4ae1e526f5dea925a27ebd9a98cf3abef2ab42d2a2cadefcc62fc9086ea",
+    "model-tools/.writer.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "model-tools/media-fixture.png": "559c2b5a952c931a1d3794d806dcb4eecde89c58a3f8f0e26c1673374483bad9",
+    "model-tools/sessions.sqlite3": "8d13fac4bb61b8df81fda44a02c00ef4c1185e178691a851ad8de81806d7ad39",
+    "model-tools/sessions/e6/e641f0611cbcce591469c0cbd1a05fa95637fefb4e0d1354f4f251997f54e190.log.zst": "57ac187328cbaa764c419c8345ecccb187dfe0fe6d33627dc1e12d803e2a2b51",
+    "plugin-child/.writer.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "plugin-child/sessions.sqlite3": "f91f10a94fceedfdcd78442e63ba1198cb4e46dbbcb4b54c84cc7b11c79874f4",
+    "program/.writer.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "program/cas/84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882": "84d89877f0d4041efb6bf91a16f0248f2fd573e6af05c19f96bedb9f882f7882",
+    "program/sessions.sqlite3": "feef0efa7f6259763a763f3f0133060df24200d40f48c8cd13eb79653ce97f50",
+    "program/sessions/9d/9d960032f4ef16c77fd114c7fa6badba648c013d1a5bbdce6a74483c76992bca.log.zst": "53acb4fbfb8f60cb493c6aa07254a9421f950ca8db058c8d083a9a8a8b6a2524",
+    "queue/.writer.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "queue/sessions.sqlite3": "aa9e0223d38ac29f0c4b255d5ee798211ceded8f1b9f87c74a0feb7274b7fc7c",
+    "queue/sessions/00/00b109cf1123a591253cc534b17e5268eb8fc2fbb7d6772de7a55c135ef1282f.log.zst": "c11953301f74eb8f005368e48f7e6e1134e367c2e59491b07c6b1971ce978478"
+  }
+}

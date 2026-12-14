@@ -262,22 +262,22 @@ async fn inspection_detects_missing_length_and_digest_errors_without_hiding_othe
 }
 
 #[tokio::test]
-async fn inspection_bounds_corrupt_keys_and_continues_across_negative_rowids_and_pages() {
+async fn inspection_bounds_corrupt_keys_and_streams_the_digest_primary_tree() {
     let root = private_tempdir();
     let store = SqliteStore::initialize(root.path()).unwrap();
     drop(store);
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     connection
         .execute(
-            "INSERT INTO cas_objects(rowid, sha256, byte_len) VALUES (?1, ?2, 1)",
-            params![i64::MIN, "a".repeat(64)],
+            "INSERT INTO cas_objects(sha256, byte_len) VALUES (?1, 1)",
+            ["a".repeat(64)],
         )
         .unwrap();
-    for index in 0..260_i64 {
+    for index in (0..260_i64).rev() {
         connection
             .execute(
-                "INSERT INTO cas_objects(rowid, sha256, byte_len) VALUES (?1, ?2, 1)",
-                params![index - 20, format!("{index:064x}")],
+                "INSERT INTO cas_objects(sha256, byte_len) VALUES (?1, 1)",
+                [format!("{index:064x}")],
             )
             .unwrap();
     }
@@ -336,17 +336,21 @@ async fn inspection_bounds_corrupt_keys_and_continues_across_negative_rowids_and
             .count(),
         4
     );
-    assert!(events.iter().any(|event| matches!(
-        event.location,
-        CasInspectionLocation::Metadata { rowid: -20, .. }
-    )));
-    assert!(events.iter().any(|event| matches!(
-        event.location,
-        CasInspectionLocation::Metadata {
-            rowid: i64::MIN,
-            ..
-        }
-    )));
+    let keys: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match &event.location {
+            CasInspectionLocation::Metadata {
+                position, sha256, ..
+            } => {
+                assert_eq!(*position, u64::try_from(index + 1).unwrap());
+                sha256.as_deref()
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys.len(), 262);
+    assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
     assert!(events.iter().any(|event| matches!(
         event.location,
         CasInspectionLocation::Metadata {
