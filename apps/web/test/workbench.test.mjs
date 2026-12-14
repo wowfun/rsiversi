@@ -483,7 +483,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/71/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/72/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -525,7 +525,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     assert.equal(client.diagnostics, undefined);
     client.diagnostics = new LocalDiagnostics();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/71/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/72/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -1854,7 +1854,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/conversation-history\/11\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/12\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -2058,13 +2058,15 @@ test("live tool results retain intent metadata from the opening and earlier hist
       const opening = input.before === null;
       return {target,body:{entries:[],durable_seq:3,durable_control_seq:0,running:true,
         next_before_seq:opening ? 2 : null, unmatched_tool_intents:opening
-          ? [{intent_seq:3,effect_id:"mount",name:"ui_mount",historical_surface:surface}]
-          : [{intent_seq:1,effect_id:"read",name:"read_file",subcall:{parent_effect_id:"parent",ordinal:7}}]}};
+          ? [{turn_id:"t",intent_seq:3,effect_id:"mount",name:"ui_mount",historical_surface:surface}]
+          : [{turn_id:"t",intent_seq:1,effect_id:"read",name:"read_file",subcall:{parent_effect_id:"parent",ordinal:7}}]}};
     },
   });
   await controller.selectSession("cross-cut");
   await controller.loadEarlierHistory();
-  for (const [seq,effect_id] of [[4,"read"],[5,"mount"]]) {
+  observe({body:{kind:"fact",fact:{seq:4,type:"tool_intent",effect_id:"read",turn_id:"other",name:"unrelated"}}});
+  observe({body:{kind:"fact",fact:{seq:5,type:"turn_terminal",turn_id:"other",outcome:{status:"cancelled"}}}});
+  for (const [seq,effect_id] of [[6,"read"],[7,"mount"]]) {
     observe({body:{kind:"fact", fact:{seq,type:"tool_result",effect_id,turn_id:"t",
       result:{value:null,content:[],is_error:false}}}});
   }
@@ -2124,7 +2126,6 @@ test("recorded value reads bind the paired local facts and stop at the attachmen
 test("earlier history joins split turns and tools without losing a concurrent live update", async () => {
   let finishEarlier;
   let reads = 0;
-  const fact = (seq, type, fields) => ({seq, body: {type, turn_id: "turn-a", ...fields}});
   const bound = "session";
   const controller = new WorkbenchController({
     onStatusChange: () => () => {},
@@ -2132,13 +2133,14 @@ test("earlier history joins split turns and tools without losing a concurrent li
       if (!path.includes("/session/conversation-history/")) return {};
       if (input.before === null) {
         assert.equal(target, "session");
-        return {target:bound, body: {durable_control_seq:0, durable_seq: 5, next_before_seq: 3, running: false, last_terminal_turn: "turn-a", entries: [
-          { role:"user", turn_id:"turn-a", fact_seq:3, message_id:"follow-up", text:"newer claim"},
-          { role:"tool", turn_id:"turn-a", effect_id:"effect-a", fact_seq:4, text:"", tool_name:"tool", tool_result:{}},
+        return {target:bound, body: {durable_control_seq:0, durable_seq: 6, next_before_seq: 4, running: false, last_terminal_turn: "turn-a",
+          turn_usage: {"turn-a":{started:0,settled:0,end:{status:"cancelled"}}}, entries: [
+          { role:"user", turn_id:"turn-a", fact_seq:4, message_id:"follow-up", text:"newer claim"},
+          { role:"tool", turn_id:"turn-a", effect_id:"effect-a", fact_seq:5, text:"", tool_name:"tool", tool_result:{}},
         ]}};
       }
       assert.deepEqual(target,bound);
-      assert.equal(input.before, 3);
+      assert.equal(input.before, 4);
       reads++;
       return new Promise(resolve => { finishEarlier = resolve; });
     },
@@ -2150,14 +2152,19 @@ test("earlier history joins split turns and tools without losing a concurrent li
   assert.equal(reads, 1);
   controller.store.setState(s => ({...s, activeSessionRunning:true, entries:[
     ...s.entries, {id:"new-turn", role:"user", turnId:"turn-b", text:"arrived during paging"},
+    {id:"tool-9", role:"tool", turnId:"turn-b", effectId:"reused", toolName:"echo", intentSeq:8, text:""},
   ]}));
   finishEarlier({target:bound, body: {durable_control_seq:0, durable_seq:6, running:false, entries:[
     { role:"user", turn_id:"turn-a", fact_seq:1, text:"original prompt"},
-  ], unmatched_tool_intents:[{intent_seq:2,effect_id:"effect-a", name:"read_file", subcall:{parent_effect_id:"parent",ordinal:2}}]}});
+  ], unmatched_tool_intents:[
+    {turn_id:"turn-a",intent_seq:2,effect_id:"effect-a", name:"read_file", subcall:{parent_effect_id:"parent",ordinal:2}},
+    {turn_id:"turn-a",intent_seq:3,effect_id:"reused",name:"ui_mount"},
+  ]}});
   await pending;
   assert.deepEqual(controller.store.getSnapshot().entries.find(entry => entry.effectId === "effect-a").subcall, {parent_effect_id:"parent",ordinal:2});
   const state = controller.store.getSnapshot();
-  assert.deepEqual(state.entries.map(e => e.id), ["user-1","user-3","tool-4","new-turn"]);
+  assert.deepEqual(state.entries.map(e => e.id), ["user-1","user-4","tool-5","new-turn","tool-9"]);
+  assert.equal(state.entries[4].intentSeq, 8);
   assert.equal(state.entries[1].text, "newer claim");
   assert.equal(state.entries[2].intentSeq, 2);
   assert.equal(state.entries[2].toolName, "read_file");

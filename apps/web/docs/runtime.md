@@ -121,7 +121,7 @@ attempt outside the transcript
 needs only its usage record. Oversized structural events arrive as contiguous
 `event_part` records. Only their complete JSON text is parsed and admitted at
 the original event boundary. Initial conversation opens and earlier-page loads request the
-server-derived [`session/conversation-history/11/read`](../../../crates/rsi/session-api/README.md)
+server-derived [`session/conversation-history/12/read`](../../../crates/rsi/session-api/README.md)
 projection. Prefetch keeps the server rows until selection. Display
 converts each row directly to an entry, using the human message ID only
 to reconcile the corresponding optimistic send. A fork lookup that needs
@@ -142,8 +142,9 @@ document retains no separate queue journal and requests a missing message body
 only on demand. Pagination follows the server's `next_before_seq` even
 across a fully filtered page. A tool intent can precede
 that cut or a backward page boundary. Its name and historical surface summary
-follow its effect into the result. The attachment releases this metadata on
-settlement and releases outstanding intents on teardown. No tool argument
+follow the matching Turn and effect into its result. Earlier pages can
+complete an unpaired result. Settled results keep their original intent.
+Terminal Turns retain no pending intents in the live attachment. No tool argument
 buffer is needed to join these events. The resumable streams cover events
 that arrive between taking the snapshot and subscribing.
 

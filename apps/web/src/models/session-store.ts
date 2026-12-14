@@ -505,7 +505,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/71";
+export const SESSION_API = "rsi-session-api/72";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -547,16 +547,37 @@ function extractHistoricalSurfaceSummary(args: unknown): HistoricalSurfaceSummar
 }
 
 interface ToolIntentSummary {
+  turn_id: string;
+  effect_id: string;
   intent_seq: number;
   name: string;
   subcall?: ConversationSubcall;
   historical_surface?: HistoricalSurfaceSummary;
 }
 
+type PendingTools = Map<string, Map<string, ToolIntentSummary>>;
+
+function rememberTool(pending: PendingTools, intent: ToolIntentSummary) {
+  let effects = pending.get(intent.turn_id);
+  if (!effects) {
+    effects = new Map();
+    pending.set(intent.turn_id, effects);
+  }
+  effects.set(intent.effect_id, intent);
+}
+
+function takeTool(pending: PendingTools, turn: string, effect: string) {
+  const effects = pending.get(turn);
+  if (!effects) return;
+  const intent = effects.get(effect);
+  if (intent) effects.delete(effect);
+  return intent;
+}
+
 function projectConversationFact(
   factWrapper: Record<string, unknown>,
   turnUsage: TurnUsageWindow,
-  toolIntentsByEffect: Map<string, ToolIntentSummary>,
+  pendingTools: PendingTools,
 ): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; turnId?: string; messageId?: string; settledId?: string; entry?: ConversationEntry } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
@@ -634,10 +655,12 @@ function projectConversationFact(
         reasoning: decoded.reasoning || undefined,
       };
     }
-  } else if (kind === "tool_intent" && typeof factBody.effect_id === "string") {
+  } else if (kind === "tool_intent" && turnId && typeof factBody.effect_id === "string") {
     const name = String(factBody.name ?? "tool");
     const origin = factBody.origin as ({kind: "model"} | ({kind: "program"} & ConversationSubcall)) | undefined;
-    toolIntentsByEffect.set(factBody.effect_id, {
+    rememberTool(pendingTools, {
+      turn_id: turnId,
+      effect_id: factBody.effect_id,
       intent_seq: seq,
       name,
       ...(origin?.kind === "program" && {subcall: {parent_effect_id: origin.parent_effect_id, ordinal: origin.ordinal}}),
@@ -645,8 +668,7 @@ function projectConversationFact(
     });
   } else if (kind === "tool_result") {
     const effectId = typeof factBody.effect_id === "string" ? factBody.effect_id : undefined;
-    const intent = effectId ? toolIntentsByEffect.get(effectId) : undefined;
-    if (intent) toolIntentsByEffect.delete(effectId!);
+    const intent = turnId && effectId ? takeTool(pendingTools, turnId, effectId) : undefined;
     const toolName = String(factBody.name ?? intent?.name ?? "tool");
     const rawResult = (factBody.result ?? {}) as Record<string, unknown>;
     const isError = Boolean(rawResult.is_error ?? false);
@@ -669,9 +691,9 @@ function projectConversationFact(
       toolResult: rawResult,
     };
   } else if (kind === "turn_terminal") {
-    toolIntentsByEffect.clear();
     sawTurnTerminal = true;
     if (turnId && factBody.outcome) {
+      pendingTools.delete(turnId);
       const end = factBody.outcome as TurnEnd;
       const {status} = end;
       turnUsage.finish(turnId, status === "completed" ? {status, at_ms:factWrapper.timestamp_ms as number}
@@ -913,7 +935,7 @@ interface HistoryPageSnapshot {
   lastSettledSeq: number;
   turnUsage?: TurnUsagePage;
   isRoot: boolean;
-  unmatchedToolIntents: Array<ToolIntentSummary & {effect_id:string}>;
+  unmatchedToolIntents: ToolIntentSummary[];
   running: boolean;
   lastTerminalTurn?: string;
   durableSeq: number;
@@ -998,7 +1020,7 @@ export class WorkbenchController {
   turnUsage(turn: string) { return this.#turnUsage.complete(turn); }
   turnResult(turn: string) { return this.#turnUsage.result(turn); }
 
-  #toolIntentsByEffect = new Map<string, ToolIntentSummary>();
+  readonly #pendingTools: PendingTools = new Map();
   #stopInteractions?: () => void;
   #stopModel?: () => void;
   #liveFrame?: number;
@@ -1965,7 +1987,7 @@ export class WorkbenchController {
       }
     }
     const { durableSeq, durableControlSeq } = page;
-    for (const intent of page.unmatchedToolIntents) this.#toolIntentsByEffect.set(intent.effect_id, intent);
+    for (const intent of page.unmatchedToolIntents) rememberTool(this.#pendingTools, intent);
 
     if (page.hasInherited && page.before === null) void this.loadEarlierHistory();
 
@@ -2056,7 +2078,7 @@ export class WorkbenchController {
                 if (typeof fact.seq !== "number" || fact.seq <= this.#observedFactSeq) return;
                 const published = this.#observedFactSeq ? undefined : this.#publishedLabels(this.store.getSnapshot().activeSummary);
                 this.#observedFactSeq = fact.seq;
-                const signals = projectConversationFact(fact, this.#turnUsage, this.#toolIntentsByEffect);
+                const signals = projectConversationFact(fact, this.#turnUsage, this.#pendingTools);
                 if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
                     signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
                   void this.refreshInteractions(sessionId, seq);
@@ -2220,7 +2242,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/11/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/12/read`,
       {
         target: sessionId,
         input: {
@@ -2310,19 +2332,27 @@ export class WorkbenchController {
       if (selection !== this.#selectionSeq) return;
       this.#includePageUsage(page);
       const older = page.entries.map(historyEntry);
-      const intents = new Map(page.unmatchedToolIntents.map(intent => [intent.effect_id, intent]));
+      const intents = page.unmatchedToolIntents;
       this.store.setState(s => {
-        const merged = intents.size === 0
-          ? older.concat(s.entries)
-          : older.concat(s.entries.map(entry => {
-              const intent = entry.role === "tool" && entry.effectId ? intents.get(entry.effectId) : undefined;
-              if (!intent) return entry;
-              intents.delete(intent.effect_id);
-              const toolName = entry.toolName && entry.toolName !== "tool" ? entry.toolName : intent.name;
-              const historicalSurface = entry.historicalSurface ?? (!entry.isError ? intent.historical_surface : undefined);
-              return { ...entry, toolName, historicalSurface, intentSeq: intent.intent_seq, subcall: intent.subcall };
-            }));
-        for (const [id, intent] of intents) this.#toolIntentsByEffect.set(id, intent);
+        const merged = older.length || intents.length ? older.concat(s.entries) : s.entries;
+        if (intents.length) {
+          for (const intent of intents) rememberTool(this.#pendingTools, intent);
+          let remaining = intents.length;
+          for (let i = older.length; i < merged.length; i++) {
+            const entry = merged[i]!;
+            if (entry.role !== "tool" || entry.intentSeq !== undefined || !entry.turnId || !entry.effectId) continue;
+            const intent = takeTool(this.#pendingTools, entry.turnId, entry.effectId);
+            if (!intent) continue;
+            merged[i] = {
+              ...entry, toolName:intent.name, intentSeq:intent.intent_seq, subcall:intent.subcall,
+              historicalSurface:entry.isError ? undefined : intent.historical_surface,
+            };
+            if (--remaining === 0) break;
+          }
+          for (const {turn_id} of intents) {
+            if (this.#turnUsage.result(turn_id)?.end) this.#pendingTools.delete(turn_id);
+          }
+        }
         return {
           ...s,
           entries: merged,
@@ -3937,7 +3967,7 @@ export class WorkbenchController {
   #disposeSessionStreams(): void {
     this.#durableTurnRunning = false;
     this.#observedFactSeq = 0;
-    this.#toolIntentsByEffect.clear();
+    this.#pendingTools.clear();
     this.#turnUsage.clear();
     this.#rootSession = false;
     this.#attachAbort?.abort();

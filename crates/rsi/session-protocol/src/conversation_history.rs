@@ -82,7 +82,7 @@ pub struct ConversationEntryView {
     pub turn_id: TurnId,
     /// Owning effect identifier for assistant and tool entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect_id: Option<String>,
+    pub effect_id: Option<EffectId>,
     /// Authoritative local Fact sequence.
     pub fact_seq: u64,
     /// Exact paired Tool intent, when present on this page.
@@ -93,7 +93,7 @@ pub struct ConversationEntryView {
     pub timestamp_ms: Option<u64>,
     /// Originating human message ID when claimed from the inbox.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
+    pub message_id: Option<rsi_agent_session_protocol::MessageId>,
     /// Assembled visible display text.
     pub text: String,
     /// Plain prompt text when distinct from attachment-annotated display text.
@@ -122,14 +122,16 @@ pub struct ConversationEntryView {
     pub is_error: bool,
 }
 
-/// Tool intent metadata carried only when its `ToolResult` lies in a later page.
+/// Unsettled Tool intent at the end of a page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationToolIntentView {
     /// Exact Tool intent Fact sequence.
     pub intent_seq: u64,
+    /// Turn within which the effect is unique.
+    pub turn_id: TurnId,
     /// Tool effect identifier.
-    pub effect_id: String,
+    pub effect_id: EffectId,
     /// Registered Tool name.
     pub name: String,
     /// Recorded parent and admission order, carried across page boundaries.
@@ -247,7 +249,7 @@ pub struct ConversationHistoryPage {
     /// Last conversation settlement in the scanned window, including invisible attempts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_settled_seq: Option<u64>,
-    /// Tool intents in this page whose matching `ToolResult` was not in this same page.
+    /// Tool intents with no matching result or terminal Turn in this page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmatched_tool_intents: Vec<ConversationToolIntentView>,
     /// Ordered visible transcript entries derived from the scanned Fact window.
@@ -328,13 +330,13 @@ pub fn project_conversation_window(
 }
 
 impl ConversationEntryView {
-    fn at(role: ConversationEntryRole, turn: &TurnId, seq: u64) -> Self {
+    fn at(role: ConversationEntryRole, turn: TurnId, seq: u64) -> Self {
         Self {
             role,
             imported: None,
             fact_seq: seq,
             intent_seq: None,
-            turn_id: turn.clone(),
+            turn_id: turn,
             effect_id: None,
             timestamp_ms: None,
             message_id: None,
@@ -354,7 +356,7 @@ impl ConversationEntryView {
         Self {
             timestamp_ms: Some(ms),
             text,
-            ..Self::at(ConversationEntryRole::User, turn, seq)
+            ..Self::at(ConversationEntryRole::User, turn.clone(), seq)
         }
     }
 
@@ -362,7 +364,7 @@ impl ConversationEntryView {
         turn: &TurnId,
         seq: u64,
         ms: u64,
-        source: &InputMessageSource,
+        source: InputMessageSource,
         content: Vec<AgentMessageContent>,
     ) -> Option<Self> {
         let InputMessageSource::Human { message_id, .. } = source else {
@@ -370,7 +372,7 @@ impl ConversationEntryView {
         };
         let (text, prompt_text, files) = claimed_content(content);
         (!text.is_empty()).then(|| Self {
-            message_id: Some(message_id.as_str().to_owned()),
+            message_id: Some(message_id),
             prompt_text,
             files,
             ..Self::user(turn, seq, ms, text)
@@ -381,7 +383,7 @@ impl ConversationEntryView {
         turn: &TurnId,
         seq: u64,
         ms: u64,
-        effect: &str,
+        effect: EffectId,
         attempt: &rsi_agent_session_protocol::ModelAttemptLog,
     ) -> Option<Self> {
         let (text, reasoning) = attempt.extract_visible_text_and_reasoning();
@@ -390,14 +392,14 @@ impl ConversationEntryView {
         }
         Some(Self {
             timestamp_ms: Some(ms),
-            effect_id: Some(effect.into()),
+            effect_id: Some(effect),
             text,
             reasoning: (!reasoning.is_empty()).then_some(reasoning),
             is_error: matches!(
                 attempt.terminal(),
                 rsi_ai_protocol::LanguageEvent::Failed { .. }
             ),
-            ..Self::at(ConversationEntryRole::Assistant, turn, seq)
+            ..Self::at(ConversationEntryRole::Assistant, turn.clone(), seq)
         })
     }
 }
@@ -471,9 +473,9 @@ impl ToolIntent {
 
     fn result(
         intent: Option<Self>,
-        turn: &TurnId,
+        turn: TurnId,
         seq: u64,
-        effect: &EffectId,
+        effect: EffectId,
         result: rsi_tools_protocol::ToolResult,
     ) -> ConversationEntryView {
         let (intent_seq, name, historical_surface, subcall) = match intent {
@@ -487,7 +489,7 @@ impl ToolIntent {
         };
         ConversationEntryView {
             intent_seq,
-            effect_id: Some(effect.as_str().to_owned()),
+            effect_id: Some(effect),
             tool_name: Some(name),
             subcall,
             historical_surface: if result.is_error {
@@ -558,11 +560,7 @@ impl ConversationHistoryPage {
                             text,
                             reasoning,
                             is_error: source != ImportedRow::Answer,
-                            ..ConversationEntryView::at(
-                                ConversationEntryRole::Assistant,
-                                &turn,
-                                seq,
-                            )
+                            ..ConversationEntryView::at(ConversationEntryRole::Assistant, turn, seq)
                         });
                     }
                 }
@@ -586,7 +584,7 @@ impl ConversationHistoryPage {
                 } => {
                     self.running = true;
                     self.entries.extend(ConversationEntryView::claimed(
-                        &turn_id, seq, ms, &source, content,
+                        &turn_id, seq, ms, source, content,
                     ));
                 }
                 SessionFactBody::ModelStarted { turn_id, .. } => {
@@ -599,10 +597,9 @@ impl ConversationHistoryPage {
                     purpose,
                 } => {
                     if purpose == ModelEventPurpose::Conversation {
-                        let effect = effect_id.as_str();
                         self.last_settled_seq = Some(seq);
                         self.entries.extend(ConversationEntryView::answer(
-                            &turn_id, seq, ms, effect, &attempt,
+                            &turn_id, seq, ms, effect_id, &attempt,
                         ));
                     }
                     self.turn_usage
@@ -611,13 +608,17 @@ impl ConversationHistoryPage {
                         .settle(attempt.usage());
                 }
                 SessionFactBody::ToolIntent {
+                    turn_id,
                     effect_id,
                     name,
                     arguments,
                     origin,
                     ..
                 } => {
-                    tool_intents.insert(effect_id, ToolIntent::new(seq, name, &arguments, origin));
+                    tool_intents.insert(
+                        (turn_id, effect_id),
+                        ToolIntent::new(seq, name, &arguments, origin),
+                    );
                 }
                 SessionFactBody::ToolResult {
                     turn_id,
@@ -625,10 +626,10 @@ impl ConversationHistoryPage {
                     result,
                     ..
                 } => {
-                    let intent = tool_intents.remove(&effect_id);
-                    self.entries.push(ToolIntent::result(
-                        intent, &turn_id, seq, &effect_id, result,
-                    ));
+                    let key = (turn_id, effect_id);
+                    let intent = tool_intents.remove(&key);
+                    self.entries
+                        .push(ToolIntent::result(intent, key.0, seq, key.1, result));
                 }
                 SessionFactBody::TurnTerminal {
                     turn_id, outcome, ..
@@ -652,13 +653,21 @@ impl ConversationHistoryPage {
         }
         self.unmatched_tool_intents = tool_intents
             .into_iter()
-            .map(|(effect_id, intent)| ConversationToolIntentView {
-                intent_seq: intent.intent_seq,
-                effect_id: effect_id.as_str().to_owned(),
-                name: intent.name,
-                subcall: intent.subcall,
-                historical_surface: intent.historical_surface,
+            .filter(|((turn, _), _)| {
+                self.turn_usage
+                    .get(turn)
+                    .is_none_or(|part| part.end.is_none())
             })
+            .map(
+                |((turn_id, effect_id), intent)| ConversationToolIntentView {
+                    intent_seq: intent.intent_seq,
+                    turn_id,
+                    effect_id,
+                    name: intent.name,
+                    subcall: intent.subcall,
+                    historical_surface: intent.historical_surface,
+                },
+            )
             .collect();
     }
 }
@@ -797,7 +806,10 @@ mod tests {
         assert_eq!(page.entries.len(), 2);
         assert_eq!(page.entries[1].text, "answer");
         assert_eq!(page.entries[1].turn_id, turn_id);
-        assert_eq!(page.entries[1].effect_id.as_deref(), Some("answer"));
+        assert_eq!(
+            page.entries[1].effect_id.as_ref().map(EffectId::as_str),
+            Some("answer")
+        );
         let wire = serde_json::to_value(&page).unwrap();
         assert!(
             wire["entries"]
@@ -960,6 +972,26 @@ mod tests {
             )
             .unwrap()
         };
+        let terminal = SessionFact::new(
+            2,
+            2,
+            SessionFactBody::TurnTerminal {
+                turn_id: turn.clone(),
+                outcome: TurnOutcome::Cancelled,
+                result: None,
+            },
+        )
+        .unwrap();
+        let closed = project_facts(
+            true,
+            0,
+            3,
+            2,
+            None,
+            vec![intent(1, "a", "ui_mount"), terminal],
+        );
+        assert!(closed.unmatched_tool_intents.is_empty());
+
         let read = intent(1, "a", "read_file");
         let mount = intent(2, "b", "ui_mount");
         let result = ToolResult::new(
@@ -1006,7 +1038,8 @@ mod tests {
             panic!("expected one intent")
         };
         assert_eq!(pending.intent_seq, 2);
-        assert_eq!(pending.effect_id, "b");
+        assert_eq!(pending.turn_id.as_str(), "turn");
+        assert_eq!(pending.effect_id.as_str(), "b");
         assert_eq!(pending.subcall, origin(2));
         assert_eq!(
             pending.historical_surface,

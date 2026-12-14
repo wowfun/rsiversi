@@ -153,7 +153,7 @@ read-summary v1. Create admits an optional fork selection before an accepted Tur
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
 `history` v11 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v11 accepts a
+authoritative raw `SessionFact` page. `conversation-history` v12 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
 projection (`entries` with Turn, Fact sequence, assembled visible text, optional ordered [file
@@ -172,9 +172,9 @@ Omission means empty and unpaused. Earlier pages never replace the current
 queue. Tool result entries carry the
 original typed outcome and the intent Fact sequence when paired. A Program subcall also carries the coordinator effect
 ID and admission ordinal recorded on its intent. An intent awaiting a later
-result contributes its sequence, effect ID, Tool name, optional subcall origin and
-optional historical surface summary. A client can
-pair that metadata with a result from a later page or the live observation.
+result contributes its Fact sequence, Turn ID, effect ID, Tool name, optional
+subcall origin and optional historical surface summary. Follow the same
+[Tool pairing rule](../session-protocol/README.md) across pages and live observation.
 The projection's `is_root` flag identifies a Session without an execution
 owner. The local Session reads it from its attached state regardless of
 whether the caller requests coordinates. The flag grants no write or

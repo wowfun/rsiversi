@@ -89,6 +89,14 @@ from these fields. Conversation history includes the sequence of the last conver
 window, even for an empty reply. Only the initial tail initializes live
 reconciliation. Loading earlier pages never changes that watermark.
 
+Conversation entries retain typed Turn, effect and message identifiers from
+the Session Facts. Their JSON forms are unchanged strings.
+
+Tool results take their name, intent sequence, Program origin and historical
+surface only from the matching Turn and effect in that Session. An intent
+without a result can span a page boundary. Its metadata expires at the
+terminal Fact for that Turn.
+
 Every Session handle reads the conversation projection from its owner.
 A raw Fact page cannot supply the queue or a filtered scan cursor.
 The latest page reports an open Turn from the same Store snapshot even
