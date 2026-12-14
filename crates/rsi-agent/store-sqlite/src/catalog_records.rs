@@ -16,10 +16,40 @@ pub(super) const MAXIMUM_LOG_BLOB_BYTES: usize =
 pub(super) const MAXIMUM_RECORD_PAYLOAD_BYTES: usize = 16 * 1024;
 pub(super) const MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES: usize = 1024 * 1024;
 
+pub(super) const PENDING_KEYS_SQL: &str = concat!(
+    "SELECT record_key FROM store_records INDEXED BY pending_records WHERE ",
+    pending_record!(),
+    " AND record_key > ?1 || ?2 AND record_key < ?3 ORDER BY record_key LIMIT ?4"
+);
+
+pub(super) fn pending_ids<T>(
+    connection: &Connection,
+    prefix: &str,
+    end: &str,
+    after: &str,
+    limit: i64,
+    decode: impl Fn(&str) -> Result<T>,
+) -> Result<Vec<T>> {
+    let mut statement = connection
+        .prepare_cached(PENDING_KEYS_SQL)
+        .map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![prefix, after, end, limit])
+        .map_err(sql_error)?;
+    let max = prefix.len() + rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let key = super::text::borrowed_text(row, 0, max).map_err(sql_error)?;
+        ids.push(decode(strip_record_prefix(key, prefix)?)?);
+    }
+    Ok(ids)
+}
+
 pub(super) const OT_PREFIX: &str = "ot:";
 pub(super) const PM_PREFIX: &str = "pm:";
 pub(super) const AN_PREFIX: &str = "an:";
 pub(super) const AA_PREFIX: &str = "aa:";
+pub(super) const AA_END: &str = "aa;";
 pub(super) const DH_PREFIX: &str = "dh:";
 pub(super) const AP_PREFIX: &str = "ap:";
 pub(super) const AP_END: &str = "ap;";

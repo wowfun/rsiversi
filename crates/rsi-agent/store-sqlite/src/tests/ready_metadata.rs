@@ -46,8 +46,8 @@ async fn ready_fixture(store: &SqliteStore) -> SessionId {
 }
 
 #[tokio::test]
-async fn previous_body_encodings_are_refused_without_touching_the_database() {
-    for version in [44, 45, 46, 62] {
+async fn previous_schema_versions_are_refused_without_touching_the_database() {
+    for version in [44, 45, 46, 62, 73] {
         let root = private_tempdir();
         let store = SqliteStore::open(root.path()).unwrap();
         ready_fixture(&store).await;
@@ -250,10 +250,7 @@ async fn ready_projection_classifies_metadata_without_reading_message_bodies() {
 
 #[test]
 fn exact_schema_rejects_missing_or_changed_waiting_predicate() {
-    for replacement in [
-        "",
-        "CREATE INDEX active_activations_waiting ON store_records (record_key) WHERE substr(record_key, 1, 3) = 'aa:' AND json_extract(payload, '$.ph') = 'running'",
-    ] {
+    for replace in [false, true] {
         let root = private_tempdir();
         drop(SqliteStore::initialize(root.path()).unwrap());
         let path = root.path().join("sessions.sqlite3");
@@ -265,9 +262,17 @@ fn exact_schema_rejects_missing_or_changed_waiting_predicate() {
             rsi_agent_store_protocol::AGENT_STORE_SCHEMA_VERSION
         );
         connection
-            .execute_batch("DROP INDEX active_activations_waiting")
+            .execute_batch("DROP INDEX pending_records")
             .unwrap();
-        connection.execute_batch(replacement).unwrap();
+        if replace {
+            let (_, sql) = EXPECTED_INDEXES
+                .iter()
+                .find(|(name, _)| *name == "pending_records")
+                .unwrap();
+            connection
+                .execute_batch(&sql.replace("'waiting'", "'running'"))
+                .unwrap();
+        }
         drop(connection);
         let before = std::fs::read(&path).unwrap();
         assert!(matches!(

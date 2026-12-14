@@ -102,14 +102,37 @@ const EXPECTED_TABLES: [(&str, &str); 5] = [
     ),
 ];
 
-const EXPECTED_INDEXES: [(&str, &str); 23] = [
+// SQLite matches partial indexes by predicate syntax. CASE guards raw non-JSON payloads.
+macro_rules! pending_record {
+    () => {
+        "CASE substr(record_key,1,3) \
+         WHEN 'po:' THEN json_extract(payload,'$.c')=0 \
+         WHEN 'cd:' THEN json_extract(payload,'$.st')='deleting' \
+         WHEN 'pm:' THEN json_extract(payload,'$.src')='program' \
+         WHEN 'aa:' THEN json_extract(payload,'$.ph')='waiting' END"
+    };
+}
+macro_rules! child_record {
+    () => {
+        "CASE substr(record_key,1,3) WHEN 'an:' THEN 1 \
+         WHEN 'aa:' THEN json_extract(payload,'$.rb') IS NOT NULL END"
+    };
+}
+
+const EXPECTED_INDEXES: [(&str, &str); 19] = [
     (
-        "purge_operations_pending",
-        "CREATE INDEX purge_operations_pending ON store_records(record_key)WHERE substr(record_key,1,3)='po:' AND json_extract(payload,'$.c')=0",
+        "pending_records",
+        concat!(
+            "CREATE INDEX pending_records ON store_records(record_key)WHERE ",
+            pending_record!()
+        ),
     ),
     (
-        "cas_deletions_pending",
-        "CREATE INDEX cas_deletions_pending ON store_records(record_key)WHERE substr(record_key,1,3)='cd:' AND json_extract(payload,'$.st')='deleting'",
+        "child_records",
+        concat!(
+            "CREATE INDEX child_records ON store_records(json_extract(payload,'$.p'))WHERE ",
+            child_record!()
+        ),
     ),
     (
         "cas_deletions_by_target",
@@ -160,20 +183,8 @@ const EXPECTED_INDEXES: [(&str, &str); 23] = [
         "CREATE UNIQUE INDEX pending_messages_by_accepted ON store_records(json_extract(payload,'$.s'),json_extract(payload,'$.ac'))WHERE substr(record_key,1,3)='pm:'",
     ),
     (
-        "pending_program_notices",
-        "CREATE INDEX pending_program_notices ON store_records(record_key)WHERE substr(record_key,1,3)='pm:' AND json_extract(payload,'$.src')='program'",
-    ),
-    (
         "pending_messages_by_slot",
         "CREATE INDEX pending_messages_by_slot ON store_records(json_extract(payload,'$.s'),json_extract(payload,'$.qs'),json_extract(payload,'$.ac')DESC)WHERE substr(record_key,1,3)='pm:'",
-    ),
-    (
-        "active_activations_waiting",
-        "CREATE INDEX active_activations_waiting ON store_records(record_key)WHERE substr(record_key,1,3)='aa:' AND json_extract(payload,'$.ph')='waiting'",
-    ),
-    (
-        "active_activations_by_parent",
-        "CREATE INDEX active_activations_by_parent ON store_records(json_extract(payload,'$.p'),record_key)WHERE substr(record_key,1,3)='aa:' AND json_extract(payload,'$.rb')IS NOT NULL",
     ),
     (
         "ready_messages_by_sequence",
@@ -186,10 +197,6 @@ const EXPECTED_INDEXES: [(&str, &str); 23] = [
     (
         "agent_nodes_by_parent_task",
         "CREATE UNIQUE INDEX agent_nodes_by_parent_task ON store_records(json_extract(payload,'$.p'),json_extract(payload,'$.t'))WHERE substr(record_key,1,3)='an:'",
-    ),
-    (
-        "agent_nodes_by_parent",
-        "CREATE INDEX agent_nodes_by_parent ON store_records(json_extract(payload,'$.p'),record_key)WHERE substr(record_key,1,3)='an:'",
     ),
     (
         "agent_nodes_by_root_path",

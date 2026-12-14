@@ -12,9 +12,13 @@ impl MaintenanceOperationId {
     /// Validates an identity before it can enter a request or failure receipt.
     pub fn new(value: impl Into<String>) -> Result<Self> {
         let value = value.into();
-        rsi_agent_session_protocol::validate_identifier("maintenance operation", &value)
-            .map_err(|error| StoreError::Invalid(error.to_string()))?;
+        Self::validate_str(&value)?;
         Ok(Self(value))
+    }
+    /// Checks a borrowed operation ID without constructing an owned identity.
+    pub fn validate_str(value: &str) -> Result<()> {
+        rsi_agent_session_protocol::validate_identifier("maintenance operation", value)
+            .map_err(|error| StoreError::Invalid(error.to_string()))
     }
     /// Returns the original identity.
     pub fn as_str(&self) -> &str {

@@ -43,7 +43,7 @@ fn status(connection: &Connection, operation: &str) -> Result<Option<CasGcReceip
 }
 impl SqliteStore {
     pub(super) async fn gc_status(&self, operation: &str) -> Result<Option<CasGcReceipt>> {
-        MaintenanceOperationId::new(operation).map_err(|e| StoreError::Invalid(e.to_string()))?;
+        MaintenanceOperationId::validate_str(operation)?;
         let operation = operation.to_owned();
         self.with_reader(move |connection| status(connection, &operation))
             .await
@@ -70,7 +70,7 @@ impl SqliteStore {
         operation: &str,
         target: CasGcTarget,
     ) -> Result<CasGcReceipt> {
-        MaintenanceOperationId::new(operation).map_err(|e| StoreError::Invalid(e.to_string()))?;
+        MaintenanceOperationId::validate_str(operation)?;
         target.validate()?;
         if let Some(receipt) = self.gc_status(operation).await? {
             if receipt.target != target {

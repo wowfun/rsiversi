@@ -963,8 +963,8 @@ fn offline_identity_pages_classify_non_text_and_invalid_utf8_as_corruption() {
 }
 #[cfg(unix)]
 use crate::session_store::{
-    LIST_AGENT_CHILDREN_AFTER_SQL, LIST_READY_MESSAGES_AFTER_SQL, LIST_READY_ROOTS_AFTER_SQL,
-    LIST_WAITING_ACTIVATIONS_AFTER_SQL,
+    LIST_AGENT_CHILDREN_SQL, LIST_PROGRAM_NOTICES_SQL, LIST_READY_MESSAGES_AFTER_SQL,
+    LIST_READY_ROOTS_AFTER_SQL,
 };
 #[cfg(any(unix, windows))]
 use rsi_agent_session_protocol::{AgentPresetId, FrozenAgentSettings};
@@ -1250,26 +1250,26 @@ fn agent_cursor_queries_seek_their_complete_ordering_keys() {
 
     let children = connection
         .query_row(
-            &format!("EXPLAIN QUERY PLAN {LIST_AGENT_CHILDREN_AFTER_SQL}"),
+            &format!("EXPLAIN QUERY PLAN {LIST_AGENT_CHILDREN_SQL}"),
             params!["parent", "session", 8_i64],
             |row| row.get::<_, String>(3),
         )
         .unwrap();
     assert!(
-        children.contains("INDEX agent_nodes_by_parent (<expr>=? AND record_key>?)"),
+        children.contains("INDEX child_records (<expr>=? AND record_key>? AND record_key<?)"),
         "{children}"
     );
 
-    let waiting = connection
+    let notices = connection
         .query_row(
-            &format!("EXPLAIN QUERY PLAN {LIST_WAITING_ACTIVATIONS_AFTER_SQL}"),
-            params!["session", 8_i64],
+            &format!("EXPLAIN QUERY PLAN {LIST_PROGRAM_NOTICES_SQL}"),
+            params!["pm:session", 8_i64],
             |row| row.get::<_, String>(3),
         )
         .unwrap();
     assert!(
-        waiting.contains("INDEX active_activations_waiting (record_key>?)"),
-        "{waiting}"
+        notices.contains("INDEX pending_records (record_key>? AND record_key<?)"),
+        "{notices}"
     );
 
     let ready_roots = connection
@@ -1650,7 +1650,7 @@ fn null_schema_definition_is_corruption() {
     let root = private_tempdir();
     drop(SqliteStore::initialize(root.path()).unwrap());
     let connection = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    connection.execute_batch("PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql=NULL WHERE type='index' AND name='cas_deletions_pending'").unwrap();
+    connection.execute_batch("PRAGMA writable_schema=ON; UPDATE sqlite_master SET sql=NULL WHERE type='index' AND name='pending_records'").unwrap();
     drop(connection);
     assert!(matches!(
         SqliteStore::open(root.path()),
@@ -1690,8 +1690,8 @@ async fn missing_subtree_session_is_corruption() {
 #[cfg(unix)]
 fn schema_literals_are_compared_without_normalization() {
     for (kind, name, literal) in [
-        ("index", "active_activations_waiting", "waiting"),
-        ("index", "cas_deletions_pending", "deleting"),
+        ("index", "pending_records", "waiting"),
+        ("index", "pending_records", "deleting"),
     ] {
         for replacement in [
             literal.to_uppercase(),

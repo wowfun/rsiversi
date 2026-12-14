@@ -96,7 +96,7 @@ validated against the opened no-follow file's exact metadata identity
 cold restart, or CAS deletion evicts the entry and forces a full SHA-256
 disk verification.
 
-Schema 71 uses a hybrid durable layout combining concatenated checksummed
+The Store uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints
 (`sessions/<shard>/<sha256(session_id)>.<gen>.ckpt.zst`) and a slim `512 B`-page
@@ -173,8 +173,8 @@ Unix log and checkpoint creation writes through the exclusively created file
 descriptor. Store checks of an open file and its named regular entry compare
 their device and inode on Unix.
 
-Schema 71 maps every durable recovery and scheduling state 1-to-1 across five
-`STRICT` tables (`18` columns total):
+The [current schema](../store-protocol/README.md#store-schema-version) stores
+recovery and scheduling state in five `STRICT` tables.
 - `sessions` (`7` cols, `WITHOUT ROWID`): `(session_id, coordinates_key, created_at_ms, last_activity_ms, header_json, meta_json, log_blob)`. `coordinates_key` uses compact canonical JSON (`{"l":"L"|"S:<target>","p":"<path>"}`) so index entries stay inline on 512-byte SQLite pages; `header_json` stays a direct bounded column for SQLite `BYTELENARG` size checks; `meta_json` (`<= 8 KiB`) stores compact JSON scalars (`fs`, `cs`, `lb`, `ls`, `p`, `t`, `ds`, `wd`, `ck`) so metadata, activity, readiness and checkpoint-head queries never touch `log_blob`.
 - `session_index_pages` (`3` cols, `WITHOUT ROWID`): `(session_id, page_seq, page_blob)` with `FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE RESTRICT`. Each `page_blob` begins with a 32-byte little-endian `[first_fact_seq, end_fact_seq, first_control_seq, end_control_seq]` header mirrored in `SessionIndex.page_bounds` so historical Fact/control seeks resolve in `O(log P)` in memory followed by a primary-key point lookup.
 - `reference_edges` (`3` cols, `WITHOUT ROWID`): `(source_key, target_key, target_bytes)` plus `incoming_references(target_key, source_key)`. `source_key` encodes `{session_id}\x01{h|f|c}{seq:016x}` (using ASCII `0x01` / `char(1)` with `0x02` / `char(2)` exclusive upper bound so SQLite `substr()`/`instr()` never truncate on NUL); `target_key` encodes `0:{target_session_id}` (session) or `1:{sha256}` (CAS), preserving session-before-CAS lexical ordering and prefix-bounded session deletion.
@@ -333,8 +333,18 @@ source and target together.
 Maintenance retains a bounded, checksummed execution-location projection for purge
 recovery instead of complete Header copies. It is collected during the same
 admission read as the immutable selection; protected Headers are never admitted.
-Partial indexes cover pending purge and CAS collection receipts;
-completed history does not enlarge recovery scans.
+A single partial index orders pending purges, deleting CAS receipts,
+Program notices and waiting activations by their existing record keys.
+Each family occupies a disjoint range. Membership depends only on that
+family's predicate, so unrelated payloads need no JSON decoding. Completed
+receipts and unrelated mailbox traffic do not enlarge a recovery scan.
+Offline maintenance checks only the retirement ranges and file reclaims.
+A second partial index orders Agent nodes and active mailbox reservations
+by parent and then by the record key inherited from the primary tree.
+Child selection and slot accounting each seek their own range for that parent.
+These reads name the corresponding partial index explicitly. Even with skewed
+planner statistics, an empty page cannot require walking unrelated parents
+or inactive rows of a busy family.
 Cold Session validation opens its dedicated read connection on first use under
 the Store's writer lease. Subsequent validations reuse it with the same busy
 timeout. Opening the Store still validates an existing database schema.
@@ -723,10 +733,13 @@ This cache holds no Session pin or validation lease, never caches failures, and
 does not bypass the ordinary Session-validation gate. Cache failure falls back
 to resolution. Kernel still compares the complete saved fork origin.
 Descendant control snapshots drive lookups from the bounded recursive result
-rather than scanning the complete sessions table. Cursor-paged ready-message,
-Agent-child, waiting-activation, and ready-root reads select distinct first-page
-and continuation SQL. A continuation keeps the complete cursor tuple as an
-index range constraint rather than hiding it behind a nullable `OR` predicate.
+without scanning the complete sessions table. Ready-message and ready-root
+reads use distinct first-page and continuation SQL. Record-key pages use
+one range for both. The exclusive lower bound is the three-byte prefix
+before the first nonempty ID, or the complete cursor key on continuation.
+The next prefix bounds the range above. Every continuation keeps the full
+cursor tuple in the index seek. Validating the Fact or Session page limit
+also bounds the single lookahead row and its SQLite integer representation.
 Ready-root pages seek one distinct root at a time inside one deferred reader
 transaction, reusing prepared statements for at most the page limit plus lookahead.
 Each continuation seeks the partial `ready_messages_by_root` index on
@@ -742,9 +755,8 @@ Duplicate messages do not determine selection work, with or without statistics.
 Ready pages read bounded message source metadata directly from the mailbox row.
 Pending and settled message projections derive the wake flag from the resolved
 target, including after promotion. Settled JSON stores the protocol's target
-enum, decoded once when the index is loaded. Waiting
-pages use a partial Session-id index containing only waiting activations, so
-unrelated running or parked activations do not determine page work.
+enum, decoded once when the index is loaded. Running and parked activations
+do not determine waiting page work.
 Each immutable CAS candidate is hashed once under bounded publication admission;
 publication consumes that private prepared value. Existing durable bytes still
 receive independent integrity verification. CAS reads retain their separate

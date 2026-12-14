@@ -26,15 +26,17 @@ pub(super) fn mailbox_slots(
     include_pending: bool,
 ) -> Result<usize> {
     let occupied: i64 = connection
-        .prepare_cached(
-            "SELECT (SELECT COUNT(*) FROM store_records
-                   WHERE substr(record_key,1,3) = 'aa:' AND json_extract(payload,'$.p') = ?1
-                   AND json_extract(payload,'$.rb') IS NOT NULL)
+        .prepare_cached(concat!(
+            "SELECT (SELECT COUNT(*) FROM store_records INDEXED BY child_records
+                   WHERE ",
+            child_record!(),
+            " AND json_extract(payload,'$.p') = ?1
+                   AND record_key > 'aa:' AND record_key < 'aa;')
               + EXISTS(SELECT 1 FROM store_records WHERE record_key = 'ap:' || ?1)
               + CASE WHEN ?2 THEN (SELECT COUNT(*) FROM store_records
                   WHERE record_key >= 'pm:' || ?1 || char(1)
-                  AND record_key < 'pm:' || ?1 || char(2)) ELSE 0 END",
-        )
+                  AND record_key < 'pm:' || ?1 || char(2)) ELSE 0 END"
+        ))
         .and_then(|mut statement| {
             statement.query_row(params![session.as_str(), include_pending], |row| row.get(0))
         })

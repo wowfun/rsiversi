@@ -23,6 +23,56 @@ fn count(event: TraceEvent<'_>) {
     }
 }
 
+#[test]
+fn sparse_record_reads_do_not_scan_a_busy_family_after_analyze() {
+    fn empty_page(db: &Connection, sql: &str, args: impl rusqlite::Params) -> i32 {
+        let mut statement = db.prepare(sql).unwrap();
+        assert!(!statement.exists(args).unwrap());
+        statement.get_status(StatementStatus::VmStep)
+    }
+    let samples = [16, 512].map(|size| {
+        let mut db = Connection::open_in_memory().unwrap();
+        initialize_or_validate_schema(&mut db, true).unwrap();
+        db.execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?1)
+             INSERT INTO store_records
+             SELECT 'an:'||printf('%05d',i),
+                    json_object('t',i,'p',CASE WHEN i<=?1*7/8 THEN 'busy' ELSE 'other' END,
+                                'r','busy','path',json_array(i))
+             FROM n",
+            [size],
+        )
+        .unwrap();
+        db.execute_batch("ANALYZE").unwrap();
+        let children = empty_page(
+            &db,
+            session_store::LIST_AGENT_CHILDREN_SQL,
+            params!["busy", format!("{:05}", size * 7 / 8), 4],
+        );
+        db.execute_batch("DELETE FROM store_records").unwrap();
+        db.execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?1*16)
+             INSERT INTO store_records
+             SELECT 'po:'||i,json_object('c',0) FROM n
+             UNION ALL
+             SELECT 'pm:'||i||char(1)||'user',json_object('src','user','s',i,'ac',1)
+             FROM n WHERE i<=?1",
+            [size],
+        )
+        .unwrap();
+        db.execute_batch("ANALYZE").unwrap();
+        let notices = empty_page(&db, session_store::LIST_PROGRAM_NOTICES_SQL, params!["pm:", 4]);
+        [children, notices]
+    });
+    eprintln!("empty child and Program notice pages vm={samples:?}");
+    for (small, large) in samples[0].iter().zip(&samples[1]) {
+        assert!(
+            *small > 0 && *large > 0 && *large <= small + 64,
+            "unrelated rows changed selection work: {samples:?}"
+        );
+    }
+}
+
 async fn completed_history(store: &SqliteStore, count: u64) -> (SessionId, TurnId) {
     let header = test_header("history");
     let id = header.session_id().clone();
@@ -334,20 +384,23 @@ async fn waiting_selection_work_and_pagination_ignore_unrelated_activations() {
         work.push(samples);
         let readers = store.test_catalog().readers.lock().unwrap();
         let connection = &readers.last().unwrap().1;
-        for sql in [
-            session_store::LIST_WAITING_ACTIVATIONS_FIRST_SQL,
-            session_store::LIST_WAITING_ACTIVATIONS_AFTER_SQL,
-        ] {
-            let mut plan = connection
-                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-                .unwrap();
+        let sql = catalog_records::PENDING_KEYS_SQL;
+        let mut plan = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        for after in ["", "a"] {
             let detail = plan
-                .query_map(params!["a", 5], |row| row.get::<_, String>(3))
+                .query_map(params!["aa:", after, "aa;", 5], |row| {
+                    row.get::<_, String>(3)
+                })
                 .unwrap()
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .unwrap()
                 .join("\n");
-            assert!(detail.contains("active_activations_waiting"), "{detail}");
+            assert!(
+                detail.contains("INDEX pending_records (record_key>? AND record_key<?)"),
+                "{detail}"
+            );
             assert!(!detail.contains("TEMP B-TREE"), "{detail}");
         }
     }

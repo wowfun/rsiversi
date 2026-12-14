@@ -14,6 +14,10 @@ use rsi_agent_store_protocol::{
 };
 use std::ops::ControlFlow;
 
+fn with_lookahead(limit: usize) -> i64 {
+    i64::try_from(limit + 1).expect("validated page limit fits SQLite")
+}
+
 pub(super) const LIST_READY_MESSAGES_AFTER_SQL: &str =
     "SELECT json_extract(r.payload, '$.s'),
             json_extract(r.payload, '$.m'),
@@ -44,39 +48,27 @@ const LIST_READY_MESSAGES_FIRST_SQL: &str =
        AND COALESCE((SELECT json_extract(meta_json, '$.p') FROM sessions WHERE session_id = json_extract(r.payload, '$.s')), 0) = 0
      ORDER BY printf('%016x', json_extract(r.payload, '$.rt')) || char(1) || json_extract(r.payload, '$.s') || char(1) || printf('%016x', json_extract(r.payload, '$.rc')) LIMIT ?5";
 
-pub(super) const LIST_AGENT_CHILDREN_AFTER_SQL: &str =
+pub(super) const LIST_AGENT_CHILDREN_SQL: &str = concat!(
     "SELECT substr(record_key, 4),
             json_extract(payload, '$.path'),
             json_extract(payload, '$.t')
-     FROM store_records
-     WHERE substr(record_key, 1, 3) = 'an:'
-       AND json_extract(payload, '$.p') = ?1
-       AND record_key > 'an:' || ?2
+     FROM store_records INDEXED BY child_records
+     WHERE ", child_record!(),
+    " AND json_extract(payload, '$.p') = ?1
+       AND record_key > 'an:' || ?2 AND record_key < 'an;'
        AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || substr(store_records.record_key, 4))
-     ORDER BY record_key LIMIT ?3";
+     ORDER BY record_key LIMIT ?3"
+);
 
-const LIST_AGENT_CHILDREN_FIRST_SQL: &str =
-    "SELECT substr(record_key, 4),
-            json_extract(payload, '$.path'),
-            json_extract(payload, '$.t')
-     FROM store_records
-     WHERE substr(record_key, 1, 3) = 'an:'
-       AND json_extract(payload, '$.p') = ?1
-       AND NOT EXISTS (SELECT 1 FROM store_records t WHERE t.record_key = 'st:' || substr(store_records.record_key, 4))
-     ORDER BY record_key LIMIT ?3";
-
-pub(super) const LIST_WAITING_ACTIVATIONS_AFTER_SQL: &str =
-    "SELECT substr(record_key, 4) FROM store_records
-     WHERE substr(record_key, 1, 3) = 'aa:'
-       AND json_extract(payload, '$.ph') = 'waiting'
-       AND record_key > 'aa:' || ?1
-     ORDER BY record_key LIMIT ?2";
-
-pub(super) const LIST_WAITING_ACTIVATIONS_FIRST_SQL: &str =
-    "SELECT substr(record_key, 4) FROM store_records
-     WHERE substr(record_key, 1, 3) = 'aa:'
-       AND json_extract(payload, '$.ph') = 'waiting'
-     ORDER BY record_key LIMIT ?2";
+pub(super) const LIST_PROGRAM_NOTICES_SQL: &str = concat!(
+    "SELECT record_key FROM store_records INDEXED BY pending_records WHERE ", pending_record!(),
+    " AND record_key > ?1 AND record_key < 'pm;'
+       AND NOT EXISTS (
+           SELECT 1 FROM store_records t
+           WHERE t.record_key = 'st:' || substr(store_records.record_key, 4, instr(substr(store_records.record_key, 4), char(1)) - 1)
+       )
+     ORDER BY record_key LIMIT ?2"
+);
 
 pub(super) const LIST_READY_ROOTS_AFTER_SQL: &str =
     "SELECT json_extract(r.payload, '$.r') FROM store_records AS r
@@ -628,44 +620,24 @@ impl SessionStore for SqliteStore {
                 has_more: false,
             });
         }
-        let after = after.cloned();
+        let after = after.map(|cursor| {
+            catalog_records::pm_key(cursor.session_id.as_str(), cursor.message_id.as_str())
+        });
         self.with_reader(move |connection| {
-            let sql = if after.is_some() {
-                "SELECT record_key FROM store_records
-                 WHERE substr(record_key, 1, 3) = 'pm:'
-                   AND json_extract(payload, '$.src') = 'program'
-                   AND record_key > ?1
-                   AND record_key < 'pm;'
-                   AND NOT EXISTS (
-                       SELECT 1 FROM store_records t
-                       WHERE t.record_key = 'st:' || substr(store_records.record_key, 4, instr(substr(store_records.record_key, 4), char(1)) - 1)
-                   )
-                 ORDER BY record_key LIMIT ?2"
-            } else {
-                "SELECT record_key FROM store_records
-                 WHERE substr(record_key, 1, 3) = 'pm:'
-                   AND json_extract(payload, '$.src') = 'program'
-                   AND NOT EXISTS (
-                       SELECT 1 FROM store_records t
-                       WHERE t.record_key = 'st:' || substr(store_records.record_key, 4, instr(substr(store_records.record_key, 4), char(1)) - 1)
-                   )
-                 ORDER BY record_key LIMIT ?1"
-            };
-            let mut statement = connection.prepare(sql).map_err(sql_error)?;
-            let mut rows = if let Some(after) = after {
-                statement.query(params![
-                    catalog_records::pm_key(after.session_id.as_str(), after.message_id.as_str()),
-                    sqlite_u64("program notice limit", (limit + 1) as u64)?
+            let mut statement = connection
+                .prepare_cached(LIST_PROGRAM_NOTICES_SQL)
+                .map_err(sql_error)?;
+            let mut rows = statement
+                .query(params![
+                    after.as_deref().unwrap_or(catalog_records::PM_PREFIX),
+                    with_lookahead(limit)
                 ])
-            } else {
-                statement.query([sqlite_u64("program notice limit", (limit + 1) as u64)?])
-            }
-            .map_err(sql_error)?;
+                .map_err(sql_error)?;
             let mut notices = Vec::new();
             while let Some(row) = rows.next().map_err(sql_error)? {
-                let key = bounded_text(row, 0, 520).map_err(sql_error)?;
+                let key = crate::text::borrowed_text(row, 0, 520).map_err(sql_error)?;
                 let (sid, mid) =
-                    catalog_records::split_session_suffix(&key, catalog_records::PM_PREFIX)?;
+                    catalog_records::split_session_suffix(key, catalog_records::PM_PREFIX)?;
                 notices.push(StoreProgramNotice {
                     session_id: SessionId::new(sid.to_owned())
                         .map_err(|e| StoreError::Corrupt(e.to_string()))?,
@@ -2176,28 +2148,27 @@ impl SessionStore for SqliteStore {
         let session_id = session_id.clone();
         let result = self
             .with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
-            let watermarks = live_watermarks(&transaction, session_id.clone())?;
-            let durable_seq = watermarks.durable_fact_seq;
-            let durable_control_seq = watermarks.durable_control_seq;
-            if after_accepted_seq > durable_seq {
-                return Err(StoreError::Invalid(
-                    "open-turn cursor exceeds the durable tail".into(),
-                ));
-            }
-            let sqlite_limit = i64::try_from(limit + 1)
-                .map_err(|_| StoreError::Invalid("open-turn limit exceeds SQLite".into()))?;
-            let page = {
-                let ot_after = catalog_records::ot_key(session_id.as_str(), after_accepted_seq);
-                let (_, ot_upper) = catalog_records::session_prefix_bounds(
-                    catalog_records::OT_PREFIX,
-                    session_id.as_str(),
-                );
-                let mut statement = transaction
-                    .prepare(
-                        "SELECT payload, record_key FROM store_records
+                let transaction = connection
+                    .transaction_with_behavior(TransactionBehavior::Deferred)
+                    .map_err(sql_error)?;
+                let watermarks = live_watermarks(&transaction, session_id.clone())?;
+                let durable_seq = watermarks.durable_fact_seq;
+                let durable_control_seq = watermarks.durable_control_seq;
+                if after_accepted_seq > durable_seq {
+                    return Err(StoreError::Invalid(
+                        "open-turn cursor exceeds the durable tail".into(),
+                    ));
+                }
+                let sqlite_limit = with_lookahead(limit);
+                let page = {
+                    let ot_after = catalog_records::ot_key(session_id.as_str(), after_accepted_seq);
+                    let (_, ot_upper) = catalog_records::session_prefix_bounds(
+                        catalog_records::OT_PREFIX,
+                        session_id.as_str(),
+                    );
+                    let mut statement = transaction
+                        .prepare(
+                            "SELECT payload, record_key FROM store_records
                          WHERE record_key > ?1 AND record_key < ?2
                          ORDER BY record_key LIMIT ?3",
                     )
@@ -2268,8 +2239,7 @@ impl SessionStore for SqliteStore {
         let after = after.cloned();
         let owner = Arc::clone(&self.inner);
         self.with_reader(move |connection| {
-            let sqlite_limit = i64::try_from(limit + 1)
-                .map_err(|_| StoreError::Invalid("session read limit exceeds SQLite".into()))?;
+            let sqlite_limit = with_lookahead(limit);
             let mut sessions = Vec::with_capacity(limit + 1);
             if let Some(after) = &after {
                 let mut statement = connection
@@ -2381,8 +2351,7 @@ impl SessionStore for SqliteStore {
         }
         let after = after.cloned();
         self.with_reader(move |connection| {
-            let sqlite_limit = i64::try_from(limit + 1)
-                .map_err(|_| StoreError::Invalid("session read limit exceeds SQLite".into()))?;
+            let sqlite_limit = with_lookahead(limit);
             let mut statement = connection
                 .prepare_cached(if after.is_some() {
                     &AFTER_SQL
@@ -2488,8 +2457,7 @@ impl SessionStore for SqliteStore {
         let domain = domain.to_owned();
         let after = after.cloned();
         self.with_reader(move |connection| {
-            let sqlite_limit = i64::try_from(limit + 1)
-                .map_err(|_| StoreError::Invalid("session read limit exceeds SQLite".into()))?;
+            let sqlite_limit = with_lookahead(limit);
             let lower = match &after {
                 Some(after) => format!("{}{}\x02", catalog_records::DH_PREFIX, after.as_str()),
                 None => catalog_records::DH_PREFIX.to_owned(),
@@ -2654,8 +2622,7 @@ impl SessionStore for SqliteStore {
         }
         let after = after.cloned();
         self.with_reader(move |connection| {
-            let sqlite_limit = i64::try_from(limit + 1)
-                .map_err(|_| StoreError::Invalid("session read limit exceeds SQLite".into()))?;
+            let sqlite_limit = with_lookahead(limit);
             let mut sessions = Vec::with_capacity(limit + 1);
             if let Some(after) = &after {
                 let mut statement = connection
@@ -2734,9 +2701,6 @@ impl SessionStore for SqliteStore {
                 LIST_READY_MESSAGES_FIRST_SQL
             };
             let mut statement = connection.prepare(sql).map_err(sql_error)?;
-            let fetch_limit = limit
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Invalid("ready read limit overflowed".into()))?;
             let (after_timestamp, after_session, after_seq) =
                 after.as_ref().map_or((None, None, None), |cursor| {
                     (
@@ -2751,9 +2715,7 @@ impl SessionStore for SqliteStore {
                     after_timestamp.transpose()?,
                     after_session,
                     after_seq.transpose()?,
-                    i64::try_from(fetch_limit).map_err(|_| StoreError::Invalid(
-                        "ready read limit exceeds SQLite".into()
-                    ))?,
+                    with_lookahead(limit),
                 ])
                 .map_err(sql_error)?;
             let mut messages = Vec::new();
@@ -3188,20 +3150,15 @@ impl SessionStore for SqliteStore {
         let parent_session_id = parent_session_id.clone();
         let after = after.cloned();
         self.with_reader(move |connection| {
-            let sql = if after.is_some() {
-                LIST_AGENT_CHILDREN_AFTER_SQL
-            } else {
-                LIST_AGENT_CHILDREN_FIRST_SQL
-            };
-            let mut statement = connection.prepare(sql).map_err(sql_error)?;
+            let mut statement = connection
+                .prepare_cached(LIST_AGENT_CHILDREN_SQL)
+                .map_err(sql_error)?;
             let rows = statement
                 .query_map(
                     params![
                         parent_session_id.as_str(),
-                        after.as_ref().map(SessionId::as_str),
-                        i64::try_from(limit + 1).map_err(|_| {
-                            StoreError::Invalid("Agent-child read limit exceeds SQLite".into())
-                        })?,
+                        after.as_ref().map_or("", SessionId::as_str),
+                        with_lookahead(limit),
                     ],
                     |row| {
                         Ok((
@@ -3370,29 +3327,14 @@ impl SessionStore for SqliteStore {
         }
         let after = after.cloned();
         self.with_reader(move |connection| {
-            let sql = if after.is_some() {
-                LIST_WAITING_ACTIVATIONS_AFTER_SQL
-            } else {
-                LIST_WAITING_ACTIVATIONS_FIRST_SQL
-            };
-            let mut statement = connection.prepare(sql).map_err(sql_error)?;
-            let rows = statement
-                .query_map(
-                    params![
-                        after.as_ref().map(SessionId::as_str),
-                        i64::try_from(limit + 1).map_err(|_| {
-                            StoreError::Invalid("waiting-activation limit exceeds SQLite".into())
-                        })?,
-                    ],
-                    |row| bounded_text(row, 0, 256),
-                )
-                .map_err(sql_error)?;
-            let mut sessions = rows
-                .map(|row| {
-                    SessionId::new(row.map_err(sql_error)?)
-                        .map_err(|error| StoreError::Corrupt(error.to_string()))
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let mut sessions = catalog_records::pending_ids(
+                connection,
+                catalog_records::AA_PREFIX,
+                catalog_records::AA_END,
+                after.as_ref().map_or("", SessionId::as_str),
+                with_lookahead(limit),
+                |id| SessionId::new(id).map_err(|error| StoreError::Corrupt(error.to_string())),
+            )?;
             let has_more = sessions.len() > limit;
             sessions.truncate(limit);
             let page = StoreWaitingActivationPage {

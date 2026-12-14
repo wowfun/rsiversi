@@ -4,8 +4,7 @@ use super::catalog_records::{
     self, AA_PREFIX, AN_PREFIX, AP_PREFIX, CD_END, CD_PREFIX, DH_PREFIX,
     MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES, MAXIMUM_RECORD_PAYLOAD_BYTES, OT_PREFIX, PM_PREFIX, PO_END,
     PO_PREFIX, PurgeOperationRecord, SessionTombstoneRecord, fr_key, parse_ref_source_session,
-    po_key, ref_source_key, ref_source_session_bounds, ref_target_session, st_key,
-    strip_record_prefix,
+    pending_ids, po_key, ref_source_key, ref_source_session_bounds, ref_target_session, st_key,
 };
 use super::session_index_pages::{
     PagedIndexCache, visit_control_metas_forward, visit_fact_metas_forward,
@@ -32,51 +31,29 @@ impl SqliteStore {
         limit: usize,
         prefix: &'static str,
         end: &'static str,
-        predicate: &'static str,
     ) -> Result<Vec<String>> {
         if !(1..=256).contains(&limit) {
             return Err(StoreError::Invalid(
                 "pending operation limit must be 1..=256".into(),
             ));
         }
-        if let Some(after) = after {
-            MaintenanceOperationId::new(after).map_err(|e| StoreError::Invalid(e.to_string()))?;
-        }
+        let after = after.map(MaintenanceOperationId::new).transpose()?;
         if self.inner.connections.get().is_none() {
             return Ok(Vec::new());
         }
-        let lower = match after {
-            Some(after) => format!("{prefix}{after}"),
-            None => prefix.to_owned(),
-        };
-        let exclusive = after.is_some();
         self.with_reader(move |connection| {
-            let cmp = if exclusive { ">" } else { ">=" };
-            let mut statement = connection
-                .prepare(&format!(
-                    "SELECT record_key FROM store_records
-                     WHERE substr(record_key, 1, 3) = '{prefix}'
-                       AND {predicate}
-                       AND record_key {cmp} ?1
-                       AND record_key < ?2
-                     ORDER BY record_key LIMIT ?3"
-                ))
-                .map_err(sql_error)?;
-            let mut rows = statement
-                .query(params![
-                    lower,
-                    end,
-                    i64::try_from(limit).expect("bounded pending operation page")
-                ])
-                .map_err(sql_error)?;
-            let mut ids = Vec::new();
-            while let Some(row) = rows.next().map_err(sql_error)? {
-                let key = bounded_text(row, 0, 260).map_err(sql_error)?;
-                let id = strip_record_prefix(&key, prefix)?.to_owned();
-                MaintenanceOperationId::new(&id).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-                ids.push(id);
-            }
-            Ok(ids)
+            pending_ids(
+                connection,
+                prefix,
+                end,
+                after.as_ref().map_or("", MaintenanceOperationId::as_str),
+                i64::try_from(limit).expect("bounded pending operation page"),
+                |id| {
+                    MaintenanceOperationId::validate_str(id)
+                        .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+                    Ok(id.to_owned())
+                },
+            )
         })
         .await
     }
@@ -298,28 +275,16 @@ pub(super) fn operation_request(
 #[async_trait]
 impl StoreMaintenance for SqliteStore {
     async fn pending_purges(&self, after: Option<&str>, limit: usize) -> Result<Vec<String>> {
-        self.pending_operations(
-            after,
-            limit,
-            PO_PREFIX,
-            PO_END,
-            "json_extract(payload, '$.c') = 0",
-        )
-        .await
+        self.pending_operations(after, limit, PO_PREFIX, PO_END)
+            .await
     }
     async fn pending_cas_collections(
         &self,
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<String>> {
-        self.pending_operations(
-            after,
-            limit,
-            CD_PREFIX,
-            CD_END,
-            "json_extract(payload, '$.st') = 'deleting'",
-        )
-        .await
+        self.pending_operations(after, limit, CD_PREFIX, CD_END)
+            .await
     }
     async fn preview_cas_gc(
         &self,
@@ -529,8 +494,7 @@ impl StoreMaintenance for SqliteStore {
                 "injected unavailable admission status".into(),
             ));
         }
-        MaintenanceOperationId::new(operation_id)
-            .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        MaintenanceOperationId::validate_str(operation_id)?;
         if self.inner.connections.get().is_none() {
             return Ok(None);
         }
@@ -546,8 +510,7 @@ impl StoreMaintenance for SqliteStore {
     }
 
     async fn purge_status(&self, operation_id: &str) -> Result<Option<PurgeReceipt>> {
-        MaintenanceOperationId::new(operation_id)
-            .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        MaintenanceOperationId::validate_str(operation_id)?;
         if self.inner.connections.get().is_none() {
             return Ok(None);
         }
@@ -557,8 +520,7 @@ impl StoreMaintenance for SqliteStore {
     }
 
     async fn purge_batch(&self, operation_id: &str) -> Result<PurgeReceipt> {
-        MaintenanceOperationId::new(operation_id)
-            .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        MaintenanceOperationId::validate_str(operation_id)?;
         let operation = operation_id.to_owned();
         let owner = Arc::clone(&self.inner);
         let phase1_op = operation.clone();

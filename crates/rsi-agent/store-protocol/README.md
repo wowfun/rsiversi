@@ -654,8 +654,9 @@ inspection never infers references from opaque business fields.
 Pending maintenance can be rediscovered through `StoreMaintenance` without a
 remembered operation ID. Purge and CAS collection each expose a read-only,
 lexically ordered page of at most 256 unfinished IDs, with an exclusive optional
-after-ID cursor. A short page ends the current scan; concurrent completions may
-remove IDs. Discovery grants no mutation authority and never resumes work. Use the
+after-ID cursor. Cursors and IDs read from durable keys use the same borrowed
+identifier check as `MaintenanceOperationId` construction. A short page ends
+the current scan. Concurrent completions may remove IDs. Discovery grants no mutation authority and never resumes work. Use the
 existing binding/status methods and ordinary authorization before explicit retry.
 
 Session access batches select 1..256 unique identities in caller order from one
@@ -680,6 +681,6 @@ The saved child binds its preset and permission ceiling at creation.
 
 ## Store schema version
 
-`AGENT_STORE_SCHEMA_VERSION` is `73`, matching the 5-table (`18`-column)
+`AGENT_STORE_SCHEMA_VERSION` is `74`, matching the 5-table (`18`-column)
 compact SQLite catalog layout owned by `rsi-agent-store-sqlite`. Earlier
 schemas are refused during read-only preflight without automatic migration.

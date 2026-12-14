@@ -269,19 +269,85 @@ async fn cached_integrity_never_exposes_retiring_secondary_rows() {
     unavailable!(store.list_program_history(id, 100, None, 10));
 }
 
+#[tokio::test]
+async fn record_pages_isolate_families_and_parent_reservations() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let parent = SessionId::new("parent").unwrap();
+    {
+        let mut slot = store.test_catalog().writer.lock().unwrap();
+        let connection = slot.as_mut().unwrap();
+        connection
+            .execute_batch(
+                r#"INSERT INTO store_records VALUES
+                ('ap:other', 'raw-run-id'),
+                ('po:done', '{"c":9}'),
+                ('cd:done', '{"st":"deleted"}'),
+                ('aa:a', '{"p":"parent","ph":"waiting","rb":1}'),
+                ('aa:b', '{"p":"parent","ph":"running"}'),
+                ('aa:c', '{"p":"other","ph":"running","rb":1}'),
+                ('an:z', '{"p":"parent","t":"task","path":[1]}'),
+                ('pm:p'||char(1)||'notice', '{"src":"program"}'),
+                ('pm:q'||char(1)||'user', '{"src":"user"}')"#,
+            )
+            .unwrap();
+        assert_eq!(
+            append::mailbox_slots(connection, &parent, false).unwrap(),
+            1
+        );
+        offline_maintenance::require_settled(connection).unwrap();
+        connection
+            .execute_batch(
+                r#"INSERT INTO store_records VALUES
+            ('po:purge', '{"c":0}'), ('cd:collect', '{"st":"deleting"}')"#,
+            )
+            .unwrap();
+        assert!(matches!(
+            offline_maintenance::require_settled(connection),
+            Err(StoreError::Unsupported(_))
+        ));
+    }
+    let children = store.list_agent_children(&parent, None, 4).await.unwrap();
+    assert_eq!(children.children.len(), 1);
+    assert_eq!(children.children[0].session_id.as_str(), "z");
+    let waiting = store.list_waiting_activations(None, 4).await.unwrap();
+    assert_eq!(waiting.sessions, [SessionId::new("a").unwrap()]);
+    let page = store.list_program_notices(None, 4).await.unwrap();
+    assert_eq!(page.notices.len(), 1);
+    assert_eq!(page.notices[0].message_id.as_str(), "notice");
+    assert!(
+        store
+            .list_program_notices(page.notices.first(), 4)
+            .await
+            .unwrap()
+            .notices
+            .is_empty()
+    );
+    assert_eq!(store.pending_purges(None, 4).await.unwrap(), ["purge"]);
+    assert_eq!(
+        store.pending_cas_collections(None, 4).await.unwrap(),
+        ["collect"]
+    );
+}
+
 #[test]
-fn pending_recovery_uses_partial_indexes() {
+fn pending_recovery_seeks_each_family_in_one_sparse_index() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let mut slot = store.test_catalog().writer.lock().unwrap();
     let connection = slot.as_mut().unwrap();
-    for (prefix, predicate, index) in [
-        ("po:", "json_extract(payload, '$.c') = 0", "purge_operations_pending"),
-        ("cd:", "json_extract(payload, '$.st') = 'deleting'", "cas_deletions_pending"),
-    ] {
-        let plan = connection.prepare(&format!("EXPLAIN QUERY PLAN SELECT record_key FROM store_records WHERE substr(record_key, 1, 3) = '{prefix}' AND {predicate} AND record_key > ?1 ORDER BY record_key LIMIT 256")).unwrap()
-            .query_map([prefix], |row| row.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap().join("\n");
-        assert!(plan.contains(index), "{plan}");
+    let sql = catalog_records::PENDING_KEYS_SQL;
+    let mut plan = connection
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap();
+    for (prefix, end) in [("po:", "po;"), ("cd:", "cd;")] {
+        let detail = plan
+            .query_row(params![prefix, "", end, 256], |row| row.get::<_, String>(3))
+            .unwrap();
+        assert!(
+            detail.contains("INDEX pending_records (record_key>? AND record_key<?)"),
+            "{detail}"
+        );
     }
 }
 
