@@ -50,7 +50,10 @@ load a comparison. Repeatable tabs support close and middle-click actions.
 At 560 pixels of available panel width the split action opens Diff Review
 beside the current view, or Files beside Diff Review. The action to close
 an existing split stays available as the panel narrows. Opening or closing
-the secondary pane keeps the primary view mounted.
+the secondary pane keeps the primary view mounted. Resizing to a phone
+viewport keeps an open Tasks view and expanded job output visible. The
+running job shortcut, job heading, Stop and finished group disclosure have
+44 pixel touch targets.
 Choosing the current secondary tab as primary ends the split. The split
 separator exposes the primary share as a percentage. Left and Right adjust
 it by five percentage points, Home and End select its limits. Dragging a

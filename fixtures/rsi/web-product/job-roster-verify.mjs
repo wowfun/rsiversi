@@ -14,7 +14,7 @@ let service, browser, page;
 try {
   service = await startService({binary:paired.binary, assets:paired.assets, report, localWeb:owner});
   browser = await chromium.launch(launchBrowserOptions());
-  page = await browser.newPage({ignoreHTTPSErrors:true, locale:'en', viewport:{width:1440,height:900}});
+  page = await browser.newPage({ignoreHTTPSErrors:true, locale:'en', hasTouch:owner, viewport:{width:1440,height:900}});
   if (owner) await connectWithLocalLaunch(page, service.launchUrl);
   else await connectWithDeviceReceipt(page, service.origin, service.register('background job verification'));
   await registerWorkspace(page, service.workspace);
@@ -37,11 +37,22 @@ try {
   await jobs.locator('pre').filter({hasText:'job-ready'}).waitFor();
   await page.screenshot({path:join(report,'running.png')});
   const stop = jobs.getByRole('button', {name:/^Stop /});
+  const sizes = [];
+  const checkTouch = async control => {
+    const {width,height} = await control.boundingBox();
+    sizes.push([width,height]);
+    assert(width >= 44 && height >= 44, `${control} touch target ${width} x ${height}`);
+  };
   if (owner) {
     await page.setViewportSize({width:390,height:844});
+    await jobs.locator('pre').filter({hasText:'job-ready'}).waitFor();
+    await page.locator('[data-action="close-inspector"]').tap();
     await jobs.waitFor({state:'hidden'});
-    await badge.click();
+    await checkTouch(badge);
+    await badge.tap();
     await jobs.getByText('Running', {exact:true}).waitFor();
+    await checkTouch(heading);
+    await checkTouch(stop);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await stop.focus();
     await page.screenshot({path:join(report,'stop-compact.png')});
@@ -53,6 +64,7 @@ try {
   await badge.waitFor({state:'hidden'});
   const summary = jobs.locator('summary');
   await summary.filter({hasText:'Finished (1)'}).waitFor();
+  if (owner) await checkTouch(summary);
   if (!await jobs.locator('details').evaluate(el => el.open)) await summary.click();
   const outcome = owner ? 'Cancelled' : 'Completed';
   await jobs.getByText(outcome, {exact:true}).waitFor();
@@ -63,7 +75,7 @@ try {
   await writeFile(join(report,'result.json'), JSON.stringify({
     browser:browser.version(), platform:process.platform, provider_requests:service.provider.requests.length,
     host_owner:owner, running:true, outcome, header_cleared:true,
-    running_output:'job-ready', retained_output:retained, binary_sha256:await paired.sha256(),
+    running_output:'job-ready', retained_output:retained, touch_targets:sizes, binary_sha256:await paired.sha256(),
   },null,2));
 } catch (error) {
   if (page) {

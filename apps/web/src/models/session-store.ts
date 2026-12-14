@@ -83,7 +83,6 @@ export interface SessionSummaryItem {
   sessionId: string;
   title: string | null;
   draftKind?: DraftKind;
-  blank?: boolean;
   cwd: string;
   workspaceCoordinates?: WorkspaceCoordinates;
   workspaceId?: string;
@@ -110,7 +109,7 @@ export function sortSessionsForFlatList(
   const ordinary: SessionSummaryItem[] = [];
   for (const item of sessions) {
     if (item.archived) continue;
-    if (item.sessionId === activeSessionId && (item.blank || item.draftKind)) {
+    if (item.sessionId === activeSessionId && item.draftKind) {
       activeBlanks.push(item);
     } else if (item.pinned) {
       pinned.push(item);
@@ -962,6 +961,7 @@ export class WorkbenchController {
   #stopObservation?: () => void;
   #stopSurfaces?: () => void;
   #durableTurnRunning = false;
+  #observedFactSeq = 0;
   #terminals: ActiveTerminalBinding[] = [];
   #activeTerminalKey: string | null = null;
   #firstTerminal: Promise<boolean> | null = null;
@@ -1482,14 +1482,14 @@ export class WorkbenchController {
       } else {
         for (const item of [...this.#localDrafts.values()].reverse()) rows.set(item.sessionId, item);
       }
+      const published = this.#observedFactSeq ? this.store.getSnapshot().activeSessionId : null;
       for (const entry of entries) {
         if (this.#localDrafts.delete(entry.session)) rows.delete(entry.session);
         const parsedActivity = entry.last_activity_ms ? Number(entry.last_activity_ms) : 0;
         rows.set(entry.session, {
           sessionId: entry.session,
           title: entry.metadata.title,
-          draftKind: entry.blank ? "shared" : undefined,
-          blank: entry.blank === true,
+          draftKind: entry.blank && entry.session !== published ? "shared" : undefined,
           cwd: entry.working_directory ?? entry.path,
           workspaceCoordinates: {location:entry.location, path:entry.path},
           workspaceId: entry.workspace ?? undefined,
@@ -1545,7 +1545,7 @@ export class WorkbenchController {
     const index = state.sessions.findIndex(row => row.sessionId === session);
     if (index < 0) return false;
     const row = state.sessions[index]!;
-    if (row.draftKind || row.blank || !row.title) return false;
+    if (row.draftKind || !row.title) return false;
     const updated = { ...row, lastActivityMs: Date.now() };
     const sessions = index === 0
       ? state.sessions.with(0, updated)
@@ -1797,10 +1797,21 @@ export class WorkbenchController {
     pending.run();
   }
 
+  #publishedLabels(active: ConversationLabel | undefined) {
+    if (!active?.draftKind) return;
+    const {sessionId} = active;
+    this.#localDrafts.delete(sessionId);
+    const {sessions} = this.store.getSnapshot();
+    const index = sessions.findIndex(row => row.sessionId === sessionId);
+    return {
+      activeSummary: {...active, draftKind:undefined},
+      sessions: index < 0 ? sessions : sessions.with(index, {...sessions[index]!, draftKind:undefined}),
+    };
+  }
+
   async #attachSession(selection: string | ConversationLabel): Promise<void> {
     const sessionId = typeof selection === "string" ? selection : selection.sessionId;
     const seq = ++this.#selectionSeq;
-    this.#durableTurnRunning = false;
     this.#disposeSessionStreams();
     const attachAbort = new AbortController();
     this.#attachAbort = attachAbort;
@@ -1830,7 +1841,10 @@ export class WorkbenchController {
       read = this.#readHistoryPage(sessionId, null, !coordinates, attachAbort.signal);
     }
 
-    const history = (page: HistoryPageSnapshot) => {
+    const selectedLabel = typeof selection === "string"
+      ? item ?? (sameSession ? snap.activeSummary : undefined)
+      : selection;
+    const history = (page: HistoryPageSnapshot, label: ConversationLabel | undefined) => {
       const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
       this.#includePageUsage(page);
       for (const id of page.settledEffects) reconciler.markDurableSettled(id);
@@ -1850,7 +1864,9 @@ export class WorkbenchController {
         running ||= this.store.getSnapshot().activeSessionRunning;
       }
       this.#durableTurnRunning = running;
+      this.#observedFactSeq = page.durableSeq;
       return {
+        ...(page.durableSeq ? this.#publishedLabels(label) : undefined),
         historyLoaded: true, entries, queue: page.queue,
         earlierHistoryBefore: page.before ?? (page.hasInherited ? {interval:0, before:null} : null),
         activeSessionRunning: running, lastTerminalTurn: page.lastTerminalTurn,
@@ -1858,14 +1874,12 @@ export class WorkbenchController {
     };
 
     const workspace = sessionWorkspace(snap, item, ready?.coordinates ?? coordinates);
-    const loaded = ready && history(ready);
+    const loaded = ready && history(ready, selectedLabel);
     this.store.setState(s => ({
       ...s,
       ...workspace,
       activeSessionId: sessionId,
-      activeSummary: typeof selection === "string"
-        ? item ?? (sameSession ? s.activeSummary : undefined)
-        : selection,
+      activeSummary: selectedLabel,
       draft,
       lastError: draft.error,
       ...(loaded ?? {
@@ -1893,8 +1907,8 @@ export class WorkbenchController {
       try {
         page = await read;
         if (seq !== this.#selectionSeq) return;
-        const contents = history(page);
         const current = this.store.getSnapshot();
+        const contents = history(page, current.activeSummary);
         const resolved = page.coordinates && sessionWorkspace(
           current, current.sessions.find(row => row.sessionId === sessionId), page.coordinates,
         );
@@ -1938,7 +1952,6 @@ export class WorkbenchController {
             onEnd: resumeWithLists,
           },
         );
-        let observedFactSeq = durableSeq;
         let pendingLiveFlush = false;
         const flushLiveEntries = () => {
           pendingLiveFlush = false;
@@ -1973,7 +1986,7 @@ export class WorkbenchController {
             onItem: wrapper => {
               if (seq !== this.#selectionSeq || wrapper.body.purpose !== "conversation") return;
               const snapshot = liveDecoder.push(wrapper.body);
-              if (snapshot && reconciler.applyLiveSnapshot(snapshot, observedFactSeq)) {
+              if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.#observedFactSeq)) {
                 scheduleLiveFlush();
               }
             },
@@ -2005,8 +2018,9 @@ export class WorkbenchController {
                 if (queue !== state.queue) this.store.setState(s => ({...s, queue}));
               } else if (obs?.kind === "fact" && obs.fact && typeof obs.fact === "object") {
                 const fact = obs.fact as Record<string, unknown>;
-                if (typeof fact.seq !== "number" || fact.seq <= observedFactSeq) return;
-                observedFactSeq = fact.seq;
+                if (typeof fact.seq !== "number" || fact.seq <= this.#observedFactSeq) return;
+                const published = this.#observedFactSeq ? undefined : this.#publishedLabels(this.store.getSnapshot().activeSummary);
+                this.#observedFactSeq = fact.seq;
                 const signals = projectConversationFact(fact, this.#turnUsage, this.#toolIntentsByEffect);
                 if (readInteractionLists && (signals.kind === "tool_intent" || signals.kind === "tool_started" ||
                     signals.kind === "tool_result" || signals.kind === "tool_rejected" || signals.sawTurnTerminal)) {
@@ -2014,7 +2028,7 @@ export class WorkbenchController {
                 }
                 const { entry } = signals;
                 const retired = signals.settledEffect !== undefined && reconciler.markDurableSettled(signals.settledEffect);
-                if (entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
+                if (published || entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
                   if (retired || signals.sawTurnTerminal) {
                     cancelQueuedLiveFrame();
                   }
@@ -2036,7 +2050,7 @@ export class WorkbenchController {
                       }
                     }
                     return {
-                      ...s, liveEntries, entries,
+                      ...s, ...published, liveEntries, entries,
                       lastTerminalTurn: signals.sawTurnTerminal ? signals.turnId : s.lastTerminalTurn,
                       activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
                     };
@@ -3917,6 +3931,8 @@ export class WorkbenchController {
   }
 
   #disposeSessionStreams(): void {
+    this.#durableTurnRunning = false;
+    this.#observedFactSeq = 0;
     this.#toolIntentsByEffect.clear();
     this.#turnUsage.clear();
     this.#rootSession = false;

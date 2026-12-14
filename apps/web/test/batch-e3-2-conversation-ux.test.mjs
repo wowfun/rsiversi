@@ -1413,7 +1413,7 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
   const sample = [
     { sessionId: "s_ord_old", title: "Old", cwd: "/w", lastActivityMs: 1000, attention: false },
     { sessionId: "s_pin_b", title: "Pin B", cwd: "/w", lastActivityMs: 5000, pinned: true, attention: false },
-    { sessionId: "s_blank", title: null, draftKind: "local", blank: true, cwd: "/w", lastActivityMs: 500, attention: false },
+    { sessionId: "s_blank", title: null, draftKind: "local", cwd: "/w", lastActivityMs: 500, attention: false },
     { sessionId: "s_arch", title: "Archived", cwd: "/w", lastActivityMs: 9999, archived: true, attention: false },
     { sessionId: "s_pin_a", title: "Pin A", cwd: "/w", lastActivityMs: 5000, pinned: true, attention: false },
     { sessionId: "s_ord_new", title: "New", cwd: "/w", lastActivityMs: 8000, attention: false },
@@ -1553,7 +1553,7 @@ test("session suggestions stop after the first six eligible matches, following f
   const input = doc.createElement("textarea");
   const list = doc.createElement("div");
   const sessions = [
-    { sessionId: "active" }, { archived: true }, { blank: true }, { draftKind: "shared" },
+    { sessionId: "active" }, { archived: true }, { draftKind: "local" }, { draftKind: "shared" },
     { title: "other" }, ...Array.from({ length: 6 }, (_, i) => ({ title: "Item " + i })),
   ].map((item, i) => ({ sessionId: "s" + i, title: "Item", cwd: "/w", ...item }));
   sessions.push({ get title() { assert.fail("scanned beyond the last visible match"); } });

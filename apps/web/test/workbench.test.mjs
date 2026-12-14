@@ -1952,6 +1952,51 @@ test("selecting the attached conversation keeps its live streams and unsent mode
   assert.equal(histories,4);
 });
 
+test("the first Fact retires the draft before settlement, even if a blank navigation reply arrives later", async t => {
+  let publish;
+  let queries = 0;
+  const pending = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {},
+    subscribe(path, request, handlers) {
+      if (path.includes("/session/observe/")) publish = handlers.onItem;
+      return () => {};
+    },
+    async call(path, req) {
+      if (path.includes("/session/conversation-history/")) return {target:req.target,body:{
+        durable_control_seq:2, durable_seq:req.target === "started" ? 1 : 0, entries:[], running:false,
+      }};
+      if (path.includes("/navigation/query/")) {
+        queries++;
+        return pending.promise;
+      }
+      return {entries:[]};
+    },
+  });
+  t.after(() => controller.dispose());
+  const sessions = ["first","started","next"].map(sessionId => ({sessionId, draftKind:"shared", title:null, cwd:"/w"}));
+  controller.store.setState(s => ({...s,sessions}));
+  const current = () => controller.store.getSnapshot();
+  function check(id, expected) {
+    assert.equal(current().activeSummary.draftKind, expected);
+    assert.equal(current().sessions.find(s => s.sessionId === id).draftKind, expected);
+  }
+  await controller.selectSession("first");
+  check("first", "shared");
+  const late = controller.refreshRecentSessions();
+  publish({body:{kind:"fact",fact:{seq:1,body:{type:"turn_accepted",turn_id:"first-turn"}}}});
+  assert.equal(current().activeSessionRunning, true);
+  check("first", undefined);
+  pending.resolve({entries:sessions.map(row => ({session:row.sessionId, path:row.cwd, metadata:{title:null}, blank:true}))});
+  await late;
+  check("first", undefined);
+  await controller.selectSession("started");
+  check("started", undefined);
+  await controller.selectSession("next");
+  check("next", "shared");
+  assert.equal(queries, 1);
+});
+
 test("human claims in one turn resolve only their own optimistic message", async () => {
   let publish;
   const controller = new WorkbenchController({

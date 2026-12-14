@@ -500,7 +500,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         const lowerQuery = detected.query.toLowerCase();
         const { sessions, activeSessionId } = options.getSessionDirectory();
         for (const item of sessions) {
-          if (item.sessionId === activeSessionId || item.archived || item.blank || item.draftKind) continue;
+          if (item.sessionId === activeSessionId || item.archived || item.draftKind) continue;
           if (references.some(ref => ref.sourceSessionId === item.sessionId)) continue;
           if (lowerQuery && !item.title?.toLowerCase().includes(lowerQuery)) continue;
           activeOptions.push({kind: "session", sessionId: item.sessionId, title: item.title ?? item.sessionId, cwd: item.cwd});

@@ -218,8 +218,12 @@ Base64 decoder at their binary input boundary.
 
 The composer's session-scoped Plan outlet shows the active Session's projected
 mode. The Host owner can leave Plan mode at the displayed revision. Drafts
-observe projections alone. After publication the same stream carries the job
-roster. A changed or disconnected Session releases its observations.
+observe projections alone. The first durable Fact, from a history read or
+a live update, ends the draft in both the header and the sidebar. A pending
+submission alone does not. Older blank rows from Navigation cannot override
+the selected Session's Fact cursor. The projection stream then carries the job
+roster without waiting for Turn completion. A changed or disconnected Session
+releases its observations.
 
 The session input dock shows the objective and phase of an unfinished Goal.
 The projected Goal and its command revision come from the active Session.
