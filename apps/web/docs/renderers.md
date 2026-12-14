@@ -51,9 +51,11 @@ alongside `Store<S>`:
 and enforce the complete client composition contract:
 - The catalog declares the supported slots, their scope and inline placement, and
   reusable component factories. The Session panel's keyed activity-item outlets
-  use the activity identity as their key. Status renders inline, details belongs
-  to the item's description, and content belongs to an expanded item. All three
-  receive the item identity and share the active Session's contribution lifetime.
+  use the activity identity as their key. Status and actions render inline.
+  Both receive the item identity and current status. Actions also receive
+  `dismissOverlay` for closing a floating panel after navigation. Details
+  and content receive the item identity during expansion. All four share
+  the active Session's contribution lifetime.
 - **Five slot kinds**:
   - `single`: mounts the highest-priority (`order`, `pluginId`, `id`,
     `pluginGenerationId`) contribution; if `render()` throws, isolates the fault

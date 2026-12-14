@@ -372,7 +372,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     const agents = lastData.details?.subagents;
     if (activeTurns || agents?.byParent.size) {
       if (!activity) {
-        activity = createSessionActivity(doc, options.activitySlots ?? {}, options.onSelectSubagent, options.onInspectSubagent);
+        activity = createSessionActivity(doc, options.activitySlots ?? {}, options.onSelectSubagent, dismissOverlay, options.onInspectSubagent);
         panel.insertBefore(activity.element, environment.nextSibling);
       }
       activity.update(lastData.sessionId, activeTurns, agents);
@@ -540,6 +540,10 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   toggleButton.addEventListener("click", toggle);
   contextMeterPill.addEventListener("click", toggleDetails);
 
+  function dismissOverlay() {
+    if (layoutMode === "overlay") setOpen(false);
+  }
+
   function onPointerDown(event: PointerEvent) {
     const target = event.target as Element;
     if (panel.contains(target) || toggleButton.contains(target) || contextMeterPill.contains(target) ||
@@ -551,9 +555,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     toggleButton,
     panel,
     contextMeterPill,
-    dismissOverlay() {
-      if (layoutMode === "overlay") setOpen(false);
-    },
+    dismissOverlay,
     refreshTools,
     getLayoutMode: () => layoutMode,
     setFoldMode,

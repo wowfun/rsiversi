@@ -973,11 +973,12 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   const handles = {};
   const rendered = [];
   const disposed = [];
-  for (const kind of ["status", "details", "content"]) {
+  for (const kind of ["status", "actions", "details", "content"]) {
     const slot = `conversation.session.panel.activity.item.${kind}`;
     handles[slot] = slots.declareSlot(slot);
     slots.register({ id: kind, slot, key: "subagents", order: 1, pluginId: "activity", render(host, ctx) {
       rendered.push([kind, ctx.props.itemId, ctx.props.status]);
+      if (kind === "actions") assert.equal(typeof ctx.props.dismissOverlay, "function");
       host.textContent = kind;
       return () => disposed.push(kind);
     } });
@@ -995,12 +996,12 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   const button = row.querySelector("button");
   const detail = row.querySelector("details");
   assert.equal(button.textContent, "Review");
-  assert.deepEqual(rendered, [["status", "child", "running"]]);
+  assert.deepEqual(rendered, [["status", "child", "running"], ["actions", "child", "running"]]);
   button.click();
   assert.deepEqual(opened, ["child"]);
   detail.open = true;
   detail.dispatchEvent({type: "toggle"});
-  assert.deepEqual(rendered.slice(1), [["details", "child", undefined], ["content", "child", undefined]]);
+  assert.deepEqual(rendered.slice(2), [["details", "child", undefined], ["content", "child", undefined]]);
   panel.resize(1550, 700);
   panel.update(view);
   assert.equal(panel.panel.querySelector("li"), row);
@@ -1009,11 +1010,16 @@ test("Session activity keeps keyed rows and releases expanded outlets on close a
   detail.open = false;
   detail.dispatchEvent({type: "toggle"});
   assert.deepEqual(disposed, ["details", "content"]);
+  panel.update({...view, details: {subagents: {byParent: new Map([["parent", [
+    {sessionId: "child", taskName: "Review", status: "waiting"},
+  ]]]), activeCount: 1}}});
+  assert.deepEqual(rendered.slice(4), [["status", "child", "waiting"], ["actions", "child", "waiting"]]);
+  assert.equal(panel.panel.querySelector("li"), row);
   panel.update({...view, sessionId: "other", details: undefined});
   assert.equal(panel.panel.querySelector("li"), null);
   button.click();
   assert.deepEqual(opened, ["child"]);
-  assert.deepEqual(disposed, ["details", "content", "status"]);
+  assert.deepEqual(disposed, ["details", "content", "status", "actions", "status", "actions"]);
   panel.dispose();
   Object.values(handles).forEach(handle => handle.dispose());
 });

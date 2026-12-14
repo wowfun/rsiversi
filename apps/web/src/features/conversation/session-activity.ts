@@ -1,9 +1,10 @@
 import { localeStore, t } from "../../kernel/i18n.ts";
+import { icon } from "../../primitives/icon.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 
 import type { Subagent, SubagentCatalog } from "../../models/session-observations.ts";
 
-type ActivitySlot = `conversation.session.panel.activity.item.${"status" | "details" | "content"}`;
+type ActivitySlot = `conversation.session.panel.activity.item.${"status" | "actions" | "details" | "content"}`;
 export type ActivitySlots = Readonly<Partial<Record<ActivitySlot, SlotAuthorityHandle>>>;
 
 interface ActivityLevel {
@@ -13,7 +14,7 @@ interface ActivityLevel {
 
 function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select: (id: string) => void,
   mountLevel: (host: HTMLElement, parent: string) => ActivityLevel,
-  inspect?: (id: string, label: string) => void) {
+  dismissOverlay: () => void, inspect?: (id: string, label: string) => void) {
   const element = doc.createElement("li");
   const open = doc.createElement("button");
   open.type = "button";
@@ -24,21 +25,29 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
   const id = doc.createElement("code");
   id.textContent = item.sessionId;
   disclosure.append(summary, id);
-  let beside: HTMLButtonElement | undefined;
-  if (inspect) {
-    beside = doc.createElement("button");
+  const actions = doc.createElement("span");
+  const beside = inspect && doc.createElement("button");
+  if (beside) {
     beside.type = "button";
-    beside.className = "rsi-btn-ghost";
-    beside.onclick = () => inspect(item.sessionId, open.textContent || item.sessionId);
-    disclosure.append(beside);
+    beside.className = "rsi-btn-ghost rsi-open-subagent";
+    beside.append(icon(doc, "chevron-down"));
+    beside.onclick = () => {
+      if (beside.parentNode !== actions) return;
+      inspect(item.sessionId, open.textContent || item.sessionId);
+      dismissOverlay();
+    };
   }
-  element.append(open, status, disclosure);
+  element.append(open, status, actions, disclosure);
   const props = { itemId: item.sessionId };
   const fallback = doc.createTextNode("");
   const statusSlot = slots["conversation.session.panel.activity.item.status"]?.mountOutlet(status, {
     entryKey: "subagents", props: { ...props, status: item.status }, fallback,
   });
   if (!statusSlot) status.append(fallback);
+  const actionsSlot = slots["conversation.session.panel.activity.item.actions"]?.mountOutlet(actions, {
+    entryKey: "subagents", props: { ...props, status: item.status, dismissOverlay }, fallback: beside,
+  });
+  if (!actionsSlot && beside) actions.append(beside);
   let previousStatus = item.status;
   const expanded: SlotOutletController[] = [];
   const clearExpanded = () => {
@@ -80,7 +89,10 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
       }
     }
   };
-  const activate = () => select(item.sessionId);
+  const activate = () => {
+    select(item.sessionId);
+    dismissOverlay();
+  };
   open.addEventListener("click", activate);
   disclosure.addEventListener("toggle", toggle);
   return {
@@ -88,7 +100,10 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
     update(next: Subagent, children: number) {
       childCount = children;
       open.textContent = next.taskName || next.sessionId;
-      if (beside) beside.textContent = t("childChat.openBeside");
+      if (beside) {
+        beside.title = t("childChat.openBeside");
+        beside.setAttribute("aria-label", t("sessionPanel.inspectSubagent", { name: open.textContent }));
+      }
       open.title = t("sessionPanel.openSubagent", { name: open.textContent });
       summary.textContent = children ? t("sessionPanel.branch", {count: children}) : t("sessionPanel.itemDetails");
       const label = t("sessionPanel.subagentDetails", { name: open.textContent });
@@ -97,6 +112,7 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
       if (previousStatus !== next.status) {
         previousStatus = next.status;
         statusSlot?.update({ props: { ...props, status: next.status } });
+        actionsSlot?.update({ props: { ...props, status: next.status, dismissOverlay } });
       }
       syncBranch();
     },
@@ -107,13 +123,14 @@ function subagentRow(doc: Document, slots: ActivitySlots, item: Subagent, select
       disclosure.removeEventListener("toggle", toggle);
       clearExpanded();
       statusSlot?.dispose();
+      actionsSlot?.dispose();
       element.remove();
     },
   };
 }
 
 export function createSessionActivity(doc: Document, slots: ActivitySlots, select: (id: string) => void,
-  inspect?: (id: string, label: string) => void) {
+  dismissOverlay: () => void, inspect?: (id: string, label: string) => void) {
   const element = doc.createElement("section");
   element.className = "rsi-session-panel-section";
   element.dataset.panelSection = "activity";
@@ -135,7 +152,7 @@ export function createSessionActivity(doc: Document, slots: ActivitySlots, selec
         const previous = rows;
         rows = new Map();
         catalog?.byParent.get(parent)?.forEach((agent, index) => {
-          const row = previous.get(agent.sessionId) ?? subagentRow(doc, slots, agent, select, mountLevel, inspect);
+          const row = previous.get(agent.sessionId) ?? subagentRow(doc, slots, agent, select, mountLevel, dismissOverlay, inspect);
           previous.delete(agent.sessionId);
           rows.set(agent.sessionId, row);
           row.update(agent, catalog?.byParent.get(agent.sessionId)?.length ?? 0);

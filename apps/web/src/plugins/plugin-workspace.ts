@@ -4,7 +4,7 @@ import { mountPackageMarket } from "./plugin-market.ts";
 import { dismissCredentialEditors } from "./plugin-configuration.ts";
 import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
-import type { SlotRegistry } from "../kernel/slots.ts";
+import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import { HOST_PLUGIN_PAGE_SIZE, type HostPluginPage } from "../models/setup-store.ts";
@@ -162,7 +162,7 @@ const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
 };
 
 export function mountPluginWorkspace(container: HTMLElement, controller: WorkbenchController,
-    navigation: HTMLButtonElement | null, close: () => void) {
+    navigation: HTMLButtonElement | null, close: () => void, control?: SlotAuthorityHandle) {
   const doc = container.ownerDocument;
   const header = doc.createElement("header");
   const back = doc.createElement("button");
@@ -232,7 +232,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     stopSettings = mountPluginSettings(detail, page, controller.mux, () => {
       showOverview();
       shortcuts.querySelector<HTMLButtonElement>('[data-settings-page="' + page + '"]')?.focus();
-    });
+    }, control);
   }
 
   const entries = pluginPages.map(page => {

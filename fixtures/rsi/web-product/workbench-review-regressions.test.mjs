@@ -1131,6 +1131,21 @@ window.__E2E__ = {
       await disclosure.waitFor();
       await toggle.tap();
       await disclosure.waitFor({state:'hidden'});
+      await touchPage.evaluate(() => { window.__E2E__.childPaneProbe = true; });
+      await toggle.tap();
+      const touchActivity = disclosure.locator('[data-panel-section="activity"]');
+      const touchAside = touchActivity.getByRole("button", {name: locale === "en" ? "Open Review in the side pane" : "在侧栏打开Review"});
+      await touchAside.waitFor();
+      assert.deepEqual(await touchActivity.locator("li button, li summary").evaluateAll(nodes => nodes.map(node => {
+        const {x,y,width,height} = node.getBoundingClientRect();
+        return width >= 44 && height >= 44 && node.contains(document.elementFromPoint(x + width/2, y + height/2));
+      })), [true,true,true]);
+      if (process.env.RSI_WEB_REPORT) await disclosure.screenshot({path:join(process.env.RSI_WEB_REPORT,'subagent-touch-'+locale+'.png')});
+      await touchAside.tap();
+      await disclosure.waitFor({state:'hidden'});
+      await touchPage.locator('#rsi-inspector').getByText('complete',{exact:true}).waitFor();
+      await touchPage.locator('[data-action=close-inspector]').tap();
+      await touchPage.evaluate(() => { window.__E2E__.childPaneProbe = false; });
       await checkTouchDeliveries(touchPage, locale);
       await checkAnswerActions(touchPage, locale, true);
       await checkPlugins(touchPage, locale, true);
@@ -3996,6 +4011,26 @@ async function checkBrandSlots(context, origin, locale) {
     await page.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
     const hero = page.locator('[data-slot="conversation.hero.brand.mark"]');
     assert.equal(await hero.innerText(), 'N');
+    const headline = page.locator('[data-slot="conversation.hero.headline"]');
+    const plain = locale === "en" ? "New conversation" : "新对话";
+    assert.equal(await headline.innerText(), plain);
+    await page.evaluate(name => {
+      window.__E2E__.app.slots.forGeneration("greeting@1","greeting").register({
+        id:"title", slot:"conversation.hero.headline", order:0, render(host,ctx) {
+          window.__headlineCtx = ctx;
+          const inner = document.createElement("span");
+          host.append(name + " · ", inner);
+          ctx.renderChildren(inner);
+        },
+      });
+    },name);
+    assert.equal(await headline.innerText(), name+" · "+plain);
+    assert.equal(await headline.locator("small").count(), 0);
+    assert.equal(await headline.locator("..").locator("small").innerText(),locale === "en" ? "Preview":"预览版");
+    assert.equal(await page.evaluate(() => window.__headlineCtx.sessionId),null);
+    await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("greeting@1"));
+    assert.equal(await page.evaluate(() => window.__headlineCtx.isActionValid()),false);
+    assert.equal(await headline.innerText(),plain);
     assert(await wideLauncher.evaluate(el => el.isConnected));
     assert(await wideFooterButton.evaluate(el => el.isConnected));
     assert(await page.evaluate(() => window.__brandMounts.get('sidebar.brand.mark').isActionValid()));
@@ -4906,7 +4941,40 @@ async function checkToolResults(page, locale) {
     await branch.locator(':scope > summary').press('Space');
     await nestedRow.waitFor({state:'detached'});
     assert.equal(await rpcCount(), callsBeforeBranch);
-    await panelToggle.click();
+    const beside = activity.getByRole("button", {name: zh ? "在侧栏打开Review" : "Open Review in the side pane", exact:true});
+    await activity.getByRole("button", {name:"Review", exact:true}).press("Tab");
+    assert(await beside.evaluate(el => el === document.activeElement));
+    const fallback = await beside.elementHandle();
+    await page.evaluate(() => {
+      const slots = window.__E2E__.app.slots;
+      slots.forGeneration("activity@1", "activity").register({
+        id: "inspect", slot: "conversation.session.panel.activity.item.actions", order: 0,
+        key: "subagents", render(host,ctx) {
+          const button = document.createElement("button");
+          button.textContent = ctx.props.itemId;
+          host.append(button);
+          window.__activityAction = ctx;
+        },
+      });
+    });
+    assert.equal(await beside.count(), 0);
+    await fallback.evaluate(el => el.click());
+    assert.deepEqual(await page.evaluate(() => {
+      const ctx = window.__activityAction;
+      return [ctx.sessionId, ctx.props.itemId, ctx.props.status, typeof ctx.props.dismissOverlay];
+    }), ["sess_a", "sess_child_1", "idle", "function"]);
+    await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("activity@1"));
+    assert.equal(await page.evaluate(() => window.__activityAction.isActionValid()), false);
+    assert.equal(await rpcCount(), callsBeforeBranch);
+    const beforeAside = await childReads();
+    await beside.press("Enter");
+    await childPane.getByText("complete", {exact:true}).waitFor();
+    assert.equal(await childReads(), beforeAside + 1);
+    assert.equal(await panelToggle.getAttribute("aria-expanded"), "false");
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId),"sess_a");
+    await closePane.click();
+    await fallback.evaluate(el => el.click());
+    assert.equal(await childReads(), beforeAside + 1);
     await page.evaluate(() => { window.__E2E__.childPaneProbe = false; });
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
@@ -6066,6 +6134,31 @@ async function checkPlugins(page, locale, compact) {
       await mkdir(process.env.RSI_WEB_REPORT, {recursive:true});
       await page.screenshot({ path: join(process.env.RSI_WEB_REPORT, `plugins-${locale}-${compact ? "touch" : "desktop"}.png`) });
     }
+    await page.evaluate(() => {
+      window.__E2E__.app.slots.forGeneration("settings@1","monitor").register({
+        id:"status",slot:"plugins.item.control",key:"diagnostics",order:0,
+        render(host,ctx) {
+          window.__detailCtx = ctx;
+          const button = document.createElement("button");
+          button.textContent = "Monitor";
+          host.append(button);
+        },
+      });
+    });
+    const openDiagnostics = main.locator('[data-settings-page="diagnostics"]');
+    await openDiagnostics.press("Enter");
+    const control = main.getByRole("button", {name:"Monitor"});
+    await control.waitFor();
+    assert.equal(await page.evaluate(() => window.__detailCtx.sessionId),null);
+    assert(await main.locator(".rsi-plugin-detail h2").evaluate(el => document.activeElement === el));
+    await page.keyboard.press("Tab");
+    assert(await control.evaluate(el => el === document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await main.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      "plugin-item-"+locale+(compact ? "-touch":"-desktop")+".png")});
+    await main.getByRole("button",{name:locale === "en" ? "Back to Installed":"返回已安装"}).click();
+    assert.equal(await page.evaluate(() => window.__detailCtx.isActionValid()),false);
+    assert(await openDiagnostics.evaluate(el => el === document.activeElement));
+    await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("settings@1"));
     const inventory = main.locator('summary').filter({hasText:locale === 'en' ? 'Host plugin status' : '宿主插件运行状态'});
     await inventory.press('Enter');
     await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();

@@ -8,7 +8,10 @@ expand button. The blank conversation displays `conversation.hero.brand.mark`.
 These single-occupant slots belong to the workbench root. Their renderers receive
 no Session ID. The sidebar and hero request marks at 24 and 34 CSS pixels
 respectively. An empty slot uses the RSIversi logo or name. Hiding an outlet
-releases its mounted contributor.
+releases its mounted contributor. On the standalone new conversation page,
+inline root layers in `conversation.hero.headline` wrap the localized default
+heading. The preview badge remains outside those layers. A selected Session
+with no messages uses the plain heading.
 
 The owned workbench uses a nine-layer `--rsi-*` semantic style architecture:
 base reset and window-drag guards, three-weight Montserrat (`300`, `400`, `500`)
@@ -1237,8 +1240,10 @@ lasts until the service restarts. Removal identifies the exact installed
 generation and asks for confirmation. Changes affect future launches.
 After a lost response the user can refresh the selection without replay.
 Installed opens individual settings for Shell, Agent Loop, Subagent,
-Web Search, MCP and local diagnostics. Numeric controls use their owners'
-ranges. Settings saves apply only edited fields under their original
+Web Search, MCP and local diagnostics. An Installed detail page offers
+`plugins.item.control` beside its title, keyed by the page ID. It releases
+the root control on return to the list or when the detail page closes.
+Numeric controls use their owners' ranges. Settings saves apply only edited fields under their original
 registration and revision. A stale draft stays available until reloaded.
 Web Search keeps Exa key management separate from the two retrieval
 permissions. Credential controls read availability on demand, erase the
@@ -1453,8 +1458,12 @@ turns, active activations, waking messages or unfinished programs. The Subagents
 section also lists inactive children, grouped under their immediate parent.
 Opening a branch displays its direct children from the same Session inspection.
 A queued waking message alone shows Waiting. The row's task name opens its
-conversation. Its disclosure shows the Session identity, offers the side pane
-and mounts item details and expanded content while open. Collapsing a branch
+conversation. A separate end button opens it in the right pane without
+changing the parent. An entry in `conversation.session.panel.activity.item.actions`
+keyed by `subagents` replaces this button for the activity. Opening either
+destination dismisses an overlay and leaves a docked panel in place when
+space permits. The disclosure shows the Session identity and mounts item
+details and expanded content while open. Collapsing a branch
 releases its descendant rows. Closing the panel or switching Sessions releases
 all item outlets. With at least `348px` of end gutter and `32px`
 of start clearance the panel follows the [docking preference](persistence.md).

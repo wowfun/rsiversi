@@ -90,7 +90,7 @@ import {
 import { deviceLocale, localeStore, setLocale, t, type LocaleCode } from "../kernel/i18n.ts";
 import { ShortcutRegistry } from "../kernel/shortcuts.ts";
 import type { SandboxFramePool } from "../kernel/plugin-sandbox-host.ts";
-import { SlotRegistry, type RegisteredSlotContribution } from "../kernel/slots.ts";
+import { SlotRegistry, type RegisteredSlotContribution, type SlotOutletController } from "../kernel/slots.ts";
 import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
   WorkbenchController,
@@ -998,9 +998,23 @@ export function mountWorkbenchApp(
   const sidebarMark = singleRootSlot(slots, "sidebar.brand.mark", doc.createElement("span"), logo(24, 24), {size:24});
   const sidebarName = singleRootSlot(slots, "sidebar.brand.name", doc.createElement("strong"), doc.createTextNode(t("app.title")));
   const heroTitle = doc.createElement("span");
+  const headline = doc.createElement("span");
   const headingText = doc.createElement("span");
+  headline.append(headingText);
+  let headlineLayers: SlotOutletController | undefined;
+  function showHome(visible: boolean) {
+    heroMark.show(visible);
+    if (visible) {
+      headlineLayers ??= composition.handles["conversation.hero.headline"]?.mountOutlet(headline, {children: headingText});
+    } else if (headlineLayers) {
+      headlineLayers.dispose();
+      headlineLayers = undefined;
+      headline.append(headingText);
+      headline.hidden = false;
+    }
+  }
   const previewLabel = doc.createElement("small");
-  heroTitle.append(headingText, previewLabel);
+  heroTitle.append(headline, previewLabel);
   emptyHeading.append(heroMark.element, heroTitle);
   const emptyWorkspace = doc.createElement("p");
   const archive = createArchiveAction(shell, controller);
@@ -1070,7 +1084,7 @@ export function mountWorkbenchApp(
     opener.removeAttribute("aria-current");
     panelArea.hidden = true;
     mainArea.hidden = false;
-    heroMark.show(mainArea.classList.contains("rsi-new-conversation"));
+    showHome(mainArea.classList.contains("rsi-new-conversation"));
     workspaceBrowser.updateSelection();
     renderRightDock();
     if (focus) (opener.checkVisibility() ? opener : panels.more.checkVisibility() ? panels.more : promptInput).focus();
@@ -1087,7 +1101,7 @@ export function mountWorkbenchApp(
     activePanel?.dispose();
     activePanel?.opener.removeAttribute("aria-current");
     mainArea.hidden = true;
-    heroMark.show(false);
+    showHome(false);
     panelArea.className = "rsi-pane-main rsi-" + kind;
     panelArea.setAttribute("aria-labelledby", "rsi-" + kind + "-title");
     panelArea.hidden = false;
@@ -1096,7 +1110,7 @@ export function mountWorkbenchApp(
     renderRightDock();
     const close = () => showConversation(true);
     const toggle = windowsMenu ? null : navigationToggle(false);
-    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, toggle, close)
+    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, toggle, close, composition.handles["plugins.item.control"])
       : mountScheduleWorkspace(panelArea, controller, toggle, close, startDraftWith, id => {
         showConversation();
         void controller.selectSession(id);
@@ -2743,7 +2757,7 @@ export function mountWorkbenchApp(
         transcript.scrollTop = transcript.scrollHeight;
       }
     }
-    heroMark.show(empty && !state.activeSessionId && !mainArea.hidden);
+    showHome(empty && !state.activeSessionId && !mainArea.hidden);
     const turns = durableRows.getTurns();
     if (lastDurableTurns !== turns) {
       lastDurableTurns = turns;
@@ -3923,7 +3937,7 @@ export function mountWorkbenchApp(
       bottom.show(false);
       sidebarMark.show(false);
       sidebarName.show(false);
-      heroMark.show(false);
+      showHome(false);
       unmountRightPlugin();
       unsubKey();
       unsubTitlebarDrag?.();
