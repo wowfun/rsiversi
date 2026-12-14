@@ -1,4 +1,4 @@
-use crate::Error;
+use crate::{Error, MAX_CHUNK_BYTES};
 use async_trait::async_trait;
 use rsi_process::ManagedDuplexProcess;
 use std::{fmt, sync::Arc};
@@ -8,14 +8,30 @@ use tokio::sync::Mutex;
 /// Explicit transport with one ordered reader and one serialized writer.
 #[async_trait]
 pub trait Transport: fmt::Debug + Send + Sync + 'static {
-    /// Reads at most 64 KiB; empty means EOF. Cancellation must release the read.
-    async fn read(&self) -> Result<Vec<u8>, Error>;
+    /// Replaces the previous chunk (initially empty) with at most 64 KiB.
+    /// Empty output means EOF. Cancellation must release the read.
+    async fn read(&self, previous: Vec<u8>) -> Result<Vec<u8>, Error>;
     /// Writes the complete bounded frame; partial failure retires this transport.
     async fn write(&self, bytes: &[u8]) -> Result<(), Error>;
     /// Confirms all accepted bytes crossed any buffering layer.
     async fn flush(&self) -> Result<(), Error>;
     /// Idempotently closes and settles owned resources, with bounded completion.
     async fn close(&self) -> Result<(), Error>;
+}
+
+/// Reads one stream chunk into the previous allocation without zero-filling it.
+pub async fn read_chunk(
+    reader: &mut (impl AsyncRead + Unpin),
+    mut previous: Vec<u8>,
+) -> Result<Vec<u8>, Error> {
+    previous.clear();
+    previous.reserve_exact(MAX_CHUNK_BYTES);
+    reader
+        .take(MAX_CHUNK_BYTES as u64)
+        .read_buf(&mut previous)
+        .await
+        .map_err(|_| Error::Closed)?;
+    Ok(previous)
 }
 
 /// Adapter for explicitly supplied asynchronous streams, including stdio.
@@ -42,17 +58,8 @@ impl StreamTransport {
 }
 #[async_trait]
 impl Transport for StreamTransport {
-    async fn read(&self) -> Result<Vec<u8>, Error> {
-        let mut bytes = vec![0; 64 * 1024];
-        let count = self
-            .reader
-            .lock()
-            .await
-            .read(&mut bytes)
-            .await
-            .map_err(|_| Error::Closed)?;
-        bytes.truncate(count);
-        Ok(bytes)
+    async fn read(&self, previous: Vec<u8>) -> Result<Vec<u8>, Error> {
+        read_chunk(&mut *self.reader.lock().await, previous).await
     }
     async fn write(&self, bytes: &[u8]) -> Result<(), Error> {
         self.writer
@@ -93,10 +100,11 @@ impl ProcessTransport {
 }
 #[async_trait]
 impl Transport for ProcessTransport {
-    async fn read(&self) -> Result<Vec<u8>, Error> {
+    async fn read(&self, previous: Vec<u8>) -> Result<Vec<u8>, Error> {
+        drop(previous);
         self.process
             .stdout()
-            .read(64 * 1024)
+            .read(MAX_CHUNK_BYTES)
             .await
             .map(|read| read.bytes)
             .map_err(|_| Error::Closed)
@@ -104,7 +112,7 @@ impl Transport for ProcessTransport {
     async fn write(&self, mut bytes: &[u8]) -> Result<(), Error> {
         let stdin = self.process.stdin();
         while !bytes.is_empty() {
-            let length = bytes.len().min(64 * 1024);
+            let length = bytes.len().min(MAX_CHUNK_BYTES);
             let written = stdin
                 .write(&bytes[..length])
                 .await

@@ -9,6 +9,11 @@ checks those limits as it builds the value. Envelope admission moves the
 selected fields into the message. Diagnostics are categorical
 and do not echo payloads, credentials, commands or provider error text.
 
+The NDJSON framer accepts chunks up to 64 KiB. It borrows complete lines
+from that chunk and owns only records spanning reads. An invalid line
+length or empty line rejects the chunk before any of its records are
+returned. An unterminated suffix remains incomplete at EOF.
+
 Session setup accepts at most eight stdio MCP servers within 256 KiB total.
 The bound covers the compact encoded array, including escaping. External
 setup messages and locally supplied stdio definitions share the same field

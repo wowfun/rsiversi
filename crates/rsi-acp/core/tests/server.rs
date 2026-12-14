@@ -26,7 +26,7 @@ struct DeliveredResponseEof {
 }
 #[async_trait]
 impl rsi_acp::Transport for DeliveredResponseEof {
-    async fn read(&self) -> Result<Vec<u8>, rsi_acp::Error> {
+    async fn read(&self, _: Vec<u8>) -> Result<Vec<u8>, rsi_acp::Error> {
         if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
             return Ok(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{}}}\n".to_vec());
         }

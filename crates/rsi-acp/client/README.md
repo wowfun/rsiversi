@@ -7,6 +7,10 @@ The Host keeps its `Client` owner across UI detach; detachable handles do not ow
 process lifetime. Endpoint configuration, credentials and Process/Sandbox launch
 authority belong to the Host integration. One peer serves one external Session.
 
+Control requests consume their reply after the preceding-message barrier.
+Their result moves to the operation that admits it. Remote errors remain
+categorical.
+
 The caller reserves a journal identity and connection generation before attaching
 the peer. The client requires a native absolute directory on attachment and
 uses the journal's workspace and remote identity for session setup. It consumes

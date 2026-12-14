@@ -14,6 +14,8 @@ pub use raw::{FrameDecoder, Message, RequestId, decode};
 use serde_json::Value;
 pub use validation::{validate_agent_initialize, validate_session_result, validate_session_update};
 
+/// Maximum bytes supplied to the NDJSON framer in one read.
+pub const MAX_CHUNK_BYTES: usize = 64 * 1024;
 /// Maximum NDJSON record bytes excluding its delimiter.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 /// Maximum retained encoded payload in either independent connection direction.

@@ -1,9 +1,28 @@
-use rsi_acp::{Error, Peer, StreamTransport};
+use rsi_acp::{Error, Peer, StreamTransport, Transport};
 use rsi_acp_protocol::{Message, RequestId};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, DuplexStream};
 use tokio_util::sync::CancellationToken;
+
+#[tokio::test]
+async fn stream_replaces_previous_bytes_and_reuses_the_allocation() {
+    let (mut sender, reader) = tokio::io::duplex(65537);
+    let port = StreamTransport::new(reader, tokio::io::sink());
+    let mut chunk = Vec::with_capacity(65536);
+    chunk.extend_from_slice(b"previous");
+    let storage = chunk.as_ptr();
+    sender.write_all(&vec![b'a'; 65536]).await.unwrap();
+    sender.write_all(b"b").await.unwrap();
+    sender.shutdown().await.unwrap();
+    chunk = port.read(chunk).await.unwrap();
+    assert_eq!(chunk.len(), 65536);
+    assert!(chunk.iter().all(|byte| *byte == b'a'));
+    chunk = port.read(chunk).await.unwrap();
+    assert_eq!(chunk, b"b");
+    assert_eq!(chunk.as_ptr(), storage);
+    assert!(port.read(chunk).await.unwrap().is_empty());
+}
 
 fn connection() -> (
     Peer,
@@ -67,7 +86,7 @@ async fn correlates_out_of_order_responses_and_drains_before_load_response() {
         json!({"jsonrpc":"2.0","id":a["id"],"result":{"value":1}}),
     )
     .await;
-    assert_eq!(second.await.unwrap().result().unwrap()["value"], 2);
+    assert_eq!(second.await.unwrap().into_result().unwrap()["value"], 2);
     assert_eq!(first.await.unwrap().result().unwrap()["value"], 1);
     send(
         &mut writer,

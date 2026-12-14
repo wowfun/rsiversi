@@ -22,11 +22,11 @@ pub(super) async fn request(
     .map_err(|_| Error::Unknown)?
     .map_err(|_| Error::Unknown)?;
     state.barrier(response.preceding_messages()).await?;
-    let result = response.result().map_err(|_| Error::Remote)?;
+    let result = response.into_result().map_err(|_| Error::Remote)?;
     if method.starts_with("session/") {
-        rsi_acp_protocol::validate_session_result(method, result).map_err(|_| Error::Input)?;
+        rsi_acp_protocol::validate_session_result(method, &result).map_err(|_| Error::Input)?;
     }
-    Ok(result.clone())
+    Ok(result)
 }
 
 pub(super) async fn initialize(

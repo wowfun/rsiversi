@@ -4,6 +4,8 @@ The native ApplicationFactory owns ACP stdio, signals and application task clean
 It consumes an ACP attachment supplied by the product connection plugin.
 `rsi acp` selects this plugin; there is no separate ACP executable.
 
+Each forwarding direction reuses one read buffer after the destination
+has flushed. An idle read can be cancelled independently of its peer.
 Stdio uses nonblocking duplicated descriptors so cancelling an idle pipe read
 does not leave a blocking Tokio stdin worker behind. Redirected regular files
 use owned file I/O; retirement drains outstanding file work before releasing

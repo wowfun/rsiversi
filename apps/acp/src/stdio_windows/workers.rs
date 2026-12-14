@@ -76,7 +76,7 @@ impl Pipe {
     }
     fn start(
         self: &Arc<Self>,
-        bytes: Option<Vec<u8>>,
+        bytes: Vec<u8>,
         permit: OwnedSemaphorePermit,
     ) -> std::io::Result<(u64, Arc<Operation>)> {
         let mut active = self
@@ -90,6 +90,7 @@ impl Pipe {
             .serial
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| std::io::Error::other("stdio operation identity exhausted"))?;
+        let input = self.input;
         let file = self.file.clone();
         let buffered = self.buffered.clone();
         let (send, receive) = std::sync::mpsc::sync_channel::<Arc<Operation>>(1);
@@ -103,14 +104,15 @@ impl Pipe {
                 if operation.cancel.load(Ordering::Acquire) {
                     return;
                 }
-                let result = if let Some(bytes) = bytes {
-                    (&*file).write_all(&bytes).map(|()| vec![])
-                } else {
-                    let mut bytes = vec![0; 65536];
+                let result = if input {
+                    let mut bytes = bytes;
+                    bytes.resize(rsi_acp::MAX_CHUNK_BYTES, 0);
                     (&*file).read(&mut bytes).map(|size| {
                         bytes.truncate(size);
                         bytes
                     })
+                } else {
+                    (&*file).write_all(&bytes).map(|()| vec![])
                 };
                 if !operation.cancel.load(Ordering::Acquire) || result.is_ok() {
                     *buffered
@@ -140,7 +142,7 @@ impl Pipe {
         }
         Ok((id, operation))
     }
-    async fn execute(self: &Arc<Self>, bytes: Option<Vec<u8>>) -> Result<Vec<u8>, rsi_acp::Error> {
+    async fn execute(self: &Arc<Self>, bytes: Vec<u8>) -> Result<Vec<u8>, rsi_acp::Error> {
         let permit = tokio::select! {
             () = self.stop.cancelled() => return Err(rsi_acp::Error::Closed),
             permit = self.slot.clone().acquire_owned() => permit.map_err(|_| rsi_acp::Error::Closed)?,
@@ -182,8 +184,8 @@ impl Pipe {
             .ok_or(rsi_acp::Error::Closed)?
             .map_err(|_| rsi_acp::Error::Closed)
     }
-    pub(super) async fn read(self: &Arc<Self>) -> Result<Vec<u8>, rsi_acp::Error> {
-        self.execute(None).await
+    pub(super) async fn read(self: &Arc<Self>, bytes: Vec<u8>) -> Result<Vec<u8>, rsi_acp::Error> {
+        self.execute(bytes).await
     }
     pub(super) async fn write(self: &Arc<Self>, bytes: &[u8]) -> Result<(), rsi_acp::Error> {
         let mut frame = FrameGuard {
@@ -191,8 +193,8 @@ impl Pipe {
             armed: true,
         };
         let _write = self.write_serial.lock().await;
-        for chunk in bytes.chunks(65536) {
-            self.execute(Some(chunk.to_vec())).await?;
+        for chunk in bytes.chunks(rsi_acp::MAX_CHUNK_BYTES) {
+            self.execute(chunk.to_vec()).await?;
         }
         frame.armed = false;
         Ok(())

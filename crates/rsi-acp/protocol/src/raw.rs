@@ -1,7 +1,7 @@
 use crate::{Error, MAX_FRAME_BYTES};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 /// Exact correlation identity. Fractional and null request IDs are rejected.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -123,8 +123,8 @@ impl FrameDecoder {
     ///
     /// # Errors
     /// Rejects oversize records/chunks and empty lines; discard the decoder on error.
-    pub fn push(&mut self, input: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
-        if input.len() > 64 * 1024 {
+    pub fn push<'a>(&mut self, input: &'a [u8]) -> Result<Vec<Cow<'a, [u8]>>, Error> {
+        if input.len() > crate::MAX_CHUNK_BYTES {
             return Err(Error::Limit);
         }
         let mut records = Vec::new();
@@ -138,12 +138,16 @@ impl FrameDecoder {
             if self.pending.len() + payload.len() > MAX_FRAME_BYTES {
                 return Err(Error::Limit);
             }
-            self.pending.extend_from_slice(payload);
-            if complete {
-                if self.pending.is_empty() {
+            if !complete {
+                self.pending.extend_from_slice(payload);
+            } else if self.pending.is_empty() {
+                if payload.is_empty() {
                     return Err(Error::Frame);
                 }
-                records.push(std::mem::take(&mut self.pending));
+                records.push(Cow::Borrowed(payload));
+            } else {
+                self.pending.extend_from_slice(payload);
+                records.push(Cow::Owned(std::mem::take(&mut self.pending)));
             }
         }
         Ok(records)

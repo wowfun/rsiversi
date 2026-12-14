@@ -5,7 +5,7 @@ use std::{
     fs::File,
     os::fd::{AsRawFd, RawFd},
 };
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, Interest, unix::AsyncFd};
+use tokio::io::{AsyncWriteExt as _, Interest, unix::AsyncFd};
 
 pub(super) fn create() -> std::io::Result<Stdio> {
     Ok(Stdio {
@@ -52,43 +52,39 @@ pub(super) struct Stdio {
 }
 #[async_trait]
 impl Transport for Stdio {
-    async fn read(&self) -> Result<Vec<u8>, rsi_acp::Error> {
-        let mut bytes = vec![0; 64 * 1024];
-        let count = match &self.input {
+    async fn read(&self, mut bytes: Vec<u8>) -> Result<Vec<u8>, rsi_acp::Error> {
+        match &self.input {
             Io::Poll(input) => {
+                bytes.clear();
+                bytes.reserve_exact(rsi_acp::MAX_CHUNK_BYTES);
                 input
                     .async_io(Interest::READABLE, |input| {
-                        rustix::io::read(&input.file, &mut bytes).map_err(Into::into)
+                        rustix::io::read(&input.file, rustix::buffer::spare_capacity(&mut bytes))
+                            .map_err(Into::into)
                     })
                     .await
+                    .map_err(|_| rsi_acp::Error::Closed)?;
+                Ok(bytes)
             }
             Io::File(input) => {
-                input
+                let mut file = input.lock().await;
+                rsi_acp::read_chunk(file.as_mut().ok_or(rsi_acp::Error::Closed)?, bytes).await
+            }
+        }
+    }
+    async fn write(&self, mut bytes: &[u8]) -> Result<(), rsi_acp::Error> {
+        let output = match &self.output {
+            Io::Poll(output) => output,
+            Io::File(output) => {
+                return output
                     .lock()
                     .await
                     .as_mut()
                     .ok_or(rsi_acp::Error::Closed)?
-                    .read(&mut bytes)
+                    .write_all(bytes)
                     .await
+                    .map_err(|_| rsi_acp::Error::Closed);
             }
-        }
-        .map_err(|_| rsi_acp::Error::Closed)?;
-        bytes.truncate(count);
-        Ok(bytes)
-    }
-    async fn write(&self, mut bytes: &[u8]) -> Result<(), rsi_acp::Error> {
-        let Io::Poll(output) = &self.output else {
-            let Io::File(output) = &self.output else {
-                unreachable!()
-            };
-            return output
-                .lock()
-                .await
-                .as_mut()
-                .ok_or(rsi_acp::Error::Closed)?
-                .write_all(bytes)
-                .await
-                .map_err(|_| rsi_acp::Error::Closed);
         };
         while !bytes.is_empty() {
             let count = output
@@ -173,9 +169,12 @@ mod tests {
                 .contains(OFlags::NONBLOCK)
         );
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(20), transport.read())
-                .await
-                .is_err()
+            tokio::time::timeout(
+                std::time::Duration::from_millis(20),
+                transport.read(Vec::new())
+            )
+            .await
+            .is_err()
         );
         transport.close().await.unwrap();
         drop(transport);
@@ -194,10 +193,10 @@ mod tests {
             input: descriptor(&input).unwrap(),
             output: descriptor(&output).unwrap(),
         };
-        assert_eq!(transport.read().await.unwrap(), b"request\n");
+        assert_eq!(transport.read(Vec::new()).await.unwrap(), b"request\n");
         transport.write(b"response\n").await.unwrap();
         transport.close().await.unwrap();
-        assert!(transport.read().await.is_err());
+        assert!(transport.read(Vec::new()).await.is_err());
         assert!(transport.write(b"late").await.is_err());
         std::io::Seek::rewind(&mut output).unwrap();
         let mut bytes = Vec::new();

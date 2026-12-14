@@ -6,6 +6,7 @@
 
 pub mod server;
 mod transport;
+pub use rsi_acp_protocol::MAX_CHUNK_BYTES;
 use rsi_acp_protocol::{
     FrameDecoder, MAX_DIRECTION_BYTES, MAX_FRAME_BYTES, MAX_PENDING, Message, RequestId,
 };
@@ -19,7 +20,7 @@ use std::sync::{
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-pub use transport::{ProcessTransport, StreamTransport, Transport};
+pub use transport::{ProcessTransport, StreamTransport, Transport, read_chunk};
 
 /// Categorical transport failures; no wire payload appears in diagnostics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -63,6 +64,10 @@ impl Response {
     /// Borrows the exact result or remote error without copying retained payload.
     pub fn result(&self) -> Result<&Value, &Value> {
         self.result.as_ref()
+    }
+    /// Transfers a settled reply to its consumer and releases the connection permit.
+    pub fn into_result(self) -> Result<Value, Value> {
+        self.result
     }
 }
 impl std::fmt::Debug for Response {
@@ -504,8 +509,9 @@ async fn read_loop(
     let mut decoder = FrameDecoder::default();
     let mut ordinal = 0_u64;
     let reading = async {
+        let mut chunk = Vec::new();
         loop {
-            let chunk = transport.read().await?;
+            chunk = transport.read(chunk).await?;
             if chunk.is_empty() {
                 decoder.finish().map_err(|_| Error::Protocol)?;
                 return Ok::<(), Error>(());
@@ -643,7 +649,7 @@ mod drain_tests {
     }
     #[async_trait::async_trait]
     impl Transport for ClosingWrites {
-        async fn read(&self) -> Result<Vec<u8>, Error> {
+        async fn read(&self, _: Vec<u8>) -> Result<Vec<u8>, Error> {
             std::future::pending().await
         }
         async fn write(&self, bytes: &[u8]) -> Result<(), Error> {
@@ -752,7 +758,7 @@ mod drain_tests {
     }
     #[async_trait::async_trait]
     impl Transport for HeldWrites {
-        async fn read(&self) -> Result<Vec<u8>, Error> {
+        async fn read(&self, _: Vec<u8>) -> Result<Vec<u8>, Error> {
             std::future::pending().await
         }
         async fn write(&self, _: &[u8]) -> Result<(), Error> {

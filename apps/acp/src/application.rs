@@ -164,12 +164,13 @@ async fn proxy(
     stop: CancellationToken,
 ) -> Result<(), rsi_acp::Error> {
     async fn forward(source: &dyn Transport, target: &dyn Transport) -> Result<(), rsi_acp::Error> {
+        let mut bytes = Vec::new();
         loop {
-            let bytes = source.read().await?;
+            bytes = source.read(bytes).await?;
             if bytes.is_empty() {
                 return Ok(());
             }
-            if bytes.len() > 65536 {
+            if bytes.len() > rsi_acp::MAX_CHUNK_BYTES {
                 return Err(rsi_acp::Error::Closed);
             }
             target.write(&bytes).await?;

@@ -146,6 +146,29 @@ fn fragmented_frames_and_limits_do_not_accept_truncated_eof() {
 }
 
 #[test]
+fn intact_lines_borrow_the_chunk_and_split_records_survive_reuse() {
+    use std::borrow::Cow;
+
+    let mut decoder = FrameDecoder::default();
+    let mut chunk = b"first\nsec".to_vec();
+    let records = decoder.push(&chunk).unwrap();
+    assert!(matches!(&records[..], [Cow::Borrowed(b"first")]));
+    chunk.clear();
+    chunk.extend_from_slice(b"ond\nthird\nlast");
+    let records = decoder.push(&chunk).unwrap();
+    assert!(matches!(&records[..],[Cow::Owned(a),Cow::Borrowed(b"third")] if a == b"second"));
+    assert_eq!(decoder.finish(), Err(Error::Frame));
+    let records = decoder.push(b"\n").unwrap();
+    assert!(matches!(&records[..], [Cow::Owned(line)] if line == b"last"));
+    assert!(decoder.finish().is_ok());
+    assert_eq!(decoder.push(b"good\n\n"), Err(Error::Frame));
+    assert_eq!(
+        FrameDecoder::default().push(&vec![0; 65537]),
+        Err(Error::Limit)
+    );
+}
+
+#[test]
 fn malformed_mcp_cannot_be_silently_skipped_by_schema() {
     let valid = json!({"cwd":std::env::current_dir().unwrap(),"mcpServers":[{"name":"server","command":std::env::current_exe().unwrap(),"args":[],"env":[{"name":"TOKEN","value":"private"}]}]});
     validate_session_setup(&valid, false).unwrap();

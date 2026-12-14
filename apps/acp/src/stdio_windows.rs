@@ -4,7 +4,7 @@ use rsi_acp::Transport;
 #[cfg(test)]
 use std::time::Duration;
 use std::{fs::File, sync::Arc};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::AsyncWriteExt as _;
 #[allow(unsafe_code)]
 #[path = "stdio_windows/native.rs"]
 mod native;
@@ -41,40 +41,27 @@ pub(super) fn create() -> std::io::Result<Stdio> {
 }
 #[async_trait]
 impl Transport for Stdio {
-    async fn read(&self) -> Result<Vec<u8>, rsi_acp::Error> {
-        if let Io::File(file) = &self.input {
-            let mut bytes = vec![0; 65536];
-            let read = file
-                .lock()
-                .await
-                .as_mut()
-                .ok_or(rsi_acp::Error::Closed)?
-                .read(&mut bytes)
-                .await
-                .map_err(|_| rsi_acp::Error::Closed)?;
-            bytes.truncate(read);
-            return Ok(bytes);
+    async fn read(&self, bytes: Vec<u8>) -> Result<Vec<u8>, rsi_acp::Error> {
+        match &self.input {
+            Io::Pipe(pipe) => pipe.read(bytes).await,
+            Io::File(file) => {
+                let mut file = file.lock().await;
+                rsi_acp::read_chunk(file.as_mut().ok_or(rsi_acp::Error::Closed)?, bytes).await
+            }
         }
-        let Io::Pipe(pipe) = &self.input else {
-            unreachable!()
-        };
-        pipe.read().await
     }
     async fn write(&self, bytes: &[u8]) -> Result<(), rsi_acp::Error> {
-        if let Io::File(file) = &self.output {
-            return file
+        match &self.output {
+            Io::Pipe(pipe) => pipe.write(bytes).await,
+            Io::File(file) => file
                 .lock()
                 .await
                 .as_mut()
                 .ok_or(rsi_acp::Error::Closed)?
                 .write_all(bytes)
                 .await
-                .map_err(|_| rsi_acp::Error::Closed);
+                .map_err(|_| rsi_acp::Error::Closed),
         }
-        let Io::Pipe(pipe) = &self.output else {
-            unreachable!()
-        };
-        pipe.write(bytes).await
     }
     async fn flush(&self) -> Result<(), rsi_acp::Error> {
         if let Io::File(file) = &self.output {
@@ -124,7 +111,7 @@ mod tests {
         };
         drop(writer);
         assert!(
-            tokio::time::timeout(Duration::from_secs(1), transport.read())
+            tokio::time::timeout(Duration::from_secs(1), transport.read(Vec::new()))
                 .await
                 .unwrap()
                 .unwrap()
@@ -146,13 +133,13 @@ mod tests {
             output: descriptor(File::from(OwnedHandle::from(output)), false).unwrap(),
         };
         assert!(
-            tokio::time::timeout(Duration::from_millis(20), transport.read())
+            tokio::time::timeout(Duration::from_millis(20), transport.read(Vec::new()))
                 .await
                 .is_err()
         );
         writer.write_all(b"after cancellation\n").unwrap();
         assert_eq!(
-            tokio::time::timeout(Duration::from_millis(500), transport.read())
+            tokio::time::timeout(Duration::from_millis(500), transport.read(Vec::new()))
                 .await
                 .unwrap()
                 .unwrap(),

@@ -12,6 +12,11 @@ retention cannot spend the capacity needed for permission replies or cancellatio
 Incoming saturation retires the peer; it cannot block response correlation behind
 unconsumed notifications. Local frame, byte or write-queue admission failure is
 inert before dispatch. Once a request is queued, cancellation means unknown delivery.
+Each ordered reader returns its last chunk to the transport for reuse.
+The driver consumes borrowed records before the next read. A process
+transport can supply its own storage without copying. Connection byte
+permits follow queued frames and replies. Consuming a response transfers
+the result or error to its caller and releases that permit.
 Outbound envelopes borrow the method, request parameters and reply values
 while encoding directly into the bounded frame. The queue owns the encoded
 bytes through flush. It retains neither the input tree nor a second copy.
