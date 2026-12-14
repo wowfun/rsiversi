@@ -236,7 +236,7 @@ fn a_prepared_source_reply_is_not_published_after_use_withdrawal() {
             &authority,
             &access,
             &coords,
-            &protection,
+            Some(&protection),
             &request,
             reply.clone()
         )
@@ -248,7 +248,7 @@ fn a_prepared_source_reply_is_not_published_after_use_withdrawal() {
             &authority,
             &access,
             &coords,
-            &protection,
+            Some(&protection),
             &request,
             reply.clone()
         ),
@@ -257,7 +257,14 @@ fn a_prepared_source_reply_is_not_published_after_use_withdrawal() {
     access.granted.store(true, Ordering::SeqCst);
     protection.cancel();
     assert!(matches!(
-        crate::publish_source_reply(&authority, &access, &coords, &protection, &request, reply),
+        crate::publish_source_reply(
+            &authority,
+            &access,
+            &coords,
+            Some(&protection),
+            &request,
+            reply
+        ),
         Err(ApiError::Unauthorized)
     ));
     drop(admission);

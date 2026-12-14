@@ -63,9 +63,7 @@ pub struct ProductHistorySearch {
     admission: Mutex<()>,
     protection: Option<Arc<dyn rsi_session_protocol::SessionProtection>>,
     discovery: Mutex<std::collections::VecDeque<discovery::Pass>>,
-    native_meta: Mutex<
-        std::collections::BTreeMap<rsi_agent_session_protocol::SessionId, source::CachedNativeMeta>,
-    >,
+    native_meta: Mutex<source::NativeMetadata>,
 }
 /// Exact source and authorization providers retained by one history owner.
 #[derive(Debug)]
@@ -209,11 +207,9 @@ impl ProductHistorySearch {
         }
         let scope = request.scope().ok_or_else(|| invalid("missing source"))?;
         let source = self.authorize(&authority, scope, stop).await?;
+        source::check_protection(source.protection.as_ref())?;
         let protection = source.protection.clone();
         let coordinates = source.coordinates.clone();
-        if protection.is_cancelled() {
-            return Err(ApiError::Unauthorized);
-        }
         let reply = match &request {
             Request::Advance { .. } => {
                 let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
@@ -298,7 +294,7 @@ impl ProductHistorySearch {
             &authority,
             self.resolver.as_ref(),
             &coordinates,
-            &protection,
+            protection.as_ref(),
             &request,
             reply,
         )
@@ -331,7 +327,7 @@ impl ProductHistorySearch {
         .map_err(session_error)?;
         check(stop)?;
         let target = target_handle.header().await.map_err(session_error)?;
-        if source.protected || target.protection().is_some() {
+        if source.protection.is_some() || target.protection().is_some() {
             return Err(ApiError::Unauthorized);
         }
         check(stop)?;
@@ -347,17 +343,15 @@ impl ProductHistorySearch {
         let gate_authority = authority.clone();
         let gate_source = source_coordinates.clone();
         let gate_target = target_coordinates.clone();
-        let source_protection = source.protection.clone();
         let context = rsi_agent_references::CaptureContext::new(
             source_identity,
             source.coordinates.clone(),
             target,
             (source, target_admission, target_handle),
             move || {
-                !source_protection.is_cancelled()
-                    && gate_authority
-                        .admit(resolver.as_ref(), &gate_source)
-                        .is_ok()
+                gate_authority
+                    .admit(resolver.as_ref(), &gate_source)
+                    .is_ok()
                     && gate_authority
                         .admit(resolver.as_ref(), &gate_target)
                         .is_ok()
@@ -396,14 +390,12 @@ fn publish_source_reply(
     authority: &HistoryAuthority,
     resolver: &dyn rsi_execution::ExecutionResolver,
     coordinates: &rsi_execution::ExecutionCoordinates,
-    protection: &CancellationToken,
+    protection: Option<&CancellationToken>,
     request: &Request,
     reply: Reply,
 ) -> Result<Reply> {
     let _fresh = authority.admit(resolver, coordinates)?;
-    if protection.is_cancelled() {
-        return Err(ApiError::Unauthorized);
-    }
+    source::check_protection(protection)?;
     rsi_history_api::validate_reply(request, &reply)?;
     Ok(reply)
 }

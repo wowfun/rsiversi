@@ -74,6 +74,9 @@ supply frozen text. A validated original is always reread at its exact identity.
 Every operation carries either the actual API origin or the current Agent caller.
 Discovery continuations bind that principal; authenticated devices use their
 canonical DeviceId, independent of diagnostic formatting.
+Discovery derives the coordinate key once per distinct native directory in a
+scan. A protection token belongs only to an authorized protected source.
+Freezing requires unprotected source and target Sessions.
 Before source bodies or cache contents are accessed, the registered workspace's
 execution location must admit that origin. Agent requests additionally match the
 caller's exact coordinates and retain its current execution lease, never a Local
@@ -93,8 +96,13 @@ and backend reads surface Unavailable through the History API.
 
 Native discovery reads batched metadata-only Store source pages (`list_history_sources`
 / `history_sources_by_id`), deduplicates workspace lookups per coordinate key, memoizes
-immutable non-blank native Header fingerprints and coordinates, and loads known scopes
-and coverages together. The exclusive cache writer loads its generation and revision
+the metadata of non-blank native Headers, and loads known scopes and coverages
+together. Filter by workspace and conversation before computing a Header
+fingerprint or retaining source metadata. Build missing projections on the
+current History worker outside the cache lock. Share the immutable identity,
+coordinates, protection scope and label across reads. A cached horizon still
+needs a matching Store epoch or a fresh read. Neither registration nor grants
+are cached across requests. The exclusive cache writer loads its generation and revision
 when it opens the database. Each metadata-changing transaction publishes the new
 in-memory values after SQLite commits. Catalog readers reuse the snapshot for that
 revision. Registration skips keys already present in that sorted snapshot.

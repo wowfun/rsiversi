@@ -594,7 +594,22 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
     }
 
     let authority = HistoryAuthority::Caller(CallOrigin::Local);
-    let range = QueryScope::AccessibleHost;
+    let range = QueryScope::Workspace {
+        workspace: rsi_workspace_protocol::WorkspaceKey::from_coordinates(&coordinates),
+    };
+    let other = rsi_execution::ExecutionCoordinates::new(
+        rsi_execution::ExecutionLocation::Local,
+        "/other-workspace",
+    )
+    .unwrap();
+    let outside = SessionId::new("zz-outside").unwrap();
+    seed_native_history_session(
+        &store,
+        &other,
+        outside.to_string(),
+        "needle-token-1k".into(),
+    )
+    .await;
 
     // The first step exhausts the metadata slice before the index catches up.
     let mut after: Option<String> = None;
@@ -635,6 +650,11 @@ async fn thousand_sessions_cold_batch_warm_query_resumption_and_post_revocation_
         }
     }
     assert_eq!(steps, 4);
+    {
+        let cache = owner.native_meta.lock().unwrap();
+        assert_eq!(cache.len(), 1000);
+        assert!(!cache.contains_key(&outside));
+    }
 
     // 2. Warm FTS5 Query over all 1,000 indexed sessions finds all 10 exact matches.
     let Reply::Matches { matches, next, .. } = owner

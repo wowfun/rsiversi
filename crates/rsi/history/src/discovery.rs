@@ -1,11 +1,9 @@
 use super::{
-    ApiError, CancellationToken, HistoryAuthority, ProductHistorySearch, Reply, Request,
-    Result, Scope, cache, check, invalid, source,
+    ApiError, CancellationToken, HistoryAuthority, ProductHistorySearch, Reply, Request, Result,
+    Scope, cache, check, invalid, source,
 };
 use crate::authority::Principal;
-use rsi_agent_session_protocol::{
-    MAXIMUM_REFERENCE_SCAN_BYTES, ReferenceBinding, ReferenceSource, SessionId,
-};
+use rsi_agent_session_protocol::{MAXIMUM_REFERENCE_SCAN_BYTES, ReferenceSource, SessionId};
 use rsi_agent_store_protocol::{
     MAXIMUM_ACCESS_SESSIONS, MAXIMUM_STORE_WINDOW_FACTS, StoreHistoryWindow,
 };
@@ -79,39 +77,7 @@ impl Pass {
     }
 }
 
-fn source_scope(
-    source: &ReferenceSource,
-    coordinates: &rsi_execution::ExecutionCoordinates,
-) -> Result<Scope> {
-    let conversation = match source {
-        ReferenceSource::Native { binding } => {
-            ConversationIdentity::Native(binding.session_id.clone())
-        }
-        ReferenceSource::Observed { owner, id, .. } if owner == "acp" => {
-            ConversationIdentity::External(
-                rsi_acp_protocol::observation::ConversationId::new(id).map_err(invalid)?,
-            )
-        }
-        ReferenceSource::Observed { .. } => return Err(invalid("unsupported saved source")),
-    };
-    Ok(Scope {
-        workspace: WorkspaceKey::from_coordinates(coordinates),
-        conversation,
-    })
-}
 impl ProductHistorySearch {
-    async fn resolve_workspace<'a>(
-        &self,
-        key: &WorkspaceKey,
-        cache_map: &'a mut BTreeMap<WorkspaceKey, Option<rsi_workspace_protocol::WorkspaceRecord>>,
-    ) -> Result<Option<&'a rsi_workspace_protocol::WorkspaceRecord>> {
-        if !cache_map.contains_key(key) {
-            let found = self.workspaces.find(key).await.map_err(invalid)?;
-            cache_map.insert(key.clone(), found);
-        }
-        Ok(cache_map.get(key).and_then(Option::as_ref))
-    }
-
     async fn visible(
         &self,
         authority: &HistoryAuthority,
@@ -119,237 +85,155 @@ impl ProductHistorySearch {
         unavailable: &[String],
         stop: &CancellationToken,
     ) -> Result<(Vec<source::Source>, Vec<(String, SourceCoverage)>)> {
-        self.visible_with_prefetch(authority, range, unavailable, None, None, stop)
+        self.visible_with_prefetch(authority, range, unavailable, BTreeMap::new(), None, stop)
             .await
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Batched visibility projection reuses cached catalog coverages, deduplicates workspace lookups, reuses prefetched or epoch-fresh native metadata, and reads only missing headers in 256-item snapshots."
-    )]
+    async fn load_native_metadata(
+        &self,
+        known: &[(String, Scope, Option<rsi_history_api::Coverage>)],
+        native: &mut source::NativeMetadata,
+        warm_native_epoch: Option<u64>,
+        stop: &CancellationToken,
+    ) -> Result<BTreeMap<WorkspaceKey, Option<rsi_workspace_protocol::WorkspaceRecord>>> {
+        let mut workspaces = BTreeMap::new();
+        let mut missing = Vec::new();
+        for (_, scope, _) in known {
+            check(stop)?;
+            let ConversationIdentity::Native(id) = &scope.conversation else {
+                continue;
+            };
+            if !workspaces.contains_key(&scope.workspace) {
+                let record = self
+                    .workspaces
+                    .find(&scope.workspace)
+                    .await
+                    .map_err(invalid)?;
+                workspaces.insert(scope.workspace.clone(), record);
+            }
+            if workspaces[&scope.workspace].is_some() && !native.contains_key(id) {
+                missing.push(id);
+            }
+        }
+        if let Some(epoch) = warm_native_epoch {
+            let cache = self.native_meta.lock().expect("native history metadata");
+            missing.retain(|&id| {
+                let Some(meta) = cache
+                    .get(id)
+                    .filter(|meta| meta.observed_epoch == Some(epoch))
+                else {
+                    return true;
+                };
+                native.insert(id.clone(), std::sync::Arc::clone(meta));
+                false
+            });
+        }
+        for ids in missing.chunks(MAXIMUM_ACCESS_SESSIONS) {
+            check(stop)?;
+            let rows = self
+                .store
+                .history_sources_by_id(ids.iter().copied().cloned().collect())
+                .await
+                .map_err(invalid)?;
+            self.cache_native_sources(rows.into_iter().flatten(), None, native);
+        }
+
+        Ok(workspaces)
+    }
+
     async fn visible_with_prefetch(
         &self,
         authority: &HistoryAuthority,
         range: &QueryScope,
         unavailable: &[String],
-        prefetched_native: Option<&BTreeMap<SessionId, source::CachedNativeMeta>>,
+        mut native: source::NativeMetadata,
         warm_native_epoch: Option<u64>,
         stop: &CancellationToken,
     ) -> Result<(Vec<source::Source>, Vec<(String, SourceCoverage)>)> {
-        enum NativeSlot {
-            Ready(source::CachedNativeMeta),
-            Fetched(usize),
-        }
         let known = self
             .cache
             .known_and_coverages(range.clone(), stop.clone())
             .await?;
+        let workspaces = self
+            .load_native_metadata(&known, &mut native, warm_native_epoch, stop)
+            .await?;
+        // The catalog already yields key order. Keep owners and coverage in the same pass.
         let unavailable: std::collections::BTreeSet<_> = unavailable.iter().collect();
-        let mut paired: Vec<(String, source::Source, SourceCoverage)> = Vec::new();
+        let mut owners = Vec::with_capacity(known.len());
+        let mut keyed_coverage = Vec::with_capacity(known.len());
         let mut admissions = source::Admissions::new();
-        let mut workspace_cache = BTreeMap::new();
-
-        // Partition known sources into native (batched 256-session Store reads) and external.
-        let mut native_entries = Vec::new();
-        let mut external_entries = Vec::new();
-        for (source_key, scope, cached_cov) in known {
+        for (key, scope, cached) in known {
             check(stop)?;
-            if let ConversationIdentity::Native(id) = &scope.conversation {
-                let id = id.clone();
-                native_entries.push((source_key, scope, cached_cov, id));
-            } else {
-                external_entries.push((source_key, scope, cached_cov));
-            }
-        }
-        let has_external = !external_entries.is_empty();
-
-        // Batched native resolution: deduplicate workspace lookup, reuse prefetched or epoch-fresh
-        // native metadata, and read only missing native headers+watermarks in 256-session snapshots.
-        for chunk in native_entries.chunks(MAXIMUM_ACCESS_SESSIONS) {
-            check(stop)?;
-            let mut missing_ids = Vec::new();
-            let mut slots = Vec::with_capacity(chunk.len());
-            let warm_hits: Vec<Option<source::CachedNativeMeta>> =
-                if let Some(target_epoch) = warm_native_epoch {
-                    let cache = self
-                        .native_meta
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    chunk
-                        .iter()
-                        .map(|(_, _, _, id)| {
-                            cache
-                                .get(id)
-                                .filter(|meta| meta.observed_epoch == Some(target_epoch))
-                                .cloned()
-                        })
-                        .collect()
-                } else {
-                    vec![None; chunk.len()]
-                };
-            for ((source_key, scope, cached_cov, id), warm_hit) in chunk.iter().zip(warm_hits) {
-                let Some(workspace) = self
-                    .resolve_workspace(&scope.workspace, &mut workspace_cache)
-                    .await?
-                    .cloned()
-                else {
-                    continue;
-                };
-                if let Some(prefetched) = prefetched_native.and_then(|map| map.get(id)) {
-                    slots.push((
-                        source_key,
-                        scope,
-                        cached_cov,
-                        id,
-                        workspace,
-                        NativeSlot::Ready(prefetched.clone()),
-                    ));
-                } else if let Some(cached) = warm_hit {
-                    slots.push((
-                        source_key,
-                        scope,
-                        cached_cov,
-                        id,
-                        workspace,
-                        NativeSlot::Ready(cached),
-                    ));
-                } else {
-                    let fetch_idx = missing_ids.len();
-                    missing_ids.push(id.clone());
-                    slots.push((
-                        source_key,
-                        scope,
-                        cached_cov,
-                        id,
-                        workspace,
-                        NativeSlot::Fetched(fetch_idx),
-                    ));
-                }
-            }
-            if slots.is_empty() {
-                continue;
-            }
-            let fetched_metas: Vec<Option<source::CachedNativeMeta>> = if missing_ids.is_empty() {
-                Vec::new()
-            } else {
-                let fetched_rows = self
-                    .store
-                    .history_sources_by_id(missing_ids)
-                    .await
-                    .map_err(invalid)?;
-                let mut valid_indices = Vec::new();
-                let mut valid_refs = Vec::new();
-                for (idx, row) in fetched_rows.iter().enumerate() {
-                    if let Ok(src) = row {
-                        valid_indices.push(idx);
-                        valid_refs.push(src);
-                    }
-                }
-                let cached_batch = self.cache_native_sources(&valid_refs, None)?;
-                let mut mapped = vec![None; fetched_rows.len()];
-                for (idx, meta) in valid_indices.into_iter().zip(cached_batch) {
-                    mapped[idx] = Some(meta);
-                }
-                mapped
-            };
-            for (source_key, scope, cached_cov, id, workspace, slot) in slots {
-                check(stop)?;
-                let meta = match slot {
-                    NativeSlot::Ready(meta) => meta,
-                    NativeSlot::Fetched(idx) => match &fetched_metas[idx] {
-                        Some(meta) => meta.clone(),
-                        None => continue,
-                    },
-                };
-                let Ok(source) = self.admit_cached_native_meta(
-                    authority,
-                    &workspace,
-                    id,
-                    &meta,
-                    &mut admissions,
-                ) else {
-                    continue;
-                };
-                let mut progress = match cached_cov {
-                    Some(cov) if cov.source == source.identity => cov.clone(),
-                    _ => cache::initial(source.identity.clone()),
-                };
-                let indexed_through = rsi_history_api::decimal(&progress.indexed_through)?;
-                progress.observed_through = meta.durable_fact_seq.to_string();
-                progress.has_more = meta.durable_fact_seq > indexed_through;
-                let is_unavailable = unavailable.contains(source_key);
-                let cov = SourceCoverage {
-                    label: meta.label,
-                    unavailable: is_unavailable,
-                    scope: scope.clone(),
-                    coverage: progress,
-                    reference_allowed: !source.protected,
-                };
-                paired.push((source_key.clone(), source, cov));
-            }
-        }
-
-        // External ACP sources: preserve existing exact view + epoch invalidation.
-        for (source_key, scope, cached_cov) in external_entries {
-            check(stop)?;
-            match self
-                .authorize_shared(authority, &scope, stop, &mut admissions)
-                .await
-            {
-                Ok(source) => {
-                    let mut progress = match cached_cov {
-                        Some(cov) if cov.source == source.identity => cov,
-                        _ => cache::initial(source.identity.clone()),
+            let (source, label, durable_seq) = match &scope.conversation {
+                ConversationIdentity::Native(id) => {
+                    let Some(workspace) = workspaces.get(&scope.workspace).and_then(Option::as_ref)
+                    else {
+                        continue;
                     };
-                    let source_unavailable = match self
-                        .horizon(
-                            &source,
-                            rsi_history_api::decimal(&progress.indexed_through)?,
-                            stop,
-                        )
+                    let Some(meta) = native.get(id) else { continue };
+                    let Ok(source) = self.admit_cached_native_meta(
+                        authority,
+                        workspace,
+                        id,
+                        meta,
+                        &mut admissions,
+                    ) else {
+                        continue;
+                    };
+                    (source, meta.label.clone(), Some(meta.durable_fact_seq))
+                }
+                ConversationIdentity::External(_) => {
+                    match self
+                        .authorize_shared(authority, &scope, stop, &mut admissions)
                         .await
                     {
-                        Ok((horizon, has_more)) => {
-                            progress.observed_through = horizon.to_string();
-                            progress.has_more = has_more;
-                            false
+                        Ok(source) => {
+                            let label = source::format_coordinates_label(&source.coordinates);
+                            (source, label, None)
                         }
                         Err(
                             ApiError::Unauthorized
                             | ApiError::Unavailable
                             | ApiError::Invalid(_)
                             | ApiError::Backend(_),
-                        ) => true,
+                        ) => continue,
                         Err(error) => return Err(error),
-                    };
-                    let label = source::format_coordinates_label(&source.coordinates);
-                    let is_unavailable = source_unavailable || unavailable.contains(&source_key);
-                    let cov = SourceCoverage {
-                        label,
-                        unavailable: is_unavailable,
-                        scope,
-                        coverage: progress,
-                        reference_allowed: !source.protected,
-                    };
-                    paired.push((source_key, source, cov));
+                    }
+                }
+            };
+            let mut coverage = match cached {
+                Some(cov) if cov.source == source.identity => cov,
+                _ => cache::initial(source.identity.clone()),
+            };
+            let indexed = rsi_history_api::decimal(&coverage.indexed_through)?;
+            let horizon = if let Some(seq) = durable_seq {
+                Ok((seq, seq > indexed))
+            } else {
+                self.horizon(&source, indexed, stop).await
+            };
+            let offline = match horizon {
+                Ok((seq, more)) => {
+                    coverage.observed_through = seq.to_string();
+                    coverage.has_more = more;
+                    false
                 }
                 Err(
                     ApiError::Unauthorized
                     | ApiError::Unavailable
                     | ApiError::Invalid(_)
                     | ApiError::Backend(_),
-                ) => {}
+                ) => true,
                 Err(error) => return Err(error),
-            }
-        }
-        if has_external {
-            paired.sort_by(|a, b| a.0.cmp(&b.0));
-        }
-        let mut owners = Vec::with_capacity(paired.len());
-        let mut keyed_coverage = Vec::with_capacity(paired.len());
-        for (source_key, source, cov) in paired {
+            };
+            let status = SourceCoverage {
+                label,
+                unavailable: offline || unavailable.contains(&key),
+                scope,
+                coverage,
+                reference_allowed: source.protection.is_none(),
+            };
             owners.push(source);
-            keyed_coverage.push((source_key, cov));
+            keyed_coverage.push((key, status));
         }
         Ok((owners, keyed_coverage))
     }
@@ -417,8 +301,15 @@ impl ProductHistorySearch {
                     .map(|p| (p.cursor.unavailable.clone(), p.reusable_epoch(epoch)))
                     .unwrap_or_default()
             };
-            self.visible_with_prefetch(&authority, range, &unavailable, None, warm_epoch, stop)
-                .await?
+            self.visible_with_prefetch(
+                &authority,
+                range,
+                &unavailable,
+                BTreeMap::new(),
+                warm_epoch,
+                stop,
+            )
+            .await?
         };
         if let Request::Reset { after, .. } = &request {
             let _writer = self.writer.try_acquire().map_err(|_| ApiError::Capacity)?;
@@ -429,9 +320,7 @@ impl ProductHistorySearch {
                 .filter(|((key, _), _)| after.as_ref().is_none_or(|a| key > a))
                 .take(64)
             {
-                if owner.protection.is_cancelled() {
-                    return Err(ApiError::Unauthorized);
-                }
+                source::check_protection(owner.protection.as_ref())?;
                 let _check = authority.admit(self.resolver.as_ref(), &owner.coordinates)?;
                 keys.push(key.clone());
                 status.coverage = cache::initial(owner.identity.clone());
@@ -465,9 +354,7 @@ impl ProductHistorySearch {
         };
         authority.check_revocation()?;
         for source in owners {
-            if source.protection.is_cancelled() {
-                return Err(ApiError::Unauthorized);
-            }
+            source::check_protection(source.protection.as_ref())?;
             let _check = authority.admit(self.resolver.as_ref(), &source.coordinates)?;
         }
         rsi_history_api::validate_reply(&request, &reply)?;
@@ -495,9 +382,7 @@ impl ProductHistorySearch {
                 return Ok(batch);
             }
             check(stop)?;
-            if owner.protection.is_cancelled() {
-                return Err(ApiError::Unauthorized);
-            }
+            source::check_protection(owner.protection.as_ref())?;
             *spare -= 1;
             window = self
                 .store
@@ -578,8 +463,8 @@ impl ProductHistorySearch {
         };
         let mut remaining_bytes = METADATA_BYTES;
         let mut discovered_scopes = Vec::new();
-        let mut prefetched_native: BTreeMap<SessionId, source::CachedNativeMeta> = BTreeMap::new();
-        let mut workspace_cache = BTreeMap::new();
+        let mut prefetched_native = source::NativeMetadata::new();
+        let mut workspace_cache: BTreeMap<_, Option<WorkspaceKey>> = BTreeMap::new();
         let mut discover_admissions = source::Admissions::new();
         while cursor.sources < end
             && !cursor.capacity_limited
@@ -608,12 +493,10 @@ impl ProductHistorySearch {
                         snapshot.cwd,
                     )
                     .map_err(invalid)?;
-                    let source = ReferenceSource::Observed {
-                        owner: "acp".into(),
-                        id: snapshot.id.as_str().into(),
-                        epoch: snapshot.epoch,
+                    let scope = Scope {
+                        workspace: WorkspaceKey::from_coordinates(&coordinates),
+                        conversation: ConversationIdentity::External(snapshot.id),
                     };
-                    let scope = source_scope(&source, &coordinates)?;
                     if range.contains(&scope)
                         && self
                             .authorize_shared(authority, &scope, stop, &mut discover_admissions)
@@ -648,52 +531,59 @@ impl ProductHistorySearch {
                     cursor.native_done = true;
                     continue;
                 }
-                let mut last_processed = None;
                 cursor.sources += page.entries.len();
                 remaining_bytes -= page.entries.len() * NATIVE_METADATA_BYTES;
-                let mut page_valid = Vec::with_capacity(page.entries.len());
-                for (session_id, entry_result) in page.entries {
+                cursor.native_after = page
+                    .last_scanned
+                    .or_else(|| page.entries.last().map(|(id, _)| id.clone()))
+                    .or(cursor.native_after);
+                let mut selected = Vec::new();
+                for (id, entry) in page.entries {
                     check(stop)?;
-                    last_processed = Some(session_id.clone());
-                    match entry_result {
-                        Ok(store_source) => page_valid.push((session_id, store_source)),
-                        Err(_) => cursor.metadata_unavailable = true,
-                    }
-                }
-                if !page_valid.is_empty() {
-                    let refs: Vec<&_> = page_valid.iter().map(|(_, s)| s).collect();
-                    let metas = self.cache_native_sources(&refs, write_epoch_before)?;
-                    for ((session_id, _), meta) in page_valid.into_iter().zip(metas) {
-                        let source = ReferenceSource::Native {
-                            binding: ReferenceBinding {
-                                session_id: session_id.clone(),
-                                header_sha256: meta.header_sha256.clone(),
-                            },
-                        };
-                        let scope = source_scope(&source, &meta.coordinates)?;
-                        if !range.contains(&scope) {
+                    let Ok(entry) = entry else {
+                        cursor.metadata_unavailable = true;
+                        continue;
+                    };
+                    let coordinates = entry.header.coordinates();
+                    let found = workspace_cache.get(coordinates);
+                    let workspace = match found {
+                        Some(None) => continue,
+                        Some(Some(key)) => key.clone(),
+                        None => WorkspaceKey::from_coordinates(coordinates),
+                    };
+                    let scope = Scope {
+                        workspace,
+                        conversation: ConversationIdentity::Native(id),
+                    };
+                    if found.is_none() {
+                        if !range.contains(&scope)
+                            || self
+                                .workspaces
+                                .find(&scope.workspace)
+                                .await
+                                .map_err(invalid)?
+                                .is_none_or(|record| record.coordinates != *coordinates)
+                        {
+                            workspace_cache.insert(coordinates.clone(), None);
                             continue;
                         }
-                        if let Some(workspace) = self
-                            .resolve_workspace(&scope.workspace, &mut workspace_cache)
-                            .await?
-                            .cloned()
-                            && self
-                                .admit_cached_native_meta(
-                                    authority,
-                                    &workspace,
-                                    &session_id,
-                                    &meta,
-                                    &mut discover_admissions,
-                                )
-                                .is_ok()
-                        {
-                            discovered_scopes.push(scope);
-                            prefetched_native.insert(session_id, meta);
-                        }
+                        workspace_cache.insert(coordinates.clone(), Some(scope.workspace.clone()));
                     }
+                    if self
+                        .admit_location(authority, coordinates, &mut discover_admissions)
+                        .is_err()
+                        || self
+                            .admit_protection(authority, entry.header.protection())
+                            .is_err()
+                    {
+                        continue;
+                    }
+                    discovered_scopes.push(scope);
+                    selected.push(entry);
                 }
-                cursor.native_after = page.last_scanned.or(last_processed).or(cursor.native_after);
+                if !selected.is_empty() {
+                    self.cache_native_sources(selected, write_epoch_before, &mut prefetched_native);
+                }
                 cursor.native_done = !page.has_more;
                 cursor.external_next = true;
             }
@@ -717,7 +607,7 @@ impl ProductHistorySearch {
                 authority,
                 range,
                 &cursor.unavailable,
-                Some(&prefetched_native),
+                prefetched_native,
                 warm_native_epoch,
                 stop,
             )
@@ -815,7 +705,6 @@ impl ProductHistorySearch {
                         indexed_bytes += batch.retained;
                         indexed_sources.push(idx);
                         pending_commits.push((source_key.clone(), previous.clone(), batch));
-                        sources[idx].1.reference_allowed = !source_owner.protected;
                     }
                     Err(ApiError::Capacity) => {
                         cursor.capacity_limited = true;

@@ -12,6 +12,9 @@ use std::{collections::BTreeMap, sync::Arc};
 pub(super) type Admissions =
     BTreeMap<rsi_execution::ExecutionLocation, Arc<rsi_execution::ExecutionOperation>>;
 
+pub(super) type NativeMetadata =
+    BTreeMap<rsi_agent_session_protocol::SessionId, Arc<CachedNativeMeta>>;
+
 #[derive(Clone, Debug)]
 pub(super) struct CachedNativeMeta {
     pub header_sha256: String,
@@ -25,17 +28,25 @@ pub(super) struct CachedNativeMeta {
 pub(super) fn format_coordinates_label(
     coordinates: &rsi_workspace_protocol::ExecutionCoordinates,
 ) -> String {
-    let label = format!("{:?}:{}", coordinates.location(), coordinates.path());
-    label[..label.floor_char_boundary(label.len().min(512))].to_owned()
+    let mut label = format!("{:?}:{}", coordinates.location(), coordinates.path());
+    label.truncate(label.floor_char_boundary(512));
+    label
 }
 
 pub(super) struct Source {
     pub identity: ReferenceSource,
     pub coordinates: rsi_workspace_protocol::ExecutionCoordinates,
     _admission: Arc<rsi_execution::ExecutionOperation>,
-    pub protection: CancellationToken,
-    pub protected: bool,
+    pub protection: Option<CancellationToken>,
 }
+
+pub(super) fn check_protection(protection: Option<&CancellationToken>) -> Result<()> {
+    if protection.is_some_and(CancellationToken::is_cancelled) {
+        return Err(super::ApiError::Unauthorized);
+    }
+    Ok(())
+}
+
 pub(super) struct Original {
     pub text: String,
 }
@@ -203,100 +214,88 @@ fn external_texts(kind: RecordKind, value: &Value) -> Vec<(ReferenceContentKind,
 impl ProductHistorySearch {
     pub(super) fn cache_native_sources(
         &self,
-        entries: &[&rsi_agent_store_protocol::StoreHistorySource],
+        entries: impl IntoIterator<Item = rsi_agent_store_protocol::StoreHistorySource>,
         observed_epoch: Option<u64>,
-    ) -> Result<Vec<CachedNativeMeta>> {
-        if entries.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut resolved: Vec<Option<CachedNativeMeta>> = vec![None; entries.len()];
-        let mut missing_indices: Vec<usize> = Vec::new();
+        output: &mut NativeMetadata,
+    ) {
+        let mut missing = Vec::new();
         {
-            let mut cache = self
-                .native_meta
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (idx, entry) in entries.iter().enumerate() {
+            let mut cache = self.native_meta.lock().expect("native history metadata");
+            for entry in entries {
                 if !entry.header.is_before_first_turn(entry.durable_fact_seq)
-                    && let Some(cached) = cache.get_mut(entry.header.session_id())
+                    && let Some(meta) = cache.get_mut(entry.header.session_id())
                 {
-                    cached.durable_fact_seq = entry.durable_fact_seq;
-                    if observed_epoch.is_some() {
-                        cached.observed_epoch = observed_epoch;
+                    if meta.durable_fact_seq != entry.durable_fact_seq
+                        || observed_epoch.is_some() && observed_epoch != meta.observed_epoch
+                    {
+                        let current = Arc::make_mut(meta);
+                        current.durable_fact_seq = entry.durable_fact_seq;
+                        current.observed_epoch = observed_epoch;
                     }
-                    resolved[idx] = Some(cached.clone());
-                    continue;
+                    output.insert(entry.header.session_id().clone(), Arc::clone(meta));
+                } else {
+                    missing.push(entry);
                 }
-                missing_indices.push(idx);
             }
         }
-        if !missing_indices.is_empty() {
-            let build_one =
-                |entry: &rsi_agent_store_protocol::StoreHistorySource| -> Result<CachedNativeMeta> {
-                    Ok(CachedNativeMeta {
-                        header_sha256: entry.header.fingerprint().to_owned(),
-                        coordinates: entry.header.coordinates().clone(),
-                        protection: entry.header.protection().cloned(),
-                        label: format_coordinates_label(entry.header.coordinates()),
-                        durable_fact_seq: entry.durable_fact_seq,
-                        observed_epoch,
-                    })
-                };
-            let computed: Vec<(usize, CachedNativeMeta)> = if missing_indices.len() >= 32 {
-                let workers = missing_indices.len().min(4);
-                let chunk_size = missing_indices.len().div_ceil(workers);
-                let mut results: Vec<Result<Vec<(usize, CachedNativeMeta)>>> =
-                    Vec::with_capacity(workers);
-                std::thread::scope(|scope| {
-                    let mut handles = Vec::with_capacity(workers);
-                    for chunk in missing_indices.chunks(chunk_size) {
-                        handles.push(scope.spawn(move || {
-                            let mut part = Vec::with_capacity(chunk.len());
-                            for &idx in chunk {
-                                part.push((idx, build_one(entries[idx])?));
-                            }
-                            Ok::<_, super::ApiError>(part)
-                        }));
-                    }
-                    for handle in handles {
-                        results.push(
-                            handle
-                                .join()
-                                .unwrap_or_else(|_| Err(invalid("header fingerprint worker panicked"))),
-                        );
-                    }
-                });
-                let mut merged = Vec::with_capacity(missing_indices.len());
-                for part in results {
-                    merged.extend(part?);
-                }
-                merged
-            } else {
-                let mut out = Vec::with_capacity(missing_indices.len());
-                for idx in missing_indices {
-                    out.push((idx, build_one(entries[idx])?));
-                }
-                out
-            };
-            let mut cache = self
-                .native_meta
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if cache.len().saturating_add(computed.len()) > 8192 {
-                cache.clear();
-            }
-            for (idx, meta) in computed {
-                let entry = entries[idx];
-                if !entry.header.is_before_first_turn(entry.durable_fact_seq) {
-                    cache.insert(entry.header.session_id().clone(), meta.clone());
-                }
-                resolved[idx] = Some(meta);
-            }
+        if missing.is_empty() {
+            return;
         }
-        Ok(resolved
-            .into_iter()
-            .map(|item| item.expect("resolved native metadata"))
-            .collect())
+        // Header fingerprinting can encode a cold Header. Keep it outside the shared lock.
+        let mut additions = Vec::with_capacity(missing.len());
+        for entry in missing {
+            let header = entry.header;
+            let meta = Arc::new(CachedNativeMeta {
+                header_sha256: header.fingerprint().to_owned(),
+                coordinates: header.coordinates().clone(),
+                protection: header.protection().cloned(),
+                label: format_coordinates_label(header.coordinates()),
+                durable_fact_seq: entry.durable_fact_seq,
+                observed_epoch,
+            });
+            if !header.is_before_first_turn(entry.durable_fact_seq) {
+                additions.push((header.session_id().clone(), Arc::clone(&meta)));
+            }
+            output.insert(header.session_id().clone(), meta);
+        }
+        let mut cache = self.native_meta.lock().expect("native history metadata");
+        if cache.len() + additions.len() > 8192 {
+            cache.clear();
+        }
+        cache.extend(additions);
+    }
+
+    pub(super) fn admit_location(
+        &self,
+        authority: &super::HistoryAuthority,
+        coordinates: &rsi_execution::ExecutionCoordinates,
+        admissions: &mut Admissions,
+    ) -> Result<Arc<rsi_execution::ExecutionOperation>> {
+        // Check each read even when its location already has a retained permit.
+        let current = authority.admit(self.resolver.as_ref(), coordinates)?;
+        Ok(Arc::clone(
+            admissions
+                .entry(coordinates.location().clone())
+                .or_insert_with(|| Arc::new(current)),
+        ))
+    }
+
+    pub(super) fn admit_protection(
+        &self,
+        authority: &super::HistoryAuthority,
+        protection: Option<&rsi_agent_session_protocol::SessionProtectionScope>,
+    ) -> Result<Option<CancellationToken>> {
+        match (protection, authority) {
+            (None, _) => Ok(None),
+            (Some(scope), super::HistoryAuthority::Caller(origin)) => self
+                .protection
+                .as_ref()
+                .ok_or(super::ApiError::Unauthorized)?
+                .view(scope, origin)
+                .map(Some)
+                .map_err(|_| super::ApiError::Unauthorized),
+            (Some(_), _) => Err(super::ApiError::Unauthorized),
+        }
     }
 
     pub(super) fn admit_cached_native_meta(
@@ -307,24 +306,11 @@ impl ProductHistorySearch {
         meta: &CachedNativeMeta,
         admissions: &mut Admissions,
     ) -> Result<Source> {
-        let current = authority.admit(self.resolver.as_ref(), &workspace.coordinates)?;
-        let admission = admissions
-            .entry(workspace.coordinates.location().clone())
-            .or_insert_with(|| Arc::new(current))
-            .clone();
         if workspace.coordinates != meta.coordinates {
             return Err(invalid("history source is outside the requested workspace"));
         }
-        let protection = match (&meta.protection, authority) {
-            (None, _) => CancellationToken::new(),
-            (Some(scope), super::HistoryAuthority::Caller(origin)) => self
-                .protection
-                .as_ref()
-                .ok_or(rsi_api_protocol::ApiError::Unauthorized)?
-                .view(scope, origin)
-                .map_err(|_| rsi_api_protocol::ApiError::Unauthorized)?,
-            _ => return Err(rsi_api_protocol::ApiError::Unauthorized),
-        };
+        let admission = self.admit_location(authority, &workspace.coordinates, admissions)?;
+        let protection = self.admit_protection(authority, meta.protection.as_ref())?;
         Ok(Source {
             identity: ReferenceSource::Native {
                 binding: ReferenceBinding {
@@ -335,7 +321,6 @@ impl ProductHistorySearch {
             coordinates: meta.coordinates.clone(),
             _admission: admission,
             protection,
-            protected: meta.protection.is_some(),
         })
     }
 
@@ -362,25 +347,11 @@ impl ProductHistorySearch {
             .map_err(invalid)?
             .ok_or_else(|| invalid("Workspace is not registered"))?;
         check(stop)?;
-        // A fresh check never substitutes for the pin retained through accepted work.
-        let current = authority.admit(self.resolver.as_ref(), &workspace.coordinates)?;
-        let admission = admissions
-            .entry(workspace.coordinates.location().clone())
-            .or_insert_with(|| Arc::new(current))
-            .clone();
+        let admission = self.admit_location(authority, &workspace.coordinates, admissions)?;
         let source = match &scope.conversation {
             ConversationIdentity::Native(id) => {
                 let header = self.store.header(id).await.map_err(invalid)?;
-                let protection = match (header.protection(), authority) {
-                    (None, _) => CancellationToken::new(),
-                    (Some(scope), super::HistoryAuthority::Caller(origin)) => self
-                        .protection
-                        .as_ref()
-                        .ok_or(rsi_api_protocol::ApiError::Unauthorized)?
-                        .view(scope, origin)
-                        .map_err(|_| rsi_api_protocol::ApiError::Unauthorized)?,
-                    _ => return Err(rsi_api_protocol::ApiError::Unauthorized),
-                };
+                let protection = self.admit_protection(authority, header.protection())?;
                 Source {
                     identity: ReferenceSource::Native {
                         binding: ReferenceBinding {
@@ -391,7 +362,6 @@ impl ProductHistorySearch {
                     coordinates: header.coordinates().clone(),
                     _admission: admission,
                     protection,
-                    protected: header.protection().is_some(),
                 }
             }
             ConversationIdentity::External(id) => {
@@ -408,8 +378,7 @@ impl ProductHistorySearch {
                     )
                     .map_err(invalid)?,
                     _admission: admission,
-                    protection: CancellationToken::new(),
-                    protected: false,
+                    protection: None,
                 }
             }
         };
