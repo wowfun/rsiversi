@@ -677,6 +677,66 @@ test("a pending Session notification cannot clear a reused outlet after disposal
   stop();
 });
 
+test("root controls mount only while visible and skip a failed candidate on sibling changes", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  const slot = "sidebar.settings";
+  const host = doc.createElement("div");
+  const fallback = doc.createElement("button");
+  const props = {wide:true};
+  let failures = 0;
+  slots.register({pluginId:"broken", slot, id:"start", order:0, render() {
+    failures++;
+    throw new Error("failed before mount");
+  }});
+  const owner = slots.declareSlot(slot);
+  const outlet = owner.mountOutlet(host, {visible:false, props, fallback});
+  assert.equal(failures, 0);
+  outlet.show(true);
+  assert.equal(host.firstChild, fallback);
+  let launches = 0;
+  const remove = slots.register({pluginId:"usable", slot, id:"open", order:1, render(el,ctx) {
+    assert.equal(el.parentNode, host);
+    launches++;
+    el.textContent = ctx.props.wide ? "Wide" : "Rail";
+  }});
+  assert.equal(host.textContent, "Wide");
+  const button = host.firstChild;
+  const undo = slots.register({pluginId:"peer", slot, id:"more", order:2, render() {}});
+  outlet.show(true, props);
+  undo();
+  assert.equal(host.firstChild, button);
+  assert.deepEqual([failures, launches], [1, 1]);
+  outlet.show(true, {wide:false});
+  assert.equal(host.textContent, "Rail");
+  assert.deepEqual([failures, launches], [2, 2]);
+  remove();
+  assert.equal(host.firstChild, fallback);
+  outlet.show(false);
+  assert.equal(host.firstChild, null);
+  outlet.show(true);
+  assert.equal(host.firstChild, fallback);
+  assert.equal(failures, 3);
+  owner.dispose();
+});
+
+test("a failing list entry cannot keep actions or owned child outlets alive behind its error", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  const slot = "sidebar.footer.action";
+  const child = "sidebar.settings";
+  const host = doc.createElement("div");
+  let captured;
+  slots.register({slot, pluginId:"broken", id:"open", order:0, children:{[child]:ALL_SLOT_CATALOG[child]},
+    render(_,ctx) { captured = ctx; throw new Error("cannot mount controls"); }});
+  const outlet = slots.mountSlotOutlet(host, slot);
+  assert.equal(captured.isActionValid(), false);
+  assert.equal(captured.authorizedSlots[child].active, false);
+  assert.equal(slots.isDeclared(child), false);
+  assert(host.textContent.length > 0);
+  outlet.dispose();
+});
+
 test("a declaration retired by its own render leaves no mounted actions or subscriptions", () => {
   const doc = createMiniDocument();
   for (const duringFirstMount of [true, false]) {

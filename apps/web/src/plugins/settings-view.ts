@@ -1,6 +1,7 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { icon } from "../primitives/icon.ts";
 import { modelOption, selectedModel } from "./model-option.ts";
+import type { InstalledWorkbenchComposition } from "./core-factories.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { slotList } from "./slot-list.ts";
 import { localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
@@ -139,6 +140,7 @@ export function createSettingsDialogController(
   shell: HTMLElement,
   controller: WorkbenchController,
   slots: SlotRegistry,
+  handles: InstalledWorkbenchComposition["handles"],
   onAfterClose?: () => void,
 ): SettingsDialogController {
   let view: ReturnType<typeof createView> | undefined;
@@ -179,7 +181,7 @@ export function createSettingsDialogController(
     dialogEl.remove();
     releaseSection?.();
     for (const show of actionLists) show(undefined);
-    for (const label of labels) label.show(false);
+    for (const label of labels) label.dispose();
     if (!view) onAfterClose?.();
   };
 
@@ -1032,14 +1034,13 @@ export function createSettingsDialogController(
     topCloseBtnEl.addEventListener("click", close);
     const closeLabel = doc.createElement("span");
     closeLabel.id = "rsi-settings-close-label";
-    closeLabel.hidden = true;
     topCloseBtnEl.setAttribute("aria-labelledby", closeLabel.id);
     topCloseBtnEl.append("×", closeLabel);
     const headingText = doc.createTextNode("");
     const closeText = doc.createTextNode("");
     const labels = [
-      singleRootSlot(slots, "settings.header", headingEl, headingText),
-      singleRootSlot(slots, "settings.close", closeLabel, closeText),
+      singleRootSlot(handles, "settings.header", headingEl, headingText),
+      singleRootSlot(handles, "settings.close", closeLabel, closeText),
     ];
     const actions = doc.createElement("div");
     const navigationActions = doc.createElement("div");

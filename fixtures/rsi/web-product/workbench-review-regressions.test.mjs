@@ -3917,6 +3917,18 @@ async function checkBrandSlots(context, origin, locale) {
     const sidebar = page.locator('.rsi-pane-left');
     assert.equal(await sidebar.locator('[data-slot="sidebar.brand.name"]').innerText(), 'RSIversi');
     const bottom = page.locator('[data-slot="shell.bottom"]');
+    await page.evaluate(() => {
+      const broken = window.__E2E__.app.slots.forGeneration('bad-brand@1','broken');
+      for (const slot of ['sidebar.settings','sidebar.brand.name','sidebar.brand.mark','conversation.hero.brand.mark',
+        'shell.bottom','settings.header','settings.close']) {
+        broken.register({id:slot, slot, order:-2, render(el) {
+          el.textContent = 'partial';
+          throw Error('broken contribution');
+        }});
+      }
+    });
+    assert.equal(await sidebar.locator('[data-action="open-settings"]').count(), 1);
+    assert.equal(await sidebar.locator('[data-slot="sidebar.brand.name"]').innerText(), 'RSIversi');
     assert.equal(await bottom.evaluate(el => el.offsetHeight), 0);
     await page.evaluate(name => {
       const slots = window.__E2E__.app.slots;
@@ -3968,10 +3980,21 @@ async function checkBrandSlots(context, origin, locale) {
     const wideLauncher = await launcher.elementHandle();
     assert.equal(await launcher.innerText(), name);
     assert.equal(await sidebar.locator('[data-action="open-settings"]').count(), 0);
+    await launcher.focus();
+    await page.evaluate(() => {
+      const remove = window.__E2E__.app.slots.forGeneration('settings-peer@1','peer').register({
+        id:'other', slot:'sidebar.settings', order:3, render(el) { el.textContent = 'unused'; },
+      });
+      remove();
+    });
+    assert(await wideLauncher.evaluate(el => el.isConnected && document.activeElement === el));
     await page.keyboard.press('Control+Comma');
     const settings = page.getByRole('dialog');
     await settings.waitFor();
-    await page.keyboard.press('Escape');
+    assert.equal(await page.getByRole('dialog', {name:locale === 'en' ? 'Settings' : '设置', exact:true}).count(), 1);
+    const close = settings.getByRole('button', {name:locale === 'en' ? 'Close' : '关闭', exact:true});
+    assert.equal(await close.innerText(), '×');
+    await close.press('Enter');
     await settings.waitFor({state:'hidden'});
     const bottomButton = await bottom.getByRole('button', {name, exact:true}).elementHandle();
     assert.deepEqual(await bottom.evaluate(el => {

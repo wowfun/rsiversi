@@ -2,12 +2,13 @@
 
 `public/logo.svg` is the authoritative graphical brand source embedded into both
 the launcher bundle (`/logo.svg`) and the `/document/` workbench bundle.
-The workbench sidebar displays the first ordered `sidebar.brand.mark` and
+The workbench sidebar displays the winning `sidebar.brand.mark` and
 `sidebar.brand.name` contributions. Its collapsed rail shows the mark on the
 expand button. The blank conversation displays `conversation.hero.brand.mark`.
 These single-occupant slots belong to the workbench root. Their renderers receive
 no Session ID. The sidebar and hero request marks at 24 and 34 CSS pixels
-respectively. An empty slot uses the RSIversi logo or name. Hiding an outlet
+respectively. If no contributor renders successfully, the [outlet](renderers.md)
+uses the RSIversi logo or name. Hiding an outlet
 releases its mounted contributor. On the standalone new conversation page,
 inline root layers in `conversation.hero.headline` wrap the localized default
 heading. The preview badge remains outside those layers. A selected Session

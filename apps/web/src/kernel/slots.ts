@@ -102,6 +102,7 @@ export interface FactoryRegistration {
 }
 
 export interface SlotOutletOptions {
+  visible?: boolean;
   instanceId?: string;
   entryKey?: string;
   only?: string;
@@ -674,8 +675,7 @@ export class SlotRegistry {
     element.dataset.slotKind = spec.kind;
     element.dataset.slotScope = initialOptions?.scope ?? spec.scope;
 
-    let opts: SlotOutletOptions = { ...initialOptions };
-    let visible = true;
+    const opts: SlotOutletOptions = { visible: true, ...initialOptions };
     let disposed = false;
     let unsubSlot: (() => void) | undefined;
     let unsubSession: (() => void) | undefined;
@@ -687,6 +687,9 @@ export class SlotRegistry {
     >() : undefined;
     let listEpoch = 0;
     let winner: RegisteredSlotContribution | undefined;
+    let rejected: WeakSet<RegisteredSlotContribution> | undefined;
+    const eligible = (item: RegisteredSlotContribution) =>
+      (spec.kind !== "keyed" || item.key === opts.entryKey) && !rejected?.has(item);
     // For `single` / `keyed` / `chain` / `hoc`: active teardown callback.
     let singleCleanup: (() => void) | undefined;
     let overlayFallbackHost: HTMLElement | undefined;
@@ -713,7 +716,7 @@ export class SlotRegistry {
 
     const elect = (entries: readonly RegisteredSlotContribution[], scope: SlotScope) => {
       for (const item of entries) {
-        if (spec.kind === "keyed" && item.key !== opts.entryKey) continue;
+        if (!eligible(item)) continue;
         if (spec.kind === "chain" && item.select) {
           const capturedEpoch = this.#sessionEpoch;
           try {
@@ -728,6 +731,8 @@ export class SlotRegistry {
           }
         }
         const host = doc.createElement(tag);
+        if (overlayFallbackHost) element.append(host);
+        else element.replaceChildren(host);
         winner = item;
         const mounted = this.#mountContributionRaw(
           item,
@@ -736,16 +741,16 @@ export class SlotRegistry {
           opts.props,
           scope,
         );
-        if (mounted.ok) return { dispose: mounted.dispose, host };
+        if (mounted.ok) return mounted.dispose;
+        host.remove();
         winner = undefined;
-        // Crash abdication: discard failed host and try next-lower-priority candidate.
-        mounted.dispose();
+        if (spec.kind !== "chain") (rejected ??= new WeakSet()).add(item);
       }
     };
 
     const render = () => {
       const scope = effectiveScope();
-      if (disposed || !visible || (scope === "session" && this.#activeSessionId === null)) {
+      if (disposed || !opts.visible || (scope === "session" && this.#activeSessionId === null)) {
         clearAll();
         element.hidden = true;
         return;
@@ -813,16 +818,9 @@ export class SlotRegistry {
           overlayFallbackHost = undefined;
         }
 
-        const next = spec.kind === "chain" && opts.fallbackOnly ? undefined : elect(entries, scope);
-        singleCleanup = next?.dispose;
-        if (overlayFallbackHost) {
-          overlayFallbackHost.hidden = Boolean(next);
-          if (next) element.append(next.host);
-        } else if (next) {
-          element.replaceChildren(next.host);
-        } else {
-          renderFallback(element);
-        }
+        singleCleanup = spec.kind === "chain" && opts.fallbackOnly ? undefined : elect(entries, scope);
+        if (overlayFallbackHost) overlayFallbackHost.hidden = Boolean(singleCleanup);
+        else if (!singleCleanup) renderFallback(element);
         element.hidden = element.childNodes.length === 0;
         return;
       }
@@ -870,7 +868,6 @@ export class SlotRegistry {
         if (mounted.ok) {
           disposers.push(mounted.dispose);
         } else {
-          mounted.dispose();
           // Skip broken wrapper layer and continue rendering inner layers/content.
           if (this.#sessionEpoch === capturedEpoch) {
             renderLayerAt(index + 1, host);
@@ -914,26 +911,29 @@ export class SlotRegistry {
 
     // A notification may have captured this listener just before unsubscribe.
     const onSession = () => {
-      if (unsubSession) refresh();
+      if (!unsubSession) return;
+      rejected = undefined;
+      refresh();
     };
     const onEntries = () => {
       if (!unsubSlot) return;
       if (spec.kind === "single" || spec.kind === "keyed") {
         const entries = this.contributionsFor(name);
-        const head = spec.kind === "single" ? entries[0] : entries.find(e => e.key === opts.entryKey);
+        const head = spec.kind === "single" && !rejected ? entries[0] : entries.find(eligible);
         if (head === winner) return;
       }
       refresh();
     };
 
     const sync = () => {
-      if (visible && !disposed) {
+      rejected = undefined;
+      if (opts.visible && !disposed) {
         unsubSlot ??= this.subscribe(name, onEntries);
       } else {
         unsubSlot?.();
         unsubSlot = undefined;
       }
-      if (visible && !disposed && effectiveScope() !== "root") {
+      if (opts.visible && !disposed && effectiveScope() !== "root") {
         unsubSession ??= this.subscribeSession(onSession);
       } else {
         unsubSession?.();
@@ -947,15 +947,15 @@ export class SlotRegistry {
       update(next) {
         requireOwner();
         if (disposed) return;
-        opts = { ...opts, ...next };
+        Object.assign(opts, next);
         element.dataset.slotScope = effectiveScope();
-        if (visible) sync();
+        sync();
       },
       show(nextVisible, nextProps) {
         if (nextVisible) requireOwner();
-        if (disposed) return;
-        if (nextProps !== undefined) opts = { ...opts, props: nextProps };
-        visible = nextVisible;
+        if (disposed || (nextVisible === opts.visible && (nextProps === undefined || nextProps === opts.props))) return;
+        if (nextProps !== undefined) opts.props = nextProps;
+        opts.visible = nextVisible;
         sync();
       },
       dispose() {
@@ -977,45 +977,12 @@ export class SlotRegistry {
     props?: Record<string, unknown>,
     scope: SlotScope = "session",
     renderChildren?: (innerHost: HTMLElement) => void | (() => void),
-  ): { ok: boolean; error?: unknown; dispose: () => void } {
+  ): { ok: true; dispose: () => void } | { ok: false; error: unknown } {
     const capturedEpoch = this.#sessionEpoch;
     let disposed = false;
     let cleanup: void | (() => void);
     let ownedHandles: SlotAuthorityHandle[] | undefined;
     let authorizedSlots: Partial<Record<SlotName, SlotAuthorityHandle>> | undefined;
-
-    if (contribution.children) {
-      ownedHandles = [];
-      authorizedSlots = {};
-      try {
-        for (const [childName, childSpec] of Object.entries(contribution.children) as [
-          SlotName,
-          SlotSpec | undefined,
-        ][]) {
-          if (!childSpec) continue;
-          const handle = this.declareSlot(
-            childName,
-            childSpec,
-            `${contribution.pluginId}:${contribution.id}`,
-            contribution.pluginGenerationId,
-          );
-          ownedHandles.push(handle);
-          authorizedSlots[childName] = handle;
-        }
-      } catch (err) {
-        for (const h of ownedHandles) h.dispose();
-        return { ok: false, error: err, dispose: () => {} };
-      }
-    }
-
-    const context: SlotRenderContext = {
-      sessionId: scope === "root" ? null : this.#activeSessionId,
-      instanceId,
-      isActionValid: () => !disposed && (scope === "root" || this.#sessionEpoch === capturedEpoch),
-      props,
-      ...(authorizedSlots ? { authorizedSlots } : {}),
-      ...(renderChildren ? { renderChildren } : {}),
-    };
 
     const dispose = () => {
       if (disposed) return;
@@ -1035,14 +1002,37 @@ export class SlotRegistry {
     };
 
     try {
+      if (contribution.children) {
+        ownedHandles = [];
+        authorizedSlots = {};
+        for (const [childName, childSpec] of Object.entries(contribution.children) as [
+          SlotName,
+          SlotSpec | undefined,
+        ][]) {
+          if (!childSpec) continue;
+          const handle = this.declareSlot(
+            childName,
+            childSpec,
+            `${contribution.pluginId}:${contribution.id}`,
+            contribution.pluginGenerationId,
+          );
+          ownedHandles.push(handle);
+          authorizedSlots[childName] = handle;
+        }
+      }
+      const context: SlotRenderContext = {
+        sessionId: scope === "root" ? null : this.#activeSessionId,
+        instanceId,
+        isActionValid: () => !disposed && (scope === "root" || this.#sessionEpoch === capturedEpoch),
+        props,
+        ...(authorizedSlots ? { authorizedSlots } : {}),
+        ...(renderChildren ? { renderChildren } : {}),
+      };
       cleanup = contribution.render(container, context);
       return { ok: true, dispose };
-    } catch (err) {
-      if (ownedHandles) {
-        for (let i = ownedHandles.length - 1; i >= 0; i -= 1) ownedHandles[i]!.dispose();
-        ownedHandles = undefined;
-      }
-      return { ok: false, error: err, dispose };
+    } catch (error) {
+      dispose();
+      return { ok: false, error };
     }
   }
 

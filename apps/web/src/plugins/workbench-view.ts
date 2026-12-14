@@ -201,7 +201,7 @@ export function mountWorkbenchApp(
   const overlayOutlet = doc.createElement("div");
   const showOverlay = slotList(overlayOutlet, slots, "shell.overlay",
     (item, host) => slots.mountContribution(item, host, `overlay:${item.pluginId}:${item.id}`, undefined, "root"));
-  const bottom = singleRootSlot(slots, "shell.bottom", doc.createElement("div"));
+  const bottom = singleRootSlot(composition.handles, "shell.bottom", doc.createElement("div"));
   const panes = doc.createElement("div");
   panes.className = "rsi-workbench-panes";
   panes.append(leftAside, mainArea, panelArea, inspectorSize.divider, rightAside);
@@ -423,7 +423,7 @@ export function mountWorkbenchApp(
   settingsBtn.append(icon(doc, "settings"), settingsLabel);
   const expandedSettings = {wide: true};
   const railSettings = {wide: false};
-  const settingsSlot = singleRootSlot(slots, "sidebar.settings", doc.createElement("div"), settingsBtn, expandedSettings);
+  const settingsSlot = singleRootSlot(composition.handles, "sidebar.settings", doc.createElement("div"), settingsBtn, expandedSettings);
   const pluginTabs = new Map<string, RegisteredSlotContribution>();
   const readPluginTabs = () => {
     pluginTabs.clear();
@@ -994,9 +994,9 @@ export function mountWorkbenchApp(
     image.height = height;
     return image;
   };
-  const heroMark = singleRootSlot(slots, "conversation.hero.brand.mark", doc.createElement("span"), logo(34, 25), {size:34});
-  const sidebarMark = singleRootSlot(slots, "sidebar.brand.mark", doc.createElement("span"), logo(24, 24), {size:24});
-  const sidebarName = singleRootSlot(slots, "sidebar.brand.name", doc.createElement("strong"), doc.createTextNode(t("app.title")));
+  const heroMark = singleRootSlot(composition.handles, "conversation.hero.brand.mark", doc.createElement("span"), logo(34, 25), {size:34});
+  const sidebarMark = singleRootSlot(composition.handles, "sidebar.brand.mark", doc.createElement("span"), logo(24, 24), {size:24});
+  const sidebarName = singleRootSlot(composition.handles, "sidebar.brand.name", doc.createElement("strong"), doc.createTextNode(t("app.title")));
   const heroTitle = doc.createElement("span");
   const headline = doc.createElement("span");
   const headingText = doc.createElement("span");
@@ -1053,7 +1053,7 @@ export function mountWorkbenchApp(
     }
   }
   syncPresetSettings();
-  const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, () => {
+  const settingsDialog = createSettingsDialogController(doc, shell, controller, slots, composition.handles, () => {
     const opener = shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`);
     if (opener?.checkVisibility()) opener.focus();
     else if (panelArea.hidden) promptInput.focus();
@@ -1381,7 +1381,7 @@ export function mountWorkbenchApp(
     footer.append(logoutBtn, logoutStatus);
     leftAside.append(brandBar, newBtn, panels.root, workspaceActions, sessionContainer, footer);
     if (historySearch) workspaceActions.after(historySearch.element);
-    settingsSlot.show(true);
+    settingsSlot.show(true, expandedSettings);
     showFooterSlots(true);
     sidebarMark.show(true);
     sidebarName.show(true);
@@ -2740,7 +2740,7 @@ export function mountWorkbenchApp(
     if (empty) {
       headingText.textContent = t("empty.heading");
       previewLabel.textContent = t("empty.preview");
-      heroMark.element.hidden = previewLabel.hidden = Boolean(state.activeSessionId);
+      previewLabel.hidden = Boolean(state.activeSessionId);
       emptyWorkspace.hidden = !state.activeSessionId;
       if (state.activeSessionId) {
         const activeWs = state.activeWorkspaceId ? workspaceBrowser.labels(state.workspaces).get(state.activeWorkspaceId) : undefined;
@@ -3931,13 +3931,8 @@ export function mountWorkbenchApp(
       sessionSurfacesView.dispose();
       showComposerSlots(undefined);
       showFooterSlots(undefined);
-      settingsSlot.show(false);
       showOverlay(undefined);
       panels.unmountActions();
-      bottom.show(false);
-      sidebarMark.show(false);
-      sidebarName.show(false);
-      showHome(false);
       unmountRightPlugin();
       unsubKey();
       unsubTitlebarDrag?.();

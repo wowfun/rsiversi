@@ -57,18 +57,22 @@ and enforce the complete client composition contract:
   and content receive the item identity during expansion. All four share
   the active Session's contribution lifetime.
 - **Five slot kinds**:
-  - `single`: mounts the highest-priority (`order`, `pluginId`, `id`,
-    `pluginGenerationId`) contribution; if `render()` throws, isolates the fault
-    and abdicates to the next-lower-priority entry or owner `fallback`.
+  - `single` tries contributions in priority order (`order`, `pluginId`, `id`,
+    `pluginGenerationId`). A renderer receives its host inside the outlet.
+    If it throws, the next candidate gets a fresh host. If none succeeds,
+    the owner supplies the fallback. Root outlets use the same election.
   - `list`: mounts all matching entries in deterministic order (`only` filter
     supported), preserving unchanged sibling DOM, focus, and state across peer
     changes. Owner fallback content is present only while the filtered
     list is empty. All siblings belong to the Session that began the render.
   - `keyed`: dispatches by `entryKey` with priority ordering and crash
     abdication to lower-priority entries for that key or `fallback`.
-    Both `single` and `keyed` preserve the current control and its focus
-    when an unrelated registration changes. An explicit owner update,
-    Session scope change or replacement winner retires the previous mount.
+    Both `single` and `keyed` preserve the current control and its focus on
+    unrelated registration changes, including after a higher priority
+    entry failed. The outlet retries failed entries on replacement,
+    explicit owner update, reopening or a change of Session scope.
+    Showing a visible outlet with the same props preserves the mount.
+    Hidden outlets hold no subscriptions or mounted contributions.
   - `chain`: evaluates entries in priority order via optional
     `select(context) => boolean` (default `true`); first accepting non-throwing
     entry wins, otherwise renders `fallback`. With `overlay: true` (used by
@@ -87,7 +91,9 @@ and enforce the complete client composition contract:
 - **`children` ownership and `slots.inject`**: declaring child slots claims
   exclusive render authorization (`SlotOwnershipError` on duplicate active claim
   or unauthorized render; `StaleAuthorizationError` on render after owner
-  disposal). An owner can retire during a render. Its descendants, actions
+  disposal). A renderer that throws loses its actions and child outlets
+  immediately, even when the failed host displays an error message.
+  An owner can retire during a render. Its descendants, actions
   and subscriptions must be released before the mount returns.
   `slots.inject(name, setup)` runs immediately when `name` is
   already declared or waits until declaration, automatically disposing created
@@ -206,7 +212,7 @@ and enforce the complete client composition contract:
     ramp. It projects RGB values through fixed CSS classes, with no inline
     styles or growing stylesheet. The cursor takes its contrast from the
     rendered cell background without reading layout on repaint.
-The single root slot `sidebar.settings` shows the first ordered settings
+The single root slot `sidebar.settings` shows the winning settings
 launcher below the footer actions. It receives `{wide}` and remounts when the
 sidebar switches between expanded and rail width. Closing the compact drawer
 releases the launcher. The built-in Settings button returns when the last
@@ -229,7 +235,7 @@ releases its groups and rows.
 
 While Settings is open, `settings.header` supplies the content of its heading
 and `settings.close` supplies the accessible label of its close icon. Each uses the
-first ordered root contribution. The heading names both the dialog and its
+same root election. The heading names both the dialog and its
 tab list. The button owns dismissal and keyboard focus. Contributions supply
 accessible, non-interactive content. The localized defaults return when the
 contributions leave, and closing Settings releases both mounts.
@@ -261,7 +267,7 @@ The root list slot `shell.overlay` spans the workbench. Its contributions stay
 mounted across Session, panel and viewport changes. Only their rendered
 elements receive pointer input. Contributions own their dialog labels, focus
 and dismissal, and their disposers run when the generation or workbench closes.
-The single root slot `shell.bottom` displays the first ordered contribution in
+The single root slot `shell.bottom` displays the winning contribution in
 a full-width row below the panes. Its content determines the row height. An
 empty slot occupies no space. Changing Sessions or viewport size preserves the
 mounted control. An open compact drawer makes the row inert until it closes.
