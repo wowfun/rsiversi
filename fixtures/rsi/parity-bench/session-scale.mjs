@@ -3,8 +3,8 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startService, waitUntil } from '../web-product/service.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import {
@@ -162,57 +162,6 @@ async function startFastSeedModelServer(ftsRowsByNum) {
       await closed;
     },
   };
-}
-
-/* ---------- Cross-Platform ACP External Invalidation Peer Script ---------- */
-
-async function writeAcpInvalidationPeer(filePath) {
-  const sdkEntry = resolve('fixtures/rsi/acp/node_modules/@agentclientprotocol/sdk/dist/acp.js');
-  const sdkUrl = pathToFileURL(sdkEntry).href;
-  const source = `
-import { Readable, Writable } from 'node:stream';
-import { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION } from ${JSON.stringify(sdkUrl)};
-
-let sessionSeq = 0;
-const connection = new AgentSideConnection(peer => ({
-  async initialize() {
-    return {
-      protocolVersion: PROTOCOL_VERSION,
-      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
-    };
-  },
-  async newSession() {
-    sessionSeq += 1;
-    return { sessionId: 'bench-ext-' + sessionSeq };
-  },
-  async resumeSession() {
-    return {};
-  },
-  async loadSession() {
-    return {};
-  },
-  async prompt(params) {
-    const promptText = params.prompt?.[0]?.text || '';
-    const token = promptText.includes('emit-epoch-2')
-      ? 'EXT_EPOCH_2_TOKEN_883'
-      : 'EXT_EPOCH_1_TOKEN_882';
-    await peer.sessionUpdate({
-      sessionId: params.sessionId,
-      update: {
-        sessionUpdate: 'agent_message_chunk',
-        content: { type: 'text', text: 'External peer observation payload: ' + token },
-      },
-    });
-    return { stopReason: 'end_turn' };
-  },
-  async cancel() {},
-  async closeSession() {
-    return {};
-  },
-}), ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
-await connection.closed;
-`;
-  await writeFile(filePath, source, 'utf8');
 }
 
 /* ---------- In-Browser Hit-Testable Timing Helpers ---------- */
@@ -562,15 +511,13 @@ async function runNativeFts1000(ftsRows) {
   await mkdir(ftsReport, { recursive: true });
   const ftsByNum = new Map(ftsRows.map(r => [r.index, r]));
   const modelServer = await startFastSeedModelServer(ftsByNum);
-  let acpPeerPath = '';
+  const acpPeerPath = fileURLToPath(new URL('../acp/history-peer.mjs', import.meta.url));
   const service = await startService({
     binary,
     assets,
     report: ftsReport,
     localWeb: true,
     async configure({ config, workspace }) {
-      acpPeerPath = join(workspace, 'acp-invalidation-peer.mjs');
-      await writeAcpInvalidationPeer(acpPeerPath);
       const quote = JSON.stringify;
       const profilePath = join(config, 'host-profiles/fixture/host.profile.toml');
       const winAcpEnv =

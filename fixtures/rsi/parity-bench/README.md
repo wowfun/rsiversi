@@ -420,6 +420,9 @@ result with the expected conversation title and body token. Native results
 also expose the selected session ID on their opening control. Each query must return exactly one row with the target
 session identity and the body-only token. The fixture also verifies
 post-revocation invisibility, external source invalidation, and unfinished index
-resumption. A separate instrumented run covers Lifecycle 8 (session directory
-listing and history search). Each completed list or search phase writes its own
+resumption. Install the [ACP fixture dependencies](../acp/README.md) in the
+benchmark checkout. The external peer resolves its SDK there regardless of
+the caller’s working directory and runs in the isolated workspace. A separate
+instrumented run covers Lifecycle 8 (session directory listing and history
+search). Each completed list or search phase writes its own
 receipt before teardown. Only a completed paired run supplies the overall result.

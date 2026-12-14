@@ -4,6 +4,12 @@ This fixture uses the exact TypeScript ACP SDK 1.4.0 in a separate Node process.
 It communicates with the built product over stdio. It does not import RSI's
 protocol driver, Session adapter or private composition implementation.
 
+The [session scale benchmark](../parity-bench/README.md) starts a deterministic
+history peer from this same fixture, using the pinned SDK. The peer emits
+different body markers for the original and replacement external sessions.
+Run `node --test fixtures/rsi/acp/history-peer.test.mjs` to check both replies
+over stdio from an unrelated working directory.
+
 Install with `npm ci --prefix fixtures/rsi/acp`. Run `node
 fixtures/rsi/acp/verify.mjs --binary target/debug/rsi --output OUTPUT`. The
 default fixture starts an isolated deterministic provider and fresh product
