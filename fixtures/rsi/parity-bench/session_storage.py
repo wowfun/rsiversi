@@ -70,8 +70,10 @@ def benchmark(directory, reference, binary, assets, screenshots, *, timing=None)
     if timing:
         metric = "switch_ms" if timing == "trajectory_switch" else "open_ms"
         measurement = paired_timing({name: run.get(metric) for name, run in runs.items()}, 7, 10)
-        return {"workload": timing, "turns": runs["native"]["turns"],
-                "platform": sys.platform, "runs": runs, **measurement}
+        equivalent = all(run.get("verified_turns") == run.get("turns") == 240 for run in runs.values())
+        return {"workload": timing, "turns": runs["native"].get("turns"),
+                "platform": sys.platform, "runs": runs, **measurement, "work_equivalent": equivalent,
+                "passed": equivalent and measurement["passed"]}
 
     blanks = run_pair(directory, reference, binary, assets, screenshots / "shared-blank" if screenshots else None,
                      "shared_blank")

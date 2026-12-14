@@ -1,4 +1,65 @@
 import assert from 'node:assert/strict';
+import { fixtureReply } from '../web-product/service.mjs';
+
+export async function verifyStoredTurns(prompts, readPage) {
+  let remaining = prompts.length * 2;
+  let before;
+  let cursor;
+  do {
+    const page = await readPage(before, cursor);
+    cursor ??= page.cursor;
+    assert(Number.isSafeInteger(cursor) && page.cursor === cursor, 'history cursor changed');
+    for (let i = page.entries.length - 1; i >= 0; i--) {
+      const { role, text } = page.entries[i];
+      const index = --remaining;
+      const prompt = prompts[Math.floor(index / 2)];
+      const reply = index % 2 === 1;
+      assert(index >= 0 && role === (reply ? 'assistant' : 'user') && text === (reply ? fixtureReply(prompt) : prompt),
+        'unexpected conversation message at position ' + index);
+    }
+    if (page.next == null) break;
+    assert(page.next < (before ?? cursor + 1), 'history cursor did not move backwards');
+    before = page.next;
+  } while (true);
+  assert.equal(remaining, 0, 'incomplete conversation');
+  return { verified_turns: prompts.length, durable_seq: cursor };
+}
+
+async function assertSelected(row) {
+  assert(await row.evaluate(element => element.matches('[aria-current="page"],[aria-selected="true"]')),
+    'saved conversation lost selection');
+}
+
+export async function loadEarlierTurns(page, product) {
+  const native = product === 'native';
+  const more = native ? '[data-action="earlier-history"]:not([hidden])' : '[data-chat-history] > button:enabled';
+  const boundary = native ? '.rsi-turn-rail' : '[data-chat-flow] [data-chat-anchor-key]';
+  const attribute = native ? 'data-turn-count' : 'data-chat-anchor-key';
+  const button = page.locator(more);
+  while (await button.count()) {
+    const previous = await page.locator(boundary).first().getAttribute(attribute);
+    await button.click();
+    // The reference temporarily relabels the same button while keeping the
+    // old top row anchored. A change of accessible name is not a completed page.
+    await page.waitForFunction(({more, boundary, attribute, previous}) => {
+      const current = document.querySelector(boundary)?.getAttribute(attribute);
+      return !document.querySelector(more) || current != null && current !== previous;
+    }, {more, boundary, attribute, previous});
+  }
+}
+
+export async function verifyChatBoundaries(page, product, prompts) {
+  await page.getByRole('tab', { name: 'Chat', exact: true }).click();
+  const pane = page.locator(product === 'native' ? '.rsi-transcript' : '[data-conversation-scroll]');
+  const first = pane.getByText(prompts[0], { exact: true }).filter({ visible: true }).first();
+  const last = pane.getByText('Reviewed: ' + prompts.at(-1), { exact: true }).last();
+  await last.waitFor();
+  await loadEarlierTurns(page, product);
+  await pane.evaluate(element => { element.scrollTop = 0; });
+  await first.click({ trial: true });
+  await pane.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  await last.click({ trial: true });
+}
 
 // Limit the observer to newly mounted text. Scanning the whole document on
 // every frame would charge each product for the benchmark's traversal.
@@ -77,11 +138,12 @@ export async function measureConversationOpen(page, row, answer, ready) {
     await row.click();
     result.push(await page.evaluate(() => window.conversationOpenSample));
     await lastAnswer.waitFor();
+    await assertSelected(row);
   }
   return result;
 }
 
-export async function measureTrajectorySwitch(page, prompt, product) {
+export async function measureTrajectorySwitch(page, prompt, product, row) {
   const chat = page.getByRole('tab', {name:'Chat', exact:true});
   const trajectory = page.getByRole('tab', {name:'Trajectory', exact:true});
   const answer = page.getByText('Reviewed: ' + prompt, {exact:true}).last();
@@ -123,6 +185,7 @@ export async function measureTrajectorySwitch(page, prompt, product) {
     }, selectors);
     await trajectory.click();
     samples.push(await page.evaluate(() => window.trajectorySwitchSample));
+    await assertSelected(row);
   }
   return samples;
 }

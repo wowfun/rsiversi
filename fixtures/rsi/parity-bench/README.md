@@ -232,6 +232,15 @@ feature target and records each sample separately. Provider calls during setup
 include each product's own history maintenance. Opening history must issue zero
 provider calls.
 
+For both timed views each sample must leave the seeded conversation selected.
+After the last sample the driver uses Chat's earlier-history action to reach
+the first turn and returns to the latest reply. It checks the ordered text
+and roles of all 240 user prompts and 240 replies through each product's
+paged committed history for that same session. Reference context injections
+are separate from human prompts. Both reads run outside timing and must not
+trigger another provider request. A timing ratio alone cannot pass either
+workload without the two complete histories.
+
 Use `--trajectory-switch` with the same release inputs to measure switching
 from Chat to Trajectory on the settled 240-turn corpus. Seven samples time
 the tab's click event through the first animation frame with Trajectory
@@ -351,7 +360,10 @@ conversation process folding and high-volume live streaming across four
 independently gated sub-modes (`fold_compact`, `fold_standard`, `fold_verbose`,
 and `stream_100k`) in both products. The folding workload uses a deterministic
 200-turn, `>= 500,000`-character corpus with reasoning and tool steps, loads all
-200 turns before timing and asserts boundary Turn 1 / Turn 200 content. Open
+200 turns before timing and asserts boundary Turn 1 / Turn 200 content. As
+with saved Chat history, wait for the loaded range to advance after each
+earlier-history action. An in-progress button label cannot prove exhaustion.
+Open
 the native session panel and its folder details or the reference Settings
 through the visible controls before timing. Verify target disclosure equivalence
 and time each mode switch (`Compact`, `Standard`, `Verbose`) through settled

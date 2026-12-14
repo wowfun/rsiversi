@@ -12,7 +12,7 @@ import { measureBrowserFields } from './browser-storage.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 import { launchShell } from './shell-process.mjs';
-import { measureConversationOpen, measureTrajectorySwitch } from './conversation-open.mjs';
+import { measureConversationOpen, measureTrajectorySwitch, verifyChatBoundaries, verifyStoredTurns } from './conversation-open.mjs';
 import { decodeMuxFrame, MuxFrameKind } from '../../../apps/web/src/kernel/mux-client.ts';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
@@ -38,6 +38,50 @@ async function privateDraft(editor, root) {
   await editor.press('Tab');
   sample(root, 'private_draft');
   await editor.fill('');
+}
+
+async function captureConversation(page) {
+  if (captureScreenshots) await page.screenshot({ path: join(report, 'conversation.png') });
+}
+
+async function timeConversation(page, row, ready, readPage) {
+  const last = prompts.at(-1);
+  const samples = measureOpen
+    ? { open_ms: await measureConversationOpen(page, row, 'Reviewed: ' + last, ready) }
+    : { switch_ms: await measureTrajectorySwitch(page, last, product, row) };
+  await captureConversation(page);
+  await verifyChatBoundaries(page, product, prompts);
+  return { ...samples, ...await verifyStoredTurns(prompts, readPage) };
+}
+
+async function nativeHistory(page, target, before) {
+  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 10, 'read',
+    { target, input: { before: before ?? null, limit: 128, include_inherited: false } });
+  assert.equal(response.status, 200);
+  assert.equal(response.body.target, target);
+  const { entries, durable_seq: cursor, next_before_seq: next } = response.body.body;
+  return { entries, cursor, next };
+}
+
+function referenceHistory(page, sessionId, beforeSeq, throughSeq) {
+  return page.evaluate(async request => {
+    const method = 'session/events';
+    const response = await fetch('api/' + method, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: crypto.randomUUID(), method, payload: { args: { request } } }),
+    });
+    const { result } = await response.json();
+    if (!result?.ok) throw Error('Cannot read committed session events');
+    const { records, cursor, hasMore } = result.value;
+    const entries = [];
+    for (const { event: { type, data } } of records) {
+      const user = type === 'user/message' && data.source.kind === 'user';
+      if (!user && type !== 'assistant/message') continue;
+      const content = user ? data.content : data.message.content;
+      entries.push({ role: user ? 'user' : 'assistant', text: content.map(part => part.text).join('') });
+    }
+    return { entries, cursor, next: hasMore ? records[0].event.seq : undefined };
+  }, { address: { kind: 'session', sessionId }, beforeSeq, throughSeq, maxMessages: 128 });
 }
 
 async function nativeCorpus(page) {
@@ -113,18 +157,17 @@ async function nativeCorpus(page) {
       await page.close();
       return {previous_session:fresh, shared_blank_session:id, reopened:[id,fresh], requests:seedRequests};
     }
-    const history = await readSessionHistory(page, fresh);
-    const open_ms = measureOpen ? await measureConversationOpen(page,
-      page.locator('[data-session-id="' + fresh + '"]'), 'Reviewed: ' + prompts.at(-1),
-      () => waitForWorkbench(page)) : undefined;
-    const switch_ms = measureSwitch ? await measureTrajectorySwitch(page, prompts.at(-1), product) : undefined;
+    const history = measureTiming
+      ? await timeConversation(page, page.locator('[data-session-id="' + fresh + '"]'),
+        () => waitForWorkbench(page), before => nativeHistory(page, fresh, before))
+      : { durable_seq: (await readSessionHistory(page, fresh)).durable_seq };
     assert.equal(service.provider.requests.length, measureTiming ? seedRequests : prompts.length);
     sample(root, 'running');
     if (!measureTiming) snapshots.running.browser_fields = await measureBrowserFields(page);
-    if (captureScreenshots) await page.screenshot({ path: join(report, 'conversation.png') });
+    if (!measureTiming) await captureConversation(page);
     await page.close();
     finished = true;
-    return { durable_seq: history.durable_seq, requests: service.provider.requests.length, turn_calls: turnCalls, open_ms, switch_ms };
+    return { ...history, requests: service.provider.requests.length, turn_calls: turnCalls };
   } catch (error) {
     failure = error;
     if (captureScreenshots && !page.isClosed()) {
@@ -138,8 +181,7 @@ async function nativeCorpus(page) {
 
 async function referenceCorpus(page) {
   const provider = await messagesProvider();
-  let open_ms;
-  let switch_ms;
+  let history;
   try {
     const shell = launchShell({ product, home, reference, environment: {
       DEEPSEEK_API_KEY: 'isolated-fixture-secret', DEEPSEEK_BASE_URL: provider.origin } });
@@ -180,7 +222,7 @@ async function referenceCorpus(page) {
         }
         await page.getByText('Reviewed: ' + prompt, { exact: true }).last().waitFor();
       }
-      assert.deepEqual([...new Set(provider.requests.filter(prompt => prompts.includes(prompt)))], prompts);
+      assert.deepEqual(provider.requests.filter(prompt => prompt.startsWith('Storage corpus turn ')), prompts);
       const seedRequests = provider.requests.length;
       if (measureBlank) {
         const previous = await selected.getAttribute('data-row-key');
@@ -197,17 +239,18 @@ async function referenceCorpus(page) {
         await page.close();
         return {previous_session:previous, shared_blank_session:blank, requests:seedRequests};
       }
-      if (measureOpen) {
+      if (measureTiming) {
         const id = await selected.getAttribute('data-row-key');
+        assert(id?.startsWith('session:'));
         const row = page.locator('[data-row-key=' + JSON.stringify(id) + ']');
-        open_ms = await measureConversationOpen(page, row, 'Reviewed: ' + prompts.at(-1),
-          () => editor.waitFor());
+        const sessionId = id.slice('session:'.length);
+        history = await timeConversation(page, row, () => editor.waitFor(),
+          (before, cursor) => referenceHistory(page, sessionId, before, cursor));
       }
-      if (measureSwitch) switch_ms = await measureTrajectorySwitch(page, prompts.at(-1), product);
       assert.equal(provider.requests.length, seedRequests, 'viewing saved history sent a model request');
       sample(home, 'running');
       if (!measureTiming) snapshots.running.browser_fields = await measureBrowserFields(page);
-      if (captureScreenshots) await page.screenshot({ path: join(report, 'conversation.png') });
+      if (!measureTiming) await captureConversation(page);
       await page.close();
     } catch (error) {
       if (captureScreenshots && !page.isClosed()) {
@@ -218,7 +261,7 @@ async function referenceCorpus(page) {
       await shell.close();
     }
     sample(home, 'stopped');
-    return { requests: provider.requests.length, request_labels: provider.requests, open_ms, switch_ms };
+    return { ...history, requests: provider.requests.length, request_labels: provider.requests };
   } finally {
     await provider.close();
   }

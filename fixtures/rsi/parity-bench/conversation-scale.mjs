@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { loadEarlierTurns } from './conversation-open.mjs';
 import { startService, waitUntil } from '../web-product/service.mjs';
 import { finishFixture } from '../web-product/cleanup.mjs';
 import {
@@ -656,25 +657,7 @@ default = "low"
     await page.locator(`[data-session-id="${foldSessionId}"]`).click();
     await page.locator('.rsi-entry-assistant').last().waitFor({ state: 'visible' });
 
-    // Load all 200 turns into client state outside timing.
-    for (let guard = 0; guard < 80; guard++) {
-      const earlierBtn = page.locator('[data-action="earlier-history"]');
-      if (await earlierBtn.isHidden()) break;
-      const prevTurns = Number(await page.locator('.rsi-turn-rail').getAttribute('data-turn-count').catch(() => '0'));
-      await earlierBtn.click();
-      await page.waitForFunction(
-        prev => {
-          const b = document.querySelector('[data-action="earlier-history"]');
-          const rail = document.querySelector('.rsi-turn-rail');
-          const cur = Number(rail?.getAttribute('data-turn-count') || '0');
-          return !b || b.hidden || (!b.disabled && b.getAttribute('aria-disabled') !== 'true' && cur > prev);
-        },
-        prevTurns,
-        { timeout: 30_000 },
-      );
-    }
-    assert.equal(await page.locator('[data-action="earlier-history"]').isHidden(), true, 'all 200 turns must be loaded');
-
+    await loadEarlierTurns(page, product);
     // Verify Turn 1 & Turn 200 boundaries are loaded in the 200-turn transcript.
     const turnCount = Number(await page.locator('.rsi-turn-rail').getAttribute('data-turn-count'));
     assert.equal(turnCount, FOLD_TURNS, `expected ${FOLD_TURNS} native turns, got ${turnCount}`);
@@ -967,34 +950,7 @@ async function runReference(corpus, streamPayloads) {
     await row.click();
     await page.locator('[data-conversation-scroll] [data-chat-flow] [data-chat-flow-kind="assistant-step"]:not([hidden])').first().waitFor({ state: 'visible' });
 
-    // Load all 200 turns outside timing by paging Load earlier until Turn 1 is mounted.
-    for (let guard = 0; guard < 80; guard++) {
-      const turn1Mounted = (await page.locator('[data-turn-process="1"], [data-chat-turn="1"]').count()) > 0;
-      const loadEarlier = page.getByRole('button', { name: 'Load earlier', exact: true });
-      const hasEarlier = (await loadEarlier.count()) > 0;
-      if (turn1Mounted && !hasEarlier) break;
-      if (hasEarlier) {
-        const prevTurns = await page.locator('[data-turn-process]').count();
-        await page.evaluate(() => {
-          const sc = document.querySelector('[data-conversation-scroll]');
-          if (sc) sc.scrollTop = 0;
-        });
-        await loadEarlier.click();
-        await page.waitForFunction(
-          prev =>
-            document.querySelectorAll('[data-turn-process]').length > prev ||
-            Boolean(document.querySelector('[data-turn-process="1"], [data-chat-turn="1"]')),
-          prevTurns,
-          { timeout: 30_000 },
-        );
-      } else if (!turn1Mounted) {
-        await page.waitForTimeout(50);
-      } else {
-        break;
-      }
-    }
-    assert.equal(await page.getByRole('button', { name: 'Load earlier', exact: true }).count(), 0, 'all 200 reference turns must be loaded');
-
+    await loadEarlierTurns(page, product);
     // Verify Turn 1 & Turn 200 boundary sentinels in loaded 200-turn transcript.
     await page.evaluate(() => {
       const sc = document.querySelector('[data-conversation-scroll]');
