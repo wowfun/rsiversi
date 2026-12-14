@@ -122,9 +122,12 @@ generation. The client validates the echoed offset, complete page progress and
 bounded identifiers before exposing a result.
 
 Managed-provider operations carry at most 64 exact provider definitions within
-1 MiB. Definition kinds are closed; each concrete provider remains the authority
-for its configuration shape. Desired and applied revisions are distinct. Reads
-validate bounds and revision order; malformed mutation responses remain unknown.
+1 MiB of compact JSON for the definition array. Each concrete provider owns
+its configuration shape. A read checks the returned array. A replacement
+checks the proposed array before dispatch and requires the reply to echo those
+definitions and the next desired revision. An identical echo inherits the
+checked bounds. Both paths check revision order and the 4 KiB diagnostic
+limit. A malformed mutation response leaves the outcome unknown.
 
 Credential configuration accepts a closed provider kind and validated owner-local
 slot. All provider credential operations negotiate version 3 together.

@@ -53,25 +53,42 @@ pub struct ProvidersSnapshot {
     /// Bounded diagnostic for failed convergence; absence does not prove connectivity.
     pub diagnostic: Option<String>,
 }
+fn validate_deployments(deployments: &[ManagedProvider]) -> Result<()> {
+    if deployments.len() > MAXIMUM_PROVIDER_DEPLOYMENTS
+        || rsi_api_protocol::measure_json(deployments, 1024 * 1024).is_err()
+    {
+        return Err(ApiError::Invalid(
+            "invalid managed provider snapshot".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl ProvidersSnapshot {
-    /// Checks external response bounds and revision consistency.
-    pub fn validate(&self) -> Result<()> {
+    fn checked_revision(&self) -> Result<u64> {
         let desired = revision(&self.desired_revision)?;
-        let applied = revision(&self.applied_revision)?;
-        if applied > desired
+        if revision(&self.applied_revision)? > desired
             || self
                 .diagnostic
                 .as_ref()
                 .is_some_and(|value| value.len() > 4096)
-            || self.deployments.len() > MAXIMUM_PROVIDER_DEPLOYMENTS
-            || serde_json::to_vec(&self.deployments)
-                .map_err(|_| ApiError::Invalid("invalid provider definitions".into()))?
-                .len()
-                > 1024 * 1024
         {
             return Err(ApiError::Invalid(
                 "invalid managed provider snapshot".into(),
             ));
+        }
+        Ok(desired)
+    }
+
+    /// Checks external response bounds and revision consistency.
+    pub fn validate(&self) -> Result<()> {
+        self.checked_revision()?;
+        validate_deployments(&self.deployments)
+    }
+
+    fn validate_receipt(&self, next: u64, expected: &[ManagedProvider]) -> Result<()> {
+        if self.checked_revision().ok() != Some(next) || self.deployments != expected {
+            return Err(ApiError::OutcomeUnknown);
         }
         Ok(())
     }
@@ -142,28 +159,18 @@ impl ManagedProvidersClient {
         operation: ProvidersOperation,
         input: &I,
     ) -> Result<ProvidersSnapshot> {
-        let value = match call_json::<_, ProvidersSnapshot, Never>(
-            self.api.as_ref(),
-            &operation.spec(),
-            input,
-        )
-        .await?
+        match call_json::<_, ProvidersSnapshot, Never>(self.api.as_ref(), &operation.spec(), input)
+            .await?
         {
-            Ok(value) => value,
+            Ok(value) => Ok(value),
             Err(never) => match never {},
-        };
-        value.validate().map_err(|error| {
-            if matches!(operation, ProvidersOperation::Replace) {
-                ApiError::OutcomeUnknown
-            } else {
-                error
-            }
-        })?;
-        Ok(value)
+        }
     }
     /// Reads desired configuration and the actual convergence result.
     pub async fn read(&self) -> Result<ProvidersSnapshot> {
-        self.call(ProvidersOperation::Read, &Empty {}).await
+        let snapshot = self.call(ProvidersOperation::Read, &Empty {}).await?;
+        snapshot.validate()?;
+        Ok(snapshot)
     }
     /// Replaces once; desired publication and successful convergence are separate facts.
     pub async fn replace(
@@ -179,14 +186,7 @@ impl ManagedProvidersClient {
         let next = revision(expected_revision)?
             .checked_add(1)
             .ok_or_else(|| ApiError::Invalid("provider revision exhausted".into()))?;
-        let probe = ProvidersSnapshot {
-            desired_revision: expected_revision.into(),
-            applied_revision: "0".into(),
-            deployments: deployments.clone(),
-            applying: false,
-            diagnostic: None,
-        };
-        probe.validate()?;
+        validate_deployments(&deployments)?;
         let snapshot = self
             .call(
                 ProvidersOperation::Replace,
@@ -196,9 +196,67 @@ impl ManagedProvidersClient {
                 },
             )
             .await?;
-        if snapshot.desired_revision != next.to_string() || snapshot.deployments != deployments {
-            return Err(ApiError::OutcomeUnknown);
-        }
+        snapshot.validate_receipt(next, &deployments)?;
         Ok(snapshot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot() -> ProvidersSnapshot {
+        ProvidersSnapshot {
+            desired_revision: "8".into(),
+            applied_revision: "7".into(),
+            deployments: vec![ManagedProvider {
+                provider: ProviderKind::Deepseek,
+                config: Value::String(String::new()),
+            }],
+            applying: true,
+            diagnostic: None,
+        }
+    }
+
+    #[test]
+    fn deployment_limit_includes_json_escaping_and_array_framing() {
+        let mut reply = snapshot();
+        let remaining = 1024 * 1024 - serde_json::to_vec(&reply.deployments).unwrap().len();
+        reply.deployments[0].config =
+            Value::String("\n".repeat(remaining / 2) + &"x".repeat(remaining % 2));
+        assert_eq!(
+            serde_json::to_vec(&reply.deployments).unwrap().len(),
+            1024 * 1024
+        );
+        reply.validate().unwrap();
+        reply.deployments[0].config = Value::String("x".repeat(remaining + 1));
+        assert!(matches!(reply.validate(), Err(ApiError::Invalid(_))));
+        let mut reply = snapshot();
+        reply.deployments.resize(
+            MAXIMUM_PROVIDER_DEPLOYMENTS + 1,
+            reply.deployments[0].clone(),
+        );
+        assert!(matches!(reply.validate(), Err(ApiError::Invalid(_))));
+    }
+
+    #[test]
+    fn a_replacement_needs_an_exact_echo_and_consistent_convergence() {
+        let request = snapshot();
+        let verify = |reply: &ProvidersSnapshot| reply.validate_receipt(8, &request.deployments);
+        let mut reply = snapshot();
+        assert!(verify(&reply).is_ok());
+        reply.applied_revision = "9".into();
+        assert_eq!(verify(&reply), Err(ApiError::OutcomeUnknown));
+        reply.applied_revision = "8".into();
+        reply.desired_revision = "08".into();
+        assert_eq!(verify(&reply), Err(ApiError::OutcomeUnknown));
+        reply.desired_revision = "9".into();
+        assert_eq!(verify(&reply), Err(ApiError::OutcomeUnknown));
+        reply.desired_revision = "8".into();
+        reply.diagnostic = Some("x".repeat(4097));
+        assert_eq!(verify(&reply), Err(ApiError::OutcomeUnknown));
+        reply.diagnostic = None;
+        reply.deployments[0].provider = ProviderKind::Openai;
+        assert_eq!(verify(&reply), Err(ApiError::OutcomeUnknown));
     }
 }
