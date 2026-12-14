@@ -5,6 +5,9 @@ use super::{
 };
 use serde_json::Value;
 
+/// A settings snapshot and its credential status request cover this many deployments.
+pub const MAXIMUM_PROVIDER_DEPLOYMENTS: usize = 64;
+
 /// The three existing provider families permitted in managed configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -60,7 +63,7 @@ impl ProvidersSnapshot {
                 .diagnostic
                 .as_ref()
                 .is_some_and(|value| value.len() > 4096)
-            || self.deployments.len() > 64
+            || self.deployments.len() > MAXIMUM_PROVIDER_DEPLOYMENTS
             || serde_json::to_vec(&self.deployments)
                 .map_err(|_| ApiError::Invalid("invalid provider definitions".into()))?
                 .len()

@@ -1,6 +1,8 @@
 use super::{ApiError, Arc, ConfigurationAccess, Deserialize, Result, Serialize};
 use rsi_api_protocol::{ApiRegistrar, ApiRegistration, json_handler};
-use rsi_configuration_api::{CredentialOperation, CredentialReceipt, ProviderKind};
+use rsi_configuration_api::{
+    CredentialOperation, CredentialReceipt, MAXIMUM_PROVIDER_DEPLOYMENTS, ProviderKind,
+};
 use rsi_credentials_protocol::{
     CredentialRef, CredentialStoreFailure, CredentialsAdmin, CredentialsError, CredentialsStatus,
     SecretValue,
@@ -56,11 +58,20 @@ pub(super) fn register(
 ) -> Result<Vec<ApiRegistration>> {
     let read = registrar.register(
         CredentialOperation::Status.spec(),
-        json_handler(move |_context, reference: Reference| {
+        json_handler(move |_context, references: Vec<Reference>| {
             let status = status.clone();
             async move {
+                if !(1..=MAXIMUM_PROVIDER_DEPLOYMENTS).contains(&references.len()) {
+                    return Err(ApiError::Invalid(
+                        "invalid credential status page size".into(),
+                    ));
+                }
+                let references = references
+                    .into_iter()
+                    .map(Reference::validated)
+                    .collect::<Result<_>>()?;
                 status
-                    .status(&reference.validated()?)
+                    .statuses(references)
                     .await
                     .map(Ok::<_, Never>)
                     .map_err(|_| ApiError::Unavailable)

@@ -103,6 +103,70 @@ test("superseded Models reads cannot replace access, providers or diagnostics", 
   }
 });
 
+test("Models uses one ordered status read for distinct credential addresses and keeps the list on status failure", async () => {
+  const slots = Array.from({length:64}, (_,i) => ({provider:"openai", slot:"slot-" + i}));
+  const calls = [];
+  let entries = slots, fail = false;
+  const setup = new SetupController({async call(path, req) {
+    if (path.includes("configuration/status")) return {allowed:true};
+    if (path.includes("models/list")) return {models:[],has_more:false};
+    if (path.includes("settings/read")) return null;
+    if (path.includes("providers/read")) return {
+      desired_revision:"1", applied_revision:"1",
+      deployments:entries.map(({provider,slot},i) => ({provider,config:{deployment:"d"+i,credential:{slot}}})),
+    };
+    if (path.includes("provider-credentials/status")) {
+      calls.push(req);
+      if (fail) throw Error("unavailable");
+      return req.map((_,i) => ({editable:true, availability:i === 63
+        ? {kind:"configured",source:{kind:"file"}} : {kind:"missing"}}));
+    }
+    throw Error(path);
+  }});
+  await setup.refreshProviderSettings();
+  assert.deepEqual(calls,[slots]);
+  assert.equal(setup.store.getSnapshot().credentialByKey["openai:slot-63"].availability.kind,"configured");
+  const other = {provider:"deepseek",slot:"slot-0"};
+  entries = [slots[0], other, slots[0]];
+  fail = true;
+  await setup.refreshProviderSettings();
+  assert.deepEqual(calls[1], [slots[0], other]);
+  assert.equal(setup.store.getSnapshot().providersSnapshot.deployments.length,3);
+  assert.deepEqual(setup.store.getSnapshot().credentialByKey,{});
+  entries = [];
+  await setup.refreshProviderSettings();
+  assert.deepEqual(calls[2], [{provider:"deepseek",slot:"default"}]);
+});
+
+test("a confirmed credential edit wins over an older badge read and a malformed removal stays unknown", async () => {
+  const pending = Promise.withResolvers(), entered = Promise.withResolvers();
+  let checks = 0;
+  const setup = new SetupController({async call(path) {
+    if (path.includes("configuration/status")) return {allowed:true};
+    if (path.includes("models/list")) return {models:[],has_more:false};
+    if (path.includes("settings/read")) return null;
+    if (path.includes("providers/read")) return {deployments:[]};
+    if (path.includes("provider-credentials/status")) {
+      if (++checks === 1) {entered.resolve();return pending.promise;}
+      return [{availability:{kind:"configured",source:{kind:"file"}},editable:true}];
+    }
+    if (path.includes("provider-credentials/set")) return {operation:"set",removed:null};
+    if (path.includes("provider-credentials/unset")) return {operation:"unset"};
+    throw Error(path);
+  }});
+  const page = setup.refreshProviderSettings();
+  await entered.promise;
+  assert.equal(await setup.saveCredential("deepseek","default","fixture"),true);
+  pending.resolve([{availability:{kind:"missing"},editable:true}]);
+  await page;
+  const state = setup.store.getSnapshot();
+  assert.equal(state.credentialByKey["deepseek:default"].availability.kind,"configured");
+  assert.equal(state.loading,false);
+  assert.equal(await setup.unsetCredential("deepseek","default"),false);
+  assert.equal(setup.store.getSnapshot().receipts[0].outcome,"unknown");
+  assert.equal(checks,2);
+});
+
 test("model choices follow the last catalog page and obsolete reads cannot replace newer choices", async () => {
   const models = Array.from({length:4097}, (_,i) => ({deployment:"lab",model:String(i).padStart(4,"0")}));
   const held = Promise.withResolvers();
@@ -495,7 +559,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
   try {
     const client = new MuxClient();
     const okRes = await client.httpCall(
-      "/api/v2/rsi-configuration-api/12/provider-credentials/set/2/mutation",
+      "/api/v2/rsi-configuration-api/13/provider-credentials/set/3/mutation",
       { provider: "deepseek", slot: "default", secret: "sk-test" },
     );
     assert.deepEqual(okRes, { ok: true });
@@ -515,7 +579,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
     await assert.rejects(
       () =>
         client.httpCall(
-          "/api/v2/rsi-configuration-api/12/providers/replace/1/mutation",
+          "/api/v2/rsi-configuration-api/13/providers/replace/1/mutation",
           {},
         ),
       err => err instanceof MuxCallError && err.kind === "api",
@@ -528,7 +592,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
     await assert.rejects(
       () =>
         client.httpCall(
-          "/api/v2/rsi-configuration-api/12/providers/replace/1/mutation",
+          "/api/v2/rsi-configuration-api/13/providers/replace/1/mutation",
           {},
         ),
       err => err instanceof MuxCallError && err.kind === "outcome_unknown",
@@ -762,14 +826,14 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
           diagnostic: null,
         };
       }
-      if (path.includes("provider-credentials/status/2")) {
-        return {
+      if (path.includes("provider-credentials/status/3")) {
+        return payload.map(() => ({
           availability: { kind: "configured", source: { kind: "file" } },
           editable: true,
           store_path: null,
-        };
+        }));
       }
-      if (path.includes("provider-credentials/set/2")) {
+      if (path.includes("provider-credentials/set/3")) {
         if (credSetMode === "unknown") {
           throw new MuxCallError("outcome_unknown", "Lost reply");
         }
@@ -844,7 +908,7 @@ test("SetupController & WorkbenchController handle multi-page models, revisioned
   // Credential outcome_unknown NEVER replays!
   const credOk = await controller.setup.saveCredential("deepseek", "default", "sk-secret-1");
   assert.equal(credOk, false);
-  assert.equal(calls.filter(c => c.path.includes("provider-credentials/set/2")).length, 1);
+  assert.equal(calls.filter(c => c.path.includes("provider-credentials/set/3")).length, 1);
   assert.equal(controller.setup.store.getSnapshot().receipts[0]?.outcome, "unknown");
 
   // A provider write returns its committed revision while convergence is pending.

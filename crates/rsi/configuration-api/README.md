@@ -1,11 +1,11 @@
 # rsi-configuration-api
 
-Interface version 12 uses stateless Host Profile previews and direct commit results.
+Interface version 13 uses stateless Host Profile previews and direct commit results.
 
 Browser configuration calls use the authenticated cookie device for grant,
-owner and revocation checks, including status and credential reads. A shared
-conversation principal conveys no configuration authority. Local operations
-remain Local-only.
+owner and revocation checks. This includes status and credential reads. A
+shared conversation principal conveys no configuration authority. Local
+operations remain Local-only.
 
 `providers/quota/1` is an explicit configuration-authorized read. It accepts
 only a deployment name and expected desired revision. It returns a
@@ -127,9 +127,15 @@ for its configuration shape. Desired and applied revisions are distinct. Reads
 validate bounds and revision order; malformed mutation responses remain unknown.
 
 Credential configuration accepts a closed provider kind and validated owner-local
-slot. Version 2 status carries redacted availability, editability, a bounded store
-location and closed failure categories. All credential operations negotiate
-version 2 together. Determinate storage failures carry the closed
+slot. All provider credential operations negotiate version 3 together.
+The status read takes an array of one to 64 such references, matching the
+deployment limit. Validate the entire request before accessing Credentials.
+The reply has exactly one redacted status per input, in request order. It
+retains duplicate positions and carries availability, editability, a bounded
+store location and closed failure categories. An unavailable status is
+distinct from a missing key. Authenticated callers may read this redacted
+status without a configuration grant. Editability describes the store.
+Set and unset require configuration authority and target one slot each. Determinate storage failures carry the closed
 `CredentialStoreFailure` domain payload. After decoding this known failure, the
 typed client reports `Backend` with only the category's safe diagnostic; the wire
 dispatcher never receives that `Backend` as a mutation result. Writer lock timeout

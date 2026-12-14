@@ -1111,7 +1111,12 @@ Opening it explains the Host's reason and offers the current catalog choices.
 The stored selection is preserved until a replacement is chosen. A single-Turn
 override shows its own route and efforts. Option elements exist only while
 the model menu is open.
-Opening Models reads provider deployments and credential status.
+Opening Models reads the provider deployments and requests credential status
+once for the distinct provider and slot pairs on the page. An empty list
+opens the DeepSeek editor with its default slot. With configured providers,
+the editor reads an additional slot only when needed. A failed status read
+leaves the provider list usable and does not assert that a key is missing.
+A confirmed credential change takes precedence over an earlier status read.
 The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash
 separates them in the displayed route. Model IDs in the editor accept the AI
@@ -1298,8 +1303,10 @@ Closing Settings returns focus to the current opener even if the session list re
 The Models section
 drives revision-fenced [Configuration](../../../crates/rsi/configuration-api/README.md),
 [Settings](../../../crates/rsi-settings/api/README.md), and paginated `models/list/1`
-operations: credential writes wipe password inputs immediately before awaiting
-the Host. The panel keeps the latest three operation receipts in memory,
+operations. Credential writes wipe password inputs immediately before awaiting
+the Host. A confirmed receipt identifies the operation. Removal also reports
+whether a stored key existed. Missing or malformed receipts leave the result
+unknown and never cause an automatic retry. The panel keeps the latest three operation receipts in memory,
 newest first, separately from provider convergence diagnostics and the
 default model selection. The composer distinguishes persistent Session model
 selection (`session/select-model/1`) from single-Turn overrides (`session/submit/8`),

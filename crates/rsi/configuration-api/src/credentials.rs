@@ -1,7 +1,7 @@
 use super::{
-    ApiClient, ApiError, Arc, Deserialize, DeserializeOwned, OperationAccess, OperationClass,
-    OperationEffect, OperationId, OperationSpec, ProviderKind, RequestEncoding, Result, Serialize,
-    call_json,
+    ApiClient, ApiError, Arc, Deserialize, DeserializeOwned, MAXIMUM_PROVIDER_DEPLOYMENTS,
+    OperationAccess, OperationClass, OperationEffect, OperationId, OperationSpec, ProviderKind,
+    RequestEncoding, Result, Serialize, call_json,
 };
 use rsi_credentials_protocol::{
     CredentialRef, CredentialStatus, CredentialStoreFailure, SecretValue,
@@ -11,7 +11,7 @@ use rsi_credentials_protocol::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CredentialOperation {
-    /// Redacted effective availability and editability.
+    /// Redacted effective availability and editability in request order.
     Status,
     /// Set one provider-owned slot.
     Set,
@@ -33,7 +33,7 @@ impl CredentialOperation {
                     Self::Set => "set",
                     Self::Unset => "unset",
                 },
-                2,
+                3,
             )
             .expect("static credential operation"),
             access: OperationAccess::Credential,
@@ -45,7 +45,11 @@ impl CredentialOperation {
             },
             encoding: RequestEncoding::Json,
             maximum_request_bytes: 512 * 1024,
-            maximum_response_bytes: 8192,
+            maximum_response_bytes: if self == Self::Status {
+                8192 * MAXIMUM_PROVIDER_DEPLOYMENTS
+            } else {
+                8192
+            },
         }
     }
 }
@@ -92,11 +96,13 @@ impl ProviderCredentialsClient {
     }
     /// Reads redacted current status; it does not test model connectivity.
     pub async fn status(&self, provider: ProviderKind, slot: &str) -> Result<CredentialStatus> {
-        self.call(
-            CredentialOperation::Status,
-            &Self::reference(provider, slot)?,
-        )
-        .await
+        let [status]: [CredentialStatus; 1] = self
+            .call(
+                CredentialOperation::Status,
+                &[Self::reference(provider, slot)?],
+            )
+            .await?;
+        Ok(status)
     }
     /// Sends one explicit secret write, with no replay or coupled configuration action.
     pub async fn set(

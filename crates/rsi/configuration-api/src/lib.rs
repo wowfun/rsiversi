@@ -185,7 +185,8 @@ pub use plugins::{
 mod providers;
 pub use discovery::{DiscoveryInput, DiscoveryRequest, DiscoverySnapshot};
 pub use providers::{
-    ManagedProvider, ManagedProvidersClient, ProviderKind, ProvidersOperation, ProvidersSnapshot,
+    MAXIMUM_PROVIDER_DEPLOYMENTS, ManagedProvider, ManagedProvidersClient, ProviderKind,
+    ProvidersOperation, ProvidersSnapshot,
 };
 mod credentials;
 pub use credentials::{CredentialOperation, CredentialReceipt, ProviderCredentialsClient};

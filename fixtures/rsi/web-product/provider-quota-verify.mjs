@@ -50,6 +50,12 @@ try {
   await initialize();
   browser = await chromium.launch(launchBrowserOptions());
   const page = await browser.newPage({locale:'en',viewport:{width:1180,height:860}});
+  const statusSizes = [];
+  page.on('websocket', socket => socket.on('framesent', ({payload}) => {
+    if (typeof payload === 'string' && payload.startsWith('01:') && payload.includes('/provider-credentials/status/3/read\n')) {
+      statusSizes.push(JSON.parse(payload.slice(payload.indexOf('\n') + 1)).length);
+    }
+  }));
   await connectWithLocalLaunch(page,service.launchUrl);
   const read = () => rsiApi(page,protocols.configuration,'providers','read',1,'read',{});
   const initial = await read();
@@ -75,6 +81,7 @@ try {
   };
   await page.locator('[data-action="check-quota"]').first().waitFor();
   assert.equal(calls.length,0);
+  assert.deepEqual(statusSizes,[live ? 1 : 2]);
   if (live) {
     await check('saved','available',/^(Balance|Insufficient funds) · -?\d+(\.\d+)? (USD|CNY)/);
   } else {
@@ -91,7 +98,7 @@ try {
   }
   const after = await read();
   assert.equal(after.body.desired_revision,seeded.body.desired_revision);
-  await writeFile(join(report,'result.json'),JSON.stringify({live,results,stale:stale.status,revisionUnchanged:true}));
+  await writeFile(join(report,'result.json'),JSON.stringify({live,results,stale:stale.status,revisionUnchanged:true,statusSizes}));
 } catch (error) {
   if (live) throw new Error('Live balance check failed after ' + results.length + ' completed observations');
   throw error;

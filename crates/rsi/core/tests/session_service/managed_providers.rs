@@ -478,11 +478,11 @@ async fn admitted_credential_write_survives_lost_waiter_and_unknown_is_never_rep
             &running,
             CallOrigin::Local,
             CredentialOperation::Status.spec(),
-            json!({"provider":"deepseek","slot":"saved"}),
+            json!([{"provider":"deepseek","slot":"saved"}]),
         )
         .await
         .unwrap();
-        assert_eq!(status["availability"]["source"]["kind"], "file");
+        assert_eq!(status[0]["availability"]["source"]["kind"], "file");
         assert!(!status.to_string().contains("fixture-private-value"));
         assert_eq!(store.writes.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(running.shutdown().await.is_clean());
@@ -512,15 +512,15 @@ async fn credential_file_failure_is_redacted_and_does_not_use_environment_or_cla
         &running,
         CallOrigin::Local,
         CredentialOperation::Status.spec(),
-        json!({"provider":"openai-compatible","slot":"default"}),
+        json!([{"provider":"openai-compatible","slot":"default"}]),
     )
     .await
     .unwrap();
     assert_eq!(
-        status["availability"],
+        status[0]["availability"],
         json!({"kind":"unavailable","reason":"corrupt"})
     );
-    assert_eq!(status["editable"], false);
+    assert_eq!(status[0]["editable"], false);
     for (operation, input) in [
         (
             CredentialOperation::Set,
@@ -556,6 +556,9 @@ async fn credential_file_failure_is_redacted_and_does_not_use_environment_or_cla
     .unwrap();
     let client = rsi_configuration_api::ProviderCredentialsClient::new(connection.api_client());
     let provider = ProviderKind::OpenaiCompatible;
+    let single = client.status(provider, "default").await.unwrap();
+    assert!(!single.editable);
+    assert_eq!(serde_json::to_value(single).unwrap(), status[0]);
     for error in [
         client
             .set(
@@ -649,6 +652,18 @@ async fn credential_configuration_uses_injected_store_and_grants_with_separate_r
             .unwrap(),
     );
     let reference = json!({"provider":"deepseek","slot":"managed"});
+    let before_grant = wire(
+        &running,
+        origin.clone(),
+        CredentialOperation::Status.spec(),
+        json!([reference]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        before_grant,
+        json!([{"availability":{"kind":"missing"},"editable":true,"store_path":null}])
+    );
     let mut request = reference.clone();
     request["secret"] = json!("fixture-private-secret");
     assert!(matches!(
@@ -674,14 +689,11 @@ async fn credential_configuration_uses_injected_store_and_grants_with_separate_r
         &running,
         origin.clone(),
         CredentialOperation::Status.spec(),
-        reference.clone(),
+        json!([reference]),
     )
     .await
     .unwrap();
-    assert_eq!(
-        status,
-        json!({"availability":{"kind":"missing"},"editable":true,"store_path":null})
-    );
+    assert_eq!(status, before_grant);
     let receipt = wire(
         &running,
         origin.clone(),
@@ -711,13 +723,13 @@ async fn credential_configuration_uses_injected_store_and_grants_with_separate_r
         &running,
         origin.clone(),
         CredentialOperation::Status.spec(),
-        reference.clone(),
+        json!([reference]),
     )
     .await
     .unwrap();
     assert_eq!(
         status,
-        json!({"availability":{"kind":"configured","source":{"kind":"file"}},"editable":true,"store_path":null})
+        json!([{"availability":{"kind":"configured","source":{"kind":"file"}},"editable":true,"store_path":null}])
     );
     assert_eq!(
         call(
@@ -732,16 +744,51 @@ async fn credential_configuration_uses_injected_store_and_grants_with_separate_r
         "0",
         "credential write cannot apply providers"
     );
+    let missing = json!({"provider":"openai","slot":"managed"});
+    let mut targets = vec![missing; rsi_configuration_api::MAXIMUM_PROVIDER_DEPLOYMENTS];
+    targets[1] = reference.clone();
+    targets[63] = reference.clone();
+    let page = wire(
+        &running,
+        origin.clone(),
+        CredentialOperation::Status.spec(),
+        json!(targets),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.as_array().unwrap().len(), targets.len());
+    assert_eq!(page[0]["availability"]["kind"], "missing");
+    assert_eq!(page[1], status[0]);
+    assert_eq!(page[63], status[0]);
+    assert!(!page.to_string().contains("fixture-private-secret"));
+    targets.push(reference.clone());
+    for invalid in [
+        json!([]),
+        json!(targets),
+        json!([reference,{"provider":"deepseek","slot":"!"}]),
+        reference.clone(),
+    ] {
+        assert!(matches!(
+            wire(
+                &running,
+                origin.clone(),
+                CredentialOperation::Status.spec(),
+                invalid
+            )
+            .await,
+            Err(ApiError::Invalid(_))
+        ));
+    }
     let mut shadowed = json!({"provider":"openai-compatible","slot":"default"});
     let status = wire(
         &running,
         origin.clone(),
         CredentialOperation::Status.spec(),
-        shadowed.clone(),
+        json!([shadowed]),
     )
     .await
     .unwrap();
-    assert_eq!(status["editable"], true);
+    assert_eq!(status[0]["editable"], true);
     shadowed["secret"] = json!("replacement-environment-key");
     wire(
         &running,
@@ -980,11 +1027,11 @@ async fn discovery_is_authorized_bounded_and_does_not_publish_routes() {
         &running,
         CallOrigin::Local,
         CredentialOperation::Status.spec(),
-        json!({"provider":"deepseek","slot":"never-saved"}),
+        json!([{"provider":"deepseek","slot":"never-saved"}]),
     )
     .await
     .unwrap();
-    assert_ne!(status["availability"]["kind"], "available");
+    assert_eq!(status[0]["availability"]["kind"], "missing");
     let equal = wire(
         &running,
         CallOrigin::Local,

@@ -649,13 +649,13 @@ const mockMux = {
         diagnostic: null,
       };
     }
-    if (path.includes("provider-credentials/set/2")) return {operation:"set"};
-    if (path.includes("provider-credentials/status/2")) {
-      return {
+    if (path.includes("provider-credentials/set/3")) return {operation:"set"};
+    if (path.includes("provider-credentials/status/3")) {
+      return req.map(() => ({
         availability: { kind: "configured", source: { kind: "file" } },
         editable: true,
         store_path: null,
-      };
+      }));
     }
     if (path.includes("models/list/1")) {
       return {
@@ -2965,6 +2965,24 @@ window.__E2E__ = {
     // Edit existing `deepseek-prod` deployment (`R10`)
     await page.locator('button[data-action="edit-provider-deepseek-prod"]').click();
     const secretField = page.locator('#rsi-prov-secret');
+    const credentialBadge = page.locator('[data-deployment="deepseek-prod"] .rsi-provider-meta .rsi-pill').last();
+    const keyLabel = page.locator('label[for="rsi-prov-secret"]');
+    for (const [kind, en, zh] of [
+      ['unavailable','Key store unavailable','密钥存储不可用'],
+      [null,'Key status unknown','密钥状态未知'],
+      ['missing','Key Missing','缺少密钥'],
+      ['configured','Key Configured','密钥已配置'],
+    ]) {
+      await page.evaluate(kind => {
+        const availability = kind === 'configured' ? {kind,source:{kind:'file'}} : {kind};
+        const credentialByKey = kind ? {'deepseek:default':{availability,editable:kind!=='unavailable'}} : {};
+        window.__E2E__.controller.setup.store.setState(s => ({...s, credentialByKey}));
+      }, kind);
+      const label = locale === 'en' ? en : zh;
+      assert.equal(await credentialBadge.textContent(),label);
+      assert.ok((await keyLabel.textContent()).includes(label));
+      assert.equal(await secretField.isDisabled(),kind==='unavailable');
+    }
     await secretField.focus();
     assert.equal(await secretField.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Escape', isComposing: true, bubbles: true, cancelable: true,
@@ -3013,7 +3031,7 @@ window.__E2E__ = {
     await page.locator('[data-action="save-provider"]').click();
     await page.getByRole('alert').filter({hasText:'Provider revision conflict'}).waitFor();
     assert.equal(await secretField.inputValue(), '');
-    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('provider-credentials/set/2')).length), 0);
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('provider-credentials/set/3')).length), 0);
     await page.evaluate(() => { window.__E2E__.rejectProvider = false; });
     await secretField.fill('fixture-accepted-key');
     await page.locator('[data-action="add-model-row"]').click();
@@ -3027,7 +3045,7 @@ window.__E2E__ = {
     await fontDraft.fill('Uncommitted font');
     const fontEditor = await fontDraft.elementHandle();
     await page.evaluate(() => { window.__E2E__.providerSave.resolve(); delete window.__E2E__.providerSave; });
-    await page.waitForFunction(() => window.__E2E__.rpcLog.some(c => c.path.includes('provider-credentials/set/2'))
+    await page.waitForFunction(() => window.__E2E__.rpcLog.some(c => c.path.includes('provider-credentials/set/3'))
       && !window.__E2E__.controller.setup.store.getSnapshot().busyOperation);
     assert.deepEqual(await fontEditor.evaluate(el => [el.isConnected, el === document.activeElement, el.value]),
       [true, true, 'Uncommitted font'], 'a completed model save preserves the open General editor');

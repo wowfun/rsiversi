@@ -2,7 +2,7 @@ import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { systemPresetText, t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
 
-export const CONFIG_API = "rsi-configuration-api/12";
+export const CONFIG_API = "rsi-configuration-api/13";
 export const MODELS_API = "rsi-ai-models-api/3";
 export const SETTINGS_API = "rsi-settings-api/6";
 
@@ -114,6 +114,8 @@ export interface DiscoveryRequestWire {
   endpoint: string;
   slot: string;
 }
+
+interface CredentialTarget { provider: ProviderKind; slot: string }
 
 export interface CredentialStatusWire {
   availability:
@@ -289,6 +291,11 @@ export function supplementDiscoveredModel(
     context_window_tokens: model.context_window_tokens ?? known[0],
     max_output_tokens: model.max_output_tokens ?? known[1],
   };
+}
+
+export function providerSlot({config}: ManagedProviderWire): string {
+  const slot = (config.credential as {slot?: unknown} | undefined)?.slot;
+  return typeof slot === "string" && slot ? slot : "default";
 }
 
 export function credentialMapKey(provider: ProviderKind, slot: string): string {
@@ -584,26 +591,17 @@ export class SetupController {
           `/api/v2/${CONFIG_API}/providers/read/1/read`, {}, signal,
         );
         if (signal.aborted) return;
-        const credTargets = new Map<string, { provider: ProviderKind; slot: string }>();
-        credTargets.set("deepseek:default", { provider: "deepseek", slot: "default" });
-        for (const dep of providersSnapshot?.deployments ?? []) {
-          const cred = (dep.config?.credential ?? {}) as Record<string, unknown>;
-          const slot = typeof cred.slot === "string" && cred.slot ? cred.slot : "default";
-          credTargets.set(credentialMapKey(dep.provider, slot), { provider: dep.provider, slot });
+        const targets = new Map<string, CredentialTarget>();
+        for (const entry of providersSnapshot.deployments) {
+          const slot = providerSlot(entry);
+          targets.set(credentialMapKey(entry.provider, slot), {provider: entry.provider, slot});
         }
-        await Promise.all(
-          Array.from(credTargets.entries()).map(async ([key, target]) => {
-            const st = await this.mux
-              .call<CredentialStatusWire>(
-                `/api/v2/${CONFIG_API}/provider-credentials/status/2/read`,
-                target, signal,
-              )
-              .catch(() => null);
-            if (st) {
-              credentialByKey[key] = st;
-            }
-          }),
-        );
+        if (!targets.size) targets.set("deepseek:default", {provider:"deepseek", slot:"default"});
+        const statuses = await this.#readCredentialStatuses([...targets.values()], signal).catch(() => null);
+        if (statuses) {
+          let index = 0;
+          for (const key of targets.keys()) credentialByKey[key] = statuses[index++]!;
+        }
       }
 
       if (signal.aborted) return;
@@ -624,32 +622,27 @@ export class SetupController {
     }
   }
 
-  async checkCredentialStatus(
-    provider: ProviderKind,
-    slot: string,
-  ): Promise<CredentialStatusWire | null> {
-    try {
-      const status = await this.mux.call<CredentialStatusWire>(
-        `/api/v2/${CONFIG_API}/provider-credentials/status/2/read`,
-        { provider, slot },
-      );
-      if (status) {
-        this.store.setState(s => ({
-          ...s,
-          credentialByKey: {
-            ...s.credentialByKey,
-            [credentialMapKey(provider, slot)]: status,
-          },
-        }));
-      }
-      return status;
-    } catch (err) {
-      this.store.setState(s => ({
-        ...s,
-        lastDiagnostic: String(err instanceof Error ? err.message : err),
-      }));
-      return null;
+  async #readCredentialStatuses(targets: CredentialTarget[], signal: AbortSignal) {
+    const statuses = await this.mux.call<CredentialStatusWire[]>(
+      `/api/v2/${CONFIG_API}/provider-credentials/status/3/read`, targets, signal,
+    );
+    if (!Array.isArray(statuses) || statuses.length !== targets.length) {
+      throw Error(t("settings.models.keyUnknown"));
     }
+    return statuses;
+  }
+
+  async checkCredentialStatus(provider: ProviderKind, slot: string): Promise<void> {
+    const signal = this.#modelRead?.signal ?? this.#beginModelRead();
+    const [status] = await this.#readCredentialStatuses([{provider, slot}], signal).catch(() => []);
+    if (signal.aborted) return;
+    const key = credentialMapKey(provider, slot);
+    this.store.setState(s => {
+      const credentialByKey = {...s.credentialByKey};
+      if (status) credentialByKey[key] = status;
+      else delete credentialByKey[key];
+      return {...s, credentialByKey};
+    });
   }
 
   async saveCredential(provider: ProviderKind, slot: string, rawSecret: string): Promise<boolean> {
@@ -662,68 +655,38 @@ export class SetupController {
       );
       return false;
     }
-    this.store.setState(s => ({ ...s, busyOperation: "credential-set", lastDiagnostic: null }));
-    try {
-      const receipt = await this.mux.call<{ operation?: string; removed?: unknown }>(
-        `/api/v2/${CONFIG_API}/provider-credentials/set/2/mutation`,
-        { provider, slot, secret: trimmed },
-      );
-      if (receipt?.operation !== "set" || receipt.removed !== undefined && receipt.removed !== null) {
-        this.#pushReceipt(
-          "credential-set",
-          "unknown",
-          ["settings.models.keyUnconfirmed"],
-        );
-        return false;
-      }
-      await this.checkCredentialStatus(provider, slot);
-      this.store.setState(s => ({ ...s, busyOperation: null }));
-      this.#pushReceipt("credential-set", "confirmed", ["settings.models.keySaved", {slot: `${provider}/${slot}`}]);
-      return true;
-    } catch (err) {
-      if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
-        this.#pushReceipt(
-          "credential-set",
-          "unknown",
-          ["settings.models.keyUnconfirmed"],
-        );
-      } else {
-        this.#pushReceipt(
-          "credential-set",
-          "failed",
-          String(err instanceof Error ? err.message : err),
-        );
-      }
-      return false;
-    } finally {
-      this.store.setState(s => ({ ...s, busyOperation: null }));
-    }
+    return this.#writeCredential(provider, slot, trimmed);
   }
 
-  async unsetCredential(provider: ProviderKind, slot: string): Promise<boolean> {
-    this.store.setState(s => ({ ...s, busyOperation: "credential-unset", lastDiagnostic: null }));
+  unsetCredential(provider: ProviderKind, slot: string): Promise<boolean> {
+    return this.#writeCredential(provider, slot);
+  }
+
+  async #writeCredential(provider: ProviderKind, slot: string, secret?: string): Promise<boolean> {
+    const operation = secret === undefined ? "unset" : "set";
+    const label = `credential-${operation}`;
+    const unknown = operation === "set" ? "settings.models.keyUnconfirmed" : "settings.models.removalUnconfirmed";
+    this.store.setState(s => ({ ...s, busyOperation: label, lastDiagnostic: null }));
     try {
-      await this.mux.call(`/api/v2/${CONFIG_API}/provider-credentials/unset/2/mutation`, {
-        provider,
-        slot,
-      });
+      const receipt = await this.mux.call<{ operation: string; removed?: boolean | null }>(
+        `/api/v2/${CONFIG_API}/provider-credentials/${operation}/3/mutation`,
+        secret === undefined ? {provider, slot} : {provider, slot, secret},
+      );
+      if (receipt?.operation !== operation ||
+          (operation === "set" ? receipt.removed != null : typeof receipt.removed !== "boolean")) {
+        this.#pushReceipt(label, "unknown", [unknown]);
+        return false;
+      }
+      this.#acceptProviderWrite();
       await this.checkCredentialStatus(provider, slot);
-      this.store.setState(s => ({ ...s, busyOperation: null }));
-      this.#pushReceipt("credential-unset", "confirmed", ["settings.models.keyRemoved", {slot: `${provider}/${slot}`}]);
+      const key = operation === "set" ? "settings.models.keySaved" : "settings.models.keyRemoved";
+      this.#pushReceipt(label, "confirmed", [key, {slot: `${provider}/${slot}`}]);
       return true;
     } catch (err) {
       if (err instanceof MuxCallError && err.kind === "outcome_unknown") {
-        this.#pushReceipt(
-          "credential-unset",
-          "unknown",
-          ["settings.models.removalUnconfirmed"],
-        );
+        this.#pushReceipt(label, "unknown", [unknown]);
       } else {
-        this.#pushReceipt(
-          "credential-unset",
-          "failed",
-          String(err instanceof Error ? err.message : err),
-        );
+        this.#pushReceipt(label, "failed", String(err instanceof Error ? err.message : err));
       }
       return false;
     } finally {
@@ -912,9 +875,11 @@ export class SetupController {
     }
   }
 
-  #acceptProviderWrite(providersSnapshot: ProvidersSnapshotWire): void {
+  #acceptProviderWrite(providersSnapshot = this.store.getSnapshot().providersSnapshot): void {
     this.#modelRead?.abort();
-    this.store.setState(s => ({ ...s, loading: false, providersSnapshot }));
+    this.#modelRead = undefined;
+    this.store.setState(s => s.loading || s.providersSnapshot !== providersSnapshot
+      ? {...s, loading: false, providersSnapshot} : s);
   }
 
   async #refreshAfterProviderWrite(): Promise<void> {

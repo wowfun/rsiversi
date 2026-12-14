@@ -61,7 +61,9 @@ returned page against that request before serializing it for the caller.
 
 The same plugin exposes redacted credential status and separately receipted
 set/unset operations for the three closed managed provider owner identities.
-There is no remote resolve operation. Status is authenticated; mutations require
+There is no remote resolve operation. One authenticated
+[status read](../configuration-api/README.md) passes the validated list to
+[Credentials](../../rsi-credentials/protocol/README.md) in one operation. Mutations require
 the same trusted-origin grant lease. Secrets are bounded to 64 KiB and moved into
 the existing zeroizing credential value; mutation errors never echo store text.
 Environment-provided credentials may be replaced by a saved file entry. Each admitted credential write

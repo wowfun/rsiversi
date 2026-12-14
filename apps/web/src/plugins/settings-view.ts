@@ -11,11 +11,13 @@ import {
   PROVIDER_OWNER_BY_KIND,
   buildNewProviderDefinition,
   credentialMapKey,
+  providerSlot,
   formatCapacity,
   modelRouteKey,
   parseCapacity,
   setupMessage,
   supplementDiscoveredModel,
+  type CredentialStatusWire,
   type DiscoveredModelWire,
   type LanguageModelLimitsWire,
   type ManagedProviderWire,
@@ -66,12 +68,22 @@ function makeField(doc: Document, id: string, labelText: string, control: HTMLEl
   return wrap;
 }
 
+function credentialLabel(status?: CredentialStatusWire): string {
+  const availability = status?.availability;
+  switch (availability?.kind) {
+    case "configured": return availability.source.kind === "environment"
+      ? availability.source.variable : t("settings.models.keyConfigured");
+    case "missing": return t("settings.models.keyMissing");
+    case "unavailable": return t("settings.models.keyUnavailable");
+    default: return t("settings.models.keyUnknown");
+  }
+}
+
 function providerDraft(entry: ManagedProviderWire, openedAt: string, existing = false): ProviderEditorDraft {
   const cfg = entry.config ?? {};
   const deployment = typeof cfg.deployment === "string" ? cfg.deployment : entry.provider;
   const endpoint = typeof cfg.endpoint === "string" ? cfg.endpoint : "";
-  const cred = (cfg.credential ?? {}) as Record<string, unknown>;
-  const slot = typeof cred.slot === "string" && cred.slot ? cred.slot : "default";
+  const slot = providerSlot(entry);
   const rawModels = (cfg.language_models ?? {}) as Record<string, Partial<LanguageModelLimitsWire>>;
   const rawEfforts = (cfg.reasoning_efforts ?? {}) as Record<
     string,
@@ -455,6 +467,9 @@ export function createSettingsDialogController(
         localValidationError = null;
         const base = buildNewProviderDefinition("deepseek", undefined, deployments);
         draft = providerDraft(base, revision);
+        if (!setupSnap.credentialByKey[credentialMapKey(draft.provider, draft.slot)]) {
+          void controller.setup.checkCredentialStatus(draft.provider, draft.slot);
+        }
         rerender();
       });
       headerBtns.appendChild(addBtn);
@@ -464,8 +479,7 @@ export function createSettingsDialogController(
 
     for (const entry of deployments) {
       const depName = String(entry.config?.deployment ?? entry.provider);
-      const credObj = (entry.config?.credential ?? {}) as Record<string, unknown>;
-      const slot = typeof credObj.slot === "string" && credObj.slot ? credObj.slot : "default";
+      const slot = providerSlot(entry);
       const credStatus = setupSnap.credentialByKey[credentialMapKey(entry.provider, slot)];
 
       const card = doc.createElement("div");
@@ -486,12 +500,7 @@ export function createSettingsDialogController(
       const keyPill = doc.createElement("span");
       const avail = credStatus?.availability;
       keyPill.className = avail?.kind === "configured" ? "rsi-pill is-ok" : "rsi-pill is-warn";
-      keyPill.textContent =
-        avail?.kind === "configured"
-          ? avail.source.kind === "environment"
-            ? avail.source.variable
-            : t("settings.models.keyConfigured")
-          : t("settings.models.keyMissing");
+      keyPill.textContent = credentialLabel(credStatus);
 
       meta.append(nameEl, famBadge, keyPill);
 
@@ -713,13 +722,7 @@ export function createSettingsDialogController(
       secretWrap.className = "rsi-field";
       const secretLbl = doc.createElement("label");
       secretLbl.htmlFor = "rsi-prov-secret";
-      const statusSuffix =
-        credStatus?.availability.kind === "configured"
-          ? credStatus.availability.source.kind === "environment"
-            ? ` (${credStatus.availability.source.variable})`
-            : ` (${t("settings.models.keyConfigured")})`
-          : ` (${t("settings.models.keyMissing")})`;
-      secretLbl.textContent = `${t("settings.models.apiKey")}${statusSuffix}`;
+      secretLbl.textContent = t("settings.models.apiKey") + " (" + credentialLabel(credStatus) + ")";
 
       const secretRow = doc.createElement("div");
       secretRow.className = "rsi-inline-row";

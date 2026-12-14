@@ -8,7 +8,9 @@ use futures_util::future::BoxFuture;
 use rsi_api_protocol::{ApiError, ApiRegistrarContract, CallOrigin, Result};
 use rsi_application::ScopedProfile;
 use rsi_configuration_access::{ConfigurationAccess, ConfigurationAccessContract};
-use rsi_configuration_api::{ManagedProvider, ProviderKind, ProvidersSnapshot};
+use rsi_configuration_api::{
+    MAXIMUM_PROVIDER_DEPLOYMENTS, ManagedProvider, ProviderKind, ProvidersSnapshot,
+};
 use rsi_host::{
     Host, HostBuilder, Profile, ProfileEntry, ProfileInput, ProfileProgram, ReloadOutcome,
 };
@@ -228,10 +230,10 @@ impl ManagedProviders {
     }
 }
 fn validate_deployments(deployments: &[ManagedProvider]) -> Result<()> {
-    if deployments.len() > 64 {
-        return Err(ApiError::Invalid(
-            "managed providers exceed 64 deployments".into(),
-        ));
+    if deployments.len() > MAXIMUM_PROVIDER_DEPLOYMENTS {
+        return Err(ApiError::Invalid(format!(
+            "managed providers exceed {MAXIMUM_PROVIDER_DEPLOYMENTS} deployments"
+        )));
     }
     let mut names = BTreeSet::new();
     for deployment in deployments {
@@ -256,9 +258,6 @@ fn validate_deployments(deployments: &[ManagedProvider]) -> Result<()> {
     }
     Ok(())
 }
-fn plugin(kind: ProviderKind) -> &'static str {
-    kind.owner()
-}
 fn program(document: &Document) -> ProfileProgram {
     ProfileProgram::from_profile(Profile::new(document.deployments.iter().map(
         |definition| {
@@ -267,7 +266,7 @@ fn program(document: &Document) -> ProfileProgram {
                     "managed.{}",
                     definition.config["deployment"].as_str().unwrap_or_default()
                 ),
-                plugin(definition.provider),
+                definition.provider.owner(),
                 definition.config.clone(),
             )
         },
@@ -290,7 +289,7 @@ fn catalog(execution: Execution) -> rsi_host::Result<Host> {
         ),
     ] {
         builder.register_linked(
-            plugin(kind),
+            kind.owner(),
             env!("CARGO_PKG_VERSION"),
             UpdateMode::Replayable,
             factory,
