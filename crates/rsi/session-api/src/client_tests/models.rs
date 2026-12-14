@@ -99,3 +99,23 @@ async fn remote_live_delta_gap_and_partial_eof_fail_closed_and_release_credits()
         assert_eq!(remote.output.used(), 0);
     }
 }
+
+#[tokio::test]
+async fn changing_the_turn_does_not_rewind_a_live_effect_revision() {
+    let (remote, client, handle) = fixture().await;
+    let mut values = frames();
+    let mut replay = values.clone();
+    for (page, _) in &mut replay {
+        page["body"]["turn_id"] = json!("another-turn");
+    }
+    values.extend(replay);
+    stream_frames(&remote, values);
+    let mut stream = handle.observe_models().await.unwrap();
+    for revision in 1..=3 {
+        assert_eq!(stream.next().await.unwrap().unwrap().revision, revision);
+    }
+    assert!(stream.next().await.unwrap().is_err());
+    drop(stream);
+    assert_eq!(client.state.observations.retained_bytes(), 0);
+    assert_eq!(remote.output.used(), 0);
+}

@@ -423,13 +423,8 @@ pub(super) async fn models(
 }
 
 #[derive(Default)]
-pub(super) struct Models {
-    decoder: rsi_agent_turn_protocol::ModelLiveDecoder,
-    reservation: Option<rsi_agent_turn_protocol::ModelObservationReservation>,
-    last: Option<(rsi_agent_session_protocol::EffectId, u64)>,
-    // Shared prefix blocks remain charged while decoding the next revision.
-    retained_prefix: Option<rsi_agent_turn_protocol::ObservedModel>,
-}
+pub(super) struct Models(rsi_agent_turn_protocol::ModelLiveDecoder);
+
 impl Models {
     pub(super) fn page(
         &mut self,
@@ -438,43 +433,18 @@ impl Models {
         page: rsi_agent_turn_protocol::ModelLivePage,
     ) -> rsi_session_protocol::Result<Option<rsi_agent_turn_protocol::ObservedModel>> {
         if &page.session_id != target {
-            Err(client::malformed(Operation::ModelObserve))?;
+            return Err(client::malformed(Operation::ModelObserve));
         }
-        if page.index == 0 {
-            if self.reservation.is_some() {
-                Err(client::malformed(Operation::ModelObserve))?;
-            }
-            self.reservation = Some(
-                state
-                    .observations
-                    .reserve_model_decode(page.encoded_bytes)
-                    .map_err(|error| retention_error(&error))?,
-            );
-        }
-        if let Some(snapshot) = self
-            .decoder
-            .push(page)
-            .map_err(|_| client::malformed(Operation::ModelObserve))?
-        {
-            if self.last.as_ref().is_some_and(|(effect, revision)| {
-                effect == &snapshot.effect_id && *revision >= snapshot.revision
-            }) {
-                Err(client::malformed(Operation::ModelObserve))?;
-            }
-            self.last = Some((snapshot.effect_id.clone(), snapshot.revision));
-            let snapshot = self
-                .reservation
-                .take()
-                .ok_or_else(|| client::malformed(Operation::ModelObserve))?
-                .retain(snapshot)
-                .map_err(|error| retention_error(&error))?;
-            drop(self.retained_prefix.replace(snapshot.clone()));
-            return Ok(Some(snapshot));
-        }
-        Ok(None)
+        self.0
+            .push(&state.observations, page)
+            .map_err(|error| match error {
+                TurnError::Capacity => SessionError::Capacity,
+                _ => client::malformed(Operation::ModelObserve),
+            })
     }
+
     pub(super) fn finish(&self) -> rsi_session_protocol::Result<()> {
-        self.decoder
+        self.0
             .finish()
             .map_err(|_| client::malformed(Operation::ModelObserve))
     }

@@ -62,8 +62,8 @@ mod observation;
 pub use domain::{DomainMutation, DomainMutationReceipt, DomainReadGuard};
 pub use model_live::*;
 pub use observation::{
-    DEFAULT_MAXIMUM_RETAINED_OBSERVATION_BYTES, ModelObservationReservation, ObservationRetention,
-    ObservedControl, ObservedFact, ObservedModel,
+    DEFAULT_MAXIMUM_RETAINED_OBSERVATION_BYTES, ObservationRetention, ObservedControl,
+    ObservedFact, ObservedModel,
 };
 
 /// Kernel-owned issuer for exact resume admissions.

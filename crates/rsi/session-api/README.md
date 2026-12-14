@@ -110,9 +110,9 @@ zero. Subsequent revisions append at the previous prefix's exact event count (`o
 A new attempt or an empty terminal status resets that prefix. Each complete API item
 is at most 256 KiB; metadata fixes Session, Turn, effect, revision, page count and
 event count across all pages. Clients reject gaps, mixed revisions, unexpected binary
-attachments, invalid stream records and incomplete EOF. Decoding reserves observation
-capacity before accumulating a snapshot; delivered clones retain that capacity. The
-decoder retains a charged clone of the last snapshot while waiting for its next delta.
+attachments, invalid stream records and incomplete EOF. Both clients use the
+[Turn decoder](../../rsi-agent/turn-protocol/README.md) for effect revisions
+and observation retention. They share the Session client's observation pool.
 No live page advances the durable Fact/control cursor.
 
 `session/export` v2 is an authenticated Subscription Read bound to the attached

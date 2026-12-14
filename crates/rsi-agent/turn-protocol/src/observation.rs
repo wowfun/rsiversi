@@ -50,10 +50,10 @@ impl Drop for ByteReservation {
 
 /// Reserved live decoder capacity; transferred to the delivered immutable observation.
 #[derive(Debug)]
-pub struct ModelObservationReservation(ByteReservation);
+pub(super) struct ModelObservationReservation(ByteReservation);
 impl ModelObservationReservation {
     /// Transfers already-reserved capacity after canonical decoding.
-    pub fn retain(self, value: crate::ModelLiveSnapshot) -> Result<ObservedModel> {
+    pub(super) fn retain(self, value: crate::ModelLiveSnapshot) -> Result<ObservedModel> {
         if value.encoded_len() != self.0.bytes {
             return Err(TurnError::Invalid(
                 "live model decode reservation differs".into(),
@@ -67,7 +67,7 @@ impl ModelObservationReservation {
 }
 impl ObservationRetention {
     /// Reserves a bounded complete snapshot before materializing remote pages.
-    pub fn reserve_model_decode(&self, bytes: usize) -> Result<ModelObservationReservation> {
+    pub(super) fn reserve_model_decode(&self, bytes: usize) -> Result<ModelObservationReservation> {
         if !(4096..=32 * 1024 * 1024 + 4096).contains(&bytes) {
             return Err(TurnError::Capacity);
         }

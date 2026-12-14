@@ -140,7 +140,16 @@ never durable cursors. Each delivered snapshot retains observation byte credits;
 slow readers receive the latest complete prefix. Snapshot pages carry incremental
 typed UTF-8 JSON `ModelLiveRecord` entries directly inside `ModelLivePage` (no
 binary attachment), are at most 256 KiB including identity and framing, and anchor
-each delta revision to the previous prefix's exact `event_count()`. A revision
+each delta revision to the previous prefix's exact `event_count()`.
+The connection retains one attempt identity (Session, Turn, effect and purpose)
+across revisions. On a change of identity the first page starts at offset zero.
+Revisions increase strictly for consecutive snapshots of the same effect in
+a Session, even if a peer changes the Turn or purpose. A terminal status is
+final for the attempt. An empty terminal page resets the prefix at offset zero.
+The decoder reserves from the observer's pool before accumulating the first
+page. It keeps the last delivered observation as its cursor and holds its
+credits through the next decode. Dropping the decoder releases its own
+references and any partial reservation. A revision
 may span multiple pages for one [oversized record](../session-protocol/README.md).
 It becomes observable only after the final complete event. A committed status includes the exact
 settlement Fact sequence only after the Kernel verifies its durable identity.
