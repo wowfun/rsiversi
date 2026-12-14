@@ -46,14 +46,17 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.match(files.get("index.html").toString(), /data-rsi-version="1\.2\.3\+&quot;test&amp;&lt;build"/);
   assert.ok(files.has("assets/workbench.css"));
   assert.deepEqual([...files.keys()].filter(path => path.endsWith(".js")).sort(), [
-    "assets/chat-import.js", "assets/preview-delimited.js", "assets/preview-xls.js", "assets/workbench.js",
+    "assets/chat-import.js", "assets/mcp-import.js", "assets/preview-delimited.js", "assets/preview-xls.js", "assets/workbench.js",
   ]);
-  assert.doesNotMatch(files.get("index.html").toString(), /chat-import|preview-(?:delimited|xls)/);
+  assert.doesNotMatch(files.get("index.html").toString(), /(?:chat|mcp)-import|preview-(?:delimited|xls)/);
+  const mcp = JSON.parse(files.get("assets/mcp-import.js.map"));
+  assert.ok(mcp.sources.some(path => path.includes("smol-toml/")));
+  assert.match(files.get("assets/mcp-import-LICENSE.txt").toString(), /Squirrel Chat/);
   const archive = JSON.parse(files.get("assets/chat-import.js.map"));
   assert.ok(archive.sources.some(path => path.includes("unzipit/")));
   assert.match(files.get("assets/chat-import-LICENSE.txt").toString(), /MIT License/);
   const shell = JSON.parse(files.get("assets/workbench.js.map"));
-  assert.ok(!shell.sources.some(path => path.includes("unzipit/")));
+  assert.ok(!shell.sources.some(path => path.includes("unzipit/") || path.includes("smol-toml/")));
   for (const [worker, parser, excluded] of [["delimited", "papaparse", "xlsx"], ["xls", "xlsx", "papaparse"]]) {
     const map = JSON.parse(files.get('assets/preview-' + worker + '.js.map'));
     assert.equal(map.version, 3);

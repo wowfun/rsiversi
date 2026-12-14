@@ -387,6 +387,22 @@ error details and credentials are never part of this log. There is no upload
 or storage write. Disabling diagnostics, closing the workbench or reloading
 discards the entries. Reconnecting the same client keeps the log.
 
+## MCP server files
+
+Only the files chosen for [Connectors](presentation.md) enter a short-lived
+worker. It reads UTF-8 Codex `mcp_servers` and Claude Code `mcpServers`
+(including project entries) sequentially. A selection fits 64 files and
+16 MiB combined before parsing, with up to 1,024 endpoints for the review
+list. An oversized selection fails as a whole. This limits local parser
+memory and the number of controls mounted from external files.
+
+The worker returns only HTTP endpoint candidates and review hints. It drops
+commands, headers, OAuth data and environment variables, skips unresolved
+templates and remote Codex environments, and never reports parser messages
+or file paths. Closing the editor releases the worker. No profile scan or
+upload occurs. Only confirmation writes IDs and URLs using the current
+MCP settings revision and the ordinary [MCP limits](../../../crates/rsi-mcp/protocol/README.md).
+
 ## DeepSeek chat archives
 
 [General settings](presentation.md) asks the [Session API](../../../crates/rsi/session-api/README.md)

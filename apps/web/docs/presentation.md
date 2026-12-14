@@ -1267,6 +1267,20 @@ to its trigger unless focus has moved elsewhere. Ordinary server drafts
 survive switching tabs. Leaving the list or the workspace retires its
 credential controls and cancels pending authorization.
 
+Import HTTP servers opens a local file picker for Codex TOML and Claude
+Code JSON. Review shows names and complete URLs. Existing name and URL
+pairs are omitted. A saved name with a different URL is unavailable. Among
+repeated IDs only one endpoint can be selected. Initially pick the first
+eligible endpoint per ID, leaving project entries, disabled sources and
+URLs with a query for individual review. Names follow the MCP owner's
+exact ID comparison. Distinguish unreadable files, empty files, skipped
+entries and servers already present. Cancel returns to the import button.
+Keep confirmation and cancellation in reach during review and keyboard focus
+clear of those actions. Confirm adds the selected servers together, enabled with no tools, resource
+templates or authentication. A settings conflict leaves the review intact.
+[Local processing](runtime.md#mcp-server-files) keeps private configuration
+out of requests.
+
 Saving an MCP server and refreshing its tool catalog are separate decisions. Empty
 selection exposes no tools. A bearer token is sent separately to the saved
 credential slot. Removing a server leaves its stored credential intact.

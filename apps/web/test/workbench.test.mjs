@@ -993,11 +993,16 @@ test("compiled workbench modules link and the classic workers run in their own r
     }
     for (const [rel] of files) {
       if (!rel.endsWith(".js") || rel === "assets/main.js") continue;
-      if (["assets/preview-delimited.js", "assets/preview-xls.js", "assets/chat-import.js"].includes(rel)) {
+      if (["assets/preview-delimited.js", "assets/preview-xls.js", "assets/chat-import.js", "assets/mcp-import.js"].includes(rel)) {
         const { runInNewContext } = await import("node:vm");
         let result;
         const self = {postMessage: message => { result = message; }};
-        runInNewContext(files.get(rel).toString(), { self, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer });
+        runInNewContext(files.get(rel).toString(), { self, URL, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer });
+        if (rel === "assets/mcp-import.js") {
+          await self.onmessage({data: [new File(["{}"], ".claude.json")]});
+          assert.equal(result.candidates.length, 0);
+          continue;
+        }
         if (rel === "assets/chat-import.js") {
           await self.onmessage({data: {file: new Blob(["invalid"]) }});
           assert.equal(result.error, "invalid");

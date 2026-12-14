@@ -260,7 +260,123 @@ async function exercise(locale) {
   assert(await focused(add));
   await refresh.click();
   await detail.getByText(zh ? '工具已刷新。':'Tools refreshed.',{exact:true}).waitFor();
+  phase = locale + ' MCP import review';
+  const beforeImport = requests;
+  const importer = button(zh ? '导入服务器…' : 'Import servers…');
+  const choices = input('candidate');
+  const choice = path => detail.locator('input[name=candidate][value="' + origin + path + '"]');
+  const choose = async (...files) => {
+    const picker = page.waitForEvent('filechooser');
+    await importer.click();
+    await (await picker).setFiles(files);
+  };
+  const file = (name, content) => ({name, mimeType:'text/plain',buffer:Buffer.from(content)});
+  const config = file('config.toml', [
+    '[mcp_servers.notes]',
+    'url = "' + origin + '/notes"',
+    'bearer_token_env_var = "private"',
+    '[mcp_servers.docs]',
+    'url = "' + origin + '/docs"',
+    'enabled = false',
+  ].join('\n'));
+  const projectPath = '/project/' + 'x'.repeat(93);
+  const claude = file('.claude.json', JSON.stringify({
+    mcpServers:{
+      notes:{type:'http',url:origin+'/wiki',headers:{Authorization:'private'}},
+      search:{type:'streamable-http',url:origin+'/search?set=all'},
+      command:{command:'private'},
+    },
+    projects:{'/private/example':{mcpServers:{project:{type:'http',url:origin+projectPath}}}},
+  }));
+  const one = button(zh ? '导入所选项（1）':'Import selected (1)');
+  const invalid = file('broken.toml','[private');
+  await choose(invalid);
+  await detail.getByText(zh ? /有文件无法读取/ : /Could not read a file/).waitFor();
+  assert(await focused(importer));
+  const many = Object.fromEntries(Array.from({length:65}, (_,i) => ['team-'+i,{type:'http',url:origin+'/mcp'}]));
+  await choose(file('teams.json', JSON.stringify({mcpServers:many})));
+  const tooMany = button(zh ? '导入所选项（65）' : 'Import selected (65)');
+  assert(await tooMany.isDisabled());
+  await choices.first().uncheck();
+  assert(await button(zh ? '导入所选项（64）' : 'Import selected (64)').isEnabled());
+  await cancel.click();
+  await choose(config,claude);
+  await one.waitFor();
+  assert.equal(await choices.count(),5);
+  assert(await focused(choice('/notes')));
+  assert(await choice('/notes').isChecked());
+  assert(!await choice('/docs').isChecked());
+  assert(!await choice(projectPath).isChecked());
+  assert(!await choice('/search?set=all').isChecked());
+  assert(!await detail.getByText(/private/).count());
+  const inView = node => {
+    const rect = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2));
+  };
+  assert(await one.evaluate(inView));
+  await capture('mcp-import-phone');
+  for (let index=1; index<5; index++) {
+    await page.keyboard.press('Tab');
+    assert(await focused(choices.nth(index)));
+    assert(await choices.nth(index).evaluate(inView));
+  }
+  await page.keyboard.press('Space');
+  assert(await choice(projectPath).isChecked());
+  await capture('mcp-import-long');
+  await choice('/wiki').check();
+  assert(!await choice('/notes').isChecked());
+  await cancel.click();
+  assert(await focused(importer));
+  const original = await read('rsi.mcp');
+  assert.deepEqual(original.value.servers,[]);
   await page.setViewportSize(desktop);
+  phase = locale + ' stale import';
+  await choose(config,claude);
+  await one.waitFor();
+  const existing = {id:'docs',enabled:false,tools:[],resource_templates:false,
+    transport:{kind:'streamable_http',url:origin+'/existing'}};
+  const concurrent = await api('settings','set_fields','mutation',{
+    namespace:'rsi.mcp',expected:{scope_id:original.scope_id,revision:original.revision},fields:{servers:[existing]},
+  });
+  assert.equal(concurrent.status,200);
+  await one.click();
+  await detail.getByText(zh ? /草稿已保留/ : /draft is still here/).waitFor();
+  assert(await choice('/notes').isChecked());
+  await button(zh ? '刷新':'Reload').click();
+  await detail.locator('[data-server=docs]').waitFor();
+  phase = locale + ' import save';
+  await choose(config,claude);
+  await one.waitFor();
+  assert(await choice('/docs').isDisabled());
+  await choice('/wiki').check();
+  await choice(projectPath).check();
+  await capture('mcp-import');
+  await button(zh ? '导入所选项（2）':'Import selected (2)').click();
+  const imported = detail.locator('[data-server=notes]');
+  await imported.waitFor();
+  assert(await focused(imported.getByRole('button',{name:zh?'编辑':'Edit'})));
+  const saved = (await read('rsi.mcp')).value.servers;
+  assert.deepEqual(saved.map(server => [server.id,server.enabled,server.transport.url]),
+    [['docs',false,origin+'/existing'],['notes',true,origin+'/wiki'],['project',true,origin+projectPath]]);
+  for (const server of saved.slice(1)) {
+    assert.equal(server.transport.kind,'streamable_http');
+    assert(!server.transport.credential && !server.transport.oauth && !server.resource_templates);
+    assert.deepEqual(server.tools,[]);
+  }
+  assert(!JSON.stringify(saved).includes('private'));
+  await choose(file('again.json',JSON.stringify({mcpServers:{notes:{type:'http',url:origin+'/wiki'}}})));
+  await detail.getByText(zh ? '这些服务器已配置。':'These servers are already configured.').waitFor();
+  assert.equal(await choices.count(),0);
+  assert.equal(requests,beforeImport);
+  for (const server of saved) {
+    const row = detail.locator('[data-server=' + server.id + ']');
+    await row.getByRole('button',{name:zh?'移除':'Remove',exact:true}).click();
+    await button(zh ? '移除服务器':'Remove server').click();
+    await row.waitFor({state:'detached'});
+  }
+  await refresh.click();
+  await detail.getByText(zh ? '工具已刷新。':'Tools refreshed.',{exact:true}).waitFor();
+  assert.equal(requests,beforeImport);
   await installed.click();
   await open('diagnostics');
   await input('diagnostics').check();
@@ -277,7 +393,7 @@ try {
   browser = await chromium.launch(launchBrowserOptions());
   for (const locale of ['en','zh-CN']) await exercise(locale);
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,shots,
-    settingsPages:6,serverFocus:true,serverDraftKept:true,discardedCredentials:true,staleDraftKept:true,explicitMcpRefresh:true,selectedTool:true,clearedOnReload:true}));
+    settingsPages:6,serverFocus:true,serverDraftKept:true,discardedCredentials:true,staleDraftKept:true,explicitMcpRefresh:true,mcpFileReview:true,importStaleDraftKept:true,importSelectionSaved:true,selectedTool:true,clearedOnReload:true}));
 } catch(error) {
   const line = error.stack?.match(/plugin-settings-verify.mjs:(\d+)/)?.[1];
   throw Error('Plugin settings failed in ' + phase + ' at line ' + line + ' (' + error.name + ')');

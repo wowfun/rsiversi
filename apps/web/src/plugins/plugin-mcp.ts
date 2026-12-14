@@ -7,6 +7,8 @@ import {
 } from "./plugin-configuration.ts";
 
 interface Servers { servers: HttpServer[] }
+interface Candidate { id: string; url: string; codex: boolean; project: boolean; disabled: boolean }
+interface Review { candidates: Candidate[]; skipped: boolean; unreadable: boolean }
 interface Status {
   settings_pending: boolean;
   servers: { id: string; ready: boolean; tools: { name: string }[] }[];
@@ -77,7 +79,36 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
       }
       if (doc.activeElement === doc.body) (refresh.hidden ? add : refresh).focus();
     });
-    actions.append(add, refresh);
+    const files = element("input");
+    files.type = "file";
+    files.accept = ".toml,.json";
+    files.multiple = true;
+    files.hidden = true;
+    const importer = button(t("mcp.import"), () => files.click());
+    importer.title = "Codex (config.toml), Claude Code (.claude.json)";
+    files.onchange = () => {
+      if (!files.files?.length || scope.aborted) return;
+      controls.disabled = true;
+      notice.textContent = t("plugin.state.loading");
+      const reader = new Worker("/assets/mcp-import.js");
+      const stop = () => reader.terminate();
+      scope.addEventListener("abort", stop);
+      function finish(message: Review | {error: string}) {
+        stop();
+        scope.removeEventListener("abort", stop);
+        if (scope.aborted) return;
+        controls.disabled = false;
+        if ("error" in message) {
+          notice.textContent = t(message.error === "limit" ? "mcp.importLimit" : "mcp.importInvalid");
+        } else if (review(message)) return;
+        importer.focus();
+      }
+      reader.onmessage = event => finish(event.data);
+      reader.onerror = () => finish({error: "invalid"});
+      reader.postMessage([...files.files]);
+      files.value = "";
+    };
+    actions.append(add, importer, files, refresh);
     controls.replaceChildren(actions);
     const badges: [HttpServer, HTMLElement][] = [];
 
@@ -131,7 +162,74 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
       controls.append(row);
     }
     readiness();
-    return target;
+    return {target, importer};
+  }
+
+  function review({candidates, skipped, unreadable}: Review) {
+    const saved = new Map(current.value.servers.map(item => [item.id, item.transport.url]));
+    const choices = candidates.filter(item => saved.get(item.id) !== item.url);
+    const notes = [];
+    if (unreadable) notes.push(t("mcp.importInvalid"));
+    if (skipped) notes.push(t("mcp.skipped"));
+    if (!choices.length && candidates.length) notes.push(t("mcp.imported"));
+    notice.textContent = notes.join(" ");
+    if (!choices.length) {
+      if (!notes.length) notice.textContent = t("mcp.importEmpty");
+      return false;
+    }
+    leaveList();
+    const group = element("fieldset", "", "rsi-plugin-form");
+    group.append(element("legend", t("mcp.review")), element("p", t("mcp.importHint"), "rsi-muted-note"));
+    const selected = new Map<string, HTMLInputElement>();
+    const limit = 64 - saved.size;
+    const warning = element("span", t("mcp.pickLimit", {count: limit}));
+    warning.setAttribute("role", "status");
+    const submit = button("", () => {
+      const next: HttpServer[] = Array.from(selected, ([id, input]) => ({
+        id, enabled: true, tools: [], resource_templates: false,
+        transport: {kind: "streamable_http", url: input.value},
+      }));
+      void save([...current.value.servers, ...next], next[0]?.id);
+    }, "rsi-btn-primary");
+    function update() {
+      warning.hidden = selected.size <= limit;
+      submit.disabled = !selected.size || !warning.hidden;
+      submit.textContent = t("mcp.importSelected", {count: selected.size});
+    }
+    for (const {id, url, codex, project, disabled} of choices) {
+      const {row, input} = field("candidate", "", "checkbox");
+      const info = element("span", "", "rsi-mcp-choice");
+      const labels = [codex ? "Codex" : "Claude Code"];
+      if (project) labels.push(t("mcp.project"));
+      if (disabled) labels.push(t("mcp.disabled"));
+      if (saved.has(id)) {
+        input.disabled = true;
+        labels.push(t("mcp.conflict"));
+      } else if (!project && !disabled && !url.includes("?") && !selected.has(id)) {
+        input.checked = true;
+        selected.set(id, input);
+      }
+      input.value = url;
+      input.onchange = () => {
+        if (input.checked) {
+          const previous = selected.get(id);
+          if (previous) previous.checked = false;
+          selected.set(id, input);
+        } else selected.delete(id);
+        update();
+      };
+      info.append(element("strong", id), element("bdi", url), element("small", labels.join(" · ")));
+      row.append(info);
+      group.append(row);
+    }
+    update();
+    const actions = element("div", "", "rsi-inline-row rsi-mcp-actions");
+    const cancel = button(t("common.cancel"), () => list().importer.focus());
+    actions.append(submit, cancel, warning);
+    group.append(actions);
+    controls.replaceChildren(group);
+    (group.querySelector<HTMLInputElement>("input:enabled") ?? cancel).focus();
+    return true;
   }
 
   async function save(servers: HttpServer[], targetId?: string) {
@@ -142,7 +240,7 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
       current = await changeSettings<Servers>(mux, "rsi.mcp", current, { servers }, signal);
       if (signal.aborted) return;
       status = { servers: status?.servers ?? [], settings_pending: true };
-      target = list(t("mcp.saved"), targetId);
+      target = list(t("mcp.saved"), targetId).target;
     } catch (error) {
       showError(error);
     } finally {
@@ -224,7 +322,7 @@ export function mountMcpSettings(panel: HTMLElement, mux: MuxClient) {
     const submit = element("button", t("preset.save"), "rsi-btn rsi-btn-primary");
     submit.type = "submit";
     actions.append(submit, button(t("common.cancel"), () => {
-      list("", server?.id).focus();
+      list("", server?.id).target.focus();
     }));
     form.append(choices, actions);
     form.addEventListener("submit", event => {

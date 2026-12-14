@@ -4367,6 +4367,19 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-plugin-field input[type="number"] { max-width: 20rem; }
 .rsi-plugin-toggle { display: flex; gap: 10px; align-items: center; min-height: 36px; cursor: pointer; }
 .rsi-plugin-toggle input { height: 18px; width: 18px; margin: 0; flex: none; accent-color: var(--rsi-accent); }
+.rsi-mcp-choice { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.rsi-mcp-choice small { color: var(--rsi-text-muted); }
+.rsi-mcp-actions {
+  position: sticky;
+  bottom: 0;
+  padding-block: 8px;
+  background: var(--rsi-bg);
+  border-top: 1px solid var(--rsi-border);
+}
+.rsi-plugins-content > section:has(.rsi-mcp-actions) {
+  padding-bottom: 0;
+  scroll-padding-bottom: 72px;
+}
 .rsi-mcp-server > .rsi-inline-row { margin-block: 10px; }
 .rsi-mcp-server details { border: 0; padding: 0; }
 .rsi-diagnostics { padding: 0; }

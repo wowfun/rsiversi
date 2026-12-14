@@ -24,6 +24,9 @@ isolated temporary Service Host homes in Chromium.
   It covers all six Installed shortcuts, including stale drafts, live
   scope reads, explicit HTTP MCP refresh and in-memory diagnostics.
   The MCP shortcut and Connectors must share the same server editor.
+  Import synthetic Codex and Claude Code files there. Verify local review,
+  cancellation, existing names, mutually exclusive selections, stale saves
+  and the saved HTTP fields without triggering server discovery.
   Check direct Add, draft continuity across tabs and keyboard focus
   after save, cancel, refresh and removal in both locales. The search toggles are read and changed only after
   the accepted settings are visible. An unsaved toggle survives opening and
