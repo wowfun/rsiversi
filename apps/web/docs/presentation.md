@@ -685,6 +685,13 @@ directory, leaving an open quote for the next segment when needed. Enter
 or a click inserts the displayed path and closes the quote. A file also
 accepts Tab. The rest of the draft stays intact. Escape dismisses even a
 pending lookup. IME composition keeps its own editing keys.
+A selected session appears immediately with a loading label. The user can
+keep editing the draft or remove the pending choice. Sending waits for
+capture to finish. Already selected sources and sources beyond the
+[message limit](runtime.md) are omitted from the menu. Failed captures
+leave the draft text intact and report the error in the originating draft.
+If restored and new choices together exceed the limit, the composer asks
+the user to remove extras before sending.
 
 With an empty composer, Up recalls the most recent human prompt in the
 loaded conversation. At the end of a recalled prompt, Up moves older and

@@ -12,7 +12,20 @@ await mkdir(report, {recursive:true});
 let service, browser;
 let stage = 'launch';
 try {
-  service = await startService({binary:paired.binary, assets:paired.assets, report, localWeb:true});
+  let source;
+  let referenced = 0;
+  service = await startService({
+    binary:paired.binary, assets:paired.assets, report, localWeb:true,
+    onRequest({messages}) {
+      if (!source) return;
+      for (const message of messages) {
+        if (message.role !== 'user') continue;
+        const text = typeof message.content === 'string' ? message.content : message.content.map(part => part.text).join('');
+        if (text.includes('Referenced conversation data from ' + source + ' through record ')
+          && text.includes('Show a Markdown example')) referenced++;
+      }
+    },
+  });
   browser = await chromium.launch(launchBrowserOptions());
   const page = await browser.newPage({locale:'en', viewport:{width:1440,height:900}});
   await connectWithLocalLaunch(page, service.launchUrl);
@@ -114,7 +127,27 @@ try {
     await page.screenshot({path:join(report,'failure-' + phase + '.png')});
   }
   assert.equal(service.provider.requests.length, 3);
+  stage = 'stage conversation reference';
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator('[data-action="new-session"]').click();
+  await page.locator('.rsi-session-item.is-active:not([data-session-id="' + id + '"])').waitFor();
+  source = id;
+  await prompt.fill('@');
+  await page.locator('[data-trigger-kind="session"]').click();
+  const reference = page.locator('[data-session-ref-id="' + id + '"]');
+  await reference.waitFor();
+  const send = page.locator('[data-action="send-prompt"]');
+  await page.locator('[data-action="send-prompt"]:enabled').waitFor();
+  await page.screenshot({path:join(report,'conversation-reference.png')});
+  stage = 'submit conversation reference';
+  await prompt.fill('Summarize the referenced conversation');
+  await send.click();
+  await reference.waitFor({state:'hidden'});
+  await page.locator('.rsi-entry-assistant').first().waitFor();
+  assert.equal(referenced, 1);
+  assert.equal(service.provider.requests.length, 4);
   await writeFile(join(report,'result.json'),JSON.stringify({platform:process.platform,draft_enter_exit:true,
+    conversation_references:referenced,
     draft_model_requests:0,published_after_reload:true,compact_keyboard_exit:true,
     plan_model_requests:1, goal_model_requests:1, goal_paused_reopened_edited_cleared:true,
     failed_turn_explained_live_and_reopened:true, goal_round_limit_created:3,goal_round_limit_after_edit:4},null,2)+'\n');

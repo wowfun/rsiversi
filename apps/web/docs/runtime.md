@@ -132,11 +132,22 @@ that cut or a backward page boundary. Its name and historical surface summary
 follow its effect into the result. The attachment releases this metadata on
 settlement and releases outstanding intents on teardown. No tool argument
 buffer is needed to join these events. The resumable streams cover events
-that arrive between taking the snapshot and subscribing. Prompt submission
-and cancellation remain available after first paint. After an uncertain
-submission, retrying unchanged text, attachments and frozen references reuses
-the original request, including delivery and model options. Replacing or
-removing a reference creates a fresh input. Live snapshots own their
+that arrive between taking the snapshot and subscribing.
+
+A session reference belongs to the originating composer draft from the
+moment it is selected. Pending and captured sources share the message limit
+of four distinct sessions. Capture preserves selection order, regardless of
+response order. Only a native suffix for the requested source and target can
+replace its pending entry. Removing that entry cancels the read. Late replies
+cannot restore it or change a different draft. Reference contents stay in
+memory until submission. If a submission fails while the user selects new
+sources, the newer selection for each source wins. The draft retains each
+distinct choice. Sending resumes once the selection fits the message limit.
+
+Prompt submission and cancellation remain available after first paint.
+After an uncertain submission, retrying unchanged text, attachments and frozen
+references reuses the original request, including delivery and model options.
+Replacing or removing a reference creates a fresh input. Live snapshots own their
 blocks. The decoder admits each live page
 against the declared encoded prefix size and event offset and checks the final
 page count and reservation before publishing a snapshot.

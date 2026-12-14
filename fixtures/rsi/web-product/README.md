@@ -81,6 +81,9 @@ isolated temporary Service Host homes in Chromium.
   edits the objective and clears the Goal from the composer. An unavailable
   Tool request then exercises the failure explanation before and after reload
   at phone width. The recorded provider diagnostic must stay out of Chat.
+  A second conversation captures the first through the mention menu. The
+  local provider must receive its frozen text exactly once. The receipt omits
+  both conversations' contents.
 - **Local Launch & Recovery (`local-launch.mjs`)**:
   Exercises `rsi web --port 0 --no-open`, `#rsi-launch` single-use ticket exchange,
   fragment stripping before in-place workbench mount at `/`, `HttpOnly` cookie session reuse

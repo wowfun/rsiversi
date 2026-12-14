@@ -1,11 +1,12 @@
 import { t } from "../../kernel/i18n.ts";
 import { icon } from "../../primitives/icon.ts";
-import type {
-  CommandRevisionWire,
-  FrozenReferenceWire,
-  SessionCommandDescriptor,
-  SessionSkillDescriptor,
-  WorkbenchModelState,
+import {
+  MAXIMUM_MESSAGE_REFERENCES,
+  type CommandRevisionWire,
+  type DraftReference,
+  type SessionCommandDescriptor,
+  type SessionSkillDescriptor,
+  type WorkbenchModelState,
 } from "../../models/session-store.ts";
 import type { WorkspacePathCandidate } from "../../models/workspace-files.ts";
 
@@ -173,9 +174,9 @@ export interface RichComposerOptions {
   getSessionDirectory: () => Pick<WorkbenchModelState, "sessions" | "activeSessionId">;
   lookupCommands: (signal: AbortSignal) => Promise<{ revision: CommandRevisionWire | null; commands: SessionCommandDescriptor[] }>;
   lookupSkills: (signal: AbortSignal) => Promise<SessionSkillDescriptor[]>;
-  getStagedReferences: () => readonly FrozenReferenceWire[];
+  getStagedReferences: () => readonly DraftReference[];
   onCaptureSessionReference: (sessionId: string, label: string) => Promise<void>;
-  onRemoveStagedReference: (ref: FrozenReferenceWire) => void;
+  onRemoveStagedReference: (ref: DraftReference) => void;
   canSelectPermission: () => boolean;
   onExecuteBuiltinCommand: (builtin: "model" | "permission" | "compact" | "clear") => void;
   onExecuteBareCommand: (cmd: SessionCommandDescriptor, revision: CommandRevisionWire | null) => void;
@@ -275,23 +276,25 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       tokenBar.append(pill);
     }
 
-    // 2. Staged @session FrozenReference pills
+    if (stagedRefs.length > MAXIMUM_MESSAGE_REFERENCES) {
+      const hint = doc.createElement("span");
+      hint.setAttribute("role", "status");
+      hint.textContent = t("composer.referenceLimit", {limit: MAXIMUM_MESSAGE_REFERENCES});
+      tokenBar.append(hint);
+    }
     for (const ref of stagedRefs) {
       const pill = doc.createElement("span");
       pill.className = "rsi-token-pill rsi-token-session";
       pill.dataset.referencePill = "session";
-      pill.dataset.sessionRefId = ref.sourceSessionId ?? ref.id;
+      pill.dataset.sessionRefId = ref.sourceSessionId;
       const text = doc.createElement("span");
-      text.textContent = `@${ref.label}`;
+      text.textContent = "@" + ref.label + (ref.pending ? " · " + t("composer.referencePending") : "");
       const remove = doc.createElement("button");
       remove.type = "button";
       remove.className = "rsi-token-remove";
       remove.setAttribute("aria-label", t("composer.removeToken", { label: `@${ref.label}` }));
       remove.append(icon(doc, "close"));
-      remove.addEventListener("click", () => {
-        options.onRemoveStagedReference(ref);
-        syncTokens();
-      });
+      remove.addEventListener("click", () => options.onRemoveStagedReference(ref));
       pill.append(text, remove);
       tokenBar.append(pill);
     }
@@ -379,7 +382,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       replaceRange("", trigger);
       close();
       options.onEdited();
-      void options.onCaptureSessionReference(option.sessionId, option.title).then(() => syncTokens());
+      void options.onCaptureSessionReference(option.sessionId, option.title);
       input.focus();
       return;
     }
@@ -542,11 +545,13 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         activeOptions.push({kind: item.kind === "directory" ? "dir" : "file", displayPath: item.display_path});
       }
       fileCount = activeOptions.length;
-      if (!detected.quoted) {
+      const references = options.getStagedReferences();
+      if (!detected.quoted && references.length < MAXIMUM_MESSAGE_REFERENCES) {
         const lowerQuery = detected.query.toLowerCase();
         const { sessions, activeSessionId } = options.getSessionDirectory();
         for (const item of sessions) {
           if (item.sessionId === activeSessionId || item.archived || item.blank || item.draftKind) continue;
+          if (references.some(ref => ref.sourceSessionId === item.sessionId)) continue;
           if (lowerQuery && !item.title?.toLowerCase().includes(lowerQuery)) continue;
           activeOptions.push({kind: "session", sessionId: item.sessionId, title: item.title ?? item.sessionId, cwd: item.cwd});
           if (activeOptions.length === fileCount + 6) break;

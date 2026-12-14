@@ -123,11 +123,27 @@ export function sortSessionsForFlatList(
   return [...activeBlanks, ...pinned, ...ordinary];
 }
 
-export interface FrozenReferenceWire {
-  id: string;
+interface CapturedReference {
+  metadata: {
+    source: {kind: string; binding?: {session_id: string}};
+    target: {session_id: string};
+    capture: {kind: string};
+  };
+  preview: string;
+}
+
+export type DraftReference = {
   label: string;
-  sourceSessionId?: string;
-  raw: Record<string, unknown>;
+  sourceSessionId: string;
+} & (
+  | {pending: AbortController; raw?: never}
+  | {pending?: never; raw: CapturedReference}
+);
+
+export const MAXIMUM_MESSAGE_REFERENCES = 4;
+
+export function referencesReady(references: readonly DraftReference[]): boolean {
+  return references.length <= MAXIMUM_MESSAGE_REFERENCES && !references.some(ref => ref.pending);
 }
 
 export interface SessionCommandDescriptor {
@@ -824,7 +840,7 @@ class ComposerDraft {
   text = "";
   preset: Pick<AgentPresetRow, "id" | "name"> | null = null;
   readonly media = createStore<{files: PublishedFileRef[]; uploading: number}>({files: [], uploading: 0});
-  readonly references = createStore<FrozenReferenceWire[]>([]);
+  readonly references = createStore<DraftReference[]>([]);
   submitting = 0;
   creating: Promise<string | null> | null = null;
   retry: UncertainSubmission | null = null;
@@ -2385,7 +2401,7 @@ export class WorkbenchController {
     const draft = snap.draft;
     const {files: attachments, uploading} = draft.media.getSnapshot();
     const references = draft.references.getSnapshot();
-    if (uploading) return {restoreText: text};
+    if (uploading || !referencesReady(references)) return {restoreText: text};
     if (!hasText && attachments.length === 0 && references.length === 0) return {};
 
     draft.submitting++;
@@ -2393,7 +2409,15 @@ export class WorkbenchController {
     if (references.length) draft.references.setState([]);
     try {
       const outcome = await this.#submitDraft(snap, text, hasText, attachments, references, delivery);
-      if (outcome.restoreText && !draft.text) draft.text = outcome.restoreText;
+      if (outcome.restoreText !== undefined) {
+        if (!draft.text) draft.text = text;
+        if (attachments.length) draft.media.setState(s => ({...s, files:[...attachments, ...s.files]}));
+        if (references.length) draft.references.setState(current => {
+          if (!current.length) return references;
+          const previous = references.filter(ref => !current.some(item => item.sourceSessionId === ref.sourceSessionId));
+          return previous.concat(current);
+        });
+      }
       return outcome;
     } finally {
       draft.submitting--;
@@ -2405,18 +2429,15 @@ export class WorkbenchController {
     text: string,
     hasText: boolean,
     attachments: PublishedFileRef[],
-    references: FrozenReferenceWire[],
+    references: DraftReference[],
     delivery: Delivery,
   ): Promise<{ restoreText?: string }> {
-    this.#flushPendingStreamAttach();
     const draft = snap.draft;
     let { activeSessionId, historyLoaded } = snap;
     if (!activeSessionId) {
       activeSessionId = await this.#materializeDraft(snap.activeWorkspaceId ?? undefined, draft);
       const current = this.store.getSnapshot();
       if (!activeSessionId || current.draft !== draft || current.activeSessionId !== activeSessionId) {
-        if (attachments.length) draft.media.setState(s => ({...s, files: [...attachments, ...s.files]}));
-        if (references.length) draft.references.setState(curr => [...references, ...curr]);
         return { restoreText: text };
       }
       historyLoaded = current.historyLoaded;
@@ -2497,8 +2518,6 @@ export class WorkbenchController {
         draft.retry = null;
       }
 
-      if (attachments.length) draft.media.setState(s => ({...s, files: [...attachments, ...s.files]}));
-      if (references.length) draft.references.setState(curr => [...references, ...curr]);
       draft.error = err instanceof Error ? err.message : String(err);
       if (selected()) {
         this.store.setState(s => ({
@@ -2581,39 +2600,47 @@ export class WorkbenchController {
     this.#attachmentPreviews = undefined;
   }
 
-  async captureSessionReference(sourceSessionId: string, label: string): Promise<FrozenReferenceWire | null> {
-    const snap = this.store.getSnapshot();
-    const draft = snap.draft;
-    const currentRefs = draft.references.getSnapshot();
-    if (currentRefs.length >= 4) return null;
-    if (currentRefs.some(r => r.sourceSessionId === sourceSessionId)) return null;
-    let target = snap.activeSessionId;
-    if (!target) {
-      target = await this.#materializeDraft(snap.activeWorkspaceId ?? undefined, draft);
-      if (!target) return null;
-    }
+  async captureSessionReference(sourceSessionId: string, label: string): Promise<void> {
+    const {draft, activeSessionId, activeWorkspaceId} = this.store.getSnapshot();
+    const sources = draft.references.getSnapshot();
+    if (activeSessionId === sourceSessionId || sources.length >= MAXIMUM_MESSAGE_REFERENCES ||
+        sources.some(ref => ref.sourceSessionId === sourceSessionId)) return;
+    const pending = new AbortController();
+    const choice = {sourceSessionId, label, pending};
+    draft.references.setState([...sources, choice]);
+    let captured: DraftReference | undefined;
     try {
-      const response = await this.mux.call<{ body?: Record<string, unknown> }>(
+      const target = activeSessionId ?? await this.#materializeDraft(activeWorkspaceId ?? undefined, draft);
+      if (!target || pending.signal.aborted) return;
+      // A workspace draft is bound to the new Session only while it remains selected.
+      if (!activeSessionId && this.store.getSnapshot().activeSessionId !== target) return;
+      const {target: returned, body} = await this.mux.call<{target: string; body: CapturedReference}>(
         `/api/v2/${SESSION_API}/session/reference-capture/1/read`,
-        { target, input: { session_id: sourceSessionId } },
+        {target, input: {session_id: sourceSessionId}}, pending.signal,
       );
-      const raw = (response?.body ?? response) as Record<string, unknown> | undefined;
-      if (!raw || typeof raw !== "object") return null;
-      const ref: FrozenReferenceWire = {
-        id: typeof raw.id === "string" ? raw.id : `ref-${sourceSessionId}`,
-        label: label || sourceSessionId,
-        sourceSessionId,
-        raw,
-      };
-      draft.references.setState(list => (list.length >= 4 ? list : [...list, ref]));
-      return ref;
-    } catch (err) {
-      this.store.setState(s => ({ ...s, lastError: err instanceof Error ? err.message : String(err) }));
-      return null;
+      const metadata = body?.metadata;
+      if (returned !== target || metadata?.target?.session_id !== target ||
+          metadata.source?.kind !== "native" || metadata.source.binding?.session_id !== sourceSessionId ||
+          metadata.capture?.kind !== "suffix" || typeof body.preview !== "string") {
+        throw Error(t("composer.referenceMismatch"));
+      }
+      captured = {sourceSessionId, label, raw: body};
+    } catch (error) {
+      if (pending.signal.aborted) return;
+      draft.error = sessionErrorMessage(error);
+      if (this.store.getSnapshot().draft === draft) this.store.setState(s => ({...s, lastError: draft.error}));
+    } finally {
+      if (!pending.signal.aborted) {
+        draft.references.setState(items => {
+          const index = items.indexOf(choice);
+          return captured ? items.with(index, captured) : items.toSpliced(index, 1);
+        });
+      }
     }
   }
 
-  removeStagedReference(ref: FrozenReferenceWire): void {
+  removeStagedReference(ref: DraftReference): void {
+    ref.pending?.abort();
     this.store.getSnapshot().draft.references.setState(list => list.filter(item => item !== ref));
   }
 

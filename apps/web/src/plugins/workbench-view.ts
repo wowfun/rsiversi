@@ -93,6 +93,7 @@ import { SlotRegistry, type RegisteredSlotContribution } from "../kernel/slots.t
 import { bindSystemThemeListener } from "../kernel/theme.ts";
 import {
   WorkbenchController,
+  referencesReady,
   type BrowserExportWritable,
   type ConversationEntry,
   type WorkbenchModelState,
@@ -618,14 +619,8 @@ export function mountWorkbenchApp(
     lookupCommands: signal => controller.listSessionCommands(controller.store.getSnapshot().activeSessionId, signal),
     lookupSkills: signal => controller.listSessionSkills(controller.store.getSnapshot().activeSessionId, signal),
     getStagedReferences: () => controller.store.getSnapshot().draft.references.getSnapshot(),
-    onCaptureSessionReference: async (sessionId, title) => {
-      await controller.captureSessionReference(sessionId, title);
-      updateSendButton();
-    },
-    onRemoveStagedReference: ref => {
-      controller.removeStagedReference(ref);
-      updateSendButton();
-    },
+    onCaptureSessionReference: (sessionId, title) => controller.captureSessionReference(sessionId, title),
+    onRemoveStagedReference: ref => controller.removeStagedReference(ref),
     canSelectPermission: () => !permissionPresets.button.hidden && !permissionPresets.button.disabled,
     onExecuteBuiltinCommand: builtin => {
       if (builtin === "model") {
@@ -652,6 +647,7 @@ export function mountWorkbenchApp(
     const hasQuotes = quotePreview.getQuotes().length > 0;
     const hasClaim = Boolean(suggestions.getCommandClaim());
     sendBtn.disabled = submittingCommand !== undefined && submittingCommand === suggestions.getCommandClaim() || uploading > 0
+      || !referencesReady(refs)
       || (!files.length && !refs.length && !hasQuotes && !hasClaim && !/\S/.test(promptInput.value));
     alternateSend.hidden = !state.activeSessionRunning || sendBtn.disabled;
   };
@@ -3230,10 +3226,11 @@ export function mountWorkbenchApp(
   let prevDock = dock.store.getSnapshot();
 
   let unsubMedia = controller.store.getSnapshot().draft.media.subscribe(renderAttachments);
-  let unsubReferences = controller.store.getSnapshot().draft.references.subscribe(() => {
+  function renderReferences() {
     suggestions.syncTokens();
     updateSendButton();
-  });
+  }
+  let unsubReferences = controller.store.getSnapshot().draft.references.subscribe(renderReferences);
   const unsubModel = controller.store.subscribe(() => {
     const prevModel = observedModel;
     const next = controller.store.getSnapshot();
@@ -3247,10 +3244,7 @@ export function mountWorkbenchApp(
       unsubMedia();
       unsubReferences();
       unsubMedia = next.draft.media.subscribe(renderAttachments);
-      unsubReferences = next.draft.references.subscribe(() => {
-        suggestions.syncTokens();
-        updateSendButton();
-      });
+      unsubReferences = next.draft.references.subscribe(renderReferences);
       suggestions.clearCommandClaim();
       quotePreview.clearQuotes();
       setDraft(next.draft.text);

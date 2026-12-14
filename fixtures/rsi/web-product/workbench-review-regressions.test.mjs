@@ -310,6 +310,21 @@ const mockMux = {
     };
   },
   async call(path, req, signal) {
+    if (path.includes("/session/reference-capture/")) {
+      await new Promise(resolve => {
+        window.__E2E__.finishReference = () => {
+          resolve();
+          return signal.aborted;
+        };
+      });
+      return {target:req.target, body:{
+        metadata: {
+          source:{kind:"native", binding:{session_id:req.input.session_id}},
+          target:{session_id:req.target}, capture:{kind:"suffix"},
+        },
+        preview:"Late capture",
+      }};
+    }
     if (path.includes("/files/complete-reference/")) {
       if (req.input.query === "pending") await new Promise(resolve => { window.__E2E__.finishFileLookup = resolve; });
       if (req.input.query === "my docs/") return {body:{items:[
@@ -1569,6 +1584,21 @@ window.__E2E__ = {
     const send = page.getByRole('button', {name:locale === 'en' ? 'Send' : '发送', exact:true});
     const attach = page.getByRole('button', {name:locale === 'en' ? 'Attach File' : '上传附件', exact:true});
     assert.equal(await attach.isEnabled(), true);
+    await prompt.fill('Review @Session');
+    await page.locator('[data-trigger-kind=session]').filter({hasText:'Session B'}).click();
+    const reference = page.locator('[data-session-ref-id=sess_b]');
+    assert.equal(await reference.textContent(), '@Session B · ' + (locale === 'en' ? 'Reading conversation…' : '正在读取会话…'));
+    assert(await send.isDisabled());
+    await prompt.fill('Review @Session');
+    await paths.waitFor();
+    assert.equal(await page.locator('[data-trigger-kind=session]').filter({hasText:'Session B'}).count(), 0);
+    await prompt.press('Escape');
+    await prompt.fill('Keep editing');
+    await reference.getByRole('button').click();
+    assert(await page.evaluate(() => window.__E2E__.finishReference()));
+    assert(await send.isEnabled());
+    assert.equal(await reference.count(), 0);
+    assert.equal(await prompt.inputValue(), 'Keep editing');
     await page.evaluate(() => { delete window.__E2E__.finishFileLookup; });
     await prompt.fill('@pending');
     await page.waitForFunction(() => typeof window.__E2E__.finishFileLookup === 'function');

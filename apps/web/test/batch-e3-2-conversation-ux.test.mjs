@@ -1558,11 +1558,12 @@ test("session suggestions stop after the first six eligible matches, following f
     { title: "other" }, ...Array.from({ length: 6 }, (_, i) => ({ title: "Item " + i })),
   ].map((item, i) => ({ sessionId: "s" + i, title: "Item", cwd: "/w", ...item }));
   sessions.push({ get title() { assert.fail("scanned beyond the last visible match"); } });
+  const references = [];
   const composer = createRichComposer({
     doc, input, list,
     lookupFiles: async () => [{ kind: "file", display_path: "items.md" }],
     getSessionDirectory: () => ({ sessions, activeSessionId: "active" }),
-    getStagedReferences: () => [],
+    getStagedReferences: () => references,
   });
   input.value = "@ite";
   input.selectionStart = input.selectionEnd = input.value.length;
@@ -1571,6 +1572,15 @@ test("session suggestions stop after the first six eligible matches, following f
   assert.deepEqual(Array.from(rows, row => row.dataset.triggerKind), ["file", ...Array(6).fill("session")]);
   assert.deepEqual(Array.from(rows, row => row.firstChild.textContent), ["@items.md",
     "@Item 0", "@Item 1", "@Item 2", "@Item 3", "@Item 4", "@Item 5"]);
+  for (const id of ["a", "b", "c", "d"]) references.push({sourceSessionId:id, label:id});
+  await composer.refresh();
+  assert.equal(list.querySelectorAll('[role="option"]').length, 1);
+  references.push({sourceSessionId:"e", label:"e"});
+  composer.syncTokens();
+  assert.match(composer.tokenBar.querySelector('[role="status"]').textContent, /4/);
+  references.pop();
+  composer.syncTokens();
+  assert.equal(composer.tokenBar.querySelector('[role="status"]'), null);
   composer.dispose();
 });
 
@@ -1610,7 +1620,8 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
     lookupSkills: async () => [{ id: "sk_1", name: "tdd", description: "Test-driven dev", source: "builtin", modelReadable: true }],
     getStagedReferences: () => capturedRefs,
     onCaptureSessionReference: async (sid, title) => {
-      capturedRefs.push({ id: `ref-${sid}`, label: title, sourceSessionId: sid, raw: { session_id: sid } });
+      capturedRefs.push({ label: title, sourceSessionId: sid, raw: { session_id: sid } });
+      composer.syncTokens();
     },
     onRemoveStagedReference: ref => {
       const idx = capturedRefs.indexOf(ref);
