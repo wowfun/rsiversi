@@ -81,7 +81,11 @@ and enforce the complete client composition contract:
   - `hoc`: composes wrapper layers around owner `children`, merging wildcard
     layers (no `key`) with exact-`entryKey` layers (exact `key` overrides
     wildcard within the same contribution `id`) and rendering `children`
-    unchanged when no layers apply.
+    unchanged when no layers apply. During a layer's render,
+    `renderChildren(host)` designates the placement for its inner content.
+    The next layer mounts there once the wrapper returns. A wrapper that
+    throws is skipped. It cannot start a second copy of the inner controls
+    or retain a callback that mounts them after teardown.
 - **Three scopes**:
   - `root`: receives `sessionId: null` and survives Session switches.
   - `session`: mounts only while `activeSessionId !== null`, remounts on
@@ -92,7 +96,10 @@ and enforce the complete client composition contract:
   exclusive render authorization (`SlotOwnershipError` on duplicate active claim
   or unauthorized render; `StaleAuthorizationError` on render after owner
   disposal). A renderer that throws loses its actions and child outlets
-  immediately, even when the failed host displays an error message.
+  immediately. This applies to both factories and slot contributions.
+  The error placeholder identifies the plugin with a localized status.
+  A thrown value stays out of text and DOM attributes and requires no
+  string conversion.
   An owner can retire during a render. Its descendants, actions
   and subscriptions must be released before the mount returns.
   `slots.inject(name, setup)` runs immediately when `name` is

@@ -44,16 +44,19 @@ export class StaleAuthorizationError extends Error {
   }
 }
 
-export interface SlotRenderContext {
+interface RenderContext {
   sessionId: string | null;
   instanceId: string;
   /** Session-scoped action token invalidated immediately on unmount or session switch. */
   isActionValid: () => boolean;
   props?: Record<string, unknown>;
+}
+
+export interface SlotRenderContext extends RenderContext {
   /** Authorized child slot handles claimed by this contribution's `children` declaration. */
   authorizedSlots?: Partial<Record<SlotName, SlotAuthorityHandle>>;
-  /** For `hoc` wrapper layers: mounts the wrapped inner content into `innerHost`. */
-  renderChildren?: (innerHost: HTMLElement) => void | (() => void);
+  /** A wrapper names the host for the next layer to mount after it returns. */
+  renderChildren?: (innerHost: HTMLElement) => void;
 }
 
 export type SlotRenderer = (
@@ -81,11 +84,7 @@ export interface RegisteredSlotContribution {
   render: SlotRenderer;
 }
 
-export interface FactoryRenderContext {
-  sessionId: string | null;
-  instanceId: string;
-  isActionValid: () => boolean;
-  props?: Record<string, unknown>;
+export interface FactoryRenderContext extends RenderContext {
   localSlots?: Record<string, SlotRenderer>;
 }
 
@@ -187,7 +186,7 @@ interface PendingInjectRecord {
 }
 
 interface FactoryBucket {
-  entry: FactoryRegistration | undefined;
+  entry: (FactoryRegistration & { scope: SlotScope }) | undefined;
   listeners: Set<() => void>;
 }
 
@@ -202,13 +201,14 @@ function resolveFallbackNode(fallback: Node | (() => Node | null) | undefined): 
   return typeof fallback === "function" ? fallback() : fallback;
 }
 
-function makeErrorPlaceholder(doc: Document, pluginId: string, inline: boolean, err: unknown): HTMLElement {
+function showUnavailable(container: HTMLElement, pluginId: string, inline = false) {
+  const doc = container.ownerDocument;
   const fallback = doc.createElement(inline ? "span" : "div");
   fallback.className = "rsi-slot-error";
   fallback.setAttribute("role", "status");
   fallback.textContent = t("slot.unavailable", { plugin: pluginId });
-  fallback.dataset.error = String(err instanceof Error ? err.message : err);
-  return fallback;
+  container.replaceChildren(fallback);
+  return () => fallback.remove();
 }
 
 export class SlotRegistry {
@@ -558,7 +558,7 @@ export class SlotRegistry {
   }
 
   registerFactory(name: FactoryName, registration: FactoryRegistration): () => void {
-    const normalized: FactoryRegistration = {
+    const normalized = {
       ...registration,
       scope: registration.scope ?? CLIENT_FACTORY_CATALOG[name].scope,
       pluginGenerationId: registration.pluginGenerationId ?? registration.pluginId,
@@ -593,44 +593,12 @@ export class SlotRegistry {
     instanceId = `factory:${name}`,
   ): () => void {
     const registration = this.#factories.get(name)?.entry;
-    if (!registration) {
+    if (!registration || (registration.scope === "session" && this.#activeSessionId === null)) {
       container.replaceChildren();
       return () => {};
     }
-    const scope = registration.scope ?? CLIENT_FACTORY_CATALOG[name].scope;
-    if (scope === "session" && this.#activeSessionId === null) {
-      container.replaceChildren();
-      return () => {};
-    }
-    const capturedEpoch = this.#sessionEpoch;
-    let disposed = false;
-    let cleanup: void | (() => void);
-    const context: FactoryRenderContext = {
-      sessionId: scope === "root" ? null : this.#activeSessionId,
-      instanceId,
-      isActionValid: () => !disposed && (scope === "root" || this.#sessionEpoch === capturedEpoch),
-      props,
-      localSlots,
-    };
-    try {
-      cleanup = registration.render(container, context);
-    } catch (err) {
-      container.replaceChildren(
-        makeErrorPlaceholder(container.ownerDocument ?? document, registration.pluginId, false, err),
-      );
-    }
-    return () => {
-      if (disposed) return;
-      disposed = true;
-      if (typeof cleanup === "function") {
-        try {
-          cleanup();
-        } catch {
-          // Isolate factory unmount errors.
-        }
-      }
-      container.replaceChildren();
-    };
+    return this.#mountRenderer(registration, container, instanceId, props, registration.scope, undefined, localSlots)
+      ?? showUnavailable(container, registration.pluginId);
   }
 
   /**
@@ -734,14 +702,14 @@ export class SlotRegistry {
         if (overlayFallbackHost) element.append(host);
         else element.replaceChildren(host);
         winner = item;
-        const mounted = this.#mountContributionRaw(
+        const mounted = this.#mountRenderer(
           item,
           host,
           opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`,
           opts.props,
           scope,
         );
-        if (mounted.ok) return mounted.dispose;
+        if (mounted) return mounted;
         host.remove();
         winner = undefined;
         if (spec.kind !== "chain") (rejected ??= new WeakSet()).add(item);
@@ -839,56 +807,42 @@ export class SlotRegistry {
       const layers = [...byId.values()].sort(compareContributions);
       const disposers: (() => void)[] = [];
 
-      const renderInnermost = (innerHost: HTMLElement): void => {
-        if (typeof opts.children === "function") {
-          const c = opts.children(innerHost);
-          if (typeof c === "function") disposers.push(c);
-        } else if (opts.children) {
-          innerHost.replaceChildren(opts.children);
+      let host: HTMLElement = doc.createElement(tag);
+      element.replaceChildren(host);
+      element.hidden = false;
+      singleCleanup = () => {
+        for (const dispose of disposers) {
+          try {
+            dispose();
+          } catch {
+            // Isolate cleanup errors.
+          }
         }
       };
 
-      const renderLayerAt = (index: number, host: HTMLElement): void => {
-        if (index >= layers.length) {
-          renderInnermost(host);
-          return;
-        }
-        const layer = layers[index]!;
-        const capturedEpoch = this.#sessionEpoch;
-        const mounted = this.#mountContributionRaw(
+      for (const layer of layers) {
+        let inner: HTMLElement | undefined;
+        const release = this.#mountRenderer(
           layer,
           host,
           opts.instanceId ?? `${name}:${layer.pluginId}:${layer.id}`,
           opts.props,
           scope,
-          innerHost => {
-            renderLayerAt(index + 1, innerHost);
-          },
+          target => { inner = target; },
         );
-        if (mounted.ok) {
-          disposers.push(mounted.dispose);
-        } else {
-          // Skip broken wrapper layer and continue rendering inner layers/content.
-          if (this.#sessionEpoch === capturedEpoch) {
-            renderLayerAt(index + 1, host);
-          }
+        if (release) {
+          disposers.push(release);
+          if (!inner) return;
+          host = inner;
         }
-      };
-
-      const wrapperRoot = doc.createElement(tag);
-      element.replaceChildren(wrapperRoot);
-      renderLayerAt(0, wrapperRoot);
-      element.hidden = false;
-      singleCleanup = () => {
-        for (let i = disposers.length - 1; i >= 0; i -= 1) {
-          try {
-            disposers[i]!();
-          } catch {
-            // Isolate cleanup errors.
-          }
-        }
-        disposers.length = 0;
-      };
+        if (pending) return;
+      }
+      if (typeof opts.children === "function") {
+        const release = opts.children(host);
+        if (release) disposers.push(release);
+      } else if (opts.children) {
+        host.replaceChildren(opts.children);
+      }
     };
 
     // A render or its cleanup can synchronously change the registry. Finish
@@ -970,14 +924,15 @@ export class SlotRegistry {
     return outlet;
   }
 
-  #mountContributionRaw(
-    contribution: RegisteredSlotContribution,
+  #mountRenderer(
+    contribution: RegisteredSlotContribution | FactoryRegistration,
     container: HTMLElement,
     instanceId: string,
     props?: Record<string, unknown>,
     scope: SlotScope = "session",
-    renderChildren?: (innerHost: HTMLElement) => void | (() => void),
-  ): { ok: true; dispose: () => void } | { ok: false; error: unknown } {
+    renderChildren?: SlotRenderContext["renderChildren"],
+    localSlots?: FactoryRenderContext["localSlots"],
+  ): (() => void) | undefined {
     const capturedEpoch = this.#sessionEpoch;
     let disposed = false;
     let cleanup: void | (() => void);
@@ -1002,7 +957,7 @@ export class SlotRegistry {
     };
 
     try {
-      if (contribution.children) {
+      if ("slot" in contribution && contribution.children) {
         ownedHandles = [];
         authorizedSlots = {};
         for (const [childName, childSpec] of Object.entries(contribution.children) as [
@@ -1020,19 +975,19 @@ export class SlotRegistry {
           authorizedSlots[childName] = handle;
         }
       }
-      const context: SlotRenderContext = {
+      const context: SlotRenderContext & FactoryRenderContext = {
         sessionId: scope === "root" ? null : this.#activeSessionId,
         instanceId,
         isActionValid: () => !disposed && (scope === "root" || this.#sessionEpoch === capturedEpoch),
         props,
-        ...(authorizedSlots ? { authorizedSlots } : {}),
-        ...(renderChildren ? { renderChildren } : {}),
       };
+      if (authorizedSlots) context.authorizedSlots = authorizedSlots;
+      if (renderChildren) context.renderChildren = renderChildren;
+      if (localSlots) context.localSlots = localSlots;
       cleanup = contribution.render(container, context);
-      return { ok: true, dispose };
-    } catch (error) {
+      return dispose;
+    } catch {
       dispose();
-      return { ok: false, error };
     }
   }
 
@@ -1047,17 +1002,7 @@ export class SlotRegistry {
     props?: Record<string, unknown>,
     scope: SlotScope = "session",
   ): () => void {
-    const mounted = this.#mountContributionRaw(contribution, container, instanceId, props, scope);
-    if (!mounted.ok) {
-      const doc = container.ownerDocument ?? document;
-      const inline = this.specFor(contribution.slot)?.inline === true;
-      container.replaceChildren(
-        makeErrorPlaceholder(doc, contribution.pluginId, inline, mounted.error),
-      );
-      return () => {
-        container.replaceChildren();
-      };
-    }
-    return mounted.dispose;
+    return this.#mountRenderer(contribution, container, instanceId, props, scope)
+      ?? showUnavailable(container, contribution.pluginId, this.specFor(contribution.slot)?.inline);
   }
 }

@@ -737,6 +737,72 @@ test("a failing list entry cannot keep actions or owned child outlets alive behi
   outlet.dispose();
 });
 
+test("slot and factory failures neither stringify thrown values nor keep their actions", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  const name = "conversation.user.text";
+  slots.setActiveSession("one");
+  let conversions = 0;
+  for (const cause of [new Error("private diagnostic"), {toString() { conversions++; throw new Error("conversion"); }}]) {
+    for (const factory of [false, true]) {
+      const host = doc.createElement("div");
+      let active;
+      const render = (el, ctx) => {
+        active = ctx.isActionValid;
+        el.textContent = "incomplete";
+        throw cause;
+      };
+      if (factory) slots.registerFactory(name, {pluginId:"unavailable", render});
+      const dispose = factory ? slots.mountFactory(name, host) :
+        slots.mountContribution({slot:"sidebar.footer.action", pluginId:"unavailable", id:"link", order:0, render}, host, "probe");
+      assert.equal(active(), false);
+      assert.equal(host.firstChild.getAttribute("role"), "status");
+      assert.equal(host.firstChild.dataset.error, undefined);
+      assert.match(host.textContent, /unavailable/);
+      assert.doesNotMatch(host.textContent, /private|incomplete/);
+      dispose();
+      assert.equal(host.firstChild, null);
+    }
+  }
+  assert.equal(conversions, 0);
+});
+
+test("broken wrappers pass through the remaining content once without keeping detached actions", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  const host = doc.createElement("span");
+  const slot = "conversation.hero.headline";
+  let failed = 0, contents = 0, releases = 0;
+  const active = [];
+  for (let i = 0; i < 8; i++) {
+    slots.register({slot, pluginId:"interrupted", id:String(i), order:i, render(el, ctx) {
+      failed++;
+      const inner = doc.createElement("span");
+      el.append(inner);
+      ctx.renderChildren(inner);
+      throw new Error("wrapper failed after placement");
+    }});
+  }
+  slots.register({slot, pluginId:"title", id:"label", order:10, render(el, ctx) {
+    active.push(ctx);
+    const inner = doc.createElement("span");
+    el.append("Title ", inner);
+    ctx.renderChildren(inner);
+  }});
+  const outlet = slots.mountSlotOutlet(host, slot, {children(el) {
+    contents++;
+    el.textContent = "content";
+    return () => { releases++; };
+  }});
+  assert.equal(host.textContent, "Title content");
+  assert.deepEqual([failed, contents, active.length, releases], [8, 1, 1, 0]);
+  assert(active[0].isActionValid());
+  outlet.dispose();
+  active[0].renderChildren(host);
+  assert.equal(active[0].isActionValid(), false);
+  assert.deepEqual([contents, releases, host.textContent], [1, 1, ""]);
+});
+
 test("a declaration retired by its own render leaves no mounted actions or subscriptions", () => {
   const doc = createMiniDocument();
   for (const duringFirstMount of [true, false]) {
