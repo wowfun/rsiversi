@@ -158,6 +158,11 @@ width where possible and leaves at least 48 pixels for dismissing it from the
 backdrop. While either drawer covers the workbench, the conversation,
 main panel and bottom row are inert. Drawers, Settings and the shortcut dialog use the same theme-dependent
 dimming.
+On a blank conversation the workspace tools control stays at the trailing
+edge of the conversation header, including when navigation is in the sidebar
+or the window menu. Header actions on touch screens have at least 44 × 44
+CSS pixels of hit area.
+
 New Session centers its icon and label in the expanded sidebar. Hover or
 keyboard focus shows its current shortcut. The rail keeps the named icon
 button and the same accessible keyboard shortcut.

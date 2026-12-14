@@ -1219,6 +1219,17 @@ window.__E2E__ = {
       assert.equal((await prompt.boundingBox()).height, initialHeight);
       await touchPage.setViewportSize({width:390,height:844});
       await checkModelMenuPlacement(touchPage, locale, 'touch');
+      await touchPage.evaluate(() => {
+        const {controller, wsA} = window.__E2E__;
+        controller.selectWorkspace(wsA, 'blank');
+      });
+      const blankTools = touchPage.getByRole('button', {name:locale === 'en' ? 'Workspace tools' : '工作区工具', exact:true});
+      await blankTools.waitFor();
+      const sizes = await touchPage.locator('.rsi-topbar > button').evaluateAll(buttons =>
+        buttons.map(button => [button.offsetWidth, button.offsetHeight]));
+      assert(sizes.every(([width,height]) => width >= 44 && height >= 44), JSON.stringify(sizes));
+      await blankTools.tap();
+      await touchPage.locator('.rsi-inspector-choices:popover-open button').first().waitFor();
     } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
@@ -3671,7 +3682,19 @@ window.__E2E__ = {
     const leftAction = await attach.boundingBox();
     const rightAction = await send.boundingBox();
     assert(Math.abs(leftAction.y - rightAction.y) < 3, 'idle composer actions share a row at 390px');
-    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const width of [767, 768, 1023, 1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
+      const gap = await tools.evaluate(button => {
+        const header = button.parentElement;
+        return header.getBoundingClientRect().right - button.getBoundingClientRect().right
+          - parseFloat(getComputedStyle(header).paddingRight);
+      });
+      assert(Math.abs(gap) < 1, `Workspace tools moved away from the right edge at ${width}px by ${gap}px`);
+    }
+    await tools.click();
+    await filesTool.waitFor();
+    await page.keyboard.press('Escape');
     await choose.click();
     await picker.getByRole('heading', {name: locale === 'en' ? 'Add workspace' : '添加工作区'}).waitFor();
     await page.keyboard.press('Escape');
