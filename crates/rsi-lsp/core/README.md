@@ -33,7 +33,9 @@ The Content-Length decoder admits at most 8 KiB of ASCII headers, 1 MiB per JSON
 message, 4 MiB total per query, at most 256 server requests requiring replies, and
 32 KiB retained stderr. Notifications share byte and time bounds rather than the
 request count. JSON has unique object keys, depth at most 32 and at most 65,536
-values. The decoder rejects conflicting lengths, malformed envelopes and mismatched
+values. The [shared JSON decoder](../../rsi-meta/contract/README.md) checks
+these limits while building the value, with no separate key set or reparse.
+The decoder rejects conflicting lengths, malformed envelopes and mismatched
 response IDs.
 Each connection owns a continuously running protocol pump, including while idle.
 One persistent whole-frame write advances alongside reads; incoming messages never

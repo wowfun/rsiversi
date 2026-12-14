@@ -4,7 +4,9 @@ This library validates bounded stable-v1 ACP JSON-RPC messages before schema DTO
 conversion. NDJSON records contain at most 1 MiB excluding LF; blank, malformed,
 batch, duplicate-key and incomplete-at-EOF records are rejected. IDs are integral
 JSON numbers or nonempty strings of at most 128 bytes. Incoming JSON additionally
-admits at most 65,536 nodes and depth 32. Diagnostics are categorical
+admits at most 65,536 values and depth 32. The [shared JSON decoder](../../rsi-meta/contract/README.md)
+checks those limits as it builds the value. Envelope admission moves the
+selected fields into the message. Diagnostics are categorical
 and do not echo payloads, credentials, commands or provider error text.
 
 Session setup accepts at most eight stdio MCP servers within 256 KiB total.

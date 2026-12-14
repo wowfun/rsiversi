@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use rsi_media_protocol::MediaRef;
 use rsi_meta_contract::LocalContract;
 use rsi_sandbox::{ConfinedProcess, EnforcementStamp, ProcessRequest, Sandbox, SandboxMode};
-use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 use std::any::{Any, TypeId};
@@ -1778,14 +1777,12 @@ fn decode_tool_arguments(text: &str) -> Result<Value> {
             "tool arguments must contain 1..={MAXIMUM_TOOL_JSON_BYTES} JSON bytes"
         )));
     }
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    let mut remaining = MAXIMUM_TOOL_JSON_NODES;
-    StrictValueSeed {
-        depth: 0,
-        remaining: &mut remaining,
-    }
-    .deserialize(&mut deserializer)
-    .and_then(|value| deserializer.end().map(|()| value))
+    rsi_meta_contract::decode_unique_json(
+        text.as_bytes(),
+        MAXIMUM_TOOL_JSON_DEPTH,
+        MAXIMUM_TOOL_JSON_NODES,
+        |number| validate_json_number("tool arguments", number).map_err(|error| error.to_string()),
+    )
     .map_err(|error| ToolError::InvalidInput(error.to_string()))
 }
 
@@ -1872,109 +1869,6 @@ fn parse_decimal_exponent(text: &str) -> Option<i128> {
         .parse::<i128>()
         .ok()?
         .checked_mul(if negative { -1 } else { 1 })
-}
-
-struct StrictValueSeed<'budget> {
-    depth: usize,
-    remaining: &'budget mut usize,
-}
-
-impl<'de> DeserializeSeed<'de> for StrictValueSeed<'_> {
-    type Value = Value;
-
-    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        if self.depth > MAXIMUM_TOOL_JSON_DEPTH {
-            return Err(serde::de::Error::custom(
-                "tool arguments exceed the JSON depth bound",
-            ));
-        }
-        if *self.remaining == 0 {
-            return Err(serde::de::Error::custom(
-                "tool arguments exceed the JSON node bound",
-            ));
-        }
-        *self.remaining -= 1;
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for StrictValueSeed<'_> {
-    type Value = Value;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("one bounded JSON value")
-    }
-
-    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_bool<E>(self, value: bool) -> std::result::Result<Self::Value, E> {
-        Ok(Value::Bool(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> std::result::Result<Self::Value, E> {
-        Ok(Value::Number(value.into()))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> std::result::Result<Self::Value, E> {
-        Ok(Value::Number(value.into()))
-    }
-
-    fn visit_str<E>(self, value: &str) -> std::result::Result<Self::Value, E> {
-        Ok(Value::String(value.into()))
-    }
-
-    fn visit_seq<A>(self, mut sequence: A) -> std::result::Result<Self::Value, A::Error>
-    where
-        A: SeqAccess<'de>,
-    {
-        let mut values = Vec::new();
-        while let Some(value) = sequence.next_element_seed(StrictValueSeed {
-            depth: self.depth + 1,
-            remaining: self.remaining,
-        })? {
-            values.push(value);
-        }
-        Ok(Value::Array(values))
-    }
-
-    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
-    where
-        A: MapAccess<'de>,
-    {
-        let mut values = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            // Mirror serde_json::Value's arbitrary_precision discriminator.
-            // This synthetic map carries one scalar, with no child node.
-            if values.is_empty() && key == "$serde_json::private::Number" {
-                let number = map
-                    .next_value::<String>()?
-                    .parse::<Number>()
-                    .map_err(serde::de::Error::custom)?;
-                validate_json_number("tool arguments", &number)
-                    .map_err(serde::de::Error::custom)?;
-                return Ok(Value::Number(number));
-            }
-            let slot = match values.entry(key) {
-                serde_json::map::Entry::Vacant(slot) => slot,
-                serde_json::map::Entry::Occupied(slot) => {
-                    return Err(serde::de::Error::custom(format_args!(
-                        "tool arguments contain duplicate object key `{}`",
-                        slot.key()
-                    )));
-                }
-            };
-            slot.insert(map.next_value_seed(StrictValueSeed {
-                depth: self.depth + 1,
-                remaining: self.remaining,
-            })?);
-        }
-        Ok(Value::Object(values))
-    }
 }
 
 fn execution_error(error: rsi_process::ProcessError) -> ToolError {

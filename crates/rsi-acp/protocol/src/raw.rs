@@ -1,5 +1,4 @@
 use crate::{Error, MAX_FRAME_BYTES};
-use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
@@ -60,42 +59,27 @@ pub fn decode(bytes: &[u8]) -> Result<Message, Error> {
     if bytes.len() > MAX_FRAME_BYTES {
         return Err(Error::Limit);
     }
-    let mut nodes = 0;
-    let mut decoder = serde_json::Deserializer::from_slice(bytes);
-    Unique {
-        depth: 0,
-        nodes: &mut nodes,
-    }
-    .deserialize(&mut decoder)
-    .map_err(|_| Error::Frame)?;
-    decoder.end().map_err(|_| Error::Frame)?;
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| Error::Frame)?;
-    let object = value.as_object().ok_or(Error::Frame)?;
+    let Value::Object(mut object) =
+        rsi_meta_contract::decode_unique_json(bytes, 32, 65_536, |_| Ok(()))
+            .map_err(|_| Error::Frame)?
+    else {
+        return Err(Error::Frame);
+    };
     if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return Err(Error::Frame);
     }
-    let id = object
-        .get("id")
-        .map(|id| {
-            if let Some(id) = id.as_i64() {
-                Ok(RequestId::Integer(id))
-            } else {
-                crate::text(Some(id), 128)
-                    .map(|id| RequestId::String(id.into()))
-                    .map_err(|_| Error::Frame)
-            }
-        })
-        .transpose()?;
-    if let Some(method) = object.get("method") {
-        let method = crate::text(Some(method), 128)
-            .map_err(|_| Error::Frame)?
-            .to_owned();
+    let id = match object.remove("id") {
+        None => None,
+        Some(Value::Number(id)) => Some(RequestId::Integer(id.as_i64().ok_or(Error::Frame)?)),
+        Some(id) => Some(RequestId::String(envelope_name(id)?)),
+    };
+    if let Some(method) = object.remove("method") {
+        let method = envelope_name(method)?;
         if object.contains_key("result") || object.contains_key("error") {
             return Err(Error::Frame);
         }
         let params = object
-            .get("params")
-            .cloned()
+            .remove("params")
             .unwrap_or_else(|| serde_json::json!({}));
         if !params.is_object() {
             return Err(Error::Frame);
@@ -109,17 +93,24 @@ pub fn decode(bytes: &[u8]) -> Result<Message, Error> {
     if object.contains_key("params") {
         return Err(Error::Frame);
     }
-    let result = match (object.get("result"), object.get("error")) {
-        (Some(result), None) => Ok(result.clone()),
+    let result = match (object.remove("result"), object.remove("error")) {
+        (Some(result), None) => Ok(result),
         (None, Some(error))
             if error.get("code").and_then(Value::as_i64).is_some()
                 && error.get("message").and_then(Value::as_str).is_some() =>
         {
-            Err(error.clone())
+            Err(error)
         }
         _ => return Err(Error::Frame),
     };
     Ok(Message::Response { id, result })
+}
+
+fn envelope_name(value: Value) -> Result<String, Error> {
+    match value {
+        Value::String(name) if !name.is_empty() && name.len() <= 128 => Ok(name),
+        _ => Err(Error::Frame),
+    }
 }
 
 /// Incremental NDJSON framing. Input chunks are bounded independently of records.
@@ -167,67 +158,5 @@ impl FrameDecoder {
         } else {
             Err(Error::Frame)
         }
-    }
-}
-
-struct Unique<'a> {
-    depth: usize,
-    nodes: &'a mut usize,
-}
-impl<'de> DeserializeSeed<'de> for Unique<'_> {
-    type Value = ();
-    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        *self.nodes += 1;
-        if self.depth > 32 || *self.nodes > 65536 {
-            return Err(serde::de::Error::custom("JSON bound"));
-        }
-        deserializer.deserialize_any(self)
-    }
-}
-impl<'de> Visitor<'de> for Unique<'_> {
-    type Value = ();
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("bounded JSON with unique keys")
-    }
-    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<(), A::Error> {
-        while sequence
-            .next_element_seed(Unique {
-                depth: self.depth + 1,
-                nodes: self.nodes,
-            })?
-            .is_some()
-        {}
-        Ok(())
-    }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let mut keys = std::collections::BTreeSet::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key) {
-                return Err(serde::de::Error::custom("duplicate JSON key"));
-            }
-            map.next_value_seed(Unique {
-                depth: self.depth + 1,
-                nodes: self.nodes,
-            })?;
-        }
-        Ok(())
     }
 }

@@ -3,6 +3,9 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+mod json;
+pub use json::decode_unique_json;
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 

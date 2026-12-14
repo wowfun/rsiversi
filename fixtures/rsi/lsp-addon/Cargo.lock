@@ -4289,6 +4289,7 @@ dependencies = [
  "rsi-execution",
  "rsi-files-protocol",
  "rsi-meta",
+ "rsi-meta-contract",
  "rsi-process",
  "rsi-sandbox",
  "rsi-tools-protocol",

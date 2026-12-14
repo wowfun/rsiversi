@@ -78,6 +78,54 @@ fn rejects_ambiguous_envelopes_and_duplicate_nested_authority() {
 }
 
 #[test]
+fn rpc_decimals_are_one_value_even_at_the_depth_or_width_limit() {
+    use rsi_acp_protocol::{Message, RequestId};
+
+    let nested = |depth| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":-7,"result":{}1.25{}}}"#,
+            "[".repeat(depth),
+            "]".repeat(depth)
+        )
+    };
+    let Message::Response {
+        id,
+        result: Ok(result),
+    } = decode(nested(31).as_bytes()).unwrap()
+    else {
+        panic!("expected a successful response");
+    };
+    assert_eq!(id, RequestId::Integer(-7));
+    assert_eq!(
+        result.to_string(),
+        format!("{}1.25{}", "[".repeat(31), "]".repeat(31))
+    );
+    assert!(decode(nested(32).as_bytes()).is_err());
+    let mut full = format!(
+        r#"{{"jsonrpc":"2.0","id":0,"result":[{}1.25]}}"#,
+        "0,".repeat(65_531)
+    );
+    assert!(decode(full.as_bytes()).is_ok());
+    full.insert_str(full.find('[').unwrap() + 1, "0,");
+    assert!(decode(full.as_bytes()).is_err());
+}
+
+#[test]
+fn rpc_values_keep_key_order_and_exact_number_spelling() {
+    use rsi_acp_protocol::Message;
+    let Message::Notification{params,..} = decode(br#"{"jsonrpc":"2.0","method":"update","params":{"z":18446744073709551619,"a":[2.500,true,null]}}"#).unwrap() else {
+        panic!("expected a notification");
+    };
+    assert_eq!(
+        params.to_string(),
+        r#"{"z":18446744073709551619,"a":[2.500,true,null]}"#
+    );
+    assert!(
+        decode(br#"{"jsonrpc":"2.0","method":"update","params":{"z":true,"\u007a":2}}"#).is_err()
+    );
+}
+
+#[test]
 fn fragmented_frames_and_limits_do_not_accept_truncated_eof() {
     let wire = b"{\"jsonrpc\":\"2.0\",\"method\":\"initialize\"}\n";
     for split in 0..wire.len() {

@@ -46,9 +46,9 @@ own limits. Model-produced numbers are accepted only when their exact decimal
 value survives the canonical `serde_json::Value` representation. Serializable
 calls and execution policies revalidate those invariants during
 deserialization rather than relying on a later runtime consumer.
-The argument decoder builds one ordered value. It detects duplicate decoded
-keys in each object as it fills it and charges one node per JSON value,
-including one for a decimal at any depth. The byte limit applies both to the
+The argument decoder supplies its numeric checks and structural limits to the
+[shared JSON decoder](../../rsi-meta/contract/README.md).
+The byte limit applies both to the
 input and to its compact encoding, which can grow during exponent normalization.
 Checking an existing JSON value borrows its tree. Traversal space depends on
 the bounded nesting depth, independently of the number of siblings.

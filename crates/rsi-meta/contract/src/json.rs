@@ -1,0 +1,149 @@
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde_json::{Number, Value};
+use std::fmt;
+
+/// Decodes one ordered JSON value and rejects repeated decoded keys.
+/// The caller bounds the input bytes and decides which exact decimal
+/// representations (including integers outside i64/u64) it accepts.
+///
+/// # Errors
+/// Rejects malformed or trailing data, a duplicate key, a value beyond the
+/// depth or node limits, or a decimal rejected by the caller.
+pub fn decode_unique_json(
+    bytes: &[u8],
+    max_depth: usize,
+    max_values: usize,
+    check_decimal: fn(&Number) -> Result<(), String>,
+) -> serde_json::Result<Value> {
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let mut remaining = max_values;
+    let value = StrictValueSeed {
+        depth: 0,
+        max_depth,
+        remaining: &mut remaining,
+        check_decimal,
+    }
+    .deserialize(&mut deserializer)?;
+    deserializer.end()?;
+    Ok(value)
+}
+
+struct StrictValueSeed<'budget> {
+    depth: usize,
+    max_depth: usize,
+    remaining: &'budget mut usize,
+    check_decimal: fn(&Number) -> Result<(), String>,
+}
+
+impl<'de> DeserializeSeed<'de> for StrictValueSeed<'_> {
+    type Value = Value;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        if self.depth > self.max_depth {
+            return Err(serde::de::Error::custom("JSON depth limit"));
+        }
+        if *self.remaining == 0 {
+            return Err(serde::de::Error::custom("JSON value limit"));
+        }
+        *self.remaining -= 1;
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for StrictValueSeed<'_> {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("one bounded JSON value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Self::Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+        Ok(Value::Number(value.into()))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+        Ok(Value::Number(value.into()))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(Value::String(value.into()))
+    }
+
+    fn visit_seq<A>(self, mut sequence: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element_seed(StrictValueSeed {
+            depth: self.depth + 1,
+            remaining: self.remaining,
+            ..self
+        })? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut values = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            // Mirror serde_json::Value's arbitrary_precision discriminator.
+            // This synthetic map carries one scalar, with no child node.
+            if values.is_empty() && key == "$serde_json::private::Number" {
+                let number = map
+                    .next_value::<String>()?
+                    .parse::<Number>()
+                    .map_err(serde::de::Error::custom)?;
+                (self.check_decimal)(&number).map_err(serde::de::Error::custom)?;
+                return Ok(Value::Number(number));
+            }
+            let slot = match values.entry(key) {
+                serde_json::map::Entry::Vacant(slot) => slot,
+                serde_json::map::Entry::Occupied(_) => {
+                    return Err(serde::de::Error::custom("duplicate JSON key"));
+                }
+            };
+            slot.insert(map.next_value_seed(StrictValueSeed {
+                depth: self.depth + 1,
+                remaining: self.remaining,
+                ..self
+            })?);
+        }
+        Ok(Value::Object(values))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_consume_the_same_limits_across_key_and_number_encodings() {
+        let parse = |bytes: &[u8]| decode_unique_json(bytes, 1, 2, |_| Ok(()));
+        assert_eq!(
+            parse(br#"{"a":1.50}"#).unwrap().to_string(),
+            r#"{"a":1.50}"#
+        );
+        assert!(parse(br#"{"a":1,"b":2}"#).is_err());
+        assert!(parse(br#"[[]]"#).is_ok());
+        assert!(parse(br#"[[0]]"#).is_err());
+        assert!(parse(b"1 true").is_err());
+        assert!(decode_unique_json(br#"{"a":1,"\u0061":2}"#, 2, 4, |_| Ok(())).is_err());
+        assert!(decode_unique_json(b"1.50", 0, 1, |_| Err("decimal rejected".into())).is_err());
+        assert!(decode_unique_json(b"null", 0, 0, |_| Ok(())).is_err());
+    }
+}
