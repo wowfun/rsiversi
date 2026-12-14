@@ -604,8 +604,10 @@ previous search. Composing text with an IME waits for commitment. Enter or the
 Search messages button explicitly starts [History discovery and message
 search](../../../crates/rsi/history/README.md). Discovery can advance a durable
 index, so typing alone performs only the local filter and Navigation read.
-Message results replace title matches. Each row offers the conversation label
-and a masked excerpt. Within a page, missing native labels share one
+Message results replace title matches. Native hits share one conversation
+button across pages in order of first match. Each matching message keeps its
+own masked excerpt in result order. External hits open different original
+records and keep separate buttons. Within a page, missing native labels share one
 [Navigation summaries read](../../../crates/rsi/navigation-api/README.md).
 An unavailable label falls back to the authorized identity. External matches
 never trigger a native lookup. Ordinary previews occupy at most two lines.

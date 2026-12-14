@@ -529,7 +529,8 @@ const mockMux = {
         progress: { discovery_complete: !incomplete, pending_sources: Number(incomplete), metadata_unavailable: false,
           capacity_limited: false, continuation: incomplete ? (second ? "resume-after-page-two" : "resume-after-page-one") : null },
         next: incomplete && !second ? {after:"64"} : null,
-        matches: [{ label: "/repo/b", scope: { workspace: wsB, conversation: { kind: "external", id: "External conversation" } },
+        matches: [{ label: "/repo/b", scope: { workspace: wsB, conversation: paging
+          ? {kind:"native",id:"sess_b"} : { kind: "external", id: "External conversation" } },
           hit: { preview: second ? "second page" : "indexed excerpt" } }],
       };
     }
@@ -3297,6 +3298,11 @@ window.__E2E__ = {
     await query.press('Enter');
     await search.getByRole('button', {name:locale === 'en' ? 'More results' : '更多结果'}).click();
     await search.getByText('second page', {exact:true}).waitFor();
+    const grouped = search.locator('[data-history="messages"] > div');
+    assert.equal(await grouped.count(), 1);
+    assert.equal(await grouped.locator('button[data-session-id="sess_b"]').count(), 1);
+    assert.deepEqual(await grouped.locator('p').allTextContents(), ['indexed excerpt','second page']);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'history-group-'+locale+'.png')});
     await search.locator('[data-action="index-history"]').click();
     await search.locator('[data-action="index-history"]').waitFor({state:'detached'});
     assert.equal(await search.locator('[data-history="messages"] > div').count(), 1);

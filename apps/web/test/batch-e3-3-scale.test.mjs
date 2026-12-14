@@ -542,7 +542,7 @@ test("workspace-browser persists rsi.navigation.groupBy only when flat and auto-
   browser2.dispose();
 });
 
-test("history resolves only distinct missing native labels once per page and keeps the selected label", async () => {
+test("history groups native replies under one label, looks up missing sessions once and keeps external records separate", async () => {
   const { doc, win } = createFakeEnv();
   const prevWindow = globalThis.window;
   globalThis.window = win;
@@ -559,10 +559,10 @@ test("history resolves only distinct missing native labels once per page and kee
         return {
           kind: "matches",
           progress: { discovery_complete: true, pending_sources: 0 },
-          matches: ["loaded", "older", "older", "missing", "remote"].map(id => ({
+          matches: ["loaded", "older", "remote", "missing", "older", "remote"].map((id, i) => ({
             label: "Workspace",
             scope: { conversation: { kind: id === "remote" ? "external" : "native", id } },
-            hit: { preview: "match" },
+            hit: { preview: "match " + i },
           })),
         };
       },
@@ -579,7 +579,9 @@ test("history resolves only distinct missing native labels once per page and kee
     const rows = search.element.querySelector("[data-history='messages']").children;
     assert.deepEqual(lookups, [["older", "missing"]]);
     assert.deepEqual(Array.from(rows, row => row.children[0].textContent),
-      ["Loaded title", "Saved title", "Saved title", "missing", "remote"]);
+      ["Loaded title", "Saved title", "remote", "missing", "remote"]);
+    assert.deepEqual(Array.from(rows[1].children, child => child.textContent),
+      ["Saved title", "match 1", "match 4"]);
     rows[1].children[0].click();
     assert.equal(selected.sessionId, "older");
     assert.equal(selected.title, "Saved title");
@@ -662,11 +664,13 @@ test("history search cancels the title request and uses the displayed result and
     assert.equal(rows.children.length, 1);
     dialog.querySelector("footer").children[0].click();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(rows.children.length, 2);
+    assert.equal(rows.children.length, 1);
+    assert.equal(rows.children[0].children.length, 3, "one session action with two excerpts across pages");
     dialog.querySelector("[data-action='index-history']").click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(rows.children.length, 1);
     assert.equal(dialog.querySelector("[data-action='index-history']"), null);
+    assert.equal(rows.children[0].children.length, 2, "new discovery replaces all old excerpts");
     input.value = "another query";
     form.dispatchEvent({ type: "submit" });
     await new Promise(resolve => setImmediate(resolve));

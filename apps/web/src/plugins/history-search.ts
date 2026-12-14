@@ -253,7 +253,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   }
 
   type SearchPage = { operation: "discover_query"; after: string | null } | { operation: "query"; after: object };
-  async function search(request: SearchPage = {operation: "discover_query", after: null}) {
+  async function search(request: SearchPage = {operation: "discover_query", after: null}, rows?: Map<string, HTMLElement>) {
     const query = input.value.trim();
     if (!query || form.getAttribute("aria-busy")) return;
     recent.hidden = true;
@@ -279,7 +279,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
       const {progress, next} = page;
       let missing: Set<string> | undefined;
       for (const {scope: {conversation}} of page.matches) {
-        if (conversation.kind === "native" && !titles.has(conversation.id)) {
+        if (conversation.kind === "native" && !titles.has(conversation.id) && !rows?.has(conversation.id)) {
           (missing ??= new Set()).add(conversation.id);
         }
       }
@@ -295,21 +295,28 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
         }
       }
       for (const match of page.matches) {
-        const row = doc.createElement("div");
-        const identity = match.scope.conversation;
-        const label = identity.kind === "native" ? titles.get(identity.id) : undefined;
-        const title = label ? conversationTitle(label.title, label.draftKind) : identity.id;
-        const open = button(title, () => identity.kind === "native" ? select(label ?? identity.id) : void readOriginal(match));
-        open.title = match.label;
-        if (identity.kind === "native") open.dataset.sessionId = identity.id;
+        const {id, kind} = match.scope.conversation;
+        let row = kind === "native" ? rows?.get(id) : undefined;
+        if (!row) {
+          row = doc.createElement("div");
+          const label = kind === "native" ? titles.get(id) : undefined;
+          const title = label ? conversationTitle(label.title, label.draftKind) : id;
+          const open = button(title, kind === "native" ? () => select(label ?? id) : () => void readOriginal(match));
+          open.title = match.label;
+          if (kind === "native") {
+            open.dataset.sessionId = id;
+            (rows ??= new Map()).set(id, row);
+          }
+          row.append(open);
+          results.append(row);
+        }
         const excerpt = doc.createElement("p");
         mask(excerpt, match.hit.preview);
-        row.append(open, excerpt);
-        results.append(row);
+        row.append(excerpt);
       }
       const partial = !progress.discovery_complete || progress.pending_sources > 0 || progress.metadata_unavailable || progress.capacity_limited;
       status.textContent = partial ? t("history.partial") : results.childElementCount ? "" : t("history.none");
-      if (next) actions.append(button(t("history.more"), () => void search({operation: "query", after: next})));
+      if (next) actions.append(button(t("history.more"), () => void search({operation: "query", after: next}, rows)));
       if (partial) {
         const more = button(t("history.index"), () => void search({operation: "discover_query", after: progress.continuation}));
         more.dataset.action = "index-history";
