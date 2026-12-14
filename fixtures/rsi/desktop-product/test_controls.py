@@ -2,11 +2,45 @@
 import unittest
 from pathlib import Path
 import tempfile
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from controls import FOCUS_INPUT, fill, click, file_has_bytes, configure_live_limits
 
 
 class InputControlTest(unittest.TestCase):
+    def test_export_does_not_take_focus_back_from_a_closing_chooser(self):
+        from session_export import verify
+
+        with tempfile.TemporaryDirectory() as directory, patch('session_export.NativeKeys') as native:
+            report = Path(directory)
+            keys = native.return_value
+            events = []
+
+            def click(selector):
+                if 'export-markdown' in selector:
+                    events.append('open')
+
+            def focus(*_):
+                self.assertEqual(events[-1], 'open')
+                events.append('focus')
+                return 1
+
+            def chord(*names):
+                events.append(names[-1])
+                if names[-1] == 'Return':
+                    (report / 'native-export.md').write_text('result')
+
+            keys.chooser.side_effect = focus
+            keys.chord.side_effect = chord
+            def enabled(source):
+                self.assertIn('export-markdown', source)
+                self.assertIn(':enabled', source)
+                events.append('enabled')
+                return True
+
+            verify(enabled, click, lambda ready: self.assertTrue(ready()), report, 'result')
+            self.assertEqual(events, ['open', 'focus', 'Escape', 'enabled', 'open', 'focus', 'l', 'a', 'Return'])
+            keys.close.assert_called_once()
+
     def test_click_reacquires_only_missing_or_stale_pre_dispatch_targets(self):
         first, current = {'id': 'stale'}, {'id': 'current'}
         resolve = Mock(side_effect=[None, first, current])

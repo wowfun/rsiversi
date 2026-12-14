@@ -59,49 +59,12 @@ def _assert_png_2x2(payload):
 
 def verify_linux_bridge(script, async_script, click, enter, chord, until, workspace, report, protocol):
     """Verify pick_directory, read_clipboard_image, titlebar avoidance, and file drop on Linux Xvfb."""
-    from session_export import NativeKeys, WindowAttributes
+    from session_export import NativeKeys
 
     picked_target = (workspace / 'picked-dir').resolve()
     picked_target.mkdir(exist_ok=True)
 
     keys = NativeKeys()
-
-    def find_dialog(expected_title):
-        root, parent, children, count = C.c_ulong(), C.c_ulong(), C.POINTER(C.c_ulong)(), C.c_uint()
-        if not keys.x.XQueryTree(
-            keys.display,
-            keys.x.XDefaultRootWindow(keys.display),
-            C.byref(root),
-            C.byref(parent),
-            C.byref(children),
-            C.byref(count),
-        ):
-            return None
-        try:
-            for index in range(min(count.value, 256)):
-                name = C.c_void_p()
-                if keys.x.XFetchName(keys.display, children[index], C.byref(name)) and name:
-                    try:
-                        attributes = WindowAttributes()
-                        if (
-                            C.string_at(name) == expected_title
-                            and keys.x.XGetWindowAttributes(
-                                keys.display, children[index], C.byref(attributes)
-                            )
-                            and attributes.map_state == 2
-                        ):
-                            keys.x.XRaiseWindow(keys.display, children[index])
-                            keys.x.XSetInputFocus(keys.display, children[index], 1, 0)
-                            keys.x.XFlush(keys.display)
-                            keys.focus_window = int(children[index])
-                            keys.check_focus()
-                            return int(children[index])
-                    finally:
-                        keys.x.XFree(name)
-        finally:
-            if children:
-                keys.x.XFree(children)
-        return None
 
     clipboard_proc = None
     try:
@@ -117,9 +80,8 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
             """,
             [protocol],
         )
-        until(lambda: find_dialog(b'Select workspace folder'), 20)
+        until(lambda: keys.chooser(b'Select workspace folder'), 20)
         keys.chord('Escape')
-        until(lambda: find_dialog(b'Select workspace folder') is None, 15)
         cancel_res = until(lambda: script('return window.__pickCancel'), 15)
         assert cancel_res == {'ok': True, 'value': {'path': None}}, cancel_res
 
@@ -133,7 +95,7 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
             '.some(el => el.textContent === "picked-dir")'
         ), 15)
         click('[data-action="pick-native-directory"]')
-        until(lambda: find_dialog(b'Select workspace folder'), 20)
+        until(lambda: keys.chooser(b'Select workspace folder'), 20)
         time.sleep(0.15)
         keys.chord('Control_L', 'l')
         time.sleep(0.15)
@@ -141,7 +103,6 @@ def verify_linux_bridge(script, async_script, click, enter, chord, until, worksp
         keys.type(str(picked_target))
         time.sleep(0.15)
         keys.chord('Return')
-        until(lambda: find_dialog(b'Select workspace folder') is None, 15)
         picked_value = until(
             lambda: script(
                 'const v = document.querySelector(\'.rsi-workspace-picker input[name="directory"]\')?.value || "";'

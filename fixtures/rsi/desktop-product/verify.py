@@ -781,7 +781,7 @@ try:
     if args.export:
         phase = 'export'
         from session_export import verify as verify_export
-        verify_export(click, until, args.report, submitted_text)
+        verify_export(script, click, until, args.report, submitted_text)
         assert script("return !document.querySelector('.rsi-error-banner:not([hidden])')"), 'Cancelling the first chooser left a visible error after saving'
 
     if args.workspace_review:

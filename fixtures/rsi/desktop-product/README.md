@@ -274,7 +274,10 @@ checks X input focus after raising the selected visible chooser and before keys.
 `--export` opens Markdown export from the conversation menu, dismisses the
 first native Save dialog, saves through the second and checks the submitted
 text in the resulting file. The Linux driver uses libXtst on its private
-Xvfb display. The Windows driver targets only the launched Desktop process's
+Xvfb display. It focuses each named chooser once, before sending input.
+Dismissal waits for the workbench to re-enable export. The directory checks
+wait for the cancelled bridge result or the selected path. None of these
+waits should refocus a closing dialog. The Windows driver targets only the launched Desktop process's
 named dialog, verifies the destination in its file name control before
 confirming and writes into the new fixture report directory.
 

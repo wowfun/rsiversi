@@ -24,7 +24,6 @@ class NativeKeys:
             'XGetWindowAttributes': ([display, window, C.POINTER(WindowAttributes)], C.c_int),
             'XSetInputFocus': ([display, window, C.c_int, C.c_ulong], C.c_int),
             'XGetInputFocus': ([display, C.POINTER(window), C.POINTER(C.c_int)], C.c_int),
-            'XSync': ([display, C.c_int], C.c_int),
             'XRaiseWindow': ([display, window], C.c_int),
             'XKeysymToKeycode': ([display, C.c_ulong], C.c_uint),
             'XStringToKeysym': ([C.c_char_p], C.c_ulong),
@@ -38,9 +37,9 @@ class NativeKeys:
         self.test.XTestFakeKeyEvent.argtypes = [display, C.c_uint, C.c_int, C.c_ulong]
         self.test.XTestFakeKeyEvent.restype = C.c_int
         self.display = self.x.XOpenDisplay(None)
-        if not self.display: raise RuntimeError('The export fixture requires its private Xvfb display')
+        if not self.display: raise RuntimeError('The native chooser requires its private Xvfb display')
 
-    def chooser(self):
+    def chooser(self, title):
         root, parent, children, count = C.c_ulong(), C.c_ulong(), C.POINTER(C.c_ulong)(), C.c_uint()
         if not self.x.XQueryTree(self.display, self.x.XDefaultRootWindow(self.display), C.byref(root), C.byref(parent), C.byref(children), C.byref(count)):
             raise RuntimeError('Cannot inspect fixture display')
@@ -50,11 +49,12 @@ class NativeKeys:
                 if self.x.XFetchName(self.display, children[index], C.byref(name)) and name:
                     try:
                         attributes = WindowAttributes()
-                        if C.string_at(name) == b'Export session' and self.x.XGetWindowAttributes(self.display, children[index], C.byref(attributes)) and attributes.map_state == 2:
-                            self.x.XRaiseWindow(self.display, children[index]); self.x.XSetInputFocus(self.display, children[index], 1, 0); self.x.XFlush(self.display)
+                        if C.string_at(name) == title and self.x.XGetWindowAttributes(self.display, children[index], C.byref(attributes)) and attributes.map_state == 2:
+                            self.x.XRaiseWindow(self.display, children[index])
+                            self.x.XSetInputFocus(self.display, children[index], 1, 0)
                             self.focus_window = int(children[index])
                             self.check_focus()
-                            return int(children[index])
+                            return self.focus_window
                     finally: self.x.XFree(name)
         finally:
             if children: self.x.XFree(children)
@@ -62,10 +62,9 @@ class NativeKeys:
 
     def check_focus(self):
         window, revert = C.c_ulong(), C.c_int()
-        self.x.XSync(self.display, 0)
         self.x.XGetInputFocus(self.display, C.byref(window), C.byref(revert))
         if self.focus_window is None or window.value != self.focus_window:
-            raise RuntimeError('Native export chooser does not own input focus')
+            raise RuntimeError('Native chooser does not own input focus')
 
     def key(self, name, down):
         symbol = self.x.XStringToKeysym(name.encode())
@@ -94,18 +93,18 @@ class NativeKeys:
     def close(self): self.x.XCloseDisplay(self.display)
 
 
-def verify(click, until, report, submitted_text):
+def verify(script, click, until, report, submitted_text):
     keys = NativeKeys()
     destination = (report / 'native-export.md').resolve()
     try:
         click('[data-action="conversation-actions"]')
         click('[data-action="export-markdown"]')
-        until(keys.chooser)
+        until(lambda: keys.chooser(b'Export session'))
         keys.chord('Escape')
-        until(lambda: keys.chooser() is None)
+        until(lambda: script('return !!document.querySelector(\'[data-action="export-markdown"]:enabled\')'))
         click('[data-action="conversation-actions"]')
         click('[data-action="export-markdown"]')
-        until(keys.chooser)
+        until(lambda: keys.chooser(b'Export session'))
         keys.chord('Control_L', 'l')
         keys.chord('Control_L', 'a')
         keys.type(str(destination))
