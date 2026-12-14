@@ -202,7 +202,9 @@ silently replaced or repaired.
 It prevents another opener from changing the directory into a reparse point or
 renaming/removing it while path-based native consumers are active. Its flush uses
 that same handle. Consumers retain the lease through their last actual I/O.
-Its explicit child-publication operation admits one source name, destination
+The lease can lend the same directory to relative file operations without
+opening another path or duplicating the handle. Its explicit child-publication
+operation admits one source name, destination
 name, regular-file or directory kind, and replacement policy. It checks both
 entries without following reparses and renames through the retained writable
 parent and exact source handle. Callers own mutation authorization and directory

@@ -1,14 +1,13 @@
 use super::{
     Address, BTreeMap, Deserialize, DomainRecordAccounting, EncodedValue, JSON_STORAGE_FORMAT,
     MAXIMUM_STORAGE_RECORDS, Mutation, Path, Serialize, StorageError, UnitOwner, UnitSnapshot,
-    UnitState, check_size, corrupt, read_optional, sync_parent_directory,
+    UnitState, check_size, corrupt, io,
 };
 use serde::{
     de::{SeqAccess, Visitor},
     ser::SerializeSeq,
 };
 use serde_json::value::RawValue;
-use std::sync::atomic::Ordering;
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -103,29 +102,20 @@ fn serialize_records<S: serde::Serializer>(
 }
 pub(super) fn load(
     owner: &UnitOwner,
-    path: &Path,
+    path: std::path::PathBuf,
 ) -> Result<(UnitSnapshot, UnitState), StorageError> {
     let root = &owner.backend.root;
-    let (snapshot, data) = if let Some(bytes) = read_optional(path, root.maximum_document_bytes)? {
+    let (snapshot, data) = if let Some(bytes) = io::read_single(root, &path)? {
         let input: Input<'_> = serde_json::from_slice(&bytes).map_err(corrupt)?;
         if input.format != JSON_STORAGE_FORMAT || input.unit != owner.descriptor.name() {
             return Err(corrupt("JSON unit format or identity mismatch"));
         }
         let data = Contents::decode(owner, input.version, input.records)?;
-        // Opens and writes share the backend operation slot.
-        if !root.single_documents_recovered.load(Ordering::Relaxed) {
-            sync_parent_directory(&root.path)?;
-            root.single_documents_recovered
-                .store(true, Ordering::Relaxed);
-        }
         (data.snapshot(), data)
     } else {
         (UnitSnapshot::default(), Contents::empty(owner))
     };
-    let file = File {
-        path: path.to_owned(),
-        data,
-    };
+    let file = File { path, data };
     Ok((
         snapshot,
         UnitState::Single(super::Arc::new(super::Mutex::new(file))),
@@ -219,8 +209,6 @@ impl Contents {
             return Ok(None);
         }
         check_size(next)?;
-        #[cfg(windows)]
-        owner.backend.pin_root(true)?;
         // The admitted batch is also the undo log. Untouched records stay in place.
         for change in &mut changes {
             change.value = match change.value.take() {
@@ -253,14 +241,14 @@ impl File {
         &mut self,
         owner: &UnitOwner,
         changes: Vec<Mutation>,
-        persist: impl FnOnce(&Path, usize, &Document<'_>) -> Result<(), StorageError>,
+        persist: impl FnOnce(&Path, &super::JsonRoot, &Document<'_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         let Some(undo) = self.data.stage(owner, changes)? else {
             return Ok(());
         };
         let result = persist(
             &self.path,
-            owner.backend.root.maximum_document_bytes,
+            &owner.backend.root,
             &Document::Dedicated {
                 format: JSON_STORAGE_FORMAT,
                 unit: owner.descriptor.name(),

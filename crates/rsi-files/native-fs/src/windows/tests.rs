@@ -46,8 +46,9 @@ fn private_archive_does_not_require_content_write_access() {
     let path = temporary.path().join("archive");
     let directory = create_absolute_directory_and_sync_no_follow(&path).unwrap();
     let namespace = directory.pin_namespace().unwrap();
+    drop(directory);
     let mut source =
-        create_relative_private_file_no_follow(&directory, Path::new("source")).unwrap();
+        create_relative_private_file_no_follow(namespace.directory(), Path::new("source")).unwrap();
     source.write_all(b"retained content").unwrap();
     drop(source);
     // Like an executing image, this reader permits reads and deletion but denies
@@ -64,7 +65,10 @@ fn private_archive_does_not_require_content_write_access() {
             .open(path.join("source"))
             .is_err()
     );
-    drop(set_relative_private_file_permissions_no_follow(&directory, Path::new("source")).unwrap());
+    drop(
+        set_relative_private_file_permissions_no_follow(namespace.directory(), Path::new("source"))
+            .unwrap(),
+    );
     verify_private_file(&reader).unwrap();
     namespace
         .publish_child(

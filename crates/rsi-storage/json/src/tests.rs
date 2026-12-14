@@ -268,6 +268,29 @@ mod native {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_dangling_document_symlink_is_corruption() {
+        for combined in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("storage");
+            fs::create_dir(&path).unwrap();
+            let mut options = config(path.clone());
+            options.consolidate_single_units = combined;
+            let document = if combined {
+                path.join(consolidated::STORE_FILE_NAME)
+            } else {
+                path.join(format!("{}.json", hash(b"unit")))
+            };
+            std::os::unix::fs::symlink("missing", document).unwrap();
+            let backend = JsonBackend::open(options).unwrap();
+            assert!(matches!(
+                backend.open(spec(Layout::Single, 1)).await,
+                Err(StorageError::Corrupt(_))
+            ));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn unix_rejects_documents_writable_by_other_users_without_changing_them() {
         use std::os::unix::fs::PermissionsExt as _;
         let temporary = tempfile::tempdir().unwrap();
@@ -438,6 +461,118 @@ mod native {
             .unwrap();
         assert_single_accounting(&unit);
     }
+    fn disposable_records() -> UnitDescriptor {
+        UnitDescriptor::new(
+            "unit".into(),
+            1,
+            std::collections::BTreeSet::new(),
+            BTreeMap::from([("rows".into(), RecordPolicy::BackupAndSkip)]),
+            true,
+            Layout::PerRecord,
+        )
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quarantine_refuses_a_substituted_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("storage");
+        let options = config(path.clone());
+        let backend = JsonBackend::open(options.clone()).unwrap();
+        let unit = backend.open(disposable_records()).await.unwrap();
+        unit.unit
+            .write(vec![change("a", Some(json!(1)))])
+            .await
+            .unwrap();
+        fs::rename(&path, dir.path().join("original")).unwrap();
+        let other = JsonBackend::open(options).unwrap();
+        let foreign = other.open(disposable_records()).await.unwrap();
+        foreign
+            .unit
+            .write(vec![change("a", Some(json!(2)))])
+            .await
+            .unwrap();
+        let address = Address::record("rows", "a").unwrap();
+        assert_eq!(
+            unit.unit.backup_record(&address).await,
+            Err(StorageError::RecoveryRequired)
+        );
+        assert!(records::record_path(&path.join(hash(b"unit")), &address).is_file());
+        assert!(!path.join(".quarantine").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reads_refuse_a_document_outside_the_opened_root() {
+        for layout in [Layout::Single, Layout::PerRecord] {
+            for combined in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("storage");
+                fs::create_dir(&path).unwrap();
+                let mut options = config(path.clone());
+                options.consolidate_single_units = combined;
+                let backend = JsonBackend::open(options.clone()).unwrap();
+                // Consolidated single units read the disk only once. The backend
+                // has already claimed the root before this first document load.
+                if !combined || layout == Layout::PerRecord {
+                    drop(backend.open(spec(layout, 1)).await.unwrap());
+                }
+                fs::rename(&path, dir.path().join("original")).unwrap();
+                let other = JsonBackend::open(options).unwrap();
+                let unit = other.open(spec(layout, 1)).await.unwrap();
+                unit.unit
+                    .write(vec![change("foreign", Some(json!(1)))])
+                    .await
+                    .unwrap();
+                drop((unit, other));
+                assert!(
+                    matches!(
+                        backend.open(spec(layout, 1)).await,
+                        Err(StorageError::RecoveryRequired)
+                    ),
+                    "{layout:?}, consolidated = {combined}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn writes_never_publish_into_a_substituted_directory() {
+        for layout in [Layout::Single, Layout::PerRecord] {
+            for combined in [false, true] {
+                for after_write in [false, true] {
+                    let directory = tempfile::tempdir().unwrap();
+                    let path = directory.path().join("storage");
+                    fs::create_dir(&path).unwrap();
+                    let mut options = config(path.clone());
+                    options.consolidate_single_units = combined;
+                    let backend = JsonBackend::open(options).unwrap();
+                    let opened = backend.open(spec(layout, 1)).await.unwrap();
+                    if after_write {
+                        opened
+                            .unit
+                            .write(vec![change("a", Some(json!(1)))])
+                            .await
+                            .unwrap();
+                    }
+                    fs::rename(&path, directory.path().join("original")).unwrap();
+                    fs::create_dir(&path).unwrap();
+                    assert_eq!(
+                        opened.unit.write(vec![change("b", Some(json!(2)))]).await,
+                        Err(StorageError::RecoveryRequired)
+                    );
+                    assert_eq!(
+                        backend.ensure_available(),
+                        Err(StorageError::RecoveryRequired)
+                    );
+                    assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     #[cfg(unix)]
     async fn writes_reject_replaced_root_symlinks_in_both_layouts() {
@@ -517,10 +652,10 @@ mod native {
                 async move {
                     unit.publish(
                         vec![change("a", (!delete).then(|| json!(true)))],
-                        move |path, limit, document| {
+                        move |path, root, document| {
                             entered.send(()).unwrap();
                             released.blocking_recv().unwrap();
-                            atomic_write(path, limit, document)
+                            io::write_single(path, root, document)
                         },
                     )
                     .await
@@ -581,8 +716,8 @@ mod native {
         let result = first
             .publish(
                 vec![change("a", Some(json!(true)))],
-                |path, limit, document| {
-                    io::atomic_write_with_sync(path, limit, document, |_| {
+                |path, root, document| {
+                    io::write_single_with_sync(path, root, document, |_| {
                         Err(std::io::Error::other("injected sync"))
                     })
                 },
@@ -748,15 +883,7 @@ mod native {
     async fn only_disposable_syntax_and_values_are_backed_up_with_original_bytes() {
         let root = tempfile::tempdir().unwrap();
         let backend = JsonBackend::open(config(root.path().join("storage"))).unwrap();
-        let disposable = UnitDescriptor::new(
-            "unit".into(),
-            1,
-            std::collections::BTreeSet::new(),
-            BTreeMap::from([("rows".into(), RecordPolicy::BackupAndSkip)]),
-            true,
-            Layout::PerRecord,
-        )
-        .unwrap();
+        let disposable = disposable_records();
         let opened = backend.open(disposable.clone()).await.unwrap();
         opened
             .unit
@@ -908,8 +1035,8 @@ mod native {
         let uncertain = alpha_unit
             .publish(
                 vec![change("k1", Some(json!("uncertain")))],
-                |path, limit, doc| {
-                    io::atomic_write_with_sync(path, limit, doc, |_| {
+                |path, root, doc| {
+                    io::write_single_with_sync(path, root, doc, |_| {
                         Err(std::io::Error::other("injected dir sync"))
                     })
                 },

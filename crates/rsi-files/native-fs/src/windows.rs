@@ -20,13 +20,18 @@ pub struct Directory(File);
 pub struct NamespaceLease(std::sync::Arc<NamespacePin>);
 #[derive(Debug)]
 struct NamespacePin {
-    directory: File,
+    directory: Directory,
     _anchor: File,
 }
 static NAMESPACE_PINS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<[u8; 24], std::sync::Weak<NamespacePin>>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 impl NamespaceLease {
+    /// Borrow the pinned parent for relative operations without reopening its path.
+    pub fn directory(&self) -> &Directory {
+        &self.0.directory
+    }
+
     /// Publish an admitted private child through this retained writable namespace.
     pub fn publish_child(
         &self,
@@ -36,7 +41,7 @@ impl NamespaceLease {
         replace: bool,
     ) -> io::Result<()> {
         native::rename_child(
-            &self.0.directory,
+            &self.directory().0,
             &single_name(source)?,
             &single_name(destination)?,
             kind,
@@ -52,15 +57,15 @@ impl NamespaceLease {
     ) -> io::Result<()> {
         let source = single_name(source)?;
         let destination = single_name(destination)?;
-        native::link_child(&self.0.directory, &source_parent.0, &source, &destination)
+        native::link_child(&self.directory().0, &source_parent.0, &source, &destination)
     }
     /// Remove a single regular child through the retained namespace.
     pub fn remove_child(&self, name: &Path) -> io::Result<()> {
-        native::remove_child(&self.0.directory, &single_name(name)?)
+        native::remove_child(&self.directory().0, &single_name(name)?)
     }
     /// Flush this exact pinned writable directory without reopening a pathname.
     pub fn sync_all(&self) -> io::Result<()> {
-        self.0.directory.sync_all()
+        self.directory().0.sync_all()
     }
 }
 
@@ -189,7 +194,7 @@ impl Directory {
 
     fn pin_with_anchor(&self, child: File) -> io::Result<std::sync::Arc<NamespacePin>> {
         Ok(std::sync::Arc::new(NamespacePin {
-            directory: native::pin_namespace(&self.0)?,
+            directory: Directory(native::pin_namespace(&self.0)?),
             _anchor: child,
         }))
     }
@@ -268,7 +273,7 @@ impl Directory {
             .and_then(std::sync::Weak::upgrade);
         if let Some(file) = pinned {
             native::verify_private_directory(&self.0)?;
-            return file.directory.sync_all();
+            return file.directory.0.sync_all();
         }
         let writable = native::writable_relative(&self.0, &[], true)?;
         if native::identity(&self.0)? != native::identity(&writable)? {

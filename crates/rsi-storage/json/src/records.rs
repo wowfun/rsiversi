@@ -68,6 +68,8 @@ pub(super) fn load(
     owner: &UnitOwner,
     root: &Path,
 ) -> Result<(UnitSnapshot, UnitState), StorageError> {
+    #[cfg(any(unix, windows))]
+    drop(io::namespace(&owner.backend.root, false)?);
     let mut snapshot = UnitSnapshot::default();
     let mut size = DomainRecordAccounting::default();
     let mut lengths = BTreeMap::new();
@@ -203,7 +205,8 @@ fn residue(name: &std::ffi::OsStr) -> bool {
     })
 }
 fn materialize(owner: &UnitOwner, root: &Path) -> Result<(), StorageError> {
-    directory_exists(&owner.backend.root.path)?;
+    #[cfg(any(unix, windows))]
+    drop(io::namespace(&owner.backend.root, true)?);
     directory_exists(root)?;
     let identity = root.join("unit.json");
     if !identity.try_exists().map_err(io_error)? {
@@ -224,6 +227,8 @@ impl Directory {
         owner: &UnitOwner,
         address: &Address,
     ) -> Result<PathBuf, StorageError> {
+        #[cfg(unix)]
+        drop(io::namespace(&owner.backend.root, false)?);
         let backup = backup(owner, &record_path(&self.path, address))?;
         if let Some(length) = self.lengths.remove(address) {
             self.size = self.size.without_entry(address.raw_entry_bytes(length)?)?;
@@ -258,8 +263,6 @@ impl Directory {
             };
         }
         check_size(next)?;
-        #[cfg(windows)]
-        owner.backend.pin_root(true)?;
         let backend = &owner.backend.root;
         if backend.consolidate_single_units {
             backend.consolidated().claim(backend, true)?;

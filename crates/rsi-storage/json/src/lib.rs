@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
 };
 
@@ -89,30 +89,27 @@ struct JsonRoot {
     path: PathBuf,
     maximum_document_bytes: usize,
     consolidate_single_units: bool,
-    single_documents_recovered: AtomicBool,
     consolidated: Mutex<consolidated::ConsolidatedStore>,
-    #[cfg(windows)]
-    namespace: Mutex<Option<rsi_files_native_fs::NamespaceLease>>,
+    #[cfg(any(unix, windows))]
+    namespace: Mutex<Option<io::RootDirectory>>,
 }
 impl JsonBackend {
     fn open(config: JsonStorageConfig) -> Result<Self, StorageError> {
         config.validate()?;
         let exists = directory_exists(&config.path)?;
-        let initial_lock = if config.consolidate_single_units && exists {
-            io::acquire_writer_lock(&config.path, false)?
-        } else {
-            None
+        let root = JsonRoot {
+            path: config.path,
+            maximum_document_bytes: config.maximum_document_bytes,
+            consolidate_single_units: config.consolidate_single_units,
+            consolidated: Mutex::default(),
+            #[cfg(any(unix, windows))]
+            namespace: Mutex::new(None),
         };
+        if exists && root.consolidate_single_units {
+            root.consolidated().claim(&root, false)?;
+        }
         Ok(Self {
-            root: Arc::new(JsonRoot {
-                path: config.path,
-                maximum_document_bytes: config.maximum_document_bytes,
-                consolidate_single_units: config.consolidate_single_units,
-                single_documents_recovered: AtomicBool::new(false),
-                consolidated: Mutex::new(consolidated::ConsolidatedStore::new(initial_lock)),
-                #[cfg(windows)]
-                namespace: Mutex::new(None),
-            }),
+            root: Arc::new(root),
             operation: Arc::default(),
             units: Arc::default(),
         })
@@ -120,7 +117,7 @@ impl JsonBackend {
 
     fn release_writer_lock(&self) {
         self.root.consolidated().release();
-        #[cfg(windows)]
+        #[cfg(any(unix, windows))]
         drop(
             self.root
                 .namespace
@@ -128,31 +125,6 @@ impl JsonBackend {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take(),
         );
-    }
-
-    #[cfg(windows)]
-    fn pin_root(&self, create: bool) -> Result<(), StorageError> {
-        self.ensure_available()?;
-        let mut guard = self
-            .root
-            .namespace
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.is_none() {
-            let root = if create {
-                io::publication_directory(&self.root.path)?
-            } else {
-                match rsi_files_native_fs::open_absolute_directory_no_follow(&self.root.path) {
-                    Ok(root) => root,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                    Err(error) => return Err(io_error(error)),
-                }
-            };
-            let pin = root.pin_namespace().map_err(io_error)?;
-            // The backend operation slot serializes every opener and publisher.
-            *guard = Some(pin);
-        }
-        Ok(())
     }
 }
 #[async_trait]
@@ -198,8 +170,6 @@ struct UnitOwner {
 }
 impl UnitOwner {
     fn load(self) -> Result<(UnitSnapshot, JsonUnit), StorageError> {
-        #[cfg(windows)]
-        self.backend.pin_root(false)?;
         let root = &self.backend.root;
         let id = hash(self.descriptor.name().as_bytes());
         let records = root.path.join(&id);
@@ -211,7 +181,7 @@ impl UnitOwner {
                     if directory_exists(&records)? {
                         return Err(corrupt("unit already uses per-record layout"));
                     }
-                    single::load(&self, &root.path.join(format!("{id}.json")))?
+                    single::load(&self, PathBuf::from(format!("{id}.json")))?
                 }
                 Layout::PerRecord => {
                     if root
@@ -258,10 +228,7 @@ impl KvUnit for JsonUnit {
         self.owner.backend.ensure_available()
     }
     async fn write(&self, changes: Vec<Mutation>) -> Result<(), StorageError> {
-        self.publish(changes, |path, limit, document| {
-            atomic_write(path, limit, document)
-        })
-        .await
+        self.publish(changes, io::write_single).await
     }
     async fn backup_record(&self, address: &Address) -> Result<PathBuf, StorageError> {
         if address.is_global()
@@ -296,7 +263,9 @@ impl JsonUnit {
     // real serialization and owned worker path.
     async fn publish<P>(&self, changes: Vec<Mutation>, persist: P) -> Result<(), StorageError>
     where
-        P: FnOnce(&Path, usize, &single::Document<'_>) -> Result<(), StorageError> + Send + 'static,
+        P: FnOnce(&Path, &JsonRoot, &single::Document<'_>) -> Result<(), StorageError>
+            + Send
+            + 'static,
     {
         self.ensure_available()?;
         admit_mutations(
@@ -348,7 +317,11 @@ fn corrupt(error: impl std::fmt::Display) -> StorageError {
     StorageError::Corrupt(error.to_string())
 }
 fn read_optional(path: &Path, limit: usize) -> Result<Option<Vec<u8>>, StorageError> {
-    match read_file_bounded(path, limit) {
+    optional_document(read_file_bounded(path, limit))
+}
+
+fn optional_document(input: std::io::Result<Vec<u8>>) -> Result<Option<Vec<u8>>, StorageError> {
+    match input {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(corrupt(e)),

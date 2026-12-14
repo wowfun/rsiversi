@@ -1,13 +1,13 @@
 use super::{
     BTreeMap, Deserialize, JSON_STORAGE_FORMAT, JsonRoot, Layout, Mutation, Path, Serialize,
     StorageError, UnitOwner, UnitSnapshot, UnitState, corrupt, directory_exists, fs, io, io_error,
-    read_optional, records, single, sync_parent_directory,
+    records, single,
 };
 use serde_json::value::RawValue;
 
 pub(super) const STORE_FILE_NAME: &str = "store.json";
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct ConsolidatedStore {
     writer: Option<io::WriterLease>,
     loaded: bool,
@@ -38,23 +38,15 @@ struct RawUnitPayload<'a> {
 }
 
 impl ConsolidatedStore {
-    pub(super) fn new(writer: Option<io::WriterLease>) -> Self {
-        Self {
-            writer,
-            loaded: false,
-            units: Units::default(),
-        }
-    }
-
     pub(super) fn release(&mut self) {
-        *self = Self::new(None);
+        *self = Self::default();
     }
 
     pub(super) fn claim(&mut self, root: &JsonRoot, create: bool) -> Result<(), StorageError> {
         if self.writer.is_some() {
             return Ok(());
         }
-        let Some(writer) = io::acquire_writer_lock(&root.path, create)? else {
+        let Some(writer) = io::acquire_writer_lock(root, create)? else {
             return Ok(());
         };
         // Empty snapshots can precede the first lease. Check only on that transition,
@@ -87,15 +79,11 @@ impl ConsolidatedStore {
             return Ok((UnitSnapshot::default(), state));
         }
         if !self.loaded {
-            if let Some(bytes) = read_optional(
-                &root.path.join(STORE_FILE_NAME),
-                root.maximum_document_bytes,
-            )? {
+            if let Some(bytes) = io::read_single(root, Path::new(STORE_FILE_NAME))? {
                 let envelope: RawStoreEnvelope = serde_json::from_slice(&bytes).map_err(corrupt)?;
                 if envelope.format != JSON_STORAGE_FORMAT {
                     return Err(corrupt("unsupported JSON storage format"));
                 }
-                sync_parent_directory(&root.path)?;
                 self.units.unopened = envelope.units;
             }
             self.loaded = true;
@@ -139,7 +127,7 @@ impl ConsolidatedStore {
         &mut self,
         owner: &UnitOwner,
         changes: Vec<Mutation>,
-        persist: impl FnOnce(&Path, usize, &single::Document<'_>) -> Result<(), StorageError>,
+        persist: impl FnOnce(&Path, &JsonRoot, &single::Document<'_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError> {
         let root = &owner.backend.root;
         let name = owner.descriptor.name();
@@ -158,8 +146,8 @@ impl ConsolidatedStore {
         };
         let result = self.claim(root, true).and_then(|()| {
             persist(
-                &root.path.join(STORE_FILE_NAME),
-                root.maximum_document_bytes,
+                Path::new(STORE_FILE_NAME),
+                root,
                 &single::Document::Consolidated {
                     format: JSON_STORAGE_FORMAT,
                     units: &self.units,

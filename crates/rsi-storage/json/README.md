@@ -15,10 +15,22 @@ Opening a unit reserves its name until its last handle and admitted worker finis
 There is no cross-process merge or external-edit watcher; composition supplies
 one writer for the root. Existing caller parent permissions are preserved; new
 owned directories and files are private, and final symlinks are rejected.
+Unix classifies a symlink in place of a document as corrupt data, even if
+its target does not exist.
 Document publication creates a private temporary file in the retained parent,
 flushes its contents, replaces the named child and flushes that same directory.
-Bulk deletion stages and restores children through their retained parents on
-both platforms.
+Single documents share their backend's retained root directory for reads,
+recovery, lock acquisition and publication. One no-follow open supplies each
+document's bytes and metadata. Unix checks the live root against the retained
+directory before reading or changing files in either layout, including
+per-record quarantine. The first single-document publication synchronizes the directory chain, including existing
+ancestors left by an interrupted creation. Later replacements through the same
+directory still sync each file and the directory after rename. A changed root
+identity requires reopening the backend. Parent directory aliases retain the
+native path policy. Windows creates and replaces private children through the
+pinned writable namespace. Withdrawal drains outstanding work before releasing
+the retained directory. Bulk deletion stages and restores children through
+their retained parents on both platforms.
 On Windows the backend pins the configured directory before reading existing
 units or publishing its first document. The native namespace lease uses an
 empty private guard for the lifetime of the backend. Existing unit documents
