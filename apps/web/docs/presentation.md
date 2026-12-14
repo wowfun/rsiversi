@@ -1437,6 +1437,12 @@ appear twice. Text alone never opens a local preview. Message thumbnails
 wrap on a separate row. Each thumbnail has at least a 44 by 44 pixel target,
 including tiny images. Long filenames in the composer use an ellipsis.
 
+Markdown images load lazily with asynchronous decoding. Both inline images
+and the viewer suppress the request referrer. A failed image becomes a
+localized explanation with its alt text, omitting the destination. A linked
+image keeps its link. A standalone failure offers no preview. A failure in
+the open viewer keeps the explanation and Close, without zoom controls.
+
 The model picker retains each route's deployment and model as separate values
 for mouse and keyboard selection. The search field announces the active
 option on arrow navigation. Enter applies it in the chosen scope. An unavailable

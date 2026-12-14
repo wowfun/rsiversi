@@ -93,6 +93,7 @@ tool and session paths in the [paired visual checks](../parity-bench/README.md).
 - **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `workbench-browser.mjs`)**:
   Exercises device-receipt login on a TLS listener, responsive desktop (`1440×900`)
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
+  successful and failed image loads without referrers,
   selective fork lineage (`atSeq` preserving `parentSessionId`), and a file
   upload that reaches the Host after the user switches to another conversation.
   A refused or interrupted logout keeps the unsent draft visible. A successful

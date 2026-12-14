@@ -1780,8 +1780,21 @@ test("markdown images/wide-tables & native <dialog closedby=any> ImageLightbox (
   );
   const lightboxBtn = mdHost.querySelector('[data-action="open-lightbox"]');
   assert.ok(lightboxBtn, "standalone markdown image must render lightbox button");
-  assert.equal(lightboxBtn.dataset.lightboxSrc, "https://example.com/chart.png");
+  const standalone = lightboxBtn.querySelector("img");
+  assert.equal(standalone.src, "https://example.com/chart.png");
+  assert.equal(standalone.alt, "Chart");
+  assert.equal(standalone.referrerPolicy, "no-referrer");
   assert.equal(mdHost.querySelectorAll('[data-action="open-lightbox"]').length, 1, "linked image must stay a link, not lightbox button");
+  const link = mdHost.querySelector("a");
+  const badge = link.querySelector("img");
+  assert.equal(badge.referrerPolicy, "no-referrer");
+  assert.equal(badge.decoding, "async");
+  badge.dispatchEvent({ type: "error" });
+  standalone.dispatchEvent({ type: "error" });
+  assert.equal(mdHost.querySelector('[data-action="open-lightbox"]'), null);
+  assert.equal(link.href, "https://example.com/");
+  assert.equal(link.textContent, "Image unavailable · Badge");
+  assert.equal(mdHost.querySelector(".rsi-md-image-alt").textContent, "Image unavailable · Chart");
   const wideTable = mdHost.querySelector(".rsi-md-table-wide");
   assert.ok(wideTable, "4-column table must carry rsi-md-table-wide class");
 
@@ -1810,6 +1823,21 @@ test("markdown images/wide-tables & native <dialog closedby=any> ImageLightbox (
   setLocale("zh-CN");
   lb.refreshLabels();
   assert.equal(lb.dialog.getAttribute("aria-label"), "图片预览");
+  renderSafeMarkdown(mdHost, "![](/missing.png?code=private)");
+  mdHost.querySelector("img").dispatchEvent({ type: "error" });
+  assert.equal(mdHost.textContent, "图片无法加载");
+
+  lb.open("/missing.png", "图表");
+  const image = lb.dialog.querySelector("img");
+  assert.equal(image.referrerPolicy, "no-referrer");
+  image.dispatchEvent({ type: "error" });
+  const zoomIn = lb.dialog.querySelector('[data-action="lightbox-zoom-in"]');
+  assert.equal(zoomIn.hidden, true);
+  assert.equal(lb.dialog.querySelector(".rsi-lightbox-caption").textContent, "图片无法加载 · 图表");
+  lb.close();
+  lb.open("/chart.png", "图表");
+  assert.equal(zoomIn.hidden, false);
+  assert.equal(lb.dialog.querySelector(".rsi-lightbox-caption").textContent, "图表");
   setLocale("en");
   lb.dispose();
 });

@@ -4635,6 +4635,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   outline: 2px solid var(--rsi-accent);
   outline-offset: 2px;
 }
+.rsi-md-image-alt {
+  color: var(--rsi-text-muted);
+  font-style: italic;
+}
 .rsi-md-image {
   display: block;
   max-width: 100%;
@@ -5504,6 +5508,8 @@ dialog.rsi-image-lightbox::backdrop {
 }
 .rsi-lightbox-caption {
   margin: 0;
+  max-width: 90vw;
+  overflow-wrap: anywhere;
   padding: 4px 10px;
   border-radius: 999px;
   background: rgb(20 22 26 / 76%);

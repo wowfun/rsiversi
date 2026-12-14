@@ -5,6 +5,10 @@ export const LIGHTBOX_MIN_ZOOM = 0.25;
 export const LIGHTBOX_MAX_ZOOM = 4.0;
 export const LIGHTBOX_ZOOM_STEP = 0.25;
 
+export function failedImageLabel(alt: string): string {
+  return alt ? t("lightbox.failed") + " · " + alt : t("lightbox.failed");
+}
+
 export interface ImageLightboxController {
   readonly dialog: HTMLDialogElement;
   open(src: string, alt?: string): void;
@@ -60,16 +64,25 @@ export function createImageLightbox(doc: Document): ImageLightboxController {
 
   const img = doc.createElement("img");
   img.className = "rsi-lightbox-image";
-  img.alt = "";
+  img.decoding = "async";
+  img.referrerPolicy = "no-referrer";
 
   const caption = doc.createElement("p");
   caption.className = "rsi-lightbox-caption";
-  caption.hidden = true;
+  caption.setAttribute("role", "status");
 
   stage.append(img);
   dialog.append(toolbar, stage, caption);
 
   let zoom = 1;
+
+  function showCaption(alt: string, failed: boolean): void {
+    stage.hidden = zoomOutBtn.hidden = zoomResetBtn.hidden = zoomInBtn.hidden = failed;
+    caption.textContent = failed ? failedImageLabel(alt) : alt;
+    caption.hidden = !caption.textContent;
+  }
+
+  img.addEventListener("error", () => showCaption(img.alt, true));
 
   function applyZoom(next: number): void {
     zoom = Math.min(LIGHTBOX_MAX_ZOOM, Math.max(LIGHTBOX_MIN_ZOOM, Math.round(next * 100) / 100));
@@ -81,6 +94,7 @@ export function createImageLightbox(doc: Document): ImageLightboxController {
 
   function refreshLabels(): void {
     dialog.setAttribute("aria-label", t("lightbox.dialog"));
+    if (stage.hidden) caption.textContent = failedImageLabel(img.alt);
     closeBtn.setAttribute("aria-label", t("lightbox.close"));
     zoomOutBtn.setAttribute("aria-label", t("lightbox.zoomOut"));
     zoomResetBtn.setAttribute("aria-label", t("lightbox.zoomReset"));
@@ -101,25 +115,17 @@ export function createImageLightbox(doc: Document): ImageLightboxController {
   });
 
   stage.addEventListener("wheel", event => {
-    const wheelEvent = event as WheelEvent;
-    if (!dialog.open) return;
-    wheelEvent.preventDefault?.();
-    const delta = wheelEvent.deltaY < 0 ? LIGHTBOX_ZOOM_STEP : -LIGHTBOX_ZOOM_STEP;
+    event.preventDefault();
+    const delta = event.deltaY < 0 ? LIGHTBOX_ZOOM_STEP : -LIGHTBOX_ZOOM_STEP;
     applyZoom(zoom + delta);
   }, { passive: false });
 
   // Coordinate-based backdrop light-dismiss fallback when native `closedBy` is absent (e.g. WebKitGTK).
-  const supportsClosedBy =
-    typeof HTMLDialogElement !== "undefined"
-    && "closedBy" in HTMLDialogElement.prototype;
-  if (!supportsClosedBy) {
+  if (!Reflect.has(dialog, "closedBy")) {
     const isOutsideContent = (event: PointerEvent | MouseEvent) => {
       const target = event.target as Node | null;
       if (target && (toolbar.contains(target) || target === img)) return false;
-      const rect = typeof dialog.getBoundingClientRect === "function" ? dialog.getBoundingClientRect() : null;
-      if (!rect || (rect.width === 0 && rect.height === 0)) {
-        return target === dialog || target === stage;
-      }
+      const rect = dialog.getBoundingClientRect();
       const outsideDialog =
         event.clientX < rect.left
         || event.clientX > rect.right
@@ -142,42 +148,22 @@ export function createImageLightbox(doc: Document): ImageLightboxController {
   return {
     dialog,
     open(src: string, alt = "") {
-      if (!src) return;
+      img.alt = alt;
       img.src = src;
-      img.alt = alt || t("lightbox.dialog");
-      caption.textContent = alt;
-      caption.hidden = !alt;
+      showCaption(alt, false);
       applyZoom(1);
       if (!dialog.isConnected) doc.body.append(dialog);
-      if (!dialog.open) {
-        if (typeof dialog.showModal === "function") {
-          dialog.showModal();
-        } else {
-          dialog.setAttribute("open", "");
-        }
-      }
+      if (!dialog.open) dialog.showModal();
       closeBtn.focus();
     },
     close() {
-      if (dialog.open) {
-        if (typeof dialog.close === "function") {
-          dialog.close();
-        } else {
-          dialog.removeAttribute("open");
-        }
-      }
+      dialog.close();
     },
     getZoom: () => zoom,
     setZoom: applyZoom,
     refreshLabels,
     dispose() {
-      if (dialog.open) {
-        try {
-          dialog.close();
-        } catch {
-          dialog.removeAttribute("open");
-        }
-      }
+      dialog.close();
       dialog.remove();
     },
   };

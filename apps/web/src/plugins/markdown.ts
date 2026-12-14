@@ -1,4 +1,5 @@
 import { copyButton, type CopyText } from "../features/conversation/copy-button.ts";
+import { failedImageLabel } from "../features/conversation/image-lightbox.ts";
 import { t } from "../kernel/i18n.ts";
 import { createSiteGlyph } from "../primitives/site-glyph.ts";
 
@@ -61,6 +62,25 @@ export function renderedMarkdownPrefix(container: Element, limit: number): strin
   return text;
 }
 
+function replaceFailedImage(this: HTMLImageElement): void {
+  const label = this.ownerDocument.createElement("span");
+  label.className = "rsi-md-image-alt";
+  label.textContent = failedImageLabel(this.alt);
+  (this.closest(".rsi-md-image-btn") ?? this).replaceWith(label);
+}
+
+function markdownImage(doc: Document, src: string, alt: string): HTMLImageElement {
+  const img = doc.createElement("img");
+  img.className = "rsi-md-image";
+  img.alt = alt;
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.referrerPolicy = "no-referrer";
+  img.addEventListener("error", replaceFailedImage);
+  img.src = src;
+  return img;
+}
+
 function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): void {
   const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\[!\[([^\]]*)\]\(([^)]+)\)\]\(([^)]+)\)|!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\))/g;
   let lastIndex = 0;
@@ -88,12 +108,7 @@ function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): v
         a.href = safeHref;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
-        const img = doc.createElement("img");
-        img.className = "rsi-md-image";
-        img.src = safeImg;
-        img.alt = match[2];
-        img.loading = "lazy";
-        a.append(img);
+        a.append(markdownImage(doc, safeImg, match[2]));
         parent.appendChild(a);
       } else {
         parent.appendChild(doc.createTextNode(token));
@@ -105,15 +120,8 @@ function appendInlineTokens(parent: HTMLElement, text: string, doc: Document): v
         btn.type = "button";
         btn.className = "rsi-md-image-btn";
         btn.dataset.action = "open-lightbox";
-        btn.dataset.lightboxSrc = safeImg;
-        btn.dataset.lightboxAlt = match[5];
         btn.setAttribute("aria-label", match[5] ? `${t("lightbox.open")}: ${match[5]}` : t("lightbox.open"));
-        const img = doc.createElement("img");
-        img.className = "rsi-md-image";
-        img.src = safeImg;
-        img.alt = match[5];
-        img.loading = "lazy";
-        btn.append(img);
+        btn.append(markdownImage(doc, safeImg, match[5]));
         parent.appendChild(btn);
       } else {
         parent.appendChild(doc.createTextNode(token));

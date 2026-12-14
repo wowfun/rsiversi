@@ -527,11 +527,8 @@ export function mountWorkbenchApp(
     const trigger = event.target instanceof Element
       ? event.target.closest<HTMLElement>('[data-action="open-lightbox"]')
       : null;
-    if (!trigger) return;
-    const src = trigger.dataset.lightboxSrc ?? trigger.querySelector("img")?.getAttribute("src") ?? "";
-    if (!src) return;
-    const alt = trigger.dataset.lightboxAlt ?? trigger.querySelector("img")?.getAttribute("alt") ?? "";
-    imageLightbox.open(src, alt);
+    const image = trigger?.querySelector("img");
+    if (image) imageLightbox.open(image.src, image.alt);
   });
 
   let activeTelemetry: SessionMetrics | null = null;

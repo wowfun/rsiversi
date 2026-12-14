@@ -187,6 +187,22 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     );
 
     await verifyImages();
+    const missing = page.locator('.rsi-md-image-alt', {hasText:'Image unavailable · Missing preview'});
+    await missing.waitFor();
+    assert.equal(await missing.evaluate(el => el.closest('button') === null), true);
+    const chart = page.locator('.rsi-md-image-btn');
+    assert.equal(await chart.count(), 1);
+    await chart.click();
+    const preview = page.locator('dialog.rsi-image-lightbox');
+    await preview.waitFor();
+    const image = preview.locator('img');
+    await image.evaluate(el => el.decode());
+    assert.equal(await image.getAttribute('alt'), 'Remote alt text');
+    assert.equal(await image.evaluate(el => el.naturalWidth), 240);
+    assert(service.provider.imageRequests.some(r => r.path === '/missing.png'));
+    assert(service.provider.imageRequests.every(r => r.referer === null));
+    await page.keyboard.press('Escape');
+    await preview.waitFor({state:'hidden'});
     await page.screenshot({path:join(serviceReport,'attachments.png')});
     const originalSession = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
     assert(originalSession);
