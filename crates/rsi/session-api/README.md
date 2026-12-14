@@ -152,10 +152,11 @@ read-summary v1. Create admits an optional fork selection before an accepted Tur
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
 `history` v11 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v9 accepts a
+authoritative raw `SessionFact` page. `conversation-history` v10 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
-projection (`entries` with assembled visible text, reasoning, tool results and
+projection (`entries` with assembled visible text, optional ordered [file
+references](../session-protocol/README.md), reasoning, tool results and
 historical `ui_mount` surface summaries, `settled_effects`, `running`,
 `last_terminal_turn`, `before_seq`, optional `next_before_seq`, and exact `(durable_seq,
 durable_control_seq)` watermarks) without sending raw step snapshots or Base64

@@ -76,6 +76,12 @@ Each text and reasoning preview retains up to 64 KiB, with an explicit
 truncation flag. Exports preserve full selected messages. Ancestor coordinates
 are read-only and never advance local observation cursors.
 
+A claimed human entry retains its verbatim file references in content order,
+including repeated names and IDs. It omits the file list when empty. The
+visible text still labels each attachment inline. Plain prompt text excludes
+those labels. Bracketed text is never an attachment reference. The display
+projection does not grant access to the underlying files.
+
 The latest conversation page carries pending Human queue slots and the pause
 flag from its Store window. A slot retains its original order across edits.
 These are pending inputs until the model-visible claim. A metadata-only page

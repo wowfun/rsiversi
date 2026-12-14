@@ -7,6 +7,10 @@ isolated temporary Service Host homes in Chromium.
 
 ## Architecture & Invariants
 
+- The Web smoke test sends duplicate image names and duplicate content, then
+  reopens the conversation. It checks the exact preview order and verifies that
+  typing a filename in brackets does not display a previous upload.
+
 - The reminders workspace test checks keyboard and pointer access to manual
   setup, the selected target, preservation of the original schedule on a
   text-only edit, and command identity across a lost acknowledgement. It

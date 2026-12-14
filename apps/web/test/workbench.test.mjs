@@ -32,6 +32,36 @@ const conversationAttempt = JSON.parse(await readFile(new URL(
   "../../../crates/rsi-agent/session-protocol/tests/fixtures/model-attempt-v2.json", import.meta.url,
 )));
 
+test("upload completion cannot recreate released image previews", async t => {
+  const urls = [];
+  const revoked = [];
+  t.mock.method(URL, "createObjectURL", () => {
+    const url = "blob:local/" + urls.length;
+    urls.push(url);
+    return url;
+  });
+  t.mock.method(URL, "revokeObjectURL", url => revoked.push(url));
+  const pending = Promise.withResolvers();
+  const first = {id:"a".repeat(64), name:"same.png", bytes:3};
+  const second = {...first, id:"b".repeat(64)};
+  let count = 0;
+  t.mock.method(globalThis, "fetch", () => ++count === 1 ? Response.json(first) : pending.promise);
+  const controller = new WorkbenchController({
+    hostEpoch:"fixture", onStatusChange() {}, close() {},
+  });
+  const draft = controller.store.getSnapshot().draft;
+  await controller.attachFile(new File(["one"], first.name));
+  assert.equal(controller.getAttachmentPreviewUrl(first.id), "blob:local/0");
+  const late = controller.attachFile(new File(["two"], second.name));
+  controller.dispose();
+  pending.resolve(Response.json(second));
+  assert.deepEqual(await late, second);
+  assert.deepEqual(draft.media.getSnapshot().files, [first,second]);
+  assert.deepEqual(revoked, ["blob:local/0"]);
+  assert.deepEqual(urls, revoked);
+  assert.equal(controller.getAttachmentPreviewUrl(second.id), null);
+});
+
 test("sending during an upload retains the draft and publishes the completed file in its message", async t => {
   const response = Promise.withResolvers();
   t.mock.method(globalThis, "fetch", () => response.promise);
@@ -391,7 +421,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/69/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/70/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -433,7 +463,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     assert.equal(client.diagnostics, undefined);
     client.diagnostics = new LocalDiagnostics();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/69/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/70/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -1759,7 +1789,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/conversation-history\/9\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/10\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -1888,13 +1918,15 @@ test("human claims in one turn resolve only their own optimistic message", async
   claim(2, {type:"human",message_id:"alpha"}, "the same text");
   claim(3, {type:"human",message_id:"beta"}, "the same text");
   assert.deepEqual(ids(), ["user-2","user-3"]);
-  const file = {type:"file", file:{name:"map.png"}};
+  const file = {type:"file", file:{name:"map.png", id:"a".repeat(64), bytes:12}};
   for (const [seq, content] of [[4, [file]], [5, [{type:"text",text:"left "}, file, {type:"text",text:"right"}]]]) {
     publish({body:{kind:"fact", durable_fact_seq:seq, fact:{seq, type:"input_message_claimed",
       turn_id:"one-turn", source:{type:"human",message_id:"mixed-"+seq}, content}}});
   }
-  assert.deepEqual(controller.store.getSnapshot().entries.slice(2).map(e => [e.text,e.promptText]), [
-    ["[map.png]", ""], ["left \n[map.png]\nright", "left right"],
+  const rows = controller.store.getSnapshot().entries;
+  assert.equal(rows[0].files, undefined);
+  assert.deepEqual(rows.slice(2).map(e => [e.text,e.promptText,e.files]), [
+    ["[map.png]", "", [file.file]], ["left \n[map.png]\nright", "left right", [file.file]],
   ]);
 });
 

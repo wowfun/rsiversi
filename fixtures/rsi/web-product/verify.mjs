@@ -130,6 +130,49 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     });
     await page.locator('.rsi-chip').waitFor({ state: 'visible' });
 
+    const images = [['same.png', 3], ['same.png', 7], ['alias.png', 3]];
+    for (const [index, [filename, width]] of images.entries()) {
+      const buffer = await page.evaluate(async width => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = width;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = width === 3 ? '#0d9488' : '#e87914';
+        ctx.fillRect(0, 0, width, width);
+        const png = await new Promise(done => canvas.toBlob(done));
+        return [...new Uint8Array(await png.arrayBuffer())];
+      }, width);
+      await page.locator('input[type="file"]').setInputFiles({
+        name:filename, mimeType:'image/png', buffer:Buffer.from(buffer),
+      });
+      await page.locator('.rsi-attachment-thumb').nth(index).waitFor();
+    }
+    const chips = page.locator('.rsi-chip:has(.rsi-attachment-thumb)');
+    const ids = await chips.evaluateAll(nodes => nodes.map(el => el.dataset.fileId));
+    assert.equal(ids[0], ids[2]);
+    assert.notEqual(ids[0], ids[1]);
+    const wide = page.viewportSize();
+    await page.setViewportSize({width:390, height:844});
+    assert(await chips.evaluateAll(items => items.every(el => {
+      const thumb = el.querySelector('.rsi-attachment-thumb').getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth && thumb.width >= 44 && thumb.height >= 44;
+    })));
+    await page.screenshot({path:join(serviceReport, 'attachments-narrow.png')});
+    await page.setViewportSize(wide);
+    const sentImages = page.locator('.rsi-sent-image-thumb img');
+    const verifyImages = async () => {
+      const displayed = await sentImages.evaluateAll(async list => {
+        await Promise.all(list.map(img => img.decode()));
+        return list.map(img => [img.alt, img.naturalWidth]);
+      });
+      assert.deepEqual(displayed, images);
+      const sizes = await sentImages.evaluateAll(list => list.map(img => {
+        const button = img.closest('button').getBoundingClientRect();
+        return [button.width, button.height];
+      }));
+      assert(sizes.every(([width,height]) => width >= 44 && height >= 44), JSON.stringify(sizes));
+    };
+
     await page.locator('textarea[name="prompt"]').fill('Show a Markdown example');
     await page.locator('button[data-action="send-prompt"]').click();
 
@@ -143,8 +186,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       'expected 200 from /api/v2/media/publish-file',
     );
 
+    await verifyImages();
+    await page.screenshot({path:join(serviceReport,'attachments.png')});
+    const originalSession = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
+    assert(originalSession);
+
     // Exercise multi-question `ask_user` interaction card through the mounted DOM!
-    await page.locator('textarea[name="prompt"]').fill('Please ask a question');
+    await page.locator('textarea[name="prompt"]').fill('Please ask a question about [same.png]');
     await page.locator('button[data-action="send-prompt"]').click();
     await page.locator('.rsi-interaction-card[data-question-id]').waitFor({ state: 'visible' });
     await page.locator('.rsi-interaction-card[data-question-id] button', { hasText: 'Teal' }).click();
@@ -157,6 +205,8 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       const lastText = await page.locator('.rsi-entry-assistant').nth(count - 1).textContent().catch(() => '');
       return lastText.includes('The tool result has been reviewed');
     }, 'multi-question answer settlement');
+
+    await verifyImages();
 
     // Fork through completed turn via the mounted "Fork Here" button in the transcript!
     const sessionsBeforeFork = await page.locator('.rsi-session-item').count();
@@ -171,6 +221,13 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     }, 'forked turn DOM completion');
 
     await page.screenshot({ path: join(serviceReport, 'conversation-light.png') });
+    const fork = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
+    assert(fork && fork !== originalSession);
+    await page.locator('.rsi-session-item[data-session-id="' + originalSession + '"]').click();
+    await page.locator('.rsi-entry-user').filter({hasText:'[same.png]'}).nth(1).waitFor();
+    await verifyImages();
+    await page.locator('.rsi-session-item[data-session-id="' + fork + '"]').click();
+    await page.locator('.rsi-entry-user').filter({hasText:'Continue from forked turn'}).waitFor();
     await verifyConversationDrafts(page);
 
     await verifySignOut(page, join(serviceReport, 'sign-out-retry.png'));

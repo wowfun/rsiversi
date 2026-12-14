@@ -304,6 +304,7 @@ export interface ConversationEntry {
   feedbackVersion?: number;
   text: string;
   promptText?: string;
+  files?: readonly PublishedFileRef[];
   reasoning?: string;
   toolName?: string;
   toolResult?: Record<string, unknown>;
@@ -488,7 +489,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/69";
+export const SESSION_API = "rsi-session-api/70";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -570,6 +571,7 @@ function projectConversationFact(
       messageId = source.message_id;
       let joined: string | undefined;
       let promptText: string | undefined;
+      let files: PublishedFileRef[] | undefined;
       for (const block of factBody.content as Array<Record<string, unknown>>) {
         const blockType = block?.type ?? block?.kind;
         if (blockType === "text" && typeof block.text === "string") {
@@ -579,9 +581,10 @@ function projectConversationFact(
             joined += "\n" + block.text;
           }
         } else if (blockType === "file") {
-          const name = String((block.file as {name?: string} | undefined)?.name ?? "attachment");
+          const file = block.file as PublishedFileRef;
+          (files ??= []).push(file);
           promptText ??= joined ?? "";
-          joined = (joined === undefined ? "" : joined + "\n") + "[" + name + "]";
+          joined = (joined === undefined ? "" : joined + "\n") + "[" + file.name + "]";
         }
       }
       if (joined) {
@@ -592,6 +595,7 @@ function projectConversationFact(
           factSeq: seq,
           text: joined,
           ...(promptText !== undefined && {promptText}),
+          ...(files && {files}),
         };
       }
     }
@@ -960,7 +964,7 @@ export class WorkbenchController {
   #wasDisconnected = false;
   readonly #clientMessageTag = randomHex(8);
   #nextMessageSeq = 0;
-  readonly #attachmentPreviews = new Map<string, { url: string; name: string }>();
+  #attachmentPreviews?: Map<string, string>;
 
   constructor(mux: MuxClient = new MuxClient(), bootPreferences?: ClientPreferenceSnapshot) {
     this.mux = mux;
@@ -980,15 +984,8 @@ export class WorkbenchController {
     if (!connected) {
       this.preferences.disconnect();
       this.#wasDisconnected = true;
-      for (const entry of this.#attachmentPreviews.values()) {
-      try {
-        URL.revokeObjectURL(entry.url);
-      } catch {
-        // Ignore non-browser environments.
-      }
-    }
-    this.#attachmentPreviews.clear();
-    this.#stopWorkspacePlugins();
+      this.#clearAttachmentPreviews();
+      this.#stopWorkspacePlugins();
     } else if (!prevConnected) {
       this.preferences.connect();
       const { activeSessionId } = this.store.getSnapshot();
@@ -1134,14 +1131,7 @@ export class WorkbenchController {
   }
 
   #watchWorkspacePlugins(): void {
-    for (const entry of this.#attachmentPreviews.values()) {
-      try {
-        URL.revokeObjectURL(entry.url);
-      } catch {
-        // Ignore non-browser environments.
-      }
-    }
-    this.#attachmentPreviews.clear();
+    this.#clearAttachmentPreviews();
     this.#stopWorkspacePlugins();
     const {activeWorkspaceId: wsId, workspacePluginsSupported} = this.store.getSnapshot();
     if (!wsId || !workspacePluginsSupported) return;
@@ -2139,6 +2129,7 @@ export class WorkbenchController {
       message_id?: string;
       text: string;
       prompt_text?: string;
+      files?: PublishedFileRef[];
       reasoning?: string;
       tool_name?: string;
       tool_result?: Record<string, unknown>;
@@ -2165,7 +2156,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/9/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/10/read`,
       {
         target: sessionId,
         input: {
@@ -2219,6 +2210,7 @@ export class WorkbenchController {
           ...(row.intent_seq !== undefined && { intentSeq: row.intent_seq }),
           ...(row.timestamp_ms !== undefined && { timestampMs: row.timestamp_ms }),
           ...(row.prompt_text !== undefined && { promptText: row.prompt_text }),
+          ...(row.files && {files:row.files}),
           ...(row.reasoning !== undefined && { reasoning: row.reasoning }),
           ...(row.tool_name !== undefined && { toolName: row.tool_name }),
           ...(row.tool_result !== undefined && { toolResult: row.tool_result }),
@@ -2466,7 +2458,9 @@ export class WorkbenchController {
         if (s.activeSessionRunning || s.queue.items.length) {
           return {...s, queue:submitting(s.queue, messageId, label)};
         }
-        return {...s, entries:[...s.entries, {id:optimisticId, role:"user", text:label}]};
+        return {...s, entries:[...s.entries, {
+          id:optimisticId, role:"user", text:label, ...(attachments.length && {files:attachments}),
+        }]};
       });
     }
 
@@ -2541,6 +2535,7 @@ export class WorkbenchController {
 
   async attachFile(file: Blob & { name?: string }): Promise<PublishedFileRef | null> {
     const { draft, activeSessionId } = this.store.getSnapshot();
+    const previews = this.#attachmentPreviews ??= new Map<string, string>();
     draft.media.setState(s => ({ ...s, uploading: s.uploading + 1 }));
     try {
       const hostEpoch = this.mux.hostEpoch ?? (await this.mux.ensureHostEpoch());
@@ -2549,28 +2544,15 @@ export class WorkbenchController {
         hostEpoch,
         activeSessionId,
       );
-      const isImage =
-        (typeof file.type === "string" && file.type.startsWith("image/"))
-        || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(uploaded.name);
-      if (isImage && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
-        try {
-          if (!this.#attachmentPreviews.has(uploaded.id)) {
-            if (this.#attachmentPreviews.size >= 64) {
-              const oldest = this.#attachmentPreviews.keys().next().value;
-              if (oldest !== undefined) {
-                const entry = this.#attachmentPreviews.get(oldest);
-                this.#attachmentPreviews.delete(oldest);
-                if (entry) URL.revokeObjectURL(entry.url);
-              }
-            }
-            this.#attachmentPreviews.set(uploaded.id, {
-              url: URL.createObjectURL(file),
-              name: uploaded.name,
-            });
-          }
-        } catch {
-          // Non-browser test mocks may omit object URL support.
+      if (previews === this.#attachmentPreviews && !previews.has(uploaded.id) && (
+        file.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(uploaded.name)
+      )) {
+        if (previews.size >= 64) {
+          const [id, url] = previews.entries().next().value!;
+          previews.delete(id);
+          URL.revokeObjectURL(url);
         }
+        previews.set(uploaded.id, URL.createObjectURL(file));
       }
       draft.media.setState(s => ({files: [...s.files, uploaded], uploading: s.uploading - 1}));
       return uploaded;
@@ -2590,14 +2572,13 @@ export class WorkbenchController {
   }
 
   getAttachmentPreviewUrl(fileId: string): string | null {
-    return this.#attachmentPreviews.get(fileId)?.url ?? null;
+    return this.#attachmentPreviews?.get(fileId) ?? null;
   }
 
-  getAttachmentPreviewByName(name: string): string | null {
-    for (const entry of this.#attachmentPreviews.values()) {
-      if (entry.name === name) return entry.url;
-    }
-    return null;
+  #clearAttachmentPreviews(): void {
+    if (!this.#attachmentPreviews) return;
+    for (const url of this.#attachmentPreviews.values()) URL.revokeObjectURL(url);
+    this.#attachmentPreviews = undefined;
   }
 
   async captureSessionReference(sourceSessionId: string, label: string): Promise<FrozenReferenceWire | null> {
@@ -3934,14 +3915,7 @@ export class WorkbenchController {
     }
     this.#unsubBridgeClose?.();
     this.#unsubBridgeClose = null;
-    for (const entry of this.#attachmentPreviews.values()) {
-      try {
-        URL.revokeObjectURL(entry.url);
-      } catch {
-        // Ignore non-browser environments.
-      }
-    }
-    this.#attachmentPreviews.clear();
+    this.#clearAttachmentPreviews();
     this.#stopWorkspacePlugins();
     this.#clearPrefetchedHistory();
     this.#disposeSessionStreams();

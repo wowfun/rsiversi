@@ -39,6 +39,14 @@ empty files and displays sub-kibibyte sizes in bytes. It publishes a portable le
 uses the Host's receipt for the exact uploaded byte count and content identity.
 Removing an attachment from a draft removes the selected occurrence. Other
 attachments with the same bytes or filename remain available to send.
+Image previews use document-local object URLs keyed by the published content ID.
+The composer, submitted message, claimed input and conversation page each supply
+the ordered file references. Every occurrence uses its own filename. No URL
+enters the submission, persistent Session facts or browser storage. Losing the
+local preview leaves the attachment label visible without a download.
+Disconnect, workspace change and disposal release the local URLs. An upload
+finishing later still belongs to its original draft and cannot repopulate
+the released previews.
 
 Presentation-only layout and transcript view preferences live in browser-local
 `localStorage` (zero Host disk allocation, zero SQLite columns, zero OPFS locks):

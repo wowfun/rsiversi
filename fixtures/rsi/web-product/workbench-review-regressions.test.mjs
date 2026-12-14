@@ -714,7 +714,7 @@ const mockMux = {
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
       ]}}};
     }
-    if (path.includes("session/conversation-history/9") && req.target === "sess_child_1") {
+    if (path.includes("session/conversation-history/10") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -727,7 +727,7 @@ const mockMux = {
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
         next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/9")) {
+    if (path.includes("session/conversation-history/10")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
@@ -1610,17 +1610,38 @@ window.__E2E__ = {
     await prompt.fill('draft');
     assert.equal(await send.isEnabled(), true);
     await prompt.fill('');
+    const rail = page.locator('.rsi-attachments');
+    await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.media.setState({
+      files:Array.from({length:24}, (_, i) => ({id:'file-' + i, name:(i ? 'file' : 'long-'.repeat(45)) + i + '.txt', bytes:5})),
+      uploading:0,
+    }));
+    const remove = rail.locator('.rsi-chip-remove');
+    await remove.last().waitFor();
+    assert(await rail.evaluate(el => el.scrollWidth > el.clientWidth && el.scrollLeft > 0 &&
+      el.scrollHeight === el.clientHeight), 'new attachments stay visible in one scrolling row');
+    for (const control of [prompt, send]) {
+      assert(await control.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      }), 'the prompt and Send remain reachable');
+    }
+    await remove.first().focus();
+    assert(await rail.evaluate(el => !el.dispatchEvent(new WheelEvent('wheel',
+      {deltaMode:WheelEvent.DOM_DELTA_LINE, deltaY:2, cancelable:true})) && el.scrollLeft > 0));
+    await remove.last().press('Enter');
+    assert(await remove.last().evaluate(el => el === document.activeElement));
     await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.media.setState({
       files:['notes.txt', 'alias.txt', 'alias.txt'].map(name => ({id:'attachment-ui', name, bytes:5})), uploading:0,
     }));
     assert.equal(await send.isEnabled(), true);
     const chips = page.locator('.rsi-attachments .rsi-chip');
-    await chips.nth(1).getByRole('button').click();
+    await chips.nth(1).getByRole('button').press('Enter');
+    assert(await remove.last().evaluate(el => el === document.activeElement));
     assert.deepEqual(await chips.locator('span').allTextContents(), ['notes.txt (5 B)', 'alias.txt (5 B)']);
     await chips.last().getByRole('button').click();
-    await chips.first().getByRole('button').click();
+    await chips.first().getByRole('button').press('Enter');
+    assert(await prompt.evaluate(el => el === document.activeElement));
     assert.equal(await send.isDisabled(), true);
-    await prompt.focus();
     const composing = await prompt.evaluate(el => {
       let submits = 0;
       const onSubmit = ev => { submits++; ev.preventDefault(); };

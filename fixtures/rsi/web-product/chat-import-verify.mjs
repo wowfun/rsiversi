@@ -149,7 +149,7 @@ async function check(name, engine) {
     await service.restart();
     await connectWithLocalLaunch(page, service.launchUrl);
     const history = async target => {
-      const response = await rsiApi(page, protocols.session, "session", "conversation-history", 9, "read",
+      const response = await rsiApi(page, protocols.session, "session", "conversation-history", 10, "read",
         { target, input: { before: null, limit: 32, include_inherited: false } });
       assert.equal(response.status, 200);
       return response.body.body.entries;

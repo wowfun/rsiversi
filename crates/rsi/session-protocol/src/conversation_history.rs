@@ -6,6 +6,7 @@ use rsi_agent_session_protocol::{
     SessionFactBody, ToolOrigin, TurnId,
 };
 use rsi_ai_protocol::TokenUsage;
+use rsi_media_protocol::FileRef;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -103,6 +104,9 @@ pub struct ConversationEntryView {
     /// Plain prompt text when distinct from attachment-annotated display text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_text: Option<String>,
+    /// Verbatim attachments on a claimed human message in content order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileRef>,
     /// Assembled visible reasoning text when nonempty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
@@ -358,6 +362,7 @@ impl ConversationEntryView {
             message_id: None,
             text: String::new(),
             prompt_text: None,
+            files: Vec::new(),
             reasoning: None,
             tool_name: None,
             tool_result: None,
@@ -390,10 +395,11 @@ impl ConversationEntryView {
         let InputMessageSource::Human { message_id, .. } = source else {
             return None;
         };
-        let (text, prompt_text) = claimed_text(content);
+        let (text, prompt_text, files) = claimed_content(content);
         (!text.is_empty()).then(|| Self {
             message_id: Some(message_id.as_str().to_owned()),
             prompt_text,
+            files,
             ..Self::user(turn, seq, ms, text)
         })
     }
@@ -428,8 +434,9 @@ impl ConversationEntryView {
     }
 }
 
-fn claimed_text(content: Vec<AgentMessageContent>) -> (String, Option<String>) {
+fn claimed_content(content: Vec<AgentMessageContent>) -> (String, Option<String>, Vec<FileRef>) {
     let mut text = String::new();
+    let mut files = Vec::new();
     let mut prompt = None;
     let mut first = true;
     for block in content {
@@ -448,12 +455,13 @@ fn claimed_text(content: Vec<AgentMessageContent>) -> (String, Option<String>) {
                 text.push('[');
                 text.push_str(file.name());
                 text.push(']');
+                files.push(file);
             }
             AgentMessageContent::Image { .. } | AgentMessageContent::Reference { .. } => continue,
         }
         first = false;
     }
-    (text, prompt)
+    (text, prompt, files)
 }
 
 struct ToolIntent {
@@ -841,26 +849,37 @@ mod tests {
     fn single_text_moves_the_body_and_separate_blocks_keep_the_original_prompt() {
         let text = "original".to_owned();
         let buffer = text.as_ptr();
-        let (body, prompt) = claimed_text(vec![AgentMessageContent::Text { text }]);
+        let (body, prompt, files) = claimed_content(vec![AgentMessageContent::Text { text }]);
         assert_eq!(body.as_ptr(), buffer);
         assert_eq!(prompt, None);
+        assert!(files.is_empty());
         let part = |s: &str| AgentMessageContent::Text { text: s.to_owned() };
         assert_eq!(
-            claimed_text(vec![part("a"), part(""), part("b")]),
-            ("a\n\nb".to_owned(), Some("ab".to_owned()))
+            claimed_content(vec![part("a"), part(""), part("b")]),
+            ("a\n\nb".to_owned(), Some("ab".to_owned()), vec![])
         );
         let id = rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap();
         let file = rsi_media_protocol::FileRef::new(id, "map.png", 12).unwrap();
-        let attachment = AgentMessageContent::File { file };
+        let attachment = AgentMessageContent::File { file: file.clone() };
         assert_eq!(
-            claimed_text(vec![attachment.clone()]),
-            ("[map.png]".to_owned(), Some(String::new()))
+            claimed_content(vec![attachment.clone()]),
+            (
+                "[map.png]".to_owned(),
+                Some(String::new()),
+                vec![file.clone()]
+            )
         );
         assert_eq!(
-            claimed_text(vec![part("left "), attachment, part("right")]),
+            claimed_content(vec![
+                part("left "),
+                attachment.clone(),
+                part("right"),
+                attachment
+            ]),
             (
-                "left \n[map.png]\nright".to_owned(),
-                Some("left right".to_owned())
+                "left \n[map.png]\nright\n[map.png]".to_owned(),
+                Some("left right".to_owned()),
+                vec![file.clone(), file]
             )
         );
     }

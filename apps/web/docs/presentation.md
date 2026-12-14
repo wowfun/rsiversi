@@ -666,8 +666,13 @@ Editing the recalled text ends browsing. File suggestions take precedence.
 File suggestions and upload receipts update their own composer controls.
 They preserve keyboard focus and the options in an open model or permission
 selector. Adding or removing an attachment preserves the controls for the
-other files, including keyboard focus. Changing the right dock also preserves
-these composer controls.
+other files, including keyboard focus. Removing the focused file moves focus to
+the next file, the previous file at the end, or the prompt when none remain.
+Pending files share a single horizontally scrollable row so they cannot push
+the prompt and Send out of view. A vertical mouse wheel also moves through
+overflowing files. Appending a file reveals it unless a file control has focus.
+The full filename stays available in the remove button's accessible name
+and on hover. Changing the right dock preserves these composer controls.
 
 The terminal pane provides interactive multi-tab VT100 emulation (up to 8 live
 tabs per Session) over a typed-array screen grid with 1,000-row scrollback,
@@ -1426,7 +1431,11 @@ context window),
 `<dialog closedby="any">` **`ImageLightbox`** (`showModal()`,
 `overscroll-behavior: contain`, coordinate backdrop light-dismiss fallback, and
 `25%–400%` zoom controls) wired to composer image thumbnails, sent message
-images, and standalone Markdown images.
+images, and standalone Markdown images. Sent image thumbnails follow [attached
+files](persistence.md) in order, even when two names match or the same bytes
+appear twice. Text alone never opens a local preview. Message thumbnails
+wrap on a separate row. Each thumbnail has at least a 44 by 44 pixel target,
+including tiny images. Long filenames in the composer use an ellipsis.
 
 The model picker retains each route's deployment and model as separate values
 for mouse and keyboard selection. The search field announces the active

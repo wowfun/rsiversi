@@ -301,6 +301,13 @@ export function mountWorkbenchApp(
   composerForm.dataset.composerCard = "true";
   const attachmentStrip = doc.createElement("div");
   attachmentStrip.className = "rsi-attachments";
+  attachmentStrip.addEventListener("wheel", event => {
+    if (!event.deltaY || event.deltaX || event.ctrlKey || attachmentStrip.scrollWidth <= attachmentStrip.clientWidth) return;
+    const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? attachmentStrip.clientWidth : 1;
+    event.preventDefault();
+    attachmentStrip.scrollLeft += Math.sign(event.deltaY) * Math.min(60, Math.abs(event.deltaY) * scale);
+  }, {passive:false});
   const uploadStatus = doc.createElement("small");
   uploadStatus.className = "rsi-upload-status";
   uploadStatus.setAttribute("role", "status");
@@ -499,6 +506,21 @@ export function mountWorkbenchApp(
 
   const conversationBody = doc.createElement("div");
   conversationBody.className = "rsi-conversation-body";
+
+  function attachmentThumbnail(file: PublishedFileRef, className: string) {
+    const url = controller.getAttachmentPreviewUrl(file.id);
+    if (!url) return;
+    const button = doc.createElement("button");
+    button.type = "button";
+    button.className = className;
+    button.dataset.action = "open-lightbox";
+    button.setAttribute("aria-label", t("lightbox.open") + ": " + file.name);
+    const image = doc.createElement("img");
+    image.src = url;
+    image.alt = file.name;
+    button.append(image);
+    return button;
+  }
 
   const imageLightbox = createImageLightbox(doc);
   shell.addEventListener("click", event => {
@@ -1897,32 +1919,29 @@ export function mountWorkbenchApp(
       const chip = doc.createElement("span");
       chip.className = "rsi-chip";
       chip.dataset.fileId = att.id;
-      const previewUrl = controller.getAttachmentPreviewUrl(att.id);
-      if (previewUrl) {
-        const thumbBtn = doc.createElement("button");
-        thumbBtn.type = "button";
-        thumbBtn.className = "rsi-attachment-thumb";
-        thumbBtn.dataset.action = "open-lightbox";
-        thumbBtn.dataset.lightboxSrc = previewUrl;
-        thumbBtn.dataset.lightboxAlt = att.name;
-        thumbBtn.setAttribute("aria-label", `${t("lightbox.open")}: ${att.name}`);
-        const thumbImg = doc.createElement("img");
-        thumbImg.src = previewUrl;
-        thumbImg.alt = att.name;
-        thumbBtn.append(thumbImg);
-        chip.append(thumbBtn);
-      }
+      const thumb = attachmentThumbnail(att, "rsi-attachment-thumb");
+      if (thumb) chip.append(thumb);
       const labelSpan = doc.createElement("span");
       const size = att.bytes < 1024 ? `${att.bytes} B` : `${Math.ceil(att.bytes / 1024)} KiB`;
+      labelSpan.title = att.name;
       labelSpan.textContent = `${att.name} (${size})`;
       const rmBtn = doc.createElement("button");
       rmBtn.type = "button";
       rmBtn.className = "rsi-chip-remove";
       rmBtn.textContent = "×";
       rmBtn.setAttribute("aria-label", t("composer.removeAttachment", { name: att.name }));
-      rmBtn.addEventListener("click", () => controller.removePendingAttachment(att));
+      rmBtn.addEventListener("click", () => {
+        if (doc.activeElement === rmBtn) {
+          const neighbor = chip.nextElementSibling ?? chip.previousElementSibling;
+          (neighbor?.querySelector<HTMLButtonElement>(".rsi-chip-remove") ?? promptInput).focus();
+        }
+        controller.removePendingAttachment(att);
+      });
       chip.append(labelSpan, rmBtn);
       attachmentStrip.insertBefore(chip, next);
+    }
+    if (files.length > listedFiles.length && !attachmentStrip.contains(doc.activeElement)) {
+      attachmentStrip.scrollLeft = attachmentStrip.scrollWidth;
     }
     listedFiles = files;
   };
@@ -2170,26 +2189,17 @@ export function mountWorkbenchApp(
       } else {
         userTextRenderer.render(body, entry.text);
       }
-      if (viewMode === "chat" && !entry.imported) {
-        const seenThumbs = new Set<string>();
-        for (const match of entry.text.matchAll(/\[([^\]\r\n]+)\]/g)) {
-          const name = match[1]!;
-          if (seenThumbs.has(name)) continue;
-          const previewUrl = controller.getAttachmentPreviewByName(name);
-          if (!previewUrl) continue;
-          seenThumbs.add(name);
-          const thumbBtn = doc.createElement("button");
-          thumbBtn.type = "button";
-          thumbBtn.className = "rsi-sent-image-thumb";
-          thumbBtn.dataset.action = "open-lightbox";
-          thumbBtn.dataset.lightboxSrc = previewUrl;
-          thumbBtn.dataset.lightboxAlt = name;
-          thumbBtn.setAttribute("aria-label", `${t("lightbox.open")}: ${name}`);
-          const img = doc.createElement("img");
-          img.src = previewUrl;
-          img.alt = name;
-          thumbBtn.append(img);
-          body.append(thumbBtn);
+      if (viewMode === "chat" && entry.files) {
+        let gallery: HTMLDivElement | undefined;
+        for (const file of entry.files) {
+          const thumb = attachmentThumbnail(file, "rsi-sent-image-thumb");
+          if (!thumb) continue;
+          if (!gallery) {
+            gallery = doc.createElement("div");
+            gallery.className = "rsi-message-images";
+            body.append(gallery);
+          }
+          gallery.append(thumb);
         }
       }
       const actions = doc.createElement("div");
