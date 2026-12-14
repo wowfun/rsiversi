@@ -40,6 +40,17 @@ function presetDialog(host: HTMLElement, name: string) {
   header.append(title, close);
   dialog.append(header);
   dialog.addEventListener("close", () => dialog.remove());
+  dialog.addEventListener("keydown", event => {
+    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+    const targets = dialog.querySelectorAll<HTMLElement>(
+      ':is(button:enabled, input:enabled, textarea:enabled, [tabindex="0"]):not([tabindex="-1"], [hidden], [hidden] *, [inert] *)',
+    );
+    const last = targets[targets.length - 1]!;
+    if (event.target === (event.shiftKey ? close : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : close).focus();
+    }
+  });
   host.append(dialog);
   return { doc, dialog, title, close };
 }
@@ -242,6 +253,8 @@ export function openPresetEditor(
       if (!source.revision) {
         const text = doc.createElement("pre");
         text.tabIndex = 0;
+        text.setAttribute("role", "region");
+        text.setAttribute("aria-labelledby", title.id);
         text.textContent = source.content;
         body.append(text);
         actions.append(button(t("preset.copy"), copy, "rsi-btn-primary"));

@@ -3818,6 +3818,13 @@ async function checkSettingsSections(page, name) {
   assert(await guide.getByRole('tabpanel').locator('blockquote').isVisible());
   await page.keyboard.press('ArrowLeft');
   assert.match(await guide.getByRole('tab', {selected:true}).innerText(), /Mode details|模式说明/);
+  const helpPanel = guide.getByRole('tabpanel');
+  await page.keyboard.press('Tab');
+  assert(await helpPanel.evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Tab');
+  assert(await guide.locator('header button').evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Shift+Tab');
+  assert(await helpPanel.evaluate(el => el === document.activeElement));
   await page.keyboard.press('Escape');
   await guide.waitFor({state:'detached'});
   assert(await how.evaluate(el => el === document.activeElement));
@@ -3844,6 +3851,7 @@ async function checkSettingsSections(page, name) {
   assert(await page.getByRole('dialog', {name:'Notebook · TOML',exact:true}).isVisible());
   assert.equal(await reader.locator('pre').textContent(), '# notebook <b>literal text</b>');
   assert.equal(await reader.locator('pre b').count(), 0);
+  assert(await reader.getByRole('region', {name:'Notebook · TOML'}).isVisible());
   await page.keyboard.press('Escape');
   assert(await inspect.evaluate(el => el === document.activeElement));
   const formReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>

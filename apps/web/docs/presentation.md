@@ -226,6 +226,9 @@ updates only the default field against the Settings version shown. A conflicting
 or unconfirmed write refreshes the selection for review. Explicit draft choices
 and existing conversations keep their presets. Viewing a card reads just the
 selected source. Read-only sources offer selectable TOML and a user copy.
+The source is a keyboard-scrollable region named by the dialog heading.
+Tab and Shift+Tab cycle within the active guide or source dialog. They skip
+inactive pages, pending controls and disabled actions.
 A writable source opens with its literal plugin switches when present.
 The TOML view also supports broken sources. Switching views keeps one unsaved
 draft. Restoring the opened text clears the pending edit, including

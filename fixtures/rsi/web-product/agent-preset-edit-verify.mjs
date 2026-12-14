@@ -73,8 +73,17 @@ try {
   assert.match(original, /rsi\.agent\.todo/);
   assert.equal(await first.remove.count(), 0);
   await first.capture('readonly');
-  const readonly = first.dialog.locator('pre');
-  await readonly.press('End');
+  const readonly = first.dialog.getByRole('region', {name:/Standard.*TOML/i});
+  const close = first.dialog.getByRole('button', {name:'Close', exact:true});
+  const copy = first.dialog.getByRole('button', {name:'Make a copy'});
+  assert(await close.evaluate(b => b === document.activeElement));
+  await first.page.keyboard.press('Shift+Tab');
+  assert(await copy.evaluate(b => b === document.activeElement));
+  await first.page.keyboard.press('Tab');
+  assert(await close.evaluate(b => b === document.activeElement));
+  await first.page.keyboard.press('Tab');
+  assert(await readonly.evaluate(b => b === document.activeElement));
+  await first.page.keyboard.press('End');
   await readonly.evaluate(element => {
     if (element.scrollHeight <= element.clientHeight) throw new Error('Expected a scrollable preset');
   });
@@ -82,7 +91,9 @@ try {
     const source = document.querySelector('.rsi-preset-document pre');
     return source.scrollTop + source.clientHeight >= source.scrollHeight - 1;
   });
-  await first.dialog.getByRole('button', {name:'Make a copy'}).click();
+  await first.page.keyboard.press('Tab');
+  assert(await copy.evaluate(b => b === document.activeElement));
+  await first.page.keyboard.press('Enter');
   const id = first.dialog.getByRole('textbox', {name:'New preset ID'});
   await id.fill('../bad');
   assert.equal(await id.evaluate(input => input.validity.valid), false);
