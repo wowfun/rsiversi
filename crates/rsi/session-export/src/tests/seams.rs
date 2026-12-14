@@ -483,6 +483,19 @@ impl SessionStore for PausedStore {
         self.entered.notify_one();
         std::future::pending().await
     }
+    async fn read_conversation_facts_before(
+        &self,
+        session_id: &SessionId,
+        exclusive_before_seq: u64,
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreConversationFactWindow>
+    {
+        self.inner
+            .read_conversation_facts_before(session_id, exclusive_before_seq, limit, maximum_bytes)
+            .await
+    }
+
     async fn read_facts_before(
         &self,
         session_id: &SessionId,

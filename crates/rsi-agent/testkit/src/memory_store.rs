@@ -127,6 +127,10 @@ impl MemorySession {
         Ok(page)
     }
 
+    fn has_open_turn(&self) -> bool {
+        self.turns.values().any(|turn| turn.terminal_fact.is_none())
+    }
+
     fn waking(&self) -> bool {
         !self.inbox_paused && !self.ready.is_empty()
     }
@@ -879,10 +883,7 @@ impl SessionStore for MemoryStore {
                     .map(|session| rsi_agent_store_protocol::StoreActivityCut {
                         session_id: id.clone(),
                         durable_fact_seq: session.facts.last().map_or(0, |fact| fact.seq()),
-                        has_open_turn: session
-                            .turns
-                            .values()
-                            .any(|turn| turn.terminal_fact.is_none()),
+                        has_open_turn: session.has_open_turn(),
                     })
                     .ok_or_else(|| StoreError::NotFound(id.to_string()))
             })
@@ -1306,14 +1307,23 @@ impl SessionStore for MemoryStore {
             .sessions
             .get(session_id)
             .ok_or_else(|| StoreError::NotFound(session_id.as_str().into()))?;
-        let mut window = rsi_agent_store_protocol::StoreConversationFactWindow::from(
-            session.backward_page(exclusive_before_seq, limit, maximum_bytes)?,
-        );
-        if exclusive_before_seq == 0 {
-            window.pending = session.pending_metadata();
-            window.inbox_paused = session.inbox_paused;
-        }
-        Ok(window)
+        let page = session.backward_page(exclusive_before_seq, limit, maximum_bytes)?;
+        let latest = exclusive_before_seq == 0;
+        Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+            latest_has_open_turn: latest.then(|| session.has_open_turn()),
+            pending: if latest {
+                session.pending_metadata()
+            } else {
+                Vec::new()
+            },
+            inbox_paused: latest && session.inbox_paused,
+            durable_control_seq: page.durable_control_seq,
+            before_seq: page.before_seq,
+            durable_seq: page.durable_seq,
+            has_more: page.has_more,
+            first_scanned_seq: page.facts.first().map(SessionFact::seq),
+            facts: page.facts,
+        })
     }
 
     async fn read_turn_facts(
@@ -1796,10 +1806,7 @@ impl SessionStore for MemoryStore {
             durable_fact_seq: session.facts.last().map_or(0, |fact| fact.seq()),
             durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
             inbox_paused: session.inbox_paused,
-            has_open_turn: session
-                .turns
-                .values()
-                .any(|turn| turn.terminal_fact.is_none()),
+            has_open_turn: session.has_open_turn(),
             has_active_activation: state.active_activations.contains_key(session_id),
             has_waking_message: session.waking(),
             pending_message_ids: pending.into_iter().map(|(_, id)| id.clone()).collect(),
@@ -3448,10 +3455,7 @@ fn memory_agent_subtree(
             last_settled_control_seq: session.last_settled_control_seq,
             session_id: id.clone(),
             durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
-            has_open_turn: session
-                .turns
-                .values()
-                .any(|turn| turn.terminal_fact.is_none()),
+            has_open_turn: session.has_open_turn(),
             has_active_activation: state.active_activations.contains_key(id),
             has_active_program: session.programs.values().any(|(head, _)| !head.terminal),
             has_waking_message: session.waking(),

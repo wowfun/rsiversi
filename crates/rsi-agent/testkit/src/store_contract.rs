@@ -335,6 +335,12 @@ pub async fn assert_mechanical_store_contract(
     assert_eq!(newest.before_seq, 3);
     assert_eq!(newest.facts, vec![event.clone()]);
     assert!(newest.has_more);
+    let tail = store
+        .read_conversation_facts_before(&session_id, 0, 1, event.encoded_len())
+        .await
+        .unwrap();
+    assert_eq!(tail.latest_has_open_turn, Some(true));
+    assert_eq!(tail.first_scanned_seq, Some(2));
     let oldest = store
         .read_facts_before(
             &session_id,
@@ -488,6 +494,11 @@ pub async fn assert_mechanical_store_contract(
         .await
         .unwrap();
     assert_eq!((closed.durable_control_seq, closed.durable_seq), (1, 3));
+    let tail = store
+        .read_conversation_facts_before(&session_id, 0, 1, terminal.encoded_len())
+        .await
+        .unwrap();
+    assert_eq!(tail.latest_has_open_turn, Some(false));
     let bytes = first_marker.encoded_len();
     assert_eq!(
         store.read_controls(&session_id, 0, 8, bytes - 1).await,

@@ -1999,6 +1999,9 @@ async fn attach_and_history_need_only_the_durable_store() {
             .await,
         Err(SessionError::NotFound(_))
     ));
+    let initial = handle.conversation_history_before(None, 1).await.unwrap();
+    assert!(initial.running);
+    assert_eq!(initial.pending.len(), 1);
     store
         .commit_agent(AtomicAgentCommit {
             sessions: vec![AtomicSessionAppend {
@@ -2006,7 +2009,17 @@ async fn attach_and_history_need_only_the_durable_store() {
                 expected_fact_seq: 1,
                 expected_control_seq: 1,
                 header: None,
-                facts: vec![],
+                facts: vec![Arc::new(
+                    SessionFact::new(
+                        2,
+                        2,
+                        SessionFactBody::CancelRequested {
+                            turn_id: TurnId::new("turn-existing").unwrap(),
+                            reason: None,
+                        },
+                    )
+                    .unwrap(),
+                )],
                 controls: vec![
                     AgentControlRecord::new(
                         2,
@@ -2024,6 +2037,11 @@ async fn attach_and_history_need_only_the_durable_store() {
         })
         .await
         .unwrap();
+    let current = handle.conversation_history_before(None, 1).await.unwrap();
+    assert_eq!((current.durable_seq, current.durable_control_seq), (2, 2));
+    assert_eq!(current.next_before_seq, Some(2));
+    assert!(current.entries.is_empty() && current.pending.is_empty());
+    assert!(current.running, "cancellation is not a terminal Fact");
     assert_eq!(
         handle.read_message(&message.message_id, 1).await.unwrap(),
         message

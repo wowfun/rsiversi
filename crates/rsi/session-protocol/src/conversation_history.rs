@@ -236,7 +236,7 @@ pub struct ConversationHistoryPage {
     /// Whether queued work awaits a new waking input.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inbox_paused: bool,
-    /// Whether a durable Turn is open at the end of this scanned window.
+    /// Open-Turn state at the latest cut. Earlier pages reflect only their scanned Facts.
     pub running: bool,
     /// Last terminal Turn observed within this scanned window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -308,6 +308,9 @@ pub fn project_conversation_window(
             .flatten(),
         window.facts,
     );
+    if let Some(running) = window.latest_has_open_turn {
+        page.running = running;
+    }
     page.inbox_paused = window.inbox_paused;
     page.pending = window
         .pending
@@ -902,6 +905,7 @@ mod tests {
     #[test]
     fn filtered_window_uses_the_scan_cursor_even_without_a_visible_entry() {
         let window = rsi_agent_store_protocol::StoreConversationFactWindow {
+            latest_has_open_turn: Some(true),
             pending: Vec::new(),
             inbox_paused: false,
             durable_control_seq: 2,
@@ -912,6 +916,7 @@ mod tests {
             facts: Vec::new(),
         };
         let page = project_conversation_window(window, true);
+        assert!(page.running);
         assert!(page.entries.is_empty());
         let wire = serde_json::to_value(&page).unwrap();
         assert_eq!(wire["next_before_seq"], 8);

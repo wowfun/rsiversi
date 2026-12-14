@@ -1704,6 +1704,7 @@ impl SessionStore for SqliteStore {
                 ));
             }
             Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                latest_has_open_turn: (exclusive_before_seq == 0).then_some(false),
                 pending: Vec::new(),
                 inbox_paused: false,
                 durable_control_seq: 0,
@@ -1806,6 +1807,9 @@ impl SessionStore for SqliteStore {
             };
             transaction.commit().map_err(sql_error)?;
             Ok(rsi_agent_store_protocol::StoreConversationFactWindow {
+                latest_has_open_turn: (exclusive_before_seq == 0).then(|| {
+                    state.index.turns.iter().rev().any(|turn| turn.terminal_seq.is_none())
+                }),
                 pending,
                 inbox_paused: exclusive_before_seq == 0 && state.meta.p,
                 durable_control_seq: state.control_seq,

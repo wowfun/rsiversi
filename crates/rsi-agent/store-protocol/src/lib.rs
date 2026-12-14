@@ -2255,6 +2255,8 @@ impl fmt::Debug for SessionValidationLease {
 /// Backward window of conversation-relevant durable Facts for derived Chat projection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoreConversationFactWindow {
+    /// Any open Turn at the durable tail. Explicit history cursors omit this observation.
+    pub latest_has_open_turn: Option<bool>,
     /// Pending message metadata at this cut, empty for a backward cursor.
     pub pending: Vec<StorePendingMessage>,
     /// Inbox suspension at this cut for a latest window.
@@ -2271,21 +2273,6 @@ pub struct StoreConversationFactWindow {
     pub first_scanned_seq: Option<u64>,
     /// Conversation-relevant Facts in ascending sequence order.
     pub facts: Vec<SessionFact>,
-}
-
-impl From<StoreBackwardFactPage> for StoreConversationFactWindow {
-    fn from(page: StoreBackwardFactPage) -> Self {
-        Self {
-            pending: Vec::new(),
-            inbox_paused: false,
-            durable_control_seq: page.durable_control_seq,
-            before_seq: page.before_seq,
-            durable_seq: page.durable_seq,
-            has_more: page.has_more,
-            first_scanned_seq: page.facts.first().map(SessionFact::seq),
-            facts: page.facts,
-        }
-    }
 }
 
 /// Mechanical durable operations under one already-held writer lease.
@@ -2531,20 +2518,15 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
     ) -> Result<StoreBackwardFactPage>;
     /// Reads conversation-relevant Facts from the latest `limit` Fact window
     /// before `exclusive_before_seq`, skipping deserialization of non-display
-    /// step/intent records when supported by the Store. Stores with an inbox
-    /// include its metadata in the same snapshot for a zero cursor.
+    /// step/intent records when supported by the Store. For a zero cursor,
+    /// include inbox metadata and open-Turn state from the same snapshot.
     async fn read_conversation_facts_before(
         &self,
         session_id: &SessionId,
         exclusive_before_seq: u64,
         limit: usize,
         maximum_bytes: usize,
-    ) -> Result<StoreConversationFactWindow> {
-        let page = self
-            .read_facts_before(session_id, exclusive_before_seq, limit, maximum_bytes)
-            .await?;
-        Ok(StoreConversationFactWindow::from(page))
-    }
+    ) -> Result<StoreConversationFactWindow>;
     /// Returns the most recent earlier intent of the same purpose for request comparison.
     async fn previous_model_intent(
         &self,

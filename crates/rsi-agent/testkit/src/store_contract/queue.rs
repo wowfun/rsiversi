@@ -157,6 +157,7 @@ pub async fn assert_inbox_pause_store_contract(store: &dyn SessionStore, header:
         .await
         .unwrap();
     assert!(!older.inbox_paused && older.pending.is_empty());
+    assert_eq!(older.latest_has_open_turn, None);
     assert!(!inspection.tree.session.has_waking_message);
     assert_eq!(inspection.pending.len(), 1);
     assert!(

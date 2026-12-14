@@ -242,7 +242,10 @@ commits concurrently. Queue receipts use the same live-Session condition.
 Agent control construction validates receipt content. The index checks operation
 identity and uniqueness.
 A latest conversation read shares the inspection query over the pending-message
-index in the same read transaction as the tail. Older pages skip that query.
+index in the same read transaction as the tail. Only completed Turns can
+spill to earlier index pages. The loaded tail index therefore also answers
+whether a Turn is still open, without a second inspection. Older pages
+skip both the queue query and this activity check.
 Within an atomic append, earlier controls in the same batch are available by
 sequence as typed input. Reading a control from an earlier commit uses the
 indexed frame in the transaction's SQLite snapshot. Both paths apply the
