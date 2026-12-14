@@ -12,6 +12,7 @@ import {
   launchBrowserOptions,
   protocols,
   registerWorkspace,
+  selectBlankWorkspace,
   rsiStream,
   waitForWorkbench,
 } from './workbench-browser.mjs';
@@ -45,7 +46,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const ws = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator('[data-action="select-blank-workspace"]').selectOption(ws.id);
+    await selectBlankWorkspace(page, ws.id);
 
     await page.locator('textarea[name="prompt"]').fill('Export fixture turn');
     await page.locator('button[data-action="send-prompt"]').click();

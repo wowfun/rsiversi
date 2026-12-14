@@ -4,6 +4,7 @@ import { renderPresentedFiles } from "../features/conversation/presented-files.t
 import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
+import { workspaceSwitcher } from "./workspace-switcher.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { registerRemoteSettings } from "./remote-settings.ts";
 import { registerPresetSettings } from "./agent-preset-settings.ts";
@@ -32,7 +33,7 @@ import {
 } from "../features/composer/quote-preview.ts";
 import { createSearchableModelPicker } from "../features/composer/model-selection.ts";
 import { createPermissionPresets } from "../features/composer/permission-presets.ts";
-import { createWorkspaceBrowser, displayWorkspaceName, findSidebarControl } from "./workspace-browser.ts";
+import { createWorkspaceBrowser, findSidebarControl } from "./workspace-browser.ts";
 import { sidebarPanels } from "./sidebar-panels.ts";
 import { createActionCards } from "./action-cards.ts";
 import { slotList } from "./slot-list.ts";
@@ -94,7 +95,6 @@ import {
   type BrowserExportWritable,
   type ConversationEntry,
   type WorkbenchModelState,
-  type WorkspaceItem,
 } from "../models/session-store.ts";
 import { modelRouteKey, type ModelRefWire } from "../models/setup-store.ts";
 import { submitDelivery } from "../models/client-preferences.ts";
@@ -126,18 +126,6 @@ function matchesTrajectory(entry: ConversationEntry, query: RegExp): boolean {
   const content = entry.toolResult?.content;
   return Array.isArray(content) && content.some(block => block?.type === "text"
     && typeof block.text === "string" && query.test(block.text));
-}
-
-function fillWorkspaceOptions(select: HTMLSelectElement, workspaces: WorkspaceItem[], selected: string | null) {
-  select.replaceChildren();
-  for (const workspace of workspaces) {
-    const option = select.ownerDocument.createElement("option");
-    option.value = workspace.id;
-    option.textContent = displayWorkspaceName(workspace);
-    option.title = workspace.location.kind === "ssh" ? `${workspace.location.target}:${workspace.path}` : workspace.path;
-    option.selected = workspace.id === selected;
-    select.append(option);
-  }
 }
 
 export function mountWorkbenchApp(
@@ -1011,39 +999,17 @@ export function mountWorkbenchApp(
   heroTitle.append(headingText, previewLabel);
   emptyHeading.append(heroMark.element, heroTitle);
   const emptyWorkspace = doc.createElement("p");
-  const workspaceChip = doc.createElement("label");
-  workspaceChip.className = "rsi-workspace-chip";
-  const blankWorkspace = doc.createElement("select");
-  blankWorkspace.dataset.action = "select-blank-workspace";
-  blankWorkspace.addEventListener("change", () => {
-    if (blankWorkspace.value) {
-      controller.selectWorkspace(blankWorkspace.value, "blank");
-    } else {
-      blankWorkspace.value = controller.store.getSnapshot().activeWorkspaceId ?? "";
-      openWorkspacePicker(shell, controller, "blank", bridge);
-    }
-  });
-  workspaceChip.append(icon(doc, "folder"), blankWorkspace);
-  const chooseWorkspace = doc.createElement("button");
-  chooseWorkspace.type = "button";
-  chooseWorkspace.className = "rsi-btn-ghost";
-  chooseWorkspace.dataset.action = "choose-workspace";
-  chooseWorkspace.addEventListener("click", () => openWorkspacePicker(shell, controller, "blank", bridge));
+  const archive = createArchiveAction(shell, controller);
+  const workspaceBrowser = createWorkspaceBrowser(doc, controller, () => {
+    showConversation();
+    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
+  }, archive, () => Boolean(panelArea.hidden));
+  const switcher = workspaceSwitcher(doc, controller, workspaceBrowser.labels, () => openWorkspacePicker(shell, controller, "blank", bridge));
   const preset = agentPresetPicker(doc, controller);
   const blankChoices = doc.createElement("div");
   blankChoices.className = "rsi-blank-choices";
-  blankChoices.append(chooseWorkspace, workspaceChip, preset.button, preset.menu);
+  blankChoices.append(switcher.button, switcher.menu, preset.button, preset.menu);
   emptyPlaceholderEl.append(emptyHeading, emptyWorkspace, blankChoices);
-  const renderBlankWorkspaceOptions = () => {
-    const state = controller.store.getSnapshot();
-    if (state.activeSessionId) return;
-    fillWorkspaceOptions(blankWorkspace, state.workspaces, state.activeWorkspaceId);
-    const add = doc.createElement("option");
-    add.value = "";
-    add.textContent = t("workspace.add");
-    blankWorkspace.append(add);
-    blankWorkspace.setAttribute("aria-label", t("workspace.choose"));
-  };
 
   let composing = false;
   let compositionEnded = false;
@@ -1220,11 +1186,6 @@ export function mountWorkbenchApp(
     return button;
   };
 
-  const archive = createArchiveAction(shell, controller);
-  const workspaceBrowser = createWorkspaceBrowser(doc, controller, () => {
-    showConversation();
-    if (dock.store.getSnapshot().isCompactViewport) dock.closeCompactDrawers();
-  }, archive, () => Boolean(panelArea.hidden));
   const panels = sidebarPanels(doc, slots, () => openPanel("plugins"), () => openPanel("schedules"),
     () => startDraftWith(t("nav.pluginPrompt")), panelArea.id);
   const connBadge = doc.createElement("span");
@@ -2750,16 +2711,11 @@ export function mountWorkbenchApp(
       headingText.textContent = t("empty.heading");
       previewLabel.textContent = t("empty.preview");
       heroMark.element.hidden = previewLabel.hidden = Boolean(state.activeSessionId);
-      const activeWs = state.workspaces.find(ws => ws.id === state.activeWorkspaceId);
-      emptyWorkspace.textContent = activeWs ? displayWorkspaceName(activeWs) : state.activeWorkspace?.path ?? "";
-      emptyWorkspace.title = state.activeWorkspace?.path ?? "";
-      chooseWorkspace.textContent = t("workspace.choose");
       emptyWorkspace.hidden = !state.activeSessionId;
-      chooseWorkspace.hidden = Boolean(state.activeSessionId || state.workspaces.length);
-      workspaceChip.hidden = Boolean(state.activeSessionId || !state.workspaces.length);
-      if (!workspaceChip.hidden) {
-        blankWorkspace.value = state.activeWorkspaceId ?? "";
-        blankWorkspace.title = state.activeWorkspace?.path ?? "";
+      if (state.activeSessionId) {
+        const activeWs = state.activeWorkspaceId ? workspaceBrowser.labels(state.workspaces).get(state.activeWorkspaceId) : undefined;
+        emptyWorkspace.textContent = activeWs?.name ?? state.activeWorkspace?.path ?? "";
+        emptyWorkspace.title = activeWs?.path ?? state.activeWorkspace?.path ?? "";
       }
       if (!emptyPlaceholderEl.parentElement) transcript.append(emptyPlaceholderEl);
     } else {
@@ -3302,7 +3258,7 @@ export function mountWorkbenchApp(
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
     if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
-    if (sessionChanged || next.workspaces !== prevModel.workspaces) renderBlankWorkspaceOptions();
+    if (sessionChanged || next.workspaces !== prevModel.workspaces || next.activeWorkspaceId !== prevModel.activeWorkspaceId) switcher.sync();
     if (sessionChanged) {
       extensions?.close();
       actionCards.reset();
@@ -3533,7 +3489,7 @@ export function mountWorkbenchApp(
     syncPresetSettings();
     preset.sync();
     panels.localize();
-    renderBlankWorkspaceOptions();
+    switcher.sync();
     renderLeftSidebar();
     renderTopbar();
     renderComposerLabels();
@@ -3867,7 +3823,7 @@ export function mountWorkbenchApp(
   })();
 
   renderLeftSidebar();
-  renderBlankWorkspaceOptions();
+  switcher.sync();
   setDraft(controller.store.getSnapshot().draft.text);
   renderTopbar();
   renderComposerLabels();

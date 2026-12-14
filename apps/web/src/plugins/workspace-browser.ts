@@ -1,5 +1,5 @@
 import { t } from "../kernel/i18n.ts";
-import { conversationTitle } from "../models/navigation.ts";
+import { conversationTitle, workspaceLabels, type WorkspaceLabel } from "../models/navigation.ts";
 import {
   sameWorkspace,
   sortSessionsForFlatList,
@@ -12,7 +12,7 @@ import { icon } from "../primitives/icon.ts";
 import { createVirtualList, type VirtualListController } from "../primitives/virtual-list.ts";
 
 interface Group {
-  workspace?: WorkspaceItem;
+  workspace?: WorkspaceLabel;
   rows: SessionSummaryItem[];
   required: number[];
   hasPin: boolean;
@@ -45,17 +45,6 @@ function savePersistedGroupBy(doc: Document, mode: "workspace" | "flat"): void {
   }
 }
 
-export function displayWorkspaceName(ws: Pick<WorkspaceItem, "name" | "path" | "location">): string {
-  if (
-    ws.location.kind !== "ssh" &&
-    ws.name === "default-workspace" &&
-    /[/\\]RSIversi[/\\]default-workspace$/i.test(ws.path)
-  ) {
-    return t("workspace.default");
-  }
-  return ws.name;
-}
-
 export function findSidebarControl(root: HTMLElement, control: HTMLElement | null) {
   if (!control) return null;
   const {sessionId, action, workspaceId, archiveSession, pinSession} = control.dataset;
@@ -80,6 +69,19 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let flatVirtual: VirtualListController<SessionSummaryItem, "flat"> | null = null;
   let flatContainer: HTMLDivElement | null = null;
   let autoPaging = false;
+  let catalog: WorkspaceItem[] | undefined;
+  let defaultName: string;
+  let names: Map<string, WorkspaceLabel>;
+
+  function labels(workspaces: WorkspaceItem[]) {
+    const localized = t("workspace.default");
+    if (catalog !== workspaces || defaultName !== localized) {
+      catalog = workspaces;
+      defaultName = localized;
+      names = workspaceLabels(workspaces, localized);
+    }
+    return names;
+  }
 
   const FLAT_ROW_PITCH_PX = 34;
   const FLAT_ROW_POOL_LIMIT = 96;
@@ -410,8 +412,8 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
     clearFlatVirtual();
     const groups = new Map<string, Group>();
-    for (const workspace of workspaces) {
-      groups.set(workspace.id, {workspace, rows:[], required:[], hasPin:false});
+    for (const [id, workspace] of labels(workspaces)) {
+      groups.set(id, {workspace, rows:[], required:[], hasPin:false});
     }
     let paths: Map<string, WorkspaceItem[]> | undefined;
     let currentListed = false;
@@ -454,9 +456,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     root.replaceChildren();
     for (const [key, group] of groups) {
       const ws = group.workspace;
-      const target = ws?.location.kind === "ssh" ? ws.location.target : undefined;
-      const baseName = ws ? displayWorkspaceName(ws) : "";
-      const name = ws ? (target ? baseName + " · " + target : baseName) : t("nav.otherSessions");
+      const name = ws?.name ?? t("nav.otherSessions");
       const section = doc.createElement("div");
       section.setAttribute("role", "group");
       section.className = "rsi-workspace-group";
@@ -479,7 +479,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         folderGlyph = icon(doc, expanded ? "folder-open" : "folder");
         select.replaceChildren(folderGlyph, label);
         select.dataset.workspaceId = key;
-        select.title = target ? target + ":" + ws.path : ws.path;
+        select.title = ws.path;
         select.setAttribute("aria-description", select.title);
         if (key === activeWorkspaceId) select.setAttribute("aria-current", "true");
         select.onclick = () => {
@@ -694,6 +694,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
   return {
     root,
+    labels,
     render,
     updateSelection,
     getGroupBy: () => groupBy,

@@ -425,8 +425,8 @@ try:
         from process_memory import find_child, sample_family
         selected = until(lambda: script("""
             const composer = document.querySelector('textarea[name="prompt"]');
-            const option = document.querySelector('[data-action="select-blank-workspace"] option:checked');
-            return composer?.checkVisibility() && option?.value ? option.textContent.trim() : null;
+            const workspace = document.querySelector('[data-action="select-blank-workspace"]');
+            return composer?.checkVisibility() && workspace?.value ? workspace.textContent.trim() : null;
         """))
         mode = 'active' if active_workspace else 'idle'
         if active_workspace:

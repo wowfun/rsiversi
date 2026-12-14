@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService} from './service.mjs';
-import {connectWithLocalLaunch, launchBrowserOptions, registerWorkspace, waitForWorkbench} from './workbench-browser.mjs';
+import {connectWithLocalLaunch, launchBrowserOptions, registerWorkspace, selectBlankWorkspace, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to a report directory');
@@ -19,7 +19,7 @@ try {
   const workspace = await registerWorkspace(page, service.workspace);
   await page.reload();
   await waitForWorkbench(page);
-  await page.getByRole('combobox', {name:'Choose workspace',exact:true}).selectOption(workspace.id);
+  await selectBlankWorkspace(page, workspace.id);
   await page.locator('button[data-action="new-session"]').click();
   await page.locator('[data-action="conversation-actions"]').waitFor();
   const prompt = page.locator('textarea[name="prompt"]');

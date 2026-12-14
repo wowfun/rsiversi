@@ -13,6 +13,7 @@ import {
   protocols,
   readCallerIdentity,
   registerWorkspace,
+  selectBlankWorkspace,
   waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
 
@@ -76,7 +77,7 @@ MCP_SECRET={kind='literal',value='private-fixture-secret'}
     const workspace = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    await page.getByRole('combobox', { name: 'Choose workspace', exact: true }).selectOption(workspace.id);
+    await selectBlankWorkspace(page, workspace.id);
     await page.locator('button[data-action=new-session]').click();
     await page.locator('[data-action=conversation-actions]').waitFor();
     const prompt = page.locator('textarea[name=prompt]');

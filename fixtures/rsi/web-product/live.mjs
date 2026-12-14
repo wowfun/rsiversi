@@ -1,5 +1,5 @@
 import {closePaired} from './paired-env.mjs';
-import { chooseConversationAction, connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
+import { chooseConversationAction, selectBlankWorkspace, connectWithDeviceReceipt, launchBrowserOptions, protocols, rsiApi} from './workbench-browser.mjs';
 // Explicit opt-in only: no key is read by the deterministic suite.
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
@@ -61,20 +61,20 @@ try {
   settingsOpened = true;
   assert(startup.calls > 0);
   assert.equal(startup.settings_detail_reads, 0);
-  const blankWorkspace = page.getByRole('combobox', {name:'Choose workspace', exact:true});
-  const firstWorkspace = await blankWorkspace.inputValue();
+  const blankWorkspace = page.getByRole('button', {name:/^Choose workspace · /});
+  const firstWorkspace = await blankWorkspace.getAttribute('value');
   const input=page.locator('textarea[name="prompt"]');
   await input.fill('Unsent workspace note');
   const secondDirectory = join(service.workspace, 'second-workspace');
   await mkdir(secondDirectory);
-  await blankWorkspace.focus();
-  await blankWorkspace.press('End');
+  await blankWorkspace.click();
+  await page.locator('.rsi-workspace-menu').getByRole('button', {name:'Add workspace'}).click();
   await picker.locator('input[name="directory"]').fill(secondDirectory);
   await picker.locator('button[type="submit"]').click();
   await picker.waitFor({state:'detached'});
-  assert.notEqual(await blankWorkspace.inputValue(), firstWorkspace);
+  assert.notEqual(await blankWorkspace.getAttribute('value'), firstWorkspace);
   assert.equal(await input.inputValue(), '');
-  await blankWorkspace.selectOption(firstWorkspace);
+  await selectBlankWorkspace(page, firstWorkspace);
   assert.equal(await input.inputValue(), 'Unsent workspace note');
   await page.screenshot({path:join(report,'live-blank-workspace.png')});
   await input.fill('');

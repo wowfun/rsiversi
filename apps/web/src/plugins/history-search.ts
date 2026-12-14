@@ -1,7 +1,7 @@
 import { t } from "../kernel/i18n.ts";
 import type { ConversationLabel, SessionSummaryItem, WorkbenchController } from "../models/session-store.ts";
 import { createUserText } from "../features/secret-mask/user-message.ts";
-import { conversationTitle, readNavigationEntries } from "../models/navigation.ts";
+import { conversationTitle, matchesTitle, readNavigationEntries } from "../models/navigation.ts";
 import { icon } from "../primitives/icon.ts";
 
 interface Coverage {
@@ -23,16 +23,6 @@ interface Matches {
   next: object | null;
 }
 
-function matchesTitle(title: string, query: string): boolean {
-  let pos = 0;
-  for (const character of query) {
-    pos = title.indexOf(character, pos);
-    if (pos < 0) return false;
-    pos += character.length;
-  }
-  return true;
-}
-
 export function createHistorySearch(doc: Document, controller: WorkbenchController, close: (selected: boolean) => void) {
   const element = doc.createElement("search");
   element.className = "rsi-history-search";
@@ -47,7 +37,7 @@ export function createHistorySearch(doc: Document, controller: WorkbenchControll
   }
   const form = doc.createElement("form");
   const field = doc.createElement("div");
-  field.className = "rsi-history-field";
+  field.className = "rsi-search-field";
   const input = doc.createElement("input");
   input.type = "text";
   input.setAttribute("role", "searchbox");

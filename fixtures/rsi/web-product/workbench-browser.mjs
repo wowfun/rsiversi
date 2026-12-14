@@ -391,6 +391,13 @@ export async function rsiStream(page, protocol, domain, operation, version, payl
   );
 }
 
+export async function selectBlankWorkspace(page, id) {
+  const button = page.locator('[data-action="select-blank-workspace"]');
+  await button.click();
+  await page.locator(`.rsi-workspace-menu button[value="${id}"]`).click();
+  assert.equal(await button.getAttribute('value'), id);
+}
+
 export async function registerWorkspace(page, cwd) {
   const initialKey = createHash('sha256').update(cwd, 'utf8').digest('hex');
   let resp = await rsiApi(page, protocols.workspace, 'workspace', 'register', 6, 'mutation', {

@@ -5,7 +5,7 @@ import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { startService, boundedRun } from '../web-product/service.mjs';
 import { readLanguageResult } from './read-result.mjs';
-import { chooseConversationAction, connectWithDeviceReceipt, registerWorkspace, launchBrowserOptions, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { chooseConversationAction, connectWithDeviceReceipt, registerWorkspace, selectBlankWorkspace, launchBrowserOptions, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
 const { chromium, firefox } = require('playwright');
@@ -50,7 +50,7 @@ for (const [name, engine] of engines) {
     const workspace = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    await page.locator('[data-action="select-blank-workspace"]').selectOption(workspace.id);
+    await selectBlankWorkspace(page, workspace.id);
     await page.locator('.rsi-new-session').click();
     await page.locator('.rsi-session-item.is-active[data-session-id]').waitFor();
     await chooseConversationAction(page, '[data-action="service-extensions"]');

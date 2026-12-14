@@ -1,3 +1,4 @@
+import { icon } from "../primitives/icon.ts";
 import { t } from "../kernel/i18n.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
 import type { AgentPresetRow } from "../models/setup-store.ts";
@@ -7,8 +8,10 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   button.type = "button";
   button.className = "rsi-btn-ghost rsi-preset-trigger";
   button.dataset.action = "choose-agent-preset";
+  const title = doc.createElement("span");
+  button.append(icon(doc,"presets"), title, icon(doc,"chevron-down"));
   const menu = doc.createElement("div");
-  menu.className = "rsi-model-menu rsi-preset-menu";
+  menu.className = "rsi-preset-menu";
   menu.popover = "auto";
   menu.setAttribute("role", "group");
   button.popoverTargetElement = menu;
@@ -18,8 +21,8 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     if (menu.matches(":popover-open")) menu.hidePopover();
     const state = controller.store.getSnapshot();
     button.hidden = Boolean(state.activeSessionId) || (!state.draft.preset && !controller.setup.store.getSnapshot().allowed);
-    button.textContent = state.draft.preset?.name ?? state.draft.preset?.id ?? t("preset.default");
-    button.setAttribute("aria-label", t("preset.choose") + " · " + button.textContent);
+    title.textContent = state.draft.preset?.name ?? state.draft.preset?.id ?? t("preset.default");
+    button.setAttribute("aria-label", t("preset.choose") + " · " + title.textContent);
     menu.setAttribute("aria-label", t("preset.choose"));
   }
 

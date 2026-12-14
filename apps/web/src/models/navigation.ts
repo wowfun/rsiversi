@@ -1,6 +1,6 @@
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
-import type { WorkspaceLocation } from "./session-store.ts";
+import type { WorkspaceItem, WorkspaceLocation } from "./session-store.ts";
 
 interface Entry {
   session: string;
@@ -89,4 +89,75 @@ export async function readConversations(
   entries.push(...page.entries);
   const revision = pins.metadata_revision === page.metadata_revision ? page.metadata_revision : null;
   return {entries, next:page.next, metadata_revision:revision, can_archive:page.can_archive};
+}
+
+export function matchesTitle(title: string, query: string): boolean {
+  let pos = 0;
+  for (const character of query) {
+    pos = title.indexOf(character, pos);
+    if (pos < 0) return false;
+    pos += character.length;
+  }
+  return true;
+}
+
+function displayWorkspaceName(ws: WorkspaceItem, defaultName: string): string {
+  if (
+    ws.location.kind !== "ssh" &&
+    ws.name === "default-workspace" &&
+    /[/\\]RSIversi[/\\]default-workspace$/i.test(ws.path)
+  ) {
+    return defaultName;
+  }
+  return ws.name;
+}
+
+export interface WorkspaceLabel {
+  title: string;
+  detail: string;
+  name: string;
+  path: string;
+}
+
+export function workspaceLabels(workspaces: WorkspaceItem[], defaultName = t("workspace.default")) {
+  const labels = new Map<string, WorkspaceLabel>();
+  type Group = WorkspaceItem | WorkspaceItem[];
+  const groups = new Map<string, Group>();
+  const pending: {peers:WorkspaceItem[]; matched:number}[] = [];
+  function group(by: Map<string, Group>, key: string, item: WorkspaceItem, matched: number) {
+    const previous = by.get(key);
+    if (!previous) by.set(key, item);
+    else if (Array.isArray(previous)) previous.push(item);
+    else {
+      const peers = [previous, item];
+      by.set(key, peers);
+      pending.push({peers, matched});
+    }
+  }
+  for (const item of workspaces) {
+    const title = displayWorkspaceName(item, defaultName);
+    const host = item.location.kind === "ssh" ? item.location.target : "";
+    labels.set(item.id, {
+      title, detail:host, name:host ? title + " · " + host : title,
+      path:host ? host + ":" + item.path : item.path,
+    });
+    if (workspaces.length > 1) group(groups, host + "\0" + title, item, 0);
+  }
+
+  // Only tied rows advance. Compare one more component, keeping its separator.
+  while (pending.length) {
+    const {peers, matched} = pending.pop()!;
+    const components = new Map<string, Group>();
+    for (const item of peers) {
+      const end = item.path.length - matched;
+      let start = Math.max(0, end - 1);
+      while (start && item.path[start - 1] !== "/" && item.path[start - 1] !== "\\") start--;
+      if (start) group(components, item.path.slice(start, end), item, item.path.length - start);
+      const row = labels.get(item.id)!;
+      const suffix = item.path.slice(start);
+      row.detail = item.location.kind === "ssh" ? item.location.target + " · " + suffix : suffix;
+      row.name = row.title + " · " + row.detail;
+    }
+  }
+  return labels;
 }

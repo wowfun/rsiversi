@@ -1568,45 +1568,34 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   margin: 0;
   color: var(--rsi-text-muted);
 }
-.rsi-workspace-chip {
+.rsi-blank-choices {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.rsi-blank-choices > button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 100%;
-}
-.rsi-workspace-chip .rsi-icon { width: 16px; height: 16px; }
-.rsi-blank-choices { display: flex; align-items: center; justify-content: center; gap: 4px; flex-wrap: wrap; }
-.rsi-blank-choices .rsi-preset-trigger {
-  anchor-name: --agent-preset;
   min-height: 28px;
-  max-width: 100%;
+  min-width: 0;
   padding: 2px 8px;
-  color: var(--rsi-text-muted);
   font-size: 13px;
   font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.rsi-preset-trigger::after { content: "⌄"; margin-inline-start: 6px; }
+.rsi-workspace-chip { anchor-name: --workspace-chip; }
+.rsi-preset-trigger { anchor-name: --agent-preset; }
+.rsi-blank-choices > button .rsi-icon, .rsi-workspace-menu .rsi-icon { flex: none; width: 16px; height: 16px; }
+.rsi-blank-choices > button .rsi-icon:last-child { width: 12px; color: var(--rsi-text-muted); }
+.rsi-blank-choices > button span, .rsi-workspace-menu :is(span,small) {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .rsi-preset-menu:popover-open { display: grid; gap: 2px; max-height: 50dvh; overflow-y: auto; }
 .rsi-preset-menu button { text-align: start; overflow-wrap: anywhere; }
 .rsi-preset-menu [aria-pressed="true"] { background: var(--rsi-surface-muted); }
-.rsi-workspace-chip select {
-  field-sizing: content;
-  max-width: calc(100% - 20px);
-  min-height: 28px;
-  font: inherit;
-  font-size: 0.875rem;
-  cursor: pointer;
-  color: inherit;
-  background: var(--rsi-bg);
-  border: 0;
-}
-@media (pointer: coarse) {
-  .rsi-workspace-chip select { min-height: 32px; font-size: 16px; }
-}
-
 .rsi-conversation-body {
   position: relative;
   flex: 1 1 auto;
@@ -2069,7 +2058,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-composer-input:focus-visible { outline: none; }
 
 .rsi-model-trigger { anchor-name: --model-trigger; max-width: 24ch; }
-.rsi-model-menu {
+:is(.rsi-model-menu, .rsi-preset-menu, .rsi-workspace-menu) {
   position: fixed;
   inset: auto auto 20vh max(12px, calc(50vw - 160px));
   margin: 0;
@@ -2084,14 +2073,57 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   box-shadow: 0 8px 24px #0002;
 }
 @supports (position-area: top) {
-  .rsi-model-menu {
+  :is(.rsi-model-menu, .rsi-preset-menu, .rsi-workspace-menu) {
     inset: auto;
     position-anchor: --model-trigger;
     position-area: top span-right;
     position-try-fallbacks: flip-inline, flip-block;
     margin-bottom: 4px;
   }
-  .rsi-preset-menu { position-anchor: --agent-preset; position-area: bottom span-right; margin: 4px 0; }
+  .rsi-preset-menu, .rsi-workspace-menu { position-area: bottom span-right; margin: 4px 0; }
+  .rsi-preset-menu { position-anchor: --agent-preset; }
+  .rsi-workspace-menu { position-anchor: --workspace-chip; }
+}
+.rsi-workspace-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  width: min(320px, 100vw - 36px);
+  max-height: min(360px, 65dvh);
+}
+.rsi-workspace-choices {
+  max-height: 216px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.rsi-workspace-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-weight: 400;
+}
+.rsi-workspace-menu button[aria-pressed="true"] { background: var(--rsi-surface-muted); }
+.rsi-workspace-menu button:hover { background: var(--rsi-hover-bg); }
+.rsi-workspace-menu button:focus-visible { outline-offset: -2px; }
+.rsi-workspace-menu small { flex: none; max-width: 66%; color: var(--rsi-text-muted); }
+.rsi-workspace-menu .rsi-search-field {
+  min-height: 36px;
+  flex: none;
+  padding-inline-end: 10px;
+}
+.rsi-workspace-choices button .rsi-icon:last-child { margin-inline-start: auto; }
+.rsi-workspace-menu > button { flex: none; border-top: 1px solid var(--rsi-border); border-radius: 0 0 8px 8px; }
+.rsi-workspace-menu [role="status"] { color: var(--rsi-text-muted); padding: 10px; }
+@media (pointer: coarse) {
+  .rsi-blank-choices > button, .rsi-workspace-menu :is(.rsi-search-field,button) { min-height: 44px; font-size: 16px; }
+  .rsi-workspace-choices { max-height: 264px; }
 }
 .rsi-model-menu label { display: grid; gap: 2px; }
 .rsi-model-menu label + label { margin-top: 8px; }
@@ -3922,7 +3954,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   margin: 0 3px 4px;
   font-size: 13px;
 }
-.rsi-history-field {
+.rsi-search-field {
   grid-column: 1 / -1;
   display: flex;
   align-items: center;
@@ -3933,8 +3965,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   border-radius: 12px;
   color: var(--rsi-text-muted);
 }
-.rsi-history-field:focus-within { border-color: var(--rsi-accent); }
-.rsi-history-field input {
+.rsi-search-field:focus-within { border-color: var(--rsi-accent); }
+.rsi-search-field input {
   background: transparent;
   color: var(--rsi-text);
   border: 0;
@@ -3943,9 +3975,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   flex: 1;
   min-width: 0;
 }
-.rsi-history-field input:focus { outline: none; }
-.rsi-history-field .rsi-icon { width: 16px; height: 16px; flex: none; }
-.rsi-history-field button { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; }
+.rsi-search-field input:focus { outline: none; }
+.rsi-search-field .rsi-icon { width: 16px; height: 16px; flex: none; }
+.rsi-search-field button { width: 32px; height: 32px; display: grid; place-items: center; padding: 0; }
 .rsi-history-search label { display: flex; align-items: center; gap: 4px; min-height: 32px; cursor: pointer; }
 .rsi-history-search button[type="submit"] { color: var(--rsi-accent); font-size: inherit; min-height: 32px; padding: 4px 6px; }
 .rsi-history-search button[type="submit"]:disabled { color: var(--rsi-text-muted); }

@@ -35,6 +35,6 @@ export async function openIdleWorkbench(page, url, native, firstVisit) {
     ? page.locator('[data-action="select-blank-workspace"]')
     : page.locator('[class*="_composerHero"] button').filter({hasText:/^(Default workspace|默认工作区)$/});
   await workspace.waitFor({state:'visible'});
-  const label = await (native ? workspace.locator('option:checked') : workspace).innerText();
+  const label = await workspace.innerText();
   return {composer, workspace:label.trim()};
 }

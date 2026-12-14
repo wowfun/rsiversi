@@ -45,6 +45,7 @@ import {
 } from "../src/features/composer/model-selection.ts";
 import { createPermissionPresets } from "../src/features/composer/permission-presets.ts";
 import { renderSafeMarkdown, sanitizeImageSrc, streamMarkdown } from "../src/plugins/markdown.ts";
+import { workspaceLabels } from "../src/models/navigation.ts";
 import { createWorkspaceBrowser } from "../src/plugins/workspace-browser.ts";
 import {
   WorkbenchController,
@@ -1887,4 +1888,24 @@ test("session telemetry reads the host's model usage, descendant activity and re
   assert.deepEqual(await controller.readMcpSummary(signal), {total:2, ready:1, tools:1});
   assert.equal(calls.length, 2);
   assert.ok(calls.every(path => !path.includes("/metrics/")));
+});
+
+test("workspace labels distinguish peers before filtering and preserve roots, hosts and separators", () => {
+  const local = (path, name = "Docs") => ({id:path,path,name,location:{kind:"local"}});
+  const list = [
+    local("/projects/one/guides/docs"), local("/projects/two/guides/docs"), local("/"),
+    local("D:\\site\\docs"), local("E:\\site\\docs"), local("Z:\\"),
+    local("/other", "Notes"),
+    {...local("/projects/one/guides/docs"), id:"remote", location:{kind:"ssh",target:"builder"}},
+  ];
+  const labels = workspaceLabels(list);
+  assert.deepEqual([...labels.values()].map(row => row.name), [
+    "Docs · one/guides/docs", "Docs · two/guides/docs", "Docs · /",
+    "Docs · D:\\site\\docs", "Docs · E:\\site\\docs", "Docs · Z:\\", "Notes", "Docs · builder",
+  ]);
+  assert.equal(labels.get("remote").path, "builder:/projects/one/guides/docs");
+  assert.equal(workspaceLabels([list[0]]).get(list[0].id).name, "Docs");
+  const tail = "/x".repeat(8000);
+  const deep = workspaceLabels([local("/one" + tail), local("/two" + tail)]);
+  assert.equal(deep.get("/two" + tail).detail, "two" + tail);
 });

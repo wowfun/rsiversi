@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium, firefox} from 'playwright';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
-import {attachSession, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions, protocols, registerWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
+import {attachSession, connectWithDeviceReceipt, createWorkspaceSession, isSessionSettled, launchBrowserOptions, protocols, registerWorkspace, selectBlankWorkspace, rsiApi, submitSessionPrompt, waitForWorkbench} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 assert(report, 'Set RSI_WEB_REPORT to the output directory');
@@ -34,8 +34,7 @@ try {
     const ws = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    const workspace = page.locator('[data-action="select-blank-workspace"]');
-    await workspace.selectOption(ws.id);
+    await selectBlankWorkspace(page, ws.id);
     const picker = page.locator('[data-action="choose-agent-preset"]');
     await picker.click({timeout:5000});
     const row = page.locator('button[data-preset="notes"]');

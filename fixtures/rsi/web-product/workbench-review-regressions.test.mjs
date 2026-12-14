@@ -8,7 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { localPreviewDocument, writeOwnedWorkbenchToDirectory } from '../../../apps/web/scripts/build-workbench.mjs';
-import { chooseConversationAction, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
+import { chooseConversationAction, selectBlankWorkspace, colorContrast, launchBrowserOptions } from './workbench-browser.mjs';
 import { checkServiceExtensions } from './service-extensions-browser.mjs';
 import { checkTurnOutline } from './turn-outline-browser.mjs';
 import { checkActionCards } from './action-cards-browser.mjs';
@@ -1091,9 +1091,19 @@ window.__E2E__ = {
       await checkAnswerActions(touchPage, locale, true);
       await checkPlugins(touchPage, locale, true);
       await touchPage.evaluate(() => window.__E2E__.controller.selectWorkspace(window.__E2E__.wsA, 'blank'));
-      const workspace = touchPage.getByRole('combobox', {name:locale === 'en' ? 'Choose workspace' : '选择工作区'});
-      assert((await workspace.boundingBox()).height >= 32);
+      const workspace = touchPage.getByRole('button', {name:locale === 'en' ? /^Choose workspace · / : /^选择工作区 · /});
+      assert((await workspace.boundingBox()).height >= 44);
       assert.equal(await workspace.evaluate(el => getComputedStyle(el).fontSize), '16px');
+      await workspace.tap();
+      const touchMenu = touchPage.locator('.rsi-workspace-menu');
+      const touchSearch = touchMenu.getByRole('searchbox');
+      await touchSearch.waitFor();
+      assert(!await touchSearch.evaluate(el => el === document.activeElement));
+      const touchTarget = touchMenu.getByRole('button', {name:'Repo A', exact:true});
+      assert((await touchTarget.boundingBox()).height >= 44);
+      if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'workspace-touch-'+locale+'.png')});
+      await touchTarget.tap();
+      await touchMenu.waitFor({state:'hidden'});
       const editor = touchPage.locator('.rsi-composer-input');
       const initialHeight = (await editor.boundingBox()).height;
       await editor.fill(Array(6).fill('行 Draft').join('\n'));
@@ -3318,8 +3328,54 @@ window.__E2E__ = {
       controller.selectWorkspace(wsA, 'blank');
       return { wsA, wsB, beforeCreates: rpcLog.filter(r => r.path.includes('/session/create/')).length };
     });
-    const blankWorkspace = page.getByRole('combobox', {name: locale === 'en' ? 'Choose workspace' : '选择工作区', exact:true});
+    const blankWorkspace = page.getByRole('button', {name: locale === 'en' ? /^Choose workspace · / : /^选择工作区 · /});
     await blankWorkspace.waitFor({timeout:3000});
+    const switcher = page.locator('.rsi-workspace-menu');
+    assert.equal(await switcher.locator('button').count(), 0);
+    const originals = await page.evaluate(() => {
+      const {store} = window.__E2E__.controller;
+      const original = store.getSnapshot().workspaces;
+      store.setState(state => ({...state,workspaces:[
+        ...original,
+        ...['one','two'].map((dir,i) => ({name:'Docs', id:String(3+i).repeat(64),
+          location:{kind:'local'},path:'/projects/'+dir+'/guides/docs'})),
+        {name:'Docs',id:'5'.repeat(64),location:{kind:'ssh',target:'build-host'},path:'/projects/one/guides/docs'},
+      ]}));
+      return original;
+    });
+    for (const name of ['Docs · one/guides/docs', 'Docs · two/guides/docs', 'Docs · build-host']) {
+      const heading = page.getByRole('group',{name,exact:true});
+      await heading.getByRole('button',{name,exact:true}).waitFor({timeout:3000});
+    }
+    await blankWorkspace.press('Enter');
+    const findWorkspace = switcher.getByRole('searchbox');
+    await findWorkspace.waitFor();
+    assert(await findWorkspace.evaluate(el => el === document.activeElement));
+    assert.equal(await switcher.getByText('one/guides/docs',{exact:true}).count(),1);
+    assert.equal(await switcher.getByText('two/guides/docs',{exact:true}).count(),1);
+    assert.equal(await switcher.getByText('build-host',{exact:true}).count(),1);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'workspace-choices-'+locale+'.png')});
+    await findWorkspace.fill('/TWO/');
+    assert.equal(await switcher.getByRole('button',{name:/Docs/}).count(),1);
+    assert(await switcher.getByText('two/guides/docs',{exact:true}).isVisible());
+    await findWorkspace.fill('build-h');
+    assert.equal(await switcher.getByRole('button',{name:/Docs/}).count(),1);
+    await findWorkspace.fill('missing');
+    assert(await switcher.getByRole('status').isVisible());
+    assert(await switcher.getByRole('button',{name:locale==='en'?'Add workspace':'添加工作区'}).isVisible());
+    await findWorkspace.press('Escape');
+    await switcher.waitFor({state:'hidden'});
+    assert(await blankWorkspace.evaluate(el => el === document.activeElement));
+    assert.equal(await switcher.locator('button').count(),0);
+    await blankWorkspace.click();
+    await findWorkspace.fill('two/guides');
+    await findWorkspace.press('Enter');
+    assert.equal(await blankWorkspace.textContent(),'Docs · two/guides/docs');
+    await page.evaluate(workspaces => {
+      const {controller,wsA} = window.__E2E__;
+      controller.selectWorkspace(wsA,'blank');
+      controller.store.setState(s => ({...s,workspaces}));
+    },originals);
     const preset = page.locator('[data-action="choose-agent-preset"]');
     const presetReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/agent-presets/list/')).length);
     assert.equal(await presetReads(), 0);
@@ -3333,12 +3389,16 @@ window.__E2E__ = {
     assert.equal(await preset.textContent(), 'Notebook');
     assert(await preset.evaluate(el => el === document.activeElement));
     await prompt.fill('Draft in workspace A');
-    await blankWorkspace.selectOption(wsB);
+    await blankWorkspace.click();
+    await findWorkspace.fill('rpB');
+    await findWorkspace.press('Enter');
+    assert.equal(await blankWorkspace.getAttribute('value'), wsB);
+    assert(await blankWorkspace.evaluate(el => el === document.activeElement));
     assert.equal(await preset.textContent(), locale === 'en' ? 'Default preset' : '默认预设');
     assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().activeSessionId), null);
     assert.equal(await prompt.inputValue(), '');
     await prompt.fill('Draft in workspace B');
-    await blankWorkspace.selectOption(wsA);
+    await selectBlankWorkspace(page, wsA);
     assert.equal(await preset.textContent(), 'Notebook');
     await preset.click();
     await notesPreset.waitFor();
@@ -3347,15 +3407,17 @@ window.__E2E__ = {
     assert(await preset.evaluate(el => el === document.activeElement));
     assert.equal(await presetReads(), 2);
     assert.equal(await prompt.inputValue(), 'Draft in workspace A');
-    await blankWorkspace.selectOption(wsB);
+    await selectBlankWorkspace(page, wsB);
     assert.equal(await prompt.inputValue(), 'Draft in workspace B');
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(r => r.path.includes('/session/create/')).length), beforeCreates);
-    await blankWorkspace.focus();
-    await blankWorkspace.press('End');
+    await blankWorkspace.press('Enter');
+    await page.locator('.rsi-workspace-menu').getByRole('searchbox').press('ArrowDown');
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
     await picker.waitFor();
     await page.keyboard.press('Escape');
     await picker.waitFor({state:'detached'});
-    assert.equal(await blankWorkspace.inputValue(), wsB);
+    assert.equal(await blankWorkspace.getAttribute('value'), wsB);
     assert.equal(await blankWorkspace.evaluate(el => el === document.activeElement), true);
 
     await page.evaluate(() => window.__E2E__.controller.startNewSession(window.__E2E__.wsA));

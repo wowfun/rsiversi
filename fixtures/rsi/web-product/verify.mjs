@@ -13,6 +13,7 @@ import {
   verifySignOut,
   launchBrowserOptions,
   registerWorkspace,
+  selectBlankWorkspace,
   waitForWorkbench,
 } from './workbench-browser.mjs';
 import { browserNames, recordTaskFailure } from './task-checks.mjs';
@@ -79,7 +80,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const ws = await registerWorkspace(page, service.workspace);
     await page.reload();
     await waitForWorkbench(page);
-    await page.getByRole('combobox', {name:'Choose workspace', exact:true}).selectOption(ws.id);
+    await selectBlankWorkspace(page, ws.id);
 
     // Responsive geometry + <900px drawer open/close + Settings modal focus trap!
     await page.setViewportSize({ width: 390, height: 844 });
@@ -113,7 +114,7 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
 
     // Create a session through the mounted UI, exercise streaming file upload + sandbox modes + composer submit!
     await page.locator('button[data-action="new-session"]').click();
-    await page.getByRole('combobox', {name:'Choose workspace', exact:true}).waitFor();
+    await page.locator('[data-action="select-blank-workspace"]').waitFor();
 
     const access = page.locator('[data-action=permission-options]');
     await access.waitFor();

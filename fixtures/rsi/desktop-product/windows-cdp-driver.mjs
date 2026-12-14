@@ -68,7 +68,7 @@ async function checkActionCard(page, reopened) {
   }
 }
 async function seedWorkspace(page, corpus, stop) {
-  const workspace = page.locator('[data-action="select-blank-workspace"] option:checked');
+  const workspace = page.locator('[data-action="select-blank-workspace"]');
   await page.locator('textarea[name="prompt"]').waitFor();
   await page.waitForFunction(() => !!document.querySelector('[data-action="select-blank-workspace"]')?.value);
   // Keep the one test workspace used by the paired reference. Its files live
@@ -129,7 +129,7 @@ async function measureMemory(page) {
     await heldPreview(page,corpus,stop);
   } else {
     await page.waitForFunction(() => !!document.querySelector('[data-action="select-blank-workspace"]')?.value);
-    label = (await page.locator('[data-action="select-blank-workspace"] option:checked').textContent()).trim();
+    label = (await page.locator('[data-action="select-blank-workspace"]').textContent()).trim();
   }
   const sampler = fileURLToPath(new URL('../process_memory.py', import.meta.url));
   const samples = JSON.parse(execFileSync(opts.python,

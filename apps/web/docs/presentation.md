@@ -628,9 +628,20 @@ or Back button, focus moves to the displayed path. A failed read keeps that
 path available for manual entry. On narrow screens or touch devices, fields
 and buttons have a minimum height of 44 pixels.
 Registration selects the returned workspace.
-The blank conversation offers a workspace selector beside the composer.
+The blank conversation aligns the workspace and preset choices with the
+start of the composer. The workspace button identifies the current selection.
+Opening it lists registered workspaces and keeps Add workspace outside the
+scrolling results. The workspace button, its choices, sidebar headings and
+empty session identify SSH targets and show distinguishing path suffixes
+for workspaces with the same display name on the same host.
+With multiple workspaces, search matches
+ordered title characters or a path substring, including the SSH target.
+Filtering keeps the original disambiguation. Arrow keys move between results.
+Enter chooses a result. Escape dismisses the list and returns focus to the
+trigger. Opening by touch keeps the software keyboard closed until the user
+focuses search. Options exist only while the list is open.
 Selecting a registered workspace opens its unsent draft, even when it has
-recent sessions. The selector can also open the directory picker. With no
+recent sessions. Add workspace opens the directory picker. With no
 registered workspace, choosing one or sending a draft opens the picker and
 keeps the text in the composer for review after registration.
 A startup workspace listing shares the first draft with the workspace that
