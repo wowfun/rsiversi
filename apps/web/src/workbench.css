@@ -321,11 +321,12 @@ pre,
   overflow: hidden;
 }
 
+.rsi-workbench:has(> .rsi-window-bar) { --rsi-window-bar-height: 40px; }
 .rsi-window-bar {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: 0 0 40px;
+  flex: 0 0 var(--rsi-window-bar-height);
   padding-inline: 10px;
   background: var(--rsi-sidebar);
   user-select: none;
@@ -337,6 +338,22 @@ pre,
   font-size: 13px;
   min-height: 28px;
   color: var(--rsi-text-muted);
+}
+.rsi-window-bar .rsi-new-session {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--rsi-text-muted);
+}
+.rsi-window-bar .rsi-new-session:hover { background: var(--rsi-hover-bg); }
+.rsi-window-bar .rsi-new-session span { display: none; }
+.rsi-window-bar .rsi-new-session .rsi-icon {
+  box-sizing: border-box;
+  padding: 1px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
 }
 .rsi-window-bar [data-action="toggle-navigation"] .rsi-icon { width: 16px; height: 16px; }
 .rsi-window-bar [aria-expanded="true"][role="menuitem"] { background: var(--rsi-hover-bg); }
@@ -366,7 +383,7 @@ pre,
   background: var(--rsi-bg);
   border-radius: 16px 16px 0 0;
 }
-.rsi-window-bar ~ .rsi-drawer-scrim { top: 40px; }
+.rsi-window-bar ~ .rsi-drawer-scrim { top: var(--rsi-window-bar-height); }
 .rsi-workbench-panes {
   display: flex;
   flex: 1;
@@ -2837,8 +2854,9 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   --rsi-settings-selected: light-dark(#ebeef2, #43454a);
   --rsi-scrollbar-thumb: var(--rsi-scrollbar-bg-l2);
   --rsi-scrollbar-thumb-hover: var(--rsi-scrollbar-hover-l2);
+  --rsi-settings-inset: max(24px, calc(var(--rsi-window-bar-height, 0px) + 20px));
   width: min(824px, calc(100% - 48px));
-  height: min(800px, calc(100dvh - 48px));
+  height: min(800px, calc(100dvh - 2 * var(--rsi-settings-inset)));
   max-width: none;
   max-height: none;
   margin: auto;
@@ -3106,7 +3124,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-modal[open] {
     grid-template: "title header" auto "tabs tabs" auto "panel panel" minmax(0, 1fr) / minmax(0, 1fr) auto;
     width: 100%;
-    height: 100dvh;
+    top: var(--rsi-window-bar-height, 0px);
+    height: calc(100dvh - var(--rsi-window-bar-height, 0px));
     border-radius: 0;
   }
   .rsi-modal > h2 { padding: 22px 0 0 16px; }
@@ -3676,6 +3695,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-shortcuts:focus { outline: none; }
 .rsi-shortcuts[open] { display: flex; flex-direction: column; }
+.rsi-modal::backdrop { top: var(--rsi-window-bar-height, 0px); }
 .rsi-modal::backdrop, .rsi-preset-document::backdrop, .rsi-shortcuts::backdrop, .rsi-drawer-scrim { background: light-dark(rgb(0 0 0 / 24%), #00000080); }
 .rsi-shortcuts header {
   position: relative;

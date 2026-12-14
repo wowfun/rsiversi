@@ -1249,18 +1249,19 @@ export function mountWorkbenchApp(
     panels.unmountActions();
     leftAside.replaceChildren();
     renderDrawerScrim();
+    const newSession = t("nav.newSession");
+    newSessionLabel.textContent = newSession;
+    newBtn.title = newSession;
+    newBtn.setAttribute("aria-label", newSession);
+
     if (leftAside.hidden) {
+      if (!newBtn.parentElement) windowsMenu?.navigation.after(newBtn);
       showFooterSlots(undefined);
       settingsSlot.show(false);
       sidebarMark.show(false);
       sidebarName.show(false);
       return;
     }
-
-    const newSession = t("nav.newSession");
-    newSessionLabel.textContent = newSession;
-    newBtn.title = newSession;
-    newBtn.setAttribute("aria-label", newSession);
 
     settingsBtn.title = t("nav.settings");
     settingsBtn.setAttribute("aria-label", settingsBtn.title);

@@ -968,7 +968,12 @@ in an expandable result. Expanding a result preserves the current scroll
 position and unrelated transcript updates preserve its open state.
 
 Windows Desktop places a 40-pixel application menu row above the workbench.
-Its sidebar toggle remains in place when navigation opens or closes.
+Its sidebar toggle stays in place when navigation opens or closes. When the
+sidebar closes, its New Session button moves beside the toggle, ahead of the
+menu headings. A viewport change that keeps the button in the row preserves
+its keyboard focus. Settings keeps this row visible but inert. Wide panels leave
+20 pixels of clearance beyond the row and the same total inset below. On
+narrow windows Settings uses the full space below the row.
 Application offers New Session, Settings, Keyboard Shortcuts and Quit.
 Edit preserves the active text selection on pointer activation or when focus
 moves from an editor into the bar by keyboard. It opens the system editing menu.

@@ -6111,11 +6111,29 @@ async function checkWindowsMenus(context, origin, locale) {
     await application.waitFor({timeout:3000});
     const toggle = page.locator('[data-action=toggle-navigation]:visible');
     assert.equal(await toggle.count(),1);
+    const start = page.locator('.rsi-window-bar [data-action=new-session]');
+    assert.equal(await start.count(),1);
+    const newButton = await start.elementHandle();
+    assert.equal(await start.getAttribute('aria-label'),en?'New Session':'新会话');
+    await toggle.focus();
+    await page.keyboard.press('Tab');
+    assert(await newButton.evaluate(el => document.activeElement === el));
+    await page.setViewportSize({width:900,height:844});
+    await page.waitForFunction(() => !window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    assert(await newButton.evaluate(el => document.activeElement === el));
+    await page.setViewportSize({width:390,height:844});
+    await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
+    await page.keyboard.press('Tab');
+    assert(await application.evaluate(el => document.activeElement === el));
     await toggle.click();
     assert.equal(await toggle.count(),1);
+    assert.equal(await start.count(),0);
+    assert(await newButton.evaluate(el => el.closest('.rsi-pane-left') && el.clientWidth > 0));
     assert.equal(await toggle.getAttribute('aria-expanded'),'true');
     await toggle.click();
     assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    assert(await newButton.evaluate(el => el.closest('.rsi-window-bar') && el.clientWidth >= 28));
+    assert.equal(await page.locator('[data-action=new-session]').count(),1);
     await application.press('ArrowRight');
     assert(await edit.evaluate(el => el === document.activeElement));
     await edit.press('ArrowLeft');
@@ -6153,7 +6171,18 @@ async function checkWindowsMenus(context, origin, locale) {
     await page.setViewportSize({width:1440,height:900});
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'application-menu-'+locale+'.png')});
     await menu.getByRole('menuitem',{name:en?'Settings':'设置',exact:true}).click();
-    await page.locator('.rsi-modal[open]').waitFor({timeout:3000});
+    const settings = page.locator('.rsi-modal[open]');
+    await settings.waitFor({timeout:3000});
+    const box = await settings.boundingBox();
+    assert.deepEqual([box.y,box.height],[60,780]);
+    assert.equal(await settings.evaluate(el=> getComputedStyle(el,'::backdrop').top),'40px');
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'windows-settings-'+locale+'.png')});
+    await page.setViewportSize({width:390,height:844});
+    const narrow = await settings.boundingBox();
+    assert.deepEqual([narrow.y,narrow.height],[40,804]);
+    await page.keyboard.press('Tab');
+    assert(await settings.evaluate(el => el.contains(document.activeElement)));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'windows-narrow-'+locale+'.png')});
     await page.keyboard.press('Escape');
     await page.locator('.rsi-modal[open]').waitFor({state:'hidden'});
     assert(await application.evaluate(el => el === document.activeElement));
@@ -6166,6 +6195,8 @@ async function checkWindowsMenus(context, origin, locale) {
     await menu.getByRole('menuitem',{name:en?'Quit':'退出',exact:true}).click();
     assert.deepEqual(await page.evaluate(() => window.__WindowsMenuTest.operation),{kind:'request_close'});
     assert.equal(await input.inputValue(),'abc def');
+    await start.press('Enter');
+    await page.waitForFunction(() => window.__E2E__.rpcLog.some(call => call.path.includes('/session/create/')),null,{timeout:3000});
   } finally {
     await page.close();
   }
