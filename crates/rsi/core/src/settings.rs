@@ -202,14 +202,14 @@ fn metadata() -> rsi_settings_protocol::SettingsMetadata {
 fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Configuration {
-        settings_id: String,
-        system_prompt: String,
+    struct Configuration<'a> {
+        settings_id: &'a str,
+        system_prompt: &'a str,
         #[serde(default)]
         default_model: Option<rsi_ai_protocol::ModelRef>,
         default_reasoning_effort: Option<rsi_ai_protocol::ReasoningEffortId>,
-        #[serde(default)]
-        pricing: rsi_agent_session_protocol::PriceTable,
+        #[serde(default, rename = "pricing")]
+        _pricing: rsi_agent_session_protocol::PriceTable,
         #[serde(default, rename = "output_budgets")]
         _output_budgets: rsi_agent_session_protocol::OutputBudgetTable,
         #[serde(rename = "sandbox")]
@@ -218,7 +218,7 @@ fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
         #[serde(rename = "require_approval")]
         _require_approval: bool,
     }
-    let config: Configuration = serde::Deserialize::deserialize(value)
+    let config: Configuration<'_> = serde::Deserialize::deserialize(value)
         .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
     if let Some(permission) = config.permission_default {
         permission
@@ -229,10 +229,6 @@ fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
             "permission_default requires a resolved preset".into(),
         ));
     }
-    config
-        .pricing
-        .validate()
-        .map_err(|error| SettingsError::InvalidInput(error.to_string()))?;
     if value.get("default_model").is_some() && config.default_model.is_none() {
         return Err(SettingsError::InvalidInput(
             "default_model must be absent or an exact deployment/model object".into(),
@@ -243,7 +239,7 @@ fn validate_settings(value: &Value) -> rsi_settings_protocol::Result<()> {
             "default effort requires a default model".into(),
         ));
     }
-    FrozenAgentSettings::validate_metadata(&config.settings_id, &config.system_prompt)
+    FrozenAgentSettings::validate_metadata(config.settings_id, config.system_prompt)
         .map_err(|error| SettingsError::InvalidInput(error.to_string()))
 }
 
@@ -255,6 +251,21 @@ fn settings_meta(error: &SettingsError) -> rsi_meta::MetaError {
 mod tests {
     use super::validate_settings;
     use serde_json::json;
+
+    #[test]
+    fn prices_are_checked_even_before_a_default_model_is_selected() {
+        let route = json!({
+            "model":{"deployment":"fixture","model":"text"},
+            "endpoint_fingerprint":"endpoint", "currency":"USD", "input_nanos":1, "output_nanos":2
+        });
+        let mut value = json!({
+            "settings_id":"test", "system_prompt":"prompt", "sandbox":"read-only",
+            "require_approval":false, "pricing":[route],
+        });
+        validate_settings(&value).unwrap();
+        value["pricing"].as_array_mut().unwrap().push(route);
+        assert!(validate_settings(&value).is_err());
+    }
 
     #[test]
     fn standing_permissions_remain_typed_without_a_model_route() {

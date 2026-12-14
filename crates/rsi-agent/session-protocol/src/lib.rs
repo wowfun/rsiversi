@@ -1527,7 +1527,11 @@ impl<'de> Deserialize<'de> for FrozenAgentSettings {
             pricing: wire.pricing,
             output_budgets: wire.output_budgets,
         };
-        settings.validate().map_err(serde::de::Error::custom)?;
+        Self::validate_metadata(&settings.settings_id, &settings.system_prompt)
+            .map_err(serde::de::Error::custom)?;
+        if let Some(permission) = settings.permission() {
+            permission.validate().map_err(serde::de::Error::custom)?;
+        }
         Ok(settings)
     }
 }
@@ -1551,20 +1555,8 @@ impl FrozenAgentSettings {
             sandbox: FrozenFilePolicy::Sandbox(sandbox),
             require_approval,
         };
-        settings.validate()?;
+        Self::validate_metadata(&settings.settings_id, &settings.system_prompt)?;
         Ok(settings)
-    }
-
-    /// Revalidates decoded Agent settings.
-    pub fn validate(&self) -> Result<()> {
-        Self::validate_metadata(&self.settings_id, &self.system_prompt)?;
-        if let Some(permission) = self.permission() {
-            permission.validate()?;
-        }
-        self.pricing.validate()?;
-        self.default_model
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))
     }
 
     /// Validates settings identity and prompt without inventing a model route.
@@ -1662,24 +1654,11 @@ pub struct SessionProtectionScope {
 impl SessionProtectionScope {
     /// Constructs a bounded opaque scope, independent of task evidence retention.
     pub fn new(namespace: impl Into<String>, key: impl Into<String>) -> Result<Self> {
-        let value = Self {
+        let scope = Self {
             namespace: namespace.into(),
             key: key.into(),
         };
-        value.validate()?;
-        Ok(value)
-    }
-    /// Owning product namespace.
-    pub fn namespace(&self) -> &str {
-        &self.namespace
-    }
-    /// Stable owner-issued identity.
-    pub fn key(&self) -> &str {
-        &self.key
-    }
-    /// Validates both fields before crossing the durable boundary.
-    pub fn validate(&self) -> Result<()> {
-        for (value, maximum) in [(&self.namespace, 64), (&self.key, 256)] {
+        for (value, maximum) in [(&scope.namespace, 64), (&scope.key, 256)] {
             if value.is_empty()
                 || value.len() > maximum
                 || !value
@@ -1691,7 +1670,15 @@ impl SessionProtectionScope {
                 ));
             }
         }
-        Ok(())
+        Ok(scope)
+    }
+    /// Owning product namespace.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+    /// Stable owner-issued identity.
+    pub fn key(&self) -> &str {
+        &self.key
     }
 }
 impl<'de> Deserialize<'de> for SessionProtectionScope {
@@ -1928,10 +1915,6 @@ impl HeaderData {
                     "invalid Agent child creation directory".into(),
                 ));
             }
-        }
-        self.settings.validate()?;
-        if let Some(scope) = &self.protection {
-            scope.validate()?;
         }
         if let Some(policy) = &self.delegation_policy {
             policy.validate()?;
@@ -3051,15 +3034,7 @@ impl SessionFactBody {
                         "summary requires a language model",
                     )?;
                     evidence.validate(seq)?;
-                    if let Some(quote) = price_quote {
-                        quote.validate()?;
-                        if !quote.matches(snapshot) {
-                            return Err(SessionError::Invalid(
-                                "price quote differs from prepared route".into(),
-                            ));
-                        }
-                    }
-                    Ok(())
+                    validate_price_route(price_quote.as_ref(), snapshot)
                 }
                 ManualCompactionEvent::Started | ManualCompactionEvent::Installed => Ok(()),
                 ManualCompactionEvent::Settled { attempt } => {
@@ -3080,15 +3055,7 @@ impl SessionFactBody {
             } => {
                 evidence.validate(seq)?;
                 purpose.validate_snapshot(snapshot)?;
-                if let Some(quote) = price_quote {
-                    quote.validate()?;
-                    if !quote.matches(snapshot) {
-                        return Err(SessionError::Invalid(
-                            "price quote differs from prepared route".into(),
-                        ));
-                    }
-                }
-                Ok(())
+                validate_price_route(price_quote.as_ref(), snapshot)
             }
             Self::ImageIntent { snapshot, .. } => validate_snapshot_capability(
                 snapshot,
@@ -3294,6 +3261,15 @@ fn validate_workspace_touch(paths: &[String]) -> Result<()> {
     }
     for path in paths {
         validate_canonical_path(path)?;
+    }
+    Ok(())
+}
+
+fn validate_price_route(quote: Option<&PriceQuote>, snapshot: &PreparedCallSnapshot) -> Result<()> {
+    if quote.is_some_and(|quote| !quote.matches(snapshot)) {
+        return Err(SessionError::Invalid(
+            "price quote differs from prepared route".into(),
+        ));
     }
     Ok(())
 }

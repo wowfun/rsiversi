@@ -5,7 +5,7 @@
 )]
 use rsi_agent_session_protocol::{
     ActivationId, ActivationOutcome, AgentMessage, AgentMessageContent, AgentMessageSource,
-    MessageId, MessageOptions, OutputContract, SessionId,
+    MessageId, MessageOptions, OutputContract, PriceQuote, PriceTable, SessionId,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -43,7 +43,7 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 #[test]
-fn completion_rejection_and_result_summary_do_not_materialize_full_encoded_values() {
+fn bounded_validation_and_summaries_avoid_full_encoded_copies() {
     let message = AgentMessage {
         message_id: MessageId::new("completion").unwrap(),
         source: AgentMessageSource::Completion {
@@ -74,5 +74,22 @@ fn completion_rejection_and_result_summary_do_not_materialize_full_encoded_value
     let summary = contract.summarize(&value);
     ENABLED.store(false, Ordering::Relaxed);
     assert!(summary.is_ok());
+    assert_eq!(LARGE.swap(0, Ordering::Relaxed), 0);
+
+    let quotes = (0..192)
+        .map(|id| {
+            serde_json::from_value(serde_json::json!({
+                "model":{"deployment":"fixture","model":format!("text-{id}")},
+                "endpoint_fingerprint":"endpoint","currency":"USD","input_nanos":1,"output_nanos":2
+            }))
+            .unwrap()
+        })
+        .collect::<Vec<PriceQuote>>();
+    let expected = serde_json::to_vec(&quotes).unwrap();
+    ENABLED.store(true, Ordering::Relaxed);
+    let prices = PriceTable::try_from(quotes).unwrap();
+    serde_json::to_writer(std::io::sink(), &prices).unwrap();
+    ENABLED.store(false, Ordering::Relaxed);
     assert_eq!(LARGE.load(Ordering::Relaxed), 0);
+    assert_eq!(serde_json::to_vec(&prices).unwrap(), expected);
 }

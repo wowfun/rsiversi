@@ -64,7 +64,10 @@ watermark independently.
 
 Frozen settings share immutable system prompt text across clones, including
 Headers restored from one compact template. The wire value stays a UTF-8
-string. Independently decoded settings own independent text. A Header's
+string. Independently decoded settings own independent text. Header admission
+trusts immutable settings and protection scopes already checked on construction
+or decode. It checks their relationships with other fields and the combined
+encoding limit. A Header's
 fingerprint covers its exact canonical JSON and excludes the in-memory cache.
 Header clones share one immutable value. `SessionHeader::fingerprint()`
 borrows its lowercase hexadecimal SHA-256. The first reader streams the
@@ -438,6 +441,10 @@ quotes, 64 KiB encoded and eight currencies. Rates are unsigned integer currency
 billionths per token. Optional cache rates replace that input subset and require
 its measured count. ModelIntent freezes the matching quote; Kernel validates it
 against the immutable Header. Empty pricing means cost is not configured.
+Quote admission checks its identifiers and currency. Table admission checks
+aggregate count, unique routes, currencies and exact compact JSON size once.
+Encoding borrows the table. Intent admission checks a supplied quote against
+its prepared route.
 
 `FrozenAgentSettings::validate_metadata` validates identity and prompt for
 configuration owners that have not selected a model yet. It does not construct

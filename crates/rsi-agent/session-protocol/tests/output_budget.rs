@@ -98,7 +98,6 @@ fn frozen_output_policy_is_independent_of_selection_and_validated_on_decode() {
     )
     .unwrap()
     .with_output_budgets(table.clone());
-    settings.validate().unwrap();
     assert_eq!(settings.output_budgets().cap(&default_model), None);
     let settings = settings
         .with_model_selection(ModelSelection {

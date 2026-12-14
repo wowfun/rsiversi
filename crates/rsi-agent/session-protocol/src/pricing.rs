@@ -35,7 +35,15 @@ struct QuoteWire {
 impl TryFrom<QuoteWire> for PriceQuote {
     type Error = SessionError;
     fn try_from(wire: QuoteWire) -> Result<Self> {
-        let quote = Self {
+        crate::validate_identifier("price endpoint fingerprint", &wire.endpoint_fingerprint)?;
+        if !(3..=8).contains(&wire.currency.len())
+            || !wire.currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        {
+            return Err(SessionError::Invalid(
+                "price currency requires 3–8 uppercase ASCII letters".into(),
+            ));
+        }
+        Ok(Self {
             model: wire.model,
             endpoint_fingerprint: wire.endpoint_fingerprint,
             currency: wire.currency,
@@ -43,29 +51,11 @@ impl TryFrom<QuoteWire> for PriceQuote {
             output_nanos: wire.output_nanos,
             cache_read_nanos: wire.cache_read_nanos,
             cache_write_nanos: wire.cache_write_nanos,
-        };
-        quote.validate()?;
-        Ok(quote)
+        })
     }
 }
 
 impl PriceQuote {
-    /// Checks exact identity and bounded ASCII currency code.
-    pub fn validate(&self) -> Result<()> {
-        self.model
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        crate::validate_identifier("price endpoint fingerprint", &self.endpoint_fingerprint)?;
-        if !(3..=8).contains(&self.currency.len())
-            || !self.currency.bytes().all(|byte| byte.is_ascii_uppercase())
-        {
-            return Err(SessionError::Invalid(
-                "price currency requires 3–8 uppercase ASCII letters".into(),
-            ));
-        }
-        Ok(())
-    }
-
     /// Currency code; unlike codes cannot be summed.
     pub fn currency(&self) -> &str {
         &self.currency
@@ -123,39 +113,20 @@ pub enum PriceError {
 
 /// Bounded immutable Session price table; empty means unconfigured.
 #[derive(schemars::JsonSchema, Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<PriceQuote>", into = "Vec<PriceQuote>")]
+#[serde(try_from = "Vec<PriceQuote>")]
 pub struct PriceTable(Vec<PriceQuote>);
 
-impl From<PriceTable> for Vec<PriceQuote> {
-    fn from(table: PriceTable) -> Self {
-        table.0
-    }
-}
 impl TryFrom<Vec<PriceQuote>> for PriceTable {
     type Error = SessionError;
     fn try_from(quotes: Vec<PriceQuote>) -> Result<Self> {
-        let table = Self(quotes);
-        table.validate()?;
-        Ok(table)
-    }
-}
-impl PriceTable {
-    /// Checks entry, encoded-byte, currency and exact-key uniqueness bounds.
-    pub fn validate(&self) -> Result<()> {
-        if self.0.len() > 256
-            || serde_json::to_vec(&self.0)
-                .map_err(|error| SessionError::Encoding(error.to_string()))?
-                .len()
-                > 64 * 1024
-        {
+        if quotes.len() > 256 || crate::compact_json_len(&quotes)? > 64 * 1024 {
             return Err(SessionError::Invalid(
                 "price table exceeds 256 quotes or 64 KiB".into(),
             ));
         }
         let mut keys = BTreeSet::new();
         let mut currencies = BTreeSet::new();
-        for quote in &self.0 {
-            quote.validate()?;
+        for quote in &quotes {
             if !keys.insert((&quote.model, &quote.endpoint_fingerprint)) {
                 return Err(SessionError::Invalid("duplicate exact price route".into()));
             }
@@ -166,9 +137,11 @@ impl PriceTable {
                 "price table exceeds eight currencies".into(),
             ));
         }
-        Ok(())
+        Ok(Self(quotes))
     }
+}
 
+impl PriceTable {
     /// Whether any configured quotes exist.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -211,6 +184,30 @@ mod tests {
             flat.cost_nanos(TokenUsage::new(u64::MAX, 0, None, None, None).unwrap()),
             Err(PriceError::Overflow)
         );
+    }
+
+    #[test]
+    fn price_table_limit_counts_the_compact_wire_including_optional_rates() {
+        let mut quotes: Vec<_> = (0..256)
+            .map(|id| {
+                let mut value = wire();
+                value["model"]["model"] = json!(format!("model-{id}"));
+                serde_json::from_value::<PriceQuote>(value).unwrap()
+            })
+            .collect();
+        let spare = 64 * 1024 - serde_json::to_vec(&quotes).unwrap().len();
+        for (i, quote) in quotes.iter_mut().enumerate() {
+            quote
+                .endpoint_fingerprint
+                .push_str(&"x".repeat(spare / 256 + usize::from(i < spare % 256)));
+        }
+        let mut bytes = serde_json::to_vec(&quotes).unwrap();
+        assert_eq!(bytes.len(), 64 * 1024);
+        let table = serde_json::from_slice::<PriceTable>(&bytes).unwrap();
+        assert_eq!(serde_json::to_vec(&table).unwrap(), bytes);
+        quotes[0].endpoint_fingerprint.push('x');
+        bytes = serde_json::to_vec(&quotes).unwrap();
+        assert!(serde_json::from_slice::<PriceTable>(&bytes).is_err());
     }
 
     #[test]

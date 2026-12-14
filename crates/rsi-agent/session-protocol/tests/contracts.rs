@@ -340,7 +340,30 @@ fn protection_is_bounded_immutable_and_part_of_header_identity() {
     .unwrap();
     let scope = SessionProtectionScope::new("automation", "source:rule").unwrap();
     let protected = ordinary.clone().with_protection(scope.clone()).unwrap();
-    let mut obsolete = serde_json::to_value(&protected).unwrap();
+    let wire = serde_json::to_value(&protected).unwrap();
+    for (key, field, bad) in [
+        ("protection", "namespace", json!("")),
+        ("protection", "key", json!("k".repeat(257))),
+        ("settings", "settings_id", json!("contains space")),
+        ("settings", "system_prompt", json!("invalid\0prompt")),
+        ("settings", "pricing", json!([{}])),
+    ] {
+        let mut invalid = wire.clone();
+        invalid[key][field] = bad;
+        assert!(
+            serde_json::from_value::<SessionHeader>(invalid).is_err(),
+            "{key}.{field}"
+        );
+    }
+    let mut permission = serde_json::to_value(
+        rsi_agent_session_protocol::SessionPermission::standard("read-only").unwrap(),
+    )
+    .unwrap();
+    permission["preset"] = json!("");
+    let mut invalid = wire.clone();
+    invalid["settings"]["sandbox"] = permission;
+    assert!(serde_json::from_value::<SessionHeader>(invalid).is_err());
+    let mut obsolete = wire;
     obsolete["format_version"] = json!(19);
     assert!(serde_json::from_value::<SessionHeader>(obsolete).is_err());
     assert_ne!(ordinary.fingerprint(), protected.fingerprint());

@@ -318,7 +318,9 @@ A missing default model is a valid unconfigured Agent defaults document. The
 defaults plugin and its Settings namespace remain active; new Session creation
 returns the typed `SetupRequired` error until a model is selected. Every
 provided field and all policy invariants are validated before persistence.
-Existing Sessions retain their frozen settings.
+The validator borrows prompt text and the settings ID. Decoding applies the
+[Agent Session price and output table rules](../../rsi-agent/session-protocol/README.md)
+even without a selected model. Existing Sessions retain their frozen settings.
 A persistent Profile instantiates the intended provider, while Settings names
 the exact default deployment and model. Tests can inject a credential store at
 the public composition seam without consulting real user state. Standard credentials
