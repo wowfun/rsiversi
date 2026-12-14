@@ -38,6 +38,34 @@ try {
     await page.locator('[data-settings-tab="models"]').click();
     await page.locator('[data-action="edit-provider-collaboration"]').click();
   }
+  const name = first.getByRole('textbox',{name:'Key name',exact:true});
+  const secret = first.locator('#rsi-prov-secret');
+  const clear = first.locator('[data-action="unset-credential"]');
+  const keyLabel = first.locator('label[for="rsi-prov-secret"]');
+  const readKeys = async () => {
+    const {status, body} = await rsiApi(first,protocols.configuration,'provider-credentials','status',3,'read',
+      ['provider-edit-test','other'].map(slot => ({provider:'deepseek',slot})));
+    assert.equal(status,200);
+    return body.map(s => s.availability.kind);
+  };
+  assert.equal(await name.inputValue(),'provider-edit-test');
+  await name.fill('  other  ');
+  await name.press('Tab');
+  await keyLabel.filter({hasText:'Key Missing'}).waitFor();
+  assert.equal(await name.inputValue(),'other');
+  await secret.fill('isolated-provider-fixture');
+  await first.locator('[data-action="save-credential"]').click();
+  await clear.waitFor();
+  assert.equal(await secret.inputValue(),'');
+  assert.deepEqual(await readKeys(),['missing','configured']);
+  await name.fill('provider-edit-test');
+  assert(await clear.isHidden());
+  await name.fill('  other  ');
+  await clear.click();
+  await keyLabel.filter({hasText:'Key Missing'}).waitFor();
+  assert.deepEqual(await readKeys(),['missing','missing']);
+  await name.fill('provider-edit-test');
+  await name.press('Tab');
   const winner = 'https://second-editor.invalid';
   const older = 'https://first-editor.invalid';
   const modelId = 'vendor/' + 'm'.repeat(241) + ':v1@new';
@@ -104,7 +132,7 @@ try {
   await writeFile(join(report,'result.json'),JSON.stringify({
     platform:process.platform, browser:browser.version(),opened:seeded.body.desired_revision,
     winner:committed.desired_revision,after:observed.desired_revision,endpoint:observed.deployments[0].config.endpoint,
-    selected_model:modelId,
+    selected_model:modelId, independentNamedKey:true,
     draft_visible:await first.locator('#rsi-prov-endpoint').isVisible(), provider_requests:service.provider.requests.length,
   },null,2));
   assert.deepEqual(observed, committed, 'a refreshed older editor must leave the committed provider unchanged');

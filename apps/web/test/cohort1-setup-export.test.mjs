@@ -167,6 +167,17 @@ test("a confirmed credential edit wins over an older badge read and a malformed 
   assert.equal(checks,2);
 });
 
+test("removing a key that is already absent reports no deletion", async () => {
+  const setup = new SetupController({async call(path) {
+    if (path.includes("provider-credentials/unset")) return {operation:"unset",removed:false};
+    if (path.includes("provider-credentials/status")) return [{availability:{kind:"missing"},editable:true}];
+    throw Error(path);
+  }});
+  assert.equal(await setup.unsetCredential("openai","work"),true);
+  assert.deepEqual(setup.store.getSnapshot().receipts[0].message,
+    ["settings.models.keyAbsent", {slot:"openai/work"}]);
+});
+
 test("model choices follow the last catalog page and obsolete reads cannot replace newer choices", async () => {
   const models = Array.from({length:4097}, (_,i) => ({deployment:"lab",model:String(i).padStart(4,"0")}));
   const held = Promise.withResolvers();

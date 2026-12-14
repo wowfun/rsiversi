@@ -199,7 +199,7 @@ export function createSettingsDialogController(
     } catch {
       return { error: t("settings.models.endpointInvalid") };
     }
-    const slot = d.slot.trim() || "default";
+    const slot = d.slot;
     const languageModels: Record<string, LanguageModelLimitsWire> = Object.create(null);
     const reasoningEfforts: Record<string, { supported: string[]; default: string | null }> = Object.create(null);
     let firstModelId = "";
@@ -325,6 +325,17 @@ export function createSettingsDialogController(
     unmountSection = () => accountChecks.abort();
     const setupSnap = controller.setup.store.getSnapshot();
     const deployments = setupSnap.providersSnapshot?.deployments ?? [];
+    const checkKey = ({provider, slot}: ProviderEditorDraft) => {
+      if (!setupSnap.credentialByKey[credentialMapKey(provider, slot)]) {
+        void controller.setup.checkCredentialStatus(provider, slot);
+      }
+    };
+    const startProvider = (provider: ProviderKind, revision: string) => {
+      localValidationError = null;
+      draft = providerDraft(buildNewProviderDefinition(provider, undefined, deployments), revision);
+      checkKey(draft);
+      rerender();
+    };
 
     const revision = setupSnap.providersSnapshot?.desired_revision;
     if (pendingDelete && pendingDelete.revision !== revision) pendingDelete = null;
@@ -463,15 +474,7 @@ export function createSettingsDialogController(
       addBtn.dataset.action = "add-provider";
       addBtn.textContent = `+ ${t("settings.models.addProvider")}`;
       addBtn.disabled = Boolean(setupSnap.busyOperation);
-      addBtn.addEventListener("click", () => {
-        localValidationError = null;
-        const base = buildNewProviderDefinition("deepseek", undefined, deployments);
-        draft = providerDraft(base, revision);
-        if (!setupSnap.credentialByKey[credentialMapKey(draft.provider, draft.slot)]) {
-          void controller.setup.checkCredentialStatus(draft.provider, draft.slot);
-        }
-        rerender();
-      });
+      addBtn.addEventListener("click", () => startProvider("deepseek", revision));
       headerBtns.appendChild(addBtn);
     }
     headerRow.append(provTitle, headerBtns);
@@ -624,13 +627,7 @@ export function createSettingsDialogController(
         opt.selected = d.provider === val;
         kindSelect.appendChild(opt);
       }
-      kindSelect.addEventListener("change", () => {
-        const nextKind = kindSelect.value as ProviderKind;
-        const fresh = buildNewProviderDefinition(nextKind, undefined, deployments);
-        draft = providerDraft(fresh, d.openedAt);
-        void controller.setup.checkCredentialStatus(draft.provider, draft.slot);
-        rerender();
-      });
+      kindSelect.addEventListener("change", () => startProvider(kindSelect.value as ProviderKind, d.openedAt));
 
       const depInput = doc.createElement("input");
       depInput.type = "text";
@@ -698,31 +695,22 @@ export function createSettingsDialogController(
         secondGrid.appendChild(
           makeField(doc, "rsi-prov-path", t("settings.models.path"), pathInput),
         );
-      } else {
-        const slotInput = doc.createElement("input");
-        slotInput.type = "text";
-        slotInput.className = "rsi-input";
-        slotInput.value = d.slot;
-
-        slotInput.addEventListener("input", () => {
-          d.slot = slotInput.value;
-        });
-        secondGrid.appendChild(
-          makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput),
-        );
       }
       editorCard.appendChild(secondGrid);
 
-      // Independent Credential Box (masked input, immediate wipe on submit!)
-      const credKey = credentialMapKey(d.provider, d.slot || "default");
-      const credStatus = setupSnap.credentialByKey[credKey];
-      const credReadOnly = credStatus ? !credStatus.editable : false;
+      const slotInput = doc.createElement("input");
+      slotInput.className = "rsi-input";
+      slotInput.spellcheck = false;
+      slotInput.autocomplete = "off";
+      slotInput.value = d.slot;
+      slotInput.placeholder = "default";
+      const slotField = makeField(doc, "rsi-prov-slot", t("settings.models.slot"), slotInput);
+      (d.provider === "openai" ? secondGrid : editorCard).appendChild(slotField);
 
       const secretWrap = doc.createElement("div");
       secretWrap.className = "rsi-field";
       const secretLbl = doc.createElement("label");
       secretLbl.htmlFor = "rsi-prov-secret";
-      secretLbl.textContent = t("settings.models.apiKey") + " (" + credentialLabel(credStatus) + ")";
 
       const secretRow = doc.createElement("div");
       secretRow.className = "rsi-inline-row";
@@ -733,11 +721,6 @@ export function createSettingsDialogController(
       secretInput.spellcheck = false;
       secretInput.className = "rsi-input";
       secretInput.value = d.secret;
-      secretInput.placeholder = credReadOnly
-        ? t("settings.models.keyReadOnly")
-        : "sk-…";
-      secretInput.disabled = credReadOnly || Boolean(setupSnap.busyOperation);
-
       secretInput.addEventListener("input", () => {
         d.secret = secretInput.value;
       });
@@ -747,13 +730,12 @@ export function createSettingsDialogController(
       saveKeyBtn.className = "rsi-btn";
       saveKeyBtn.dataset.action = "save-credential";
       saveKeyBtn.textContent = t("settings.models.saveKey");
-      saveKeyBtn.disabled = credReadOnly || Boolean(setupSnap.busyOperation);
       saveKeyBtn.addEventListener("click", () => {
         const captured = secretInput.value;
         secretInput.value = "";
         d.secret = "";
         localValidationError = null;
-        void controller.setup.saveCredential(d.provider, d.slot || "default", captured);
+        void controller.setup.saveCredential(d.provider, d.slot, captured);
       });
 
       const discoverBtn = doc.createElement("button");
@@ -771,27 +753,43 @@ export function createSettingsDialogController(
           {
             provider: d.provider,
             endpoint: d.endpoint,
-            slot: d.slot || "default",
+            slot: d.slot,
           },
           transient || undefined,
         );
       });
 
-      secretRow.append(secretInput, saveKeyBtn, discoverBtn);
-      if (credStatus?.availability.kind === "configured" && credStatus.editable) {
-        const unsetBtn = doc.createElement("button");
-        unsetBtn.type = "button";
-        unsetBtn.className = "rsi-btn-ghost";
-        unsetBtn.dataset.action = "unset-credential";
-        unsetBtn.textContent = t("settings.models.clearKey");
-        unsetBtn.disabled = Boolean(setupSnap.busyOperation);
-        unsetBtn.addEventListener("click", () => {
-          secretInput.value = "";
-          d.secret = "";
-          void controller.setup.unsetCredential(d.provider, d.slot || "default");
-        });
-        secretRow.appendChild(unsetBtn);
-      }
+      const unsetBtn = doc.createElement("button");
+      unsetBtn.type = "button";
+      unsetBtn.className = "rsi-btn-ghost";
+      unsetBtn.dataset.action = "unset-credential";
+      unsetBtn.textContent = t("settings.models.clearKey");
+      unsetBtn.disabled = Boolean(setupSnap.busyOperation);
+      unsetBtn.addEventListener("click", () => {
+        secretInput.value = "";
+        d.secret = "";
+        void controller.setup.unsetCredential(d.provider, d.slot);
+      });
+
+      const showKey = () => {
+        const status = setupSnap.credentialByKey[credentialMapKey(d.provider, d.slot)];
+        const available = status?.availability;
+        const readOnly = status?.editable === false;
+        secretLbl.textContent = t("settings.models.apiKey") + " (" + credentialLabel(status) + ")";
+        secretInput.placeholder = readOnly ? t("settings.models.keyReadOnly") : "sk-…";
+        secretInput.disabled = saveKeyBtn.disabled = readOnly || Boolean(setupSnap.busyOperation);
+        unsetBtn.hidden = readOnly || available?.kind !== "configured" || available.source.kind === "environment";
+      };
+      slotInput.addEventListener("input", () => {
+        d.slot = slotInput.value.trim() || "default";
+        showKey();
+      });
+      slotInput.addEventListener("change", () => {
+        slotInput.value = d.slot;
+        checkKey(d);
+      });
+      showKey();
+      secretRow.append(secretInput, saveKeyBtn, discoverBtn, unsetBtn);
       secretWrap.append(secretLbl, secretRow);
       editorCard.appendChild(secretWrap);
 
@@ -863,7 +861,7 @@ export function createSettingsDialogController(
         idInput.addEventListener("input", () => {
           row.id = idInput.value;
           const auto = supplementDiscoveredModel(
-            { provider: d.provider, endpoint: d.endpoint, slot: d.slot || "default" },
+            { provider: d.provider, endpoint: d.endpoint, slot: d.slot },
             { id: row.id.trim() },
           );
           if (auto.context_window_tokens && !row.contextText) {
@@ -961,7 +959,7 @@ export function createSettingsDialogController(
             return;
           }
           const key = d.secret;
-          const slot = d.slot.trim() || "default";
+          const slot = d.slot;
           const model = {deployment: String(built.definition.config.deployment), model: built.firstModelId};
           const setDefault = d.setAsDefault;
           const sessionId = controller.store.getSnapshot().activeSessionId;

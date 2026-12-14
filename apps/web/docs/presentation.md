@@ -1117,6 +1117,13 @@ opens the DeepSeek editor with its default slot. With configured providers,
 the editor reads an additional slot only when needed. A failed status read
 leaves the provider list usable and does not assert that a key is missing.
 A confirmed credential change takes precedence over an earlier status read.
+Every provider editor names the key it will use. The field trims outer
+whitespace and an empty name selects `default`. Status, Save Key, Clear
+Stored Key, discovery and the saved provider all use that same name.
+Typing changes the displayed status immediately. Leaving the field checks
+an unknown name once. Only an editable saved key offers removal. An
+environment fallback identifies the variable and cannot be cleared here.
+A removal receipt distinguishes an already absent key from a deletion.
 The model picker and default model setting retain each catalog row's exact
 deployment and model. Both identifiers can contain slashes. A spaced slash
 separates them in the displayed route. Model IDs in the editor accept the AI

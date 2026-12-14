@@ -679,7 +679,8 @@ export class SetupController {
       }
       this.#acceptProviderWrite();
       await this.checkCredentialStatus(provider, slot);
-      const key = operation === "set" ? "settings.models.keySaved" : "settings.models.keyRemoved";
+      const key = operation === "set" ? "settings.models.keySaved"
+        : receipt.removed ? "settings.models.keyRemoved" : "settings.models.keyAbsent";
       this.#pushReceipt(label, "confirmed", [key, {slot: `${provider}/${slot}`}]);
       return true;
     } catch (err) {

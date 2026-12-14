@@ -651,8 +651,10 @@ const mockMux = {
     }
     if (path.includes("provider-credentials/set/3")) return {operation:"set"};
     if (path.includes("provider-credentials/status/3")) {
-      return req.map(() => ({
-        availability: { kind: "configured", source: { kind: "file" } },
+      return req.map(({slot}) => ({
+        availability: slot === "test-env"
+          ? {kind:"configured",source:{kind:"environment",variable:"TEST_KEY_VARIABLE"}}
+          : {kind:"configured",source:{kind:"file"}},
         editable: true,
         store_path: null,
       }));
@@ -2983,6 +2985,26 @@ window.__E2E__ = {
       assert.ok((await keyLabel.textContent()).includes(label));
       assert.equal(await secretField.isDisabled(),kind==='unavailable');
     }
+    const nameField = page.getByRole('textbox',{name:locale === 'en' ? 'Key name' : '密钥名称',exact:true});
+    const clearKey = page.locator('[data-action="unset-credential"]');
+    const keyChecks = () => page.evaluate(() => window.__E2E__.rpcLog
+      .filter(c => c.path.includes('provider-credentials/status/3')).map(c => c.req));
+    const priorChecks = await keyChecks();
+    assert(await clearKey.isVisible());
+    await nameField.fill('  test-env  ');
+    assert(await clearKey.isHidden());
+    assert((await keyLabel.innerText()).includes(locale === 'en' ? 'Key status unknown' : '密钥状态未知'));
+    assert.deepEqual(await keyChecks(),priorChecks);
+    await nameField.press('Tab');
+    await keyLabel.filter({hasText:'TEST_KEY_VARIABLE'}).waitFor();
+    assert.equal(await nameField.inputValue(),'test-env');
+    assert(await clearKey.isHidden());
+    assert(await secretField.isEnabled());
+    await nameField.fill('');
+    assert(await clearKey.isVisible());
+    await nameField.press('Tab');
+    assert.equal(await nameField.inputValue(),'default');
+    assert.deepEqual(await keyChecks(),[...priorChecks,[{provider:'deepseek',slot:'test-env'}]]);
     await secretField.focus();
     assert.equal(await secretField.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
       key: 'Escape', isComposing: true, bubbles: true, cancelable: true,
