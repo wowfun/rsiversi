@@ -429,7 +429,6 @@ struct ModelStreamContext<'a> {
     retry_attempt: Option<u8>,
     cancellation: &'a CancellationToken,
     stop: &'a CancellationToken,
-    combined: CombinedCancellation,
 }
 
 struct ImageStreamContext<'a> {

@@ -174,8 +174,17 @@ The executor and manual compaction move normalized language events into the
 [attempt builder](../session-protocol/README.md). Invalid stream transitions settle
 as protocol failures. Only refusal at the evidence capacity boundary sets
 `model_output.capacity`. Retry and cancellation use the accepted terminal.
-The executor reads the finish reason and projects only requested Tool calls
-from the settlement. Both compaction paths rely on the [context cursor](../context/README.md)
+One Language attempt owns its provider cancellation token through Start and
+stream consumption. Turn cancellation and Host stop take priority over ready
+provider input. Releasing the attempt cancels provider work and drops the
+stream before durable settlement or retry backoff.
+
+Live observers receive a complete accepted prefix on a non-delta, on reaching
+32 KiB of pending delta text or when 50 ms have elapsed since the preceding
+publication. One deadline covers the pending batch even when input stalls.
+This coalesces notifications only. The settlement retains all accepted events
+and their timing. The executor reads the finish reason and projects only
+requested Tool calls from the settlement. Both compaction paths rely on the [context cursor](../context/README.md)
 to validate and install the exact summary before confirming it.
 
 Normal, parallel and retained Tool results share one settlement path. A recovered

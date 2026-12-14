@@ -1,6 +1,92 @@
 use super::*;
 use std::time::Duration;
 
+#[tokio::test(start_paused = true)]
+async fn live_model_batches_keep_their_deadline_and_cancel_with_the_accepted_prefix() {
+    use futures_util::StreamExt as _;
+    use tokio::time::timeout;
+
+    let stack = BaseStack::activate().await;
+    let (started, signal) = tokio::sync::oneshot::channel();
+    let (send, events) = tokio::sync::mpsc::unbounded_channel();
+    let provider = language_fixture(&stack, vec![StartOutcome::Live { started, events }]);
+    let language = stack
+        .activate_language("test.language.live", provider)
+        .await;
+    let executor = stack.activate_executor("model-live").await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    let turn = stack.submit_fresh(&turns, "live-prefix", "stream").await;
+    let signal = signal.await.unwrap();
+    let id = &turn.session_id;
+    let mut live = turns.observe_models(id).await.unwrap();
+    let mut next = async || live.next().await.unwrap().unwrap();
+    let delta = |text| LanguageEvent::ContentDelta {
+        index: 0,
+        delta: ContentDelta::Text(text),
+    };
+    let input = [
+        LanguageEvent::ContentStarted {
+            index: 0,
+            content: ContentStart::Text,
+        },
+        delta("a".into()),
+        delta("b".into()),
+        delta("x".repeat(32 * 1024)),
+    ];
+    assert_eq!(next().await.as_ref().prefix.event_count(), 0);
+    send.send(input[0].clone()).unwrap();
+    assert_eq!(next().await.as_ref().prefix.event_count(), 1);
+    send.send(input[1].clone()).unwrap();
+    assert!(timeout(Duration::from_millis(40), next()).await.is_err());
+    send.send(input[2].clone()).unwrap();
+    let timed = timeout(Duration::from_millis(15), next()).await.unwrap();
+    assert_eq!(timed.as_ref().prefix.event_count(), 3);
+    send.send(input[3].clone()).unwrap();
+    let full = timeout(Duration::from_millis(5), next()).await.unwrap();
+    assert_eq!(full.as_ref().prefix.event_count(), 4);
+    assert_eq!(timed.as_ref().prefix.event_count(), 3);
+    assert!(!signal.is_cancelled());
+    turns.cancel(id, &turn.turn_id, None).await.unwrap();
+    assert_eq!(
+        wait_for_outcome(&turns, &turn).await,
+        TurnOutcome::Cancelled
+    );
+    assert!(signal.is_cancelled() && send.is_closed());
+    let facts = stack
+        .store
+        .read_facts(
+            id,
+            0,
+            64,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap()
+        .facts;
+    let attempt = facts
+        .iter()
+        .find_map(|fact| match fact.body() {
+            SessionFactBody::ModelAttemptSettled { attempt, .. } => Some(attempt),
+            _ => None,
+        })
+        .unwrap();
+    let kept = attempt
+        .events()
+        .take(input.len())
+        .map(|item| item.unwrap().1)
+        .collect::<Vec<_>>();
+    assert_eq!(kept, input);
+    assert!(
+        matches!(attempt.terminal(), LanguageEvent::Failed {error, ..} if error.kind() == ErrorKind::Cancelled)
+    );
+    drop((full, timed, live, turns));
+    stack.dispose(language, executor).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "report-only wall-clock fairness evidence"]
 async fn report_cross_session_fairness() {

@@ -254,8 +254,9 @@ failed Tool-result retirement, publication of successful parallel siblings
 before propagating a failed sibling, interleaved same-session submission, retry
 admission, Approval plus Sandbox policy propagation, retained Tool settlement
 without a shorter recovery timeout, and shutdown release only after an aborted
-worker has joined. Direct Image
-tests commit multiple Media refs one at a time and force a tail failure to prove
+worker has joined. A paused clock and a gated Language stream check both
+live publication triggers, a pending read during cancellation, provider
+release and the accepted prefix in durable settlement. Direct Image tests commit multiple Media refs one at a time and force a tail failure to prove
 `partial_failed` preserves the durable prefix without media bytes. Kernel tests,
 not the executor suite, own durable interruption repair and cancellation races.
 Executor Tool tests use two different immutable catalogs and prove schema

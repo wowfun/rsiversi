@@ -385,6 +385,10 @@ struct PreparedScript {
 #[derive(Debug)]
 enum StartOutcome {
     Stream(Vec<LanguageEvent>),
+    Live {
+        started: tokio::sync::oneshot::Sender<CancellationToken>,
+        events: tokio::sync::mpsc::UnboundedReceiver<LanguageEvent>,
+    },
     FinishedOnCancellation(Arc<Notify>),
     GatedStream {
         events: Vec<LanguageEvent>,
@@ -421,6 +425,15 @@ impl PreparedLanguageCall for PreparedScript {
         self.starts.fetch_add(1, Ordering::AcqRel);
         match self.outcome {
             StartOutcome::Stream(script) => Ok(Box::pin(stream::iter(script.into_iter().map(Ok)))),
+            StartOutcome::Live {
+                started,
+                mut events,
+            } => {
+                started.send(cancellation).unwrap();
+                Ok(Box::pin(stream::poll_fn(move |cx| {
+                    events.poll_recv(cx).map(|next| next.map(Ok))
+                })))
+            }
             StartOutcome::FinishedOnCancellation(entered) => {
                 Ok(Box::pin(stream::once(async move {
                     entered.notify_one();

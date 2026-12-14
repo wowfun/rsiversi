@@ -972,16 +972,6 @@ impl Driver {
             );
         live.started().map_err(fatal)?;
 
-        let combined = combine_cancellation(cancellation, stop);
-        let started_stream = tokio::select! { biased;
-            () = stop.cancelled() => Err(model_cancelled()),
-            () = cancellation.cancelled() => Err(model_cancelled()),
-            result = prepared.start(combined.token()) => result,
-        };
-        let stream = match started_stream {
-            Ok(stream) => stream,
-            Err(error) => futures_util::stream::once(async move { Err(error) }).boxed(),
-        };
         let result = self
             .consume_model_stream(
                 fold,
@@ -993,10 +983,9 @@ impl Driver {
                     retry_attempt,
                     cancellation,
                     stop,
-                    combined,
                     live,
                 },
-                stream,
+                prepared,
             )
             .await?;
         if matches!(
@@ -1030,12 +1019,11 @@ impl Driver {
         Ok(result)
     }
 
-    #[allow(clippy::too_many_lines)] // Stream admission, cancellation and durable settlement share one owner.
-    pub(super) async fn consume_model_stream(
+    async fn consume_model_stream(
         &self,
         fold: &mut ModelContextState,
         attempt: ModelStreamContext<'_>,
-        mut stream: rsi_ai_protocol::LanguageStream,
+        prepared: Box<dyn rsi_ai_protocol::PreparedLanguageCall>,
     ) -> std::result::Result<ModelAttempt, DriveFailure> {
         let ModelStreamContext {
             purpose,
@@ -1045,127 +1033,87 @@ impl Driver {
             retry_attempt,
             cancellation,
             stop,
-            combined,
             mut live,
         } = attempt;
-        let mut evidence = rsi_agent_session_protocol::ModelAttemptBuilder::new();
-        let mut last_live = tokio::time::Instant::now();
-        let mut live_bytes = 0_usize;
-        loop {
-            let received = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => Err(model_cancelled()),
-                () = stop.cancelled() => Err(model_cancelled()),
-                () = tokio::time::sleep_until(last_live + Duration::from_millis(50)), if live_bytes > 0 => {
-                    live.publish(evidence.prefix()).map_err(fatal)?;
-                    last_live = tokio::time::Instant::now();
-                    live_bytes = 0;
-                    continue;
-                }
-                next = stream.next() => match next {
-                    Some(value) => value,
-                    None => Err(model_stream_error("Language stream ended without a terminal event")),
-                },
-            };
-            let elapsed = live.elapsed_ms();
-            let delta = if let Ok(LanguageEvent::ContentDelta { delta, .. }) = &received {
-                live_bytes += delta.parts().1.len();
-                true
-            } else {
-                false
-            };
-            let capacity =
-                record_event(&mut evidence, elapsed, received).map_err(DriveFailure::Fatal)?;
-            let terminal = evidence.terminal();
-            if terminal.is_some()
-                || !delta
-                || live_bytes >= 32 * 1024
-                || last_live.elapsed() >= Duration::from_millis(50)
-            {
-                live.publish(evidence.prefix()).map_err(fatal)?;
-                last_live = tokio::time::Instant::now();
-                live_bytes = 0;
-            }
-            let Some(event) = terminal else { continue };
-            combined.cancel();
-            let retry = match (event, retry_attempt) {
-                (LanguageEvent::Failed { error, .. }, Some(number))
-                    if !(error.kind() == ErrorKind::ContextLimit
-                        && error.dispatch_status() != DispatchStatus::Unknown
-                        || capacity
-                        || cancellation.is_cancelled()
-                        || stop.is_cancelled())
-                        && should_retry(snapshot, error, number) =>
-                {
-                    let (effect_id, sample) = next_effect_id_with_sample().map_err(fatal)?;
-                    Some(rsi_agent_session_protocol::ScheduledModelRetry {
-                        effect_id,
-                        number: number + 1,
-                        delay_ms: retry_delay_ms(&snapshot.retry_policy, error, number, sample),
-                    })
-                }
-                _ => None,
-            };
-            let attempt = evidence
-                .finish_with_retry(retry.is_none(), retry.clone())
-                .map_err(fatal)?;
-            let facts = self
-                .publish_durable(
-                    claim,
-                    fold,
-                    vec![SessionFactBody::ModelAttemptSettled {
-                        purpose,
-                        turn_id: claim.turn_id().clone(),
-                        effect_id: effect_id.clone(),
-                        attempt: attempt.clone(),
-                    }],
-                )
-                .await?;
-
-            live.committed(&facts).map_err(fatal)?;
-            if capacity {
-                return Err(failed(
-                    "model_output.capacity",
-                    "Model attempt evidence exceeded its finite capacity; accepted prefix is durable",
-                ));
-            }
-            if stop.is_cancelled() {
-                return Err(DriveFailure::Stopped);
-            }
-            if cancellation.is_cancelled() {
-                return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
-            }
-            if let LanguageEvent::Failed { error, .. } = attempt.terminal() {
-                if let Some(retry) = retry {
-                    tokio::select! {
-                        biased;
-                        () = cancellation.cancelled() => return Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
-                        () = stop.cancelled() => return Err(DriveFailure::Stopped),
-                        () = tokio::time::sleep(Duration::from_millis(retry.delay_ms)) => return Ok(ModelAttempt::Retry(retry)),
-                    }
-                }
-                if error.kind() == ErrorKind::ContextLimit
+        let (evidence, capacity) =
+            read_model_attempt(prepared, live.as_mut(), cancellation, stop).await?;
+        let retry = match (evidence.terminal(), retry_attempt) {
+            (Some(LanguageEvent::Failed { error, .. }), Some(number))
+                if !(error.kind() == ErrorKind::ContextLimit
                     && error.dispatch_status() != DispatchStatus::Unknown
-                {
-                    return Ok(ModelAttempt::ContextLimit);
-                }
-                return Err(ai_failure(error));
+                    || capacity
+                    || cancellation.is_cancelled()
+                    || stop.is_cancelled())
+                    && should_retry(snapshot, error, number) =>
+            {
+                let (effect_id, sample) = next_effect_id_with_sample().map_err(fatal)?;
+                Some(rsi_agent_session_protocol::ScheduledModelRetry {
+                    effect_id,
+                    number: number + 1,
+                    delay_ms: retry_delay_ms(&snapshot.retry_policy, error, number, sample),
+                })
             }
-            return match attempt.terminal() {
-                LanguageEvent::Finished {
-                    reason: FinishReason::MaxTokens,
-                    ..
-                } => Ok(ModelAttempt::Incomplete),
-                LanguageEvent::Finished {
-                    reason: FinishReason::Cancelled,
-                    ..
-                } => Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
-                _ => Ok(ModelAttempt::Output {
-                    effect: effect_id.clone(),
-                    settlement_seq: facts.facts()[0].seq(),
-                    attempt,
-                }),
-            };
+            _ => None,
+        };
+        let attempt = evidence
+            .finish_with_retry(retry.is_none(), retry.clone())
+            .map_err(fatal)?;
+        let facts = self
+            .publish_durable(
+                claim,
+                fold,
+                vec![SessionFactBody::ModelAttemptSettled {
+                    purpose,
+                    turn_id: claim.turn_id().clone(),
+                    effect_id: effect_id.clone(),
+                    attempt: attempt.clone(),
+                }],
+            )
+            .await?;
+
+        live.committed(&facts).map_err(fatal)?;
+        if capacity {
+            return Err(failed(
+                "model_output.capacity",
+                "Model attempt evidence exceeded its finite capacity; accepted prefix is durable",
+            ));
+        }
+        if stop.is_cancelled() {
+            return Err(DriveFailure::Stopped);
+        }
+        if cancellation.is_cancelled() {
+            return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
+        }
+        if let LanguageEvent::Failed { error, .. } = attempt.terminal() {
+            if let Some(retry) = retry {
+                tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => return Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
+                    () = stop.cancelled() => return Err(DriveFailure::Stopped),
+                    () = tokio::time::sleep(Duration::from_millis(retry.delay_ms)) => return Ok(ModelAttempt::Retry(retry)),
+                }
+            }
+            if error.kind() == ErrorKind::ContextLimit
+                && error.dispatch_status() != DispatchStatus::Unknown
+            {
+                return Ok(ModelAttempt::ContextLimit);
+            }
+            return Err(ai_failure(error));
+        }
+        match attempt.terminal() {
+            LanguageEvent::Finished {
+                reason: FinishReason::MaxTokens,
+                ..
+            } => Ok(ModelAttempt::Incomplete),
+            LanguageEvent::Finished {
+                reason: FinishReason::Cancelled,
+                ..
+            } => Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
+            _ => Ok(ModelAttempt::Output {
+                effect: effect_id.clone(),
+                settlement_seq: facts.facts()[0].seq(),
+                attempt,
+            }),
         }
     }
 
@@ -2709,6 +2657,67 @@ fn tool_approval_review(
             .to_owned(),
         request_sha256: identity.request_sha256().to_owned(),
     })
+}
+
+async fn read_model_attempt(
+    prepared: Box<dyn rsi_ai_protocol::PreparedLanguageCall>,
+    live: &mut dyn rsi_agent_turn_protocol::ModelAttemptLease,
+    cancellation: &CancellationToken,
+    stop: &CancellationToken,
+) -> std::result::Result<(rsi_agent_session_protocol::ModelAttemptBuilder, bool), DriveFailure> {
+    let provider = CancellationToken::new();
+    let _cancel_on_drop = provider.clone().drop_guard();
+    let mut stopped = std::pin::pin!(stop.cancelled());
+    let mut cancelled = std::pin::pin!(cancellation.cancelled());
+    let started = tokio::select! { biased;
+        () = &mut stopped => Err(model_cancelled()),
+        () = &mut cancelled => Err(model_cancelled()),
+        result = prepared.start(provider) => result,
+    };
+    let mut evidence = rsi_agent_session_protocol::ModelAttemptBuilder::new();
+    let mut stream = match started {
+        Ok(stream) => stream,
+        Err(error) => {
+            let capacity = record_event(&mut evidence, live.elapsed_ms(), Err(error))
+                .map_err(DriveFailure::Fatal)?;
+            live.publish(evidence.prefix()).map_err(fatal)?;
+            return Ok((evidence, capacity));
+        }
+    };
+
+    loop {
+        let mut deadline = std::pin::pin!(tokio::time::sleep(Duration::from_millis(50)));
+        let mut bytes = 0;
+        let capacity = loop {
+            let received = tokio::select! { biased;
+                () = &mut cancelled => Err(model_cancelled()),
+                () = &mut stopped => Err(model_cancelled()),
+                () = &mut deadline, if bytes > 0 => break false,
+                next = stream.next() => next.unwrap_or_else(||
+                    Err(model_stream_error("Language stream ended without a terminal event"))),
+            };
+            let delta = if let Ok(LanguageEvent::ContentDelta { delta, .. }) = &received {
+                bytes += delta.parts().1.len();
+                true
+            } else {
+                false
+            };
+            let capacity = record_event(&mut evidence, live.elapsed_ms(), received)
+                .map_err(DriveFailure::Fatal)?;
+            // An always-ready provider can keep the runtime from driving its timer.
+            if !delta
+                || bytes >= 32 * 1024
+                || evidence.terminal().is_some()
+                || tokio::time::Instant::now() >= deadline.deadline()
+            {
+                break capacity;
+            }
+        };
+        live.publish(evidence.prefix()).map_err(fatal)?;
+        if evidence.terminal().is_some() {
+            return Ok((evidence, capacity));
+        }
+    }
 }
 
 /// Returns true only when the accepted prefix exhausted the evidence capacity.
