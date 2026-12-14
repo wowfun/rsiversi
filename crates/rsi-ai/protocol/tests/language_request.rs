@@ -1,10 +1,10 @@
 use rsi_ai_protocol::{
     FreeformFormat, FreeformToolDefinition, HostedTool, LanguageModelLimits, LanguageModelProfiles,
     LanguageProfile, LanguageRequest, LanguageSettings, MAX_EXTENSION_BYTES,
-    MAX_LANGUAGE_MEDIA_BYTES, MAX_LANGUAGE_MEDIA_OCCURRENCES, MAX_REQUEST_BYTES, MediaDescriptor,
-    MediaKind, Message, MessageContent, ProviderExtension, ProviderExtensionFormat,
-    ReasoningEffortId, ResponseFormat, ToolCall, ToolCallKind, ToolChoice, ToolDefinition,
-    validate_json_structure,
+    MAX_LANGUAGE_MEDIA_BYTES, MAX_LANGUAGE_MEDIA_OCCURRENCES, MAX_REQUEST_BYTES, MeasuredMessages,
+    MediaDescriptor, MediaKind, Message, MessageContent, ProviderExtension,
+    ProviderExtensionFormat, ReasoningEffortId, ResponseFormat, ToolCall, ToolCallKind, ToolChoice,
+    ToolDefinition, validate_json_structure,
 };
 
 #[test]
@@ -873,6 +873,43 @@ fn canonical_request_preserves_provider_extension_integers_above_two_to_the_53()
 }
 
 #[test]
+fn measured_messages_bind_their_weight_to_the_consumed_view() {
+    use std::borrow::Cow;
+
+    let text = Message::user_text("a\\b\n\"界").unwrap();
+    let next = Message::user_text("continue").unwrap();
+    let messages = vec![Cow::Borrowed(&text), Cow::Owned(next)];
+    let expected = serde_json::to_vec(&messages).unwrap();
+    let view = MeasuredMessages::new(messages).unwrap();
+    assert_eq!(view.encoded_len(), expected.len());
+    assert!(matches!(view.messages()[0], Cow::Borrowed(_)));
+    let request = view
+        .into_request(rsi_ai_protocol::LanguageRequestOptions::default())
+        .unwrap();
+    assert_eq!(serde_json::to_vec(request.messages()).unwrap(), expected);
+    assert_eq!(
+        request.encoded_weight(),
+        request.canonical_bytes().unwrap().len()
+    );
+
+    let orphan = Message::tool_result(
+        "absent",
+        vec![MessageContent::Text {
+            text: "late".into(),
+        }],
+        false,
+    )
+    .unwrap();
+    let view = MeasuredMessages::new(vec![Cow::Owned(orphan)]).unwrap();
+    assert_eq!(
+        view.into_request(rsi_ai_protocol::LanguageRequestOptions::default())
+            .unwrap_err()
+            .code(),
+        "request.orphan_tool_result"
+    );
+}
+
+#[test]
 fn frozen_options_share_exact_complete_envelope_budget_and_wire() {
     use rsi_ai_protocol::LanguageRequestOptions;
     let tools = vec![
@@ -947,14 +984,20 @@ fn frozen_options_share_exact_complete_envelope_budget_and_wire() {
         let prefix_bytes = serde_json::to_string(prefix).unwrap().len() - 2;
         let text = format!("{prefix}{}", "x".repeat(text_len - prefix_bytes + extra));
         let messages = vec![Message::user_text(text).unwrap()];
+        let view = MeasuredMessages::new(messages.iter().map(std::borrow::Cow::Borrowed).collect())
+            .unwrap();
+        assert_eq!(view.encoded_len(), options.message_byte_budget() + extra);
+        let measured = view.into_request(options.clone());
         let request = LanguageRequest::new_with_options(messages, options.clone());
         if extra == 0 {
+            assert_eq!(measured.unwrap(), *request.as_ref().unwrap());
             assert_eq!(
                 serde_json::to_vec(&request.unwrap()).unwrap().len(),
                 MAX_REQUEST_BYTES
             );
         } else {
             assert_eq!(request.unwrap_err().code(), "request.too_large");
+            assert_eq!(measured.unwrap_err().code(), "request.too_large");
         }
     }
 }

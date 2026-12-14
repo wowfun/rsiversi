@@ -88,8 +88,8 @@ pub use semantic::{
     LanguageSettings, MAX_ACCEPTED_PROVIDER_EXTENSIONS, MAX_BLOCKS_PER_MESSAGE,
     MAX_DESCRIPTION_BYTES, MAX_LANGUAGE_MEDIA_BYTES, MAX_LANGUAGE_MEDIA_OCCURRENCES,
     MAX_LANGUAGE_MODEL_PROFILES, MAX_MESSAGES, MAX_STOP_SEQUENCE_BYTES, MAX_STOP_SEQUENCES,
-    Message, MessageContent, MessageRole, ProviderExtensionFormat, ResponseFormat, SemanticError,
-    ToolChoice, ToolDialect,
+    MeasuredMessages, Message, MessageContent, MessageRole, ProviderExtensionFormat,
+    ResponseFormat, SemanticError, ToolChoice, ToolDialect,
 };
 pub use validation::{
     JsonStructureError, identifier as validate_identifier, validate_json_structure,

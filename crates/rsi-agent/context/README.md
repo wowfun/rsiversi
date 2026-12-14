@@ -206,7 +206,10 @@ position, without reading Media or changing call IDs and error status. Ordinary
 user images retain the AI provider's validation contract. The rich fold and
 checkpoints retain image descriptors, so a later vision request can consume them.
 This final request projection does not change compaction sources, selection or
-digests. Its complete message and request budgets are checked after projection.
+digests. Ordinary requests carry the measured message view from context
+selection through [Language admission](../../rsi-ai/protocol/README.md).
+Replacing nested images produces a new view with its own measurement.
+The final view must fit both the context limits and the complete request.
 
 Each attempt freezes validated Language
 request options before planning. The effective message budget intersects the

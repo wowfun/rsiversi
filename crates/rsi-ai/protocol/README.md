@@ -196,7 +196,16 @@ exact message-byte allowance at construction. Its budget and complete request
 serialization share one wire representation; reading the allowance is infallible
 and does not encode the controls again. `LanguageRequest::new_with_options` checks
 message structure, cross-message relationships and encoded message bytes against
-that allowance without revalidating the frozen controls. Complete requests remain closed; independent
+that allowance without revalidating the frozen controls.
+
+A caller that must inspect the size of a projected message list before emission
+can use `MeasuredMessages`. It owns the ordered list of borrowed and owned
+messages and its exact JSON array length. Admission consumes that list, checks
+the request relationships and the selected options' byte allowance, and reuses
+the measurement. Callers cannot supply a length. A replacement pass remeasures
+the array once if any message changed.
+
+Complete requests remain closed; independent
 `with_*` updates and deserialization retain their validation.
 Consuming a request can transfer its validated messages without cloning them.
 Reassembling changed messages still crosses the complete-request constructor and

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rsi_tools_protocol::ToolDefinition;
@@ -1121,6 +1122,77 @@ impl ResponseFormat {
     }
 }
 
+/// An immutable message projection and its exact canonical array length.
+/// A projection may still exceed the limit of the eventual request.
+pub struct MeasuredMessages<'a> {
+    messages: Vec<Cow<'a, Message>>,
+    encoded_len: usize,
+}
+
+impl std::fmt::Debug for MeasuredMessages<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MeasuredMessages")
+            .field("count", &self.messages.len())
+            .field("encoded_len", &self.encoded_len)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> MeasuredMessages<'a> {
+    /// Measures borrowed and owned messages without copying their contents.
+    pub fn new(messages: Vec<Cow<'a, Message>>) -> Result<Self, SemanticError> {
+        let encoded_len = message_bytes(&messages)?;
+        Ok(Self {
+            messages,
+            encoded_len,
+        })
+    }
+
+    /// Returns the messages available for planning.
+    #[must_use]
+    pub fn messages(&self) -> &[Cow<'a, Message>] {
+        &self.messages
+    }
+
+    /// Returns the message array size including delimiters and escaping.
+    #[must_use]
+    pub const fn encoded_len(&self) -> usize {
+        self.encoded_len
+    }
+
+    /// Replaces selected messages and remeasures only a changed projection.
+    pub fn try_replace(
+        mut self,
+        mut replace: impl FnMut(&Message) -> Result<Option<Message>, SemanticError>,
+    ) -> Result<Self, SemanticError> {
+        let mut changed = false;
+        for message in &mut self.messages {
+            if let Some(replacement) = replace(message)? {
+                *message = Cow::Owned(replacement);
+                changed = true;
+            }
+        }
+        if changed {
+            self.encoded_len = message_bytes(&self.messages)?;
+        }
+        Ok(self)
+    }
+
+    /// Checks request relationships and the complete envelope against frozen controls.
+    pub fn into_request(
+        self,
+        options: LanguageRequestOptions,
+    ) -> Result<LanguageRequest, SemanticError> {
+        let messages = self.messages.into_iter().map(Cow::into_owned).collect();
+        LanguageRequest::admit(messages, options, Some(self.encoded_len))
+    }
+}
+
+fn message_bytes(messages: &[impl Serialize]) -> Result<usize, SemanticError> {
+    validation::encoded_len(messages)
+        .map_err(|reason| SemanticError::new("request.encoding", "request", reason))
+}
+
 /// Validated non-message controls frozen before context planning.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LanguageRequestOptions {
@@ -1305,9 +1377,7 @@ impl<'de> Deserialize<'de> for LanguageRequest {
             }),
             retention: None,
         };
-        request
-            .validate_messages()
-            .map_err(serde::de::Error::custom)?;
+        Self::validate_messages(request.messages()).map_err(serde::de::Error::custom)?;
         request
             .refresh_weight()
             .map(|()| request)
@@ -1348,10 +1418,29 @@ impl LanguageRequest {
         messages: Vec<Message>,
         options: LanguageRequestOptions,
     ) -> Result<Self, SemanticError> {
-        let message_byte_budget = options.message_byte_budget;
-        let mut request = Self {
+        Self::admit(messages, options, None)
+    }
+
+    fn admit(
+        messages: Vec<Message>,
+        options: LanguageRequestOptions,
+        measured: Option<usize>,
+    ) -> Result<Self, SemanticError> {
+        Self::validate_messages(&messages)?;
+        let bytes = match measured {
+            Some(bytes) => bytes,
+            None => message_bytes(&messages)?,
+        };
+        if bytes > options.message_byte_budget {
+            return Err(SemanticError::new(
+                "request.too_large",
+                "request",
+                format!("canonical encoding exceeds {MAX_REQUEST_BYTES} bytes"),
+            ));
+        }
+        Ok(Self {
             data: std::sync::Arc::new(LanguageRequestData {
-                encoded_weight: 0,
+                encoded_weight: MAX_REQUEST_BYTES - options.message_byte_budget + bytes,
                 messages,
                 tools: options.tools,
                 tool_choice: options.tool_choice,
@@ -1361,20 +1450,7 @@ impl LanguageRequest {
                 extensions: options.extensions,
             }),
             retention: None,
-        };
-        request.validate_messages()?;
-        let message_bytes = validation::encoded_len(&request.data.messages)
-            .map_err(|reason| SemanticError::new("request.encoding", "request", reason))?;
-        if message_bytes > message_byte_budget {
-            return Err(SemanticError::new(
-                "request.too_large",
-                "request",
-                format!("canonical encoding exceeds {MAX_REQUEST_BYTES} bytes"),
-            ));
-        }
-        std::sync::Arc::make_mut(&mut request.data).encoded_weight =
-            MAX_REQUEST_BYTES - message_byte_budget + message_bytes;
-        Ok(request)
+        })
     }
 
     /// Adds function tools and a selection policy that must reference them consistently.
@@ -1484,7 +1560,7 @@ impl LanguageRequest {
         for message in self.messages() {
             message.validate()?;
         }
-        self.validate_messages()?;
+        Self::validate_messages(self.messages())?;
         self.validate_controls_and_weight().map(|_| ())
     }
 
@@ -1503,18 +1579,18 @@ impl LanguageRequest {
         self.validate_aggregate_size()
     }
 
-    fn validate_messages(&self) -> Result<(), SemanticError> {
-        if self.data.messages.is_empty() || self.data.messages.len() > MAX_MESSAGES {
+    fn validate_messages(messages: &[Message]) -> Result<(), SemanticError> {
+        if messages.is_empty() || messages.len() > MAX_MESSAGES {
             return Err(SemanticError::new(
                 "request.invalid_messages",
                 "messages",
                 format!("must contain 1..={MAX_MESSAGES} messages"),
             ));
         }
-        validate_language_media(&self.data.messages)?;
+        validate_language_media(messages)?;
         let mut calls = BTreeSet::new();
         let mut results = BTreeSet::new();
-        for message in &self.data.messages {
+        for message in messages {
             for block in &message.content {
                 match block {
                     MessageContent::ToolCall(call) => {

@@ -15,7 +15,8 @@ use rsi_agent_session_protocol::{
 };
 use rsi_ai_protocol::{
     ContentBlock, FinishReason, LanguageOutput, LanguageProfile, LanguageRequest,
-    LanguageRequestOptions, LanguageSettings, Message, MessageRole, ModelRef, ToolChoice,
+    LanguageRequestOptions, LanguageSettings, MeasuredMessages, Message, MessageRole, ModelRef,
+    ToolChoice,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -474,6 +475,18 @@ fn summary_request(
 // materialization bound. Replay must reproduce those exact selections before
 // installation; durable arbitrary ranges never reach this coordinate transform.
 
+fn retain_request(
+    view: MeasuredMessages<'_>,
+    options: LanguageRequestOptions,
+    profile: &LanguageProfile,
+    limits: ContextLimits,
+    mut credit: crate::ContextCredit,
+) -> Result<LanguageRequest> {
+    let request = crate::emission::project_tool_images(view, options, profile, limits)?;
+    credit.resize(request.encoded_weight())?;
+    Ok(request.with_retention(credit))
+}
+
 fn retain_plan(
     mut plan: PlannedCompaction,
     mut credit: crate::ContextCredit,
@@ -650,13 +663,20 @@ impl ContextFold {
             })
     }
 
+    fn measured_view<'a>(
+        &'a self,
+        projected: &'a crate::pruning::ProjectedTurns<'_>,
+    ) -> Result<MeasuredMessages<'a>> {
+        MeasuredMessages::new(self.semantic_messages_from(projected, false)?)
+            .map_err(|error| invalid(error.to_string()))
+    }
+
     fn exceeds_retention_limit_expanded(&self) -> Result<bool> {
         if self.retained_view_fits() {
             return Ok(false);
         }
         let projected = self.projected_turns_with(PruneMode::Expanded)?;
-        let view = self.semantic_messages_from(&projected, false)?;
-        Ok(crate::encoded_bytes(&view)? > self.retention_limits.max_bytes)
+        Ok(self.measured_view(&projected)?.encoded_len() > self.retention_limits.max_bytes)
     }
 
     pub(crate) fn sync_pruning_latch_at_durable_boundary(
@@ -706,49 +726,22 @@ impl ContextFold {
         let mode = self.sync_pruning_latch(input_window, model)?;
         let credit = self.projection_credit(options.encoded_weight())?;
         let limits = crate::emission_limits(self.retention_limits, &options)?;
-        let projected = self.projected_turns_with(mode)?;
-        let view = self.semantic_messages_from(&projected, false)?;
-        let bytes = crate::encoded_bytes(&view)?;
-        let messages = if view.len() <= limits.max_messages && bytes <= limits.max_bytes {
-            let owned = view.into_iter().map(Cow::into_owned).collect();
-            drop(projected);
-            owned
-        } else if mode == PruneMode::Expanded {
-            drop(view);
-            drop(projected);
-            if bytes > self.retention_limits.max_bytes {
+        if mode == PruneMode::Expanded {
+            let projected = self.projected_turns_with(mode)?;
+            let view = self.measured_view(&projected)?;
+            if limits.fits(&view) {
+                return retain_request(view, options, profile, limits, credit);
+            }
+            if view.encoded_len() > self.retention_limits.max_bytes {
                 self.set_pruning_latch(Some(model.clone()))?;
             }
-            let projected = self.projected_turns_with(PruneMode::CanonicalPruned)?;
-            let view = self.semantic_messages_from(&projected, false)?;
-            let bytes = crate::encoded_bytes(&view)?;
-            if view.len() > limits.max_messages || bytes > limits.max_bytes {
-                return Err(ContextError::TooLarge);
-            }
-            let owned = view.into_iter().map(Cow::into_owned).collect();
-            drop(projected);
-            owned
-        } else {
+        }
+        let projected = self.projected_turns()?;
+        let view = self.measured_view(&projected)?;
+        if !limits.fits(&view) {
             return Err(ContextError::TooLarge);
-        };
-        self.retain_request(messages, options, profile, credit)
-    }
-
-    fn retain_request(
-        &self,
-        messages: Vec<Message>,
-        options: LanguageRequestOptions,
-        profile: &LanguageProfile,
-        mut credit: crate::ContextCredit,
-    ) -> Result<LanguageRequest> {
-        let request = crate::emission::project_tool_images(
-            messages,
-            options,
-            profile,
-            self.retention_limits,
-        )?;
-        credit.resize(request.encoded_weight())?;
-        Ok(request.with_retention(credit))
+        }
+        retain_request(view, options, profile, limits, credit)
     }
 
     pub(super) fn prepare_request(
@@ -795,31 +788,23 @@ impl ContextFold {
             let expanded_turns = self
                 .projected_turns_with(PruneMode::Expanded)
                 .map_err(Failure::Compaction)?;
-            let expanded_view = self
-                .semantic_messages_from(&expanded_turns, false)
+            let view = self
+                .measured_view(&expanded_turns)
                 .map_err(Failure::Compaction)?;
-            let expanded_bytes =
-                crate::encoded_bytes(&expanded_view).map_err(Failure::Compaction)?;
-            if expanded_view.len() <= limits.max_messages && expanded_bytes <= limits.max_bytes {
-                let messages = expanded_view.into_iter().map(Cow::into_owned).collect();
-                drop(expanded_turns);
-                return self
-                    .retain_request(messages, options, profile, credit)
+            if limits.fits(&view) {
+                return retain_request(view, options, profile, limits, credit)
                     .map(Prepared::Request)
                     .map_err(Failure::Request);
             }
-            drop(expanded_view);
-            drop(expanded_turns);
-            if expanded_bytes > self.retention_limits.max_bytes {
+            if view.encoded_len() > self.retention_limits.max_bytes {
                 self.set_pruning_latch(Some(model.clone()))
                     .map_err(Failure::Compaction)?;
             }
         }
         let projected = self.projected_turns().map_err(Failure::Compaction)?;
         let view = self
-            .semantic_messages_from(&projected, false)
+            .measured_view(&projected)
             .map_err(Failure::Compaction)?;
-        let bytes = crate::encoded_bytes(&view).map_err(Failure::Compaction)?;
         let planned = self
             .plan_compaction_from(
                 &options,
@@ -828,8 +813,8 @@ impl ContextFold {
                 None,
                 false,
                 &projected,
-                &view,
-                || Ok(bytes),
+                view.messages(),
+                || Ok(view.encoded_len()),
             )
             .map_err(Failure::Compaction)?;
         if let Some(plan) = planned {
@@ -839,12 +824,10 @@ impl ContextFold {
                 .map(|plan| Prepared::Compaction(Box::new(plan)))
                 .map_err(Failure::Compaction);
         }
-        if view.len() > limits.max_messages || bytes > limits.max_bytes {
+        if !limits.fits(&view) {
             return Err(Failure::Request(ContextError::TooLarge));
         }
-        let messages = view.into_iter().map(Cow::into_owned).collect();
-        drop(projected);
-        self.retain_request(messages, options, profile, credit)
+        retain_request(view, options, profile, limits, credit)
             .map(Prepared::Request)
             .map_err(Failure::Request)
     }
