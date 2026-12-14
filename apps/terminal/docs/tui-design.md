@@ -202,7 +202,10 @@ The command/result boundary starts a new display row without appending a newline
 to either source.
 This also works before the call has produced output. Commands use the existing
 bounded source windows and exact-source paging for content beyond retention.
-Tool summaries use typed arguments and lifecycle facts; unknown tools have bounded fallback
+Attachment and anchor restoration read bounded pages of original Session Facts.
+A saved source addresses a Fact sequence and field, including fields absent
+from the [conversation projection](../../../crates/rsi/session-protocol/README.md).
+Tool summaries use typed arguments and lifecycle facts. Unknown tools have bounded fallback
 previews and exact paged details. Actionable system events appear in history;
 request prompts and configuration belong in the inspector.
 

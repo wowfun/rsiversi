@@ -876,6 +876,14 @@ impl SessionHandle for UnknownThenAcceptedHandle {
     ) -> rsi_session_protocol::Result<rsi_session_protocol::RecordedToolResult> {
         unreachable!("unexpected historical Tool read")
     }
+    async fn conversation_history_before(
+        &self,
+        _: Option<u64>,
+        _: usize,
+    ) -> rsi_session_protocol::Result<Arc<rsi_session_protocol::ConversationHistoryPage>> {
+        panic!("terminal anchors require original Session Facts")
+    }
+
     async fn history_before(
         &self,
         exclusive_before_seq: Option<u64>,
@@ -890,10 +898,10 @@ impl SessionHandle for UnknownThenAcceptedHandle {
                 .lock()
                 .unwrap()
                 .push(exclusive_before_seq);
-            let eligible = facts
-                .iter()
-                .filter(|fact| exclusive_before_seq.is_none_or(|before| fact.seq() < before))
-                .collect::<Vec<_>>();
+            let end = exclusive_before_seq.map_or(facts.len(), |before| {
+                facts.partition_point(|fact| fact.seq() < before)
+            });
+            let start = end.saturating_sub(limit);
             return Ok(rsi_session_protocol::SessionHistoryPage {
                 durable_control_seq: 0,
                 before_seq: exclusive_before_seq
@@ -901,12 +909,8 @@ impl SessionHandle for UnknownThenAcceptedHandle {
                 durable_seq: facts
                     .last()
                     .map_or(0, rsi_agent_session_protocol::SessionFact::seq),
-                has_more: eligible.len() > limit,
-                facts: eligible
-                    .iter()
-                    .skip(eligible.len().saturating_sub(limit))
-                    .map(|fact| (*fact).clone())
-                    .collect(),
+                has_more: start != 0,
+                facts: facts[start..end].to_vec(),
             });
         }
         unreachable!("not used")
