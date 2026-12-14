@@ -631,8 +631,11 @@ path available for manual entry. On narrow screens or touch devices, fields
 and buttons have a minimum height of 44 pixels.
 Registration selects the returned workspace.
 The blank conversation aligns the workspace and preset choices with the
-start of the composer. The workspace button identifies the current selection.
-Opening it lists registered workspaces and keeps Add workspace outside the
+start of the composer. At 390 CSS pixels the default workspace and default
+preset names fit in full. Longer names can truncate within their buttons.
+Both touch targets are at least 44 pixels high, including the workspace
+action before any registration. The workspace button identifies the current
+selection. Opening it lists registered workspaces and keeps Add workspace outside the
 scrolling results. The workspace button, its choices, sidebar headings and
 empty session identify SSH targets and show distinguishing path suffixes
 for workspaces with the same display name on the same host.

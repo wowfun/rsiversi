@@ -1102,6 +1102,29 @@ window.__E2E__ = {
       const workspace = touchPage.getByRole('button', {name:locale === 'en' ? /^Choose workspace · / : /^选择工作区 · /});
       assert((await workspace.boundingBox()).height >= 44);
       assert.equal(await workspace.evaluate(el => getComputedStyle(el).fontSize), '16px');
+      const workspaces = await touchPage.evaluate(() => {
+        const { store } = window.__E2E__.controller;
+        const saved = store.getSnapshot().workspaces;
+        store.setState(s => ({...s, workspaces: []}));
+        return saved;
+      });
+      assert((await touchPage.locator('[data-action="choose-workspace"]').boundingBox()).height >= 44);
+      await touchPage.evaluate(saved => {
+        const { controller, wsA } = window.__E2E__;
+        controller.store.setState(s => ({...s, workspaces: saved.map(ws => ws.id === wsA
+          ? {...ws, name:'default-workspace', path:'/home/user/RSIversi/default-workspace'} : ws)}));
+      }, workspaces);
+      const choices = touchPage.locator('.rsi-blank-choices > button');
+      assert.deepEqual(await choices.locator('span').allTextContents(), locale === 'en'
+        ? ['Default workspace', 'Default preset'] : ['默认工作区', '默认预设']);
+      assert.deepEqual(await choices.evaluateAll(buttons => buttons.map(button => {
+        const label = button.querySelector('span');
+        return button.offsetHeight >= 44 && label.scrollWidth <= label.clientWidth;
+      })), [true, true]);
+      if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'blank-touch-'+locale+'.png')});
+      await touchPage.evaluate(workspaces => {
+        window.__E2E__.controller.store.setState(s => ({...s, workspaces}));
+      }, workspaces);
       await workspace.tap();
       const touchMenu = touchPage.locator('.rsi-workspace-menu');
       const touchSearch = touchMenu.getByRole('searchbox');
