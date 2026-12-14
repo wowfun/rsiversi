@@ -208,6 +208,10 @@ export class LocalDiagnostics {
   }
 }
 
+function connectionId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
+
 export class MuxClient {
   diagnostics?: LocalDiagnostics;
   #ws: WebSocket | null = null;
@@ -253,22 +257,21 @@ export class MuxClient {
 
   async ensureHostEpoch(signal?: AbortSignal): Promise<string> {
     if (this.#hostEpoch) return this.#hostEpoch;
-    const descRes = await this.httpCall<{ host_epoch: string; endpoint_id: string }>(
+    const description = await this.httpCall<{ wire_version: number; host_epoch: string }>(
       "/api/v2/rsi-api-protocol/6/connection/describe/1/read",
       { wire_version: 2 },
       signal,
       false,
     );
-    const hostEpoch = String(descRes?.host_epoch ?? "");
-    if (!hostEpoch) {
+    if (description?.wire_version !== 2 || !connectionId(description.host_epoch)) {
       throw new Error("Failed to resolve running host_epoch");
     }
-    this.#hostEpoch = hostEpoch;
-    return hostEpoch;
+    this.#hostEpoch = description.host_epoch;
+    return this.#hostEpoch;
   }
 
   seedIdentity(identity: { deviceId: string; hostEpoch: string }): void {
-    if (!identity.deviceId || !identity.hostEpoch) return;
+    if (!connectionId(identity.deviceId) || !connectionId(identity.hostEpoch)) return;
     this.#deviceId = identity.deviceId;
     this.#hostEpoch = identity.hostEpoch;
     this.#seededIdentity = true;
@@ -279,28 +282,14 @@ export class MuxClient {
       this.#seededIdentity = false;
       return { deviceId: this.#deviceId, hostEpoch: this.#hostEpoch };
     }
-    this.#hostEpoch = null;
-    const hostEpoch = await this.ensureHostEpoch();
-
-    const callerRes = await this.httpCall<Record<string, unknown>>(
+    const caller = await this.httpCall<{kind:string; device_id?:string}>(
       "/api/v2/rsi-api-protocol/6/connection/caller/1/read",
-      {},
-      undefined,
-      true,
     );
-    const callerObj = (callerRes?.caller ?? callerRes ?? {}) as Record<string, unknown>;
-    const principal = (callerObj.principal ?? {}) as Record<string, unknown>;
-    const deviceId = String(
-      (principal.kind === "device" ? principal.id : undefined) ??
-        callerObj.id ??
-        callerObj.device_id ??
-        "",
-    );
-    if (!deviceId) {
+    if (caller?.kind !== "device" || !connectionId(caller.device_id) || !this.#hostEpoch) {
       throw new Error("Failed to resolve authenticated browser device");
     }
-    this.#deviceId = deviceId;
-    return { deviceId, hostEpoch };
+    this.#deviceId = caller.device_id;
+    return { deviceId:this.#deviceId, hostEpoch:this.#hostEpoch };
   }
 
   async connect(): Promise<void> {

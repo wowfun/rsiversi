@@ -85,8 +85,14 @@ Inside `/` (and the authenticated `/document/` alias), the workbench connects di
 [Serve](../../serve/README.md) over native `/api/v2/*` HTTP operations and
 multiplexed `rsi-mux-v2` WebSocket frames (`/api/v2/mux`). HTTP calls refresh
 `x-rsi-host-epoch` and retry once only on pre-admission `409 epoch_stale`,
-surfacing `500 outcome_unknown` without replaying mutations. `/api/v2/mux`
-carries JSON envelopes as WebSocket Text frames (zero browser
+surfacing `500 outcome_unknown` without replaying mutations. When reconnecting,
+a browser reads the current device from `connection/caller` with its last
+known Host epoch. Only a missing or stale epoch needs `connection/describe`.
+The mux handshake uses the epoch accepted by the caller read and the
+device identity in the [API contract](../../../crates/rsi-api/protocol/README.md).
+It never substitutes a local caller or alternate identity field.
+
+`/api/v2/mux` carries JSON envelopes as WebSocket Text frames (zero browser
 `TextEncoder`/`TextDecoder` overhead) and raw binary attachments as bounded
 `<= 64 KiB` Binary chunks. Subscriptions execute synchronous handlers inline
 and replenish 32 item credits after the corresponding sinks finish. Receiving a terminal frame stops credit grants while

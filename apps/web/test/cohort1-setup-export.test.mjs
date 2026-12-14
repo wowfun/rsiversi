@@ -417,7 +417,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
     if (path.includes("connection/describe")) {
       describeCount += 1;
       return new Response(
-        JSON.stringify({ host_epoch: `epoch-${describeCount}`, endpoint_id: "ep-1" }),
+        JSON.stringify({ wire_version:2, host_epoch:String(describeCount).padStart(32,"0"), endpoint_id:"b".repeat(32) }),
         { status: 200, headers: { "content-type": "application/json" } },
       );
     }
@@ -461,7 +461,7 @@ test("MuxClient.httpCallRaw retries 409 once only on epoch_stale and never repla
     assert.deepEqual(okRes, { ok: true });
     assert.equal(bodies[0], JSON.stringify({ provider: "deepseek", slot: "default", secret: "sk-test" }));
     assert.equal(bodies[1], bodies[0]);
-    assert.deepEqual(seenEpochs, ["epoch-1", "epoch-2"], "epoch_stale must refresh epoch and retry once");
+    assert.deepEqual(seenEpochs, ["1".padStart(32,"0"), "2".padStart(32,"0")], "epoch_stale must refresh epoch and retry once");
 
     mode = "encoded_epoch_stale";
     callCount = 0;
@@ -535,9 +535,9 @@ test("MuxClient.subscribe gates GrantCredit on async onItem completion and seria
   globalThis.location = { protocol: "http:", host: "127.0.0.1:8787" };
   globalThis.fetch = async url => {
     if (String(url).includes("describe")) {
-      return new Response(JSON.stringify({ host_epoch: "ep-h", endpoint_id: "ep-id" }), { status: 200 });
+      return new Response(JSON.stringify({ wire_version:2, host_epoch:"1".repeat(32), endpoint_id:"b".repeat(32) }), { status: 200 });
     }
-    return new Response(JSON.stringify({ principal: { kind: "device", id: "dev-1" } }), { status: 200 });
+    return new Response(JSON.stringify({ kind:"device", device_id:"a".repeat(32) }), { status: 200 });
   };
 
   try {

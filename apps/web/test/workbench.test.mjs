@@ -515,9 +515,9 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
   globalThis.location = { protocol: "http:", host: "127.0.0.1:8787" };
   globalThis.fetch = async url => {
     if (String(url).includes("describe")) {
-      return new Response(JSON.stringify({ host_epoch: "epoch-1", endpoint_id: "ep-1" }), { status: 200 });
+      return new Response(JSON.stringify({ wire_version:2, host_epoch:"1".repeat(32), endpoint_id:"b".repeat(32) }), { status: 200 });
     }
-    return new Response(JSON.stringify({ principal: { kind: "device", id: "dev-1" } }), { status: 200 });
+    return new Response(JSON.stringify({ kind:"device", device_id:"a".repeat(32) }), { status: 200 });
   };
   try {
     const client = new MuxClient();

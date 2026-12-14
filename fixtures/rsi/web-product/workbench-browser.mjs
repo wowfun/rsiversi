@@ -231,9 +231,10 @@ async function ensureHostEpoch(page) {
     `/api/v2/${protocols.api.name}/${protocols.api.version}/connection/describe/1/read`,
     { wire_version: 2 },
   );
-  assert.equal(desc.status, 200, `connection/describe failed: ${desc.rawText}`);
-  const epoch = desc.body?.host_epoch;
-  assert(typeof epoch === 'string' && epoch.length > 0, 'missing host_epoch');
+  assert.equal(desc.status, 200, 'connection/describe failed');
+  assert.equal(desc.body?.wire_version, 2);
+  const epoch = desc.body.host_epoch;
+  assert.match(epoch, /^[0-9a-f]{32}$/);
   hostEpochs.set(page, epoch);
   return epoch;
 }
@@ -245,7 +246,7 @@ export async function rsiApi(page, protocol, domain, operation, version, effect,
   }
   const path = `/api/v2/${protocol.name}/${protocol.version}/${domain}/${operation}/${version}/${effect}`;
   let response = await rawFetchJson(page, path, payload, headers);
-  if (response.status === 409 && !extraHeaders['x-rsi-host-epoch']) {
+  if (response.status === 409 && response.body?.code === 'epoch_stale' && !extraHeaders['x-rsi-host-epoch']) {
     hostEpochs.delete(page);
     headers['x-rsi-host-epoch'] = await ensureHostEpoch(page);
     response = await rawFetchJson(page, path, payload, headers);
@@ -254,20 +255,11 @@ export async function rsiApi(page, protocol, domain, operation, version, effect,
 }
 
 export async function readCallerIdentity(page) {
-  const host_epoch = await ensureHostEpoch(page);
-  const callerResp = await rsiApi(page, protocols.api, 'connection', 'caller', 1, 'read', {}, { 'x-rsi-host-epoch': host_epoch });
-  assert.equal(callerResp.status, 200, `connection/caller failed: ${callerResp.rawText}`);
-  const caller = callerResp.body ?? {};
-  const principal = caller.principal ?? {};
-  const deviceId =
-    principal.kind === 'device'
-      ? principal.id
-      : typeof caller.device_id === 'string'
-        ? caller.device_id
-        : typeof caller.id === 'string'
-          ? caller.id
-          : null;
-  return { host_epoch, caller, deviceId };
+  const {status, body} = await rsiApi(page, protocols.api, 'connection', 'caller', 1, 'read', {});
+  assert.equal(status, 200, 'connection/caller failed');
+  assert.equal(body?.kind, 'device');
+  assert.match(body.device_id, /^[0-9a-f]{32}$/);
+  return {host_epoch:hostEpochs.get(page), deviceId:body.device_id};
 }
 
 export async function rsiStream(page, protocol, domain, operation, version, payload, maxItems = 512) {

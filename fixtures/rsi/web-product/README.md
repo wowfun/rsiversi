@@ -96,6 +96,8 @@ the normal completion after receiving the result. This exercises the Host's
 tool and session paths in the [paired visual checks](../parity-bench/README.md).
 
 - **Authenticated TLS/HTTP2 Workbench (`verify.mjs`, `workbench-browser.mjs`)**:
+  The browser API helper uses the same [connection and retry rules](../../../apps/web/docs/runtime.md)
+  as the workbench. Explicit epoch overrides are sent once.
   Exercises device-receipt login on a TLS listener, responsive desktop (`1440×900`)
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
   successful and failed image loads without referrers,
