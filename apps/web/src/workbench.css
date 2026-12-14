@@ -2344,6 +2344,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   }
 }
 
+.rsi-composer-tokens,
+.rsi-composer-quotes,
 .rsi-attachments {
   display: flex;
   min-width: 0;
@@ -2351,6 +2353,8 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   gap: 10px;
 }
 
+.rsi-token-pill,
+.rsi-quote-chip,
 .rsi-chip {
   display: inline-flex;
   flex: none;
@@ -2366,12 +2370,16 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   font-size: 0.85rem;
 }
 
+.rsi-token-pill > span,
+.rsi-quote-chip > span,
 .rsi-chip > span {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .rsi-chip:has(.rsi-attachment-thumb) { border-radius: 14px; padding-inline-start: 3px; }
+.rsi-token-remove,
+.rsi-quote-chip-remove,
 .rsi-chip-remove {
   flex: none;
   min-width: 24px;
@@ -4778,6 +4786,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   object-fit: contain;
 }
 @media (pointer: coarse), (max-width: 520px) {
+  .rsi-token-remove,
+  .rsi-quote-chip-remove,
   .rsi-chip-remove { min-width: 44px; min-height: 44px; }
 }
 
@@ -5307,24 +5317,14 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 
 .rsi-composer-tokens,
-.rsi-composer-quotes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
+.rsi-composer-quotes { gap: 6px; }
 .rsi-composer-tokens[hidden],
 .rsi-composer-quotes[hidden] { display: none; }
-.rsi-token-pill,
-.rsi-quote-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.rsi-composer-tokens > [role=status] {
+  flex: none;
   max-width: 100%;
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--rsi-border);
-  background: var(--rsi-surface-muted);
-  font-size: 0.82rem;
+  align-self: center;
+  font-size: 0.85rem;
 }
 .rsi-token-command {
   border-color: var(--rsi-accent);
@@ -5335,31 +5335,15 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   border-radius: 10px;
   border-inline-start: 3px solid var(--rsi-accent);
 }
-.rsi-quote-chip-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 38ch;
-  color: var(--rsi-text-muted);
-}
+.rsi-quote-chip > span { color: var(--rsi-text-muted); }
 .rsi-token-remove,
 .rsi-quote-chip-remove {
   display: inline-grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
   border-radius: 50%;
-  background: transparent;
-  color: var(--rsi-text-muted);
-  cursor: pointer;
 }
 .rsi-token-remove .rsi-icon,
-.rsi-quote-chip-remove .rsi-icon {
-  width: 10px;
-  height: 10px;
-}
+.rsi-quote-chip-remove .rsi-icon { width: 14px; height: 14px; }
 .rsi-quote-selection-btn {
   position: absolute;
   z-index: 20;

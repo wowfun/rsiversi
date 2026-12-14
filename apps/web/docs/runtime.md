@@ -140,9 +140,10 @@ of four distinct sessions. Capture preserves selection order, regardless of
 response order. Only a native suffix for the requested source and target can
 replace its pending entry. Removing that entry cancels the read. Late replies
 cannot restore it or change a different draft. Reference contents stay in
-memory until submission. If a submission fails while the user selects new
-sources, the newer selection for each source wins. The draft retains each
-distinct choice. Sending resumes once the selection fits the message limit.
+memory until submission as a `{kind: "reference", reference}` content part.
+If a submission fails while the user selects new sources, the newer selection
+for each source wins. The draft retains each distinct choice. Sending resumes
+once the selection fits the message limit.
 
 Prompt submission and cancellation remain available after first paint.
 After an uncertain submission, retrying unchanged text, attachments and frozen

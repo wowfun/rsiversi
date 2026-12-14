@@ -693,6 +693,19 @@ leave the draft text intact and report the error in the originating draft.
 If restored and new choices together exceed the limit, the composer asks
 the user to remove extras before sending.
 
+The composer shows one removable label for each distinct file, directory
+and `$skill` in draft order. An unquoted `@` token is a path when it includes
+a dot or slash. Selecting a file with neither character quotes its name. Removing it edits the first exact occurrence,
+including any quotes and one adjacent separator. Other mentions, punctuation,
+indentation and line breaks stay in place. Focus returns to the editor.
+Repeated mentions keep their label until the last occurrence is removed.
+Path suggestions and dropped paths use the same quoting rules. A path with
+a double quote or a control character cannot be represented. Suggestions
+omit it, and dropping it reports the problem while keeping the other paths.
+Long labels truncate visually. The labels and transcript quotes each scroll
+in one row so that the editor and its actions stay in view. Removing a quote
+also returns focus to the editor.
+
 With an empty composer, Up recalls the most recent human prompt in the
 loaded conversation. At the end of a recalled prompt, Up moves older and
 Down moves newer, returning to the empty draft after the newest prompt.
@@ -1073,10 +1086,7 @@ draft from the keyboard requires focus in the composer.
 
 Inline `@` workspace file completion in the composer queries the
 [Files service](../../../crates/rsi/session-files/README.md) against the attached
-Session's authorized workspace, ranking exact filename and prefix matches ahead
-of path substrings while excluding hidden dot-segments (unless explicitly
-queried) and ignored build/dependency directories (`node_modules`, `.git`,
-`target`).
+Session's authorized workspace. The service owns [ranking and exclusions](../../../crates/rsi/session-files/README.md).
 
 The composer reads selectable models, defaults and configuration access at startup.
 Model enumeration follows the Host's exclusive cursor through its final page.
@@ -1468,14 +1478,11 @@ viewport rows even across `3,000` sessions), preserving deterministic
 `currentBlank -> pinned -> ordinary` ordering (`lastActivityMs` descending,
 `sessionId` ascending tie-break) and auto-paging on scroll with `limit: 256`.
 
-The composer integrates unified `/` slash commands (session commands plus
-the installed `/permission` picker and built-in `/model`, `/compact`, `/clear` with leading claim
-pills), `@file`/`@dir` (with `Tab` folder drilling and breadcrumb header),
-`@session` (capturing durable `FrozenReference` pills submitted as
-`{ kind: "reference", reference }`), and `$skill` triggers (with IME
-composition guards and `Escape` dismissal memory), plus transcript
-text-selection **`QuotePreview`** chips (`> ` Markdown blockquote
-serialization), a single searchable **`ModelSelection`** list inside
+Slash commands include session commands and the installed `/permission`
+picker. Built-in commands include `/model`, `/compact` and `/clear`.
+Session commands that need text appear as a removable leading label.
+Selected transcript quotes become Markdown blockquotes when sent.
+The composer includes a single searchable **`ModelSelection`** list inside
 `.rsi-model-menu` with capability badges (`Vision`, `Reasoning`, `Tools`,
 context window),
 **`PermissionPresets`** (`Read Only`, `Workspace Write`, and risk-confirmed

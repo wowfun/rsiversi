@@ -31,7 +31,6 @@ import {
 import {
   createRichComposer,
   detectComposerTrigger,
-  extractInlineTokens,
 } from "../src/features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
@@ -1584,15 +1583,111 @@ test("session suggestions stop after the first six eligible matches, following f
   composer.dispose();
 });
 
+test("removing a mention edits the first exact span and preserves surrounding text", () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const edits = [];
+  const composer = createRichComposer({doc, input, list, getStagedReferences: () => [], onEdited: () => edits.push(input.value)});
+  const bar = composer.tokenBar;
+  doc.body.append(bar, input);
+  function remove(text, label, expected) {
+    input.value = text;
+    composer.syncTokens();
+    const target = bar.children.find(el => el.firstChild.textContent === label);
+    assert.ok(target, label);
+    target.lastChild.focus();
+    target.lastChild.click();
+    assert.equal(input.value, expected);
+    assert.equal(edits.at(-1), expected);
+    assert.equal(doc.activeElement, input);
+  }
+  remove("  $lint-fast $lint done", "$lint", "  $lint-fast done");
+  remove("  @a.tsx @a.ts \n  after", "@a.ts", "  @a.tsx \n  after");
+  remove('  @"src/dir.ts" tail', "@src/dir.ts", "  tail");
+  remove('@"src/docs/" next', "@src/docs/", "next");
+  remove('@"my $skill @other.ts folder/a.txt" @a.ts', "@a.ts", '@"my $skill @other.ts folder/a.txt"');
+  assert.equal(bar.childElementCount, 1);
+  remove("See (@src/foo.ts), @src/foo.ts.", "@src/foo.ts", "See (), @src/foo.ts.");
+  assert.equal(bar.childElementCount, 1);
+  remove("See this @src/foo.ts.", "@src/foo.ts", "See this.");
+  remove("在此\n  @图.png。", "@图.png", "在此\n  。");
+  remove('read @"a.ts" @a.ts again', "@a.ts", "read @a.ts again");
+  remove("read @a.ts again", "@a.ts", "read again");
+  assert(bar.hidden);
+  composer.dispose();
+});
+
+test("draft edits keep the same controls and remove the current occurrence after it moves", () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const composer = createRichComposer({doc, input, list, getStagedReferences: () => [], onEdited() {}});
+  input.value = "Read $check @src/ @app.ts ";
+  composer.syncTokens();
+  const first = composer.tokenBar.children;
+  const actions = first.map(el => el.lastChild.onclick);
+  assert.deepEqual(first.map(el => el.firstChild.textContent), ["$check", "@src/", "@app.ts"]);
+  input.value = "📝 " + input.value;
+  composer.syncTokens();
+  first.forEach((el, index) => {
+    assert.equal(composer.tokenBar.children[index], el);
+    assert.equal(el.lastChild.onclick, actions[index]);
+  });
+  first[1].lastChild.click();
+  assert.equal(input.value, "📝 Read $check @app.ts ");
+  composer.dispose();
+});
+
+test("a reused conversation label removes the current draft's version", () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const first = {sourceSessionId:"one", label:"Docs", raw:{}};
+  const second = {...first, raw:{}};
+  let current = first;
+  const removed = [];
+  const composer = createRichComposer({doc, input, list, getStagedReferences: () => [current],
+    onRemoveStagedReference: ref => removed.push(ref)});
+  composer.syncTokens();
+  const button = composer.tokenBar.firstChild.lastChild;
+  current = second;
+  composer.syncTokens();
+  assert.equal(composer.tokenBar.firstChild.lastChild, button);
+  button.click();
+  assert.equal(removed[0], second);
+  composer.dispose();
+});
+
+test("file suggestions only insert paths that round-trip through the mention grammar", async () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const composer = createRichComposer({
+    doc, input, list, getStagedReferences: () => [], onEdited() {},
+    getSessionDirectory: () => ({sessions: []}),
+    lookupFiles: async () => ['a"b.txt', "a\nb.txt", "a]b.txt", "a.ts.", "README"].map(display_path => ({kind:"file", display_path})),
+  });
+  for (const [index, path] of ["a]b.txt", "a.ts.", "README"].entries()) {
+    input.value = '@a';
+    input.selectionStart = input.selectionEnd = 2;
+    await composer.refresh();
+    const options = list.querySelectorAll('[role="option"]');
+    assert.equal(options.length, 3);
+    assert.equal(options[index].firstChild.textContent, "@" + path);
+    for (let i = 0; i < index; i++) composer.keyDown({key:"ArrowDown", target:input, preventDefault() {}});
+    composer.keyDown({key:"Enter", target:input, preventDefault() {}});
+    assert.equal(input.value, '@"' + path + '" ');
+    composer.tokenBar.firstChild.lastChild.click();
+    assert.equal(input.value, "");
+  }
+  composer.dispose();
+});
+
 test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $skill, and IME guard", async () => {
   setLocale("en");
   assert.equal(detectComposerTrigger("https://example.com/a", 21), null);
   assert.equal(detectComposerTrigger("See @\"my file.ts\"", 16)?.quoted, true);
-  assert.deepEqual(extractInlineTokens("Check @src/ @src/app.ts $refactor"), {
-    files: ["src/app.ts"],
-    dirs: ["src/"],
-    skills: ["refactor"],
-  });
 
   const { doc } = createFakeDoc();
   const input = doc.createElement("textarea");
@@ -1710,7 +1805,8 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   stage.append(transcript);
   doc.body.append(stage);
 
-  const qp = createQuotePreviewController({ doc, stage, transcript });
+  const quoteInput = doc.createElement("textarea");
+  const qp = createQuotePreviewController({ doc, stage, transcript, input: quoteInput });
   doc.body.append(qp.quoteStrip);
   win.getSelection = () => ({
     isCollapsed: false,
@@ -1726,6 +1822,16 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   qp.floatingAction.click();
   assert.deepEqual([...qp.getQuotes()], ["Important invariant"]);
   assert.equal(qp.quoteStrip.querySelectorAll("[data-quote-preview]").length, 1);
+  const original = qp.quoteStrip.firstChild;
+  qp.addQuote("other");
+  qp.addQuote("Important invariant");
+  qp.quoteStrip.lastChild.lastChild.click();
+  assert.equal(qp.quoteStrip.firstChild, original);
+  assert.deepEqual(qp.getQuotes(), ["Important invariant", "other"]);
+  assert.equal(doc.activeElement, quoteInput);
+  qp.clearQuotes();
+  assert.equal(qp.quoteStrip.childElementCount, 0);
+  assert(qp.quoteStrip.hidden);
   qp.dispose();
 
   // Searchable ModelSelection capability badges & empty-catalog hiding

@@ -45,6 +45,7 @@ export type TriggerOption =
   | {
       kind: "file" | "dir";
       displayPath: string;
+      mention: string;
     }
   | {
       kind: "session";
@@ -107,51 +108,40 @@ export function detectComposerTrigger(
   };
 }
 
-export interface RichComposerTokenSummary {
-  files: string[];
-  dirs: string[];
-  skills: string[];
+const trailingPunctuation = /[.,;:!?，。；：！？]+$/u;
+
+function isUnquotedPath(path: string): boolean {
+  return path.includes(".") || path.includes("/");
 }
 
-/**
- * Extracts inline `@file`, `@dir/`, and `$skill` tokens from composer text
- * for lightweight live pill display without heavyweight editor AST overhead.
- */
-export function extractInlineTokens(text: string): RichComposerTokenSummary {
-  const files: string[] = [];
-  const dirs: string[] = [];
-  const skills: string[] = [];
-  const seenFiles = new Set<string>();
-  const seenDirs = new Set<string>();
-  const seenSkills = new Set<string>();
-
-  const refRe = /(?:^|[\s([{])@(?:"([^"\r\n]+)"|([^\s)\]}]+))/g;
-  for (const m of text.matchAll(refRe)) {
-    const raw = (m[1] ?? m[2] ?? "").trim();
-    if (!raw || raw.length < 2) continue;
-    if (raw.endsWith("/")) {
-      if (!seenDirs.has(raw)) {
-        seenDirs.add(raw);
-        dirs.push(raw);
-      }
-    } else if (raw.includes("/") || raw.includes(".")) {
-      if (!seenFiles.has(raw)) {
-        seenFiles.add(raw);
-        files.push(raw);
-      }
-    }
+export function formatMention(path: string, quoted = false): string | undefined {
+  if (/[\u0000-\u001f\u007f-\u009f"]/u.test(path)) return;
+  if (quoted || !isUnquotedPath(path) || /[\s)\]}]/u.test(path) || trailingPunctuation.test(path)) {
+    return '@"' + path + '"';
   }
+  return "@" + path;
+}
 
-  const skillRe = /(?:^|[\s([{])\$([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})(?=$|[\s.,;:!?)\]}])/g;
-  for (const m of text.matchAll(skillRe)) {
-    const name = m[1] ?? "";
-    if (name && !seenSkills.has(name)) {
-      seenSkills.add(name);
-      skills.push(name);
+function* inlineMentions(text: string) {
+  if (!text.includes("@") && !text.includes("$")) return;
+  const seen = new Set<string>();
+  const pattern = /(?:^|[\s([{])(@(?:"([^"\r\n]*)"|[^\s")\]}]+)|\$[a-zA-Z0-9][\w-]{0,63}(?=$|[\s.,;:!?)\]}，。；：！？]))/gu;
+  for (const match of text.matchAll(pattern)) {
+    const literal = match[1]!;
+    const quoted = match[2];
+    let label = literal;
+    if (quoted !== undefined) {
+      if (!quoted) continue;
+      label = "@" + quoted;
+    } else if (literal.startsWith("@")) {
+      label = literal.replace(trailingPunctuation, "");
+      if (!isUnquotedPath(label)) continue;
     }
+    if (seen.has(label)) continue;
+    seen.add(label);
+    const start = match.index + match[0].length - literal.length;
+    yield {label, start, end:start + label.length + (quoted === undefined ? 0 : 2)};
   }
-
-  return { files, dirs, skills };
 }
 
 export interface RichComposerController {
@@ -206,6 +196,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
   function refreshLabels(): void {
     list.setAttribute("aria-label", t(activeTrigger && activeTrigger.trigger !== "@" ? "composer.triggerSuggestions" : "composer.fileSuggestions"));
+    tokenBar.replaceChildren();
     syncTokens();
   }
 
@@ -232,126 +223,82 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     btn.scrollIntoView({ block: "nearest" });
   }
 
-  function formatMention(path: string, isDir: boolean, quoted = false, drill = false): string {
-    const value = isDir && !path.endsWith("/") ? `${path}/` : path;
-    if (!quoted && !/\s/.test(value)) return "@" + value;
-    return '@"' + value + (drill ? "" : '"');
-  }
-
-  function removeTokenFromInput(tokenLiteral: string): void {
-    const idx = input.value.indexOf(tokenLiteral);
-    if (idx < 0) return;
-    const before = input.value.slice(0, idx);
-    const after = input.value.slice(idx + tokenLiteral.length);
-    const next = (before.replace(/[ \t]+$/, "") + (before.trim() && after.trim() ? " " : "") + after.replace(/^[ \t]+/, "")).trimStart();
-    input.value = next;
-    options.onEdited();
-    syncTokens();
+  function removeMention(label: string): void {
+    const text = input.value;
+    for (const mention of inlineMentions(text)) {
+      if (mention.label !== label) continue;
+      let {start, end} = mention;
+      if (text[end] === " ") end++;
+      else if (text[start - 1] === " " && start > 1 && !/\s/.test(text[start - 2]!)) start--;
+      input.setRangeText("", start, end, "end");
+      options.onEdited();
+      syncTokens();
+      break;
+    }
   }
 
   function syncTokens(): void {
-    tokenBar.replaceChildren();
-    const stagedRefs = options.getStagedReferences();
-    const inline = extractInlineTokens(input.value);
-
-    // 1. Leading slash command claim pill
-    if (commandClaim) {
+    const staged = options.getStagedReferences();
+    let index = 0;
+    function show(kind: "command" | "session" | "dir" | "file" | "skill", label: string, ref?: DraftReference) {
+      const sessionId = ref?.sourceSessionId;
+      const old = tokenBar.children[index++] as HTMLElement | undefined;
+      const caption = ref?.pending ? label + " · " + t("composer.referencePending") : label;
+      if (old?.classList.contains("rsi-token-" + kind) && old.firstChild!.textContent === caption &&
+          old.dataset.sessionRefId === sessionId) return;
       const pill = doc.createElement("span");
-      pill.className = "rsi-token-pill rsi-token-command";
-      pill.dataset.commandPill = commandClaim.name;
+      pill.className = "rsi-token-pill rsi-token-" + kind;
+      if (kind === "command") pill.dataset.commandPill = label.slice(1);
+      else if (kind === "skill") pill.dataset.skillPill = label.slice(1);
+      else pill.dataset.referencePill = kind;
+      if (sessionId) pill.dataset.sessionRefId = sessionId;
       const text = doc.createElement("span");
-      text.textContent = `/${commandClaim.name}`;
-      const remove = doc.createElement("button");
-      remove.type = "button";
-      remove.className = "rsi-token-remove";
-      remove.setAttribute("aria-label", t("composer.removeToken", { label: `/${commandClaim.name}` }));
-      remove.append(icon(doc, "close"));
-      remove.addEventListener("click", () => {
-        commandClaim = null;
-        syncTokens();
-        options.onEdited();
+      text.textContent = caption;
+      text.title = caption;
+      const button = doc.createElement("button");
+      button.type = "button";
+      button.className = "rsi-token-remove";
+      button.setAttribute("aria-label", t("composer.removeToken", {label}));
+      button.append(icon(doc, "close"));
+      button.onclick = () => {
+        if (sessionId) {
+          const current = options.getStagedReferences().find(item => item.sourceSessionId === sessionId);
+          if (current) options.onRemoveStagedReference(current);
+        } else if (kind === "command") {
+          clearCommandClaim();
+          options.onEdited();
+        } else removeMention(label);
         input.focus();
-      });
-      pill.append(text, remove);
-      tokenBar.append(pill);
+      };
+      pill.append(text, button);
+      if (old) old.replaceWith(pill);
+      else tokenBar.append(pill);
     }
 
-    if (stagedRefs.length > MAXIMUM_MESSAGE_REFERENCES) {
-      const hint = doc.createElement("span");
-      hint.setAttribute("role", "status");
-      hint.textContent = t("composer.referenceLimit", {limit: MAXIMUM_MESSAGE_REFERENCES});
-      tokenBar.append(hint);
+    if (commandClaim) show("command", "/" + commandClaim.name);
+    if (staged.length > MAXIMUM_MESSAGE_REFERENCES) {
+      const old = tokenBar.children[index++];
+      if (old?.getAttribute("role") !== "status") {
+        const hint = doc.createElement("span");
+        hint.setAttribute("role", "status");
+        hint.textContent = t("composer.referenceLimit", {limit: MAXIMUM_MESSAGE_REFERENCES});
+        if (old) old.replaceWith(hint);
+        else tokenBar.append(hint);
+      }
     }
-    for (const ref of stagedRefs) {
-      const pill = doc.createElement("span");
-      pill.className = "rsi-token-pill rsi-token-session";
-      pill.dataset.referencePill = "session";
-      pill.dataset.sessionRefId = ref.sourceSessionId;
-      const text = doc.createElement("span");
-      text.textContent = "@" + ref.label + (ref.pending ? " · " + t("composer.referencePending") : "");
-      const remove = doc.createElement("button");
-      remove.type = "button";
-      remove.className = "rsi-token-remove";
-      remove.setAttribute("aria-label", t("composer.removeToken", { label: `@${ref.label}` }));
-      remove.append(icon(doc, "close"));
-      remove.addEventListener("click", () => options.onRemoveStagedReference(ref));
-      pill.append(text, remove);
-      tokenBar.append(pill);
+    for (const ref of staged) show("session", "@" + ref.label, ref);
+    for (const {label} of inlineMentions(input.value)) {
+      const kind = label.startsWith("$") ? "skill" : label.endsWith("/") ? "dir" : "file";
+      show(kind, label);
     }
+    while (tokenBar.childElementCount > index) tokenBar.lastChild!.remove();
+    if (tokenBar.hidden !== (index === 0)) tokenBar.hidden = index === 0;
+  }
 
-    // 3. Inline @dir and @file pills
-    for (const dirPath of inline.dirs) {
-      const literal = formatMention(dirPath, true);
-      const pill = doc.createElement("span");
-      pill.className = "rsi-token-pill rsi-token-dir";
-      pill.dataset.referencePill = "dir";
-      const text = doc.createElement("span");
-      text.textContent = `@${dirPath}`;
-      const remove = doc.createElement("button");
-      remove.type = "button";
-      remove.className = "rsi-token-remove";
-      remove.setAttribute("aria-label", t("composer.removeToken", { label: `@${dirPath}` }));
-      remove.append(icon(doc, "close"));
-      remove.addEventListener("click", () => removeTokenFromInput(literal));
-      pill.append(text, remove);
-      tokenBar.append(pill);
-    }
-
-    for (const filePath of inline.files) {
-      const literal = formatMention(filePath, false);
-      const pill = doc.createElement("span");
-      pill.className = "rsi-token-pill rsi-token-file";
-      pill.dataset.referencePill = "file";
-      const text = doc.createElement("span");
-      text.textContent = `@${filePath}`;
-      const remove = doc.createElement("button");
-      remove.type = "button";
-      remove.className = "rsi-token-remove";
-      remove.setAttribute("aria-label", t("composer.removeToken", { label: `@${filePath}` }));
-      remove.append(icon(doc, "close"));
-      remove.addEventListener("click", () => removeTokenFromInput(literal));
-      pill.append(text, remove);
-      tokenBar.append(pill);
-    }
-
-    // 4. Inline $skill pills
-    for (const skillName of inline.skills) {
-      const pill = doc.createElement("span");
-      pill.className = "rsi-token-pill rsi-token-skill";
-      pill.dataset.skillPill = skillName;
-      const text = doc.createElement("span");
-      text.textContent = `$${skillName}`;
-      const remove = doc.createElement("button");
-      remove.type = "button";
-      remove.className = "rsi-token-remove";
-      remove.setAttribute("aria-label", t("composer.removeToken", { label: `$${skillName}` }));
-      remove.append(icon(doc, "close"));
-      remove.addEventListener("click", () => removeTokenFromInput(`$${skillName}`));
-      pill.append(text, remove);
-      tokenBar.append(pill);
-    }
-
-    tokenBar.hidden = tokenBar.childElementCount === 0;
+  function clearCommandClaim() {
+    if (!commandClaim) return;
+    commandClaim = null;
+    syncTokens();
   }
 
   function replaceRange(replacement: string, trigger: DetectedTrigger): void {
@@ -365,7 +312,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
     if (option.kind === "file" || option.kind === "dir") {
       const drilling = mode === "drill";
-      const text = formatMention(option.displayPath, option.kind === "dir", trigger.quoted, drilling);
+      const text = drilling && option.mention.endsWith('"') ? option.mention.slice(0, -1) : option.mention;
       const trailing = !drilling && trigger.end === input.value.length ? " " : "";
       replaceRange(text + trailing, trigger);
       options.onEdited();
@@ -487,7 +434,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     meta.className = "rsi-trigger-item-meta";
 
     if (option.kind === "file" || option.kind === "dir") {
-      main.textContent = `@${option.displayPath}${option.kind === "dir" && !option.displayPath.endsWith("/") ? "/" : ""}`;
+      main.textContent = "@" + option.displayPath;
       if (option.kind === "dir") {
         btn.title = t("composer.drillHint");
       }
@@ -542,7 +489,10 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       const files = await options.lookupFiles(detected.query, request.signal);
       if (request.signal.aborted) return;
       for (const item of files) {
-        activeOptions.push({kind: item.kind === "directory" ? "dir" : "file", displayPath: item.display_path});
+        const dir = item.kind === "directory";
+        const displayPath = dir ? item.display_path + "/" : item.display_path;
+        const mention = formatMention(displayPath, detected.quoted);
+        if (mention) activeOptions.push({kind: dir ? "dir" : "file", displayPath, mention});
       }
       fileCount = activeOptions.length;
       const references = options.getStagedReferences();
@@ -644,8 +594,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     if (event.target !== input || event.altKey || event.ctrlKey || event.metaKey) return false;
 
     if (event.key === "Backspace" && commandClaim && input.value === "" && input.selectionStart === 0) {
-      commandClaim = null;
-      syncTokens();
+      clearCommandClaim();
       options.onEdited();
       event.preventDefault();
       return true;
@@ -686,10 +635,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     close,
     keyDown,
     getCommandClaim: () => commandClaim,
-    clearCommandClaim() {
-      commandClaim = null;
-      syncTokens();
-    },
+    clearCommandClaim,
     syncTokens,
     refreshLabels,
     dispose() {

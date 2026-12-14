@@ -880,6 +880,10 @@ const removeInitialScratchpad = slots.forGeneration("ext.notes@1", "ext.notes").
 
 const bridge = {
   isDesktop: window.__WindowsMenuTest === true,
+  onNativeFileDrop(listener) {
+    this.drop = listener;
+    return () => { delete this.drop; };
+  },
   async invoke(operation) {
     const field = document.activeElement;
     window.__WindowsMenuTest = {operation, editor:field.name, selection:[field.selectionStart, field.selectionEnd]};
@@ -1037,6 +1041,7 @@ window.__E2E__ = {
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
+      await checkDraftLabels(touchPage, locale);
       const longToken = 'ghp_' + 'x'.repeat(36);
       await touchPage.evaluate(text => {
         window.__E2E__.controller.store.setState(state => ({
@@ -5241,13 +5246,65 @@ async function checkUsageControls(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkDraftLabels(page, locale) {
+  const input = page.locator('textarea[name="prompt"]');
+  const bar = page.locator('.rsi-composer-tokens');
+  const paths = Array.from({length:24}, (_, i) => '@src/name-' + i + '.ts');
+  await input.fill(paths.join(' ') + ' ');
+  assert.equal(await bar.getByRole('button').count(), paths.length);
+  const first = bar.getByRole('button').first();
+  const target = await first.boundingBox();
+  assert(target.width >= 44 && target.height >= 44);
+  const result = await bar.evaluate(el => {
+    const editor = document.querySelector('textarea[name="prompt"]');
+    const observer = new MutationObserver(() => {});
+    observer.observe(el, {attributes:true, childList:true, subtree:true, characterData:true});
+    for (let i=0; i<20; i++) {
+      editor.value += 'x';
+      editor.dispatchEvent(new InputEvent('input', {data:'x', bubbles:true}));
+    }
+    const changes = observer.takeRecords().length;
+    observer.disconnect();
+    return {changes, height:el.offsetHeight, items:el.childElementCount, scrollable:el.scrollWidth > el.clientWidth};
+  });
+  assert.equal(result.changes, 0);
+  assert(result.scrollable && result.height <= 60 && result.items === paths.length);
+  const send = page.locator('[data-action=send-prompt]');
+  for (const control of [input, send]) {
+    assert(await control.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }));
+  }
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'draft-labels-'+locale+'.png')});
+  await bar.getByRole('button').last().press('Enter');
+  assert(await input.evaluate(el => document.activeElement === el));
+  assert.equal(await input.inputValue(), paths.slice(0,-1).join(' ') + ' ' + 'x'.repeat(20));
+  await input.fill('  $lint-fast $lint @"src/a.ts" end');
+  await bar.locator('[data-skill-pill=lint] button').tap();
+  assert.equal(await input.inputValue(), '  $lint-fast @"src/a.ts" end');
+  await bar.locator('[data-reference-pill=file] button').tap();
+  assert.equal(await input.inputValue(), '  $lint-fast end');
+
+  await input.fill('');
+  await page.evaluate(() => window.__E2E__.bridge.drop({
+    phase:'drop', entries:[{path:'src/some name.txt'}, {path:'bad"name.txt'}, {path:'src/second.ts'}],
+  }));
+  assert.equal(await input.inputValue(), '@"src/some name.txt" @src/second.ts ');
+  assert.equal(await bar.getByRole('button').count(), 2);
+  assert(await page.evaluate(() => Boolean(window.__E2E__.controller.store.getSnapshot().lastError)));
+  await page.evaluate(() => window.__E2E__.controller.clearError());
+  await input.fill('');
+  assert(await bar.isHidden());
+}
+
 async function checkPromptRecall(page) {
   const input = page.locator('textarea[name="prompt"]');
   await input.fill('');
   const rpcCount = await page.evaluate(() => {
     const {controller,rpcLog} = window.__E2E__;
     controller.store.setState(s => ({...s, entries:[
-      {id:'one', factSeq:1, role:'user', text:'Oldest'},
+      {id:'one', factSeq:1, role:'user', text:'Oldest @readme.md'},
       {id:'two', factSeq:2, role:'user', text:'[map.png]\nLine 1\nLine 2', promptText:'Line 1\nLine 2'},
       {id:'three', factSeq:3, role:'assistant', text:'Response'},
       {id:'four', factSeq:4, role:'user', text:'Line 1\nLine 2'},
@@ -5270,11 +5327,14 @@ async function checkPromptRecall(page) {
   assert.equal(await input.inputValue(), 'Line 1\nLine 2');
   await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
   await input.press('ArrowUp');
-  assert.equal(await input.inputValue(), 'Oldest');
+  assert.equal(await input.inputValue(), 'Oldest @readme.md');
+  assert.equal(await page.locator('.rsi-token-file').count(), 1);
   await input.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
   assert.equal(await input.inputValue(), 'Line 1\nLine 2');
+  assert.equal(await page.locator('.rsi-token-file').count(), 0);
   await input.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z');
-  assert.equal(await input.inputValue(), 'Oldest');
+  assert.equal(await input.inputValue(), 'Oldest @readme.md');
+  assert.equal(await page.locator('.rsi-token-file').count(), 1);
   await input.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
   assert.equal(await input.inputValue(), 'Line 1\nLine 2');
   await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));

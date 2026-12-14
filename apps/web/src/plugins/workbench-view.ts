@@ -26,7 +26,7 @@ import {
 } from "../features/conversation/process-folding.ts";
 import { createTurnOutlineRail } from "../features/conversation/turn-outline.ts";
 import { createImageLightbox } from "../features/conversation/image-lightbox.ts";
-import { createRichComposer, type CommandClaim } from "../features/composer/rich-composer.ts";
+import { createRichComposer, formatMention, type CommandClaim } from "../features/composer/rich-composer.ts";
 import {
   createQuotePreviewController,
   serializePromptWithQuotes,
@@ -289,13 +289,6 @@ export function mountWorkbenchApp(
   composerForm.dataset.composerCard = "true";
   const attachmentStrip = doc.createElement("div");
   attachmentStrip.className = "rsi-attachments";
-  attachmentStrip.addEventListener("wheel", event => {
-    if (!event.deltaY || event.deltaX || event.ctrlKey || attachmentStrip.scrollWidth <= attachmentStrip.clientWidth) return;
-    const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
-      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? attachmentStrip.clientWidth : 1;
-    event.preventDefault();
-    attachmentStrip.scrollLeft += Math.sign(event.deltaY) * Math.min(60, Math.abs(event.deltaY) * scale);
-  }, {passive:false});
   const uploadStatus = doc.createElement("small");
   uploadStatus.className = "rsi-upload-status";
   uploadStatus.setAttribute("role", "status");
@@ -594,6 +587,7 @@ export function mountWorkbenchApp(
   const quotePreview = createQuotePreviewController({
     doc,
     stage: conversationBody,
+    input: promptInput,
     transcript,
     onQuotesChange: () => updateSendButton(),
   });
@@ -665,6 +659,16 @@ export function mountWorkbenchApp(
   const planSlot = composition.handles["conversation.input.plan"]?.mountOutlet(planOutlet, {fallback:planStrip});
   if (planSlot) planSlot.show(false);
   else { planOutlet.append(planStrip); planOutlet.hidden = true; }
+  for (const row of [attachmentStrip, quotePreview.quoteStrip, suggestions.tokenBar]) {
+    row.addEventListener("wheel", event => {
+      if (!event.deltaY || event.deltaX || event.ctrlKey || row.scrollWidth <= row.clientWidth) return;
+      const scale = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? row.clientWidth : 1;
+      const previous = row.scrollLeft;
+      row.scrollLeft += Math.sign(event.deltaY) * Math.min(60, Math.abs(event.deltaY) * scale);
+      if (row.scrollLeft !== previous) event.preventDefault();
+    }, {passive:false});
+  }
   composerForm.append(
     planOutlet,
     quotePreview.quoteStrip,
@@ -748,20 +752,24 @@ export function mountWorkbenchApp(
     suggestions.syncTokens();
   };
   const appendMentionPaths = (paths: readonly string[]) => {
-    const clean = paths.map(p => p.trim()).filter(Boolean);
-    if (!clean.length) return;
     const activeWorkspace = controller.store.getSnapshot().workspaces.find(
       w => w.id === controller.store.getSnapshot().activeWorkspaceId,
     );
     const wsRoot = activeWorkspace?.path?.replace(/[\\/]+$/, "");
-    const mentions = clean.map(raw => {
+    const mentions: string[] = [];
+    for (const raw of paths) {
       let display = raw;
       if (wsRoot && (raw === wsRoot || raw.startsWith(wsRoot + "/") || raw.startsWith(wsRoot + "\\"))) {
         const rel = raw.slice(wsRoot.length).replace(/^[\\/]+/, "");
         display = rel || ".";
       }
-      return /\s/.test(display) ? `@"${display}"` : `@${display}`;
-    });
+      const mention = formatMention(display);
+      if (mention) mentions.push(mention);
+    }
+    if (mentions.length < paths.length) {
+      controller.store.setState(s => ({...s, lastError:t("composer.unrepresentablePath")}));
+    }
+    if (!mentions.length) return;
     const cur = promptInput.value;
     const prefix = cur && !/\s$/.test(cur) ? " " : "";
     promptInput.value = `${cur}${prefix}${mentions.join(" ")} `;
@@ -873,7 +881,10 @@ export function mountWorkbenchApp(
   });
   promptInput.addEventListener("input", event => {
     edited();
-    if (replacingPrompt || (event as InputEvent).isComposing) suggestions.close();
+    if (replacingPrompt) {
+      suggestions.close();
+      suggestions.syncTokens();
+    } else if ((event as InputEvent).isComposing) suggestions.close();
     else void suggestions.refresh();
   });
   function recallPrompt(older: boolean): boolean {
@@ -3257,9 +3268,11 @@ export function mountWorkbenchApp(
     if (sessionChanged) {
       extensions?.close();
       actionCards.reset();
-      suggestions.close();
-      suggestions.clearCommandClaim();
-      quotePreview.clearQuotes();
+      if (next.draft === prevModel.draft) {
+        suggestions.close();
+        suggestions.clearCommandClaim();
+        quotePreview.clearQuotes();
+      }
       manualDisclosures.clear();
       foldRevision += 1;
       activeTelemetry = null;

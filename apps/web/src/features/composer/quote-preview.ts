@@ -47,6 +47,7 @@ export interface QuotePreviewOptions {
   doc: Document;
   stage: HTMLElement;
   transcript: HTMLElement;
+  input: HTMLTextAreaElement;
   onQuotesChange?: () => void;
 }
 
@@ -72,49 +73,42 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     floatingAction.remove();
   }
 
-  function renderQuotes(): void {
-    quoteStrip.replaceChildren();
-    for (let i = 0; i < quotes.length; i++) {
-      const full = quotes[i]!;
-      const chip = doc.createElement("div");
-      chip.className = "rsi-quote-chip";
-      chip.dataset.quotePreview = "true";
-      chip.title = full;
-
-      const text = doc.createElement("span");
-      text.className = "rsi-quote-chip-text";
-      text.textContent = full.replace(/\s+/g, " ");
-
-      const removeBtn = doc.createElement("button");
-      removeBtn.type = "button";
-      removeBtn.className = "rsi-quote-chip-remove";
-      removeBtn.dataset.action = "remove-quote";
-      removeBtn.setAttribute("aria-label", t("composer.removeQuote"));
-      removeBtn.append(icon(doc, "close"));
-      const index = i;
-      removeBtn.addEventListener("click", () => {
-        quotes.splice(index, 1);
-        renderQuotes();
-        onQuotesChange?.();
-      });
-
-      chip.append(text, removeBtn);
-      quoteStrip.append(chip);
-    }
-    quoteStrip.hidden = quotes.length === 0;
-  }
-
   function refreshLabels(): void {
     floatingAction.textContent = t("composer.quoteAction");
-    renderQuotes();
+    for (const button of quoteStrip.querySelectorAll("button")) {
+      button.setAttribute("aria-label", t("composer.removeQuote"));
+    }
   }
   refreshLabels();
 
   function addQuote(raw: string): void {
-    const trimmed = raw.trim();
-    if (!trimmed || quotes.length >= MAX_STAGED_QUOTES) return;
-    quotes.push(trimmed);
-    renderQuotes();
+    const full = raw.trim();
+    if (!full || quotes.length >= MAX_STAGED_QUOTES) return;
+    quotes.push(full);
+    const chip = doc.createElement("div");
+    chip.className = "rsi-quote-chip";
+    chip.dataset.quotePreview = "true";
+    chip.title = full;
+    const text = doc.createElement("span");
+    text.textContent = full.replace(/\s+/g, " ");
+    const remove = doc.createElement("button");
+    remove.type = "button";
+    remove.className = "rsi-quote-chip-remove";
+    remove.dataset.action = "remove-quote";
+    remove.setAttribute("aria-label", t("composer.removeQuote"));
+    remove.append(icon(doc, "close"));
+    remove.onclick = () => {
+      const index = Array.prototype.indexOf.call(quoteStrip.children, chip);
+      quotes.splice(index, 1);
+      chip.remove();
+      quoteStrip.hidden = quotes.length === 0;
+      onQuotesChange?.();
+      options.input.focus();
+    };
+    chip.append(text, remove);
+    quoteStrip.append(chip);
+    quoteStrip.hidden = false;
+    quoteStrip.scrollLeft = quoteStrip.scrollWidth;
     onQuotesChange?.();
   }
 
@@ -208,7 +202,8 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     clearQuotes() {
       if (quotes.length === 0) return;
       quotes.length = 0;
-      renderQuotes();
+      quoteStrip.replaceChildren();
+      quoteStrip.hidden = true;
       onQuotesChange?.();
     },
     refreshLabels,
