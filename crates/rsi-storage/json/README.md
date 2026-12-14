@@ -29,12 +29,20 @@ Unix admits existing regular documents owned by the effective user and
 rejects group- or world-writable documents. The same open-file metadata
 supplies the identity, permissions and length checks.
 
-Single layout retains only that open unit's shared encoded records and exact size
-accounting. A mutation measures only changed entries, applies the batch with an
-undo record for each touched key, and streams one compact JSON document through
-a bounded temporary file, fsync, rename and parent fsync. A failed publication
-restores those keys and keeps the previous accounting. Releasing the
-unit releases its cache. Per-record layout retains only address/size accounting;
+Both single-document modes admit records and apply batches by the same rules.
+When a batch only deletes absent keys or puts identical encoded bytes at the
+current version, it leaves the document untouched. A put against an older
+compatible version still stamps the current version. Deleting the last record
+preserves the unit and its version. Values are compared by exact retained bytes,
+including interior JSON whitespace.
+
+A changed batch measures touched entries, uses those mutations as its undo log
+and streams one compact document through a bounded temporary file. A rejected
+publication restores the affected keys, version and size accounting. Dedicated
+units release their cache with the handle. The consolidated document keeps the
+opened unit state in the backend until withdrawal.
+
+Per-record layout retains only address/size accounting;
 record bodies are read at open and owned by Domain. Each replacement writes one
 identity/version envelope. Only single layout supports arbitrary atomic batches.
 
@@ -88,8 +96,12 @@ document (`JSON_STORAGE_FORMAT = 2`, `{"format":2,"units":{"<unit>":{"version":u
 serialized under the backend's single `BackendOperations` slot and a lazy 0-byte
 `<root>/.writer.lock` exclusive cross-process file lock (acquired when `<root>`
 exists at open or when `<root>` is created on first write, leaving absent roots
-untouched until publication, and released upon backend withdrawal after
-`BackendRegistration::close` drains in-flight I/O). Unopened units retain their raw JSON records until
+untouched until publication). Both layouts use that same lease, including
+a first publication of per-record data. A generation that already supplied
+empty snapshots while the root was absent must reopen if another writer
+published data before it acquired the lease. Backend withdrawal releases
+the lease after
+`BackendRegistration::close` drains in-flight I/O. Unopened units retain their raw JSON records until
 `open()` validates that unit's version, schema addresses and bounds, preserving
 per-unit open-time error attribution and untouched-unit bytes. `Layout::PerRecord`
 directories and `backup_record` quarantine remain independent. Pre-replacement

@@ -11,13 +11,42 @@ use serde_json::value::RawValue;
 use std::sync::atomic::Ordering;
 
 #[derive(Serialize)]
-pub(super) struct Document<'a> {
-    format: u32,
-    unit: &'a str,
+#[serde(untagged)]
+pub(super) enum Document<'a> {
+    Dedicated {
+        format: u32,
+        unit: &'a str,
+        version: u32,
+        #[serde(serialize_with = "serialize_records")]
+        records: &'a BTreeMap<Address, EncodedValue>,
+    },
+    Consolidated {
+        format: u32,
+        units: &'a super::consolidated::Units,
+    },
+}
+
+#[derive(Debug)]
+pub(super) struct File {
+    path: std::path::PathBuf,
+    pub(super) data: Contents,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct Contents {
     version: u32,
     #[serde(serialize_with = "serialize_records")]
-    records: &'a BTreeMap<Address, EncodedValue>,
+    pub(super) records: BTreeMap<Address, EncodedValue>,
+    #[serde(skip)]
+    pub(super) size: DomainRecordAccounting,
 }
+
+pub(super) struct Undo {
+    version: u32,
+    size: DomainRecordAccounting,
+    entries: Vec<Mutation>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input<'a> {
@@ -57,7 +86,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Records<'a> {
         d.deserialize_seq(Bounded)
     }
 }
-pub(super) fn serialize_records<S: serde::Serializer>(
+fn serialize_records<S: serde::Serializer>(
     records: &BTreeMap<Address, EncodedValue>,
     s: S,
 ) -> Result<S::Ok, S::Error> {
@@ -76,106 +105,172 @@ pub(super) fn load(
     owner: &UnitOwner,
     path: &Path,
 ) -> Result<(UnitSnapshot, UnitState), StorageError> {
-    let mut snapshot = UnitSnapshot::default();
-    let mut size = DomainRecordAccounting::default();
-    if let Some(bytes) = read_optional(path, owner.backend.root.maximum_document_bytes)? {
+    let root = &owner.backend.root;
+    let (snapshot, data) = if let Some(bytes) = read_optional(path, root.maximum_document_bytes)? {
         let input: Input<'_> = serde_json::from_slice(&bytes).map_err(corrupt)?;
-        if input.format != JSON_STORAGE_FORMAT {
-            return Err(corrupt("unsupported JSON storage format"));
+        if input.format != JSON_STORAGE_FORMAT || input.unit != owner.descriptor.name() {
+            return Err(corrupt("JSON unit format or identity mismatch"));
         }
-        if input.unit != owner.descriptor.name() {
-            return Err(corrupt("JSON unit identity mismatch"));
-        }
-        owner.descriptor.admit_version(input.version)?;
-        snapshot.version = Some(input.version);
-        for record in input.records.0 {
-            owner
-                .descriptor
-                .admit_address(&record.address)
-                .map_err(corrupt)?;
-            let value = EncodedValue::copy_raw(record.value).map_err(corrupt)?;
-            size = size
-                .with_entry(None, record.address.raw_entry_bytes(value.encoded_len())?)
-                .map_err(corrupt)?;
-            check_size(size).map_err(corrupt)?;
-            if snapshot.records.insert(record.address, value).is_some() {
-                return Err(corrupt("duplicate stored address"));
-            }
-        }
+        let data = Contents::decode(owner, input.version, input.records)?;
         // Opens and writes share the backend operation slot.
-        let root = &owner.backend.root;
         if !root.single_documents_recovered.load(Ordering::Relaxed) {
             sync_parent_directory(&root.path)?;
             root.single_documents_recovered
                 .store(true, Ordering::Relaxed);
         }
-    }
-    let state = UnitState::Single {
-        path: path.to_owned(),
-        records: snapshot.records.clone(),
-        size,
+        (data.snapshot(), data)
+    } else {
+        (UnitSnapshot::default(), Contents::empty(owner))
     };
-    Ok((snapshot, state))
+    let file = File {
+        path: path.to_owned(),
+        data,
+    };
+    Ok((
+        snapshot,
+        UnitState::Single(super::Arc::new(super::Mutex::new(file))),
+    ))
 }
-pub(super) fn write<P>(
-    owner: &UnitOwner,
-    path: &Path,
-    current: &mut BTreeMap<Address, EncodedValue>,
-    size: &mut DomainRecordAccounting,
-    mut changes: Vec<Mutation>,
-    persist: P,
-) -> Result<(), StorageError>
-where
-    P: FnOnce(&Path, usize, &Document<'_>) -> Result<(), StorageError>,
-{
-    if changes
-        .iter()
-        .all(|change| change.value.is_none() && !current.contains_key(&change.address))
-    {
-        return Ok(());
-    }
-    let mut next = *size;
-    for change in &changes {
-        let old = current
-            .get(&change.address)
-            .map(|value| change.address.raw_entry_bytes(value.encoded_len()))
-            .transpose()?;
-        if let Some(value) = &change.value {
-            next = next.with_entry(old, change.address.raw_entry_bytes(value.encoded_len())?)?;
-        } else if let Some(old) = old {
-            next = next.without_entry(old)?;
+
+impl Contents {
+    pub(super) fn empty(owner: &UnitOwner) -> Self {
+        Self {
+            version: owner.descriptor.version(),
+            records: BTreeMap::new(),
+            size: DomainRecordAccounting::default(),
         }
     }
-    check_size(next)?;
-    #[cfg(windows)]
-    owner.backend.pin_root(true)?;
-    // Reuse the bounded mutation vector as an undo log; untouched entries stay put.
-    for change in &mut changes {
-        change.value = match change.value.take() {
-            Some(value) => current.insert(change.address.clone(), value),
-            None => current.remove(&change.address),
+
+    pub(super) fn decode(
+        owner: &UnitOwner,
+        version: u32,
+        records: Records<'_>,
+    ) -> Result<Self, StorageError> {
+        owner.descriptor.admit_version(version)?;
+        let mut data = Self {
+            version,
+            ..Self::empty(owner)
         };
+        for record in records.0 {
+            owner
+                .descriptor
+                .admit_address(&record.address)
+                .map_err(corrupt)?;
+            let value = EncodedValue::copy_raw(record.value).map_err(corrupt)?;
+            data.size = data
+                .size
+                .with_entry(None, record.address.raw_entry_bytes(value.encoded_len())?)
+                .map_err(corrupt)?;
+            check_size(data.size).map_err(corrupt)?;
+            if data.records.insert(record.address, value).is_some() {
+                return Err(corrupt("duplicate stored address"));
+            }
+        }
+        Ok(data)
     }
-    let result = persist(
-        path,
-        owner.backend.root.maximum_document_bytes,
-        &Document {
-            format: JSON_STORAGE_FORMAT,
-            unit: owner.descriptor.name(),
-            version: owner.descriptor.version(),
-            records: current,
-        },
-    );
-    if result.is_ok() {
-        *size = next;
-    } else {
-        for change in changes {
-            if let Some(value) = change.value {
-                current.insert(change.address, value);
+
+    pub(super) fn reopen(&self, owner: &UnitOwner) -> Result<UnitSnapshot, StorageError> {
+        owner.descriptor.admit_version(self.version)?;
+        for address in self.records.keys() {
+            owner.descriptor.admit_address(address).map_err(corrupt)?;
+        }
+        Ok(self.snapshot())
+    }
+
+    pub(super) fn snapshot(&self) -> UnitSnapshot {
+        UnitSnapshot {
+            version: Some(self.version),
+            records: self.records.clone(),
+            ..UnitSnapshot::default()
+        }
+    }
+
+    pub(super) fn stage(
+        &mut self,
+        owner: &UnitOwner,
+        mut changes: Vec<Mutation>,
+    ) -> Result<Option<Undo>, StorageError> {
+        let version = owner.descriptor.version();
+        let mut next = self.size;
+        let mut dirty = false;
+        for change in &changes {
+            let previous = self.records.get(&change.address);
+            if !dirty
+                && version == self.version
+                && previous.map(EncodedValue::as_bytes)
+                    == change.value.as_ref().map(EncodedValue::as_bytes)
+            {
+                continue;
+            }
+            let old = previous
+                .map(|value| change.address.raw_entry_bytes(value.encoded_len()))
+                .transpose()?;
+            if let Some(value) = &change.value {
+                next =
+                    next.with_entry(old, change.address.raw_entry_bytes(value.encoded_len())?)?;
+            } else if let Some(old) = old {
+                next = next.without_entry(old)?;
             } else {
-                current.remove(&change.address);
+                continue;
+            }
+            dirty = true;
+        }
+        if !dirty {
+            return Ok(None);
+        }
+        check_size(next)?;
+        #[cfg(windows)]
+        owner.backend.pin_root(true)?;
+        // The admitted batch is also the undo log. Untouched records stay in place.
+        for change in &mut changes {
+            change.value = match change.value.take() {
+                Some(value) => self.records.insert(change.address.clone(), value),
+                None => self.records.remove(&change.address),
+            };
+        }
+        Ok(Some(Undo {
+            version: std::mem::replace(&mut self.version, version),
+            size: std::mem::replace(&mut self.size, next),
+            entries: changes,
+        }))
+    }
+
+    pub(super) fn restore(&mut self, undo: Undo) {
+        self.version = undo.version;
+        self.size = undo.size;
+        for change in undo.entries {
+            if let Some(value) = change.value {
+                self.records.insert(change.address, value);
+            } else {
+                self.records.remove(&change.address);
             }
         }
     }
-    result
+}
+
+impl File {
+    pub(super) fn write(
+        &mut self,
+        owner: &UnitOwner,
+        changes: Vec<Mutation>,
+        persist: impl FnOnce(&Path, usize, &Document<'_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let Some(undo) = self.data.stage(owner, changes)? else {
+            return Ok(());
+        };
+        let result = persist(
+            &self.path,
+            owner.backend.root.maximum_document_bytes,
+            &Document::Dedicated {
+                format: JSON_STORAGE_FORMAT,
+                unit: owner.descriptor.name(),
+                version: self.data.version,
+                records: &self.data.records,
+            },
+        );
+        if result.is_err() {
+            self.data.restore(undo);
+        }
+        result
+    }
 }

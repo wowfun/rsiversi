@@ -74,24 +74,177 @@ mod native {
     use super::*;
 
     #[tokio::test]
+    async fn identical_batches_do_not_replace_single_documents_but_a_new_version_does() {
+        for combined in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut options = config(directory.path().join("store"));
+            options.consolidate_single_units = combined;
+            let backend = JsonBackend::open(options.clone()).unwrap();
+            let descriptor = |version| {
+                UnitDescriptor::new(
+                    "unit".into(),
+                    version,
+                    if version == 1 {
+                        std::collections::BTreeSet::new()
+                    } else {
+                        [1].into()
+                    },
+                    spec(Layout::Single, 1).tables().clone(),
+                    true,
+                    Layout::Single,
+                )
+                .unwrap()
+            };
+            let put = |bytes: &[u8]| Mutation {
+                address: Address::record("rows", "entry").unwrap(),
+                value: Some(EncodedValue::from_bytes(bytes.to_vec()).unwrap()),
+            };
+            let bytes = br#"{ "n": 1 }"#;
+            let first = backend.open(descriptor(1)).await.unwrap();
+            first.unit.write(vec![put(bytes)]).await.unwrap();
+            drop(first);
+            let path = options.path.join(if combined {
+                consolidated::STORE_FILE_NAME.to_owned()
+            } else {
+                format!("{}.json", hash(b"unit"))
+            });
+            let before = fs::read(&path).unwrap();
+            let changes = vec![change("missing", None), put(bytes)];
+            let reject = || StorageError::Io("redundant publication".into());
+            let result = owned(&backend, descriptor(1))
+                .await
+                .publish(changes, move |_, _, _| Err(reject()))
+                .await;
+            assert_eq!(result, Ok(()), "combined={combined}");
+            let rejected = owned(&backend, descriptor(2))
+                .await
+                .publish(vec![put(bytes)], |_, _, _| {
+                    Err(StorageError::Io("version write failed".into()))
+                })
+                .await;
+            assert!(matches!(rejected, Err(StorageError::Io(_))));
+            let upgraded = backend.open(descriptor(2)).await.unwrap();
+            assert_eq!(upgraded.snapshot.version, Some(1));
+            upgraded
+                .unit
+                .write(vec![change("missing", None)])
+                .await
+                .unwrap();
+            assert_eq!(fs::read(&path).unwrap(), before);
+            upgraded.unit.write(vec![put(bytes)]).await.unwrap();
+            drop(upgraded);
+            let current = backend.open(descriptor(2)).await.unwrap();
+            assert_eq!(current.snapshot.version, Some(2));
+            assert_eq!(
+                current.snapshot.records[&Address::record("rows", "entry").unwrap()].as_bytes(),
+                bytes
+            );
+            current.unit.write(vec![put(br#"{"n":1}"#)]).await.unwrap();
+            drop(current);
+            drop(backend);
+            let reopened = JsonBackend::open(options).unwrap();
+            let current = reopened.open(descriptor(2)).await.unwrap();
+            assert_eq!(
+                current.snapshot.records[&Address::record("rows", "entry").unwrap()].as_bytes(),
+                br#"{"n":1}"#
+            );
+            current
+                .unit
+                .write(vec![Mutation {
+                    address: Address::record("rows", "entry").unwrap(),
+                    value: None,
+                }])
+                .await
+                .unwrap();
+            drop(current);
+            let empty = reopened.open(descriptor(2)).await.unwrap();
+            assert_eq!(empty.snapshot.version, Some(2));
+            assert!(empty.snapshot.records.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn per_record_first_publication_holds_the_consolidated_writer_lease() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut options = config(directory.path().join("lazy-root"));
+        options.consolidate_single_units = true;
+        let backend = JsonBackend::open(options.clone()).unwrap();
+        let unit = backend.open(spec(Layout::PerRecord, 1)).await.unwrap();
+        unit.unit
+            .write(vec![change("missing", None)])
+            .await
+            .unwrap();
+        assert!(!options.path.exists());
+        unit.unit
+            .write(vec![change("first", Some(json!(1)))])
+            .await
+            .unwrap();
+        assert!(matches!(
+            JsonBackend::open(options.clone()),
+            Err(StorageError::Io(_))
+        ));
+        drop((unit, backend));
+        let reader = JsonBackend::open(options).unwrap();
+        let loaded = reader.open(spec(Layout::PerRecord, 1)).await.unwrap();
+        assert_eq!(loaded.snapshot.records.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn lazy_root_does_not_overwrite_another_generation_after_its_lease_ends() {
+        for layout in [Layout::Single, Layout::PerRecord] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut options = config(directory.path().join("shared"));
+            options.consolidate_single_units = true;
+            let stale = JsonBackend::open(options.clone()).unwrap();
+            let empty = stale.open(spec(layout, 1)).await.unwrap();
+            assert!(!options.path.exists());
+            let writer = JsonBackend::open(options.clone()).unwrap();
+            let active = writer.open(spec(layout, 1)).await.unwrap();
+            active
+                .unit
+                .write(vec![change("shared", Some(json!(1)))])
+                .await
+                .unwrap();
+            drop((active, writer));
+            assert_eq!(
+                empty
+                    .unit
+                    .write(vec![change("shared", Some(json!(2)))])
+                    .await,
+                Err(StorageError::RecoveryRequired),
+                "{layout:?}"
+            );
+            assert_eq!(
+                stale.ensure_available(),
+                Err(StorageError::RecoveryRequired)
+            );
+            let fresh = JsonBackend::open(options).unwrap();
+            let loaded = fresh.open(spec(layout, 1)).await.unwrap();
+            let key = Address::record("rows", "shared").unwrap();
+            assert_eq!(loaded.snapshot.records[&key].as_bytes(), b"1");
+        }
+    }
+
+    fn named_single(name: &str) -> UnitDescriptor {
+        UnitDescriptor::new(
+            name.into(),
+            1,
+            std::collections::BTreeSet::new(),
+            BTreeMap::from([("rows".into(), RecordPolicy::Reject)]),
+            true,
+            Layout::Single,
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
     async fn single_units_reopen_together_across_backend_generations() {
         let directory = tempfile::tempdir().unwrap();
         let config = config(directory.path().join("single-recovery-root"));
-        let unit = |name: &str| {
-            UnitDescriptor::new(
-                name.into(),
-                1,
-                Default::default(),
-                spec(Layout::Single, 1).tables().clone(),
-                true,
-                Layout::Single,
-            )
-            .unwrap()
-        };
         {
             let writer = JsonBackend::open(config.clone()).unwrap();
             for name in ["first", "second"] {
-                let opened = writer.open(unit(name)).await.unwrap();
+                let opened = writer.open(named_single(name)).await.unwrap();
                 opened
                     .unit
                     .write(vec![change("k", Some(json!(name)))])
@@ -102,7 +255,7 @@ mod native {
         for _ in 0..2 {
             let reader = JsonBackend::open(config.clone()).unwrap();
             for name in ["first", "second", "first", "second"] {
-                let opened = reader.open(unit(name)).await.unwrap();
+                let opened = reader.open(named_single(name)).await.unwrap();
                 assert_eq!(
                     opened.snapshot.records[&Address::record("rows", "k").unwrap()]
                         .decode::<String>()
@@ -204,10 +357,11 @@ mod native {
     }
 
     fn assert_single_accounting(unit: &JsonUnit) {
-        let state = unit.state.lock().unwrap();
-        let UnitState::Single { records, size, .. } = &*state else {
+        let UnitState::Single(file) = &unit.state else {
             unreachable!()
         };
+        let file = file.lock().unwrap();
+        let single::Contents { records, size, .. } = &file.data;
         let expected_bytes: usize = records
             .iter()
             .map(|(address, value)| address.raw_entry_bytes(value.encoded_len()).unwrap())
@@ -333,36 +487,13 @@ mod native {
         assert_eq!(std::fs::read(record).unwrap(), before);
         assert_eq!(std::fs::read_dir(foreign).unwrap().count(), 1);
     }
-    fn unit(backend: &JsonBackend, descriptor: UnitDescriptor, state: UnitState) -> JsonUnit {
-        JsonUnit {
-            owner: Arc::new(UnitOwner {
-                backend: backend.clone(),
-                _lease: backend.units.reserve(descriptor.name()).unwrap(),
-                descriptor,
-            }),
-            state: Arc::new(Mutex::new(state)),
-        }
-    }
     async fn owned(backend: &JsonBackend, descriptor: UnitDescriptor) -> JsonUnit {
-        let opened = backend.open(descriptor.clone()).await.unwrap();
-        // Reconstruct the private handle only to inject persistence faults; load and
-        // all public conformance use the normal backend entry point.
-        drop(opened);
         let owner = UnitOwner {
             backend: backend.clone(),
             _lease: backend.units.reserve(descriptor.name()).unwrap(),
-            descriptor: descriptor.clone(),
+            descriptor,
         };
-        let (_, state) = single::load(
-            &owner,
-            &backend
-                .root
-                .path
-                .join(format!("{}.json", hash(descriptor.name().as_bytes()))),
-        )
-        .unwrap();
-        drop(owner);
-        unit(backend, descriptor, state)
+        backend.operation.run(move || owner.load()).await.unwrap().1
     }
     #[tokio::test]
     async fn cancelled_publication_owns_the_slot_until_memory_and_disk_agree() {
@@ -412,10 +543,11 @@ mod native {
                 .open(spec(Layout::Single, 1))
                 .await
                 .unwrap();
-            let state = unit.state.lock().unwrap();
-            let UnitState::Single { records, .. } = &*state else {
+            let UnitState::Single(file) = &unit.state else {
                 unreachable!()
             };
+            let file = file.lock().unwrap();
+            let records = &file.data.records;
             assert_eq!(durable.snapshot.records.len(), records.len());
             for (address, value) in records {
                 assert_eq!(
@@ -712,17 +844,6 @@ mod native {
         cfg.consolidate_single_units = true;
         cfg.maximum_document_bytes = 32 * 1024 * 1024;
 
-        let single_spec = |name: &str, version: u32| {
-            UnitDescriptor::new(
-                name.into(),
-                version,
-                std::collections::BTreeSet::new(),
-                BTreeMap::from([("rows".into(), RecordPolicy::Reject)]),
-                true,
-                Layout::Single,
-            )
-            .unwrap()
-        };
         let per_record_spec = UnitDescriptor::new(
             "disposable".into(),
             1,
@@ -737,9 +858,9 @@ mod native {
         // Absent root stays absent until first write.
         assert!(!storage_root.exists());
 
-        let alpha = backend.open(single_spec("alpha", 1)).await.unwrap();
-        let beta = backend.open(single_spec("beta", 1)).await.unwrap();
-        let per_record = backend.open(per_record_spec.clone()).await.unwrap();
+        let alpha = backend.open(named_single("alpha")).await.unwrap();
+        let beta = backend.open(named_single("beta")).await.unwrap();
+        let per_record = backend.open(per_record_spec).await.unwrap();
         assert!(!storage_root.exists());
 
         alpha
@@ -773,26 +894,19 @@ mod native {
         assert!(backup.is_file());
 
         // Pre-replacement write failure rolls back in-memory state without fencing other units.
-        let alpha_unit = JsonUnit {
-            owner: Arc::new(UnitOwner {
-                backend: backend.clone(),
-                descriptor: single_spec("alpha", 1),
-                _lease: Arc::new(UnitNames::default()).reserve("alpha-probe").unwrap(),
-            }),
-            state: Arc::new(Mutex::new(UnitState::ConsolidatedSingle)),
-        };
+        drop(alpha);
+        let alpha_unit = owned(&backend, named_single("alpha")).await;
         let rejected = alpha_unit
-            .publish_consolidated(
-                vec![change("k1", Some(json!("rolled-back")))],
-                |_, _, _| Err(StorageError::Io("injected pre-replace".into())),
-            )
+            .publish(vec![change("k1", Some(json!("rolled-back")))], |_, _, _| {
+                Err(StorageError::Io("injected pre-replace".into()))
+            })
             .await;
         assert!(matches!(rejected, Err(StorageError::Io(_))));
         assert!(beta.unit.ensure_available().is_ok());
 
         // Post-replacement directory sync failure returns OutcomeUnknown and fences all units.
         let uncertain = alpha_unit
-            .publish_consolidated(
+            .publish(
                 vec![change("k1", Some(json!("uncertain")))],
                 |path, limit, doc| {
                     io::atomic_write_with_sync(path, limit, doc, |_| {
@@ -807,25 +921,45 @@ mod native {
             beta.unit.write(vec![change("k3", Some(json!(1)))]).await,
             Err(StorageError::RecoveryRequired)
         );
-        drop((alpha_unit, alpha, beta, per_record, backend));
+        drop((alpha_unit, beta, per_record, backend));
 
-        // Corrupting only beta in store.json must still allow alpha to open while beta fails closed.
-        let store_path = storage_root.join(consolidated::STORE_FILE_NAME);
-        let mut raw: serde_json::Value =
-            serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
-        raw["units"]["beta"]["version"] = json!(99);
-        fs::write(&store_path, serde_json::to_vec(&raw).unwrap()).unwrap();
-
-        let reopened = JsonBackend::open(cfg.clone()).unwrap();
-        let alpha2 = reopened.open(single_spec("alpha", 1)).await.unwrap();
+        let reopened = JsonBackend::open(cfg).unwrap();
+        let alpha = reopened.open(named_single("alpha")).await.unwrap();
         assert_eq!(
-            alpha2.snapshot.records[&Address::record("rows", "k1").unwrap()]
+            alpha.snapshot.records[&Address::record("rows", "k1").unwrap()]
                 .decode::<String>()
                 .unwrap(),
             "uncertain"
         );
+    }
+
+    #[tokio::test]
+    async fn consolidated_writes_preserve_unopened_unit_bytes_even_after_version_rejection() {
+        let root = tempfile::tempdir().unwrap();
+        let storage_root = root.path().join("consolidated");
+        let mut cfg = config(storage_root.clone());
+        cfg.consolidate_single_units = true;
+        let writer = JsonBackend::open(cfg.clone()).unwrap();
+        let beta = writer.open(named_single("beta")).await.unwrap();
+        beta.unit
+            .write(vec![change("k2", Some(json!(42)))])
+            .await
+            .unwrap();
+        drop((writer, beta));
+        let store_path = storage_root.join(consolidated::STORE_FILE_NAME);
+        let mut raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
+        raw["units"]["beta"]["version"] = json!(99);
+        let unopened = serde_json::to_string_pretty(&raw["units"]["beta"]).unwrap();
+        let document = serde_json::to_string(&raw)
+            .unwrap()
+            .replace(&raw["units"]["beta"].to_string(), &unopened);
+        fs::write(&store_path, document).unwrap();
+
+        let reopened = JsonBackend::open(cfg.clone()).unwrap();
+        let alpha2 = reopened.open(named_single("alpha")).await.unwrap();
         assert!(matches!(
-            reopened.open(single_spec("beta", 1)).await,
+            reopened.open(named_single("beta")).await,
             Err(StorageError::DomainVersionMismatch { .. })
         ));
         // Untouched unopened unit bytes stay preserved when alpha writes.
@@ -837,6 +971,7 @@ mod native {
         let after: serde_json::Value =
             serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
         assert_eq!(after["units"]["beta"]["version"], json!(99));
+        assert!(fs::read_to_string(&store_path).unwrap().contains(&unopened));
     }
 
     #[tokio::test]
@@ -872,7 +1007,7 @@ mod native {
 
         let mutations: Vec<Mutation> = (0..8_192_u32)
             .map(|idx| Mutation {
-                address: Address::record("metadata", &format!("sess-{idx:05}")).unwrap(),
+                address: Address::record("metadata", format!("sess-{idx:05}")).unwrap(),
                 value: Some(
                     EncodedValue::encode(&json!({
                         "workspace": "ws-default",

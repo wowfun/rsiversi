@@ -31,6 +31,31 @@ struct Output<'a> {
     value: &'a EncodedValue,
 }
 
+#[derive(Debug)]
+pub(super) struct Directory {
+    path: PathBuf,
+    lengths: BTreeMap<Address, usize>,
+    size: DomainRecordAccounting,
+}
+
+impl Directory {
+    pub(super) fn empty(path: &Path) -> UnitState {
+        Self::state(path, BTreeMap::new(), DomainRecordAccounting::default())
+    }
+
+    fn state(
+        path: &Path,
+        lengths: BTreeMap<Address, usize>,
+        size: DomainRecordAccounting,
+    ) -> UnitState {
+        UnitState::PerRecord(super::Arc::new(super::Mutex::new(Self {
+            path: path.to_owned(),
+            lengths,
+            size,
+        })))
+    }
+}
+
 pub(super) fn record_path(root: &Path, address: &Address) -> PathBuf {
     if address.is_global() {
         root.join("global.json")
@@ -56,14 +81,7 @@ pub(super) fn load(
                     return Err(corrupt("missing per-record unit identity"));
                 }
             }
-            return Ok((
-                snapshot,
-                UnitState::PerRecord {
-                    path: root.to_owned(),
-                    lengths,
-                    size,
-                },
-            ));
+            return Ok((snapshot, Directory::empty(root)));
         };
         let identity: Identity = serde_json::from_slice(&bytes).map_err(corrupt)?;
         if identity.format != JSON_STORAGE_FORMAT {
@@ -122,14 +140,7 @@ pub(super) fn load(
         }
         sync_parent_directory(root)?;
     }
-    Ok((
-        snapshot,
-        UnitState::PerRecord {
-            path: root.to_owned(),
-            lengths,
-            size,
-        },
-    ))
+    Ok((snapshot, Directory::state(root, lengths, size)))
 }
 enum RecordError {
     Invalid(RecoveryCause),
@@ -180,7 +191,7 @@ fn load_record(
         .map_err(|_| RecordError::Invalid(RecoveryCause::Value))?;
     Ok((input.address, value))
 }
-fn valid_hash(name: &str) -> bool {
+pub(super) fn valid_hash(name: &str) -> bool {
     name.len() == 64
         && name
             .bytes()
@@ -207,69 +218,91 @@ fn materialize(owner: &UnitOwner, root: &Path) -> Result<(), StorageError> {
     }
     Ok(())
 }
-pub(super) fn write(
-    owner: &UnitOwner,
-    root: &Path,
-    lengths: &mut BTreeMap<Address, usize>,
-    size: &mut DomainRecordAccounting,
-    mut changes: Vec<Mutation>,
-) -> Result<(), StorageError> {
-    changes.retain(|c| c.value.is_some() || lengths.contains_key(&c.address));
-    if changes.is_empty() {
-        return Ok(());
-    }
-    let mut next = *size;
-    for change in &changes {
-        let old = lengths
-            .get(&change.address)
-            .map(|length| change.address.raw_entry_bytes(*length))
-            .transpose()?;
-        next = if let Some(value) = &change.value {
-            next.with_entry(old, change.address.raw_entry_bytes(value.encoded_len())?)?
-        } else {
-            next.without_entry(old.expect("existing deletion"))?
-        };
-    }
-    check_size(next)?;
-    #[cfg(windows)]
-    owner.backend.pin_root(true)?;
-    materialize(owner, root)?;
-    if changes.len() == 1 && changes[0].value.is_some() {
-        let change = &changes[0];
-        let path = record_path(root, &change.address);
-        atomic_write(
-            &path,
-            owner.backend.root.maximum_document_bytes,
-            &Output {
-                format: JSON_STORAGE_FORMAT,
-                unit: owner.descriptor.name(),
-                address: &change.address,
-                version: owner.descriptor.version(),
-                value: change.value.as_ref().expect("put"),
-            },
-        )?;
-    } else {
-        delete_many(
-            changes
-                .iter()
-                .map(|change| record_path(root, &change.address)),
-        )?;
-    }
-    for change in changes {
-        if let Some(value) = change.value {
-            lengths.insert(change.address, value.encoded_len());
-        } else {
-            lengths.remove(&change.address);
+impl Directory {
+    pub(super) fn backup(
+        &mut self,
+        owner: &UnitOwner,
+        address: &Address,
+    ) -> Result<PathBuf, StorageError> {
+        let backup = backup(owner, &record_path(&self.path, address))?;
+        if let Some(length) = self.lengths.remove(address) {
+            self.size = self.size.without_entry(address.raw_entry_bytes(length)?)?;
         }
+        Ok(backup)
     }
-    *size = next;
-    Ok(())
+
+    pub(super) fn write(
+        &mut self,
+        owner: &UnitOwner,
+        mut changes: Vec<Mutation>,
+    ) -> Result<(), StorageError> {
+        let Self {
+            path: root,
+            lengths,
+            size,
+        } = self;
+        changes.retain(|c| c.value.is_some() || lengths.contains_key(&c.address));
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let mut next = *size;
+        for change in &changes {
+            let old = lengths
+                .get(&change.address)
+                .map(|length| change.address.raw_entry_bytes(*length))
+                .transpose()?;
+            next = if let Some(value) = &change.value {
+                next.with_entry(old, change.address.raw_entry_bytes(value.encoded_len())?)?
+            } else {
+                next.without_entry(old.expect("existing deletion"))?
+            };
+        }
+        check_size(next)?;
+        #[cfg(windows)]
+        owner.backend.pin_root(true)?;
+        let backend = &owner.backend.root;
+        if backend.consolidate_single_units {
+            backend.consolidated().claim(backend, true)?;
+        }
+        materialize(owner, root)?;
+        if let [change] = changes.as_slice()
+            && let Some(value) = &change.value
+        {
+            let path = record_path(root, &change.address);
+            atomic_write(
+                &path,
+                owner.backend.root.maximum_document_bytes,
+                &Output {
+                    format: JSON_STORAGE_FORMAT,
+                    unit: owner.descriptor.name(),
+                    address: &change.address,
+                    version: owner.descriptor.version(),
+                    value,
+                },
+            )?;
+        } else {
+            delete_many(
+                changes
+                    .iter()
+                    .map(|change| record_path(root, &change.address)),
+            )?;
+        }
+        for change in changes {
+            if let Some(value) = change.value {
+                lengths.insert(change.address, value.encoded_len());
+            } else {
+                lengths.remove(&change.address);
+            }
+        }
+        *size = next;
+        Ok(())
+    }
 }
 
 // Moving to an exclusive owned name preserves source bytes without a second
 // full-body copy. Both source and quarantine names are durable before omission.
 #[cfg(any(unix, windows))]
-pub(super) fn backup(owner: &UnitOwner, path: &Path) -> Result<PathBuf, StorageError> {
+fn backup(owner: &UnitOwner, path: &Path) -> Result<PathBuf, StorageError> {
     let directory = owner.backend.root.path.join(".quarantine");
     let handle = io::publication_directory(&directory)?;
     let (name, file) = io::create_temporary_file(&handle, "record")?;
@@ -287,7 +320,7 @@ pub(super) fn backup(owner: &UnitOwner, path: &Path) -> Result<PathBuf, StorageE
     Ok(backup)
 }
 #[cfg(not(any(unix, windows)))]
-pub(super) fn backup(_: &UnitOwner, _: &Path) -> Result<PathBuf, StorageError> {
+fn backup(_: &UnitOwner, _: &Path) -> Result<PathBuf, StorageError> {
     Err(StorageError::Unsupported(
         "native file publication is unavailable".into(),
     ))
