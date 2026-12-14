@@ -30,7 +30,12 @@ export function localizeGeneralSettings(panel: HTMLElement) {
 
 function mountList(container: HTMLElement, slots: SlotRegistry, name: SlotName) {
   const show = slotList<true>(container, slots, name, (item, host) =>
-    slots.mountContribution(item, host, `${name}:${item.pluginId}:${item.id}`, undefined, "root"), "div");
+    slots.mountContribution(item, host, `${name}:${item.pluginId}:${item.id}`, undefined, "root"), {
+      tag: "div",
+      focusOnRemoval(el) {
+        el.closest("dialog[open]")?.querySelector<HTMLElement>('.rsi-settings-tabs [aria-selected="true"]')?.focus();
+      },
+    });
   show(true);
   return () => show(undefined);
 }

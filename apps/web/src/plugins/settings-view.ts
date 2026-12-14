@@ -1044,17 +1044,12 @@ export function createSettingsDialogController(
     ];
     const actions = doc.createElement("div");
     const navigationActions = doc.createElement("div");
-    const mountAction = (item: RegisteredSlotContribution, host: HTMLElement) => {
-      const release = slots.mountContribution(item, host, `settings-action:${item.pluginId}:${item.id}`, undefined, "root");
-      return () => {
-        const focused = host.contains(doc.activeElement);
-        release();
-        if (focused && dialogEl.open) topCloseBtnEl.focus();
-      };
-    };
+    const mountAction = (item: RegisteredSlotContribution, host: HTMLElement) =>
+      slots.mountContribution(item, host, `settings-action:${item.pluginId}:${item.id}`, undefined, "root");
+    const actionFocus = {focusOnRemoval: () => topCloseBtnEl.focus()};
     const actionLists = [
-      slotList<true>(actions, slots, "settings.action", mountAction),
-      slotList<true>(navigationActions, slots, "settings.navigation.action", mountAction),
+      slotList<true>(actions, slots, "settings.action", mountAction, actionFocus),
+      slotList<true>(navigationActions, slots, "settings.navigation.action", mountAction, actionFocus),
     ];
     modalHeader.append(actions, topCloseBtnEl);
 

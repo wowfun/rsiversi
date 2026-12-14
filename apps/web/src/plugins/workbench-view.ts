@@ -406,7 +406,7 @@ export function mountWorkbenchApp(
   const goalBar = createGoalBar(doc, controller.mux, slots, () => promptInput.focus());
   const inputDock = doc.createElement("div");
   const showInputDock = slotList<string>(inputDock, slots, "conversation.input.dock",
-    (item, host) => slots.mountContribution(item, host, `input-dock:${item.pluginId}:${item.id}`), "div");
+    (item, host) => slots.mountContribution(item, host, `input-dock:${item.pluginId}:${item.id}`), {tag:"div"});
   const composerPluginOutlet = doc.createElement("div");
   composerPluginOutlet.className = "rsi-composer-group";
   const showComposerSlots = slotList<string | null>(composerPluginOutlet, slots, "conversation.composer.toolbar",

@@ -238,10 +238,15 @@ precedes Interaction and shortcuts (`interaction`, 30), Notifications
 (`updates`, 60). Keyboard shortcuts use row order 20. Packaged clients show
 their embedded Web release version at row order 101. Builds without a
 version omit that row. Built-in headings and cards appear when a row
-renders content and disappear when their last row becomes empty.
+renders content and disappear when their last row becomes empty. The
+first nonempty row can arrive after mounting, at any position. Text and
+element content both count.
 Contributions mount while General is visible. Adding or removing a peer
-preserves the other controls, focus and unsaved input. Leaving General
-releases its groups and rows.
+preserves the other controls, focus and unsaved input. When the removed
+row or group owned focus, it returns to the selected Settings tab.
+Leaving General releases its groups and rows. Focus recovery belongs to
+the visible list. Removing an unrelated contribution or closing the list
+does not redirect focus.
 
 While Settings is open, `settings.header` supplies the content of its heading
 and `settings.close` supplies the accessible label of its close icon. Each uses the

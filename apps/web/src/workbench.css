@@ -3017,7 +3017,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 #rsi-settings-close-label { display: none; }
 .rsi-settings-title { margin: 8px 0 12px; font-size: 18px; line-height: 28px; font-weight: 500; }
 .rsi-settings-groups { display: grid; gap: 28px; }
-.rsi-preferences-group:not(:has(> section > .rsi-preferences > :not(:empty))) { display: none; }
+/* Track the first populated row for text changes in Firefox and its
+   child elements for insertions under display:none in WebKit. */
+.rsi-preferences-group:not(:has(.rsi-preferences > :nth-child(1 of :not(:empty)), .rsi-preferences > * > *)) {
+  display: none;
+}
 .rsi-client-version { padding-block: 16px; line-height: 22px; overflow-wrap: anywhere; }
 .rsi-chat-import button { min-height: 44px; }
 .rsi-chat-import .rsi-field button { flex-shrink: 0; }

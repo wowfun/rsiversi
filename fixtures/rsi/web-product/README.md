@@ -173,6 +173,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     source reader remains open. For Settings tabs, check the computed CSS
     gap and the separation at painted pixel boundaries. The center of
     each gap inside the viewport must be outside both hit targets.
+    An initially empty group must follow a later row through text,
+    removal, child content and unload while an earlier row stays empty.
   - `navigation-verify.mjs` browses a real local directory from the workspace picker, recovers from a missing path and returns from a child directory. A long Chinese name must remain selectable beside its siblings and wrap inside the list on a narrow screen. It opens 65 shared blank conversations in isolated workspaces. The sidebar must show the Host's next page, focus the older conversation and attach it without a model request. Count only the selected workspace's JSON observation stream by mux ID, with one initial snapshot and no fallback read.
   - `archive-verify.mjs` exercises pin, unpin, cancellation, stop-and-archive, inline sidebar search, restore and Undo through a local Host on desktop and touch viewports. A separately paired device checks that it can edit a visible pin and that the Host's archive capability governs the sidebar action and shortcut. Linux Web starts without an archive binding. The fixture assigns a supported chord through the shortcut editor in each isolated browser context.
   - `market-verify.mjs` serves locally signed repositories to Discover. It checks the empty catalog and keyboard access to source setup before any repository request, explicit discovery, owner access, local search, stale reviews, tampered content, dependency admission and exact removal.

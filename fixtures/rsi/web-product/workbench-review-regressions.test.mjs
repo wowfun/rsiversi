@@ -4482,7 +4482,19 @@ async function checkSettingsSections(page, name) {
   for (const [i,id] of optionalGroups.entries()) {
     assert(await dialog.getByRole('region', {name:names[i],exact:true}).getByText(id, {exact:true}).isVisible());
   }
+  await page.evaluate(() => { window.__settingsRows.get("data").replaceChildren(); });
+  assert.deepEqual((await visibleGroups()).filter(label => names.includes(label)), [names[0],names[2]]);
+  await page.evaluate(() => {
+    const button = document.createElement("button");
+    button.textContent = "Test action";
+    window.__settingsRows.get("data").append(button);
+  });
+  const added = dialog.getByRole('region', {name:names[1],exact:true}).getByRole('button',{name:'Test action'});
+  assert(await added.isVisible());
+  await added.focus();
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('targeted@1'));
+  assert.equal(await added.count(),0);
+  assert(await general.evaluate(el => el === document.activeElement), "removing the focused settings row lost keyboard focus");
   assert.deepEqual(await visibleGroups(), originalGroups);
   await page.evaluate(() => {
     const slots = window.__E2E__.app.slots.forGeneration('preferences@1', 'preferences');
@@ -4506,6 +4518,7 @@ async function checkSettingsSections(page, name) {
   const originalContext = await page.evaluateHandle(() => window.__preferencesProbe.context);
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('preferences@1'));
   assert.equal(await preference.count(), 0);
+  assert(await general.evaluate(el => el === document.activeElement));
   assert.deepEqual(await originalContext.evaluate(ctx => [ctx.sessionId,ctx.isActionValid()]), [null,false]);
   await originalContext.dispose();
   await page.evaluate(name => {

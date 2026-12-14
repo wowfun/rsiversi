@@ -189,7 +189,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
   const show = slotList<string>(dock, slots, slot, (item, host) => {
     host.dataset.composerStat = item.id;
     return slots.mountContribution(item, host, `stat:${item.pluginId}:${item.id}`);
-  }, "span", plugin);
+  }, {fallbackPlugin:plugin});
 
   return {
     dock, popup,

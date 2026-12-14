@@ -6,8 +6,11 @@ export function slotList<Owner>(
   slots: SlotRegistry,
   name: SlotName,
   mount: (item: RegisteredSlotContribution, host: HTMLElement, owner: Owner) => () => void,
-  tag: "span" | "div" = "span",
-  fallbackPlugin?: string,
+  {tag = "span", fallbackPlugin, focusOnRemoval}: {
+    tag?: "span" | "div";
+    fallbackPlugin?: string;
+    focusOnRemoval?(container: HTMLElement): void;
+  } = {},
 ) {
   element.dataset.slot = name;
   element.hidden = true;
@@ -34,8 +37,11 @@ export function slotList<Owner>(
         for (const [item, previous] of mounted) {
           if (retained?.has(item)) continue;
           mounted.delete(item);
+          const recover = current !== undefined && focusOnRemoval &&
+            previous.host.contains(element.ownerDocument.activeElement);
           previous.dispose();
           previous.host.remove();
+          if (recover) focusOnRemoval(element);
         }
         element.hidden = items.length === 0;
         if (current === undefined) continue;

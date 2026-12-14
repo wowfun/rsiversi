@@ -66,13 +66,9 @@ export function sidebarPanels(doc: Document, slots: SlotRegistry, openPlugins: (
     },
     onDismiss() { choices.hidePopover(); },
   };
-  const showActions = slotList<true>(contributions, slots, "sidebar.panellist.actions", (item, host) => {
-    const unmount = slots.mountContribution(item, host, `panel-action:${item.pluginId}:${item.id}`, actions, "root");
-    return () => {
-      if (host.contains(doc.activeElement)) (schedule.autofocus ? schedule : browse).focus();
-      unmount();
-    };
-  });
+  const showActions = slotList<true>(contributions, slots, "sidebar.panellist.actions", (item, host) =>
+    slots.mountContribution(item, host, `panel-action:${item.pluginId}:${item.id}`, actions, "root"),
+    {focusOnRemoval: () => (schedule.autofocus ? schedule : browse).focus()});
   const choicesScroll = doc.createElement("div");
   choicesScroll.className = "rsi-panel-choices-scroll";
   choicesScroll.append(browse, create, contributions);
