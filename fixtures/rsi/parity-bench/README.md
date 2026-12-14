@@ -366,7 +366,9 @@ is reported separately and cannot stand in for completion. This measures
 the UI work to make the whole patch available, excluding human reading
 and scrolling time. After timing, the fixture compares the ordered line
 numbers and text of the whole patch in both views, including adjacent
-old/new pairing and empty sides. It resets the page before reopening.
+old/new pairing and empty sides. The browser expands each visible block
+back into rows. A mismatch between the displayed gutter and the number of
+source lines or between nonempty split sides fails the sample. It resets the page before reopening.
 Each sub-mode records five timed samples after warm-up, verifies rendered
 work-equivalence assertions, and must independently meet the 10× feature target.
 A separate instrumented pass observes the workspace directory tree and

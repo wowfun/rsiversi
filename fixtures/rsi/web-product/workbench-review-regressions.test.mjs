@@ -2439,38 +2439,40 @@ window.__E2E__ = {
     });
     await page.evaluate(() => window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"}));
     const diffRow = page.locator(".rsi-diff-line");
-    await diffRow.filter({hasText:/^\+line 1$/}).waitFor();
+    await diffRow.filter({hasText:/^\+line 1\n/}).waitFor();
     const drawing = await page.evaluate(() => ({
       bodyElements: document.body.querySelectorAll("*").length,
       inspectorElements: document.querySelector("#rsi-inspector").querySelectorAll("*").length,
-      renderedLines: document.querySelectorAll(".rsi-diff-line").length,
+      renderedLines: document.querySelector(".rsi-diff-line").textContent.split("\n").length,
       diffReads: window.__E2E__.rpcLog.filter(call => call.req?.operation === "diff").length,
     }));
     if (process.env.RSI_WEB_REPORT) {
       await writeFile(join(process.env.RSI_WEB_REPORT, `review-large-${locale}.json`), JSON.stringify(drawing));
     }
+    assert.equal(drawing.renderedLines, 5000);
     assert(drawing.inspectorElements < 500, JSON.stringify(drawing));
     assert(drawing.bodyElements < 500, JSON.stringify(drawing));
     const linePage = page.getByRole('spinbutton', {name:locale === 'en' ? 'Diff page' : '差异页码'});
     const lastPage = await linePage.getAttribute('max');
+    assert.equal(lastPage, '2');
     await page.evaluate(() => {
       const fixture = window.__E2E__;
       const hunk = fixture.controller.store.getSnapshot().reviewHunks[0];
       fixture.offPageReads = 0;
       hunk.lines = new Proxy(hunk.lines, {
         get(lines, key) {
-          if (typeof key === "string" && Number(key) < 9984) fixture.offPageReads++;
+          if (typeof key === "string" && Number(key) < 5000) fixture.offPageReads++;
           return lines[key];
         },
       });
     });
     await linePage.fill(lastPage);
     await linePage.press('Enter');
-    await diffRow.filter({hasText:/^\+line 10000$/}).waitFor();
+    await diffRow.filter({hasText:/\n\+line 10000$/}).waitFor();
     assert(await linePage.evaluate(el=>el===document.activeElement));
     for (const mode of ["split","unified"]) {
       await page.locator(`[data-diff-mode="${mode}"]`).click();
-      assert.equal(await diffRow.last().getAttribute("data-ln"),"10000");
+      assert.equal(await diffRow.last().evaluate(el => el.dataset.ln.split("\n").at(-1)),"10000");
     }
     const offPageReads = await page.evaluate(() => window.__E2E__.offPageReads);
     assert.equal(offPageReads,0,"last page read lines from earlier pages");
@@ -2480,7 +2482,7 @@ window.__E2E__ = {
     }
     const viewport = page.viewportSize();
     await page.setViewportSize({width:390, height:844});
-    assert.equal(await diffRow.last().getAttribute("data-ln"),"10000");
+    assert.equal(await diffRow.last().evaluate(el => el.dataset.ln.split("\n").at(-1)),"10000");
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(call=>call.req?.operation === "diff").length), drawing.diffReads);
     await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
     await page.locator("#rsi-inspector").waitFor({state:"hidden"});
@@ -2491,9 +2493,21 @@ window.__E2E__ = {
     await linePage.waitFor();
     await linePage.fill("1");
     await linePage.press("Enter");
-    await diffRow.filter({hasText:/^\+line 1$/}).waitFor();
-    await page.locator(".rsi-diff-pager button").last().click();
-    await diffRow.filter({hasText:/^\+line 49$/}).waitFor();
+    await diffRow.filter({hasText:/^\+line 1\n/}).waitFor();
+    const nextDiffPage = page.locator(".rsi-diff-pager button").last();
+    await nextDiffPage.evaluate(button => {
+      const pane = button.closest(".rsi-dock-body");
+      pane.scrollTop = pane.scrollHeight;
+    });
+    assert(await nextDiffPage.evaluate(button => {
+      const pane = button.closest(".rsi-dock-body");
+      const box = button.getBoundingClientRect();
+      return pane.scrollTop > pane.clientHeight && document.elementFromPoint(
+        box.x + box.width / 2, box.y + box.height / 2) === button;
+    }), "page controls should stay reachable at the end of a long diff");
+    await nextDiffPage.click();
+    assert.equal(await nextDiffPage.evaluate(button => button.closest(".rsi-dock-body").scrollTop), 0);
+    await diffRow.filter({hasText:/^\+line 5001\n/}).waitFor();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-narrow-${locale}.png`)});
@@ -2501,7 +2515,7 @@ window.__E2E__ = {
     await page.setViewportSize(viewport);
     await page.waitForFunction(() => !window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     assert.equal(await linePage.inputValue(), "2", "widening the open inspector retains its diff page");
-    assert(await page.locator(".rsi-diff-pager button").last().evaluate(button => button === document.activeElement));
+    assert(await linePage.evaluate(field => field === document.activeElement), "the last next button hands focus to the page field");
     const pageReads = await reviewRequests();
     await page.locator('[data-action="close-inspector"]').click();
     await page.locator('[data-action="open-inspector"]').click();
@@ -2527,6 +2541,7 @@ window.__E2E__ = {
     await diffRow.filter({hasText:/^\+fragment 180$/}).waitFor();
     await page.locator(".rsi-diff-pager button").first().click();
     await diffRow.filter({hasText:/^\+fragment 97$/}).waitFor();
+    assert(await page.locator(".rsi-diff-pager button").first().evaluate(button => button === document.activeElement));
     const mountedNodes = await page.evaluate(() => document.body.querySelectorAll("*").length);
     assert(mountedNodes < 500, `mounted ${mountedNodes} elements for a page of short fragments`);
     if (process.env.RSI_WEB_REPORT) await writeFile(join(process.env.RSI_WEB_REPORT, `review-fragments-${locale}.json`),
@@ -2542,7 +2557,7 @@ window.__E2E__ = {
     }
     const split = page.locator('[data-diff-mode="split"]');
     const unified = page.locator('[data-diff-mode="unified"]');
-    await openDiffReplacement(63);
+    await openDiffReplacement(5015);
     assert.equal(await linePage.getAttribute("max"), "3");
     await linePage.fill("3");
     await linePage.press("Enter");
@@ -2550,15 +2565,17 @@ window.__E2E__ = {
     assert.equal(await linePage.getAttribute("max"), "2");
     assert.equal(await linePage.inputValue(), "2");
     const pairs = page.locator(".rsi-diff-split-row");
-    assert.equal(await pairs.count(), 15);
-    assert.deepEqual(await pairs.first().locator(".rsi-diff-cell").allTextContents(), ["-before 49","+after 49"]);
-    assert.deepEqual(await pairs.last().locator(".rsi-diff-cell").allTextContents(), ["-before 63","+after 63"]);
+    const sides = pairs.locator(".rsi-diff-cell");
+    assert.deepEqual(await sides.allTextContents(), ["-before ", "+after "].map(prefix =>
+      Array.from({length:15}, (_, i) => prefix + (5001 + i)).join("\n")));
+    assert.deepEqual(await sides.evaluateAll(cells => cells.map(cell => cell.dataset.ln)), Array(2).fill(
+      Array.from({length:15}, (_, i) => String(5001 + i)).join("\n")));
     assert.equal(await split.evaluate(button => button === document.activeElement), true);
     if (process.env.RSI_WEB_REPORT) {
       await page.screenshot({path:join(process.env.RSI_WEB_REPORT, `review-aligned-${locale}.png`)});
     }
-    await openDiffReplacement(33);
-    assert.equal(await pairs.count(), 33);
+    await openDiffReplacement(2501);
+    assert.deepEqual(await sides.evaluateAll(cells => cells.map(cell => cell.textContent.split("\n").length)), [2501,2501]);
     assert.equal(await linePage.isVisible(), false, "a comparison with one split page needs no pager");
     await unified.click();
     assert.equal(await linePage.getAttribute("max"), "2");

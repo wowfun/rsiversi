@@ -292,9 +292,14 @@ the loaded hunks change. Review keeps source text selectable and line numbers vi
 even when highlighting is unavailable. Lines longer than 1,000 UTF-16 code
 units display as plain text. Syntax highlights belong to the mounted review
 and leave the document registry when the user closes or replaces it.
-Split aligns each run of deletions with the
-following additions before paging, including replacements longer than
-a page. A context line occupies both columns and unpaired changes leave
+Lines of one kind within a hunk share a selectable text block. Empty
+lines keep their line number and sign. One page shows up to 5,000 rows
+across at most 48 groups. A replacement counts as one group, even when
+one side is longer. An empty hunk still shows its header. Layout and page
+controls stay reachable while scrolling. Changing either starts at the
+top of the selected page.
+Split aligns each run of deletions with the following additions before
+paging, including replacements longer than a page. A context line occupies both columns and unpaired changes leave
 the opposite cell empty. Switching layout keeps the current page,
 clamped to the last available page. Reopening Review without a loaded comparison
 requests it for the current Session. Refresh and new terminal actions

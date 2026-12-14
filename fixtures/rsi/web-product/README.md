@@ -151,6 +151,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   - `job-roster-verify.mjs` submits a background shell job through the composer and opens its output from the session header. A paired device observes completion and reads retained output after the fixture releases the process. With `--stop`, a locally launched owner keeps the expanded output when resizing to a phone, closes Tasks, reopens it from the active count and stops the job. The touch targets remain at least 44 pixels in each dimension. Both paths check the finished outcome and the disappearance of the active count.
   - Review regression coverage includes a long code line alongside ordinary
     syntax and closing the pane with a document highlight owned elsewhere.
+    The paged comparison checks line numbers on both sides, long
+    replacements, short fragments, the mounted element count, and direct
+    access to the last page without revisiting earlier source lines. The
+    pager is exercised after scrolling to the bottom of a long page.
   - The workbench regression checks duplicate workspace titles, path and title
     search, keyboard and touch selection, and switching back to unsent drafts.
   - `navigation-verify.mjs` browses a real local directory from the workspace picker, recovers from a missing path and returns from a child directory. A long Chinese name must remain selectable beside its siblings and wrap inside the list on a narrow screen. It opens 65 shared blank conversations in isolated workspaces. The sidebar must show the Host's next page, focus the older conversation and attach it without a model request. Count only the selected workspace's JSON observation stream by mux ID, with one initial snapshot and no fallback read.

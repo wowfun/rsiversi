@@ -4,92 +4,123 @@ import {
   languageFromPath,
   type HighlightTarget,
 } from "../primitives/syntax-highlight.ts";
-import type { ParsedDiffHunk, ParsedDiffLine } from "../models/review-diff.ts";
+import type { ParsedDiffHunk } from "../models/review-diff.ts";
 
-const pageSize = 48;
+const pageRows = 5000;
+const pageEdits = 48;
+
+interface Edit {
+  hunk: number;
+  start: number;
+  middle: number;
+  end: number;
+}
+
+interface Cursor extends Edit {
+  offset: number;
+}
 
 export interface ReviewView {
   mode: "unified" | "split";
   page: number;
-  unifiedPages?: number;
-  split?: { pages: number; layouts: (SplitLayout | undefined)[] };
+  pages?: {unified: Cursor[]; split: Cursor[]};
 }
 
-interface Replacement {
-  row: number;
-  removed: number;
-  added: number;
-  end: number;
-}
-
-interface SplitLayout {
-  rows: number;
-  replacements: Replacement[];
-}
-
-// One range per replacement. A page can begin in the middle of either
-// side, so its own slice of the unified lines cannot establish alignment.
-export function splitLayout({lines, oldLines, newLines}: ParsedDiffHunk): SplitLayout | undefined {
-  if (!oldLines || !newLines) return;
-  let replacements: Replacement[] | undefined;
-  let paired = 0;
-  for (let i = 0; i < lines.length;) {
-    const removed = i;
-    if (lines[i++]!.kind !== "del") continue;
-    while (i < lines.length && lines[i]!.kind === "del") i++;
-    const added = i;
-    while (i < lines.length && lines[i]!.kind === "add") i++;
-    if (i === added) continue;
-    replacements ??= [];
-    replacements.push({row: removed - paired, removed, added, end: i});
-    paired += Math.min(added - removed, i - added);
-  }
-  if (replacements) return {rows: lines.length - paired, replacements};
-}
-
-export function visitSplitRows(
-  lines: readonly ParsedDiffLine[], layout: SplitLayout | undefined, start: number, end: number,
-  emit: (left: ParsedDiffLine | null, right: ParsedDiffLine | null) => void,
-): void {
-  let skip = 0;
-  function singleLines(until: number) {
-    while (start < until) {
-      const line = lines[start++ + skip]!;
-      emit(line.kind === "add" ? null : line, line.kind === "del" ? null : line);
+// Keep adjacent deletions and insertions in one edit. A cursor carries
+// both boundaries so resuming within a replacement skips earlier lines.
+function* edits(hunks: ParsedDiffHunk[], first?: Cursor): Generator<Edit> {
+  if (first) yield first;
+  for (let hunk = first?.hunk ?? 0; hunk < hunks.length; hunk++) {
+    const lines = hunks[hunk]!.lines;
+    if (!lines.length && hunk !== first?.hunk) yield {hunk, start:0, middle:0, end:0};
+    for (let i = hunk === first?.hunk ? first.end : 0; i < lines.length;) {
+      const start = i;
+      const kind = lines[i++]!.kind;
+      while (i < lines.length && lines[i]!.kind === kind) i++;
+      const middle = i;
+      if (kind === "del") while (i < lines.length && lines[i]!.kind === "add") i++;
+      yield {hunk, start, middle, end:i};
     }
   }
-  if (layout) {
-    const runs = layout.replacements;
-    let first = 0;
-    if (start) {
-      // Start with the last replacement at or before this page. Its source
-      // offset already accounts for every pair collapsed on earlier pages.
-      let high = runs.length;
-      while (first + 1 < high) {
-        const mid = Math.floor((first + high) / 2);
-        if (runs[mid]!.row <= start) first = mid;
-        else high = mid;
+}
+
+function rowCount({start, middle, end}: Edit, split: boolean) {
+  return split ? Math.max(middle - start, end - middle) : end - start;
+}
+
+function pageIndex(split: boolean) {
+  const pages: Cursor[] = [];
+  let rows = 0;
+  let groups = 0;
+  function add(edit: Edit) {
+    const length = rowCount(edit, split);
+    let offset = 0;
+    do {
+      if (!groups || groups === pageEdits || rows === pageRows) {
+        pages.push({...edit, offset});
+        groups = rows = 0;
       }
-      skip = runs[first]!.removed - runs[first]!.row;
-    }
-    for (let i = first; i < runs.length; i++) {
-      const run = runs[i]!;
-      if (run.row >= end) break;
-      singleLines(run.row);
-      const deleted = run.added - run.removed;
-      const inserted = run.end - run.added;
-      const limit = Math.min(end, run.row + Math.max(deleted, inserted));
-      while (start < limit) {
-        const offset = start++ - run.row;
-        emit(
-          offset < deleted ? lines[run.removed + offset]! : null,
-          offset < inserted ? lines[run.added + offset]! : null,
-        );
-      }
-      skip += Math.min(deleted, inserted);
-    }
+      const count = Math.min(length - offset, pageRows - rows);
+      groups++;
+      rows += count;
+      offset += count;
+    } while (offset < length);
   }
-  singleLines(end);
+  return {pages, add};
+}
+
+export function reviewLayout(hunks: ParsedDiffHunk[]) {
+  const unified = pageIndex(false);
+  const split = pageIndex(true);
+  for (const edit of edits(hunks)) {
+    unified.add(edit);
+    split.add(edit);
+  }
+  return {unified:unified.pages, split:split.pages};
+}
+
+interface Block {
+  hunk: ParsedDiffHunk;
+  left: number | null;
+  right: number | null;
+  count: number;
+}
+
+export function* pageBlocks(hunks: ParsedDiffHunk[], first: Cursor, split: boolean): Generator<Block> {
+  let offset = first.offset;
+  let rows = pageRows;
+  let groups = pageEdits;
+  for (const edit of edits(hunks, first)) {
+    const hunk = hunks[edit.hunk]!;
+    const {start, middle, end} = edit;
+    const count = Math.min(rows, rowCount(edit, split) - offset);
+    const until = offset + count;
+    if (middle === end) {
+      const kind = hunk.lines[start + offset]?.kind;
+      yield {hunk, left:kind === "add" ? null : start + offset, right:kind === "del" ? null : start + offset, count};
+    } else {
+      const deleted = middle - start;
+      const added = end - middle;
+      if (!split) {
+        if (offset < deleted) yield {hunk, left:start + offset, right:null, count:Math.min(until, deleted) - offset};
+        if (until > deleted) {
+          const from = Math.max(offset, deleted);
+          yield {hunk, left:null, right:start + from, count:until - from};
+        }
+      } else {
+        const paired = Math.min(deleted, added);
+        if (offset < paired) yield {hunk, left:start + offset, right:middle + offset, count:Math.min(until, paired) - offset};
+        if (until > paired) {
+          const from = Math.max(offset, paired);
+          yield {hunk, left:deleted > paired ? start + from : null, right:added > paired ? middle + from : null, count:until - from};
+        }
+      }
+    }
+    groups--;
+    rows -= count;
+    if (!groups || !rows) return;
+    offset = 0;
+  }
 }
 
 export function renderReviewLines(
@@ -101,27 +132,14 @@ export function renderReviewLines(
   const doc = container.ownerDocument;
   const lang = languageFromPath(filePath);
   const body = doc.createElement("div");
-  const unifiedPages = view.unifiedPages ??= Math.ceil(
-    hunks.reduce((total, hunk) => total + Math.max(1, hunk.lines.length), 0) / pageSize,
-  );
-  let split: ReviewView["split"];
+  const index = view.pages ??= reviewLayout(hunks);
+  let split: boolean;
+  let layout: Cursor[];
   let pages: number;
   let updatePager: (() => void) | undefined;
-  const rowCount = (index: number) => Math.max(1, split?.layouts[index]?.rows ?? hunks[index]!.lines.length);
 
-  function alignHunks() {
-    let count = 0;
-    const layouts = hunks.map(hunk => {
-      const layout = splitLayout(hunk);
-      count += Math.max(1, layout?.rows ?? hunk.lines.length);
-      return layout;
-    });
-    return {pages: Math.ceil(count / pageSize), layouts};
-  }
-
-  let firstHunk = 0;
-  let firstRow = 0;
-
+  const tools = doc.createElement("div");
+  tools.className = "rsi-diff-tools";
   const toolbar = doc.createElement("div");
   toolbar.className = "rsi-diff-toolbar";
   toolbar.setAttribute("role", "group");
@@ -134,13 +152,13 @@ export function renderReviewLines(
   unifiedBtn.textContent = t("review.unified");
   splitBtn.textContent = t("review.split");
   toolbar.append(unifiedBtn, splitBtn);
-  container.append(toolbar);
+  tools.append(toolbar);
 
   function syncMode() {
-    split = view.mode === "split" ? view.split ??= alignHunks() : undefined;
-    pages = split?.pages ?? unifiedPages;
+    split = view.mode === "split";
+    layout = index[view.mode];
+    pages = layout.length;
     view.page = Math.min(view.page, pages);
-    firstHunk = firstRow = 0;
     updatePager?.();
     unifiedBtn.className = view.mode === "unified" ? "rsi-btn is-active" : "rsi-btn-ghost";
     splitBtn.className = view.mode === "split" ? "rsi-btn is-active" : "rsi-btn-ghost";
@@ -150,70 +168,70 @@ export function renderReviewLines(
   }
 
   function paint(page: number): void {
-    const start = (page - 1) * pageSize;
-    while (start < firstRow) {
-      firstHunk--;
-      firstRow -= rowCount(firstHunk);
-    }
-    while (firstHunk + 1 < hunks.length && start >= firstRow + rowCount(firstHunk)) {
-      firstRow += rowCount(firstHunk);
-      firstHunk++;
-    }
-    let skip = start - firstRow;
-    let left = pageSize;
     const contents = doc.createDocumentFragment();
     const highlightTargets: HighlightTarget[] = [];
 
-    function cell(line: ParsedDiffLine | null, number: number | null) {
+    function cell({hunk, count}: Block, start: number | null, side: "old" | "new") {
       const el = doc.createElement("div");
-      if (!line) {
+      if (start === null) {
         el.className = "rsi-diff-cell rsi-diff-empty";
         return el;
       }
-      el.className = `rsi-diff-line rsi-diff-${line.kind}`;
-      if (view.mode === "split") el.classList.add("rsi-diff-cell");
-      if (number !== null) el.dataset.ln = String(number);
-      const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "-" : line.kind === "context" ? " " : "";
-      const textNode = doc.createTextNode(prefix + line.text);
-      el.append(textNode);
-      if (lang !== "text" && line.kind !== "meta") {
-        highlightTargets.push({textNode, text:line.text, offset:prefix.length});
+      const {lines} = hunk;
+      const kind = lines[start]!.kind;
+      el.className = `rsi-diff-line rsi-diff-${kind}${split ? " rsi-diff-cell" : ""}`;
+      const prefix = kind === "add" ? "+" : kind === "del" ? "-" : kind === "context" ? " " : "";
+      const textNode = doc.createTextNode("");
+      let numbers = "";
+      let text = "";
+      for (let i = start; i < start + count; i++) {
+        const line = lines[i]!;
+        if (i !== start) {
+          numbers += "\n";
+          text += "\n";
+        }
+        const number = !split ? line.newLine ?? line.oldLine : side === "old" ? line.oldLine : line.newLine;
+        numbers += number ?? "";
+        text += prefix;
+        if (lang !== "text" && kind !== "meta") {
+          highlightTargets.push({textNode, text:line.text, offset:text.length});
+        }
+        text += line.text;
       }
+      if (numbers) el.dataset.ln = numbers;
+      textNode.data = text;
+      el.append(textNode);
       return el;
     }
 
-    for (let index = firstHunk; index < hunks.length && left > 0; index++) {
-      const hunk = hunks[index]!;
-      const take = Math.min(left, rowCount(index) - skip);
-      const header = doc.createElement("div");
-      header.className = "rsi-diff-header";
-      header.textContent = hunk.header;
-      contents.append(header);
-      if (hunk.truncation === "line_too_long") {
-        const warning = doc.createElement("div");
-        warning.className = "rsi-diff-warn";
-        warning.textContent = t("review.truncatedLine");
-        contents.append(warning);
-      }
-      const end = hunk.lines.length ? skip + take : 0;
-      const pre = doc.createElement("pre");
-      pre.className = "rsi-diff-lines";
-      if (!split) {
-        for (let i = skip; i < end; i++) {
-          const line = hunk.lines[i]!;
-          pre.append(cell(line, line.newLine ?? line.oldLine));
+    let active: ParsedDiffHunk | undefined;
+    let pre: HTMLPreElement;
+    for (const block of pageBlocks(hunks, layout[page - 1]!, split)) {
+      const {hunk} = block;
+      if (hunk !== active) {
+        active = hunk;
+        const header = doc.createElement("div");
+        header.className = "rsi-diff-header";
+        header.textContent = hunk.header;
+        contents.append(header);
+        if (hunk.truncation === "line_too_long") {
+          const warning = doc.createElement("div");
+          warning.className = "rsi-diff-warn";
+          warning.textContent = t("review.truncatedLine");
+          contents.append(warning);
         }
-      } else {
-        visitSplitRows(hunk.lines, split.layouts[index], skip, end, (left, right) => {
-          const row = doc.createElement("div");
-          row.className = "rsi-diff-split-row";
-          row.append(cell(left, left?.oldLine ?? null), cell(right, right?.newLine ?? null));
-          pre.append(row);
-        });
+        pre = doc.createElement("pre");
+        pre.className = "rsi-diff-lines";
+        contents.append(pre);
       }
-      contents.append(pre);
-      left -= take;
-      skip = 0;
+      if (!block.count) continue;
+      if (!split) pre!.append(cell(block, block.left ?? block.right, "old"));
+      else {
+        const row = doc.createElement("div");
+        row.className = "rsi-diff-split-row";
+        row.append(cell(block, block.left, "old"), cell(block, block.right, "new"));
+        pre!.append(row);
+      }
     }
     body.replaceChildren(contents);
     applyCssHighlights(highlightTargets, lang);
@@ -224,11 +242,12 @@ export function renderReviewLines(
     view.mode = mode;
     syncMode();
     paint(view.page);
+    container.scrollTop = 0;
   }
   unifiedBtn.onclick = () => choose("unified");
   splitBtn.onclick = () => choose("split");
 
-  if (unifiedPages > 1) {
+  if (index.unified.length > 1) {
     const pager = doc.createElement("div");
     pager.className = "rsi-diff-pager";
     const label = doc.createElement("label");
@@ -258,15 +277,17 @@ export function renderReviewLines(
     };
     function show(page: number): void {
       page = Number.isInteger(page) ? Math.min(pages, Math.max(1, page)) : view.page;
-      field.value = String(page);
-      if (page === view.page) return;
+      if (page === view.page) {
+        field.value = String(page);
+        return;
+      }
       view.page = page;
       paint(page);
+      container.scrollTop = 0;
       if ((page === 1 && doc.activeElement === previous) || (page === pages && doc.activeElement === next)) {
         field.focus({ preventScroll: true });
       }
-      previous.disabled = page === 1;
-      next.disabled = page === pages;
+      updatePager!();
     }
     field.onchange = () => show(field.valueAsNumber);
     field.onkeydown = event => {
@@ -275,9 +296,9 @@ export function renderReviewLines(
     previous.onclick = () => show(view.page - 1);
     next.onclick = () => show(view.page + 1);
     pager.append(previous, label, next);
-    container.append(pager);
+    tools.append(pager);
   }
   syncMode();
   paint(view.page);
-  container.append(body);
+  container.append(tools, body);
 }

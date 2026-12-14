@@ -970,16 +970,28 @@ async function recordDiff(page, mode, round, measurements) {
       field.value = '1';
       field.dispatchEvent(new Event('change'));
     };
-    const cell = el => el.dataset.ln ? [Number(el.dataset.ln), el.textContent.slice(1)] : null;
+    function lines(el) {
+      if (el.classList.contains('rsi-diff-empty')) return [];
+      const numbers = el.dataset.ln.split('\n');
+      const text = el.textContent.split('\n');
+      if (numbers.length !== text.length) throw new Error('Diff line numbers do not match text');
+      return text.map((line, i) => [line[0], Number(numbers[i]), line.slice(1)]);
+    }
     const rows = [];
     reset();
     for (let i = 0; i < timing.pages; i++) {
       if (i) target.querySelector('.rsi-diff-pager button:last-child').click();
       if (product === 'native') {
         if (mode === 'unified') {
-          for (const el of target.querySelectorAll('.rsi-diff-line')) rows.push([el.textContent[0], ...cell(el)]);
+          for (const el of target.querySelectorAll('.rsi-diff-line')) rows.push(...lines(el));
         } else {
-          for (const el of target.querySelectorAll('.rsi-diff-split-row')) rows.push(Array.from(el.children, cell));
+          for (const el of target.querySelectorAll('.rsi-diff-split-row')) {
+            const [left, right] = Array.from(el.children, lines);
+            if (left.length && right.length && left.length !== right.length) throw new Error('Unaligned split diff columns');
+            for (let j = 0; j < Math.max(left.length, right.length); j++) {
+              rows.push([left[j]?.slice(1) ?? null, right[j]?.slice(1) ?? null]);
+            }
+          }
         }
       } else if (mode === 'unified') {
         for (const el of target.querySelectorAll('[data-diff-line]')) {

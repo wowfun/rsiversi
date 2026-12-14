@@ -2790,7 +2790,17 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 .rsi-review-files select { flex: 1 1 9rem; min-inline-size: 0; max-inline-size: 100%; }
 .rsi-diff-pager, .rsi-diff-pager label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.rsi-diff-pager { margin-block-end: 8px; }
+.rsi-diff-tools {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding-block: 4px;
+  background: var(--rsi-surface);
+}
 .rsi-diff-pager input { inline-size: 9ch; padding: 4px 6px; }
 .rsi-diff-pager button { min-inline-size: 32px; font-size: 18px; padding: 2px 6px; }
 .rsi-diff-pager button:disabled { opacity: .45; cursor: default; }
@@ -2803,22 +2813,25 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-block-end: 6px;
+}
+.rsi-diff-line {
+  white-space: pre;
+  line-height: 1.5;
 }
 .rsi-diff-line[data-ln] {
   position: relative;
-  padding-inline-start: 4.2em;
+  padding-inline-start: 8ch;
 }
 .rsi-diff-line[data-ln]::before {
   content: attr(data-ln);
   position: absolute;
   left: 0;
-  width: 3.5em;
+  width: 7ch;
   text-align: right;
   color: var(--rsi-text-muted);
   user-select: none;
   pointer-events: none;
-  padding-inline-end: 0.5em;
+  padding-inline-end: .5ch;
   border-inline-end: 1px solid var(--rsi-border);
 }
 .rsi-diff-split-row {
