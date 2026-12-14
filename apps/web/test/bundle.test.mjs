@@ -51,10 +51,14 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.doesNotMatch(files.get("index.html").toString(), /(?:chat|mcp)-import|preview-(?:delimited|xls)/);
   const mcp = JSON.parse(files.get("assets/mcp-import.js.map"));
   assert.ok(mcp.sources.some(path => path.includes("smol-toml/")));
-  assert.match(files.get("assets/mcp-import-LICENSE.txt").toString(), /Squirrel Chat/);
+  const notices = files.get("assets/THIRD_PARTY_NOTICES.md").toString();
+  for (const [worker, license] of [["mcp", "smol-toml/LICENSE"], ["chat", "unzipit/LICENSE.md"]]) {
+    const name = worker + "-import-LICENSE.txt";
+    assert.ok(notices.includes(name));
+    assert.deepEqual(files.get("assets/" + name), await readFile(join(webDir, "node_modules", license)));
+  }
   const archive = JSON.parse(files.get("assets/chat-import.js.map"));
   assert.ok(archive.sources.some(path => path.includes("unzipit/")));
-  assert.match(files.get("assets/chat-import-LICENSE.txt").toString(), /MIT License/);
   const shell = JSON.parse(files.get("assets/workbench.js.map"));
   assert.ok(!shell.sources.some(path => path.includes("unzipit/") || path.includes("smol-toml/")));
   for (const [worker, parser, excluded] of [["delimited", "papaparse", "xlsx"], ["xls", "xlsx", "papaparse"]]) {

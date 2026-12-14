@@ -44,7 +44,10 @@ SheetJS for formatting, fflate (MIT), xmlchars (MIT), and saxes (ISC with inheri
 notices). The package includes their license
 texts in `preview-sheet-LICENSE.txt`. [saxes 6.0.0 license](https://github.com/lddubeau/saxes/blob/211fa0ebec9b628affc09219199639887174bfc3/LICENSE)
 
-## Chat import
+## Imports
 
 The chat import worker uses unzipit (MIT). Its license text ships in
 `chat-import-LICENSE.txt`.
+
+The MCP import worker reads Codex configuration with smol-toml
+(BSD-3-Clause). Its license text ships in `mcp-import-LICENSE.txt`.
