@@ -107,7 +107,7 @@ test("live revisions preserve the effect watermark across a change of Turn", () 
   decoder.push(page);
   assert.throws(() => decoder.push({...page, turn_id:"other", revision:1}), /revision/i);
   decoder.resetForReconnect();
-  assert.equal(decoder.push({...page, turn_id:"other", revision:1}).blocks[0].text,"x");
+  assert.equal(decoder.push({...page, turn_id:"other", revision:1}).content.text,"x");
 });
 
 test("an incomplete revision cannot mix headers, and committed streams are final", () => {
@@ -120,7 +120,7 @@ test("an incomplete revision cannot mix headers, and committed streams are final
   for (const patch of [{count:3}, {revision:2}, {status:{state:"committed",fact_seq:9}}]) {
     assert.throws(() => decoder.push({...end,...patch}), /Inconsistent multi-page/);
   }
-  assert.equal(decoder.push(end).blocks[0].text, "ab");
+  assert.equal(decoder.push(end).content.text, "ab");
   assert.throws(() => decoder.push({...start,revision:2}), /terminal/i);
 });
 
@@ -256,8 +256,8 @@ test("packed JSON model records enforce u32 indices, block types, and delta reco
   }
   for (const elapsed of [0, 127, 128, 0xffffffff, Number.MAX_SAFE_INTEGER]) {
     assert.deepEqual(
-      read([{ k: "reasoning", i: 0xffffffff, t0: elapsed, s: ["A"] }]).blocks,
-      [{ index: 0xffffffff, kind: "reasoning", text: "A", finished: false }],
+      read([{ k: "reasoning", i: 0xffffffff, t0: elapsed, s: ["A"] }]).content,
+      { text: "", reasoning: "A" },
     );
   }
   assert.throws(() => read([{ k: "event", t: 0, e: { type: "content_delta", index: 0, delta: { type: "text", value: "A" } } }]), /packed delta/i);
@@ -284,7 +284,7 @@ test("structural fragments count once and cannot be interleaved or disguise delt
   assert.equal(decoder.push(start), null);
   const snapshot = decoder.push(end);
   assert.equal(snapshot.eventCount, 1);
-  assert.deepEqual(snapshot.blocks, []);
+  assert.deepEqual(snapshot.content, {text:"", reasoning:""});
   const reject = (records, message) => {
     const reader = new ModelLiveDecoder();
     assert.throws(() => pages(records).forEach(p => reader.push(p)), message);
@@ -306,12 +306,15 @@ test("live token accounting advances over arguments without retaining them as tr
     { k:"event", t:3, e:{type:"content_finished",index:0} },
   ];
   const [page] = buildModelLivePages({revision:1, offset:0, status:{state:"streaming"}, pages:[records], eventCount:4});
-  const snapshot = new ModelLiveDecoder().push(page);
+  const decoder = new ModelLiveDecoder();
+  const snapshot = decoder.push(page);
   assert.equal(snapshot.eventCount, 4);
-  assert.deepEqual(snapshot.blocks, [{index:0,kind:"tool_call",text:"",finished:true}]);
+  assert.deepEqual(snapshot.content, {text:"",reasoning:""});
+  assert.throws(() => decoder.push({...page,revision:2,offset:4,events:5,encoded_bytes:page.encoded_bytes+50,
+    records:[{k:"tool_args",i:0,t0:20,s:["late"]}]}), /after block end/);
 });
 
-test("argument updates keep previous blocks and do not republish visible replies", () => {
+test("argument updates reuse the transcript and do not republish visible replies", () => {
   const decoder = new ModelLiveDecoder();
   const live = new LiveTurnReconciler();
   const [opening] = buildModelLivePages({
@@ -331,16 +334,17 @@ test("argument updates keep previous blocks and do not republish visible replies
   assert.equal(next.eventCount,5);
   assert.equal(live.applyLiveSnapshot(next, 0), false);
   assert.equal(live.visibleLiveMessages()[0], initial);
-  assert.equal(next.blocks[0],first.blocks[0]);
-  assert.equal(next.blocks[1],first.blocks[1]);
-  assert.equal(next.blocks[1].text,"");
-  const after = decoder.push({...opening, revision:3, offset:5, events:7, encoded_bytes:5200,
-    records:[{k:"event",t:5,e:{type:"content_finished",index:1}},{k:"text",i:2,t0:7,s:[" now"]}]});
-  assert.equal(after.blocks[1].finished,true);
-  assert.equal(first.blocks[1].finished,false);
+  assert.deepEqual(first.content,{text:"Checking",reasoning:""});
+  assert.equal(next.content,first.content);
+  const status = decoder.push({...opening,revision:3,offset:5,events:7,encoded_bytes:5200,
+    records:[{k:"event",t:5,e:{type:"content_finished",index:1}},{k:"event",t:6,e:{type:"usage"}}]});
+  assert.equal(status.content,first.content);
+  const after = decoder.push({...opening, revision:4, offset:7, events:8, encoded_bytes:5300,
+    records:[{k:"text",i:2,t0:7,s:[" now"]}]});
+  assert.equal(first.content.text,"Checking");
   assert.equal(live.applyLiveSnapshot(after, 0), true);
   assert.equal(live.visibleLiveMessages()[0].text, "Checking now");
-  assert.throws(() => decoder.push({...opening, revision:4, offset:7, events:8, encoded_bytes:5300,
+  assert.throws(() => decoder.push({...opening, revision:5, offset:8, events:9, encoded_bytes:5400,
     records:[{k:"text",i:0,t0:8,s:["late"]}]}), /after block end/);
 });
 
@@ -366,10 +370,24 @@ test("settled and live transcripts project mixed blocks in index order", () => {
     eventCount: records.length,
   });
   const reconciler = new LiveTurnReconciler();
-  reconciler.applyLiveSnapshot(new ModelLiveDecoder().push(page), 0);
+  const decoder = new ModelLiveDecoder();
+  const first = decoder.push(page);
+  reconciler.applyLiveSnapshot(first, 0);
   assert.deepEqual(reconciler.visibleLiveMessages(), [
     { id: "assistant-e", role: "assistant", streaming: true, effectId: "e", turnId: "t", ...expected },
   ]);
+  const suffix = [
+    {k:"text",i:0,t0:1,s:["middle "]},
+    {k:"reasoning",i:1,t0:2,s:["?"]},
+    {k:"text",i:0xffffffff,t0:3,s:[" last"]},
+    {k:"text",i:3,t0:4,s:["third "]},
+  ];
+  const all = [...records, ...suffix];
+  const next = decoder.push({...page,revision:2,offset:records.length,events:all.length,
+    encoded_bytes:page.encoded_bytes+500,records:suffix});
+  assert.deepEqual(next.content,{text:"first middle third second last",reasoning:"why?"});
+  assert.deepEqual(next.content,decodeSettledAttempt({v:2,records:all}));
+  assert.deepEqual(first.content,expected);
 });
 
 test("ModelLiveDecoder reassembles multi-page part splits, incremental event offsets, and reconciles Committed/Abandoned with zero drop or ghosting", () => {
@@ -442,8 +460,7 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
   assert.equal(decoder.push(pagesRev2[0]), null, "intermediate page must not emit partial snapshot");
   const snap2 = decoder.push(pagesRev2[1]);
   assert.ok(snap2);
-  assert.equal(snap1.blocks[1].text, "Hello, world! ");
-  assert.equal(snap1.blocks[1].finished, false);
+  assert.deepEqual(snap1.content,{text:"Hello, world! ",reasoning:"Analyzing invariants..."});
   const expectedFullText = `Hello, world! ${partA}${partB}`;
   reconciler.applyLiveSnapshot(snap2, 0);
   assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);

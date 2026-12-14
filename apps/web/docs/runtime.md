@@ -161,10 +161,11 @@ and the page. It displays conversation output only. A single header tracks
 page order and the last complete revision under the
 [Turn stream contract](../../../crates/rsi-agent/turn-protocol/README.md).
 The decoder checks the declared prefix bound and event offset before publishing
-a complete snapshot. Successive snapshots share unchanged read-only blocks.
-The first observation establishes a running reply. Later timing, usage or
-argument fragments with no visible change advance the decoder without
-republishing the transcript. A Turn terminal or stream error cannot
+a complete snapshot. The decoder owns mutable block state. A snapshot
+exposes only the immutable text and reasoning in block index order, using
+the same projection as a settled attempt. The first observation establishes
+a running reply. Later timing, usage and argument fragments advance the
+decoder without rebuilding or republishing that projection. A Turn terminal or stream error cannot
 cancel a queued update from a complete live revision. When the matching
 settlement arrives first, the same store write retires that preview and
 publishes the other pending updates. A malformed page or incomplete EOF

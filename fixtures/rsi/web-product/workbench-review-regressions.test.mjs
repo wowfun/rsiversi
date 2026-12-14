@@ -6102,7 +6102,7 @@ async function checkStreamingMarkdown(page) {
     const entries = store.getSnapshot().entries;
     for (const [effect, final] of [['kept',prefix], ['revised','Final replacement']]) {
       const live = new LiveTurnReconciler();
-      live.applyLiveSnapshot({effect_id:effect,turn_id:'turn',status:{state:'streaming'},blocks:[{kind:'text',text:prefix}]},0);
+      live.applyLiveSnapshot({effect_id:effect,turn_id:'turn',status:{state:'streaming'},content:{text:prefix,reasoning:''}},0);
       store.setState(state => ({...state, entries:[], liveEntries:live.visibleLiveMessages()}));
       const button = document.querySelector('.rsi-entry-assistant .rsi-md-codebar button');
       button.focus();

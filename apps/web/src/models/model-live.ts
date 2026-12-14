@@ -45,11 +45,16 @@ export interface ModelLivePage {
   records?: ModelLiveRecord[];
 }
 
-export interface DecodedLiveBlock {
-  readonly index: number;
-  readonly kind: "text" | "reasoning" | "tool_call";
+interface Transcript {
   readonly text: string;
-  readonly finished: boolean;
+  readonly reasoning: string;
+}
+
+interface ModelBlock {
+  index: number;
+  kind: "text" | "reasoning" | "tool_call";
+  text: string;
+  finished: boolean;
 }
 
 export interface ModelLiveSnapshot {
@@ -59,16 +64,15 @@ export interface ModelLiveSnapshot {
   purpose: ModelEventPurpose;
   revision: number;
   eventCount: number;
-  blocks: readonly DecodedLiveBlock[];
+  content: Transcript;
   encodedBytes: number;
   status: ModelLiveStatus;
 }
 
-function deltaBlockKind(k: string): "text" | "reasoning" | "tool_call" | null {
+function deltaBlockKind(k: Exclude<ModelLiveRecord["k"], "event" | "event_part">): ModelBlock["kind"] {
   if (k === "text" || k === "text_part") return "text";
   if (k === "reasoning" || k === "reasoning_part") return "reasoning";
-  if (k === "tool_args" || k === "tool_args_part") return "tool_call";
-  return null;
+  return "tool_call";
 }
 
 function isValidU32(value: unknown): value is number {
@@ -79,50 +83,72 @@ function isCounter(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function applyStructuralEvent(blocks: Map<number, DecodedLiveBlock>, event: Record<string, unknown>): void {
-  if (!event || typeof event !== "object") throw new Error("Malformed structural model record");
-  switch (event.type) {
-    case "content_started": {
-      const kind = (event.content as {type?: unknown} | undefined)?.type;
-      if (!isValidU32(event.index) || (kind !== "text" && kind !== "reasoning" && kind !== "tool_call")) {
-        throw new Error("Malformed content start");
-      }
-      blocks.set(event.index, { index: event.index, kind, text: "", finished: false });
-      return;
-    }
-    case "content_finished": {
-      if (!isValidU32(event.index)) throw new Error("Malformed content finish");
-      const existing = blocks.get(event.index);
-      if (existing) blocks.set(event.index, {...existing, finished:true});
-      return;
-    }
-    case "content_delta":
-      throw new Error("Content deltas must use packed delta records");
-    case "source":
-    case "warning":
-    case "usage":
-    case "failed":
-    case "finished":
-      return;
-    default:
-      throw new Error("Unknown structural model event");
-  }
-}
+class ModelContent {
+  readonly #blocks = new Map<number, ModelBlock>();
+  #ordered?: readonly ModelBlock[];
+  #visible?: Transcript;
 
-function appendBlockDelta(
-  blocks: Map<number, DecodedLiveBlock>,
-  index: number,
-  kind: "text" | "reasoning" | "tool_call",
-  text: string,
-): void {
-  const block = blocks.get(index);
-  if (block) {
+  #start(index: number, kind: ModelBlock["kind"]): ModelBlock {
+    const block = {index, kind, text: "", finished: false};
+    this.#blocks.set(index, block);
+    this.#ordered = undefined;
+    return block;
+  }
+
+  event(event: Record<string, unknown>): void {
+    if (!event || typeof event !== "object") throw new Error("Malformed structural model record");
+    switch (event.type) {
+      case "content_started": {
+        const kind = (event.content as {type?: unknown} | undefined)?.type;
+        if (!isValidU32(event.index) || (kind !== "text" && kind !== "reasoning" && kind !== "tool_call")) {
+          throw new Error("Malformed content start");
+        }
+        if (this.#blocks.get(event.index)?.text) this.#visible = undefined;
+        this.#start(event.index, kind);
+        return;
+      }
+      case "content_finished": {
+        if (!isValidU32(event.index)) throw new Error("Malformed content finish");
+        const existing = this.#blocks.get(event.index);
+        if (existing) existing.finished = true;
+        return;
+      }
+      case "content_delta":
+        throw new Error("Content deltas must use packed delta records");
+      case "source":
+      case "warning":
+      case "usage":
+      case "failed":
+      case "finished":
+        return;
+      default:
+        throw new Error("Unknown structural model event");
+    }
+  }
+
+  delta(index: number, kind: ModelBlock["kind"], text: string): void {
+    const block = this.#blocks.get(index) ?? this.#start(index, kind);
     if (block.kind !== kind) throw new Error("ContentDelta block type mismatch");
     if (block.finished) throw new Error("ContentDelta after block end");
-    if (!text) return;
-    text = block.text + text;
+    if (text) {
+      block.text += text;
+      this.#visible = undefined;
+    }
   }
-  blocks.set(index, { index, kind, text, finished:false });
+
+  transcript(): Transcript {
+    if (this.#visible) return this.#visible;
+    const blocks = this.#blocks.size < 2
+      ? this.#blocks.values()
+      : (this.#ordered ??= Array.from(this.#blocks.values()).sort((a, b) => a.index - b.index));
+    let text = "", reasoning = "";
+    for (const block of blocks) {
+      if (block.kind === "text") text += block.text;
+      else if (block.kind === "reasoning") reasoning += block.text;
+    }
+    this.#visible = {text, reasoning};
+    return this.#visible;
+  }
 }
 
 interface ActivePart {
@@ -141,7 +167,7 @@ class PrefixAccumulator {
   #decodedChars = 0;
   #lastElapsed = 0;
   #activePart: ActivePart | null = null;
-  readonly #blocks = new Map<number, DecodedLiveBlock>();
+  readonly #content = new ModelContent();
 
   #charge(length: number, limit: number) {
     this.#decodedChars += length;
@@ -168,10 +194,10 @@ class PrefixAccumulator {
         this.#charge(record.s.length, byteLimit);
         if (kind === "event_part") {
           part.json += record.s;
-          if (!record.more) applyStructuralEvent(this.#blocks, JSON.parse(part.json));
+          if (!record.more) this.#content.event(JSON.parse(part.json));
         } else {
-          const block = deltaBlockKind(kind)!;
-          appendBlockDelta(this.#blocks, record.i, block, block === "tool_call" ? "" : record.s);
+          const block = deltaBlockKind(kind);
+          this.#content.delta(record.i, block, block === "tool_call" ? "" : record.s);
         }
         if (!record.more) {
           this.#lastElapsed = record.t;
@@ -184,7 +210,7 @@ class PrefixAccumulator {
       if (this.#activePart !== null) throw new Error("Unterminated part before next record");
 
       if (kind === "text" || kind === "reasoning" || kind === "tool_args") {
-        const blockKind = deltaBlockKind(kind)!;
+        const blockKind = deltaBlockKind(kind);
         const fragments = record.s;
         const gaps = record.dt ?? [];
         if (
@@ -218,7 +244,7 @@ class PrefixAccumulator {
         }
         if (!Number.isSafeInteger(elapsed)) throw new Error("Invalid delta timing gap");
         this.#charge(length, byteLimit);
-        appendBlockDelta(this.#blocks, record.i, blockKind, blockKind === "tool_call" ? "" : fragments.join(""));
+        this.#content.delta(record.i, blockKind, blockKind === "tool_call" ? "" : fragments.join(""));
         this.#lastElapsed = elapsed;
         this.#eventCount += fragments.length;
         continue;
@@ -231,7 +257,7 @@ class PrefixAccumulator {
         if (record.t < this.#lastElapsed) {
           throw new Error("Model stream clock moved backwards");
         }
-        applyStructuralEvent(this.#blocks, record.e);
+        this.#content.event(record.e);
         this.#lastElapsed = record.t;
         this.#eventCount += 1;
         continue;
@@ -241,7 +267,7 @@ class PrefixAccumulator {
     }
   }
 
-  snapshotBlocks(expectedEvents: number): DecodedLiveBlock[] {
+  snapshot(expectedEvents: number): Transcript {
     if (this.#activePart !== null) {
       throw new Error("Unterminated part at snapshot boundary");
     }
@@ -250,21 +276,7 @@ class PrefixAccumulator {
         `Model prefix event count mismatch: decoded ${this.#eventCount}, expected ${expectedEvents}`,
       );
     }
-    return Array.from(this.#blocks.values()).sort(byBlockIndex);
-  }
-}
-
-function byBlockIndex(a: DecodedLiveBlock, b: DecodedLiveBlock) {
-  return a.index - b.index;
-}
-
-function appendTranscriptText(
-  message: { text: string; reasoning: string },
-  blocks: readonly DecodedLiveBlock[],
-) {
-  for (const block of blocks) {
-    if (block.kind === "text") message.text += block.text;
-    else if (block.kind === "reasoning") message.reasoning += block.text;
+    return this.#content.transcript();
   }
 }
 
@@ -278,22 +290,22 @@ export function decodeSettledAttempt(attempt: unknown, visible = true) {
     if (usage?.k === "event") message.usage = readTokenCounts(usage.e.usage);
     return message;
   }
-  const blocks = new Map<number, DecodedLiveBlock>();
+  const content = new ModelContent();
   let usage: unknown;
   try {
     for (const record of records) {
       if (record.k === "event") {
         if (record.e.type === "usage") usage = record.e.usage;
         else if (record.e.type === "failed") message.failed = true;
-        else applyStructuralEvent(blocks, record.e);
+        else content.event(record.e);
       } else if (record.k === "text" || record.k === "reasoning" || record.k === "tool_args") {
         if (!isValidU32(record.i) || !Array.isArray(record.s) || !record.s.length) return message;
         if (record.k === "tool_args") continue;
         if (!record.s.every(s => typeof s === "string" && s.length)) return message;
-        appendBlockDelta(blocks, record.i, record.k, record.s.join(""));
+        content.delta(record.i, record.k, record.s.join(""));
       } else return message;
     }
-    appendTranscriptText(message, Array.from(blocks.values()).sort(byBlockIndex));
+    Object.assign(message, content.transcript());
     if (usage !== undefined) message.usage = readTokenCounts(usage);
   } catch {
     return { text: "", reasoning: "" };
@@ -379,7 +391,7 @@ export class ModelLiveDecoder {
       purpose: current.purpose,
       revision: current.revision,
       eventCount: current.events,
-      blocks: current.prefix.snapshotBlocks(current.events),
+      content: current.prefix.snapshot(current.events),
       encodedBytes: current.encoded_bytes,
       status: current.status,
     };
@@ -423,20 +435,21 @@ export class LiveTurnReconciler {
       return this.#liveByEffect.delete(effect_id);
     }
     if (status.state === "committed" && snapshot.eventCount === 0) return false;
-    const message: LiveMessage = {
+    const {text, reasoning} = snapshot.content;
+    const previous = this.#liveByEffect.get(effect_id);
+    // A reasoning delta can leave a long, rebuilt answer equal. Check growth before comparing its text.
+    if (previous && previous.turnId === snapshot.turn_id &&
+        previous.reasoning.length === reasoning.length &&
+        previous.text === text && previous.reasoning === reasoning) return false;
+    this.#liveByEffect.set(effect_id, {
       id: `assistant-${effect_id}`,
       role: "assistant",
       streaming: true,
       effectId: effect_id,
       turnId: snapshot.turn_id,
-      text: "",
-      reasoning: "",
-    };
-    appendTranscriptText(message, snapshot.blocks);
-    const previous = this.#liveByEffect.get(effect_id);
-    if (previous && previous.turnId === message.turnId &&
-        previous.text === message.text && previous.reasoning === message.reasoning) return false;
-    this.#liveByEffect.set(effect_id, message);
+      text,
+      reasoning,
+    });
     return true;
   }
 
