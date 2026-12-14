@@ -162,7 +162,7 @@ fn preview(
                     "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = 'aa:' || ?1)
                          OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ot:' || ?1 || char(1) AND record_key < 'ot:' || ?1 || char(2))
                          OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'pm:' || ?1 || char(1) AND record_key < 'pm:' || ?1 || char(2))
-                         OR EXISTS(SELECT 1 FROM store_records WHERE record_key >= 'ap:' || ?1 || char(1) AND record_key < 'ap:' || ?1 || char(2))",
+                         OR EXISTS(SELECT 1 FROM store_records WHERE record_key = 'ap:' || ?1)",
                     [id.as_str()],
                     |row| row.get::<_, bool>(0),
                 )
@@ -754,7 +754,7 @@ const MAXIMUM_BATCH_PAYLOAD: i64 = 64 * 1024 * 1024 + 256 + 2 * 64;
 const ACTIVE_SECONDARY_PREFIXES: &[(&str, bool)] = &[
     (DH_PREFIX, true),
     (PM_PREFIX, true),
-    (AP_PREFIX, true),
+    (AP_PREFIX, false),
     (AA_PREFIX, false),
     (OT_PREFIX, true),
     (AN_PREFIX, false),

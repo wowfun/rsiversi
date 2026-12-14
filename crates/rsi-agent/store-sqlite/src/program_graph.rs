@@ -1,6 +1,6 @@
 //! Bounded canonical counterparts for shared Program graph validation.
 
-use super::session_index_pages::{PagedIndexCache, find_activation_controls, find_program_run};
+use super::session_index_pages::{PagedIndexCache, find_activation_controls, find_program};
 use super::session_log;
 use super::{
     AgentControlRecord, Connection, MAXIMUM_SESSION_FACT_BYTES, MessageId, Path, Result,
@@ -39,8 +39,10 @@ impl ProgramGraphRead for Graph<'_> {
             ProgramGraphQuery::Admission(run_id, _)
             | ProgramGraphQuery::Start(run_id, _)
             | ProgramGraphQuery::Terminal(run_id) => {
-                let run = find_program_run(self.connection, session, &state.index, run_id)?
-                    .ok_or_else(missing)?;
+                let run = find_program(self.connection, session, &state.index, |head| {
+                    &head.run_id == run_id
+                })?
+                .ok_or_else(missing)?;
                 let seqs: Vec<u64> = run.records.iter().map(|(seq, _)| *seq).collect();
                 let controls = session_log::read_controls_admitted(
                     self.root,

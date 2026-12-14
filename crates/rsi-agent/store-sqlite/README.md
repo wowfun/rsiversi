@@ -179,7 +179,16 @@ Schema 71 maps every durable recovery and scheduling state 1-to-1 across five
 - `session_index_pages` (`3` cols, `WITHOUT ROWID`): `(session_id, page_seq, page_blob)` with `FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE RESTRICT`. Each `page_blob` begins with a 32-byte little-endian `[first_fact_seq, end_fact_seq, first_control_seq, end_control_seq]` header mirrored in `SessionIndex.page_bounds` so historical Fact/control seeks resolve in `O(log P)` in memory followed by a primary-key point lookup.
 - `reference_edges` (`3` cols, `WITHOUT ROWID`): `(source_key, target_key, target_bytes)` plus `incoming_references(target_key, source_key)`. `source_key` encodes `{session_id}\x01{h|f|c}{seq:016x}` (using ASCII `0x01` / `char(1)` with `0x02` / `char(2)` exclusive upper bound so SQLite `substr()`/`instr()` never truncate on NUL); `target_key` encodes `0:{target_session_id}` (session) or `1:{sha256}` (CAS), preserving session-before-CAS lexical ordering and prefix-bounded session deletion.
 - `cas_objects` (`3` cols, `WITHOUT ROWID`): `(generation, sha256, byte_len)`. A digest identifies the current generation. Offline inspection streams this primary tree once in digest order and identifies malformed entries by their one-based position in that scan. SQLite checks `octet_length(sha256)` before returning a key. Inspection never uses a malformed digest as a file name or a paging key.
-- `store_records` (`2` cols, `WITHOUT ROWID`): `(record_key, payload)` storing active cross-Session scheduling and maintenance records under fixed 3-byte kind prefixes (`ot:` open turns, `pm:` pending messages, `an:` agent nodes, `aa:` active activations, `dh:` domain heads, `ap:` active programs, `po:` purge operations, `st:` session tombstones, `fr:` pending file reclamations, `cd:` CAS deletions) with dedicated partial/expression indexes (`WHERE substr(record_key, 1, 3) = '...'`) enforcing every uniqueness constraint and O(page) cursor seek without `TEMP B-TREE` sorts. Every `payload` read bounds `octet_length(payload)` in SQL before decoding; purge deletes Session-owned edges, pages and `store_records` rows before deleting the `sessions` row, and cold/offline validation checks that no orphaned `store_records` rows exist.
+- `store_records` (`2` cols, `WITHOUT ROWID`): `(record_key, payload)` storing active cross-Session scheduling and maintenance records under fixed 3-byte kind prefixes (`ot:` open turns, `pm:` pending messages, `an:` agent nodes, `aa:` active activations, `dh:` domain heads, `ap:` active programs, `po:` purge operations, `st:` session tombstones, `fr:` pending file reclamations, `cd:` CAS deletions) with primary or partial expression indexes for uniqueness and ordered cursor seeks without `TEMP B-TREE` sorts. Every `payload` read bounds `octet_length(payload)` in SQL before decoding; purge deletes Session-owned edges, pages and `store_records` rows before deleting the `sessions` row, and cold/offline validation checks that no orphaned `store_records` rows exist.
+
+An active Program occupies one `ap:<SessionId>` row. Its payload is the run ID.
+The primary key enforces the single unfinished run per Session. The row
+reserves one completion slot and is removed with the terminal control.
+A page of run history checks that row once in the same read snapshot.
+Only terminal runs may spill out of the hot index. Admission checks the
+run and creator Turn together in the indexed history. All later events
+advance the unfinished tail directly. Verification replays the canonical
+controls and compares both the full run index and the active ID.
 
 Per-Session active boundaries, recent mailbox metadata, Domain versions and
 frame-offset directories live in the bounded compressed `session_index` inside
@@ -849,11 +858,14 @@ blob in the same read transaction. Decompression writes directly into the
 admitted buffer and must reconstruct that exact length. Byte pressure returns
 `ReadCapacity`. Invalid framing or a length mismatch is corruption.
 
-Program runs retain an indexed accepted_control_seq projection, checked against
-canonical head_json and controls. The Session acceptance index orders fixed-seed
-history without sorting all rows. A history page projects bounded head JSON and
-correlated scalar fields in that same query; point and page reads share one
-head decoder and its identity/budget checks. CAS reads reject symlinks, metadata/length
+Program reads borrow hot entries and move spilled entries out of decoded
+pages. A fixed-seed history page walks that same index newest first, checking
+acceptance against the first recorded sequence even when skipping to a cursor.
+Selected heads and lookahead must agree with the indexed count, final sequence,
+cumulative byte total and unfinished tail. Replay checks the index against the
+canonical controls.
+
+CAS reads reject symlinks, metadata/length
 changes, unexpected trailing bytes and digest mismatches while holding worker
 byte admission through returned buffer ownership.
 An unexpected EOF within an admitted CAS body is corruption, not a retryable I/O fault.

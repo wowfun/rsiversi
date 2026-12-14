@@ -1,4 +1,4 @@
-//! Schema 71 compact catalog records, prefixed key encoding, and bounded payload helpers.
+//! Compact catalog records, prefixed key encoding, and bounded payload helpers.
 
 use super::session_log::{MAXIMUM_SESSION_INDEX_BLOB_BYTES, MAXIMUM_TAIL_FRAME_BLOB_BYTES};
 use super::{
@@ -294,10 +294,6 @@ pub(super) fn aa_key(session_id: &str) -> String {
 
 pub(super) fn dh_key(session_id: &str, domain_id: &str) -> String {
     format!("{DH_PREFIX}{session_id}\x01{domain_id}")
-}
-
-pub(super) fn ap_key(session_id: &str, run_id: &str) -> String {
-    format!("{AP_PREFIX}{session_id}\x01{run_id}")
 }
 
 pub(super) fn po_key(operation_id: &str) -> String {

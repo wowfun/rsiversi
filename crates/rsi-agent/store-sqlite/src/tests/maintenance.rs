@@ -497,6 +497,7 @@ fn purge_selection_uses_session_and_operation_indexes_without_a_global_sort() {
         ("dh:", true, "r", "USING PRIMARY KEY"),
         ("pm:", true, "r", "USING PRIMARY KEY"),
         ("ot:", true, "r", "USING PRIMARY KEY"),
+        ("ap:", false, "r", "USING PRIMARY KEY"),
         ("aa:", false, "r", "USING PRIMARY KEY"),
         ("session_index_pages", true, "p", "USING PRIMARY KEY"),
     ] {

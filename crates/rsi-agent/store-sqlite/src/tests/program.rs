@@ -24,6 +24,67 @@ async fn program_records_share_memory_sqlite_bounds_and_survive_reopen() {
 }
 
 #[tokio::test]
+async fn history_correlates_one_active_id_per_session_snapshot() {
+    static READS: AtomicI64 = AtomicI64::new(0);
+    fn record(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(statement, _) = event
+            && statement
+                .sql()
+                .contains("FROM store_records WHERE record_key = ")
+            && !statement.sql().contains("'st:'")
+        {
+            READS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    program_contract(&store).await;
+    let session = SessionId::new("program-history-pages").unwrap();
+    let seed = store
+        .read_watermarks(&session)
+        .await
+        .unwrap()
+        .durable_control_seq;
+    trace_readers(&store, TraceEventCodes::SQLITE_TRACE_STMT, Some(record));
+    let page = store
+        .list_program_history(&session, seed, None, 16)
+        .await
+        .unwrap();
+    trace_readers(&store, TraceEventCodes::empty(), None);
+    assert_eq!(page.runs.len(), 6);
+    assert_eq!(READS.load(Ordering::Relaxed), 1);
+    {
+        let slot = store.test_catalog().writer.lock().unwrap();
+        mutate_index(slot.as_ref().unwrap(), &session, |index| {
+            index.program_runs.last_mut().unwrap().head.encoded_bytes += 1;
+        });
+    }
+    assert!(matches!(
+        store.list_program_history(&session, seed, None, 16).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    {
+        let mut slot = store.test_catalog().writer.lock().unwrap();
+        mutate_index(slot.as_ref().unwrap(), &session, |index| {
+            index.program_runs.last_mut().unwrap().head.encoded_bytes -= 1;
+        });
+        slot.as_mut()
+            .unwrap()
+            .execute(
+                "INSERT INTO store_records VALUES ('ap:program-history-pages', 'history-new')",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        store.list_program_history(&session, seed, None, 16).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    drop(store);
+    assert!(SqliteStore::verify(root.path()).is_err());
+}
+
+#[tokio::test]
 async fn program_index_corruption_is_rejected_before_selected_record_read() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();

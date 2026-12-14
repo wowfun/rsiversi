@@ -570,7 +570,12 @@ outcome and complete structured-result binding,
 and notice coordinates against one matching terminal run. The same mechanical
 checks run during SQLite verification; they do not decide execution policy.
 
-`program_run_for_creator` uses the unique Session/creator-Turn index to preflight admission before CAS publication. A second Program for that Turn remains forbidden after the first terminalizes and is rejected as `StoreError::Invalid` without changing durable cursors.
+At most one Program per Session may be unfinished. The active-run cursor
+orders by Session and then run identity, including when a different run in
+the same Session is active on the next page. `program_run_for_creator`
+consults the Session's indexed run history before CAS publication. Run and
+creator-Turn identities remain unique after a run terminalizes. Reusing
+either is rejected as `StoreError::Invalid` without changing durable cursors.
 
 SQLite indexes Program activation counterparts by Session, control kind and exact
 activation identity. Proof lookup does not scan unrelated activation history.
@@ -675,6 +680,6 @@ The saved child binds its preset and permission ceiling at creation.
 
 ## Store schema version
 
-`AGENT_STORE_SCHEMA_VERSION` is `72`, matching the 5-table (`18`-column)
+`AGENT_STORE_SCHEMA_VERSION` is `73`, matching the 5-table (`18`-column)
 compact SQLite catalog layout owned by `rsi-agent-store-sqlite`. Earlier
 schemas are refused during read-only preflight without automatic migration.

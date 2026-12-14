@@ -14,10 +14,8 @@ use super::{
     Connection, OptionalExtension, Result, SessionId, StoreError, TurnId, decode_u64,
     optional_text, params, sql_error, sqlite_u64,
 };
-use rsi_agent_session_protocol::{
-    DomainIdentity, DomainRevision, MAXIMUM_SESSION_DOMAINS, ProgramRunId,
-};
-use rsi_agent_store_protocol::StoreDomainHead;
+use rsi_agent_session_protocol::{DomainIdentity, DomainRevision, MAXIMUM_SESSION_DOMAINS};
+use rsi_agent_store_protocol::{StoreDomainHead, StoreProgramHead};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -1735,102 +1733,42 @@ pub(super) fn max_domain_seq_at(
     Ok(best)
 }
 
-pub(super) fn find_program_run(
+pub(super) fn find_program<'a>(
     connection: &Connection,
     session_id: &SessionId,
-    index: &SessionIndex,
-    run_id: &ProgramRunId,
-) -> Result<Option<IndexedProgramRun>> {
-    if let Some(entry) = index
-        .program_runs
-        .iter()
-        .find(|candidate| &candidate.head.run_id == run_id)
-    {
-        return Ok(Some(entry.clone()));
-    }
-    if index.page_count == 0 {
-        return Ok(None);
-    }
+    index: &'a SessionIndex,
+    matches: impl Fn(&StoreProgramHead) -> bool,
+) -> Result<Option<Cow<'a, IndexedProgramRun>>> {
     let mut found = None;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, page| {
-            if let Some(entry) = page
-                .program_runs
-                .iter()
-                .find(|candidate| &candidate.head.run_id == run_id)
-            {
-                found = Some(entry.clone());
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
+    visit_program_runs_reverse(connection, session_id, index, |entry| {
+        if matches(&entry.head) {
+            found = Some(entry);
+            return Ok(ControlFlow::Break(()));
+        }
+        Ok(ControlFlow::Continue(()))
+    })?;
     Ok(found)
 }
 
-pub(super) fn find_program_for_creator(
+pub(super) fn visit_program_runs_reverse<'a>(
     connection: &Connection,
     session_id: &SessionId,
-    index: &SessionIndex,
-    creator_turn: &TurnId,
-) -> Result<Option<ProgramRunId>> {
-    if let Some(entry) = index
-        .program_runs
-        .iter()
-        .find(|entry| &entry.head.creator_turn_id == creator_turn)
-    {
-        return Ok(Some(entry.head.run_id.clone()));
-    }
-    if index.page_count == 0 {
-        return Ok(None);
-    }
-    let mut found = None;
-    stream_index_pages(
-        connection,
-        session_id,
-        index.page_count,
-        true,
-        |_, _, page| {
-            if let Some(entry) = page
-                .program_runs
-                .iter()
-                .find(|entry| &entry.head.creator_turn_id == creator_turn)
-            {
-                found = Some(entry.head.run_id.clone());
-                return Ok(ControlFlow::Break(()));
-            }
-            Ok(ControlFlow::Continue(()))
-        },
-    )?;
-    Ok(found)
-}
-
-pub(super) fn visit_program_runs_reverse(
-    connection: &Connection,
-    session_id: &SessionId,
-    index: &SessionIndex,
-    mut visit: impl FnMut(&IndexedProgramRun) -> Result<ControlFlow<()>>,
+    index: &'a SessionIndex,
+    mut visit: impl FnMut(Cow<'a, IndexedProgramRun>) -> Result<ControlFlow<()>>,
 ) -> Result<()> {
     for entry in index.program_runs.iter().rev() {
-        if visit(entry)?.is_break() {
+        if visit(Cow::Borrowed(entry))?.is_break() {
             return Ok(());
         }
     }
-    if index.page_count == 0 {
-        return Ok(());
-    }
     stream_index_pages(
         connection,
         session_id,
         index.page_count,
         true,
         |_, _, page| {
-            for entry in page.program_runs.iter().rev() {
-                if visit(entry)?.is_break() {
+            for entry in page.program_runs.into_iter().rev() {
+                if visit(Cow::Owned(entry))?.is_break() {
                     return Ok(ControlFlow::Break(()));
                 }
             }

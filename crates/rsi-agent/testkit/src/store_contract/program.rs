@@ -135,6 +135,26 @@ pub async fn assert_program_store_contract(
     let active = store.list_active_program_runs(None, 1).await.unwrap();
     assert_eq!(active.runs.len(), 1);
     assert!(!active.has_more);
+    let cursor = &active.runs[0];
+    assert_eq!(cursor.session_id, id);
+    assert_eq!(cursor.run_id, run);
+    for (other, visible) in [
+        ("program-0", true),
+        ("program-1", false),
+        ("program-2", false),
+    ] {
+        let mut after = cursor.clone();
+        after.run_id = ProgramRunId::new(other).unwrap();
+        let page = store
+            .list_active_program_runs(Some(&after), 1)
+            .await
+            .unwrap();
+        assert_eq!(page.runs.len(), usize::from(visible));
+        if visible {
+            assert_eq!(page.runs, active.runs);
+        }
+        assert!(!page.has_more);
+    }
     assert!(
         store
             .read_agent_subtree_snapshot(&id)

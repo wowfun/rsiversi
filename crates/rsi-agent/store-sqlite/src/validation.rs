@@ -786,15 +786,8 @@ fn validate_store_records_integrity(
             catalog_records::DomainHeadRecord::decode(Some(&payload))?;
             check_session(&mut session_exists, sid)?;
         } else if key.starts_with(catalog_records::AP_PREFIX) {
-            let (sid, run_id) =
-                catalog_records::split_session_suffix(&key, catalog_records::AP_PREFIX)?;
-            if sid.is_empty()
-                || sid.len() > 256
-                || run_id.is_empty()
-                || run_id.len() > 256
-                || payload.is_empty()
-                || payload.len() > 256
-            {
+            let sid = catalog_records::strip_record_prefix(&key, catalog_records::AP_PREFIX)?;
+            if sid.is_empty() || sid.len() > 256 || payload.is_empty() || payload.len() > 256 {
                 return Err(StoreError::Corrupt("invalid active_program record".into()));
             }
             check_session(&mut session_exists, sid)?;

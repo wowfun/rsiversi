@@ -1,51 +1,55 @@
 //! Mechanical run membership and budget indexes; Kernel interprets lifecycle semantics.
 
-use super::catalog_records::{
-    AP_END, AP_PREFIX, ap_key, session_prefix_bounds, split_session_suffix,
-};
-use super::session_index_pages::{
-    PagedIndexCache, find_program_for_creator, find_program_run, visit_program_runs_reverse,
-};
+use super::catalog_records::{AP_END, AP_PREFIX};
+use super::session_index_pages::{PagedIndexCache, find_program, visit_program_runs_reverse};
 use super::session_log::{self, IndexedProgramRun, SessionIndex, SessionLogState};
 use super::{
     AgentControlRecord, AgentControlRecordBody, Connection, MAXIMUM_SESSION_FACT_BYTES, Result,
     SessionId, SqliteStore, StoreError, TransactionBehavior, bounded_text, params, sql_error,
-    sqlite_u64, validate_session_read_limit,
+    validate_session_read_limit,
 };
-use rsi_agent_session_protocol::{MAXIMUM_PROGRAM_RECORD_BYTES, ProgramRunEvent, ProgramRunId};
+use rsi_agent_session_protocol::{
+    MAXIMUM_AGENT_IDENTIFIER_BYTES, MAXIMUM_PROGRAM_RECORD_BYTES, ProgramRunEvent, ProgramRunId,
+};
 use rsi_agent_store_protocol::{
     MAXIMUM_PROGRAM_RECORDS, StoreProgramCursor, StoreProgramHead, StoreProgramPage,
     StoreProgramRecords, program_head_after,
 };
 use std::ops::ControlFlow;
 
-const OCCUPIED_MAILBOX_SQL: &str = "SELECT (SELECT COUNT(*)
-    FROM store_records
-    WHERE record_key >= 'pm:' || ?1 || char(1)
-      AND record_key < 'pm:' || ?1 || char(2))
-    + (SELECT COUNT(*)
-    FROM store_records
-    WHERE substr(record_key, 1, 3) = 'aa:'
-      AND json_extract(payload, '$.p') = ?1
-      AND json_extract(payload, '$.rb') IS NOT NULL)";
-const HAS_ACTIVE_RUN_SQL: &str = "SELECT EXISTS(SELECT 1
-    FROM store_records
-    WHERE record_key >= 'ap:' || ?1 || char(1)
-      AND record_key < 'ap:' || ?1 || char(2))";
-const ACTIVE_RUNS_AFTER_SQL: &str = "SELECT record_key
-    FROM store_records
-    WHERE record_key > ?1 AND record_key < ?2
-    ORDER BY record_key
-    LIMIT ?3";
-const ACTIVE_RUNS_FIRST_SQL: &str = "SELECT record_key
-    FROM store_records
-    WHERE record_key >= ?1 AND record_key < ?2
-    ORDER BY record_key
-    LIMIT ?3";
+const ACTIVE_PROGRAMS: &str =
+    "SELECT substr(record_key, 4), CASE WHEN octet_length(payload) <= ?6 THEN payload END
+     FROM store_records
+     WHERE (record_key, payload) > (?1 || ?2, ?3) AND record_key < ?4
+     ORDER BY record_key LIMIT ?5";
 
-fn validate_head(run: &ProgramRunId, head: &StoreProgramHead) -> Result<()> {
-    if &head.run_id != run
-        || head.record_count == 0
+fn unfinished(runs: &[IndexedProgramRun]) -> Option<&StoreProgramHead> {
+    runs.last()
+        .map(|run| &run.head)
+        .filter(|head| !head.terminal)
+}
+
+fn verify_active_program(
+    connection: &Connection,
+    session: &SessionId,
+    runs: &[IndexedProgramRun],
+) -> Result<()> {
+    let active = unfinished(runs).map(|head| head.run_id.as_str());
+    let matches: bool = connection
+        .query_row(
+            "SELECT (SELECT payload FROM store_records WHERE record_key = 'ap:' || ?1) IS ?2",
+            params![session.as_str(), active],
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if !matches {
+        return Err(StoreError::Corrupt("active program index differs".into()));
+    }
+    Ok(())
+}
+
+fn validate_head(head: &StoreProgramHead) -> Result<()> {
+    if head.record_count == 0
         || head.record_count > MAXIMUM_PROGRAM_RECORDS
         || head.encoded_bytes == 0
         || head.encoded_bytes > MAXIMUM_PROGRAM_RECORD_BYTES
@@ -53,7 +57,7 @@ fn validate_head(run: &ProgramRunId, head: &StoreProgramHead) -> Result<()> {
         || head.last_control_seq < head.first_control_seq
     {
         return Err(StoreError::Corrupt(
-            "program index identity or budget mismatch".into(),
+            "program head exceeds record bounds".into(),
         ));
     }
     Ok(())
@@ -70,78 +74,61 @@ pub(super) fn insert(
             "program index requires its canonical event".into(),
         ));
     };
-    let existing_pos = index
-        .program_runs
-        .iter()
-        .position(|entry| entry.head.run_id == *run_id);
-    let spilled_previous = if existing_pos.is_none() {
-        find_program_run(connection, session, index, run_id)?.map(|entry| entry.head)
-    } else {
-        None
-    };
-    let previous = existing_pos
-        .map(|pos| &index.program_runs[pos].head)
-        .or(spilled_previous.as_ref());
-    let next = program_head_after(session, previous, record)?;
-
+    let next = program_head_after(session, unfinished(&index.program_runs), record)?;
     if matches!(event, ProgramRunEvent::Accepted { .. }) {
-        let occupied = connection
-            .query_row(OCCUPIED_MAILBOX_SQL, [session.as_str()], |row| {
-                row.get::<_, i64>(0)
-            })
-            .map_err(sql_error)?;
-        if occupied
-            >= sqlite_u64(
-                "program index bound",
-                rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES as u64,
-            )?
+        super::append::require_mailbox_slot(
+            connection,
+            session,
+            "program completion notice has no reserved mailbox slot",
+        )?;
+        if find_program(connection, session, index, |head| {
+            head.run_id == *run_id || head.creator_turn_id == next.creator_turn_id
+        })?
+        .is_some()
         {
             return Err(StoreError::Invalid(
-                "program completion notice has no reserved mailbox slot".into(),
+                "program acceptance repeats a run or creator Turn".into(),
             ));
         }
-        let active = connection
-            .query_row(HAS_ACTIVE_RUN_SQL, [session.as_str()], |row| {
-                row.get::<_, bool>(0)
-            })
+        connection
+            .execute(
+                "INSERT INTO store_records(record_key, payload) VALUES ('ap:' || ?1, ?2)",
+                params![session.as_str(), run_id.as_str()],
+            )
             .map_err(sql_error)?;
-        let repeated_creator =
-            find_program_for_creator(connection, session, index, &next.creator_turn_id)?.is_some();
-        if active || repeated_creator {
-            return Err(StoreError::Invalid(
-                "program acceptance repeats a creator Turn or overlaps an unfinished run".into(),
-            ));
+    } else if next.terminal {
+        let removed = connection
+            .execute(
+                "DELETE FROM store_records WHERE record_key = 'ap:' || ?1 AND payload = ?2",
+                params![session.as_str(), run_id.as_str()],
+            )
+            .map_err(sql_error)?;
+        if removed == 0 {
+            return Err(StoreError::Corrupt("active program index differs".into()));
         }
-        if !next.terminal {
-            connection
-                .execute(
-                    "INSERT INTO store_records(record_key, payload) VALUES (?1, ?2)",
-                    params![ap_key(session.as_str(), run_id.as_str()), next.creator_turn_id.as_str()],
-                )
-                .map_err(sql_error)?;
-        }
-        index.program_runs.push(IndexedProgramRun {
-            head: next,
-            records: vec![(record.seq(), record.encoded_len() as u64)],
+    }
+    record_head(&mut index.program_runs, next, record);
+    Ok(())
+}
+
+// program_head_after admits an update only to the single unfinished run.
+// Index spilling moves terminal prefixes, leaving this tail in place.
+fn record_head(
+    runs: &mut Vec<IndexedProgramRun>,
+    head: StoreProgramHead,
+    record: &AgentControlRecord,
+) {
+    let position = (record.seq(), record.encoded_len() as u64);
+    if head.record_count == 1 {
+        runs.push(IndexedProgramRun {
+            head,
+            records: vec![position],
         });
     } else {
-        let pos = existing_pos
-            .ok_or_else(|| StoreError::Invalid("program event has no accepted run".into()))?;
-        if next.terminal {
-            connection
-                .execute(
-                    "DELETE FROM store_records WHERE record_key = ?1",
-                    [ap_key(session.as_str(), run_id.as_str())],
-                )
-                .map_err(sql_error)?;
-        }
-        let entry = &mut index.program_runs[pos];
-        entry.head = next;
-        entry
-            .records
-            .push((record.seq(), record.encoded_len() as u64));
+        let entry = runs.last_mut().expect("validated unfinished program");
+        entry.head = head;
+        entry.records.push(position);
     }
-    Ok(())
 }
 
 impl SqliteStore {
@@ -173,62 +160,66 @@ impl SqliteStore {
         let root = self.inner.root.clone();
         let result = self
             .with_reader(move |connection| {
-            let transaction = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
-            let state = session_log::load_live_session_log_state(&transaction, &session)?;
-            let Some(entry) = find_program_run(&transaction, &session, &state.index, &run)? else {
-                return Ok(None);
-            };
-            validate_head(&run, &entry.head)?;
-            let selected: Vec<(u64, u64)> = entry
-                .records
-                .iter()
-                .copied()
-                .filter(|&(seq, _)| seq > after)
-                .take(MAXIMUM_PROGRAM_RECORDS as usize + 1)
-                .collect();
-            let seqs: Vec<u64> = selected.iter().map(|&(seq, _)| seq).collect();
-            let mut cache = PagedIndexCache::default();
-            let controls = session_log::read_controls_admitted(
-                &root,
-                &transaction,
-                &session,
-                &state,
-                &mut cache,
-                &seqs,
-                MAXIMUM_SESSION_FACT_BYTES,
-            )?;
-            let mut records = Vec::with_capacity(controls.len());
-            let mut bytes = 0_u64;
-            for ((expected_seq, indexed_len), (record, _)) in selected.into_iter().zip(controls) {
-                let length = record.encoded_len() as u64;
-                bytes = bytes
-                    .checked_add(length)
-                    .ok_or_else(|| StoreError::Corrupt("program byte overflow".into()))?;
-                if bytes > MAXIMUM_PROGRAM_RECORD_BYTES
-                    || records.len() >= MAXIMUM_PROGRAM_RECORDS as usize
+                let transaction = connection
+                    .transaction_with_behavior(TransactionBehavior::Deferred)
+                    .map_err(sql_error)?;
+                let state = session_log::load_live_session_log_state(&transaction, &session)?;
+                let Some(entry) = find_program(&transaction, &session, &state.index, |head| {
+                    head.run_id == run
+                })?
+                else {
+                    return Ok(None);
+                };
+                validate_head(&entry.head)?;
+                let selected: Vec<(u64, u64)> = entry
+                    .records
+                    .iter()
+                    .copied()
+                    .filter(|&(seq, _)| seq > after)
+                    .take(MAXIMUM_PROGRAM_RECORDS as usize + 1)
+                    .collect();
+                let seqs: Vec<u64> = selected.iter().map(|&(seq, _)| seq).collect();
+                let mut cache = PagedIndexCache::default();
+                let controls = session_log::read_controls_admitted(
+                    &root,
+                    &transaction,
+                    &session,
+                    &state,
+                    &mut cache,
+                    &seqs,
+                    MAXIMUM_SESSION_FACT_BYTES,
+                )?;
+                let mut records = Vec::with_capacity(controls.len());
+                let mut bytes = 0_u64;
+                for ((expected_seq, indexed_len), (record, _)) in selected.into_iter().zip(controls)
                 {
-                    return Err(StoreError::Corrupt("program records exceed bounds".into()));
+                    let length = record.encoded_len() as u64;
+                    bytes = bytes
+                        .checked_add(length)
+                        .ok_or_else(|| StoreError::Corrupt("program byte overflow".into()))?;
+                    if bytes > MAXIMUM_PROGRAM_RECORD_BYTES
+                        || records.len() >= MAXIMUM_PROGRAM_RECORDS as usize
+                    {
+                        return Err(StoreError::Corrupt("program records exceed bounds".into()));
+                    }
+                    if record.seq() != expected_seq || length != indexed_len {
+                        return Err(StoreError::Corrupt(
+                            "program control coordinates differ".into(),
+                        ));
+                    }
+                    records.push(record);
                 }
-                if record.seq() != expected_seq || length != indexed_len {
-                    return Err(StoreError::Corrupt(
-                        "program control coordinates differ".into(),
-                    ));
+                let page = StoreProgramRecords {
+                    head: entry.head.clone(),
+                    records,
+                };
+                if after == 0 {
+                    page.validate(&session, &run)?;
                 }
-                records.push(record);
-            }
-            let page = StoreProgramRecords {
-                head: entry.head.clone(),
-                records,
-            };
-            if after == 0 {
-                page.validate(&session, &run)?;
-            }
-            transaction.commit().map_err(sql_error)?;
-            Ok(Some(page))
-        })
-        .await;
+                transaction.commit().map_err(sql_error)?;
+                Ok(Some(page))
+            })
+            .await;
         match result {
             Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => Ok(None),
             other => other,
@@ -249,36 +240,33 @@ impl SqliteStore {
         }
         let after = after.cloned();
         self.with_reader(move |connection| {
-            let sql = if after.is_some() {
-                ACTIVE_RUNS_AFTER_SQL
-            } else {
-                ACTIVE_RUNS_FIRST_SQL
-            };
-            let mut statement = connection.prepare(sql).map_err(sql_error)?;
-            let mut rows = if let Some(after) = after {
-                let cursor = ap_key(after.session_id.as_str(), after.run_id.as_str());
-                statement.query(params![
-                    cursor,
-                    AP_END,
-                    sqlite_u64("program index bound", (limit + 1) as u64)?
-                ])
-            } else {
-                statement.query(params![
+            let (session, run) = after.as_ref().map_or(("", ""), |cursor| {
+                (cursor.session_id.as_str(), cursor.run_id.as_str())
+            });
+            let mut statement = connection
+                .prepare_cached(ACTIVE_PROGRAMS)
+                .map_err(sql_error)?;
+            let mut rows = statement
+                .query(params![
                     AP_PREFIX,
+                    session,
+                    run,
                     AP_END,
-                    sqlite_u64("program index bound", (limit + 1) as u64)?
+                    i64::try_from(limit + 1).expect("admitted page limit fits SQLite INTEGER"),
+                    i64::try_from(MAXIMUM_AGENT_IDENTIFIER_BYTES)
+                        .expect("identifier limit fits SQLite INTEGER"),
                 ])
-            }
-            .map_err(sql_error)?;
+                .map_err(sql_error)?;
             let mut runs = Vec::new();
-            let max_key = 4 + 2 * rsi_agent_session_protocol::MAXIMUM_AGENT_IDENTIFIER_BYTES;
             while let Some(row) = rows.next().map_err(sql_error)? {
-                let key = bounded_text(row, 0, max_key).map_err(sql_error)?;
-                let (session, run) = split_session_suffix(&key, AP_PREFIX)?;
+                let session =
+                    bounded_text(row, 0, MAXIMUM_AGENT_IDENTIFIER_BYTES).map_err(sql_error)?;
+                let run =
+                    bounded_text(row, 1, MAXIMUM_AGENT_IDENTIFIER_BYTES).map_err(sql_error)?;
                 runs.push(StoreProgramCursor {
-                    session_id: SessionId::new(session.to_owned())
+                    session_id: SessionId::new(session)
                         .map_err(|e| StoreError::Corrupt(e.to_string()))?,
-                    run_id: ProgramRunId::new(run.to_owned())
+                    run_id: ProgramRunId::new(run)
                         .map_err(|e| StoreError::Corrupt(e.to_string()))?,
                 });
             }
@@ -319,15 +307,15 @@ impl SqliteStore {
         let session = session.clone();
         let result = self
             .with_reader(move |connection| {
-            let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Deferred)
-                .map_err(sql_error)?;
-            let state = session_log::load_live_session_log_state(&tx, &session)?;
-            let mut runs = Vec::new();
-            let mut has_more = false;
-            visit_program_runs_reverse(&tx, &session, &state.index, |entry| {
-                let accepted = entry.head.first_control_seq;
-                if accepted > seed || before.is_some_and(|cursor| accepted >= cursor) {
+                let tx = connection
+                    .transaction_with_behavior(TransactionBehavior::Deferred)
+                    .map_err(sql_error)?;
+                let state = session_log::load_live_session_log_state(&tx, &session)?;
+                verify_active_program(&tx, &session, &state.index.program_runs)?;
+                let mut runs = Vec::new();
+                let mut has_more = false;
+                visit_program_runs_reverse(&tx, &session, &state.index, |entry| {
+                    let accepted = entry.head.first_control_seq;
                     if entry.records.first().map(|&(seq, _)| seq) != Some(accepted)
                         || accepted > state.control_seq
                     {
@@ -335,38 +323,36 @@ impl SqliteStore {
                             "program head acceptance sequence disagrees with records".into(),
                         ));
                     }
-                    return Ok(ControlFlow::Continue(()));
-                }
-                validate_head(&entry.head.run_id, &entry.head)?;
-                let sum_bytes: u64 = entry.records.iter().map(|&(_, b)| b).sum();
-                let active_in_sql: bool = tx
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM store_records WHERE record_key = ?1)",
-                        [ap_key(session.as_str(), entry.head.run_id.as_str())],
-                        |row| row.get(0),
-                    )
-                    .map_err(sql_error)?;
-                if entry.records.first().map(|&(seq, _)| seq) != Some(accepted)
-                    || entry.records.last().map(|&(seq, _)| seq) != Some(entry.head.last_control_seq)
-                    || u32::try_from(entry.records.len()).ok() != Some(entry.head.record_count)
-                    || sum_bytes != entry.head.encoded_bytes
-                    || active_in_sql == entry.head.terminal
-                {
-                    return Err(StoreError::Corrupt(
-                        "program head warm correlation disagrees with indexed state".into(),
-                    ));
-                }
-                if runs.len() == limit {
-                    has_more = true;
-                    return Ok(ControlFlow::Break(()));
-                }
-                runs.push(entry.head.clone());
-                Ok(ControlFlow::Continue(()))
-            })?;
-            tx.commit().map_err(sql_error)?;
-            Ok(rsi_agent_store_protocol::StoreProgramHistoryPage { runs, has_more })
-        })
-        .await;
+                    if accepted > seed || before.is_some_and(|cursor| accepted >= cursor) {
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                    validate_head(&entry.head)?;
+                    if u32::try_from(entry.records.len()).ok() != Some(entry.head.record_count)
+                        || entry.records.last().map(|&(seq, _)| seq)
+                            != Some(entry.head.last_control_seq)
+                        || entry
+                            .records
+                            .iter()
+                            .try_fold(0_u64, |sum, &(_, len)| sum.checked_add(len))
+                            != Some(entry.head.encoded_bytes)
+                        || (!entry.head.terminal
+                            && unfinished(&state.index.program_runs) != Some(&entry.head))
+                    {
+                        return Err(StoreError::Corrupt(
+                            "program head warm correlation disagrees with indexed state".into(),
+                        ));
+                    }
+                    if runs.len() == limit {
+                        has_more = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    runs.push(entry.head.clone());
+                    Ok(ControlFlow::Continue(()))
+                })?;
+                tx.commit().map_err(sql_error)?;
+                Ok(rsi_agent_store_protocol::StoreProgramHistoryPage { runs, has_more })
+            })
+            .await;
         match result {
             Err(StoreError::NotFound(_)) if self.inner.blanks.contains(&lookup_id) => {
                 Ok(rsi_agent_store_protocol::StoreProgramHistoryPage {
@@ -381,34 +367,17 @@ impl SqliteStore {
 
 #[derive(Default)]
 pub(super) struct Projection {
-    active: Option<StoreProgramHead>,
     runs: Vec<IndexedProgramRun>,
 }
 
 impl Projection {
     pub(super) fn apply(&mut self, session: &SessionId, record: &AgentControlRecord) -> Result<()> {
-        let AgentControlRecordBody::ProgramRun { run_id, event } = record.body() else {
+        if !matches!(record.body(), AgentControlRecordBody::ProgramRun { .. }) {
             return Ok(());
-        };
-        let next = program_head_after(session, self.active.as_ref(), record)
-            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        if matches!(event, ProgramRunEvent::Accepted { .. }) {
-            self.runs.push(IndexedProgramRun {
-                head: next.clone(),
-                records: vec![(record.seq(), record.encoded_len() as u64)],
-            });
-        } else {
-            let entry = self
-                .runs
-                .iter_mut()
-                .find(|entry| entry.head.run_id == *run_id)
-                .ok_or_else(|| StoreError::Corrupt("missing accepted program run".into()))?;
-            entry.head = next.clone();
-            entry
-                .records
-                .push((record.seq(), record.encoded_len() as u64));
         }
-        self.active = (!next.terminal).then_some(next);
+        let next = program_head_after(session, unfinished(&self.runs), record)
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        record_head(&mut self.runs, next, record);
         Ok(())
     }
 
@@ -423,30 +392,6 @@ impl Projection {
                 "program history index differs from canonical controls".into(),
             ));
         }
-        let (lower, upper) = session_prefix_bounds(AP_PREFIX, session.as_str());
-        let mut statement = connection
-            .prepare(
-                "SELECT record_key, payload FROM store_records
-                 WHERE record_key >= ?1 AND record_key < ?2
-                 ORDER BY record_key",
-            )
-            .map_err(sql_error)?;
-        let mut rows = statement.query(params![lower, upper]).map_err(sql_error)?;
-        let mut actual = Vec::new();
-        while let Some(row) = rows.next().map_err(sql_error)? {
-            let key = bounded_text(row, 0, 520).map_err(sql_error)?;
-            let (_, run_id) = split_session_suffix(&key, AP_PREFIX)?;
-            let creator = bounded_text(row, 1, 256).map_err(sql_error)?;
-            actual.push((run_id.to_owned(), creator));
-        }
-        let expected: Vec<(String, String)> = self
-            .active
-            .into_iter()
-            .map(|head| (head.run_id.to_string(), head.creator_turn_id.to_string()))
-            .collect();
-        if actual != expected {
-            return Err(StoreError::Corrupt("active program index differs".into()));
-        }
-        Ok(())
+        verify_active_program(connection, session, &self.runs)
     }
 }

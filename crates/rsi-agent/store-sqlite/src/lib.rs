@@ -102,7 +102,7 @@ const EXPECTED_TABLES: [(&str, &str); 5] = [
     ),
 ];
 
-const EXPECTED_INDEXES: [(&str, &str); 24] = [
+const EXPECTED_INDEXES: [(&str, &str); 23] = [
     (
         "purge_operations_pending",
         "CREATE INDEX purge_operations_pending ON store_records(record_key)WHERE substr(record_key,1,3)='po:' AND json_extract(payload,'$.c')=0",
@@ -194,10 +194,6 @@ const EXPECTED_INDEXES: [(&str, &str); 24] = [
     (
         "agent_nodes_by_root_path",
         "CREATE UNIQUE INDEX agent_nodes_by_root_path ON store_records(json_extract(payload,'$.r'),json_extract(payload,'$.path'))WHERE substr(record_key,1,3)='an:'",
-    ),
-    (
-        "active_programs_by_creator",
-        "CREATE UNIQUE INDEX active_programs_by_creator ON store_records(substr(record_key,4,instr(substr(record_key,4),char(1))-1),payload)WHERE substr(record_key,1,3)='ap:'",
     ),
 ];
 

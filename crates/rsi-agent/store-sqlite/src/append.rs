@@ -1,6 +1,6 @@
 use super::catalog_records::{
-    AP_PREFIX, ActiveActivationRecord, AgentNodeRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, OT_PREFIX,
-    PM_PREFIX, PendingMessageRecord, SessionCatalogMeta, aa_key, an_key, ot_key, pm_key,
+    ActiveActivationRecord, AgentNodeRecord, MAXIMUM_RECORD_PAYLOAD_BYTES, OT_PREFIX,
+    PendingMessageRecord, SessionCatalogMeta, aa_key, an_key, ot_key, pm_key,
     session_prefix_bounds,
 };
 use super::session_log::{
@@ -19,6 +19,42 @@ use super::{
 use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+
+pub(super) fn mailbox_slots(
+    connection: &Connection,
+    session: &SessionId,
+    include_pending: bool,
+) -> Result<usize> {
+    let occupied: i64 = connection
+        .prepare_cached(
+            "SELECT (SELECT COUNT(*) FROM store_records
+                   WHERE substr(record_key,1,3) = 'aa:' AND json_extract(payload,'$.p') = ?1
+                   AND json_extract(payload,'$.rb') IS NOT NULL)
+              + EXISTS(SELECT 1 FROM store_records WHERE record_key = 'ap:' || ?1)
+              + CASE WHEN ?2 THEN (SELECT COUNT(*) FROM store_records
+                  WHERE record_key >= 'pm:' || ?1 || char(1)
+                  AND record_key < 'pm:' || ?1 || char(2)) ELSE 0 END",
+        )
+        .and_then(|mut statement| {
+            statement.query_row(params![session.as_str(), include_pending], |row| row.get(0))
+        })
+        .map_err(sql_error)?;
+    usize::try_from(occupied)
+        .map_err(|_| StoreError::Corrupt("mailbox occupancy exceeds usize".into()))
+}
+
+pub(super) fn require_mailbox_slot(
+    connection: &Connection,
+    session: &SessionId,
+    error: &str,
+) -> Result<()> {
+    if mailbox_slots(connection, session, true)?
+        >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
+    {
+        return Err(StoreError::Invalid(error.into()));
+    }
+    Ok(())
+}
 
 fn read_active_activation(
     connection: &Connection,
@@ -692,33 +728,11 @@ impl ControlIndexer<'_, '_> {
                 "mailbox index repeats a message identity".into(),
             ));
         }
-        let (pm_lower, pm_upper) = session_prefix_bounds(PM_PREFIX, self.session_id.as_str());
-        let pending = self
-            .transaction
-            .query_row(
-                "SELECT COUNT(*) FROM store_records WHERE record_key >= ?1 AND record_key < ?2",
-                params![&pm_lower, &pm_upper],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(sql_error)?;
-        let (ap_lower, ap_upper) = session_prefix_bounds(AP_PREFIX, self.session_id.as_str());
-        let reservations = self
-            .transaction
-            .query_row(
-                "SELECT (SELECT COUNT(*) FROM store_records WHERE substr(record_key, 1, 3) = 'aa:' AND json_extract(payload, '$.p') = ?1 AND json_extract(payload, '$.rb') IS NOT NULL)
-                      + (SELECT COUNT(*) FROM store_records WHERE record_key >= ?2 AND record_key < ?3)",
-                params![self.session_id.as_str(), &ap_lower, &ap_upper],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(sql_error)?;
-        if pending.saturating_add(reservations)
-            >= i64::try_from(rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES)
-                .expect("pending-message bound fits SQLite INTEGER")
-        {
-            return Err(StoreError::Invalid(
-                "mailbox exceeds its pending-message bound".into(),
-            ));
-        }
+        require_mailbox_slot(
+            self.transaction,
+            self.session_id,
+            "mailbox exceeds its pending-message bound",
+        )?;
         let (slot_id, timestamp, seq) =
             match self.control_staged.last().map(AgentControlRecord::body) {
                 Some(AgentControlRecordBody::MessageSuccessor { slot, .. }) => {
@@ -963,27 +977,11 @@ impl ControlIndexer<'_, '_> {
         parent_session_id: &SessionId,
         maximum_bytes: u64,
     ) -> Result<()> {
-        let (pm_lower, pm_upper) = session_prefix_bounds(PM_PREFIX, parent_session_id.as_str());
-        let (ap_lower, ap_upper) = session_prefix_bounds(AP_PREFIX, parent_session_id.as_str());
-        let occupied = self
-            .transaction
-            .query_row(
-                "SELECT
-                    (SELECT COUNT(*) FROM store_records WHERE record_key >= ?1 AND record_key < ?2) +
-                    (SELECT COUNT(*) FROM store_records WHERE substr(record_key, 1, 3) = 'aa:' AND json_extract(payload, '$.p') = ?3 AND json_extract(payload, '$.rb') IS NOT NULL) +
-                    (SELECT COUNT(*) FROM store_records WHERE record_key >= ?4 AND record_key < ?5)",
-                params![&pm_lower, &pm_upper, parent_session_id.as_str(), &ap_lower, &ap_upper],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(sql_error)?;
-        if occupied
-            >= i64::try_from(rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES)
-                .expect("pending-message bound fits SQLite INTEGER")
-        {
-            return Err(StoreError::Invalid(
-                "parent mailbox has no completion-reservation capacity".into(),
-            ));
-        }
+        require_mailbox_slot(
+            self.transaction,
+            parent_session_id,
+            "parent mailbox has no completion-reservation capacity",
+        )?;
         let mut active =
             read_active_activation(self.transaction, self.session_id)?.ok_or_else(|| {
                 StoreError::Corrupt("completion reservation disagrees with its active child".into())

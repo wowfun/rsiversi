@@ -1,5 +1,5 @@
 use super::session_index_pages::{
-    PagedIndexCache, find_program_for_creator, find_turn_anywhere, latest_command_fact_seq,
+    PagedIndexCache, find_program, find_turn_anywhere, latest_command_fact_seq,
     latest_settled_for_slot, load_merged_session_index, previous_intent_seq,
     turn_contains_model_effect, visit_control_metas_forward, visit_fact_metas_backward,
     visit_fact_metas_forward,
@@ -699,7 +699,10 @@ impl SessionStore for SqliteStore {
             .with_reader(move |connection| {
                 let transaction = connection.transaction().map_err(sql_error)?;
                 let state = session_log::load_live_session_log_state(&transaction, &session)?;
-                find_program_for_creator(&transaction, &session, &state.index, &turn)
+                Ok(find_program(&transaction, &session, &state.index, |head| {
+                    head.creator_turn_id == turn
+                })?
+                .map(|entry| entry.head.run_id.clone()))
             })
             .await;
         match result {
@@ -3347,21 +3350,7 @@ impl SessionStore for SqliteStore {
         }
         let parent_session_id = parent_session_id.clone();
         self.with_reader(move |connection| {
-            let (ap_lo, ap_hi) = catalog_records::session_prefix_bounds(
-                catalog_records::AP_PREFIX,
-                parent_session_id.as_str(),
-            );
-            let count = connection
-                .query_row(
-                    "SELECT (SELECT COUNT(*) FROM store_records WHERE substr(record_key, 1, 3) = 'aa:' AND json_extract(payload, '$.p') = ?1 AND json_extract(payload, '$.rb') IS NOT NULL)
-                          + (SELECT COUNT(*) FROM store_records WHERE record_key >= ?2 AND record_key < ?3)",
-                    params![parent_session_id.as_str(), ap_lo, ap_hi],
-                    |row| row.get::<_, i64>(0),
-                )
-                .map_err(sql_error)?;
-            usize::try_from(count).map_err(|_| {
-                StoreError::Corrupt("completion reservation count exceeds usize".into())
-            })
+            super::append::mailbox_slots(connection, &parent_session_id, false)
         })
         .await
     }
@@ -3994,7 +3983,7 @@ pub(super) fn read_agent_subtree(
                  EXISTS(SELECT 1 FROM subtree ancestry WHERE ancestry.session_id = json_extract(node.payload, '$.p'))
                  ELSE 0 END,
                CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.ls'), 0) END,
-               EXISTS(SELECT 1 FROM store_records ap WHERE ap.record_key >= 'ap:' || subtree.session_id || char(1) AND ap.record_key < 'ap:' || subtree.session_id || char(2)),
+               EXISTS(SELECT 1 FROM store_records ap WHERE ap.record_key = 'ap:' || subtree.session_id),
                CASE WHEN octet_length(json_extract(node.payload, '$.o')) <= ?5 THEN json_extract(node.payload, '$.o') END,
                CASE WHEN session.meta_json IS NOT NULL THEN COALESCE(json_extract(session.meta_json, '$.p'), 0) != 0 END
              FROM subtree LEFT JOIN sessions AS session ON session.session_id = subtree.session_id
