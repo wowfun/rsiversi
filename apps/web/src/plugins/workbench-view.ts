@@ -545,8 +545,9 @@ export function mountWorkbenchApp(
       controller.preferences.setDisplay("transcript_view", mode);
     },
     onEndInsetChange: readingWidth.setEndInset,
-    onOpenRequest: () => {
-      void refreshPanelDetails();
+    onVisibilityChange(open) {
+      if (open) void refreshPanelDetails();
+      else panelAbort?.abort();
     },
     readTeamTask: (target, task, signal) => controller.readTeamTask(target, task, signal),
     readMcpSummary: signal => controller.readMcpSummary(signal),
@@ -714,12 +715,13 @@ export function mountWorkbenchApp(
   }
 
   async function refreshPanelDetails() {
-    const sid = controller.store.getSnapshot().activeSessionId;
-    if (!sid) return;
+    const {activeSessionId: sid, historyLoaded} = controller.store.getSnapshot();
+    if (!sid || !historyLoaded) return;
     panelAbort?.abort();
     const abort = panelAbort = new AbortController();
     const details = await controller.readSessionPanelDetails(sid, abort.signal);
     if (abort.signal.aborted) return;
+    panelAbort = undefined;
     panelDetails = details;
     syncStagePanels();
   }
@@ -3312,12 +3314,12 @@ export function mountWorkbenchApp(
       if (next.viewMode !== prevModel.viewMode) selectViewTab();
     }
     if (next.activeSessionRunning !== prevModel.activeSessionRunning) renderSubmission();
-    if (next.activeSessionId && next.lastTerminalTurn && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn)) {
-      void refreshActiveTelemetry(next.activeSessionId);
-      if (!sessionChanged && sessionPanel.getLayoutMode() !== "closed") {
-        void refreshPanelDetails();
-        sessionPanel.refreshTools();
-      }
+    const historyOpened = next.historyLoaded && !prevModel.historyLoaded;
+    const completed = next.lastTerminalTurn && (sessionChanged || next.lastTerminalTurn !== prevModel.lastTerminalTurn);
+    if (completed && next.activeSessionId) void refreshActiveTelemetry(next.activeSessionId);
+    if (!sessionChanged && (historyOpened || completed) && sessionPanel.getLayoutMode() !== "closed") {
+      void refreshPanelDetails();
+      if (!historyOpened) sessionPanel.refreshTools();
     }
     if (sessionChanged || next.sessionModelSelection !== prevModel.sessionModelSelection ||
         next.sessionModelUnavailableReason !== prevModel.sessionModelUnavailableReason ||
@@ -3363,11 +3365,10 @@ export function mountWorkbenchApp(
     const {rightOpen, rightTab, secondaryTab} = dock.store.getSnapshot();
     const splitReview = rightOpen && secondaryTab === "review";
     const tab = rightOpen && rightTab.kind === "builtin" ? rightTab.tab : null;
-    if (next.historyLoaded && (sessionChanged || !prevModel.historyLoaded)) {
-      if (tab === "review" || splitReview) void controller.loadDiffReview();
+    if ((historyOpened || (sessionChanged && next.historyLoaded)) && (tab === "review" || splitReview)) {
+      void controller.loadDiffReview();
     }
-    if (!sessionChanged && (next.connected !== prevModel.connected ||
-        (next.historyLoaded && !prevModel.historyLoaded))) {
+    if (!sessionChanged && (next.connected !== prevModel.connected || historyOpened)) {
       readPane?.syncFiles?.();
       syncSecondaryFiles?.();
     }

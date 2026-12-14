@@ -821,7 +821,7 @@ test("SessionPanel: docked vs overlay mode, environment/context/tools/fold contr
     storage,
     onSelectFoldMode: m => foldModes.push(m),
     onEndInsetChange: px => insets.push(px),
-    onOpenRequest: () => { openedCount += 1; },
+    onVisibilityChange: visible => { if (visible) openedCount++; },
     readMcpSummary: async signal => {
       mcpReads.push(signal);
       return mcpReads.length === 1 ? {total:0, ready:0, tools:0} : {total:2, ready:2, tools:7};

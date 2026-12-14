@@ -1388,10 +1388,13 @@ The composer meter refreshes when the selected
 session reports a completed turn, including one delivered in its initial
 history page. Changes to token totals alone update the open details while
 keeping the context ring in place. A partial metrics scan is marked as incomplete. It cannot
-replace a current reading with a partial total. Opening the panel reads
-descendant activity. Only expanding details requests MCP status. Neither
-action repeats or interrupts the meter read. Completed turns refresh each
-visible section independently. Closing details cancels its status read.
+replace a current reading with a partial total. A visible panel reads
+descendant activity once the Session history is available. The completed
+turn in its first page belongs to this initial read. Closing the panel
+cancels the activity read. Only expanding details requests MCP status.
+Neither action repeats or interrupts the meter read. Later completed
+turns refresh each visible section independently. Closing details cancels
+its status read.
 Streaming text and width changes within
 the same layout preserve mounted panel controls, scroll and keyboard focus.
 Cached input uses the model's reported cache-read count. A ready MCP server

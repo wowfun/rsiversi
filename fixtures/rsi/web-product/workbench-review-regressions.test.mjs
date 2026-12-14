@@ -707,6 +707,13 @@ const mockMux = {
     if (path.includes("session/select-model/1")) {
       return { ok: true };
     }
+    if (req.target === "usage-fixture" && path.endsWith("/session/inspect/10/read")) {
+      window.__E2E__.activityReads.push(signal);
+      if (window.__E2E__.activityReads.length === 1) {
+        await new Promise(resolve => signal.addEventListener("abort", resolve, {once:true}));
+      }
+      return {target:req.target, body:{active_turn_id:null, tree:{descendants:[]}}};
+    }
     if (req.target === "usage-fixture" && path.endsWith("/session/metrics/1/read")) {
       return {target:req.target,body:{complete:true, summary:{
         attempts:2, reported_attempts:2, failed_attempts:0,
@@ -5145,7 +5152,18 @@ async function checkUsageControls(context, origin, locale) {
     await page.setViewportSize({width:390, height:844});
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => window.__E2E__?.controller.preferences.store.getSnapshot().version);
-    await page.evaluate(() => window.__E2E__.controller.selectSession("usage-fixture"));
+    await page.setViewportSize({width:1600, height:900});
+    const panel = page.locator('[data-action=toggle-session-panel]');
+    const activityReads = () => page.evaluate(() => window.__E2E__.activityReads.map(s => s.aborted));
+    await page.waitForFunction(() => document.querySelector('[data-action=toggle-session-panel]')?.getAttribute('aria-expanded') === 'true');
+    await page.evaluate(() => {
+      window.__E2E__.activityReads = [];
+      return window.__E2E__.controller.selectSession("usage-fixture");
+    });
+    assert.deepEqual(await activityReads(), [false], 'one inspection covers the initially visible turn');
+    await page.setViewportSize({width:390, height:844});
+    await page.waitForFunction(() => document.querySelector('[data-action=toggle-session-panel]')?.getAttribute('aria-expanded') === 'false');
+    assert.deepEqual(await activityReads(), [true], 'closing the panel releases the pending inspection');
     const dock = page.locator('[data-slot="conversation.composer.dock"]');
     const activity = dock.locator('[data-composer-stat="activity"]');
     const usage = dock.locator('[data-composer-stat="usage"]');
@@ -5167,6 +5185,9 @@ async function checkUsageControls(context, origin, locale) {
     await page.setViewportSize({width:1440, height:900});
     await turn.locator('span').waitFor();
     assert.match(await turn.innerText(), /120/);
+    await page.waitForFunction(() => window.__E2E__.activityReads.length === 2);
+    assert.equal(await panel.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(await activityReads(), [true, false], 'reopening reads the current roster');
     await page.setViewportSize({width:390, height:844});
     await turn.locator('span').waitFor({state:'hidden'});
     assert.match(await activity.innerText(), /40\.0/);
@@ -5239,6 +5260,10 @@ async function checkUsageControls(context, origin, locale) {
     await activity.getByRole('button').click();
     await bounds();
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-activity-'+locale+'.png')});
+    const inspections = (await activityReads()).length;
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s, lastTerminalTurn:"three"})));
+    assert.equal((await activityReads()).length, inspections + 1, "a later turn refreshes the visible activity");
+    assert.equal(await reads(), initial + 1, "a later turn also refreshes the meter");
     await page.evaluate(() => window.__E2E__.controller.selectSession("sess_b"));
     await popup.waitFor({state:'hidden'});
     await usage.waitFor({state:'hidden'});

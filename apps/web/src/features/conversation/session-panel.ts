@@ -138,13 +138,13 @@ export interface SessionPanelOptions {
   onInspectSubagent?: (id: string, label: string) => void;
   onSelectFoldMode: (mode: TranscriptViewMode) => void;
   onEndInsetChange?: (insetPx: number) => void;
-  onOpenRequest?: () => void;
+  onVisibilityChange?: (visible: boolean) => void;
   readTeamTask: WorkbenchController["readTeamTask"];
   readMcpSummary?: (signal: AbortSignal) => Promise<McpSummary | null>;
 }
 
 export function createSessionPanel(options: SessionPanelOptions): SessionPanelController {
-  const { doc, onSelectFoldMode, onEndInsetChange, onOpenRequest } = options;
+  const { doc, onSelectFoldMode, onEndInsetChange, onVisibilityChange } = options;
   const storage = options.storage === undefined ? defaultStorage() : options.storage;
 
   let pinned = true;
@@ -316,7 +316,10 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     if ((previousMode === "docked") !== (layoutMode === "docked")) {
       onEndInsetChange?.(layoutMode === "docked" ? SESSION_PANEL_DOCK_RESERVE : 0);
     }
-    if (effectiveOpen && (previousMode === "closed" || changedSession)) onOpenRequest?.();
+    const wasOpen = previousMode !== "closed";
+    if (effectiveOpen !== wasOpen || (effectiveOpen && changedSession)) {
+      onVisibilityChange?.(effectiveOpen);
+    }
   }
 
   function updateMeter() {
