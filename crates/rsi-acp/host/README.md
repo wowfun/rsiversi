@@ -10,6 +10,12 @@ model Tools nor remote clients supply commands, environment or credential values
 Endpoint discovery returns identities and availability only. There is no installer,
 PATH search, automatic reconnect or prompt retry.
 
+Launch, peer setup, journal identity and reconnect use the same canonical
+physical workspace. Resolve the endpoint directory once for each launch and
+apply [the native path representation](../../rsi-workspace/path/README.md)
+before recording it. A configured endpoint grants no Workspace registration
+or History access.
+
 An endpoint may declare ordered `session_options` entries with exact `id` and
 string `value`. The client applies these through stable `session/set_config_option`
 after new/resume/load, before publishing Ready or admitting a prompt. Model belongs

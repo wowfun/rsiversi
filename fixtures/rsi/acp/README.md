@@ -39,8 +39,10 @@ success and product visual evidence are distinct validation surfaces.
 `agent.mjs` exercises the reverse role: the independent SDK is the Agent and the
 Rust Host is its client. After installing the pinned package, run
 `RSI_ACP_SDK_NODE="$(command -v node)" cargo test --locked -p rsi-acp-host
---test host independent_sdk_agent -- --ignored --nocapture`. It covers exact
-permission options, resume without replay, 1,200-record load and process cleanup.
+--test host independent_sdk_agent -- --ignored --nocapture`. The peer checks the
+canonical working directory at each setup, including the ordinary local drive
+spelling on Windows in the browser fixture. The test covers exact permission
+options, resume without replay, 1,200-record load and process cleanup.
 `agent.py` is the deterministic byte peer shared by Host and native delegation
 and Linux PTY tests (including a Host without a native model); its results are not independent SDK interoperability evidence.
 

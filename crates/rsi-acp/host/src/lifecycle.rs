@@ -113,13 +113,14 @@ async fn prepare_local(
 ) -> Result<Vec<rsi_acp_protocol::schema::McpServer>> {
     let cwd = tokio::fs::canonicalize(&endpoint.cwd)
         .await
+        .map(rsi_workspace_path::canonical_native_path)
         .map_err(|_| Error::Launch)?;
-    let cwd_text = cwd.to_str().ok_or(Error::Input)?.to_owned();
+    let cwd_text = cwd.to_str().ok_or(Error::Input)?;
     if setup == Setup::New {
         *reserved = Some(
             owner
                 .journal
-                .create(id.clone(), endpoint.id.clone(), cwd_text.clone())
+                .create(id.clone(), endpoint.id.clone(), cwd_text.to_owned())
                 .await
                 .map_err(journal)?,
         );

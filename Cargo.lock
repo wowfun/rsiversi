@@ -4869,6 +4869,7 @@ dependencies = [
  "rsi-process-local",
  "rsi-sandbox",
  "rsi-sandbox-local",
+ "rsi-workspace-path",
  "serde",
  "serde_json",
  "tempfile",

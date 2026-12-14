@@ -161,6 +161,10 @@ async fn host_owns_peers_across_detach_reconciles_start_and_reopens_after_retire
     let snapshot = service.start(identity.clone(), "configured").await.unwrap();
     assert_eq!(snapshot.status, Status::Ready);
     assert_eq!(
+        Path::new(&snapshot.cwd),
+        root.path().canonicalize().unwrap()
+    );
+    assert_eq!(
         service.start(identity.clone(), "configured").await.unwrap(),
         snapshot
     );
