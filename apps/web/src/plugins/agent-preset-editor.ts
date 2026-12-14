@@ -39,7 +39,12 @@ function presetDialog(host: HTMLElement, name: string) {
   close.onclick = () => dialog.close();
   header.append(title, close);
   dialog.append(header);
-  dialog.addEventListener("close", () => dialog.remove());
+  const opener = doc.activeElement?.id;
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    // Conflict recovery can replace the original card while its reader is open.
+    if (opener && doc.activeElement === doc.body) doc.getElementById(opener)?.focus();
+  });
   dialog.addEventListener("keydown", event => {
     if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
     const targets = dialog.querySelectorAll<HTMLElement>(

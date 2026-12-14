@@ -41,16 +41,20 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         notice.textContent = text;
       }
 
+      let selection: Promise<void> | undefined;
       async function choose(radio: HTMLInputElement) {
-        const focused = doc.activeElement === radio;
-        roster.disabled = true;
+        const alternatives = roster.querySelectorAll<HTMLInputElement>("input:enabled:not(:checked)");
+        for (const input of alternatives) input.disabled = true;
+        roster.setAttribute("aria-busy", "true");
         message();
         try {
           version = await setup.setDefaultPreset(radio.value, version, pending.signal);
-          roster.disabled = false;
-          if (focused && doc.activeElement === doc.body) radio.focus();
+          for (const input of alternatives) input.disabled = false;
         } catch (error) {
           if (!pending.signal.aborted) await load(undefined, saveError(error));
+        } finally {
+          roster.removeAttribute("aria-busy");
+          selection = undefined;
         }
       }
 
@@ -104,7 +108,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         radio.value = row.id;
         radio.disabled = Boolean(row.broken);
         radio.checked = selected;
-        radio.onchange = () => void choose(radio);
+        radio.onchange = () => { selection = choose(radio); };
         const title = doc.createElement("strong");
         title.textContent = name;
         const active = doc.createElement("span");
@@ -139,6 +143,7 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
           for (const page of ["details", "usage"] as const) {
             const help = doc.createElement("button");
             help.type = "button";
+            help.id = "rsi-preset-" + page + "-" + row.id;
             help.className = "rsi-btn-ghost";
             help.textContent = t("preset." + page);
             help.setAttribute("aria-label", help.textContent + " · " + name);
@@ -149,11 +154,17 @@ export function registerPresetSettings(slots: SlotRegistry, setup: SetupControll
         }
         view.append(icon(doc, "eye"));
         if (!guide) view.append(t("preset.view"));
+        view.id = "rsi-preset-view-" + row.id;
         view.title = t("preset.view");
         view.setAttribute("aria-label", view.title + " · " + name);
         view.setAttribute("aria-haspopup", "dialog");
         view.onclick = () => {
-          openPresetEditor(host, setup, row.id, name, (action, target) => {
+          openPresetEditor(host, setup, row.id, name, async (action, target) => {
+            if (selection) {
+              await selection;
+              if (!pending.signal.aborted) void load(action === "copy" ? target : undefined);
+              return;
+            }
             if (action === "refresh") { void load(); return; }
             if (action === "copy") { void load(target); return; }
             if (action === "delete") {

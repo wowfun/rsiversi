@@ -695,6 +695,10 @@ const mockMux = {
     }
     if (path.includes("settings/read/1")) return settings[req.namespace];
     if (path.includes("settings/set_fields/2")) {
+      if (req.namespace === "rsi.agent-presets" && window.__E2E__.defaultWrite) {
+        const conflict = await window.__E2E__.defaultWrite.promise;
+        if (conflict) settings[req.namespace].revision++;
+      }
       if (req.fields.theme && window.__E2E__.themeWrite) await window.__E2E__.themeWrite.promise;
       const {scope_id, revision, value} = settings[req.namespace];
       if (req.expected.revision !== revision || req.expected.scope_id !== scope_id)
@@ -4160,19 +4164,48 @@ async function checkSettingsSections(page, name) {
   assert(await how.evaluate(el => el === document.activeElement));
   assert.equal(await calls(), beforeGuide);
   assert(await standard.isChecked());
+  const delayDefault = () => page.evaluate(() => { window.__E2E__.defaultWrite = Promise.withResolvers(); });
+  const completeDefault = conflict => page.evaluate(conflict => {
+    window.__E2E__.defaultWrite.resolve(conflict);
+    delete window.__E2E__.defaultWrite;
+  }, conflict);
+  await delayDefault();
   await standard.press('ArrowDown');
   const notes = group.getByRole('radio', {name:/Notebook/});
   assert(await notes.isChecked());
-  assert(await notes.evaluate(radio => radio === document.activeElement));
+  assert(await notes.evaluate(radio => radio === document.activeElement), "saving displaced the chosen radio");
+  assert(await standard.isDisabled());
+  assert(await how.isEnabled());
+  await how.press("Enter");
+  await guide.waitFor();
+  await completeDefault(false);
+  await guide.getByRole("tab", {selected:true}).waitFor();
+  await page.keyboard.press("Escape");
+  await guide.waitFor({state:"detached"});
+  assert(await how.evaluate(el => el === document.activeElement));
   assert(!await standard.isChecked());
+  assert(await standard.isEnabled());
+  assert(await cards.last().getByRole('radio').isDisabled());
   assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
     c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent-presets').req),
     {namespace:'rsi.agent-presets', expected:{scope_id:'a'.repeat(32), revision:1}, fields:{default:'notes'}});
   assert.match(await cards.last().innerText(), /Invalid preset source/);
   const reader = page.locator('.rsi-preset-document[open]');
   const broken = cards.last().getByRole('button');
+  const defaultWrites = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+    c.path.includes('settings/set_fields/2') && c.req.namespace === 'rsi.agent-presets').length);
+  const written = await defaultWrites();
+  await delayDefault();
+  await notes.press('ArrowUp');
+  assert(await standard.isChecked());
+  assert(await broken.isEnabled());
   await broken.click();
   assert.equal(await reader.locator('pre').textContent(), 'invalid = [<b>');
+  await completeDefault(true);
+  await group.locator('input[value="notes"]:checked').waitFor({state:'attached'});
+  assert(await reader.isVisible());
+  assert.equal(await defaultWrites(), written + 1);
+  assert.match(await dialog.locator('[role="status"]').filter({hasText:/another window|其他窗口/}).innerText(), /another window|其他窗口/);
   assert.equal(await reader.locator('b').count(), 0);
   await page.keyboard.press('Escape');
   assert(await broken.evaluate(el => el === document.activeElement));
@@ -4258,6 +4291,23 @@ async function checkSettingsSections(page, name) {
   await reader.getByRole('button', {name:/Discard changes|放弃更改/}).click();
   assert.equal((await writes()).length, 2);
   assert(await inspect.evaluate(el => el === document.activeElement));
+  await delayDefault();
+  await notes.press('ArrowUp');
+  const catalogs = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
+    c.path.includes("agent-presets/list/")).length);
+  const beforeEdit = await catalogs();
+  await page.evaluate(() => { window.__E2E__.presetAuthoring = "edit"; });
+  await inspect.click();
+  await toggle.uncheck();
+  await savePreset.click();
+  await reader.waitFor({state:"detached"});
+  assert.equal(await catalogs(), beforeEdit);
+  await completeDefault(false);
+  await page.waitForFunction(count => window.__E2E__.rpcLog.filter(c =>
+    c.path.includes("agent-presets/list/")).length > count, beforeEdit);
+  assert.equal(await catalogs(),beforeEdit + 1);
+  assert(await standard.isChecked());
+  assert(await notes.isEnabled());
   await page.evaluate(() => { delete window.__E2E__.presetAuthoring; });
   await page.evaluate(() => { window.__E2E__.presetRead = Promise.withResolvers(); });
   await inspect.click();
@@ -4368,9 +4418,25 @@ async function checkSettingsSections(page, name) {
       const close = button.closest("dialog").querySelector('[data-action="close-settings"]').getBoundingClientRect();
       return rect.height >= 44 && close.width >= 44 && close.height >= 44 && rect.right < close.left && close.right <= innerWidth;
     }), "compact Settings keeps the configuration and close actions separate");
-    const gaps = await dialog.locator('.rsi-settings-navigation button').evaluateAll(buttons =>
-      buttons.slice(1).map((button, i) => button.getBoundingClientRect().left - buttons[i].getBoundingClientRect().right));
-    assert(gaps.length >= 2 && gaps.every(gap => gap >= 4), `settings target gaps at ${width}px: ${gaps}`);
+    const navigation = dialog.locator('.rsi-settings-navigation');
+    const spacing = await navigation.evaluate(nav => {
+      const buttons = [...nav.querySelectorAll('button')];
+      const edges = buttons.map(button => button.getBoundingClientRect());
+      const gaps = edges.slice(1).map(({left, top, height}, i) => {
+        const right = edges[i].right;
+        const x = (left + right) / 2;
+        const inside = x >= 0 && x < innerWidth;
+        return {
+          pixels: Math.round(left * devicePixelRatio) - Math.round(right * devicePixelRatio),
+          hit: inside && Boolean(document.elementFromPoint(x, top + height / 2)?.closest('button')),
+        };
+      });
+      return {gaps, scale:devicePixelRatio, css:[nav, nav.querySelector('.rsi-settings-tabs')].map(el =>
+        getComputedStyle(el).columnGap)};
+    });
+    assert.deepEqual(spacing.css, ['4px','4px']);
+    assert(spacing.gaps.length >= 2 && spacing.gaps.every(gap => !gap.hit && gap.pixels >= 4 * spacing.scale),
+      'Settings hit targets at ' + width + 'px ' + JSON.stringify(spacing));
     const positions = await dialog.locator('.rsi-theme-choices label').evaluateAll(labels =>
       labels.map(el => el.getBoundingClientRect().top));
     assert.equal(positions.length, 3);

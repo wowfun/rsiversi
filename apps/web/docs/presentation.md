@@ -243,8 +243,12 @@ initiating control. Neither opening nor reading help loads source, writes a
 default or contacts the model. User, configured and broken cards keep the
 source action without built-in guidance. A broken preset remains inspectable. A missing
 default is identified without selecting a substitute. The write
-updates only the default field against the Settings version shown. A conflicting
-or unconfirmed write refreshes the selection for review. Explicit draft choices
+updates only the default field against the Settings version shown. While the
+write is pending the chosen radio retains focus and the other choices wait.
+Mode help and source actions remain available. A source change during the
+write refreshes the catalog after the selection settles. A conflicting or
+unconfirmed write refreshes the selection for review without closing an open
+reader or retrying the write. Explicit draft choices
 and existing conversations keep their presets. Viewing a card reads just the
 selected source. Read-only sources offer selectable TOML and a user copy.
 The source is a keyboard-scrollable region named by the dialog heading.
