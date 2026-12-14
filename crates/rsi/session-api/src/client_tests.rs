@@ -533,6 +533,58 @@ async fn submit_never_replays_and_preserves_caller_identity_when_reply_is_untrus
 }
 
 #[tokio::test]
+async fn conversation_reads_preserve_the_owner_window_and_queue() {
+    let (remote, _, handle) = fixture().await;
+    let page = json!({
+        "is_root":true, "durable_seq":17, "durable_control_seq":4,
+        "before_seq":18, "next_before_seq":16, "entries":[], "running":true,
+        "inbox_paused":true, "pending":[{"slot_id":"slot", "slot_seq":1,
+            "message_id":"queued", "accepted_control_seq":3}]
+    });
+    remote.reply(&envelope(page.clone()));
+    let received = handle.conversation_history_before(None, 2).await.unwrap();
+    assert_eq!(serde_json::to_value(&*received).unwrap(), page);
+    let requests = remote.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].0, Operation::ConversationHistory.spec());
+    assert_eq!(
+        requests[1].1,
+        json!({"target":"session","input":{"before":null,"limit":2}})
+    );
+}
+
+#[tokio::test]
+async fn conversation_reads_bind_the_requested_scan_even_when_every_row_is_filtered() {
+    let (remote, _, handle) = fixture().await;
+    let page = json!({
+        "is_root":true, "durable_seq":25, "durable_control_seq":3,
+        "before_seq":7, "next_before_seq":4, "entries":[], "running":false
+    });
+    remote.reply(&envelope(page.clone()));
+    let received = handle
+        .conversation_history_before(Some(7), 3)
+        .await
+        .unwrap();
+    assert_eq!(received.next_before_seq, Some(4));
+    for (key, value) in [
+        ("before_seq", 6),
+        ("durable_seq", 5),
+        ("next_before_seq", 7),
+        ("next_before_seq", 3),
+        ("next_before_seq", 1),
+    ] {
+        let mut invalid = page.clone();
+        invalid[key] = json!(value);
+        remote.reply(&envelope(invalid));
+        assert!(matches!(
+            handle.conversation_history_before(Some(7), 3).await,
+            Err(SessionError::Api(ApiError::Invalid(_)))
+        ));
+    }
+    assert_eq!(remote.input.used() + remote.output.used(), 0);
+}
+
+#[tokio::test]
 async fn finite_reads_reject_foreign_cursors_discontinuous_history_and_wrong_error_classes() {
     let (remote, _, handle) = fixture().await;
     let message = AgentMessage {

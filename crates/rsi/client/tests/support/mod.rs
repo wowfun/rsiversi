@@ -240,6 +240,13 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<rsi_session_protocol::SessionHistoryPage> {
         self.source_reads.read(before, limit).await
     }
+    async fn conversation_history_before(
+        &self,
+        _: Option<u64>,
+        _: usize,
+    ) -> rsi_session_protocol::Result<Arc<rsi_session_protocol::ConversationHistoryPage>> {
+        unreachable!("source reads require original Facts")
+    }
     async fn evidence(
         &self,
         _: rsi_session_protocol::EvidenceRead,

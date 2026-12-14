@@ -9,9 +9,9 @@ use rsi_api_protocol::{ApiClient, ApiError, OperationEffect, call_json};
 use rsi_approval_protocol::{ApprovalDecision, ApprovalRequest};
 use rsi_session_protocol::SessionObservationStream;
 use rsi_session_protocol::{
-    CreateSession, InteractionRetention, InteractionStream, RecentSessionCursor, RecentSessionPage,
-    SessionError, SessionHandle, SessionHistoryPage, SessionService, SubmitDirectImage,
-    SubmitInput, TurnReceipt,
+    ConversationHistoryPage, CreateSession, InteractionRetention, InteractionStream,
+    RecentSessionCursor, RecentSessionPage, SessionError, SessionHandle, SessionHistoryPage,
+    SessionService, SubmitDirectImage, SubmitInput, TurnReceipt,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -510,6 +510,32 @@ pub(super) struct BoundSession {
     pub(super) state: Arc<State>,
     pub(super) target: SessionId,
 }
+impl wire::History {
+    fn local(before: Option<u64>, limit: usize) -> rsi_session_protocol::Result<Self> {
+        rsi_agent_store_protocol::validate_read_limit(limit)
+            .map_err(|error| SessionError::Invalid(error.to_string()))?;
+        Ok(Self {
+            before,
+            limit,
+            include_inherited: false,
+            include_coordinates: false,
+        })
+    }
+
+    fn matches_cursor(&self, before: u64, durable: u64) -> bool {
+        // Unpublished drafts have a single empty window, including after a reset.
+        let Some(end) = durable.checked_add(1) else {
+            return false;
+        };
+        before <= end
+            && before
+                == match self.before {
+                    Some(cursor) if cursor > 0 && durable > 0 => cursor,
+                    _ => end,
+                }
+    }
+}
+
 impl Handle {
     fn cached_header(&self) -> Arc<SessionHeader> {
         self.binding
@@ -1163,33 +1189,43 @@ impl SessionHandle for Handle {
         before: Option<u64>,
         limit: usize,
     ) -> rsi_session_protocol::Result<SessionHistoryPage> {
-        rsi_agent_store_protocol::validate_read_limit(limit)
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        let page: SessionHistoryPage = self
-            .call(
-                Operation::History,
-                &wire::History {
-                    before,
-                    limit,
-                    include_inherited: false,
-                    include_coordinates: false,
-                },
-            )
-            .await?;
-        let maximum_before = page
-            .durable_seq
-            .checked_add(1)
-            .ok_or_else(|| malformed(Operation::History))?;
-        let expected = before
-            .filter(|cursor| *cursor != 0)
-            .unwrap_or(maximum_before);
-        if page.facts.len() > limit
-            || (page.before_seq != expected
-                && !(page.durable_seq == 0 && page.before_seq == 1 && page.facts.is_empty()))
-        {
+        let request = wire::History::local(before, limit)?;
+        let page: SessionHistoryPage = self.call(Operation::History, &request).await?;
+        if page.facts.len() > limit || !request.matches_cursor(page.before_seq, page.durable_seq) {
             return Err(malformed(Operation::History));
         }
         page.validate().map_err(|_| malformed(Operation::History))?;
+        Ok(page)
+    }
+    async fn conversation_history_before(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> rsi_session_protocol::Result<Arc<ConversationHistoryPage>> {
+        let request = wire::History::local(before, limit)?;
+        let page: Arc<ConversationHistoryPage> =
+            self.call(Operation::ConversationHistory, &request).await?;
+        let first = page.next_before_seq.unwrap_or(1);
+        let scanned = first..page.before_seq;
+        if !request.matches_cursor(page.before_seq, page.durable_seq)
+            || page
+                .next_before_seq
+                .is_some_and(|next| next <= 1 || next >= page.before_seq)
+            || page.before_seq - first > limit as u64
+            || page
+                .entries
+                .iter()
+                .any(|entry| !scanned.contains(&entry.fact_seq))
+            || page
+                .last_settled_seq
+                .is_some_and(|seq| !scanned.contains(&seq))
+            || page
+                .unmatched_tool_intents
+                .iter()
+                .any(|row| !scanned.contains(&row.intent_seq))
+        {
+            return Err(malformed(Operation::ConversationHistory));
+        }
         Ok(page)
     }
     async fn observe_surface(

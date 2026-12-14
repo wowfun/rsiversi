@@ -1,6 +1,5 @@
 //! Server-derived conversation transcript projection for fast Chat and Trajectory open.
 
-use crate::SessionHistoryPage;
 use rsi_agent_session_protocol::{
     AgentMessageContent, EffectId, ImportedReply, InputMessageSource, ModelEventPurpose,
     SessionFactBody, ToolOrigin, TurnId,
@@ -290,25 +289,6 @@ fn extract_historical_surface(args: &serde_json::Value) -> Option<serde_json::Va
         }
         _ => None,
     }
-}
-
-/// Projects one validated raw [`SessionHistoryPage`] into a compact [`ConversationHistoryPage`].
-#[must_use]
-pub fn project_history_page(page: SessionHistoryPage, is_root: bool) -> ConversationHistoryPage {
-    project_facts(
-        is_root,
-        page.durable_control_seq,
-        page.before_seq,
-        page.durable_seq,
-        page.has_more
-            .then(|| {
-                page.facts
-                    .first()
-                    .map(rsi_agent_session_protocol::SessionFact::seq)
-            })
-            .flatten(),
-        page.facts,
-    )
 }
 
 /// Projects a filtered Store conversation window into a compact [`ConversationHistoryPage`].

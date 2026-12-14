@@ -161,8 +161,10 @@ references](../session-protocol/README.md), reasoning, tool results and
 historical `ui_mount` surface summaries, optional `last_settled_seq`, `running`,
 `last_terminal_turn`, `before_seq`, optional `next_before_seq`, and exact `(durable_seq,
 durable_control_seq)` watermarks) without sending raw step snapshots or Base64
-`ModelAttemptSettled` chunks to Chat views. Follow `next_before_seq` to
-request the preceding page, even when this page has no visible entries.
+`ModelAttemptSettled` chunks to Chat views. Remote Session handles request this projection directly and check the attached
+target, requested window and progress of the scan cursor before exposing the
+page. Follow `next_before_seq` to request the preceding page, even when
+this page has no visible entries.
 Omission ends local pagination. For a latest page, optional
 `pending` and `inbox_paused` convey the
 [conversation queue](../session-protocol/README.md) at those watermarks.

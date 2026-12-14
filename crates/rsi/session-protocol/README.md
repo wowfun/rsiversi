@@ -89,6 +89,8 @@ from these fields. Conversation history includes the sequence of the last conver
 window, even for an empty reply. Only the initial tail initializes live
 reconciliation. Loading earlier pages never changes that watermark.
 
+Every Session handle reads the conversation projection from its owner.
+A raw Fact page cannot supply the queue or a filtered scan cursor.
 The latest conversation page carries pending Human queue slots and the pause
 flag from its Store window. A slot retains its original order across edits.
 These are pending inputs until the model-visible claim. A metadata-only page

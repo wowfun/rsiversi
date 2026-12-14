@@ -47,7 +47,7 @@ mod conversation_history;
 pub use conversation_history::{
     ConversationEntryRole, ConversationEntryView, ConversationHistoryPage, ConversationQueuedInput,
     ConversationSubcall, ConversationToolIntentView, ConversationTurnEnd, ConversationTurnUsage,
-    ImportedRow, project_conversation_window, project_history_page,
+    ImportedRow, project_conversation_window,
 };
 mod source;
 pub use source::{SessionSource, SessionSourceContract, SessionSourceLease};
@@ -1188,13 +1188,7 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
         &self,
         exclusive_before_seq: Option<u64>,
         limit: usize,
-    ) -> Result<Arc<ConversationHistoryPage>> {
-        let page = self.history_before(exclusive_before_seq, limit).await?;
-        Ok(Arc::new(project_history_page(
-            page,
-            self.header().await?.execution_owner().is_none(),
-        )))
-    }
+    ) -> Result<Arc<ConversationHistoryPage>>;
     /// Reads a display page within this child's immutable fork selection.
     async fn inherited_history(&self, _cursor: InheritedCursor) -> Result<InheritedPage> {
         Err(SessionError::NotFound("inherited history".into()))
