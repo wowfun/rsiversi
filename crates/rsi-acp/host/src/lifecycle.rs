@@ -11,11 +11,10 @@ pub(super) async fn open(
     endpoint_id: &str,
     setup: Setup,
 ) -> Result<Snapshot> {
-    let endpoint = state
+    let endpoint_index = state
         .endpoints
         .iter()
-        .find(|endpoint| endpoint.id == endpoint_id && endpoint.enabled)
-        .cloned()
+        .position(|endpoint| endpoint.id == endpoint_id && endpoint.enabled)
         .ok_or(Error::NotFound)?;
     let (accepted, receive) = oneshot::channel();
     let stop = state.stop.child_token();
@@ -31,7 +30,7 @@ pub(super) async fn open(
         residents.insert(
             id.clone(),
             Resident {
-                endpoint: endpoint.id.clone(),
+                endpoint_index,
                 stop: stop.clone(),
                 done: done.clone(),
                 handle: None,
@@ -42,12 +41,13 @@ pub(super) async fn open(
             let mut client_owner = None;
             let mut reserved = None;
             let prepare = async {
+                let endpoint = &owner.endpoints[endpoint_index];
                 let servers = tokio::time::timeout(
                     Duration::from_secs(45),
                     prepare_local(
                         &owner,
                         &id,
-                        &endpoint,
+                        endpoint,
                         setup,
                         &mut client_owner,
                         &mut reserved,

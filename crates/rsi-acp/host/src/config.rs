@@ -10,14 +10,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
     pub directory: PathBuf,
     #[serde(default)]
     pub endpoints: Vec<EndpointConfig>,
 }
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EndpointConfig {
     pub id: String,
@@ -31,13 +31,13 @@ pub(super) struct EndpointConfig {
     #[serde(default)]
     pub session_options: Vec<rsi_acp_protocol::configuration::ConfigSelection>,
 }
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct McpConfig {
     pub name: String,
     pub launch: Launch,
 }
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Launch {
     pub program: PathBuf,
@@ -46,7 +46,7 @@ pub(super) struct Launch {
     #[serde(default)]
     pub environment: BTreeMap<String, Environment>,
 }
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Environment {
     Literal { value: String },

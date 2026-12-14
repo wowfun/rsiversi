@@ -8,13 +8,14 @@ mod lifecycle;
 mod service;
 use async_trait::async_trait;
 use config::{Config, EndpointConfig};
-use rsi_acp_client::Handle;
+use rsi_acp_client::{Handle, LivePromptCompletions};
 use rsi_acp_journal::{ConversationId, Journal, Snapshot};
 use rsi_acp_protocol::service::{Error, ExternalConversationsContract, Result};
 use rsi_credentials_protocol::{CredentialsResolve, CredentialsResolveContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_process::{DuplexProcess, DuplexProcessContract};
 use rsi_sandbox::{Sandbox, SandboxContract};
+use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -26,7 +27,7 @@ use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 struct Resident {
-    endpoint: String,
+    endpoint_index: usize,
     stop: CancellationToken,
     done: watch::Sender<Option<Result<Snapshot>>>,
     handle: Option<Handle>,
@@ -34,7 +35,7 @@ struct Resident {
 struct State {
     endpoints: Vec<EndpointConfig>,
     journal: Journal,
-    completions: rsi_acp_client::LivePromptCompletions,
+    completions: LivePromptCompletions,
     credentials: Arc<dyn CredentialsResolve>,
     processes: Arc<dyn DuplexProcess>,
     sandbox: Arc<dyn Sandbox>,
@@ -120,7 +121,7 @@ pub struct Factory;
 #[async_trait]
 impl PluginFactory for Factory {
     fn prepare(&self, value: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: Config = serde_json::from_value(value.clone()).map_err(|_| meta())?;
+        let config = Config::deserialize(value).map_err(|_| meta())?;
         config.validate().map_err(|_| meta())?;
         Ok(PreparedActivation::new(value.clone())
             .requiring_local::<CredentialsResolveContract>()
@@ -128,11 +129,10 @@ impl PluginFactory for Factory {
             .requiring_local::<SandboxContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let config: Config =
-            serde_json::from_value(plan.config().as_ref().clone()).map_err(|_| meta())?;
+        let config = Config::deserialize(plan.config().as_ref()).map_err(|_| meta())?;
         let owner = Arc::new(Owner {
             state: Arc::new(State {
-                completions: Default::default(),
+                completions: LivePromptCompletions::default(),
                 endpoints: config.endpoints,
                 journal: Journal::open(config.directory, rsi_acp_journal::Limits::default())
                     .await

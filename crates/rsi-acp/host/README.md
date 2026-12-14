@@ -39,8 +39,12 @@ a shorter aggregate timer around them. Close waits for actual owner completion,
 including transport cleanup, even when an outer API waiter has already timed out.
 An explicit close, Host shutdown or provider retirement cancels setup or settles
 prompt work, closes the transport and awaits Process reaping before releasing the
-resident slot. Configuration replacement never mutates an existing peer. Sandbox
-validates the selected confinement mode; Process owns pipes, termination and reaping.
+resident slot. Each Host generation owns one immutable list of endpoints.
+Starting a peer selects a position in that list. The resident keeps that
+position for repeat starts without retaining another copy of the endpoint,
+launch secrets or private server definitions. Replacing the Host configuration
+cannot change a running peer. Sandbox validates the selected confinement mode.
+Process owns pipes, termination and reaping.
 The product supplies the dedicated journal directory independently of endpoint data.
 Observed history and local settlement retain the journal's separate durability
 contract; they are never promoted into native Agent Facts.

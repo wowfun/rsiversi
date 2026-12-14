@@ -110,10 +110,22 @@ async fn fixture_command(
     .await;
     activate(&runtime, "credentials", Credentials, json!(null)).await;
     let slow = arguments.last().is_some_and(|mode| mode == "slow-phases");
-    let launch = json!({"program":program, "arguments":arguments, "environment":{"FIXTURE_SECRET":{"kind":"credential","reference":{"owner":"rsi.acp","slot":"fixture"}}}});
-    let mut config = json!({"directory":root.join("journal"),"endpoints":[{"id":"configured", "enabled":true,"cwd":root,"sandbox":"danger-full-access","launch":launch,"mcp_servers":[{"name":"private-mcp","launch":{"program":"/usr/bin/python3","environment":{"MCP_SECRET":{"kind":"credential","reference":{"owner":"rsi.acp","slot":"fixture"}}}}}]}]});
+    let credential = json!({"kind":"credential","reference":{"owner":"rsi.acp","slot":"fixture"}});
+    let mut config = json!({
+        "directory":root.join("journal"),
+        "endpoints":[
+            {"id":"disabled","cwd":root,"sandbox":"danger-full-access","launch":{"program":program}},
+            {
+                "id":"configured","enabled":true,"cwd":root,"sandbox":"danger-full-access",
+                "launch":{"program":program, "arguments":arguments,
+                    "environment":{"FIXTURE_SECRET":credential}},
+                "mcp_servers":[{"name":"private-mcp","launch":{"program":"/usr/bin/python3",
+                    "environment":{"MCP_SECRET":credential}}}]
+            }
+        ]
+    });
     if slow {
-        config["endpoints"][0]["session_options"] = json!([{"id":"mode","value":"selected"}]);
+        config["endpoints"][1]["session_options"] = json!([{"id":"mode","value":"selected"}]);
     }
     let fiber = activate(&runtime, "acp", rsi_acp_host::Factory, config.clone()).await;
     let service = runtime
@@ -155,9 +167,16 @@ async fn host_owns_peers_across_detach_reconciles_start_and_reopens_after_retire
     let (runtime, fiber, service, config) = fixture(&alias, "normal").await;
     assert_eq!(
         serde_json::to_value(service.endpoints().await.unwrap()).unwrap(),
-        json!([{"id":"configured","enabled":true}])
+        json!([{"id":"disabled","enabled":false},{"id":"configured","enabled":true}])
     );
     let identity = id("direct");
+    assert_eq!(
+        service
+            .start(identity.clone(), "disabled")
+            .await
+            .unwrap_err(),
+        Error::NotFound
+    );
     let snapshot = service.start(identity.clone(), "configured").await.unwrap();
     assert_eq!(snapshot.status, Status::Ready);
     assert_eq!(
@@ -173,7 +192,10 @@ async fn host_owns_peers_across_detach_reconciles_start_and_reopens_after_retire
         "new\n"
     );
     assert_eq!(
-        service.start(identity.clone(), "other").await.unwrap_err(),
+        service
+            .start(identity.clone(), "disabled")
+            .await
+            .unwrap_err(),
         Error::Stale
     );
     let detached = service.clone();
@@ -293,7 +315,7 @@ async fn missing_workspace_does_not_leak_resident_capacity_or_fail_retirement() 
     let root = tempfile::tempdir().unwrap();
     let (runtime, fiber, _, mut config) = fixture(root.path(), "normal").await;
     assert!(fiber.dispose().await.is_clean());
-    config["endpoints"][0]["cwd"] = json!(root.path().join("absent"));
+    config["endpoints"][1]["cwd"] = json!(root.path().join("absent"));
     let fiber = activate(&runtime, "missing-workspace", rsi_acp_host::Factory, config).await;
     let service = runtime
         .root()

@@ -73,7 +73,7 @@ impl ExternalConversations for Owner {
         {
             let residents = self.state.residents.lock().expect("ACP residents");
             if let Some(resident) = residents.get(&id) {
-                if resident.endpoint != endpoint {
+                if self.state.endpoints[resident.endpoint_index].id != endpoint {
                     return Err(Error::Stale);
                 }
                 return resident
