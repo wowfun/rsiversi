@@ -1441,11 +1441,15 @@ and focus clearance leave the final item fully visible. Empty draft sessions
 retain the larger centered layout.
 Menus, active terminal tabs and usage breakdowns use the opaque theme surface
 so background content cannot obscure their text. Detailed opens one breakdown
-at a time with exact available readings. Escape returns focus to
-the opener and an outside click dismisses the breakdown. Dismissal releases
-its contents. A completed Turn
-can open its own token breakdown when the loaded history includes the Turn's
-start and all attempts have exact usage. The usage icon includes the Turn
+at a time with exact available readings. Keep the breakdown inside the window
+with 12 CSS pixels of clearance from the edges and the application menu,
+including during a resize. Dock readings open above their control when
+there is room. Turn readings stay in the window as their message scrolls.
+In short windows only the readings scroll, keeping Close reachable.
+Escape returns focus to the opener. An outside click or removal of the dock control
+dismisses the breakdown and releases its contents. Detached controls cannot
+reopen it. A completed Turn can open its own token breakdown when the loaded
+history includes the Turn's start and all attempts have exact usage. The usage icon includes the Turn
 number and token total in its accessible name and tooltip. A wide action
 row also shows the total beside the icon. Changing to Compact leaves only
 available output speed and cache-hit percentage as plain text. The selection

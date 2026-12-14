@@ -5405,15 +5405,30 @@ async function checkUsageControls(context, origin, locale) {
     assert.match(await activity.innerText(), /40\.0/);
     assert.match(await usage.innerText(), /240.*80\.0%/);
     const initial = await reads();
-    const bounds = async () => {
-      const box = await popup.boundingBox();
-      assert.ok(box && box.x >= 0 && box.x+box.width <= page.viewportSize().width &&
-        box.y >= 0 && box.y+box.height <= page.viewportSize().height, "readings fit the visible viewport");
+    const bounds = async (scrollTurn = false) => {
+      for (const size of [{width:320,height:260}, page.viewportSize()]) {
+        await page.setViewportSize(size);
+        if (scrollTurn) await turn.evaluate(button => {
+          const transcript = button.closest(".rsi-transcript");
+          transcript.scrollTop = transcript.scrollHeight;
+        });
+        assert(await popup.evaluate(el => {
+          const readings = el.querySelector("dl");
+          readings.scrollTop = readings.scrollHeight;
+          const rect = el.getBoundingClientRect();
+          const hit = node => {
+            const {x,y,width,height} = node.getBoundingClientRect();
+            return node.contains(document.elementFromPoint(x + width/2, y + height/2));
+          };
+          return Math.min(rect.left, rect.top, innerWidth - rect.right, innerHeight - rect.bottom) >= 11.5 &&
+            readings.scrollWidth === readings.clientWidth && hit(el.querySelector("button")) && hit(readings.lastElementChild);
+        }), "usage details and their close button stay inside the resized window");
+      }
     };
     await turn.press("Enter");
     await popup.waitFor();
     assert.match(await popup.evaluate(el => getComputedStyle(el).backgroundColor), /^rgb\(/, "opaque readings");
-    await bounds();
+    await bounds(true);
     assert.deepEqual(await popup.locator('dd').allTextContents(),["120","100","80","20","4","80.0%"]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'turn-usage-'+locale+'.png')});
     await page.keyboard.press('Escape');
@@ -5448,11 +5463,22 @@ async function checkUsageControls(context, origin, locale) {
     await mode('detailed');
     await turn.waitFor();
     assert.equal(await reads(),initial);
-    await page.evaluate(() => {
-      window.__E2E__.removeStat = window.__E2E__.slots.forGeneration("extended", "extended").register({
-        slot:"conversation.composer.dock", id:"usage", order:1, render(host) { host.textContent = "Workspace usage"; },
+    await usage.getByRole("button").press("Enter");
+    const lifecycle = await usage.getByRole("button").evaluate(old => {
+      const details = document.querySelector(".rsi-stat-popup");
+      const slots = window.__E2E__.slots.forGeneration("extended", "extended");
+      const replace = (id, order) => slots.register({
+        slot:"conversation.composer.dock", id, order, render(host) { host.textContent = "Workspace " + id; },
       });
+      const removePeer = replace("activity", 0);
+      const peer = details.matches(":popover-open");
+      removePeer();
+      window.__E2E__.removeStat = replace("usage", 1);
+      const dismissed = !details.matches(":popover-open") && !details.hasChildNodes();
+      old.click();
+      return {peer, dismissed, reopened:details.matches(":popover-open"), expanded:old.ariaExpanded};
     });
+    assert.deepEqual(lifecycle, {peer:true, dismissed:true, reopened:false, expanded:"false"});
     assert.equal(await usage.count(), 1);
     assert.equal(await usage.textContent(), "Workspace usage");
     assert.equal(await activity.getByRole('button').count(),1);

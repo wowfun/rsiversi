@@ -102,6 +102,7 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
     button.setAttribute("aria-haspopup", "dialog");
     button.setAttribute("aria-expanded", "false");
     button.onclick = () => {
+      if (!button.isConnected) return;
       const same = opener === button;
       if (opener) popup.hidePopover();
       if (same) return;
@@ -124,11 +125,6 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       }
       popup.replaceChildren(heading, close, details);
       popup.setAttribute("aria-label", title);
-      const rect = button.getBoundingClientRect();
-      popup.style.setProperty("--trigger-x", (rect.left + rect.width / 2) + "px");
-      popup.style.setProperty("--trigger-y", rect.top + "px");
-      popup.style.setProperty("--trigger-bottom", rect.bottom + "px");
-      popup.classList.toggle("is-below", rect.top < doc.documentElement.clientHeight - rect.bottom);
       opener = button;
       button.setAttribute("aria-expanded", "true");
       popup.showPopover();
@@ -184,7 +180,10 @@ export function createUsageControls(doc: Document, slots: SlotRegistry, contextM
       }
       hosts.set(id, host);
       showReading(id, host);
-      return () => hosts.delete(id);
+      return () => {
+        if (opener && host.contains(opener)) popup.hidePopover();
+        hosts.delete(id);
+      };
     },
   }));
   const show = slotList<string>(dock, slots, slot, (item, host) => {
