@@ -698,11 +698,13 @@ default = "low"
     });
     await page.locator('.rsi-transcript').filter({ hasText: 'FOLD_TURN_001_BOUNDARY' }).waitFor({ state: 'visible' });
 
-    // Open SessionPanel so Compact | Standard | Verbose controls are mounted & visible.
     const panelToggle = page.locator('[data-action="toggle-session-panel"]');
     if (await panelToggle.getAttribute('aria-expanded') !== 'true') await panelToggle.click();
-    await page.locator('.rsi-fold-mode-btn[data-fold-mode="standard"]').waitFor({ state: 'visible' });
-    await page.locator('.rsi-fold-mode-btn[data-fold-mode="standard"]').click();
+    const details = page.locator('[data-action="session-details"]');
+    await details.click();
+    assert.equal(await details.getAttribute('aria-expanded'), 'true');
+    const foldMode = mode => page.locator(`[data-fold-mode="${mode}"]`);
+    await foldMode('standard').click();
     await page.locator('.rsi-turn-fold-preview').first().waitFor({ state: 'visible' });
 
     const samples = { fold_compact: [], fold_standard: [], fold_verbose: [], stream_100k: [] };
@@ -725,7 +727,7 @@ default = "low"
       await readBrowserCalls(page);
       for (const mode of ['verbose', 'standard', 'compact']) {
         await armClickTimer(page, 'native-fold', mode);
-        await page.locator(`.rsi-fold-mode-btn[data-fold-mode="${mode}"]`).click();
+        await foldMode(mode).click();
         await page.evaluate(() => window.__scaleSampleMs);
       }
       lifecycle4Ceremony = await readBrowserCalls(page);
@@ -736,7 +738,7 @@ default = "low"
       for (let r = 0; r < ROUNDS; r++) {
         // 1. standard -> verbose (unfold all 200 turns)
         await armClickTimer(page, 'native-fold', 'verbose');
-        await page.locator('.rsi-fold-mode-btn[data-fold-mode="verbose"]').click();
+        await foldMode('verbose').click();
         const tVerbose = await page.evaluate(() => window.__scaleSampleMs);
         verboseOk &&= (await page.locator('.rsi-turn-fold').count()) === 0
           && (await page.locator('details.rsi-reasoning[open]').count()) > 0;
@@ -744,25 +746,25 @@ default = "low"
 
         // 2. verbose -> standard (fold all 200 turns into Standard with previews)
         await armClickTimer(page, 'native-fold', 'standard');
-        await page.locator('.rsi-fold-mode-btn[data-fold-mode="standard"]').click();
+        await foldMode('standard').click();
         const tStandard = await page.evaluate(() => window.__scaleSampleMs);
         standardOk &&= (await page.locator('.rsi-turn-fold-preview').count()) > 0;
 
         // Untimed setup: restore verbose + settle 2 frames before measuring verbose -> compact.
-        await page.locator('.rsi-fold-mode-btn[data-fold-mode="verbose"]').click();
+        await foldMode('verbose').click();
         await page.locator('details.rsi-reasoning[open]').first().waitFor({ state: 'visible' });
         await settleNativeFrames();
 
         // 3. verbose -> compact (fold all 200 turns into Compact)
         await armClickTimer(page, 'native-fold', 'compact');
-        await page.locator('.rsi-fold-mode-btn[data-fold-mode="compact"]').click();
+        await foldMode('compact').click();
         const tCompact = await page.evaluate(() => window.__scaleSampleMs);
         compactOk &&= (await page.locator('.rsi-turn-fold-preview').count()) === 0
           && (await page.locator('details.rsi-reasoning').count()) === 0
           && (await page.locator('.rsi-turn-fold-toggle').count()) > 0;
 
         // Untimed reset to standard + settle 2 frames before next cycle.
-        await page.locator('.rsi-fold-mode-btn[data-fold-mode="standard"]').click();
+        await foldMode('standard').click();
         await page.locator('.rsi-turn-fold-preview').first().waitFor({ state: 'visible' });
         await settleNativeFrames();
 
@@ -780,8 +782,8 @@ default = "low"
       }
     }
 
-    // Close SessionPanel and switch to a clean session for Workload B (100k live stream).
-    if (await panelToggle.getAttribute('aria-expanded') !== 'true') await panelToggle.click();
+    await panelToggle.click();
+    assert.equal(await panelToggle.getAttribute('aria-expanded'), 'false');
     const streamSessionId = 'conv-stream-100k';
     const streamCreated = await rsiApi(page, protocols.session, 'session', 'workspace-conversation', 1, 'mutation', {
       workspace_id: workspace.id,

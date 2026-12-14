@@ -340,9 +340,12 @@ conversation process folding and high-volume live streaming across four
 independently gated sub-modes (`fold_compact`, `fold_standard`, `fold_verbose`,
 and `stream_100k`) in both products. The folding workload uses a deterministic
 200-turn, `>= 500,000`-character corpus with reasoning and tool steps, loads all
-200 turns before timing, asserts boundary Turn 1 / Turn 200 content and target
-disclosure equivalence, and times mode switching (`Compact`, `Standard`,
-`Verbose`) through settled DOM layout and hit-test verification. The streaming
+200 turns before timing and asserts boundary Turn 1 / Turn 200 content. Open
+the native session panel and its folder details or the reference Settings
+through the visible controls before timing. Verify target disclosure equivalence
+and time each mode switch (`Compact`, `Standard`, `Verbose`) through settled
+DOM layout and hit-test verification. Close the controls before switching to
+the clean streaming session. The streaming
 workload streams deterministic `100,000`-character structured Markdown replies
 over loopback HTTP SSE (`TCP_NODELAY`) and times send-to-settled completion with
 a post-timing comparison of the current reply. All visible Markdown text must
