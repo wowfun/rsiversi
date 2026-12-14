@@ -304,15 +304,12 @@ uint32_t rsi_meta_plugin_entry_v3(const rsi_meta_host_table *host,
 }
 
 #[cfg(target_os = "linux")]
-fn blocking_identity_fixture(
-    identity_entered: &Path,
-    identity_release: &Path,
-) -> (tempfile::TempDir, PathBuf) {
+fn blocking_identity_fixture(gate: &Path) -> (tempfile::TempDir, PathBuf) {
     compile_c_fixture(
         "blocking_identity",
         &format!(
             r#"
-#include <sched.h>
+#include <poll.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -326,9 +323,11 @@ static uint32_t exchange(void *state, uint32_t opcode, const void *input,
                          uint32_t output_capacity) {{
   (void)state; (void)input; (void)input_size;
   if (opcode == RSI_META_PLUGIN_IDENTITY) {{
-    FILE *entered = fopen("{}", "wb");
-    if (entered != NULL) {{ fputs("entered", entered); fclose(entered); }}
-    while (access("{}", F_OK) != 0) sched_yield();
+    const char *gate = "{}";
+    FILE *entered = fopen(gate, "wb");
+    if (entered == NULL) return RSI_META_STATUS_FAILED;
+    fclose(entered);
+    while (access(gate, F_OK) == 0) poll(NULL, 0, 1);
     if (output == NULL || output_capacity < sizeof(rsi_meta_bytes_output))
       return RSI_META_STATUS_BUFFER_TOO_SMALL;
     rsi_meta_bytes_output *value = output;
@@ -369,8 +368,7 @@ uint32_t rsi_meta_plugin_entry_v3(const rsi_meta_host_table *host,
   return RSI_META_STATUS_OK;
 }}
 "#,
-            identity_entered.display(),
-            identity_release.display()
+            gate.display()
         ),
     )
 }

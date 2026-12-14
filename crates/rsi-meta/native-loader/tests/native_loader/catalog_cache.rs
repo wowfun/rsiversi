@@ -208,8 +208,7 @@ fn concurrent_same_digest_loads_share_one_cache_commit_and_charge() {
 async fn concurrent_cold_same_digest_loads_share_one_staging_artifact() {
     let markers = tempfile::tempdir().unwrap();
     let identity_entered = markers.path().join("identity-entered");
-    let identity_release = markers.path().join("identity-release");
-    let (_fixture, artifact) = blocking_identity_fixture(&identity_entered, &identity_release);
+    let (_fixture, artifact) = blocking_identity_fixture(&identity_entered);
     let artifact_bytes = std::fs::metadata(&artifact).unwrap().len();
     let cache = tempfile::tempdir().unwrap();
     let mut options = CatalogOptions::new(cache.path());
@@ -238,7 +237,7 @@ async fn concurrent_cold_same_digest_loads_share_one_staging_artifact() {
     }
     let active_loads = catalog.snapshot().active_loads;
     let second_finished = second.is_finished();
-    std::fs::write(&identity_release, b"release").unwrap();
+    std::fs::remove_file(&identity_entered).unwrap();
     assert_eq!(
         active_loads, 2,
         "the second cold load left admission before it could join the digest fence; finished={second_finished}"
@@ -271,14 +270,14 @@ async fn exact_digest_load_rejects_source_replacement_behind_an_admitted_waiter(
 async fn changed_source_behind_a_waiter(exact: bool) {
     let markers = tempfile::tempdir().unwrap();
     let identity_entered = markers.path().join("identity-entered");
-    let identity_release = markers.path().join("identity-release");
-    let (_fixture, first_artifact) =
-        blocking_identity_fixture(&identity_entered, &identity_release);
+    let (_fixture, first_artifact) = blocking_identity_fixture(&identity_entered);
     let source_directory = tempfile::tempdir().unwrap();
     let source = source_directory.path().join("mutable-native.so");
     std::fs::copy(&first_artifact, &source).unwrap();
     let first_digest = hex::encode(Sha256::digest(std::fs::read(&source).unwrap()));
-    let second_digest = hex::encode(Sha256::digest(std::fs::read(native_fixture()).unwrap()));
+    let replacement = source_directory.path().join("replacement.so");
+    std::fs::copy(native_fixture(), &replacement).unwrap();
+    let second_digest = hex::encode(Sha256::digest(std::fs::read(&replacement).unwrap()));
     assert_ne!(first_digest, second_digest);
 
     let cache = tempfile::tempdir().unwrap();
@@ -310,10 +309,8 @@ async fn changed_source_behind_a_waiter(exact: bool) {
     }
     assert_eq!(catalog.snapshot().active_loads, 2);
 
-    let replacement = source_directory.path().join("replacement.so");
-    std::fs::copy(native_fixture(), &replacement).unwrap();
     std::fs::rename(replacement, &source).unwrap();
-    std::fs::write(&identity_release, b"release").unwrap();
+    std::fs::remove_file(&identity_entered).unwrap();
 
     let first = first.await.unwrap().unwrap();
     let second = second.await.unwrap();
@@ -659,8 +656,7 @@ async fn cache_commit_rejects_staging_mutation_after_native_validation_started()
 
     let markers = tempfile::tempdir().unwrap();
     let identity_entered = markers.path().join("identity-entered");
-    let identity_release = markers.path().join("identity-release");
-    let (_fixture, artifact) = blocking_identity_fixture(&identity_entered, &identity_release);
+    let (_fixture, artifact) = blocking_identity_fixture(&identity_entered);
     let mut source = std::fs::OpenOptions::new()
         .append(true)
         .open(&artifact)
@@ -697,7 +693,7 @@ async fn cache_commit_rejects_staging_mutation_after_native_validation_started()
         .unwrap();
     staged.write_all(MODIFIED_TRAILER).unwrap();
     drop(staged);
-    std::fs::write(&identity_release, b"release").unwrap();
+    std::fs::remove_file(&identity_entered).unwrap();
 
     assert!(matches!(
         load.await.unwrap(),

@@ -270,6 +270,9 @@ Emergency native gate watchdogs start their deadline only after the foreign
 callback or destructor writes its entry marker. Fixture compilation and setup
 must not consume that deadline or make an emergency release look like normal
 callback completion. Dropping the test owner still releases the gate on failure.
+Linux catalog identity tests hold the callback only while its entry marker
+exists. Source replacement tests stage both versions before loading. Once both
+loads are admitted, they rename the replacement atomically and release the callback.
 Callback-count assertions begin only after setup callbacks have quiesced. A
 published capability or completed application waiter does not prove that the
 foreign worker has released its callback reservation.
