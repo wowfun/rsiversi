@@ -70,9 +70,54 @@ try {
   const workspace = await registerWorkspace(page,service.workspace);
   await page.reload();
   await waitForWorkbench(page);
-  await page.locator('[data-action=new-session]').click();
   const trigger = page.locator(accessButton);
+  const prompt = page.locator('textarea[name=prompt]');
+  await prompt.fill('Keep this private draft');
   await trigger.waitFor();
+  assert.equal(await trigger.getAttribute('data-permission'),null);
+  const draftTop = await prompt.evaluate(el => el.getBoundingClientRect().top);
+  await trigger.press('Enter');
+  const readOnly = page.locator(permission('read-only'));
+  await readOnly.waitFor();
+  await waitUntil(() => readOnly.evaluate(el => document.activeElement === el),
+    'first permission focused on the blank composer');
+  assert.equal(await page.locator('[data-permission-preset][aria-checked=true]').count(),0);
+  await page.screenshot({path:join(report,'private-permissions.png')});
+  const privateMenu = page.locator('.rsi-permission-menu:popover-open');
+  for (const [width,height] of [[390,844],[320,260],[1440,900]]) {
+    await page.setViewportSize({width,height});
+    const inset = await privateMenu.evaluate(el => {
+      const {left,top,right,bottom} = el.getBoundingClientRect();
+      return Math.min(left,top,innerWidth-right,innerHeight-bottom);
+    });
+    assert.ok(inset >= 11.99, 'Permission menu window clearance ' + inset);
+    await page.keyboard.press('End');
+    await waitUntil(() => privateMenu.locator('button').last().evaluate(el => {
+      const {left,top,width,height} = el.getBoundingClientRect();
+      return el === document.activeElement && el.contains(document.elementFromPoint(left+width/2, top+height/2));
+    }), 'last permission is keyboard reachable');
+  }
+  await page.keyboard.press('Escape');
+  assert(await trigger.evaluate(el => el === document.activeElement));
+  await trigger.click();
+  await page.locator(permission('danger-full-access')).click();
+  const early = await confirmDialog(page,'Enable Full access?','private-confirm');
+  await early.locator('[value=cancel]').click();
+  assert.equal(await page.locator('[data-action=conversation-actions]:visible').count(),0);
+  assert.equal(await prompt.evaluate(el => el.getBoundingClientRect().top),draftTop);
+  await trigger.click();
+  await readOnly.click();
+  await selected(page,'read-only');
+  assert.equal(await prompt.inputValue(),'Keep this private draft');
+  const shared = await rsiApi(page,protocols.navigation,'navigation','query',5,'read',{
+    filter:{query:'',archived:false,workspace:{kind:'all'}},after:null,
+  });
+  assert.equal(shared.status,200);
+  assert.equal(shared.body.entries.length,0);
+  await prompt.fill('');
+  await trigger.click();
+  await page.locator(permission('workspace-write')).click();
+  await selected(page,'workspace-write');
   const initial = await trigger.getAttribute('data-permission');
   assert.equal(await page.locator('[data-permission-preset]').count(), 0);
   assert.equal(initial,'workspace-write');
@@ -131,7 +176,6 @@ try {
   await confirm.waitFor({state:'hidden'});
   await selected(page,initial);
   assert(await trigger.evaluate(el => document.activeElement === el));
-  const prompt = page.locator('textarea[name=prompt]');
   await prompt.fill('/permission');
   const suggestion = page.locator('[data-trigger-kind=command]').filter({hasText:'/permission'});
   await suggestion.click();
@@ -261,6 +305,7 @@ try {
   assert.deepEqual(errors,[]);
   await writeFile(join(report,'result.json'),JSON.stringify({
     platform:process.platform,engine,browser:browser.version(),compact,contrast:{light,dark},initial,restored:'danger-full-access',
+    privateDraftPreserved:true,firstSelection:'read-only',sharedAfterChoice:shared.body.entries.length,
     newSession:'read-only',contextControl,cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
   },null,2));
 } catch (error) {

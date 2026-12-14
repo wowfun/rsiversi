@@ -1805,7 +1805,54 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
   composer.dispose();
 });
 
-test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets risk dialog", () => {
+test("blank permissions do not span composers or allow submission during preparation", async () => {
+  const {doc} = createFakeDoc();
+  const saves = [];
+  const pending = Promise.withResolvers();
+  const busy = [];
+  const picker = createPermissionPresets(doc, (mode, revision) => {
+    saves.push({mode, revision});
+    return pending.promise;
+  }, () => busy.push(a.selectingPermission));
+  doc.body.append(picker.button, picker.menu);
+  const a = {}, b = {};
+  picker.bind(undefined, a);
+  assert(!picker.button.hidden);
+  assert.equal(picker.button.dataset.permission, undefined);
+  picker.menu.showPopover();
+  assert(picker.menu.children.every(row => row.getAttribute("aria-checked") === "false"));
+  picker.menu.children[2].click();
+  const risk = doc.body.querySelector(".rsi-risk-dialog");
+  picker.bind(undefined, b);
+  assert(!risk.open);
+  risk.close("confirm");
+  assert.deepEqual(saves, []);
+  picker.menu.showPopover();
+  picker.bind(undefined, a);
+  assert(!picker.menu.matches(":popover-open"));
+
+  picker.menu.showPopover();
+  picker.menu.children[0].click();
+  assert.deepEqual(saves, [{mode:"read-only", revision:null}]);
+  assert(picker.button.disabled);
+  const initial = {value:{sandbox:"workspace-write",approval:"ask"},revision:{kind:"draft",revision:0}};
+  const session = {permission:{getSnapshot:() => initial},owner:{getSnapshot:() => true}};
+  picker.bind(session, a);
+  assert(a.selectingPermission, "the newly created draft is still waiting for its command");
+  assert.equal(picker.button.dataset.permission, "workspace-write", "the projected policy remains visible");
+  picker.bind(undefined, b);
+  assert(!picker.button.disabled, "another composer can still choose a policy");
+  picker.bind(session, a);
+  assert(picker.button.disabled, "switching back must not race an earlier write");
+  pending.resolve(true);
+  await pending.promise;
+  assert.deepEqual(busy, [true, false]);
+  picker.bind(undefined);
+  assert(picker.button.hidden);
+  picker.dispose();
+});
+
+test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets risk dialog", async () => {
   setLocale("en");
   const serialized = serializePromptWithQuotes(["Line 1\nLine 2", "Second quote"], "Explain this");
   assert.equal(serialized, "> Line 1\n> Line 2\n\n> Second quote\n\nExplain this");
@@ -1888,10 +1935,12 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   picker.dispose();
 
   const applied = [];
-  const perms = createPermissionPresets(doc, async (mode, revision) => {
+  const draft = {};
+  const acknowledgement = Promise.withResolvers();
+  const perms = createPermissionPresets(doc, (mode, revision) => {
     applied.push({mode, revision});
-    return true;
-  });
+    return acknowledgement.promise;
+  }, () => {});
   doc.body.append(perms.button, perms.menu);
   assert(perms.button.hidden);
   const revision = {kind:"draft",revision:3};
@@ -1901,7 +1950,7 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   assert(perms.button.disabled);
   assert.equal(perms.button.getAttribute("aria-haspopup"), null);
   assert.equal(perms.button.popoverTargetElement, null);
-  perms.bind(session);
+  perms.bind(session, draft);
   assert(!perms.button.disabled);
   assert.equal(perms.button.getAttribute("aria-haspopup"), "menu");
   assert.equal(perms.button.popoverTargetElement, perms.menu);
@@ -1918,7 +1967,7 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   assert.equal(applied.length, 0);
   full();
   current = {...current,revision:{kind:"draft",revision:4}};
-  perms.bind(session);
+  perms.bind(session, draft);
   assert(!dialog(), "a new revision cancels an unconfirmed request");
   assert.equal(applied.length, 0);
   full();
@@ -1926,12 +1975,16 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   perms.bind(undefined);
   previous.close("confirm");
   assert.equal(applied.length, 0, "a dismissed Session cannot apply a decision");
-  perms.bind(session);
+  perms.bind(session, draft);
   full();
   dialog().close("confirm");
   assert.deepEqual(applied, [{mode:"danger-full-access",revision:current.revision}]);
   assert.equal(perms.button.dataset.permission,"workspace-write","no optimistic elevation");
   assert(perms.button.disabled);
+  acknowledgement.resolve(true);
+  await acknowledgement.promise;
+  assert(!perms.button.disabled, "a delayed projection must not block the next command");
+  assert.equal(perms.button.dataset.permission,"workspace-write","only a projection can elevate");
   perms.bind({permission:{getSnapshot:() => null},owner:session.owner});
   assert(perms.button.hidden);
   perms.dispose();

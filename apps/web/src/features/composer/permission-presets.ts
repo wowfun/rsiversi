@@ -1,7 +1,7 @@
 import { icon } from "../../primitives/icon.ts";
 import { sandboxLabels, t } from "../../kernel/i18n.ts";
 import type { ProjectedPermission, SessionObservations } from "../../models/session-observations.ts";
-import type { CommandRevisionWire } from "../../models/session-store.ts";
+import type { CommandRevisionWire, WorkbenchModelState } from "../../models/session-store.ts";
 import type { PermissionMode } from "../../models/setup-store.ts";
 import { showConfirmation } from "./confirmation.ts";
 
@@ -21,9 +21,13 @@ export function confirmFullAccess(doc: Document, future: boolean, onClose: (conf
   }, onClose);
 }
 
+type Composer = WorkbenchModelState["draft"];
+type Target = ProjectedPermission | Composer;
+
 export function createPermissionPresets(
   doc: Document,
-  save: (mode: PermissionMode, revision: CommandRevisionWire) => Promise<boolean>,
+  save: (mode: PermissionMode, revision: CommandRevisionWire | null) => Promise<boolean>,
+  updateSend: () => void,
 ) {
   const button = doc.createElement("button");
   button.type = "button";
@@ -37,23 +41,33 @@ export function createPermissionPresets(
   menu.popover = "auto";
   menu.setAttribute("role", "menu");
   let session: SessionObservations | undefined;
-  let saving: ProjectedPermission | undefined;
-  let confirming: {dialog: HTMLDialogElement; policy: ProjectedPermission} | undefined;
+  let composer: Composer | undefined;
+  let confirming: {dialog: HTMLDialogElement; policy: Target} | undefined;
+  const currentTarget = () => session ? session.permission.getSnapshot() : composer;
 
-  async function commit(current: ProjectedPermission, mode: PermissionMode) {
-    saving = current;
+  async function commit(current: Target, mode: PermissionMode) {
+    const draft = composer;
+    if (!draft) return;
+    draft.selectingPermission = true;
     render();
-    const accepted = await save(mode, current.revision);
-    if (saving !== current) return;
-    if (!accepted || current !== session?.permission.getSnapshot()) saving = undefined;
-    render();
+    updateSend();
+    await save(mode, "revision" in current ? current.revision : null);
+    draft.selectingPermission = false;
+    if (draft === composer) {
+      render();
+      updateSend();
+    }
+  }
+
+  function dismiss() {
+    menu.hidePopover();
+    button.focus();
   }
 
   function choose(mode: PermissionMode, selected: boolean) {
-    const current = session?.permission.getSnapshot();
-    if (!current || session?.owner.getSnapshot() !== true) return;
-    menu.hidePopover();
-    button.focus();
+    const current = currentTarget();
+    if (!current || (session && session.owner.getSnapshot() !== true)) return;
+    dismiss();
     if (selected) return;
     if (mode !== "danger-full-access") {
       void commit(current, mode);
@@ -61,7 +75,7 @@ export function createPermissionPresets(
     }
     const dialog = confirmFullAccess(doc, false, confirmed => {
       confirming = undefined;
-      if (confirmed && current === session?.permission.getSnapshot()) void commit(current, mode);
+      if (confirmed && current === currentTarget()) void commit(current, mode);
     });
     confirming = {dialog, policy:current};
   }
@@ -85,14 +99,16 @@ export function createPermissionPresets(
 
   function render() {
     const current = session?.permission.getSnapshot();
-    button.hidden = !current;
-    if (!current) return;
-    const {sandbox, preset, approval} = current.value;
-    const owner = session?.owner.getSnapshot();
-    const selected = t(sandboxLabels[sandbox]);
+    button.hidden = session ? !current : !composer;
+    if (button.hidden) return;
+    const policy = current?.value;
+    const sandbox = policy?.sandbox;
+    const owner = session ? session.owner.getSnapshot() : true;
+    const selected = sandbox ? t(sandboxLabels[sandbox]) : t("composer.permission.open");
     const target = owner === false ? null : menu;
     if (button.dataset.permission !== sandbox || button.popoverTargetElement !== target) {
-      button.dataset.permission = sandbox;
+      if (sandbox) button.dataset.permission = sandbox;
+      else delete button.dataset.permission;
       button.popoverTargetElement = target;
       if (target) {
         button.setAttribute("aria-haspopup", "menu");
@@ -104,12 +120,12 @@ export function createPermissionPresets(
       }
     }
     caption.textContent = selected;
-    button.setAttribute("aria-label", t("composer.permissions") + " · " + selected);
+    button.setAttribute("aria-label", sandbox ? t("composer.permissions") + " · " + selected : selected);
     button.title = owner === false ? t("composer.permission.readOnlyOwner") : selected;
-    button.disabled = saving !== undefined || owner === false;
+    button.disabled = composer?.selectingPermission === true || owner === false;
     for (const {option, mode} of rows) {
-      const checked = sandbox === mode && (!preset || preset === mode) &&
-        approval === (mode === "danger-full-access" ? "never" : "ask");
+      const checked = policy?.sandbox === mode && (!policy.preset || policy.preset === mode) &&
+        policy.approval === (mode === "danger-full-access" ? "never" : "ask");
       option.setAttribute("aria-checked", String(checked));
       option.disabled = owner !== true;
       option.tabIndex = checked ? 0 : -1;
@@ -140,30 +156,38 @@ export function createPermissionPresets(
     if (menu.matches(":popover-open")) focusSelection();
   };
   menu.onkeydown = event => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dismiss();
+      return;
+    }
     const index = rows.findIndex(({option}) => doc.activeElement === option);
     const target = event.key === "ArrowDown" ? (index + 1) % rows.length
       : event.key === "ArrowUp" ? (index + rows.length - 1) % rows.length
       : event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : -1;
     if (target < 0) return;
     event.preventDefault();
-    rows[target]!.option.focus();
+    const {option} = rows[target]!;
+    option.focus({preventScroll:true});
+    option.scrollIntoView({block:"nearest"});
   };
 
   return {
     button, menu, refreshLabels,
-    bind(next: SessionObservations | undefined) {
-      const current = next?.permission.getSnapshot();
-      if (current !== saving) saving = undefined;
-      const dismiss = !current || next !== session || next?.owner.getSnapshot() === false;
-      if (dismiss && menu.matches(":popover-open")) menu.hidePopover();
-      if (confirming && (dismiss || confirming.policy !== current)) confirming.dialog.close();
+    bind(next: SessionObservations | undefined, draft?: Composer) {
+      const current = next ? next.permission.getSnapshot() : draft;
+      const changed = next !== session || (!next && draft !== composer);
+      const close = changed || !current || next?.owner.getSnapshot() === false;
+      if (close && menu.matches(":popover-open")) menu.hidePopover();
+      if (confirming && (close || confirming.policy !== current)) confirming.dialog.close();
       session = next;
+      composer = draft;
       render();
       if (menu.matches(":popover-open") && !menu.contains(doc.activeElement)) focusSelection();
     },
     dispose() {
       session = undefined;
-      saving = undefined;
+      composer = undefined;
       confirming?.dialog.remove();
     },
   };

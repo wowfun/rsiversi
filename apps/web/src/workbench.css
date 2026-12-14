@@ -2106,7 +2106,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-composer-input:focus-visible { outline: none; }
 
 .rsi-model-trigger { anchor-name: --model-trigger; max-width: 24ch; }
-:is(.rsi-model-menu, .rsi-preset-menu, .rsi-workspace-menu) {
+:is(.rsi-model-menu, .rsi-permission-menu, .rsi-preset-menu, .rsi-workspace-menu) {
   position: fixed;
   inset: auto auto 20vh max(12px, calc(50vw - 160px));
   margin: 0;
@@ -2120,7 +2120,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   padding: 16px;
   box-shadow: 0 8px 24px #0002;
 }
-.rsi-model-menu, .rsi-stat-popup:popover-open {
+.rsi-model-menu, .rsi-permission-menu, .rsi-stat-popup:popover-open {
   --menu-top: calc(12px + var(--rsi-window-bar-height, 0px));
   inset: var(--menu-top) 12px 12px;
   margin: auto;
@@ -2141,16 +2141,24 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     align-self: safe end;
     max-height: calc(100% - var(--menu-top) - 6px);
   }
-  .rsi-model-menu {
+  .rsi-model-menu, .rsi-permission-menu {
     inset: auto;
+    align-self: safe end;
+    min-height: min(152px, 100dvh - var(--menu-top) - 12px);
+    max-height: min(360px, 100% - var(--menu-top) - 8px);
+    position-try-fallbacks: flip-inline, --composer-window, flip-block, --composer-window flip-block, --composer-viewport;
+  }
+  .rsi-model-menu {
     position-anchor: --model-trigger;
     position-area: top span-left;
     margin: var(--menu-top) 0 8px 12px;
-    align-self: safe end;
     justify-self: safe end;
-    min-height: min(152px, 100dvh - var(--menu-top) - 12px);
-    max-height: min(360px, 100% - var(--menu-top) - 8px);
-    position-try-fallbacks: flip-inline, --model-window, flip-block, --model-window flip-block, --model-viewport;
+  }
+  .rsi-permission-menu {
+    position-anchor: --permission-trigger;
+    position-area: top span-right;
+    margin: var(--menu-top) 12px 8px 0;
+    justify-self: safe start;
   }
   .rsi-preset-menu, .rsi-workspace-menu {
     inset: auto;
@@ -2161,12 +2169,12 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-preset-menu { position-anchor: --agent-preset; }
   .rsi-workspace-menu { position-anchor: --workspace-chip; }
 }
-@position-try --model-window {
+@position-try --composer-window {
   position-area: top span-all;
   margin: var(--menu-top) 12px 8px;
   justify-self: anchor-center;
 }
-@position-try --model-viewport {
+@position-try --composer-viewport {
   position-area: span-all;
   margin: var(--menu-top) 12px 12px;
   align-self: safe start;
@@ -5564,30 +5572,13 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 
 .rsi-permission-menu:not(:popover-open) { display: none; }
 .rsi-permission-menu:popover-open {
-  position: fixed;
-  inset: auto auto 20vh max(12px, calc(50vw - 160px));
-  margin: 0;
-  width: min(320px, calc(100vw - 24px));
-  padding: 8px;
+  scroll-padding-block: 4px;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 76dvh;
-  overflow-y: auto;
-  border: 1px solid var(--rsi-border);
+  padding: 8px;
   border-radius: 14px;
-  background: var(--rsi-surface);
-  color: var(--rsi-text);
   box-shadow: 0 8px 24px #0003;
-}
-@supports (position-area: top) {
-  .rsi-permission-menu:popover-open {
-    inset: auto;
-    position-anchor: --permission-trigger;
-    position-area: top span-right;
-    position-try-fallbacks: flip-inline, flip-block;
-    margin-bottom: 4px;
-  }
 }
 .rsi-permission-option {
   display: flex;

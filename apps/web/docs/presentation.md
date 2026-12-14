@@ -345,8 +345,18 @@ the selected permission mode, model selection and Send on one row.
 Each control offers a 44 pixel touch target.
 The permission control and the installed `/permission` suggestion share one
 chooser for the current [Session policy](../../../crates/rsi-agent/permission/README.md).
-The control appears only with the Session projection. The menu creates
-its options on open. An unavailable chooser leaves the slash input intact.
+Before a Session exists the Host owner can open Permissions in a registered
+workspace. The button names the action without guessing the Session
+policy from Settings. The menu offers the standard choices with none
+checked. Opening, dismissing and cancelling confirmation keep the private
+composer in place and create no Session. Choosing a mode uses one private
+draft and the revision returned at creation. Only the resulting Session
+projection identifies a selected mode. Unsupported choices surface the
+command error. Sending and choosing again in that composer wait only for the
+command response. Switching composers preserves a pending write without
+blocking the next composer. A delayed policy observation leaves the last
+reported mode visible.
+An unavailable chooser leaves the slash input intact.
 A non-owner sees the effective sandbox as a read-only label even in a narrow
 composer. It has no menu affordance. An owner changes it at the displayed revision. Full
 access requires explicit confirmation with Cancel focused. Escape, a different
@@ -1142,11 +1152,13 @@ The stored selection is preserved until a replacement is chosen. A single-Turn
 override shows its own route and efforts. Option elements exist only while
 the model menu is open.
 
-The model menu follows its trigger as the composer moves. It prefers the
-space above the button and keeps a 12 CSS pixel window inset. A short or
-narrow viewport can place it across the available area below the Desktop
-menu bar. The card scrolls internally. Resizing leaves the current picker
-open and Escape returns focus to the trigger.
+The model and permission menus follow their triggers as the composer
+moves. Each prefers the space above its button and keeps a 12 CSS pixel
+window inset. In a short or narrow viewport the card can span the available
+area below the Desktop menu bar and scroll internally. Resizing leaves the
+current picker open and Escape returns focus to its trigger. In the
+permission menu, Home, End and arrow keys bring the chosen row back
+into view after a resize, even if it already had focus.
 
 Opening Models reads the provider deployments and requests credential status
 once for the distinct provider and slot pairs on the page. An empty list

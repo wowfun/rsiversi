@@ -864,6 +864,7 @@ class ComposerDraft {
   readonly media = createStore<{files: PublishedFileRef[]; uploading: number}>({files: [], uploading: 0});
   readonly references = createStore<DraftReference[]>([]);
   submitting = 0;
+  selectingPermission = false;
   creating: Promise<string | null> | null = null;
   retry: UncertainSubmission | null = null;
   uncertainCommand?: {target:string; command:string; argument:string | boolean; files:readonly PublishedFileRef[];
@@ -879,6 +880,7 @@ class ComposerDraft {
       || uploading
       || this.references.getSnapshot().length
       || this.submitting
+      || this.selectingPermission
       || this.retry
       || this.error,
     );
@@ -1735,13 +1737,16 @@ export class WorkbenchController {
     }
     const sessionId = `sess_${randomHex(16)}`;
     try {
-      const {header, cwd} = await this.#createDraft(wsId, sessionId, preset?.id ?? null, fork);
+      const {header, cwd, revision} = await this.#createDraft(wsId, sessionId, preset?.id ?? null, fork);
       const draftItem: SessionSummaryItem = {sessionId, title:null, draftKind:"local", cwd,
         workspaceId:wsId, workspaceCoordinates:header.coordinates, attention:false};
       this.#localDrafts.set(sessionId, draftItem);
       const draft = inherit && selection === this.#selectionSeq
         ? this.#selectComposer(`session:${sessionId}`, inherit) : undefined;
-      if (draft) ++this.#selectionSeq;
+      if (draft) {
+        ++this.#selectionSeq;
+        this.#commandRevision = {kind:"draft", revision};
+      }
       if (preset && opening.draft.preset === preset) opening.draft.preset = null;
       this.store.setState(s => ({
         ...s,

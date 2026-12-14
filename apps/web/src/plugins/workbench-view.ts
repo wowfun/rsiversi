@@ -452,7 +452,8 @@ export function mountWorkbenchApp(
   };
 
   const permissionPresets = createPermissionPresets(doc, (mode, revision) =>
-    controller.executeSessionCommand("rsi.permission.select", mode, revision));
+    controller.executeSessionCommand("rsi.permission.select", mode, revision),
+    () => updateSendButton());
 
   leftComposerActions.append(
     attachBtn,
@@ -647,7 +648,8 @@ export function mountWorkbenchApp(
     const refs = state.draft.references.getSnapshot();
     const hasQuotes = quotePreview.getQuotes().length > 0;
     const hasClaim = Boolean(suggestions.getCommandClaim());
-    sendBtn.disabled = submittingCommand !== undefined && submittingCommand === suggestions.getCommandClaim() || uploading > 0
+    sendBtn.disabled = state.draft.selectingPermission || uploading > 0
+      || submittingCommand !== undefined && submittingCommand === suggestions.getCommandClaim()
       || !referencesReady(refs)
       || (!files.length && !refs.length && !hasQuotes && !hasClaim && !/\S/.test(promptInput.value));
     alternateSend.hidden = !state.activeSessionRunning || sendBtn.disabled;
@@ -1461,7 +1463,9 @@ export function mountWorkbenchApp(
   modelMenu.append(teamMode.element);
   let observations: SessionObservations | undefined;
   function updatePermission() {
-    permissionPresets.bind(observations);
+    const state = controller.store.getSnapshot();
+    const canPrepare = state.activeWorkspaceId && state.connected && controller.hostOwner.getSnapshot();
+    permissionPresets.bind(observations, observations || canPrepare ? state.draft : undefined);
     sessionPanel.setSandbox(observations?.permission.getSnapshot()?.value.sandbox ?? "");
   }
   function updateTeam() {
@@ -1524,23 +1528,19 @@ export function mountWorkbenchApp(
         const stopPlan = observations.plan.subscribe(updatePlanMode);
         const stopTeam = observations.team.subscribe(updateTeam);
         const stopPermission = observations.permission.subscribe(updatePermission);
-        const stopOwner = observations.owner.subscribe(() => {
-          updatePlanMode();
-          teamMode.bind(observations);
-          permissionPresets.bind(observations);
-        });
-        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopTeam(); stopPermission(); stopOwner(); };
+        unsubscribeObservations = () => { stopJobs(); stopPlan(); stopTeam(); stopPermission(); };
       } else unsubscribeObservations = undefined;
       updatePlanMode();
       updateTeam();
-      updatePermission();
+      if (observations) updatePermission();
     }
     return observations;
   }
   function syncObservations(state: WorkbenchModelState) {
     const scope = state.activeSummary?.draftKind ? "draft" : state.historyLoaded ? "published" : null;
     const current = observationsFor(state.activeSessionId);
-    current?.setScope(state.connected ? scope : null);
+    if (current) current.setScope(state.connected ? scope : null);
+    else updatePermission();
     showInputDock(state.activeSessionId ?? undefined);
     goalBar.bind(state.connected && scope ? current : undefined);
   }
@@ -3256,6 +3256,11 @@ export function mountWorkbenchApp(
     rightAside.replaceChildren(header, content);
   }
 
+  const stopOwner = controller.hostOwner.subscribe(() => {
+    updatePlanMode();
+    teamMode.bind(observations);
+    updatePermission();
+  });
   let observedModel = controller.store.getSnapshot();
   inputQueue.render(observedModel.activeSessionId, observedModel.queue);
   let prevSetup = controller.setup.store.getSnapshot();
@@ -3289,6 +3294,8 @@ export function mountWorkbenchApp(
     const sessionChanged = next.activeSessionId !== prevModel.activeSessionId;
     if (sessionChanged || next.queue !== prevModel.queue) inputQueue.render(next.activeSessionId, next.queue);
     if (sessionChanged || next.draft !== prevModel.draft) preset.sync();
+    if (!sessionChanged && !next.activeSessionId && (next.draft !== prevModel.draft ||
+        next.activeWorkspaceId !== prevModel.activeWorkspaceId)) updatePermission();
     if (sessionChanged || next.workspaces !== prevModel.workspaces || next.activeWorkspaceId !== prevModel.activeWorkspaceId) switcher.sync();
     if (sessionChanged) {
       extensions?.close();
@@ -3942,6 +3949,7 @@ export function mountWorkbenchApp(
       unsubDock();
       unsubSetup();
       unsubModel();
+      stopOwner();
       unsubMedia();
       composition.dispose();
       controller.dispose();
