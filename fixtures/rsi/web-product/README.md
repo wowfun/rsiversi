@@ -7,7 +7,9 @@ isolated temporary Service Host homes in Chromium.
 
 ## Architecture & Invariants
 
-- The Web smoke test sends duplicate image names and duplicate content, then
+- After selecting the workspace, the Web smoke test creates a Session and
+  waits for its conversation actions before testing permissions or attachments.
+  It sends duplicate image names and duplicate content, then
   reopens the conversation. It checks the exact preview order and verifies that
   typing a filename in brackets does not display a previous upload.
 

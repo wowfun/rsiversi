@@ -112,9 +112,8 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       'closing Settings modal must restore focus to trigger button',
     );
 
-    // Create a session through the mounted UI, exercise streaming file upload + sandbox modes + composer submit!
     await page.locator('button[data-action="new-session"]').click();
-    await page.locator('[data-action="select-blank-workspace"]').waitFor();
+    await page.locator('[data-action="conversation-actions"]').waitFor();
 
     const access = page.locator('[data-action=permission-options]');
     await access.waitFor();
