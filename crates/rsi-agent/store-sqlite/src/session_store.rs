@@ -2310,7 +2310,7 @@ impl SessionStore for SqliteStore {
 
     async fn read_history_fact_windows(
         &self,
-        requests: &[(SessionId, u64)],
+        requests: Vec<(SessionId, u64)>,
         limit: usize,
         maximum_bytes: usize,
     ) -> Result<Vec<Result<rsi_agent_store_protocol::StoreHistoryWindow>>> {
@@ -2406,19 +2406,15 @@ impl SessionStore for SqliteStore {
 
     async fn history_sources_by_id(
         &self,
-        sessions: &[SessionId],
+        sessions: Vec<SessionId>,
     ) -> Result<Vec<Result<rsi_agent_store_protocol::StoreHistorySource>>> {
-        rsi_agent_store_protocol::validate_access_selection(sessions)?;
-        if sessions.is_empty() {
-            return Ok(Vec::new());
-        }
+        rsi_agent_store_protocol::validate_access_selection(&sessions)?;
         if self.inner.connections.get().is_none() {
             return Ok(sessions
                 .iter()
                 .map(|id| Err(StoreError::NotFound(id.to_string())))
                 .collect());
         }
-        let sessions = sessions.to_vec();
         self.with_reader_named(StoreOperation::AccessBatch, move |connection| {
             let transaction = connection.transaction().map_err(sql_error)?;
             let mut statement = validation::live_headers(&transaction)?;

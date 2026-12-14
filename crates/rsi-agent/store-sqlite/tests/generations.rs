@@ -645,7 +645,7 @@ async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_inte
         .await
         .unwrap();
     let search = store
-        .read_history_fact_windows(&[(id.clone(), 0)], 3, 8192)
+        .read_history_fact_windows(vec![(id.clone(), 0)], 3, 8192)
         .await
         .unwrap()
         .pop()

@@ -70,6 +70,48 @@ pub(super) async fn seed(store: &SqliteStore, together: bool) -> (SessionHeader,
     (header, expected)
 }
 
+#[tokio::test]
+async fn history_batch_reads_preserve_selection_and_slots() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "history-selection").await;
+    let maximum = MAXIMUM_STORE_FACT_PAGE_BYTES;
+    assert!(
+        store
+            .read_history_fact_windows(vec![], 1, maximum)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        store.history_sources_by_id(vec![]).await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store
+            .history_sources_by_id(vec![id.clone(), id.clone()])
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    let missing = SessionId::new("absent-source").unwrap();
+    let headers = store
+        .history_sources_by_id(vec![missing.clone(), id.clone()])
+        .await
+        .unwrap();
+    let [absent, live]: [_; 2] = headers.try_into().unwrap();
+    assert!(matches!(absent, Err(StoreError::NotFound(_))));
+    let live = live.unwrap();
+    assert_eq!(live.header.session_id(), &id);
+    assert_eq!(live.durable_fact_seq, 1);
+    let excess = rsi_agent_store_protocol::MAXIMUM_ACCESS_SESSIONS + 1;
+    assert!(matches!(
+        store
+            .read_history_fact_windows(vec![(id, 0); excess], 1, maximum)
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+}
+
 async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFact]) {
     let maximum = MAXIMUM_STORE_FACT_PAGE_BYTES;
     assert_eq!(
@@ -105,7 +147,7 @@ async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFac
         expected
     );
     let projections = store
-        .read_history_fact_windows(&[(id.clone(), 0), (id.clone(), 2)], 64, maximum)
+        .read_history_fact_windows(vec![(id.clone(), 0), (id.clone(), 2)], 64, maximum)
         .await
         .unwrap();
     assert_eq!(projections.len(), 2);
@@ -125,7 +167,7 @@ async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFac
     let bound = expected[2].encoded_len();
     // The second source's first Fact fits a fresh batch, but not this batch's remainder.
     let projections = store
-        .read_history_fact_windows(&[(id.clone(), 2), (id.clone(), 2)], 1, bound + 1)
+        .read_history_fact_windows(vec![(id.clone(), 2), (id.clone(), 2)], 1, bound + 1)
         .await
         .unwrap();
     assert_eq!(projections.len(), 1);
@@ -137,7 +179,7 @@ async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFac
     let missing = SessionId::new("absent-source").unwrap();
     let windows = store
         .read_history_fact_windows(
-            &[(id.clone(), 3), (missing, 0), (id.clone(), 0)],
+            vec![(id.clone(), 3), (missing, 0), (id.clone(), 0)],
             64,
             shared_bound,
         )

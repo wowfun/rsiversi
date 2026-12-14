@@ -234,7 +234,7 @@ impl ProductHistorySearch {
             } else {
                 let fetched_rows = self
                     .store
-                    .history_sources_by_id(&missing_ids)
+                    .history_sources_by_id(missing_ids)
                     .await
                     .map_err(invalid)?;
                 let mut valid_indices = Vec::new();
@@ -502,7 +502,7 @@ impl ProductHistorySearch {
             window = self
                 .store
                 .read_history_fact_windows(
-                    &[(session.clone(), batch.through)],
+                    vec![(session.clone(), batch.through)],
                     MAXIMUM_STORE_WINDOW_FACTS,
                     MAXIMUM_REFERENCE_SCAN_BYTES,
                 )
@@ -775,7 +775,7 @@ impl ProductHistorySearch {
                             windows = self
                                 .store
                                 .read_history_fact_windows(
-                                    &requests,
+                                    requests,
                                     MAXIMUM_STORE_WINDOW_FACTS,
                                     MAXIMUM_REFERENCE_SCAN_BYTES,
                                 )

@@ -5,7 +5,7 @@ use super::{
     TransactionBehavior, sql_error,
 };
 use rsi_agent_store_protocol::{
-    MAXIMUM_ACCESS_SESSIONS, StoreFactOmission, StoreFactWindow, StoreHistoryWindow,
+    StoreFactOmission, StoreFactWindow, StoreHistoryWindow, validate_history_window_limits,
     validate_window_limits,
 };
 use std::ops::ControlFlow;
@@ -191,18 +191,13 @@ impl SqliteStore {
 
     pub(super) async fn history_fact_windows(
         &self,
-        requests: &[(SessionId, u64)],
+        requests: Vec<(SessionId, u64)>,
         limit: usize,
         maximum_bytes: usize,
     ) -> Result<Vec<Result<StoreHistoryWindow>>> {
-        validate_window_limits(limit, maximum_bytes)?;
+        validate_history_window_limits(requests.len(), limit, maximum_bytes)?;
         if requests.is_empty() {
             return Ok(Vec::new());
-        }
-        if requests.len() > MAXIMUM_ACCESS_SESSIONS {
-            return Err(StoreError::Invalid(format!(
-                "history window selection must contain at most {MAXIMUM_ACCESS_SESSIONS} Sessions"
-            )));
         }
         if self.inner.connections.get().is_none() {
             return Ok(requests
@@ -216,7 +211,6 @@ impl SqliteStore {
                 })
                 .collect());
         }
-        let requests = requests.to_vec();
         let owner = Arc::clone(&self.inner);
         let root = Arc::clone(&self.inner.root);
         #[cfg(any(test, feature = "test-support"))]

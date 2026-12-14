@@ -26,6 +26,7 @@ tables or columns (`sessions.sqlite3` + `history.sqlite3` remain at `38` total c
 `SqliteStore` exposes a monotonic `history_write_epoch` for SQLite row changes. A writer that changes rows
 can invalidate the cache even if it later rolls back. Reads, writes affecting zero rows
 and ordinary blank stubs keep the same epoch. Promotion changes the SQLite rows.
+The SQLite reader takes ownership of each History request vector, including its Session IDs.
 Batched history reads share one reader snapshot and one encoded-byte allowance across
 the requested sources, validating cold sessions in place with cached statements. The projection advances
 over syntax-checked non-reference Facts and materializes the bodies used by history.

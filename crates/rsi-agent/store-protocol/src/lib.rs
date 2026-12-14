@@ -2693,22 +2693,14 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
     /// A nonempty request with valid limits returns at least its first result.
     async fn read_history_fact_windows(
         &self,
-        requests: &[(SessionId, u64)],
+        requests: Vec<(SessionId, u64)>,
         limit: usize,
         maximum_bytes: usize,
     ) -> Result<Vec<Result<StoreHistoryWindow>>> {
-        validate_window_limits(limit, maximum_bytes)?;
-        if requests.is_empty() {
-            return Ok(Vec::new());
-        }
-        if requests.len() > MAXIMUM_ACCESS_SESSIONS {
-            return Err(StoreError::Invalid(format!(
-                "history window selection must contain at most {MAXIMUM_ACCESS_SESSIONS} Sessions"
-            )));
-        }
+        validate_history_window_limits(requests.len(), limit, maximum_bytes)?;
         let mut out = Vec::with_capacity(requests.len());
         let mut remaining = maximum_bytes;
-        for (session_id, after_seq) in requests {
+        for (session_id, after_seq) in &requests {
             let entry: Result<StoreHistoryWindow> = match self.prepare_session(session_id).await {
                 Ok(_lease) => self
                     .read_fact_window(session_id, *after_seq, limit, maximum_bytes)
@@ -2765,11 +2757,11 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
     /// Reads `(Header, durable_fact_seq)` for up to 256 distinct non-blank Sessions in one snapshot.
     async fn history_sources_by_id(
         &self,
-        sessions: &[SessionId],
+        sessions: Vec<SessionId>,
     ) -> Result<Vec<Result<StoreHistorySource>>> {
-        validate_access_selection(sessions)?;
+        validate_access_selection(&sessions)?;
         let mut out = Vec::with_capacity(sessions.len());
-        for session_id in sessions {
+        for session_id in &sessions {
             let entry = match self.header(session_id).await {
                 Ok(header) => match self.read_watermarks(session_id).await {
                     Ok(watermarks) => Ok(StoreHistorySource {
@@ -3246,6 +3238,21 @@ pub fn validate_access_selection(sessions: &[SessionId]) -> Result<()> {
 }
 /// Maximum number of distinct Sessions in one access read.
 pub const MAXIMUM_ACCESS_SESSIONS: usize = 256;
+
+/// Window cursors may repeat a Session. Only the count and window bounds apply.
+pub fn validate_history_window_limits(
+    count: usize,
+    limit: usize,
+    maximum_bytes: usize,
+) -> Result<()> {
+    validate_window_limits(limit, maximum_bytes)?;
+    if count > MAXIMUM_ACCESS_SESSIONS {
+        return Err(StoreError::Invalid(format!(
+            "history window selection must contain at most {MAXIMUM_ACCESS_SESSIONS} Sessions"
+        )));
+    }
+    Ok(())
+}
 
 /// Durable activity for one selected Session at the batch's read snapshot.
 #[derive(Clone, Debug, Eq, PartialEq)]
