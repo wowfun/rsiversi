@@ -127,6 +127,14 @@ from the launcher's process on Windows. Exercise child matching and memory
 sampling on ready processes. The process sampler's `--identify-child`
 mode prints just that unique PID for a shutdown check without sampling memory.
 
+When the disposable Electron profile opens its welcome window, enter the
+workspace through Add API Key and Set up later. Leave the input empty and
+never open browser sign-in. An already configured fixture enters the same
+workbench directly. Both Web and Desktop wait for the default workspace
+label on the composer. Its placeholder can appear before restoration, so
+leave the chooser closed even when the sidebar is hidden.
+The Desktop workflow completes first use during its untimed seed.
+
 In the disposable reference Desktop, closing a window can keep the Host
 running. After measurement, request normal application quit. During teardown
 the driver answers the English or Chinese quit confirmation at Electron's

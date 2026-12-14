@@ -31,10 +31,15 @@ export async function openIdleWorkbench(page, url, native, firstVisit) {
   }
   const composer = page.locator(native ? '.rsi-composer-input' : '[data-input-scroll] [data-placeholder]');
   await composer.waitFor({state:'visible'});
+  const workspace = await waitForDefaultWorkspace(page, native);
+  return {composer, workspace};
+}
+
+export async function waitForDefaultWorkspace(page, native = false) {
   const workspace = native
     ? page.locator('[data-action="select-blank-workspace"]')
-    : page.locator('[class*="_composerHero"] button').filter({hasText:/^(Default workspace|默认工作区)$/});
+    : page.getByRole('button', {name:/^(Choose workspace|选择工作区)$/})
+      .filter({hasText:/^(Default workspace|默认工作区)$/});
   await workspace.waitFor({state:'visible'});
-  const label = await workspace.innerText();
-  return {composer, workspace:label.trim()};
+  return (await workspace.innerText()).trim();
 }

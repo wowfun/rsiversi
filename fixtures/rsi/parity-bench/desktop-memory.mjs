@@ -4,9 +4,10 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { waitForDefaultWorkspace } from './idle-workbench.mjs';
 import { closeReferenceDesktop } from './shell-process.mjs';
 import {
-  prepareDesktop, desktopPage, fitDesktopView, selectWorkspace, electron, seedWorkspace, heldPreview, settle
+  prepareDesktop, desktopPage, fitDesktopView, electron, seedWorkspace, heldPreview, settle
 } from './desktop-workbench.mjs';
 
 const [reference, home, report, targetFile, python] = process.argv.slice(2);
@@ -16,7 +17,7 @@ let app;
 try {
   app = await electron.launch(options);
   const page = await desktopPage(app);
-  const selectedWorkspace = await selectWorkspace(page);
+  const selectedWorkspace = await waitForDefaultWorkspace(page);
   if (!corpus) assert.equal(selectedWorkspace, workspace);
   const measuredView = await fitDesktopView(app,page,view);
   if (corpus) {

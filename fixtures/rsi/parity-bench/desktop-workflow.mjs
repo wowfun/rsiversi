@@ -3,11 +3,12 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { waitForDefaultWorkspace } from './idle-workbench.mjs';
 import { closeReferenceDesktop } from './shell-process.mjs';
 import { waitUntil } from '../web-product/service.mjs';
 import { acknowledgeDurableTurn } from './cold-turn.mjs';
 import {
-  prepareDesktop, desktopPage, fitDesktopView, selectWorkspace, electron, seedWorkspace, heldPreview, settle, stop
+  prepareDesktop, desktopPage, fitDesktopView, electron, seedWorkspace, heldPreview, settle, stop
 } from './desktop-workbench.mjs';
 
 const [reference, home, report, python, target] = process.argv.slice(2);
@@ -47,7 +48,7 @@ async function shutdown() {
 let phase = 'seed';
 try {
   await launch();
-  await selectWorkspace(page);
+  await waitForDefaultWorkspace(page);
   await seedWorkspace(page,corpus);
   session = await page.locator('[data-row-key^="session:"][aria-selected="true"]').getAttribute('data-row-key');
   assert(session);

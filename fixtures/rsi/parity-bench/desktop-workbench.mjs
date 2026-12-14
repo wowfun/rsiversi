@@ -25,26 +25,18 @@ export async function desktopPage(app) {
   let page;
   await waitUntil(async () => {
     for (const window of app.windows()) {
-      const proceed = window.getByRole('button', {name:/^(Continue|继续)$/});
-      if (await proceed.isVisible()) { await proceed.click(); continue; }
+      const setup = window.locator('#entry-actions #api-key');
+      if (await setup.isVisible()) {
+        await setup.click();
+        await window.locator('#key-actions #skip-key').click();
+        continue;
+      }
       const onboarding = window.getByRole('heading', {name:/^(Get started|开始使用|开始设置)$/});
       if (await onboarding.isVisible()) { await window.getByRole('button', {name:/^(Close|关闭)$/}).click(); continue; }
       if (await window.locator('[data-composer-input]').first().isVisible()) { page = window; return true; }
     }
   }, 'desktop workbench', 120000);
   return page;
-}
-
-export async function selectWorkspace(page) {
-  await page.getByRole('treeitem', {name:/^(Default workspace|默认工作区)$/}).waitFor();
-  const chooser = page.getByRole('button', {name:/^(Choose workspace|选择工作区)$/});
-  if (await chooser.isVisible()) {
-    await chooser.click();
-    await page.getByRole('menuitem', {name:/Default workspace|默认工作区/}).click();
-  }
-  const selected = page.locator('[class*="_composerHero"] button').filter({hasText:/^(Default workspace|默认工作区)$/});
-  await selected.waitFor();
-  return (await selected.innerText()).trim();
 }
 
 export async function fitDesktopView(app, page, view) {
