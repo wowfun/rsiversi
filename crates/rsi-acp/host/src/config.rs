@@ -87,9 +87,7 @@ impl Config {
                 server.launch.validate()?;
             }
         }
-        if serde_json::to_vec(self).map_err(|_| Error::Input)?.len() > 256 * 1024 {
-            return Err(Error::Input);
-        }
+        rsi_acp_protocol::measure_json(self, 256 * 1024).map_err(|_| Error::Input)?;
         Ok(())
     }
 }

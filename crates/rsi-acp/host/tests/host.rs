@@ -311,6 +311,35 @@ async fn abandoned_setup_and_stubborn_process_are_reaped_on_provider_retirement(
 }
 
 #[tokio::test]
+async fn invalid_private_server_is_rejected_before_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let (runtime, fiber, _, mut config) = fixture(root.path(), "normal").await;
+    assert!(fiber.dispose().await.is_clean());
+    config["endpoints"][1]["mcp_servers"][0]["launch"]["arguments"] = json!(["x".repeat(16385)]);
+    let fiber = activate(
+        &runtime,
+        "oversized-argument",
+        rsi_acp_host::Factory,
+        config,
+    )
+    .await;
+    let service = runtime
+        .root()
+        .lookup_local::<ExternalConversationsContract>()
+        .unwrap();
+    assert_eq!(
+        service
+            .start(id("oversized"), "configured")
+            .await
+            .unwrap_err(),
+        Error::Launch
+    );
+    assert!(fiber.dispose().await.is_clean());
+    assert!(!root.path().join("peer-pids").exists());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn missing_workspace_does_not_leak_resident_capacity_or_fail_retirement() {
     let root = tempfile::tempdir().unwrap();
     let (runtime, fiber, _, mut config) = fixture(root.path(), "normal").await;

@@ -67,7 +67,7 @@ async fn complete_replay_waits_for_journal_consumer_and_replaces_old_epoch() {
         peer.close().await.unwrap();
     });
     let snapshot = client
-        .initialize(Setup::Load, vec![], &[])
+        .initialize(Setup::Load, rsi_acp_protocol::McpServers::default(), &[])
         .await
         .unwrap_or_else(|error| panic!("{error:?}; peer={:?}", client.handle().failure()));
     assert_eq!(snapshot.epoch, 2);
@@ -112,7 +112,10 @@ async fn ready(client: &Client, peer: &mut Peer) {
             port.respond(&id, Ok(&result)).await.unwrap();
         }
     };
-    let (result, ()) = tokio::join!(client.initialize(Setup::New, vec![], &[]), remote);
+    let (result, ()) = tokio::join!(
+        client.initialize(Setup::New, rsi_acp_protocol::McpServers::default(), &[]),
+        remote
+    );
     assert_eq!(result.unwrap().status, Status::Ready);
 }
 
@@ -153,7 +156,10 @@ async fn failed_load_preserves_visible_epoch_without_publishing_partial_replay()
         .await
         .unwrap();
     };
-    let (result, ()) = tokio::join!(client.initialize(Setup::Load, vec![], &[]), remote);
+    let (result, ()) = tokio::join!(
+        client.initialize(Setup::Load, rsi_acp_protocol::McpServers::default(), &[]),
+        remote
+    );
     assert_eq!(result.unwrap_err(), rsi_acp_client::Error::Remote);
     let current = journal.get(&original.id).await.unwrap();
     assert_eq!(current.epoch, original.epoch);
@@ -423,7 +429,9 @@ async fn setup_response_followed_by_eof_cannot_publish_ready_after_reader_settle
             }
             peer.close().await.unwrap();
         });
-        let _setup = client.initialize(Setup::New, vec![], &[]).await;
+        let _setup = client
+            .initialize(Setup::New, rsi_acp_protocol::McpServers::default(), &[])
+            .await;
         remote.await.unwrap();
         observed(&handle, || !handle.connected()).await;
         // The reader owns EOF settlement, even when setup was already locally observed.

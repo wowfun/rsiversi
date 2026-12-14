@@ -32,7 +32,7 @@ pub(super) async fn request(
 pub(super) async fn initialize(
     state: Arc<State>,
     mode: Setup,
-    servers: Vec<schema::McpServer>,
+    servers: rsi_acp_protocol::McpServers,
     selections: &[rsi_acp_protocol::configuration::ConfigSelection],
 ) -> Result<Snapshot> {
     rsi_acp_protocol::configuration::validate(selections).map_err(|_| Error::Input)?;
@@ -60,7 +60,7 @@ pub(super) async fn initialize(
 async fn setup(
     state: &Arc<State>,
     mode: Setup,
-    servers: Vec<schema::McpServer>,
+    servers: rsi_acp_protocol::McpServers,
     selections: &[rsi_acp_protocol::configuration::ConfigSelection],
 ) -> Result<Snapshot> {
     let mut replay_started = false;
@@ -68,15 +68,16 @@ async fn setup(
         let initialized = request(state, "initialize", &json!({"protocolVersion":1,"clientInfo":{"name":"rsiversi","version":env!("CARGO_PKG_VERSION")},"clientCapabilities":{}}), Duration::from_secs(10)).await?;
         let capabilities = rsi_acp_protocol::validate_agent_initialize(&initialized).map_err(|_| Error::Input)?;
         let saved = state.snapshot();
-        let mut params = json!({"cwd":saved.cwd,"mcpServers":servers});
         let method = match mode {
             Setup::New if saved.remote.is_none() => "session/new",
             Setup::Resume if capabilities.resume && saved.remote.is_some() => "session/resume",
             Setup::Load if capabilities.load && saved.remote.is_some() => "session/load",
             _ => return Err(Error::Unsupported),
         };
+        let mut params = Value::Object(serde_json::Map::new());
+        params["cwd"] = Value::String(saved.cwd);
+        params["mcpServers"] = servers.into_value();
         if mode != Setup::New { params["sessionId"] = json!(saved.remote); }
-        rsi_acp_protocol::validate_session_setup(&params, mode != Setup::New).map_err(|_| Error::Input)?;
         if mode == Setup::Load {
             replay_started = true;
             state.transition(Transition::BeginReplay).await?;

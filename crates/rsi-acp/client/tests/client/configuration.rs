@@ -85,7 +85,14 @@ async fn setup_applies_advertised_options_in_order_and_waits_for_confirmation() 
                     .unwrap();
             }
         };
-        let (result, ()) = tokio::join!(client.initialize(Setup::New, vec![], &requested), remote);
+        let (result, ()) = tokio::join!(
+            client.initialize(
+                Setup::New,
+                rsi_acp_protocol::McpServers::default(),
+                &requested
+            ),
+            remote
+        );
         assert_eq!(result.unwrap().status, Status::Ready);
         client.close().await.unwrap();
         peer.close().await.unwrap();
@@ -173,7 +180,14 @@ async fn missing_or_unconfirmed_configuration_never_admits_a_prompt() {
                 .unwrap();
             }
         };
-        let (result, ()) = tokio::join!(client.initialize(Setup::New, vec![], &requested), remote);
+        let (result, ()) = tokio::join!(
+            client.initialize(
+                Setup::New,
+                rsi_acp_protocol::McpServers::default(),
+                &requested
+            ),
+            remote
+        );
         assert!(result.is_err(), "{scenario}");
         assert!(!client.handle().connected());
         assert!(
@@ -196,7 +210,14 @@ async fn failed_load_configuration_retains_the_old_visible_epoch() {
     let original = client.handle().snapshot();
     let requested = selections();
     let remote = respond_setup(&mut peer, json!([]), true);
-    let (result, ()) = tokio::join!(client.initialize(Setup::Load, vec![], &requested), remote);
+    let (result, ()) = tokio::join!(
+        client.initialize(
+            Setup::Load,
+            rsi_acp_protocol::McpServers::default(),
+            &requested
+        ),
+        remote
+    );
     assert_eq!(result.unwrap_err(), rsi_acp_client::Error::Unsupported);
     let current = journal.get(&original.id).await.unwrap();
     assert_eq!(current.epoch, original.epoch);
@@ -224,7 +245,14 @@ async fn configuration_timeout_fails_setup_without_ready_or_prompt() {
         assert_eq!(method, "session/set_config_option");
         tokio::time::pause();
     };
-    let (result, ()) = tokio::join!(client.initialize(Setup::New, vec![], &requested), remote);
+    let (result, ()) = tokio::join!(
+        client.initialize(
+            Setup::New,
+            rsi_acp_protocol::McpServers::default(),
+            &requested
+        ),
+        remote
+    );
     assert_eq!(result.unwrap_err(), rsi_acp_client::Error::Unknown);
     assert!(!client.handle().connected());
     client.close().await.unwrap();

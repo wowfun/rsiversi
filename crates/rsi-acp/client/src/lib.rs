@@ -189,7 +189,7 @@ impl Client {
         completions: LivePromptCompletions,
     ) -> Result<Self> {
         snapshot.validate().map_err(|_| Error::Input)?;
-        if snapshot.generation == 0 {
+        if snapshot.generation == 0 || !std::path::Path::new(&snapshot.cwd).is_absolute() {
             return Err(Error::Input);
         }
         let state = Arc::new(State {
@@ -227,7 +227,7 @@ impl Client {
     pub async fn initialize(
         &self,
         mode: Setup,
-        mcp_servers: Vec<rsi_acp_protocol::schema::McpServer>,
+        mcp_servers: rsi_acp_protocol::McpServers,
         selections: &[rsi_acp_protocol::configuration::ConfigSelection],
     ) -> Result<Snapshot> {
         operations::initialize(self.state.clone(), mode, mcp_servers, selections).await

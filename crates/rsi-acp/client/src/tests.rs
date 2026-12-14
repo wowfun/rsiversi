@@ -317,7 +317,11 @@ async fn dropped_setup_waiter_retains_operation_and_close_joins_publication() {
         publish: publication,
     });
     let caller = client.clone();
-    let setup = tokio::spawn(async move { caller.initialize(Setup::New, vec![], &[]).await });
+    let setup = tokio::spawn(async move {
+        caller
+            .initialize(Setup::New, rsi_acp_protocol::McpServers::default(), &[])
+            .await
+    });
     for expected in ["initialize", "session/new"] {
         let rsi_acp_protocol::Message::Request { id, method, .. } =
             peer.next().await.unwrap().message
@@ -336,7 +340,9 @@ async fn dropped_setup_waiter_retains_operation_and_close_joins_publication() {
     setup.abort();
     let _ = setup.await;
     assert!(matches!(
-        client.initialize(Setup::New, vec![], &[]).await,
+        client
+            .initialize(Setup::New, rsi_acp_protocol::McpServers::default(), &[])
+            .await,
         Err(Error::Busy)
     ));
     let client = Arc::try_unwrap(client).unwrap();

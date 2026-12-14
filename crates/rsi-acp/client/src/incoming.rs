@@ -81,23 +81,8 @@ fn update_size(incoming: &Incoming) -> Result<usize> {
 
 fn encoded_size(value: &serde_json::Value) -> Result<usize> {
     // Canonical JSON can be larger than the wire spelling (notably numbers).
-    // Count without allocating a second serialized frame before batch admission.
-    struct Counter(usize);
-    impl std::io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if bytes.len() > rsi_acp_protocol::MAX_FRAME_BYTES - self.0 {
-                return Err(std::io::ErrorKind::OutOfMemory.into());
-            }
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, value).map_err(|_| Error::Journal)?;
-    Ok(counter.0)
+    rsi_acp_protocol::measure_json(value, rsi_acp_protocol::MAX_FRAME_BYTES)
+        .map_err(|_| Error::Journal)
 }
 
 fn is_update(incoming: &Incoming) -> bool {

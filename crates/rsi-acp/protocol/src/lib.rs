@@ -39,6 +39,35 @@ pub enum Error {
     Parameters,
 }
 
+/// Counts compact JSON bytes without retaining a second copy of the payload.
+///
+/// # Errors
+/// Rejects unencodable values and stops at the supplied byte limit.
+pub fn measure_json<T: serde::Serialize + ?Sized>(
+    value: &T,
+    maximum: usize,
+) -> Result<usize, Error> {
+    struct Counter {
+        bytes: usize,
+        maximum: usize,
+    }
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > self.maximum - self.bytes {
+                return Err(std::io::ErrorKind::OutOfMemory.into());
+            }
+            self.bytes += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter { bytes: 0, maximum };
+    serde_json::to_writer(&mut counter, value).map_err(|_| Error::Limit)?;
+    Ok(counter.bytes)
+}
+
 /// Validates complete session setup before the schema's permissive decoding.
 ///
 /// # Errors
@@ -66,14 +95,48 @@ pub fn validate_session_setup(params: &Value, existing: bool) -> Result<(), Erro
         .get("mcpServers")
         .and_then(Value::as_array)
         .ok_or(Error::Parameters)?;
-    if servers.len() > 8
-        || serde_json::to_vec(servers)
-            .map_err(|_| Error::Parameters)?
-            .len()
-            > MAX_MCP_BYTES
-    {
+    validate_servers(servers)
+}
+
+/// An admitted array of stdio MCP definitions, including private environment values.
+#[derive(Default)]
+pub struct McpServers(Vec<Value>);
+
+impl std::fmt::Debug for McpServers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServers").finish_non_exhaustive()
+    }
+}
+
+impl McpServers {
+    /// Prepares resolved definitions for a single client setup request.
+    ///
+    /// # Errors
+    /// Rejects malformed fields, duplicate names and oversized server arrays.
+    pub fn from_stdio(servers: Vec<schema::McpServerStdio>) -> Result<Self, Error> {
+        let values = servers
+            .into_iter()
+            .map(serde_json::to_value)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| Error::Parameters)?;
+        validate_servers(&values)?;
+        Ok(Self(values))
+    }
+
+    /// Moves the exact checked array into the outgoing parameters.
+    pub fn into_value(self) -> Value {
+        Value::Array(self.0)
+    }
+}
+
+fn validate_servers(servers: &[Value]) -> Result<(), Error> {
+    if servers.is_empty() {
+        return Ok(());
+    }
+    if servers.len() > 8 {
         return Err(Error::Limit);
     }
+    measure_json(servers, MAX_MCP_BYTES)?;
     let mut names = std::collections::BTreeSet::new();
     for server in servers {
         let object = server.as_object().ok_or(Error::Parameters)?;

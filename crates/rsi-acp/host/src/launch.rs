@@ -4,12 +4,12 @@ use crate::{
 };
 use rsi_acp::{Peer, ProcessTransport};
 use rsi_acp_protocol::{
-    schema,
+    McpServers,
+    schema::{EnvVariable, McpServerStdio},
     service::{Error, Result},
 };
 use rsi_process::DuplexProcessSpec;
 use rsi_sandbox::{ProcessRequest, ProcessStdio};
-use serde_json::json;
 use std::{collections::BTreeMap, path::Path};
 
 async fn environment(state: &State, launch: &Launch) -> Result<BTreeMap<String, String>> {
@@ -40,16 +40,21 @@ pub(super) async fn open(
     state: &State,
     endpoint: &EndpointConfig,
     cwd: &Path,
-) -> Result<(Peer, Vec<schema::McpServer>)> {
-    let mut mcp_servers = Vec::new();
+) -> Result<(Peer, McpServers)> {
+    let mut servers = Vec::with_capacity(endpoint.mcp_servers.len());
     for server in &endpoint.mcp_servers {
-        let values = environment(state, &server.launch).await?;
-        mcp_servers.push(json!({"name":server.name,"command":server.launch.program,"args":server.launch.arguments,"env":values.into_iter().map(|(name,value)| json!({"name":name,"value":value})).collect::<Vec<_>>()}));
+        let env = environment(state, &server.launch)
+            .await?
+            .into_iter()
+            .map(|(name, value)| EnvVariable::new(name, value))
+            .collect();
+        servers.push(
+            McpServerStdio::new(&server.name, &server.launch.program)
+                .args(server.launch.arguments.clone())
+                .env(env),
+        );
     }
-    let setup = json!({"cwd":cwd,"mcpServers":mcp_servers});
-    rsi_acp_protocol::validate_session_setup(&setup, false).map_err(|_| Error::Launch)?;
-    let mcp_servers =
-        serde_json::from_value(setup["mcpServers"].clone()).map_err(|_| Error::Launch)?;
+    let mcp_servers = McpServers::from_stdio(servers).map_err(|_| Error::Launch)?;
     let confined = state
         .sandbox
         .confine(ProcessRequest {

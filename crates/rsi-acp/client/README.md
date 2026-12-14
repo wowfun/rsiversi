@@ -8,8 +8,10 @@ process lifetime. Endpoint configuration, credentials and Process/Sandbox launch
 authority belong to the Host integration. One peer serves one external Session.
 
 The caller reserves a journal identity and connection generation before attaching
-the peer. Initialization admits only stable version one and explicit advertised
-capabilities. Reconnection is an explicit resume/load decision, never an automatic
+the peer. The client requires a native absolute directory on attachment and
+uses the journal's workspace and remote identity for session setup. It consumes
+the admitted MCP array directly. Initialization admits only stable version one
+and explicit advertised capabilities. Reconnection is an explicit resume/load decision, never an automatic
 prompt resend. Unknown send, peer loss or uncertain cancellation remains Unknown.
 
 The incoming route exists before any new/load/resume request. Every accepted

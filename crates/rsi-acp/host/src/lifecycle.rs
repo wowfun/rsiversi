@@ -110,7 +110,7 @@ async fn prepare_local(
     setup: Setup,
     client_owner: &mut Option<Client>,
     reserved: &mut Option<Snapshot>,
-) -> Result<Vec<rsi_acp_protocol::schema::McpServer>> {
+) -> Result<rsi_acp_protocol::McpServers> {
     let cwd = tokio::fs::canonicalize(&endpoint.cwd)
         .await
         .map(rsi_workspace_path::canonical_native_path)

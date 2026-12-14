@@ -31,6 +31,10 @@ identity reads its observation instead of launching another remote Session. Resu
 and full load are explicit operations over the saved endpoint and workspace. The
 incoming route is installed before setup. Private MCP launch definitions use the
 same explicit configuration and credential policy and are sent only to that peer.
+Resolve private environments and admit the complete stdio array once before
+spawning the peer. The client takes ownership of that array. Profile validation
+limits the encoded configuration to 256 KiB independently of the resolved
+[protocol limit](../protocol/README.md).
 
 Setup and cleanup tasks belong to the owner, including when an API waiter vanishes.
 Local launch preparation has a 45-second deadline. After attachment, the Client

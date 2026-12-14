@@ -251,3 +251,40 @@ fn escaped_maximum_model_identity_fits_startup_and_live_selection_bounds() {
         model
     );
 }
+
+#[test]
+fn outbound_stdio_uses_the_same_compact_bound_as_inbound_setup() {
+    use rsi_acp_protocol::{MAX_MCP_BYTES, McpServers, schema::McpServerStdio};
+    let root = std::env::current_dir().unwrap();
+    let mut server = McpServerStdio::new("local", root.join("server"));
+    server.args = vec!["\\".repeat(8192); 15];
+    server.args.push(String::new());
+    let remaining = MAX_MCP_BYTES - serde_json::to_vec(&[&server]).unwrap().len();
+    server
+        .args
+        .last_mut()
+        .unwrap()
+        .push_str(&"x".repeat(remaining));
+    let servers = McpServers::from_stdio(vec![server.clone()]).unwrap();
+    assert!(!format!("{servers:?}").contains("local"));
+    let encoded = servers.into_value();
+    assert_eq!(encoded, json!([server]));
+    assert_eq!(serde_json::to_vec(&encoded).unwrap().len(), MAX_MCP_BYTES);
+    validate_session_setup(&json!({"cwd":root, "mcpServers":encoded}), false).unwrap();
+
+    server.args.last_mut().unwrap().push('x');
+    assert!(matches!(
+        McpServers::from_stdio(vec![server.clone()]),
+        Err(Error::Limit)
+    ));
+    assert_eq!(
+        validate_session_setup(&json!({"cwd":root, "mcpServers":[server]}), false),
+        Err(Error::Limit)
+    );
+    assert_eq!(McpServers::default().into_value(), json!([]));
+    let duplicate = McpServerStdio::new("same", root.join("server"));
+    assert!(matches!(
+        McpServers::from_stdio(vec![duplicate.clone(), duplicate]),
+        Err(Error::Parameters)
+    ));
+}
