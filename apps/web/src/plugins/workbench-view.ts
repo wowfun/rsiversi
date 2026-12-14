@@ -45,6 +45,7 @@ import { createGoalBar } from "./goal-bar.ts";
 import { mountScheduleWorkspace } from "./schedule-workspace.ts";
 import { mountTasks } from "./tasks.ts";
 import { observeSession, type SessionObservations, type SessionPanelDetails } from "../models/session-observations.ts";
+import { clearReviewHighlights } from "../primitives/syntax-highlight.ts";
 import { renderReviewLines, type ReviewView } from "./review-lines.ts";
 import { mountWorkspaceFiles, syncPreviewTheme, type WorkspaceFileSelection } from "./workspace-files.ts";
 import { createFileTransferManager } from "../features/files/file-drag.ts";
@@ -2981,7 +2982,9 @@ export function mountWorkbenchApp(
       content.appendChild(empty);
     } else if (state.reviewHunks.length) {
       renderReviewLines(content, state.reviewHunks, reviewView, state.reviewFile ?? undefined);
+      return;
     }
+    clearReviewHighlights();
   }
 
   function renderReviewPane(content: HTMLElement, closeBtn: HTMLElement, state: WorkbenchModelState) {
@@ -3075,6 +3078,7 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     if (dockState.secondaryTab === "review") {
       renderReviewResult(secondary, state);
+      secondaryDispose = clearReviewHighlights;
     } else if (state.activeSessionId) {
       const close = rightAside.querySelector<HTMLButtonElement>('[data-action="close-inspector"]')!;
       const files = mountWorkspaceFiles(secondary, close, controller, observationsFor(state.activeSessionId)!, fileTransfers, localLauncher);
@@ -3098,6 +3102,7 @@ export function mountWorkbenchApp(
     readPane?.dispose();
     readPane = undefined;
     clearSecondary();
+    clearReviewHighlights();
     if (rightAside.hidden) {
       unmountRightPlugin();
       rightAside.replaceChildren();
@@ -3904,6 +3909,7 @@ export function mountWorkbenchApp(
       localLauncher.dispose();
       readPane?.dispose();
       secondaryDispose?.();
+      clearReviewHighlights();
       for (const entry of mountedBrowsers.values()) entry.handle.dispose();
       mountedBrowsers.clear();
       fileTransfers.dispose();

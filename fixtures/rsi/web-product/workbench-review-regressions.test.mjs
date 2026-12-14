@@ -2565,6 +2565,36 @@ window.__E2E__ = {
     assert.equal(await linePage.inputValue(), "1");
     assert.equal(await unified.evaluate(button => button === document.activeElement), true);
 
+    const longReview = await page.evaluate(() => {
+      const supported = !!CSS.highlights && typeof Highlight === "function";
+      if (supported) CSS.highlights.set("other-panel", new Highlight());
+      const sentence = "return 42;";
+      const long = "0+".repeat(125100);
+      window.__E2E__.controller.store.setState(state => ({
+        ...state, reviewFile:"mixed.ts", reviewHunks:[{
+          header:"@@ -0,0 +1,2 @@", oldStart:0, oldLines:0, newStart:1, newLines:2, truncation:"none",
+          lines:[sentence, long].map((text, i) => ({kind:"add", text, oldLine:null, newLine:i+1, truncated:false})),
+        }],
+      }));
+      return {supported, length:long.length};
+    });
+    await diffRow.filter({hasText:"return 42;"}).waitFor();
+    assert.equal(await diffRow.evaluateAll(rows => rows.at(-1).textContent.split("\n").at(-1).length), longReview.length + 1);
+    if (longReview.supported) {
+      assert.deepEqual(await page.evaluate(() => [...CSS.highlights.get("rsi-tok-num")].map(range =>
+        range.startContainer.data.slice(range.startOffset, range.endOffset))), ["42"]);
+    }
+    await page.locator('#rsi-inspector [data-action="close-inspector"]').click();
+    await page.locator("#rsi-inspector").waitFor({state:"hidden"});
+    if (longReview.supported) {
+      assert.deepEqual(await page.evaluate(() => {
+        const keys = [...CSS.highlights.keys()].filter(key => key.startsWith("rsi-tok-") || key === "other-panel");
+        CSS.highlights.delete("other-panel");
+        return keys;
+      }), ["other-panel"]);
+    }
+    await page.locator('[data-action="open-inspector"]').click();
+    await diffRow.filter({hasText:"return 42;"}).waitFor();
     const expectedRemoteKey = createHash('sha256').update('ssh\0build\0/repo/a').digest('hex');
     await page.evaluate(() => { void window.__E2E__.controller.selectSession('remote-review'); });
     await page.waitForFunction(() => typeof window.__E2E__.releaseReviewHistory === 'function');

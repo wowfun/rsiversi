@@ -186,57 +186,28 @@ export interface HighlightTarget {
   readonly offset: number;
 }
 
-/**
- * Registers syntax token ranges via the CSS Custom Highlight API (`::highlight(rsi-tok-*)`).
- * Adds zero DOM elements while coloring arbitrary text nodes in Chromium / WebKitGTK / Firefox.
- */
-export function applyCssHighlights(
-  targets: readonly HighlightTarget[],
-  lang: string,
-): void {
-  const cssObj = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS;
-  const HighlightCtor = (globalThis as { Highlight?: new (...ranges: AbstractRange[]) => unknown }).Highlight;
-  const StaticRangeCtor = (
-    globalThis as {
-      StaticRange?: new (init: {
-        startContainer: Node;
-        startOffset: number;
-        endContainer: Node;
-        endOffset: number;
-      }) => AbstractRange;
-    }
-  ).StaticRange;
-  if (!cssObj?.highlights || typeof HighlightCtor !== "function" || typeof StaticRangeCtor !== "function") {
-    return;
-  }
-  const buckets = new Map<TokenKind, AbstractRange[]>();
-  for (const kind of HIGHLIGHT_NAMES) buckets.set(kind, []);
-  if (lang !== "text") {
-    for (const target of targets) {
-      const tokens = tokenizeLine(target.text, lang);
-      const maxLen = target.textNode.data.length;
-      for (const tok of tokens) {
-        const startOffset = target.offset + tok.start;
-        const endOffset = target.offset + tok.end;
-        if (startOffset < 0 || endOffset > maxLen || startOffset >= endOffset) continue;
-        buckets.get(tok.kind)!.push(
-          new StaticRangeCtor({
-            startContainer: target.textNode,
-            startOffset,
-            endContainer: target.textNode,
-            endOffset,
-          }),
-        );
-      }
+export function clearReviewHighlights(): void {
+  if (!CSS.highlights?.size) return;
+  for (const kind of HIGHLIGHT_NAMES) CSS.highlights.delete("rsi-tok-" + kind);
+}
+
+export function applyCssHighlights(targets: readonly HighlightTarget[], lang: string): void {
+  if (!CSS.highlights || typeof Highlight !== "function" || typeof StaticRange !== "function") return;
+  const colors = new Map<TokenKind, Highlight>();
+  for (const { textNode, text, offset } of targets) {
+    if (text.length > 1000) continue;
+    for (const token of tokenizeLine(text, lang)) {
+      let color = colors.get(token.kind);
+      if (!color) colors.set(token.kind, color = new Highlight());
+      color.add(new StaticRange({
+        startContainer: textNode, startOffset: offset + token.start,
+        endContainer: textNode, endOffset: offset + token.end,
+      }));
     }
   }
   for (const kind of HIGHLIGHT_NAMES) {
-    const key = `rsi-tok-${kind}`;
-    const ranges = buckets.get(kind)!;
-    if (ranges.length > 0) {
-      cssObj.highlights.set(key, new HighlightCtor(...ranges));
-    } else {
-      cssObj.highlights.delete(key);
-    }
+    const color = colors.get(kind);
+    if (color) CSS.highlights.set("rsi-tok-" + kind, color);
+    else CSS.highlights.delete("rsi-tok-" + kind);
   }
 }

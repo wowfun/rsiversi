@@ -288,7 +288,11 @@ the inspector moves focus inside it. Closing it returns focus to the
 opener or to More when opened from the menu. Reselecting the active
 inspector tab keeps its contents and selection. The workbench remembers
 the Review layout for its lifetime and the visible diff page only until
-the loaded hunks change. Split aligns each run of deletions with the
+the loaded hunks change. Review keeps source text selectable and line numbers visible
+even when highlighting is unavailable. Lines longer than 1,000 UTF-16 code
+units display as plain text. Syntax highlights belong to the mounted review
+and leave the document registry when the user closes or replaces it.
+Split aligns each run of deletions with the
 following additions before paging, including replacements longer than
 a page. A context line occupies both columns and unpaired changes leave
 the opposite cell empty. Switching layout keeps the current page,
