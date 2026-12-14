@@ -312,6 +312,12 @@ const mockMux = {
   async call(path, req, signal) {
     if (path.includes("/files/complete-reference/")) {
       if (req.input.query === "pending") await new Promise(resolve => { window.__E2E__.finishFileLookup = resolve; });
+      if (req.input.query === "my docs/") return {body:{items:[
+        {display_path:"my docs/a.md",path:"6d7920646f63732f612e6d64",kind:"file"},
+      ], incomplete:false}};
+      if (req.input.query === "my") return {body:{items:[
+        {display_path:"my docs",path:"6d7920646f6373",kind:"directory"},
+      ], incomplete:false}};
       if (req.input.query === "notes") return {body:{items:[
         {display_path:"docs/notes.txt", path:"646f63732f6e6f7465732e747874", kind:"file"},
         {display_path:"docs", path:"646f6373", kind:"directory"},
@@ -1528,6 +1534,15 @@ window.__E2E__ = {
     assert.deepEqual(writes,{writes:4,local:null,pixels:['14px','20px','15px','15px','15px','19px'],theme:'dark'});
 
     const prompt = page.locator('.rsi-composer-input');
+    await prompt.fill('Review @my');
+    await page.getByRole('option', {name:'@my docs/',selected:true}).waitFor();
+    await prompt.press('Tab');
+    await page.getByRole('option', {name:'@my docs/a.md',selected:true}).waitFor();
+    assert.equal(await prompt.inputValue(), 'Review @"my docs/');
+    assert(await prompt.evaluate(el => document.activeElement === el));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'quoted-path-'+locale+'.png')});
+    await prompt.press('Enter');
+    assert.equal(await prompt.inputValue(), 'Review @"my docs/a.md" ');
     await prompt.fill('Review @cost');
     await page.getByText('@cost-$&.txt', {exact:true}).click();
     assert.equal(await prompt.inputValue(), 'Review @cost-$&.txt ');

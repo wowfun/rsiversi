@@ -614,17 +614,7 @@ export function mountWorkbenchApp(
     input: promptInput,
     list: autocompleteBox,
     lookupFiles: (query, signal) => controller.completeFileReferenceItems(query, signal),
-    lookupSessions: query => {
-      const snap = controller.store.getSnapshot();
-      const needle = query.trim().toLowerCase();
-      return snap.sessions.filter(item => {
-        if (item.sessionId === snap.activeSessionId || item.archived || item.blank || item.draftKind) {
-          return false;
-        }
-        if (!needle) return true;
-        return Boolean(item.title && item.title.toLowerCase().includes(needle));
-      });
-    },
+    getSessionDirectory: () => controller.store.getSnapshot(),
     lookupCommands: signal => controller.listSessionCommands(controller.store.getSnapshot().activeSessionId, signal),
     lookupSkills: signal => controller.listSessionSkills(controller.store.getSnapshot().activeSessionId, signal),
     getStagedReferences: () => controller.store.getSnapshot().draft.references.getSnapshot(),

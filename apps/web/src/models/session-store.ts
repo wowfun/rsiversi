@@ -2889,26 +2889,12 @@ export class WorkbenchController {
     };
   }
 
-  async completeFileReference(query: string, signal?: AbortSignal): Promise<string[]> {
-    const items = await this.completeFileReferenceItems(query, signal);
-    return items.map(item => item.displayPath);
-  }
-
-  async completeFileReferenceItems(
-    query: string,
-    signal?: AbortSignal,
-  ): Promise<Array<{ path: string; displayPath: string; kind: "file" | "directory" }>> {
+  async completeFileReferenceItems(query: string, signal?: AbortSignal) {
     const { activeSessionId, draft } = this.store.getSnapshot();
     if (!activeSessionId) return [];
-    const target = activeSessionId;
     try {
-      const { body } = await completeWorkspacePaths(this.mux, target, query, signal);
-      if (this.store.getSnapshot().draft !== draft) return [];
-      return body.items.map(item => ({
-        path: item.path,
-        displayPath: item.display_path,
-        kind: item.kind,
-      }));
+      const { body } = await completeWorkspacePaths(this.mux, activeSessionId, query, signal);
+      return this.store.getSnapshot().draft === draft ? body.items : [];
     } catch {
       return [];
     }

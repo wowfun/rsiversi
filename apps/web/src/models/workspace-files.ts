@@ -19,10 +19,16 @@ function validEntryKind({kind, version}: Pick<WorkspaceFileMutationReceipt, "kin
   return kind === "file" ? typeof version === "string" : kind === "directory" && version === null;
 }
 
+export interface WorkspacePathCandidate {
+  path: string;
+  display_path: string;
+  kind: "file" | "directory";
+}
+
 export function completeWorkspacePaths(
   mux: MuxClient, target: string, query: string, signal?: AbortSignal,
 ) {
-  return mux.call<{body: {items: {path: string; display_path: string; kind: "file" | "directory"}[]; incomplete: boolean}}>(
+  return mux.call<{body: {items: WorkspacePathCandidate[]; incomplete: boolean}}>(
     `/api/v2/${FILES_API}/files/complete-reference/1/read`, {target, input:{query}}, signal);
 }
 

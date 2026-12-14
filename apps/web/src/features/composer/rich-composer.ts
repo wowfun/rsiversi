@@ -5,8 +5,9 @@ import type {
   FrozenReferenceWire,
   SessionCommandDescriptor,
   SessionSkillDescriptor,
-  SessionSummaryItem,
+  WorkbenchModelState,
 } from "../../models/session-store.ts";
+import type { WorkspacePathCandidate } from "../../models/workspace-files.ts";
 
 export type TriggerKind = "/" | "@" | "$";
 
@@ -17,12 +18,6 @@ export interface DetectedTrigger {
   start: number;
   end: number;
   leading: boolean;
-}
-
-export interface FileReferenceCandidate {
-  path: string;
-  displayPath: string;
-  kind: "file" | "directory";
 }
 
 export interface CommandClaim {
@@ -48,9 +43,7 @@ export type TriggerOption =
     }
   | {
       kind: "file" | "dir";
-      path: string;
       displayPath: string;
-      drill: boolean;
     }
   | {
       kind: "session";
@@ -60,10 +53,8 @@ export type TriggerOption =
     }
   | {
       kind: "skill";
-      id: string;
       name: string;
       description: string;
-      modelReadable: boolean;
     };
 
 /**
@@ -91,7 +82,7 @@ export function detectComposerTrigger(
       quoted: true,
       start,
       end: caret + afterQuote.length,
-      leading: text.slice(0, start).trim().length === 0,
+      leading: text.search(/\S/) === start,
     };
   }
 
@@ -101,13 +92,8 @@ export function detectComposerTrigger(
   const trigger = match[1] as TriggerKind;
   const query = match[2] ?? "";
   const start = caret - query.length - 1;
-  const prevChar = start > 0 ? before[start - 1]! : "";
 
-  if (trigger === "/") {
-    if (options.hasCommandClaim) return null;
-    if (prevChar === "/" || prevChar === ":") return null;
-    if (query.startsWith("/")) return null;
-  }
+  if (trigger === "/" && (options.hasCommandClaim || query.startsWith("/"))) return null;
 
   const tail = /^\S*/.exec(after)?.[0] ?? "";
   return {
@@ -116,7 +102,7 @@ export function detectComposerTrigger(
     quoted: false,
     start,
     end: caret + tail.length,
-    leading: text.slice(0, start).trim().length === 0,
+    leading: text.search(/\S/) === start,
   };
 }
 
@@ -183,8 +169,8 @@ export interface RichComposerOptions {
   doc: Document;
   input: HTMLTextAreaElement;
   list: HTMLElement;
-  lookupFiles: (query: string, signal: AbortSignal) => Promise<FileReferenceCandidate[]>;
-  lookupSessions: (query: string) => SessionSummaryItem[];
+  lookupFiles: (query: string, signal: AbortSignal) => Promise<WorkspacePathCandidate[]>;
+  getSessionDirectory: () => Pick<WorkbenchModelState, "sessions" | "activeSessionId">;
   lookupCommands: (signal: AbortSignal) => Promise<{ revision: CommandRevisionWire | null; commands: SessionCommandDescriptor[] }>;
   lookupSkills: (signal: AbortSignal) => Promise<SessionSkillDescriptor[]>;
   getStagedReferences: () => readonly FrozenReferenceWire[];
@@ -212,11 +198,10 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   let caretAtOpen = -1;
   let selectedIndex = 0;
   let activeTrigger: DetectedTrigger | null = null;
-  let activeOptions: TriggerOption[] = [];
-  let optionButtons: HTMLButtonElement[] = [];
+  const activeOptions: TriggerOption[] = [];
+  const optionButtons: HTMLButtonElement[] = [];
   let commandClaim: CommandClaim | null = null;
-  let dismissedHit: { trigger: TriggerKind; query: string; start: number } | null = null;
-  let knownDirs = new Set<string>();
+  let dismissedHit: DetectedTrigger | null = null;
 
   function refreshLabels(): void {
     list.setAttribute("aria-label", t(activeTrigger && activeTrigger.trigger !== "@" ? "composer.triggerSuggestions" : "composer.fileSuggestions"));
@@ -228,8 +213,8 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     pending = undefined;
     caretAtOpen = -1;
     activeTrigger = null;
-    activeOptions = [];
-    optionButtons = [];
+    activeOptions.length = 0;
+    optionButtons.length = 0;
     if (!list.hidden) {
       list.hidden = true;
       list.replaceChildren();
@@ -238,20 +223,18 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   function highlight(index: number): void {
-    if (!optionButtons.length) return;
-    optionButtons[selectedIndex]?.setAttribute("aria-selected", "false");
-    selectedIndex = Math.max(0, Math.min(optionButtons.length - 1, index));
+    if (index !== selectedIndex) optionButtons[selectedIndex]!.setAttribute("aria-selected", "false");
+    selectedIndex = index;
     const btn = optionButtons[selectedIndex]!;
     btn.setAttribute("aria-selected", "true");
     input.setAttribute("aria-activedescendant", btn.id);
-    if (typeof btn.scrollIntoView === "function") {
-      btn.scrollIntoView({ block: "nearest" });
-    }
+    btn.scrollIntoView({ block: "nearest" });
   }
 
-  function formatMention(path: string, isDir: boolean): string {
+  function formatMention(path: string, isDir: boolean, quoted = false, drill = false): string {
     const value = isDir && !path.endsWith("/") ? `${path}/` : path;
-    return /\s/.test(value) ? `@"${value}"` : `@${value}`;
+    if (!quoted && !/\s/.test(value)) return "@" + value;
+    return '@"' + value + (drill ? "" : '"');
   }
 
   function removeTokenFromInput(tokenLiteral: string): void {
@@ -332,11 +315,10 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
 
     for (const filePath of inline.files) {
-      const isKnownDir = knownDirs.has(filePath);
-      const literal = formatMention(filePath, isKnownDir);
+      const literal = formatMention(filePath, false);
       const pill = doc.createElement("span");
-      pill.className = isKnownDir ? "rsi-token-pill rsi-token-dir" : "rsi-token-pill rsi-token-file";
-      pill.dataset.referencePill = isKnownDir ? "dir" : "file";
+      pill.className = "rsi-token-pill rsi-token-file";
+      pill.dataset.referencePill = "file";
       const text = doc.createElement("span");
       text.textContent = `@${filePath}`;
       const remove = doc.createElement("button");
@@ -370,16 +352,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
   }
 
   function replaceRange(replacement: string, trigger: DetectedTrigger): void {
-    const start = trigger.start;
-    const end = trigger.end;
-    if (typeof input.setRangeText === "function") {
-      input.setRangeText(replacement, start, end, "end");
-    } else {
-      input.value = input.value.slice(0, start) + replacement + input.value.slice(end);
-      const pos = start + replacement.length;
-      input.selectionStart = pos;
-      input.selectionEnd = pos;
-    }
+    input.setRangeText(replacement, trigger.start, trigger.end, "end");
   }
 
   function pickOption(option: TriggerOption, mode: "pick" | "drill"): void {
@@ -387,25 +360,18 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     if (!trigger) return;
     dismissedHit = null;
 
-    if (option.kind === "dir" && mode === "drill") {
-      const drilled = formatMention(option.displayPath, true);
-      replaceRange(drilled, trigger);
-      options.onEdited();
-      syncTokens();
-      input.focus();
-      void refresh();
-      return;
-    }
-
     if (option.kind === "file" || option.kind === "dir") {
-      const isDir = option.kind === "dir";
-      if (isDir) knownDirs.add(option.displayPath);
-      const trailing = trigger.end === input.value.length ? " " : "";
-      replaceRange(formatMention(option.displayPath, isDir) + trailing, trigger);
-      close();
+      const drilling = mode === "drill";
+      const text = formatMention(option.displayPath, option.kind === "dir", trigger.quoted, drilling);
+      const trailing = !drilling && trigger.end === input.value.length ? " " : "";
+      replaceRange(text + trailing, trigger);
       options.onEdited();
-      syncTokens();
       input.focus();
+      if (drilling) void refresh();
+      else {
+        close();
+        syncTokens();
+      }
       return;
     }
 
@@ -519,7 +485,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
 
     if (option.kind === "file" || option.kind === "dir") {
       main.textContent = `@${option.displayPath}${option.kind === "dir" && !option.displayPath.endsWith("/") ? "/" : ""}`;
-      if (option.drill) {
+      if (option.kind === "dir") {
         btn.title = t("composer.drillHint");
       }
     } else if (option.kind === "session") {
@@ -545,7 +511,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     close();
     syncTokens();
     if (input.selectionStart !== input.selectionEnd) return;
-    const pos = input.selectionStart ?? input.value.length;
+    const pos = input.selectionStart;
     const detected = detectComposerTrigger(input.value, pos, {
       hasCommandClaim: commandClaim !== null,
     });
@@ -558,6 +524,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       && dismissedHit.trigger === detected.trigger
       && dismissedHit.query === detected.query
       && dismissedHit.start === detected.start
+      && dismissedHit.quoted === detected.quoted
     ) {
       return;
     }
@@ -566,83 +533,43 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     const request = new AbortController();
     pending = request;
     caretAtOpen = pos;
-    const lowerQuery = detected.query.toLowerCase();
-
-    const collected: TriggerOption[] = [];
+    activeTrigger = detected;
+    let fileCount = 0;
     if (detected.trigger === "@") {
       const files = await options.lookupFiles(detected.query, request.signal);
       if (request.signal.aborted) return;
       for (const item of files) {
-        collected.push({
-          kind: item.kind === "directory" ? "dir" : "file",
-          path: item.path,
-          displayPath: item.displayPath || item.path,
-          drill: item.kind === "directory",
-        });
+        activeOptions.push({kind: item.kind === "directory" ? "dir" : "file", displayPath: item.display_path});
       }
+      fileCount = activeOptions.length;
       if (!detected.quoted) {
-        const sessions = options.lookupSessions(detected.query).slice(0, 6);
-        for (const sess of sessions) {
-          collected.push({
-            kind: "session",
-            sessionId: sess.sessionId,
-            title: sess.title ?? sess.sessionId,
-            cwd: sess.cwd,
-          });
+        const lowerQuery = detected.query.toLowerCase();
+        const { sessions, activeSessionId } = options.getSessionDirectory();
+        for (const item of sessions) {
+          if (item.sessionId === activeSessionId || item.archived || item.blank || item.draftKind) continue;
+          if (lowerQuery && !item.title?.toLowerCase().includes(lowerQuery)) continue;
+          activeOptions.push({kind: "session", sessionId: item.sessionId, title: item.title ?? item.sessionId, cwd: item.cwd});
+          if (activeOptions.length === fileCount + 6) break;
         }
       }
     } else if (detected.trigger === "/") {
-      const builtins: TriggerOption[] = [
-        {
-          kind: "command",
-          id: "builtin-model",
-          name: "model",
-          description: t("composer.command.model"),
-          inputKind: "none",
-          inputHint: "",
-          acceptsAttachments: false,
-          builtin: "model",
-          revision: null,
-        },
-        {
-          kind: "command",
-          id: "builtin-compact",
-          name: "compact",
-          description: t("composer.command.compact"),
-          inputKind: "none",
-          inputHint: "",
-          acceptsAttachments: false,
-          builtin: "compact",
-          revision: null,
-        },
-        {
-          kind: "command",
-          id: "builtin-clear",
-          name: "clear",
-          description: t("composer.command.clear"),
-          inputKind: "none",
-          inputHint: "",
-          acceptsAttachments: false,
-          builtin: "clear",
-          revision: null,
-        },
-      ];
       const hostResult = await options.lookupCommands(request.signal);
       if (request.signal.aborted) return;
+      const lowerQuery = detected.query.toLowerCase();
       const seen = new Set<string>();
       for (const cmd of hostResult.commands) {
         const permission = cmd.id === "rsi.permission.select";
         if (permission && !options.canSelectPermission()) continue;
         if (cmd.inputKind === "text" && !detected.leading) continue;
-        if (lowerQuery && !cmd.name.toLowerCase().includes(lowerQuery) && !cmd.description.toLowerCase().includes(lowerQuery)) {
-          continue;
-        }
-        seen.add(cmd.name.toLowerCase());
-        collected.push({
+        const name = cmd.name.toLowerCase();
+        const description = permission ? t("composer.command.permission") : cmd.description;
+        if (lowerQuery && !name.includes(lowerQuery) && !description.toLowerCase().includes(lowerQuery)) continue;
+        seen.add(name);
+        activeOptions.push({
           kind: "command",
           id: cmd.id,
           name: cmd.name,
-          description: permission ? t("composer.command.permission") : cmd.description,
+          description,
           builtin: permission ? "permission" : undefined,
           inputKind: cmd.inputKind,
           inputHint: cmd.inputHint,
@@ -650,61 +577,50 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
           revision: hostResult.revision,
         });
       }
-      for (const b of builtins) {
-        if (b.kind !== "command" || seen.has(b.name)) continue;
-        if (lowerQuery && !b.name.includes(lowerQuery) && !b.description.toLowerCase().includes(lowerQuery)) continue;
-        collected.push(b);
+      for (const name of ["model", "compact", "clear"] as const) {
+        if (seen.has(name)) continue;
+        const description = t("composer.command." + name);
+        if (lowerQuery && !name.includes(lowerQuery) && !description.toLowerCase().includes(lowerQuery)) continue;
+        activeOptions.push({
+          kind: "command", name, description, builtin: name, id: "builtin-" + name,
+          inputKind: "none", inputHint: "", acceptsAttachments: false, revision: null,
+        });
       }
-    } else if (detected.trigger === "$") {
+    } else {
       const skills = await options.lookupSkills(request.signal);
       if (request.signal.aborted) return;
+      const lowerQuery = detected.query.toLowerCase();
       for (const sk of skills) {
         if (lowerQuery && !sk.name.toLowerCase().includes(lowerQuery) && !sk.description.toLowerCase().includes(lowerQuery)) {
           continue;
         }
-        collected.push({
+        activeOptions.push({
           kind: "skill",
-          id: sk.id,
           name: sk.name,
           description: sk.description,
-          modelReadable: sk.modelReadable,
         });
       }
     }
 
     pending = undefined;
-    if (!collected.length) {
+    if (!activeOptions.length) {
       close();
       return;
     }
 
-    activeTrigger = detected;
-    activeOptions = collected;
-    optionButtons = [];
     selectedIndex = 0;
-    list.replaceChildren();
-    list.setAttribute("aria-label", t(detected.trigger === "@" ? "composer.fileSuggestions" : "composer.triggerSuggestions"));
-
+    const sessions = detected.trigger === "@" && activeOptions.length > fileCount;
+    list.setAttribute("aria-label", t(detected.trigger === "@" && !sessions ? "composer.fileSuggestions" : "composer.triggerSuggestions"));
     if (detected.trigger === "@") {
       renderBreadcrumb(detected.query);
-      const fileItems = collected.filter(item => item.kind === "file" || item.kind === "dir");
-      const sessionItems = collected.filter(item => item.kind === "session");
-      let idx = 0;
-      if (fileItems.length && sessionItems.length) {
-        appendSectionHeader(t("composer.section.files"));
-      }
-      for (const item of fileItems) appendOptionButton(item, idx++);
-      if (sessionItems.length) {
-        appendSectionHeader(t("composer.section.sessions"));
-        for (const item of sessionItems) appendOptionButton(item, idx++);
-      }
-    } else if (detected.trigger === "/") {
-      appendSectionHeader(t("composer.section.commands"));
-      collected.forEach((item, idx) => appendOptionButton(item, idx));
+      if (fileCount && sessions) appendSectionHeader(t("composer.section.files"));
     } else {
-      appendSectionHeader(t("composer.section.skills"));
-      collected.forEach((item, idx) => appendOptionButton(item, idx));
+      appendSectionHeader(t(detected.trigger === "/" ? "composer.section.commands" : "composer.section.skills"));
     }
+    activeOptions.forEach((item, index) => {
+      if (sessions && index === fileCount) appendSectionHeader(t("composer.section.sessions"));
+      appendOptionButton(item, index);
+    });
 
     list.hidden = false;
     highlight(0);
@@ -731,13 +647,7 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     }
 
     if (event.key === "Escape" && (pending || !list.hidden)) {
-      if (activeTrigger) {
-        dismissedHit = {
-          trigger: activeTrigger.trigger,
-          query: activeTrigger.query,
-          start: activeTrigger.start,
-        };
-      }
+      dismissedHit = activeTrigger;
       close();
       event.preventDefault();
       return true;
@@ -746,17 +656,10 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     if (list.hidden || event.shiftKey || !optionButtons.length) return false;
 
     switch (event.key) {
-      case "Tab": {
-        const option = activeOptions[selectedIndex];
-        if (!option) return false;
-        pickOption(option, option.kind === "dir" && option.drill ? "drill" : "pick");
-        event.preventDefault();
-        return true;
-      }
+      case "Tab":
       case "Enter": {
-        const option = activeOptions[selectedIndex];
-        if (!option) return false;
-        pickOption(option, "pick");
+        const option = activeOptions[selectedIndex]!;
+        pickOption(option, event.key === "Tab" && option.kind === "dir" ? "drill" : "pick");
         event.preventDefault();
         return true;
       }

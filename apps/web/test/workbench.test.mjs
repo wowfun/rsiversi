@@ -1597,7 +1597,7 @@ test("late submissions and completions belong to the conversation that requested
   const file = {id: "file-a", name: "notes.txt", bytes: 5};
   origin.media.setState({files: [file], uploading: 0});
   const pending = controller.submitPrompt("Only for A");
-  const suggestions = controller.completeFileReference("private-a");
+  const suggestions = controller.completeFileReferenceItems("private-a");
   await controller.selectSession("b");
   const other = controller.store.getSnapshot().draft;
   other.text = "Only for B";

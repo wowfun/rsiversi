@@ -1480,6 +1480,100 @@ test("3,000-session sidebar: deterministic ordering, virtualized <= 48 DOM rows,
 // 5. Rich Composer, QuotePreview, ModelSelection, PermissionPresets
 // =========================================================================
 
+test("composer completes quoted directories, preserving the open quote only while drilling", async () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const queries = [];
+  const composer = createRichComposer({
+    doc, input, list,
+    lookupFiles: async query => {
+      queries.push(query);
+      return query === "my docs/"
+        ? [{ kind: "file", display_path: "my docs/read me.md" }]
+        : [{ kind: "directory", display_path: "my docs" }];
+    },
+    getSessionDirectory: () => assert.fail("quoted paths do not search sessions"),
+    getStagedReferences: () => [],
+    onEdited() {},
+  });
+  const key = key => composer.keyDown({ key, target: input, preventDefault() {} });
+  for (const drill of [false, true]) {
+    input.value = 'Read @"my';
+    input.selectionStart = input.selectionEnd = 9;
+    await composer.refresh();
+    if (drill) {
+      key("Tab");
+      assert.equal(input.value, 'Read @"my docs/');
+      await Promise.resolve();
+      assert.equal(queries.at(-1), "my docs/");
+      assert.ok(list.querySelector(".rsi-trigger-breadcrumb"));
+    }
+    key("Enter");
+    assert.equal(input.value, drill ? 'Read @"my docs/read me.md" ' : 'Read @"my docs/" ');
+  }
+  composer.dispose();
+});
+
+test("Escape aborts a pending path lookup and dismisses that hit until the user edits it", async () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  list.hidden = true;
+  const deferred = Promise.withResolvers();
+  const requests = [];
+  const composer = createRichComposer({
+    doc, input, list,
+    lookupFiles: (query, signal) => {
+      requests.push(signal);
+      return deferred.promise;
+    },
+    getSessionDirectory: () => ({ sessions: [], activeSessionId: "s" }),
+    getStagedReferences: () => [],
+  });
+  input.value = "@a";
+  input.selectionStart = input.selectionEnd = 2;
+  const first = composer.refresh();
+  assert(composer.keyDown({ key: "Escape", target: input, preventDefault() {} }));
+  assert(requests[0].aborted);
+  deferred.resolve([{ kind: "file", display_path: "ab.txt" }]);
+  await first;
+  await composer.refresh();
+  assert.equal(requests.length, 1);
+  assert(list.hidden);
+  input.value = "@ab";
+  input.selectionStart = input.selectionEnd = 3;
+  await composer.refresh();
+  assert.equal(requests.length, 2);
+  assert(!list.hidden);
+  composer.dispose();
+});
+
+test("session suggestions stop after the first six eligible matches, following files", async () => {
+  const { doc } = createFakeDoc();
+  const input = doc.createElement("textarea");
+  const list = doc.createElement("div");
+  const sessions = [
+    { sessionId: "active" }, { archived: true }, { blank: true }, { draftKind: "shared" },
+    { title: "other" }, ...Array.from({ length: 6 }, (_, i) => ({ title: "Item " + i })),
+  ].map((item, i) => ({ sessionId: "s" + i, title: "Item", cwd: "/w", ...item }));
+  sessions.push({ get title() { assert.fail("scanned beyond the last visible match"); } });
+  const composer = createRichComposer({
+    doc, input, list,
+    lookupFiles: async () => [{ kind: "file", display_path: "items.md" }],
+    getSessionDirectory: () => ({ sessions, activeSessionId: "active" }),
+    getStagedReferences: () => [],
+  });
+  input.value = "@ite";
+  input.selectionStart = input.selectionEnd = input.value.length;
+  await composer.refresh();
+  const rows = list.querySelectorAll('[role="option"]');
+  assert.deepEqual(Array.from(rows, row => row.dataset.triggerKind), ["file", ...Array(6).fill("session")]);
+  assert.deepEqual(Array.from(rows, row => row.firstChild.textContent), ["@items.md",
+    "@Item 0", "@Item 1", "@Item 2", "@Item 3", "@Item 4", "@Item 5"]);
+  composer.dispose();
+});
+
 test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $skill, and IME guard", async () => {
   setLocale("en");
   assert.equal(detectComposerTrigger("https://example.com/a", 21), null);
@@ -1503,12 +1597,12 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
     list,
     lookupFiles: async q =>
       q === "src/"
-        ? [{ path: "src/index.ts", displayPath: "src/index.ts", kind: "file" }]
-        : [{ path: "src", displayPath: "src", kind: "directory" }],
-    lookupSessions: q =>
-      q.includes("design")
-        ? [{ sessionId: "sess_design", title: "Design Review", cwd: "/w", attention: false }]
-        : [],
+        ? [{ path: "src/index.ts", display_path: "src/index.ts", kind: "file" }]
+        : [{ path: "src", display_path: "src", kind: "directory" }],
+    getSessionDirectory: () => ({
+      sessions: [{ sessionId: "sess_design", title: "Design Review", cwd: "/w", attention: false }],
+      activeSessionId: "here",
+    }),
     lookupCommands: async () => ({
       revision: { kind: "durable", control_seq: 3 },
       commands: [{ id: "cmd_1", name: "review", description: "Run review", draftSafe: true, inputKind: "text", inputHint: "scope", acceptsAttachments: false }],

@@ -677,11 +677,14 @@ for that message and session confirms acceptance. The selected conversation
 recovers its transcript from the latest history page.
 An unconfirmed message keeps its ID for an explicit retry.
 
-An attached composer completes a workspace file or directory after `@` at
-the caret. Arrow keys select a suggestion while the editor keeps focus.
-Tab or a click inserts the displayed path literally and preserves the rest
-of the draft. Escape dismisses the suggestions. IME composition keeps its
-own editing keys.
+After `@`, workspace paths appear before the first six matching saved
+conversations in the loaded directory. The active, archived, blank and draft
+conversations are excluded. An opening quote restricts completion to paths.
+Arrow keys select a suggestion while the editor keeps focus. Tab enters a
+directory, leaving an open quote for the next segment when needed. Enter
+or a click inserts the displayed path and closes the quote. A file also
+accepts Tab. The rest of the draft stays intact. Escape dismisses even a
+pending lookup. IME composition keeps its own editing keys.
 
 With an empty composer, Up recalls the most recent human prompt in the
 loaded conversation. At the end of a recalled prompt, Up moves older and
