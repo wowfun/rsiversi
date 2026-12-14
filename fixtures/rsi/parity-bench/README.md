@@ -296,7 +296,11 @@ Failure to finish either workflow fails `--all` independently.
 Use `--browser-operations` with the same release inputs to count browser
 API calls between milestones. The first interval begins at initialization
 of the authenticated workbench. After settlement, keep the driver's
-durability acknowledgement in its own interval. Open General settings,
+durability acknowledgement in its own interval. Then request the same
+workspace file with one `present` call. Require one matching card and the
+post-tool reply, including after restart. Record this turn in its own
+interval and check for exactly one tool request and one result without a
+repeated model call on reopen. Open General settings,
 select Dark from a light appearance and wait for a second authenticated
 tab to follow the selection. Count that tab’s startup and its change
 separately. Only then stop and restart both browser and product. Verify

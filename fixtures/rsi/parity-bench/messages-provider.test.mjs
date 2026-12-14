@@ -6,7 +6,8 @@ import { messagesProvider } from './messages-provider.mjs';
 test('a visual turn completes only after its offered tool returns successfully', async t => {
   const seed = 'send the notes';
   const tool = {name:'present', input:{files:[{path:'notes.txt'}]}};
-  const provider = await messagesProvider(undefined, {seed, tool});
+  const held = 'wait before presenting';
+  const provider = await messagesProvider(held, {seed, tool});
   t.after(() => provider.close());
   const send = (content, tools = []) => fetch(provider.origin + '/v1/messages', {
     method:'POST', body:JSON.stringify({messages:[{role:'user', content}], tools}),
@@ -19,6 +20,11 @@ test('a visual turn completes only after its offered tool returns successfully',
     assert.equal(data.at(-2).usage.output_tokens, fixtureUsage.completion_tokens);
     return data;
   };
+  const response = await send(held);
+  provider.release();
+  const ordinary = await events(response);
+  assert.equal(ordinary[1].content_block.type, 'text');
+  assert.equal(ordinary.at(-2).delta.stop_reason, 'end_turn');
   assert.equal((await send(seed)).status, 400);
   const first = await events(await send(seed, [{name:tool.name}]));
   const call = first[1].content_block;
@@ -34,5 +40,5 @@ test('a visual turn completes only after its offered tool returns successfully',
   const last = await events(await send([result]));
   assert.equal(last[2].delta.text, reviewedToolReply);
   assert.equal(last.at(-2).delta.stop_reason, 'end_turn');
-  assert.deepEqual(provider.requests, [seed, 'auxiliary', 'auxiliary', 'tool-result']);
+  assert.deepEqual(provider.requests, [held, seed, 'auxiliary', 'auxiliary', 'tool-result']);
 });

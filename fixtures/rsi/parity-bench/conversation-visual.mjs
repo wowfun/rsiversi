@@ -6,7 +6,7 @@ import {startService, reviewedToolReply, waitUntil} from '../web-product/service
 import {chooseConversationAction, registerWorkspace, waitForWorkbench} from '../web-product/workbench-browser.mjs';
 import {configureReferenceWorkspace, launchShell} from './shell-process.mjs';
 import {fillReferenceSeed, navigateShell} from './idle-workbench.mjs';
-import {messagesProvider} from './messages-provider.mjs';
+import {messagesProvider, presentFile} from './messages-provider.mjs';
 
 const {seed, answer, file, contents} = JSON.parse(await readFile(new URL('../active-workspace.json', import.meta.url)));
 
@@ -114,13 +114,14 @@ export async function startConversation(options) {
   const {home, product, binary, assets, surface} = options;
   const native = product === 'native';
   const tool = surface === 'agent-team' ? {name:'team_task_create', input:task}
-    : surface === 'deliverables' ? {name:'present', input:{files:[{path:file, description:'Handoff notes'}]}}
+    : surface === 'deliverables' ? presentFile(file)
     : null;
+  const scriptedTurn = {seed, tool};
   const reply = tool ? reviewedToolReply : answer;
   const delivery = native ? '.rsi-delivery-card' : '[data-presented-file]';
-  const service = native ? await startService({binary, assets, report:home, localWeb:true, scriptedTool:tool, foregroundHost:process.platform === 'win32'}) : null;
+  const service = native ? await startService({binary, assets, report:home, localWeb:true, scriptedTurn, foregroundHost:process.platform === 'win32'}) : null;
   const workspace = native ? service.workspace : await configureReferenceWorkspace(home, {disableTitleLlm:true});
-  const provider = native ? service.provider : await messagesProvider(undefined, {seed, tool});
+  const provider = native ? service.provider : await messagesProvider(undefined, scriptedTurn);
   let shell;
   let sessionRow;
   const close = native ? () => service.close() : () => cleanupAll(() => shell?.close(), () => provider.close());

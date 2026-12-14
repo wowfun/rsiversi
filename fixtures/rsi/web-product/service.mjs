@@ -47,7 +47,7 @@ export const reviewedToolReply = "The tool result has been reviewed. The convers
 function sse(delta, finish = "stop") {
   return `data: ${JSON.stringify({ choices: [{ delta: { role: "assistant", ...delta }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finish }], usage: fixtureUsage })}\n\ndata: [DONE]\n\n`;
 }
-async function startProvider(onRequest, scriptedTool) {
+async function startProvider(onRequest, scriptedTurn) {
   const requests = [];
   const sockets = new Set();
   const imageRequests = [];
@@ -127,10 +127,11 @@ async function startProvider(onRequest, scriptedTool) {
       }
       let name; let argumentsValue;
       // Forked child prompts retain the parent marker; match their exact task first.
-      if (!completedTool && scriptedTool) {
-        assert(body.tools.some(tool => tool.function.name === scriptedTool.name));
-        name = scriptedTool.name;
-        argumentsValue = scriptedTool.input;
+      if (!completedTool && scriptedTurn?.tool && prompt === scriptedTurn.seed) {
+        const {tool} = scriptedTurn;
+        assert(body.tools.some(item => item.function.name === tool.name));
+        name = tool.name;
+        argumentsValue = tool.input;
       } else if (!completedTool && prompt.includes("WORKFLOW_CHILD_")) {
         name="report_result"; argumentsValue={n:prompt.includes("LEFT")?19:23};
       } else if (!completedTool && prompt.includes("WORKFLOW_FIXTURE_")) {
@@ -196,11 +197,11 @@ async function startProvider(onRequest, scriptedTool) {
     async close() { const closed = new Promise(resolve => server.close(resolve)); for (const socket of sockets) socket.destroy(); await closed; } };
 }
 
-export async function startService({ binary, assets, report, configure, registrationLabel, onRequest, scriptedTool, deepseekKey, networkProxy, watchAssets = false, localWeb = false, developmentHttp = false, embedded = false, foregroundHost = false }) {
+export async function startService({ binary, assets, report, configure, registrationLabel, onRequest, scriptedTurn, deepseekKey, networkProxy, watchAssets = false, localWeb = false, developmentHttp = false, embedded = false, foregroundHost = false }) {
   assert(!(embedded && watchAssets), "embedded fixture uses an explicit application Profile");
   const networkEnvironment = liveProxyEnvironment(networkProxy);
   const temporary = await mkdtemp(join(tmpdir(), "rsi-web-"));
-  const provider = await startProvider(onRequest, scriptedTool);
+  const provider = await startProvider(onRequest, scriptedTurn);
   let child; let stopped; let hostStarted = false;
   let hostProcess; let hostExit;
   let stderr = "";

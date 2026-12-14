@@ -6,10 +6,10 @@ import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { startService, waitUntil } from '../web-product/service.mjs';
+import { reviewedToolReply, startService, waitUntil } from '../web-product/service.mjs';
 import { acknowledgeDurableTurn } from './cold-turn.mjs';
 import { chooseConversationAction, launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
-import { messagesProvider } from './messages-provider.mjs';
+import { messagesProvider, presentFile } from './messages-provider.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 import { openSettings, waitForTheme } from './workbench-settings.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
@@ -22,6 +22,7 @@ const native = product === 'native';
 const {seed, answer:savedAnswer, prompt, file, contents} = JSON.parse(await readFile(new URL('../active-workspace.json', import.meta.url)));
 const times = {};
 const operations = process.argv.includes('--browser-operations') ? {} : null;
+const scriptedTurn = operations ? {seed:'Present the workflow preview file.', tool:presentFile(file)} : undefined;
 const measuringMemory = process.argv.includes('--active-web-memory');
 let memory;
 let service, provider, shell, browser, page, session, workspace, started;
@@ -77,6 +78,13 @@ async function submit(text) {
     }
   }
 }
+async function verifyToolTurn() {
+  await page.getByText(reviewedToolReply,{exact:true}).waitFor();
+  await stop().waitFor({state:'hidden'});
+  const cards = page.locator(native ? '.rsi-delivery-card' : '[data-presented-file]');
+  await cards.filter({hasText:file}).waitFor();
+  assert.equal(await cards.count(), 1);
+}
 async function mark(stage) {
   if (!operations) {
     times[stage] = performance.now() - started;
@@ -118,7 +126,7 @@ async function restartProduct(beginTiming = false) {
 await mkdir(report,{recursive:true});
 try {
   if (native) {
-    service = await startService({binary, assets, report, localWeb:true});
+    service = await startService({binary, assets, report, localWeb:true, scriptedTurn});
     provider = service.provider;
     workspace = service.workspace;
     await openBrowser(service.launchUrl);
@@ -128,7 +136,7 @@ try {
     await page.locator('[data-action="select-workspace"][data-workspace-id="' + target.id + '"]').click();
   } else {
     workspace = await configureReferenceWorkspace(home);
-    provider = await messagesProvider(prompt);
+    provider = await messagesProvider(prompt, scriptedTurn);
     shell = launchReference();
     await openBrowser(await shell.ticket);
     await page.locator('[data-row-key^="session:"][aria-selected="true"]').getByText('New Session',{exact:true}).waitFor();
@@ -142,7 +150,7 @@ try {
   session = await activeRow.getAttribute(attribute);
   assert(session);
   const seedRequests = provider.requests.length;
-  const promptOf = request => typeof request === 'string' ? request : request.prompt;
+  const promptOf = request => request.completedTool ? 'tool-result' : request.prompt ?? request;
   assert.equal(provider.requests.filter(request => promptOf(request) === seed).length, 1);
   phase = 'launch';
   const ticket = await restartProduct(true);
@@ -220,6 +228,10 @@ try {
   }
   if (process.argv.includes('--screenshots')) await page.screenshot({path:join(report,'preview.png')});
   if (operations) {
+    phase = 'present the workspace preview file';
+    await submit(scriptedTurn.seed);
+    await verifyToolTurn();
+    await mark('tool_settled');
     phase = 'open appearance observer';
     const observer = await page.context().newPage();
     await observeBrowserOperations(observer);
@@ -245,6 +257,7 @@ try {
     await stop().waitFor({state:'hidden'});
     durable.reopened = true;
     if (operations) {
+      await verifyToolTurn();
       await mark('reopened');
       phase = 'verify saved appearance';
       await waitForTheme(page, native, 'dark');
@@ -263,7 +276,8 @@ try {
     times.driver = performance.now() - launch;
   }
   const requests = provider.requests.slice(seedRequests).map(promptOf);
-  assert.deepEqual(requests, [prompt], 'only the submitted turn should request a model during the measured workflow');
+  assert.deepEqual(requests, operations ? [prompt, scriptedTurn.seed, 'tool-result'] : [prompt],
+    'the workflow must issue each expected model request exactly once');
   await writeFile(join(report,'result.json'),JSON.stringify({
     product,browser:browser.version(),...(memory ?? (operations ? {operations} : {times,durable})),seedRequests,requests:requests.length,
   },null,2));

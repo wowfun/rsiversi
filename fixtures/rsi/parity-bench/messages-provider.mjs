@@ -3,9 +3,13 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { fixtureReply, fixtureUsage, reviewedToolReply } from '../web-product/service.mjs';
 
-export async function messagesProvider(holdPrompt, visualTurn) {
-  const inputTokens = visualTurn ? fixtureUsage.prompt_tokens : 3;
-  const outputTokens = visualTurn ? fixtureUsage.completion_tokens : 23;
+export function presentFile(file) {
+  return {name:'present', input:{files:[{path:file, description:'Handoff notes'}]}};
+}
+
+export async function messagesProvider(holdPrompt, scriptedTurn) {
+  const inputTokens = scriptedTurn ? fixtureUsage.prompt_tokens : 3;
+  const outputTokens = scriptedTurn ? fixtureUsage.completion_tokens : 23;
   const requests = [];
   let finishHeld;
   const server = createServer(async (request, response) => {
@@ -19,13 +23,15 @@ export async function messagesProvider(holdPrompt, visualTurn) {
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       const last = body.messages.at(-1);
       const input = JSON.stringify(last);
-      const seed = visualTurn?.seed ?? holdPrompt;
-      const prompt = seed && input.includes(seed) ? seed : input.match(/Storage corpus turn [0-9]+/)?.[0];
+      const seed = scriptedTurn?.seed;
+      const prompt = seed && input.includes(seed) ? seed
+        : holdPrompt && input.includes(holdPrompt) ? holdPrompt
+        : input.match(/Storage corpus turn [0-9]+/)?.[0];
       const titleRequest = Array.isArray(last?.content) && last.content.some(
         part => part.type === 'text' && part.text.startsWith('Generate the session title from this JSON array of human messages:'));
-      const completed = visualTurn?.tool && Array.isArray(last?.content)
+      const completed = scriptedTurn?.tool && Array.isArray(last?.content)
         && last.content.some(part => part.type === 'tool_result' && part.tool_use_id === 'fixture-tool' && !part.is_error);
-      const tool = !titleRequest && !completed && prompt === seed ? visualTurn?.tool : null;
+      const tool = !titleRequest && !completed && prompt === seed ? scriptedTurn?.tool : null;
       if (tool) assert(body.tools.some(entry => entry.name === tool.name));
       requests.push(titleRequest ? 'title' : completed ? 'tool-result' : prompt ?? 'auxiliary');
       response.writeHead(200, { 'content-type': 'text/event-stream' });
