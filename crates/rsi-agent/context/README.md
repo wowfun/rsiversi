@@ -211,10 +211,11 @@ selection through [Language admission](../../rsi-ai/protocol/README.md).
 Replacing nested images produces a new view with its own measurement.
 The final view must fit both the context limits and the complete request.
 
-Each attempt freezes validated Language
-request options before planning. The effective message budget intersects the
-configured limits with the AI message ceiling and the exact bytes remaining in
-the complete request. System, summary and interruption explanations count.
+Each attempt freezes validated Language request options before planning.
+The configured message count is bounded at cursor admission by the Context
+maximum, which fits the AI message ceiling. The effective byte limit is the
+smaller of the admitted retention limit and the exact allowance in those
+options. System, summary and interruption explanations count.
 Dynamic options trigger pressure but do not change replayable selection rules.
 Before summary I/O, the irreducible protected view plus a minimal summary must
 fit. This is a feasibility lower bound, not a guarantee that one bounded summary
@@ -290,9 +291,14 @@ extra pass on an `Expanded -> CanonicalPruned` emission-limit transition.
 The summary route receives the selected transcript as quoted data followed by
 a final checkpoint instruction. The same request envelope is included in selection
 byte accounting.
-Forced, message-count and source-count pressure skip the separate byte-trigger
-pass; no-pressure attempts do not hash the view. Live outcome validation traverses
-without materializing messages. Remainder preflight and installation use the same
+Automatic preparation and standalone planning use the same trigger order.
+An active region defers automatic compaction. Raw retention, source count and
+projected message count take precedence over byte and usage pressure. When
+these counts or a forced trigger settle the decision, the canonical view
+needs no separate byte-trigger pass. An expanded view over the message
+limit still checks the retention ceiling for the pruning latch when retained
+weights cannot prove it fits. No-pressure attempts do not hash the view.
+Live outcome validation traverses without materializing messages. Remainder preflight and installation use the same
 post-selection `CanonicalPruned` assembly.
 Remainder measurement borrows turns with no removed messages; turns changed by
 selection own their retained subset. Selection limits count encoded coordinates

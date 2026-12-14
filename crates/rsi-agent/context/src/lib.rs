@@ -1021,7 +1021,7 @@ impl ContextFold {
         options: LanguageRequestOptions,
     ) -> Result<LanguageRequest> {
         let mut credit = self.projection_credit(options.encoded_weight())?;
-        let limits = emission_limits(limits, &options)?;
+        let limits = emission_limits(limits, &options);
         let messages = self.projected_messages(limits)?.messages;
         let request = LanguageRequest::new_with_options(messages, options)
             .map_err(|error| ContextError::Invalid(error.to_string()))?;
@@ -1446,14 +1446,12 @@ impl ContextFold {
     }
 }
 
-fn emission_limits(
-    limits: ContextLimits,
-    options: &LanguageRequestOptions,
-) -> Result<ContextLimits> {
-    ContextLimits::new(
-        limits.max_messages.min(rsi_ai_protocol::MAX_MESSAGES),
-        limits.max_bytes.min(options.message_byte_budget()),
-    )
+fn emission_limits(limits: ContextLimits, options: &LanguageRequestOptions) -> ContextLimits {
+    const { assert!(MAXIMUM_CONTEXT_MESSAGES <= rsi_ai_protocol::MAX_MESSAGES) };
+    ContextLimits {
+        max_bytes: limits.max_bytes.min(options.message_byte_budget()),
+        ..limits
+    }
 }
 
 fn encoded_bytes<T: Serialize + ?Sized>(value: &T) -> Result<usize> {

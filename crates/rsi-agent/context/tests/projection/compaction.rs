@@ -2709,14 +2709,15 @@ fn terminal_started_call_reports_unknown_outcome_without_fabricating_a_result_fa
 }
 
 #[test]
-fn emission_pressure_respects_ai_message_limit_above_configured_default() {
+fn preparation_and_planning_agree_at_the_configured_message_limit() {
+    const LIMIT: usize = 256;
     let options = rsi_ai_protocol::LanguageRequestOptions::default();
     let model = ModelRef::new("deployment", "model").unwrap();
-    for count in [255, 256, 257] {
+    for count in [LIMIT - 1, LIMIT, LIMIT + 1] {
         let mut state = ModelContextState::open(
             Arc::new(DefaultContextBuilder::default()),
             header(""),
-            ContextLimits::new(512, 32 * 1024 * 1024).unwrap(),
+            ContextLimits::new(LIMIT, 32 * 1024 * 1024).unwrap(),
             rsi_agent_context::ContextBudget::default(),
         )
         .unwrap();
@@ -2736,8 +2737,13 @@ fn emission_pressure_respects_ai_message_limit_above_configured_default() {
         let planned = state
             .plan_compaction(&options, &model, &profile(), None, false)
             .unwrap();
-        assert_eq!(planned.is_some(), count > rsi_ai_protocol::MAX_MESSAGES);
-        if count <= rsi_ai_protocol::MAX_MESSAGES {
+        assert_eq!(planned.is_some(), count > LIMIT);
+        let prepared = state.prepare(options.clone(), &model, &profile()).unwrap();
+        if count <= LIMIT {
+            let crate::ContextPreparation::Request(request) = prepared else {
+                panic!("fitting history should be emitted");
+            };
+            assert_eq!(request.messages().len(), count);
             assert_eq!(
                 state
                     .build(options.clone(), &model, &profile())
@@ -2752,6 +2758,12 @@ fn emission_pressure_respects_ai_message_limit_above_configured_default() {
                 Err(ContextError::TooLarge)
             );
             let planned = planned.unwrap();
+            let crate::ContextPreparation::Compaction(summary) = prepared else {
+                panic!("over-limit history needs a summary");
+            };
+            assert_eq!(summary.plan.trigger, CompactionTrigger::CanonicalLimit);
+            assert_eq!(summary.plan, planned.plan);
+            assert_eq!(summary.request, planned.request);
             append(
                 &mut state,
                 &mut history,
@@ -2771,7 +2783,7 @@ fn emission_pressure_respects_ai_message_limit_above_configured_default() {
                     .unwrap()
                     .messages()
                     .len()
-                    <= rsi_ai_protocol::MAX_MESSAGES
+                    <= LIMIT
             );
         }
     }

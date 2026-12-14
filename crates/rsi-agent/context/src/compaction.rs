@@ -198,6 +198,28 @@ fn eligible_conversation_usage<'a>(
     Some(usage)
 }
 
+enum Expanded<'a> {
+    Emit(MeasuredMessages<'a>),
+    PruneOnce,
+    Latch,
+}
+
+// Pressure known before assembling the canonical projection. A byte or
+// message overflow takes precedence over optional usage-based compaction.
+enum Pressure {
+    InRegion,
+    CheckSize,
+    Limit,
+    Usage(CompactionTrigger),
+}
+
+impl Pressure {
+    fn requires_summary(&self, count: usize, limits: ContextLimits) -> bool {
+        matches!(self, Self::Limit)
+            || (!matches!(self, Self::InRegion) && count > limits.max_messages)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InstalledSummary {
@@ -471,10 +493,6 @@ fn summary_request(
         .map_err(|error| invalid(error.to_string()))
 }
 
-// Planner-generated selections are ordered, disjoint whole units within the
-// materialization bound. Replay must reproduce those exact selections before
-// installation; durable arbitrary ranges never reach this coordinate transform.
-
 fn retain_request(
     view: MeasuredMessages<'_>,
     options: LanguageRequestOptions,
@@ -671,6 +689,25 @@ impl ContextFold {
             .map_err(|error| invalid(error.to_string()))
     }
 
+    fn expanded_view<'a>(
+        &'a self,
+        projected: &'a crate::pruning::ProjectedTurns<'_>,
+        limits: ContextLimits,
+    ) -> Result<Expanded<'a>> {
+        let messages = self.semantic_messages_from(projected, false)?;
+        if messages.len() > limits.max_messages && self.retained_view_fits() {
+            return Ok(Expanded::PruneOnce);
+        }
+        let view = MeasuredMessages::new(messages).map_err(|error| invalid(error.to_string()))?;
+        Ok(if limits.fits(&view) {
+            Expanded::Emit(view)
+        } else if view.encoded_len() > self.retention_limits.max_bytes {
+            Expanded::Latch
+        } else {
+            Expanded::PruneOnce
+        })
+    }
+
     fn exceeds_retention_limit_expanded(&self) -> Result<bool> {
         if self.retained_view_fits() {
             return Ok(false);
@@ -711,6 +748,36 @@ impl ContextFold {
         })
     }
 
+    fn automatic_pressure(&self, model: &ModelRef, input_window: u64) -> Result<Pressure> {
+        if self
+            .pending_models
+            .values()
+            .any(|active| active.purpose.is_region())
+        {
+            return Ok(Pressure::InRegion);
+        }
+        if !self.pending_models.is_empty() {
+            return Err(invalid("cannot compact an unfinished interaction"));
+        }
+        let raw = crate::RawContextPressure {
+            messages: self.retained_messages,
+            bytes: self.retained_message_bytes,
+        };
+        if raw.requires_compaction() || self.semantic().sources.len() >= PLAN_SOURCES {
+            return Ok(Pressure::Limit);
+        }
+        if let Some(usage) = eligible_conversation_usage(self.semantic(), model)
+            && usage.input_tokens >= input_window.saturating_mul(4).div_ceil(5)
+        {
+            return Ok(Pressure::Usage(CompactionTrigger::Usage {
+                session: usage.session.clone(),
+                finished_seq: usage.finished_seq,
+                input_tokens: usage.input_tokens,
+            }));
+        }
+        Ok(Pressure::CheckSize)
+    }
+
     pub(super) fn build_request(
         &mut self,
         options: LanguageRequestOptions,
@@ -725,15 +792,15 @@ impl ContextFold {
         self.ensure_usable()?;
         let mode = self.sync_pruning_latch(input_window, model)?;
         let credit = self.projection_credit(options.encoded_weight())?;
-        let limits = crate::emission_limits(self.retention_limits, &options)?;
+        let limits = crate::emission_limits(self.retention_limits, &options);
         if mode == PruneMode::Expanded {
             let projected = self.projected_turns_with(mode)?;
-            let view = self.measured_view(&projected)?;
-            if limits.fits(&view) {
-                return retain_request(view, options, profile, limits, credit);
-            }
-            if view.encoded_len() > self.retention_limits.max_bytes {
-                self.set_pruning_latch(Some(model.clone()))?;
+            match self.expanded_view(&projected, limits)? {
+                Expanded::Emit(view) => {
+                    return retain_request(view, options, profile, limits, credit);
+                }
+                Expanded::Latch => self.set_pruning_latch(Some(model.clone()))?,
+                Expanded::PruneOnce => {}
             }
         }
         let projected = self.projected_turns()?;
@@ -763,73 +830,68 @@ impl ContextFold {
         let credit = self
             .projection_credit(options.encoded_weight())
             .map_err(Failure::Compaction)?;
-        let has_region_intent = self
-            .pending_models
-            .values()
-            .any(|active| active.purpose.is_region());
-        if !has_region_intent && !self.pending_models.is_empty() {
-            return Err(Failure::Compaction(invalid(
-                "cannot compact an unfinished interaction",
-            )));
-        }
-        let limits =
-            crate::emission_limits(self.retention_limits, &options).map_err(Failure::Request)?;
-        let pre_byte_compaction = !has_region_intent
-            && ((crate::RawContextPressure {
-                messages: self.retained_messages,
-                bytes: self.retained_message_bytes,
-            })
-            .requires_compaction()
-                || self.semantic().sources.len() >= PLAN_SOURCES
-                || eligible_conversation_usage(self.semantic(), model).is_some_and(|usage| {
-                    usage.input_tokens >= input_window.saturating_mul(4).div_ceil(5)
-                }));
-        if mode == PruneMode::Expanded && !pre_byte_compaction {
-            let expanded_turns = self
-                .projected_turns_with(PruneMode::Expanded)
+        let limits = crate::emission_limits(self.retention_limits, &options);
+        let pressure = self
+            .automatic_pressure(model, input_window)
+            .map_err(Failure::Compaction)?;
+        if mode == PruneMode::Expanded
+            && matches!(pressure, Pressure::CheckSize | Pressure::InRegion)
+        {
+            let expanded = self
+                .projected_turns_with(mode)
                 .map_err(Failure::Compaction)?;
-            let view = self
-                .measured_view(&expanded_turns)
-                .map_err(Failure::Compaction)?;
-            if limits.fits(&view) {
-                return retain_request(view, options, profile, limits, credit)
-                    .map(Prepared::Request)
-                    .map_err(Failure::Request);
-            }
-            if view.encoded_len() > self.retention_limits.max_bytes {
-                self.set_pruning_latch(Some(model.clone()))
-                    .map_err(Failure::Compaction)?;
+            match self
+                .expanded_view(&expanded, limits)
+                .map_err(Failure::Compaction)?
+            {
+                Expanded::Emit(view) => {
+                    return retain_request(view, options, profile, limits, credit)
+                        .map(Prepared::Request)
+                        .map_err(Failure::Request);
+                }
+                Expanded::Latch => self
+                    .set_pruning_latch(Some(model.clone()))
+                    .map_err(Failure::Compaction)?,
+                Expanded::PruneOnce => {}
             }
         }
         let projected = self.projected_turns().map_err(Failure::Compaction)?;
-        let view = self
-            .measured_view(&projected)
+        let messages = self
+            .semantic_messages_from(&projected, false)
             .map_err(Failure::Compaction)?;
-        let planned = self
-            .plan_compaction_from(
-                &options,
-                model,
-                profile,
-                None,
-                false,
-                &projected,
-                view.messages(),
-                || Ok(view.encoded_len()),
-            )
-            .map_err(Failure::Compaction)?;
-        if let Some(plan) = planned {
-            drop(view);
-            drop(projected);
-            return retain_plan(plan, credit)
+        let plan = |trigger, view: &[Cow<'_, Message>]| {
+            self.plan_compaction_from(&options, profile, limits, trigger, false, &projected, view)
+                .map_err(Failure::Compaction)
+        };
+        let compact = |summary, credit| {
+            retain_plan(summary, credit)
                 .map(|plan| Prepared::Compaction(Box::new(plan)))
-                .map_err(Failure::Compaction);
-        }
-        if !limits.fits(&view) {
-            return Err(Failure::Request(ContextError::TooLarge));
-        }
-        retain_request(view, options, profile, limits, credit)
-            .map(Prepared::Request)
-            .map_err(Failure::Request)
+                .map_err(Failure::Compaction)
+        };
+        let measured;
+        let oversized = if pressure.requires_summary(messages.len(), limits) {
+            messages.as_slice()
+        } else {
+            measured = MeasuredMessages::new(messages)
+                .map_err(|error| Failure::Compaction(invalid(error.to_string())))?;
+            if limits.fits(&measured) {
+                if let Pressure::Usage(trigger) = pressure
+                    && let Some(summary) = plan(trigger, measured.messages())?
+                {
+                    return compact(summary, credit);
+                }
+                return retain_request(measured, options, profile, limits, credit)
+                    .map(Prepared::Request)
+                    .map_err(Failure::Request);
+            }
+            if matches!(pressure, Pressure::InRegion) {
+                return Err(Failure::Request(ContextError::TooLarge));
+            }
+            measured.messages()
+        };
+        let summary = plan(CompactionTrigger::CanonicalLimit, oversized)?
+            .ok_or(Failure::Compaction(ContextError::TooLarge))?;
+        compact(summary, credit)
     }
 
     pub(crate) fn plan_compaction(
@@ -842,93 +904,71 @@ impl ContextFold {
     ) -> Result<Option<PlannedCompaction>> {
         self.ensure_usable()?;
         let credit = self.projection_credit(options.encoded_weight())?;
-        let projected = self.projected_turns()?;
-        let view = self.semantic_messages_from(
-            &projected,
-            matches!(force, Some(CompactionTrigger::Region { .. })),
-        )?;
-        let planned = self.plan_compaction_from(
-            options,
-            model,
-            profile,
-            force,
-            shrink,
-            &projected,
-            &view,
-            || crate::encoded_bytes(&view),
-        )?;
-        drop(view);
-        drop(projected);
-        planned.map(|plan| retain_plan(plan, credit)).transpose()
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "one borrowed projection selects and materializes a single bounded summary plan"
-    )]
-    fn plan_compaction_from(
-        &self,
-        options: &LanguageRequestOptions,
-        model: &ModelRef,
-        profile: &LanguageProfile,
-        force: Option<CompactionTrigger>,
-        shrink: bool,
-        projected: &crate::pruning::ProjectedTurns<'_>,
-        view: &[Cow<'_, Message>],
-        view_bytes: impl FnOnce() -> Result<usize>,
-    ) -> Result<Option<PlannedCompaction>> {
         let input_window = u64::from(
             profile
                 .input_capacity_tokens(options.settings().max_output_tokens())
                 .map_err(|error| invalid(error.to_string()))?,
         );
-        let state = self.semantic();
-        if force.is_none()
-            && self
-                .pending_models
-                .values()
-                .any(|active| active.purpose.is_region())
-        {
-            return Ok(None);
-        }
-        let unfinished = self.pending_models.values().any(|active| match &force {
-            Some(CompactionTrigger::Region { .. }) => {
-                !matches!(active.purpose, ModelPurpose::Conversation)
+        let limits = crate::emission_limits(self.retention_limits, options);
+        let projected = self.projected_turns()?;
+        let view = self.semantic_messages_from(
+            &projected,
+            matches!(force, Some(CompactionTrigger::Region { .. })),
+        )?;
+        let (trigger, optional) = if let Some(trigger) = force {
+            let unfinished = self.pending_models.values().any(|active| match trigger {
+                CompactionTrigger::Region { .. } => {
+                    !matches!(active.purpose, ModelPurpose::Conversation)
+                }
+                CompactionTrigger::Manual => active.turn_id.is_some(),
+                _ => true,
+            });
+            if unfinished {
+                return Err(invalid("cannot compact an unfinished interaction"));
             }
-            Some(CompactionTrigger::Manual) => active.turn_id.is_some(),
-            _ => true,
-        });
-        if unfinished {
-            return Err(invalid("cannot compact an unfinished interaction"));
-        }
-        let limits = crate::emission_limits(self.retention_limits, options)?;
-        let optional = force.is_none();
-        let trigger = if let Some(trigger) = force {
-            trigger
-        } else if (crate::RawContextPressure {
-            messages: self.retained_messages,
-            bytes: self.retained_message_bytes,
-        })
-        .requires_compaction()
-            || view.len() > limits.max_messages
-            || state.sources.len() >= PLAN_SOURCES
-            || view_bytes()? > limits.max_bytes
-        {
-            CompactionTrigger::CanonicalLimit
-        } else if let Some(usage) = eligible_conversation_usage(state, model) {
-            if usage.input_tokens < input_window.saturating_mul(4).div_ceil(5) {
+            let optional = matches!(trigger, CompactionTrigger::Manual);
+            (trigger, optional)
+        } else {
+            let pressure = self.automatic_pressure(model, input_window)?;
+            if matches!(pressure, Pressure::InRegion) {
                 return Ok(None);
             }
-            CompactionTrigger::Usage {
-                session: usage.session.clone(),
-                finished_seq: usage.finished_seq,
-                input_tokens: usage.input_tokens,
+            if pressure.requires_summary(view.len(), limits)
+                || crate::encoded_bytes(&view)? > limits.max_bytes
+            {
+                (CompactionTrigger::CanonicalLimit, false)
+            } else if let Pressure::Usage(trigger) = pressure {
+                (trigger, true)
+            } else {
+                return Ok(None);
             }
-        } else {
-            return Ok(None);
         };
+        let planned = self
+            .plan_compaction_from(options, profile, limits, trigger, shrink, &projected, &view)?;
+        drop(view);
+        drop(projected);
+        match planned {
+            Some(plan) => retain_plan(plan, credit).map(Some),
+            None if optional => Ok(None),
+            None => Err(ContextError::TooLarge),
+        }
+    }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one borrowed projection selects and materializes a single bounded summary plan"
+    )]
+    fn plan_compaction_from(
+        &self,
+        options: &LanguageRequestOptions,
+        profile: &LanguageProfile,
+        limits: ContextLimits,
+        trigger: CompactionTrigger,
+        shrink: bool,
+        projected: &crate::pruning::ProjectedTurns<'_>,
+        view: &[Cow<'_, Message>],
+    ) -> Result<Option<PlannedCompaction>> {
+        let state = self.semantic();
         let selected = if let CompactionTrigger::Region { start, end } = trigger {
             self.region_selections(projected, start, end)?
         } else {
@@ -939,13 +979,7 @@ impl ContextFold {
                 selected = shrink_selections(selected, projected)?;
             }
             if selected.is_empty() {
-                return if matches!(trigger, CompactionTrigger::Manual)
-                    || (optional && matches!(trigger, CompactionTrigger::Usage { .. }))
-                {
-                    Ok(None)
-                } else {
-                    Err(ContextError::TooLarge)
-                };
+                return Ok(None);
             }
             self.ensure_protected_fit(&units, limits)?;
             selected.dedup_by(|next, previous| {
@@ -1014,6 +1048,8 @@ impl ContextFold {
         Ok(Some(PlannedCompaction { plan, request }))
     }
 
+    // Only ordered, disjoint units selected by the planner reach this transform.
+    // Replay verifies the selection before installation.
     fn summary_replacements(
         &self,
         selections: &[CompactionSelection],
@@ -1180,12 +1216,7 @@ impl ContextFold {
         let mut tail_start = units.len();
         let mut tail_bytes: usize = 0;
         let mut tail_messages = 0_usize;
-        let tail_message_limit = (self
-            .retention_limits
-            .max_messages
-            .min(rsi_ai_protocol::MAX_MESSAGES)
-            / 2)
-        .max(1);
+        let tail_message_limit = (self.retention_limits.max_messages / 2).max(1);
         while tail_start > 0 {
             let unit = &units[tail_start - 1];
             tail_messages += unit.count;
