@@ -2111,6 +2111,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-send { background: light-dark(rgb(65, 118, 230), rgb(122, 170, 255)); color: #fff; }
 .rsi-send:disabled { opacity: 0.4; cursor: default; }
 .rsi-permission-trigger { anchor-name: --permission-trigger; }
+.rsi-permission-trigger:not([aria-haspopup]) { cursor: default; }
 .rsi-composer-bar .rsi-composer-group { flex: none; max-width: 100%; }
 .rsi-composer-bar .rsi-composer-group:empty { display: none; }
 .rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; justify-content: flex-end; }
@@ -2306,7 +2307,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 
 @container (max-width: 460px) {
   .rsi-composer-bar .rsi-btn { padding-inline: 8px; }
-  .rsi-composer-bar:has(.rsi-permission-trigger:not([hidden])) :is(.rsi-permission-trigger, [data-action="model-options"]) {
+  .rsi-composer-bar:has(.rsi-permission-trigger:not([hidden])) :is(.rsi-permission-trigger[aria-haspopup], [data-action="model-options"]) {
     flex: none;
     & > svg:first-child { display: block; }
     & > span { display: none; }

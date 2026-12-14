@@ -29,7 +29,6 @@ export function createPermissionPresets(
   button.type = "button";
   button.className = "rsi-btn-ghost rsi-permission-trigger";
   button.dataset.action = "permission-options";
-  button.setAttribute("aria-haspopup", "menu");
   button.hidden = true;
   const caption = doc.createElement("span");
   const chevron = icon(doc, "chevron-down");
@@ -37,7 +36,6 @@ export function createPermissionPresets(
   menu.className = "rsi-permission-menu";
   menu.popover = "auto";
   menu.setAttribute("role", "menu");
-  button.popoverTargetElement = menu;
   let session: SessionObservations | undefined;
   let saving: ProjectedPermission | undefined;
   let confirming: {dialog: HTMLDialogElement; policy: ProjectedPermission} | undefined;
@@ -92,10 +90,18 @@ export function createPermissionPresets(
     const {sandbox, preset, approval} = current.value;
     const owner = session?.owner.getSnapshot();
     const selected = t(sandboxLabels[sandbox]);
-    if (button.dataset.permission !== sandbox) {
+    const target = owner === false ? null : menu;
+    if (button.dataset.permission !== sandbox || button.popoverTargetElement !== target) {
       button.dataset.permission = sandbox;
-      const glyph = sandbox === "read-only" ? "eye" : sandbox === "danger-full-access" ? "shield-alert" : "shield";
-      button.replaceChildren(icon(doc, glyph), caption, chevron);
+      button.popoverTargetElement = target;
+      if (target) {
+        button.setAttribute("aria-haspopup", "menu");
+        const glyph = sandbox === "read-only" ? "eye" : sandbox === "danger-full-access" ? "shield-alert" : "shield";
+        button.replaceChildren(icon(doc, glyph), caption, chevron);
+      } else {
+        button.removeAttribute("aria-haspopup");
+        button.replaceChildren(caption);
+      }
     }
     caption.textContent = selected;
     button.setAttribute("aria-label", t("composer.permissions") + " · " + selected);

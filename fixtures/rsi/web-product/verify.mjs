@@ -118,8 +118,16 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
     const access = page.locator('[data-action=permission-options]');
     await access.waitFor();
     const initial = await access.getAttribute('data-permission');
-    await access.click();
-    await waitUntil(() => access.isDisabled(), 'a registered device cannot change owner permissions');
+    assert(await access.isDisabled(), 'a registered device cannot change owner permissions');
+    assert.equal(await access.getAttribute('aria-haspopup'), null);
+    const viewport = page.viewportSize();
+    await page.setViewportSize({width:390,height:844});
+    const label = access.locator('span');
+    assert(await label.isVisible());
+    assert(await label.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.equal(await access.locator('[data-icon="chevron-down"]:visible').count(), 0);
+    await page.screenshot({path:join(serviceReport, 'paired-sandbox.png')});
+    await page.setViewportSize(viewport);
     assert.equal(await access.getAttribute('data-permission'),initial);
     assert.equal(await page.locator('.rsi-permission-menu').isVisible(),false);
 

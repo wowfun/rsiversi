@@ -100,8 +100,8 @@ tool and session paths in the [paired visual checks](../parity-bench/README.md).
   as the workbench. Explicit epoch overrides are sent once.
   Exercises device-receipt login on a TLS listener, responsive desktop (`1440×900`)
   and mobile (`390×844`) geometry, deterministic model turns, Markdown script isolation,
-  successful and failed image loads without referrers,
-  selective fork lineage (`atSeq` preserving `parentSessionId`), and a file
+  successful and failed image loads without referrers, a read-only sandbox
+  label for a paired device, selective fork lineage (`atSeq` preserving `parentSessionId`), and a file
   upload that reaches the Host after the user switches to another conversation.
   A refused or interrupted logout keeps the unsent draft visible. A successful
   retry returns to the launcher and loses access to the protected workbench.

@@ -313,7 +313,8 @@ The permission control and the installed `/permission` suggestion share one
 chooser for the current [Session policy](../../../crates/rsi-agent/permission/README.md).
 The control appears only with the Session projection. The menu creates
 its options on open. An unavailable chooser leaves the slash input intact.
-A non-owner can inspect the effective sandbox. An owner changes it at the displayed revision. Full
+A non-owner sees the effective sandbox as a read-only label even in a narrow
+composer. It has no menu affordance. An owner changes it at the displayed revision. Full
 access requires explicit confirmation with Cancel focused. Escape, a different
 Session or a replacement of the displayed revision cancels a pending choice. The displayed
 mode, Session panel and workspace editing controls share the saved projection.

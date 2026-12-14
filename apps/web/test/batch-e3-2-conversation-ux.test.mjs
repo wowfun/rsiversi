@@ -1877,7 +1877,14 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   const revision = {kind:"draft",revision:3};
   let current = {value:{preset:null,sandbox:"workspace-write",approval:"ask"},revision};
   const session = {permission:{getSnapshot:() => current},owner:{getSnapshot:() => true}, requestOwner() {}};
+  perms.bind({...session,owner:{getSnapshot:() => false}});
+  assert(perms.button.disabled);
+  assert.equal(perms.button.getAttribute("aria-haspopup"), null);
+  assert.equal(perms.button.popoverTargetElement, null);
   perms.bind(session);
+  assert(!perms.button.disabled);
+  assert.equal(perms.button.getAttribute("aria-haspopup"), "menu");
+  assert.equal(perms.button.popoverTargetElement, perms.menu);
   const full = () => {
     assert.equal(perms.menu.childElementCount, 0);
     perms.menu.showPopover();
