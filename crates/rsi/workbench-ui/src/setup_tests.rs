@@ -444,7 +444,7 @@ async fn failed_unknown_or_unapplied_provider_writes_never_save_a_default_or_rep
             providers: Some(ProvidersSnapshot {
                 desired_revision: "0".into(),
                 applied_revision: "0".into(),
-                deployments: vec![],
+                deployments: Arc::default(),
                 applying: false,
                 diagnostic: None,
             }),

@@ -128,6 +128,9 @@ checks the proposed array before dispatch and requires the reply to echo those
 definitions and the next desired revision. An identical echo inherits the
 checked bounds. Both paths check revision order and the 4 KiB diagnostic
 limit. A malformed mutation response leaves the outcome unknown.
+Rust snapshots share the deployment list. An editor takes ownership for a
+replacement and only copies a list still used by another view. The wire
+representation remains an array.
 
 Credential configuration accepts a closed provider kind and validated owner-local
 slot. All provider credential operations negotiate version 3 together.

@@ -340,7 +340,7 @@ impl SetupFeature {
                 .and_then(Value::as_str)
                 .filter(|deployment| *deployment == model.deployment())
                 .ok_or("Provider deployment must match the selected model before saving")?;
-            let mut deployments = providers.deployments;
+            let mut deployments = Arc::unwrap_or_clone(providers.deployments);
             let existing = deployments.iter().position(|entry| {
                 entry.config.get("deployment").and_then(Value::as_str) == Some(deployment)
             });

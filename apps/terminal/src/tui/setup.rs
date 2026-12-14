@@ -1928,7 +1928,7 @@ mod tests {
             applied_revision: "0".into(),
             applying: false,
             diagnostic: None,
-            deployments: vec![definition.clone()],
+            deployments: vec![definition.clone()].into(),
         });
         ui.definition = Some(definition.clone());
         ui.existing = true;
@@ -2108,7 +2108,7 @@ mod tests {
             deployments: vec![ManagedProvider {
                 provider: ProviderKind::OpenaiCompatible,
                 config: json!({"deployment":"test", "endpoint":"http://127.0.0.1/v1", "credential":{"slot":"default"}}),
-            }],
+            }].into(),
         });
         ui.pending = Some(Box::pin(async {
             Ok(Update::Open(Command::Models, vec![]))
@@ -2184,7 +2184,8 @@ mod tests {
                     provider: ProviderKind::Deepseek,
                     config: json!({"deployment":format!("provider-{i}")}),
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         });
         let routes = (0..4096)
             .map(|i| ModelRef::new("test", format!("model-{i}")).unwrap())
@@ -2214,7 +2215,8 @@ mod tests {
                     provider: ProviderKind::Deepseek,
                     config: json!({"deployment":id('p', i)}),
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
         });
         let routes = (0..4096)
             .map(|i| ModelRef::new(id('d', i / 256), id('m', i)).unwrap())

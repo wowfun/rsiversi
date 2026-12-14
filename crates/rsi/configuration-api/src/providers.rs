@@ -47,7 +47,7 @@ pub struct ProvidersSnapshot {
     /// Last successfully converged desired revision in this owner generation.
     pub applied_revision: String,
     /// Desired provider configurations, without secrets.
-    pub deployments: Vec<ManagedProvider>,
+    pub deployments: Arc<Vec<ManagedProvider>>,
     /// Whether the current desired configuration is still converging.
     pub applying: bool,
     /// Bounded diagnostic for failed convergence; absence does not prove connectivity.
@@ -87,7 +87,7 @@ impl ProvidersSnapshot {
     }
 
     fn validate_receipt(&self, next: u64, expected: &[ManagedProvider]) -> Result<()> {
-        if self.checked_revision().ok() != Some(next) || self.deployments != expected {
+        if self.checked_revision().ok() != Some(next) || self.deployments.as_slice() != expected {
             return Err(ApiError::OutcomeUnknown);
         }
         Ok(())
@@ -212,7 +212,8 @@ mod tests {
             deployments: vec![ManagedProvider {
                 provider: ProviderKind::Deepseek,
                 config: Value::String(String::new()),
-            }],
+            }]
+            .into(),
             applying: true,
             diagnostic: None,
         }
@@ -222,20 +223,18 @@ mod tests {
     fn deployment_limit_includes_json_escaping_and_array_framing() {
         let mut reply = snapshot();
         let remaining = 1024 * 1024 - serde_json::to_vec(&reply.deployments).unwrap().len();
-        reply.deployments[0].config =
+        Arc::make_mut(&mut reply.deployments)[0].config =
             Value::String("\n".repeat(remaining / 2) + &"x".repeat(remaining % 2));
         assert_eq!(
             serde_json::to_vec(&reply.deployments).unwrap().len(),
             1024 * 1024
         );
         reply.validate().unwrap();
-        reply.deployments[0].config = Value::String("x".repeat(remaining + 1));
+        Arc::make_mut(&mut reply.deployments)[0].config = Value::String("x".repeat(remaining + 1));
         assert!(matches!(reply.validate(), Err(ApiError::Invalid(_))));
         let mut reply = snapshot();
-        reply.deployments.resize(
-            MAXIMUM_PROVIDER_DEPLOYMENTS + 1,
-            reply.deployments[0].clone(),
-        );
+        let definitions = Arc::make_mut(&mut reply.deployments);
+        definitions.resize(MAXIMUM_PROVIDER_DEPLOYMENTS + 1, definitions[0].clone());
         assert!(matches!(reply.validate(), Err(ApiError::Invalid(_))));
     }
 
@@ -243,7 +242,8 @@ mod tests {
     fn a_replacement_needs_an_exact_echo_and_consistent_convergence() {
         let request = snapshot();
         let verify = |reply: &ProvidersSnapshot| reply.validate_receipt(8, &request.deployments);
-        let mut reply = snapshot();
+        let mut reply = request.clone();
+        assert!(Arc::ptr_eq(&request.deployments, &reply.deployments));
         assert!(verify(&reply).is_ok());
         reply.applied_revision = "9".into();
         assert_eq!(verify(&reply), Err(ApiError::OutcomeUnknown));
@@ -256,7 +256,8 @@ mod tests {
         reply.diagnostic = Some("x".repeat(4097));
         assert_eq!(verify(&reply), Err(ApiError::OutcomeUnknown));
         reply.diagnostic = None;
-        reply.deployments[0].provider = ProviderKind::Openai;
+        Arc::make_mut(&mut reply.deployments)[0].provider = ProviderKind::Openai;
+        assert_eq!(request.deployments[0].provider, ProviderKind::Deepseek);
         assert_eq!(verify(&reply), Err(ApiError::OutcomeUnknown));
     }
 }

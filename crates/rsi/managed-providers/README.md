@@ -46,7 +46,10 @@ custom endpoints never inherit those facts by model name alone.
 
 Schema 2 stores one typed global document. The 1 MiB bound includes its Domain
 accounting envelope; decoding validates deployment identities and credential
-ownership once, before publication. Readers share the committed document.
+ownership once, before publication. A snapshot captures the committed
+deployment list by shared ownership alongside its revision and convergence
+state. New publications leave outstanding snapshots intact. The API encodes
+the captured list after releasing the state lock.
 The owning `persistence-contract.json` and `persistence` library tests retain
 empty and configured schema-2 payloads, including ordered dynamic configuration
 values. They check shape and exact serializer bytes without resolving credentials

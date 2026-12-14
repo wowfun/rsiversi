@@ -37,15 +37,15 @@ mod endpoint;
 struct Document {
     revision: u64,
     #[serde(deserialize_with = "deserialize_deployments")]
-    deployments: Vec<ManagedProvider>,
+    deployments: Arc<Vec<ManagedProvider>>,
 }
 const STORAGE_VERSION: u32 = 2;
 fn deserialize_deployments<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Vec<ManagedProvider>, D::Error> {
+) -> std::result::Result<Arc<Vec<ManagedProvider>>, D::Error> {
     let deployments = Vec::<ManagedProvider>::deserialize(deserializer)?;
     validate_deployments(&deployments).map_err(serde::de::Error::custom)?;
-    Ok(deployments)
+    Ok(Arc::new(deployments))
 }
 #[derive(Debug)]
 struct State {
@@ -104,10 +104,7 @@ impl ManagedProviders {
         self.domain
             .ensure_available()
             .map_err(rsi_storage_domain::storage_error)?;
-        let expected = expected
-            .parse::<u64>()
-            .ok()
-            .filter(|value| value.to_string() == expected)
+        let expected = rsi_api_protocol::parse_decimal_u64(expected)
             .ok_or_else(|| ApiError::Invalid("invalid provider revision".into()))?;
         let lease = self.access.admit(origin)?;
         let state = self.state.lock().expect("managed providers state poisoned");
@@ -127,11 +124,11 @@ impl ManagedProviders {
         let revision = expected
             .checked_add(1)
             .ok_or_else(|| ApiError::Invalid("provider revision exhausted".into()))?;
+        validate_deployments(&deployments)?;
         let document = Document {
             revision,
-            deployments,
+            deployments: Arc::new(deployments),
         };
-        validate_deployments(&document.deployments)?;
         let owner = self.clone();
         let task = self.execution.spawn(self.tasks.track_future(async move {
             let (_permit, _lease) = (permit, lease);
@@ -461,5 +458,5 @@ fn activation(error: impl std::fmt::Display) -> MetaError {
 rsi_persistence_testkit::payload_contract!(
     persistence, Document, STORAGE_VERSION,
     format!("tests/fixtures/persistence/global-v{STORAGE_VERSION}.json"),
-    vec![Document::default(), Document { revision: 7, deployments: [ProviderKind::Deepseek, ProviderKind::Openai, ProviderKind::OpenaiCompatible].into_iter().enumerate().map(|(i, provider)| ManagedProvider { provider, config: serde_json::json!({"deployment":format!("fixture-{i}"),"credential":{"owner":provider.owner(),"key":"synthetic-reference"},"models":["中","model"],"ordered":{"z":1,"a":2}}) }).collect() }]
+    vec![Document::default(), Document { revision: 7, deployments: [ProviderKind::Deepseek, ProviderKind::Openai, ProviderKind::OpenaiCompatible].into_iter().enumerate().map(|(i, provider)| ManagedProvider { provider, config: serde_json::json!({"deployment":format!("fixture-{i}"),"credential":{"owner":provider.owner(),"key":"synthetic-reference"},"models":["中","model"],"ordered":{"z":1,"a":2}}) }).collect::<Vec<_>>().into() }]
 );

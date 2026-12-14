@@ -19,7 +19,7 @@ rsi-ai-protocol = { path = "../../rsi-ai/protocol" }
 url.workspace = true
 rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 
 [dev-dependencies]

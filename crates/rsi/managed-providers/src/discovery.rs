@@ -139,7 +139,7 @@ impl ManagedProviders {
             .map_err(rsi_storage_domain::storage_error)?;
         let (endpoint, reference) = {
             let state = self.state.lock().expect("managed providers state poisoned");
-            if state.document.revision.to_string() != expected {
+            if rsi_api_protocol::parse_decimal_u64(expected) != Some(state.document.revision) {
                 return Err(ApiError::Invalid(
                     "provider revision conflict; refresh configuration".into(),
                 ));
