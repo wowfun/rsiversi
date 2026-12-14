@@ -8,12 +8,26 @@ from pathlib import Path
 
 from unittest.mock import patch
 
-from process_family import measured_disks
+from process_family import measured_disks, temporary_home
 from storage_fields import dictionary, paths
 from session_storage import column_count, shared_blank_delta, snapshot, storage_report
 
 
 class StorageSchemaTest(unittest.TestCase):
+    def test_deep_reference_session_counts_and_is_removed(self):
+        with temporary_home("rsi-test-") as home:
+            self.assertFalse(str(home).startswith("\\\\?\\"))
+            disk = Path("\\\\?\\" + str(home)) if sys.platform == "win32" else home
+            log = disk / "sessions" / ("w" * 144) / ("s" * 115) / "events.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_bytes(b'{"prompt":"sample"}\n')
+            result = snapshot("reference", home, True)
+            self.assertEqual(result["home"]["files"], 1)
+            self.assertEqual(result["sessions"]["logical"], log.stat().st_size)
+            self.assertEqual(result["fields"]["records"], 1)
+            self.assertEqual(result["fields"]["log"], 1)
+        self.assertFalse(disk.exists())
+
     def test_mixed_volumes_and_memory_filesystems_fail_disk_comparison(self):
         disk = {"type": "NTFS", "local_disk": True}
         for volume, expected in ((disk, True), ({"type": "ext4", "local_disk": True}, False),

@@ -1,5 +1,6 @@
 """Resident product process-family memory and product-owned file allocations."""
 
+from contextlib import contextmanager
 import ctypes
 import json
 import os
@@ -95,7 +96,24 @@ def measured_disks(reference, binary, assets):
             and len({volume["type"] for volume in volumes.values()}) == 1}
 
 
+def disk_path(path):
+    """Use extended paths for fixture I/O without changing product inputs."""
+    if os.name == "nt" and len(path.drive) == 2:
+        return Path("\\\\?\\" + str(path))
+    return path
+
+
+@contextmanager
+def temporary_home(prefix):
+    parent = Path(tempfile.gettempdir())
+    with tempfile.TemporaryDirectory(dir=disk_path(parent), prefix=prefix) as directory:
+        yield parent / Path(directory).name
+
+
 def allocation(home, supplied_file=None):
+    home = disk_path(home)
+    if supplied_file is not None:
+        supplied_file = disk_path(supplied_file)
     totals = {"allocated": 0, "logical": 0, "files": 0}
     files = []
     seen = set()
@@ -130,8 +148,7 @@ def prepare_home(home):
 
 
 def measure(directory, product, reference, binary, assets, screenshots):
-    with tempfile.TemporaryDirectory(prefix="rsi-bench-") as temp:
-        home = Path(temp)
+    with temporary_home("rsi-bench-") as home:
         supplied_file = prepare_home(home)
         args = ["node", str(directory / "idle-shell.mjs"), product, str(home),
                 str(reference), str(binary), str(assets)]

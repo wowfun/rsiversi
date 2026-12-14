@@ -1,11 +1,9 @@
 """Paired 3,000-session list and 1,000-session cold/warm FTS5 search benchmark plus Lifecycle 8 ceremony."""
 import json
-from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
-from process_family import prepare_home
+from process_family import prepare_home, temporary_home
 from paired_evidence import evaluate_lifecycle, evaluate_timings
 
 SUB_MODES = (
@@ -72,8 +70,7 @@ def evaluate_report(runs, ceremony_runs, *, target_ratio=10.0, platform=None):
 
 
 def benchmark(directory, reference, binary, assets, screenshots):
-    with tempfile.TemporaryDirectory(prefix="rsi-ss-", ignore_cleanup_errors=True) as temporary:
-        root = Path(temporary)
+    with temporary_home("rsi-ss-") as root:
         runs = {}
         ceremony_runs = {}
         for product in ("native", "reference"):

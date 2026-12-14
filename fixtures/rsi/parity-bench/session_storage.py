@@ -4,9 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
-from process_family import allocation, measured_disks, prepare_home
+from process_family import allocation, measured_disks, prepare_home, temporary_home
 from paired_evidence import paired_timing
 from storage_fields import stopped_fields
 
@@ -34,8 +33,7 @@ def column_count(stopped):
 
 
 def run_pair(directory, reference, binary, assets, screenshots, mode):
-    with tempfile.TemporaryDirectory(prefix="rsi-sb-", ignore_cleanup_errors=True) as temporary:
-        root = Path(temporary)
+    with temporary_home("rsi-sb-") as root:
         reference_home = root / "reference-home"
         reference_home.mkdir()
         prepare_home(reference_home)

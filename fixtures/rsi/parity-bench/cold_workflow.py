@@ -1,19 +1,16 @@
 """Paired cold product and browser launches over one seeded workspace conversation."""
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
-from process_family import browser_diagnostics, family_comparison, measure, measured_disks, prepare_home
+from process_family import browser_diagnostics, family_comparison, measure, measured_disks, prepare_home, temporary_home
 from paired_evidence import paired_timing, sample_median
 
 
 def benchmark(directory, reference, binary, assets, screenshots, *, browser_operations=False, active_memory=False):
     runs = {"native": [], "reference": []}
-    with tempfile.TemporaryDirectory(prefix="rsi-cold-workflow-") as temporary:
-        root = Path(temporary)
+    with temporary_home("rsi-cold-workflow-") as root:
         for pair in range(1 if active_memory else 3):
             order = ("native", "reference") if pair % 2 == 0 else ("reference", "native")
             for product in order:

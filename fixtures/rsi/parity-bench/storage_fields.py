@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import sqlite3
 
+from process_family import disk_path
+
 # Positions in these Session index tuples are distinct fields. Vector lengths are data.
 INDEX_TUPLES = {"facts", "controls", "page_bounds", "records", "domain_memberships"}
 
@@ -94,15 +96,17 @@ def catalog(db, nested, log_fields):
 def stopped_fields(product, home, roots):
     native = product == "native"
     state = home / "state/rsiversi" if native else home
-    domains = state / "base" if native else home / "storages"
-    sessions = state / "agent/sessions" if native else home / "sessions"
+    domains = disk_path(state / "base" if native else home / "storages")
+    sessions = disk_path(state / "agent/sessions" if native else home / "sessions")
     schema, nested, log_fields = {}, set(), set()
     unsupported = set()
     count = 0
     for root in roots:
-        for path in root.rglob("*"):
-            if path.suffix not in {".sqlite", ".sqlite3", ".db"} or not path.is_file():
+        directory = disk_path(root)
+        for entry in directory.rglob("*"):
+            if entry.suffix not in {".sqlite", ".sqlite3", ".db"} or not entry.is_file():
                 continue
+            path = root / entry.relative_to(directory)
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
                 tables, shadows = {}, []
                 for namespace, name, kind, columns, *_ in db.execute("PRAGMA table_list"):

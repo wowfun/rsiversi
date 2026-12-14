@@ -1,22 +1,19 @@
 """Paired cold Desktop workflow on the native WebView and Electron."""
 
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 
 from cold_workflow import evaluate_milestones
 from desktop_memory import desktop_command
-from process_family import measured_disks
+from process_family import measured_disks, temporary_home
 
 
 def benchmark(directory, reference, binary, assets, screenshots):
     prefix, native = desktop_command(directory, binary, assets, "--cold-workflow")
     runs = {"native": [], "reference": []}
-    with tempfile.TemporaryDirectory(prefix="dw-") as temporary:
-        root = Path(temporary)
+    with temporary_home("dw-") as root:
         for pair in range(3):
             for product in (runs if pair % 2 == 0 else reversed(runs)):
                 name = f"{product}-{pair}"

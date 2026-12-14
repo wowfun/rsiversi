@@ -1,11 +1,9 @@
 """Paired multi-format document preview and diff rendering benchmark plus Lifecycle 6 ceremony check."""
 import json
-from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
-from process_family import prepare_home
+from process_family import prepare_home, temporary_home
 from paired_evidence import evaluate_lifecycle, evaluate_timings, paired_timing
 
 SUB_MODES = (
@@ -83,8 +81,7 @@ def evaluate_report(runs, ceremony_runs, *, target_ratio=10.0, platform=None):
 
 
 def benchmark(directory, reference, binary, assets, screenshots):
-    with tempfile.TemporaryDirectory(prefix="rsi-fp-", ignore_cleanup_errors=True) as temporary:
-        root = Path(temporary)
+    with temporary_home("rsi-fp-") as root:
         runs = {}
         ceremony_runs = {}
         for product in ("native", "reference"):

@@ -1,12 +1,10 @@
 """Paired 1 MiB and 5 MiB live PTY-to-paint throughput and terminal ceremony check."""
 import json
-from pathlib import Path
 from statistics import median
 import subprocess
 import sys
-import tempfile
 
-from process_family import prepare_home
+from process_family import prepare_home, temporary_home
 from paired_evidence import evaluate_lifecycle, sample_median
 
 
@@ -32,8 +30,7 @@ def _run_pass(directory, product, reference_home, reference, binary, assets, rep
 
 
 def benchmark(directory, reference, binary, assets, screenshots):
-    with tempfile.TemporaryDirectory(prefix="rsi-tb-", ignore_cleanup_errors=True) as temporary:
-        root = Path(temporary)
+    with temporary_home("rsi-tb-") as root:
         runs = {}
         ceremony_runs = {}
         for product in ("native", "reference"):

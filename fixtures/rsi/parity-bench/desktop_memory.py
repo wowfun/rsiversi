@@ -1,13 +1,11 @@
 """Compare a real native desktop workbench with its Electron counterpart."""
 
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tempfile
 
-from process_family import family_comparison
+from process_family import family_comparison, temporary_home
 
 
 def desktop_command(directory, binary, assets, scenario):
@@ -31,8 +29,7 @@ def benchmark(directory, reference, binary, assets, screenshots, active=False):
     prefix, native = desktop_command(directory, binary, assets, f"--{mode}-memory")
 
     runs = {}
-    with tempfile.TemporaryDirectory(prefix="rsi-desktop-bench-") as temporary:
-        root = Path(temporary)
+    with temporary_home("rsi-desktop-bench-") as root:
         native_report = root / "native"
         home = root / "home"
         home.mkdir()

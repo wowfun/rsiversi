@@ -1,14 +1,12 @@
 """Measure exact visible RGB differences in matched idle-shell captures."""
 
 import json
-from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
 from PIL import Image, ImageChops
 
-from process_family import prepare_home
+from process_family import prepare_home, temporary_home
 
 
 def compare(root, native, reference):
@@ -69,8 +67,7 @@ def capture_matrix(views):
 
 
 def benchmark(directory, reference, binary, assets, screenshots, surface="blank"):
-    with tempfile.TemporaryDirectory(prefix="rsi-shell-visual-", ignore_cleanup_errors=True) as temp:
-        root = Path(temp)
+    with temporary_home("rsi-shell-visual-") as root:
         captures = (screenshots or root).resolve()
         runs = {}
         for product in ("native", "reference"):
