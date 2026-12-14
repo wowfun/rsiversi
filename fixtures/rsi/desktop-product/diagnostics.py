@@ -1,5 +1,8 @@
 """Bounded, credential-redacted failure evidence for the desktop fixture."""
 import json
+import os
+from pathlib import Path
+import stat
 import sys
 
 
@@ -35,29 +38,47 @@ def scrub_json(value, secret):
     return value
 
 
+def scrub_file(path, secret):
+    source = path.read_text(errors='replace')
+    if secret not in source and '\\' not in source:
+        return False
+    try:
+        value = json.loads(source)
+        clean = scrub_json(value, secret)
+        if value == clean:
+            return False
+        replacement = json.dumps(clean, ensure_ascii=False, indent=2)
+    except ValueError:
+        replacement = scrub_text(source, secret)
+        if replacement == source:
+            return False
+    path.write_text(replacement)
+    return True
+
+
 def redact_evidence(directory, secret, failure=None):
-    """Scrub the literal key from text evidence without replacing an active failure."""
+    """Scrub regular evidence without descending into linked directories."""
     if not secret:
         return
-    leaked = False
-    symlink = False
-    for path in directory.rglob('*'):
-        if path.is_symlink():
-            symlink = True
-            continue
-        if path.is_file() and path.suffix in ('.json', '.txt', '.log', '.html'):
-            source = path.read_text(errors='replace')
-            try:
-                value = json.loads(source)
-                clean = scrub_json(value, secret)
-                replacement = json.dumps(clean, ensure_ascii=False, indent=2) if value != clean else source
-            except ValueError:
-                replacement = scrub_text(source, secret)
-            if replacement != source:
-                path.write_text(replacement)
-                leaked = True
-    if leaked or symlink:
-        message = '; '.join(text for flag, text in [(leaked, 'Live evidence contained a credential and was redacted'), (symlink, 'Evidence contains a symlink; its target was not read or modified')] if flag)
+    leaked = linked = False
+    pending = [directory]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if entry.is_symlink() or (os.name == 'nt' and
+                        entry.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT):
+                    linked = True
+                elif entry.is_dir(follow_symlinks=False):
+                    pending.append(entry.path)
+                elif entry.name.endswith(('.json', '.txt', '.log', '.html')) and entry.is_file(follow_symlinks=False):
+                    leaked |= scrub_file(Path(entry.path), secret)
+    if leaked or linked:
+        notes = []
+        if leaked:
+            notes.append('Live evidence contained a credential and was redacted')
+        if linked:
+            notes.append('Evidence contains a symlink or junction. Its target was left untouched')
+        message = '. '.join(notes)
         if failure is None:
             raise RuntimeError(message)
         failure.add_note(message)

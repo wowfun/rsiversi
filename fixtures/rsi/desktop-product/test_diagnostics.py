@@ -59,6 +59,25 @@ class DiagnosticsTest(unittest.TestCase):
                 record_failure(root, 'failure', RuntimeError(secret), None, None, secret)
             self.assertEqual(json.loads((root / 'failure.json').read_text())['error'], '[REDACTED]')
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows directory junction')
+    def test_redaction_prunes_junctions_and_scrubs_nested_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outside = root / 'outside'
+            outside.mkdir()
+            evidence = root / 'evidence'
+            nested = evidence / 'nested'
+            nested.mkdir(parents=True)
+            for folder in (outside, nested):
+                (folder / 'record.log').write_text('secret')
+            junction = evidence / 'other'
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(junction), str(outside)],
+                           check=True, stdout=subprocess.DEVNULL)
+            with self.assertRaisesRegex(RuntimeError, 'junction'):
+                redact_evidence(evidence, 'secret')
+            self.assertEqual((outside / 'record.log').read_text(), 'secret')
+            self.assertEqual((nested / 'record.log').read_text(), '[REDACTED]')
+
     def test_redaction_never_follows_a_symlink_outside_its_evidence_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

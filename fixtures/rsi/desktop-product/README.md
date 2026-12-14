@@ -62,9 +62,11 @@ and cleans up the companion Host.
 Failures record their startup/product phase and child exit codes, and print at
 most 64 KiB from the daemon and WebDriver logs after replacing the exact live key.
 The final sweep redacts decoded JSON strings and literal or JSON-escaped key
-occurrences in text, log and HTML evidence. It rejects symlinks without reading
-or modifying their targets; it does not scrub images or arbitrary encodings. A detected key fails an
-otherwise successful run; during failure it adds a note to the original exception.
+occurrences in text, log and HTML evidence. It rejects symlinks and Windows
+directory junctions before traversal. It still scrubs regular evidence files
+when a link is present. The sweep excludes images and arbitrary encodings.
+A detected key or link fails an otherwise successful run. During failure it
+adds a note to the original exception.
 CI exercises the native close deadline independently of the deterministic
 conversation and sandbox scenarios. It attempts artifact upload even on failure.
 A scenario that never starts cannot produce product evidence.
