@@ -437,11 +437,14 @@ records, using the Store protocol's closed activity whitelist. Activity and comp
 ordering-membership reads select bounded scalar metadata only; they do not decode
 Headers, validate dormant history or mount Sessions. Continuation uses an index
 range rather than a revision fence, and newest metadata shares its read transaction.
-Explicit location selections use the location expression indexes inside that
-transaction, before page and complete-membership limits. Recent pages have a
-dedicated location/creation index. Multi-location activity, recent and complete-membership reads bound
-each index range before merging candidates, so sorting never consumes all matching
-history. Filtering a returned
+An exact workspace must belong to the selected locations. Its canonical
+coordinate key supplies the full indexed equality constraint and the typed
+coordinates for matching rows. Location-only selections use the location
+expression indexes before page and complete-membership limits. Recent pages
+have a dedicated location/creation index. Multi-location activity, recent
+and complete-membership reads share one set of cursor, domain and limit
+parameters. They bound each index range before merging candidates, so sorting
+never consumes all matching history. Filtering a returned
 unrestricted page cannot provide the same budget or cursor contract.
 Exact activity summaries and validated activity cuts use one SQLite statement
 snapshot per identity batch. Summaries preserve request order and explicit
