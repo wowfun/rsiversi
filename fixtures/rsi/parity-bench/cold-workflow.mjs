@@ -11,6 +11,7 @@ import { acknowledgeDurableTurn } from './cold-turn.mjs';
 import { chooseConversationAction, launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
+import { openSettings, waitForTheme } from './workbench-settings.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
 import { launchShell, configureReferenceWorkspace } from './shell-process.mjs';
 import { browserPid, pageHeapBytes, workbenchPageOptions } from './browser-memory.mjs';
@@ -28,8 +29,13 @@ let phase = 'preparation';
 
 async function openBrowser(ticket) {
   browser = await chromium.launch(launchBrowserOptions());
-  page = await browser.newPage(workbenchPageOptions);
-  if (operations && phase === 'auth') await observeBrowserOperations(page);
+  if (operations && phase !== 'preparation') {
+    const context = await browser.newContext(workbenchPageOptions);
+    page = await context.newPage();
+    await observeBrowserOperations(page);
+  } else {
+    page = await browser.newPage(workbenchPageOptions);
+  }
   await page.goto(ticket, {waitUntil:'domcontentloaded'}).catch(e => { throw Error('Workbench navigation failed (' + e.name + ')'); });
   if (native) {
     await waitForWorkbench(page);
@@ -207,12 +213,29 @@ try {
   await stop().waitFor({state:'hidden'});
   await mark('settled');
   let durable;
-  if (!operations && !measuringMemory) {
+  if (!measuringMemory) {
     phase = 'durable acknowledgement';
     durable = await acknowledgeDurableTurn(page,native,session,prompt);
     await mark('durable');
   }
   if (process.argv.includes('--screenshots')) await page.screenshot({path:join(report,'preview.png')});
+  if (operations) {
+    phase = 'open appearance observer';
+    const observer = await page.context().newPage();
+    await observeBrowserOperations(observer);
+    await observer.goto(new URL(page.url()).origin,{waitUntil:'domcontentloaded'});
+    await waitForTheme(observer, native, 'light');
+    operations.observer_opened = await readBrowserCalls(observer);
+    phase = 'write appearance preference';
+    const settings = await openSettings(page, native, 'en');
+    await waitForTheme(page, native, 'light');
+    await mark('settings_opened');
+    if (native) await settings.locator('label:has(#rsi-theme-dark)').click();
+    else await settings.getByRole('button',{name:'Dark',exact:true}).click();
+    await Promise.all([page, observer].map(tab => waitForTheme(tab, native, 'dark')));
+    await mark('appearance_selected');
+    operations.observer_changed = await readBrowserCalls(observer);
+  }
   if (durable) {
     phase = 'reopen durable turn';
     await openBrowser(await restartProduct());
@@ -221,8 +244,17 @@ try {
     await page.getByText(/Waiting for fixture release\.[\s\S]*Fixture released the model stream\./).last().waitFor();
     await stop().waitFor({state:'hidden'});
     durable.reopened = true;
+    if (operations) {
+      await mark('reopened');
+      phase = 'verify saved appearance';
+      await waitForTheme(page, native, 'dark');
+      const settings = await openSettings(page, native, 'en');
+      if (native) await settings.locator('#rsi-theme-dark:checked').waitFor({state:'attached'});
+      else await settings.getByRole('button',{name:'Dark',exact:true,pressed:true}).waitFor();
+      await mark('appearance_restored');
+    }
   }
-  if (durable && native) {
+  if (durable && native && !operations) {
     // Both products launch Chromium and create this blank page before navigation.
     await browser.close();
     const launch = performance.now();

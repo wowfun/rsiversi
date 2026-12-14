@@ -6,6 +6,7 @@ import { finishFixture } from '../web-product/cleanup.mjs';
 import { configureReferenceWorkspace, launchShell } from './shell-process.mjs';
 import { openIdleWorkbench } from './idle-workbench.mjs';
 import { startConversation } from './conversation-visual.mjs';
+import { openSettings, waitForTheme } from './workbench-settings.mjs';
 
 const { chromium } = createRequire(new URL('../web-product/package.json', import.meta.url))('playwright');
 const [product, home, reference, binary, assets, output, surface = 'blank'] = process.argv.slice(2);
@@ -118,14 +119,7 @@ try {
           } else if (plugins) {
             await openPlugins(page);
           } else if (settings) {
-            if (native) {
-              await page.locator('[data-action="open-settings"]').click();
-            } else {
-              await page.getByRole('button', {name:locale === 'en' ? 'Account menu' : '账号菜单', exact:true}).click();
-              await page.getByRole('menuitem', {name:locale === 'en' ? /^Settings\b/ : /^设置/}).click();
-            }
-            overlay = page.getByRole('dialog', {name:/^(Settings|设置中心|设置)$/});
-            await overlay.getByRole('button', {name:/^(Close|关闭)$/}).waitFor();
+            overlay = await openSettings(page, native, locale);
             if (pairing) {
               await overlay.getByRole(native ? 'tab' : 'button', {name:/^(Remote connections?|远程连接)$/}).click();
               if (native) await overlay.locator('.rsi-remote fieldset:visible li').first().waitFor();
@@ -164,10 +158,7 @@ try {
           }
           for (const theme of ['light', 'dark']) {
             await page.emulateMedia({ colorScheme: theme });
-            await page.waitForFunction(({ native, theme }) => {
-              const root = document.documentElement;
-              return (native ? root.dataset.theme : root.style.colorScheme) === theme;
-            }, { native, theme });
+            await waitForTheme(page, native, theme);
             await page.evaluate(async () => {
               await document.fonts.ready;
               await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

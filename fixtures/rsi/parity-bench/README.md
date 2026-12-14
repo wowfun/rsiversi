@@ -295,8 +295,16 @@ Failure to finish either workflow fails `--all` independently.
 
 Use `--browser-operations` with the same release inputs to count browser
 API calls between milestones. The first interval begins at initialization
-of the authenticated workbench. Each diagnostic read resets the current
-main document and samples its live child frames and dedicated workers
+of the authenticated workbench. After settlement, keep the driver's
+durability acknowledgement in its own interval. Open General settings,
+select Dark from a light appearance and wait for a second authenticated
+tab to follow the selection. Count that tab’s startup and its change
+separately. Only then stop and restart both browser and product. Verify
+the saved turn and the selected theme in a fresh browser context. Separate
+intervals cover opening Settings, selecting the preference, reopening the
+conversation and checking the restored selection. These extra
+actions run only during operation measurement. Each diagnostic read resets
+the current main document and samples its live child frames and dedicated workers
 separately. Reports contain counts only, without URLs, arguments or results.
 Unavailable APIs are null. A child that cannot be sampled is `unknown`.
 Each realm checks one known call per available JSON, text, URI and Base64
