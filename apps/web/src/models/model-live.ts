@@ -11,10 +11,9 @@
 import { readTokenCounts, type TokenCounts } from "./usage.ts";
 
 export const MAXIMUM_MODEL_ATTEMPT_BYTES = 32 * 1024 * 1024;
-export const STREAM_BYTES = MAXIMUM_MODEL_ATTEMPT_BYTES - 4096;
 export const MAXIMUM_LIVE_PAGES = 512;
 
-export type ModelEventPurpose = "conversation" | "compaction" | "title" | string;
+export type ModelEventPurpose = "conversation" | "context_compaction";
 
 export type ModelLiveStatus =
   | { state: "streaming" }
@@ -76,7 +75,7 @@ function isValidU32(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 }
 
-function isValidElapsed(value: unknown): value is number {
+function isCounter(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
@@ -143,16 +142,12 @@ class PrefixAccumulator {
   #activePart: ActivePart | null = null;
   readonly #blocks = new Map<number, DecodedLiveBlock>();
 
-  get eventCount(): number {
-    return this.#eventCount;
-  }
-
   #charge(length: number, limit: number) {
     this.#decodedChars += length;
     if (this.#decodedChars > limit) throw new Error("Model attempt prefix capacity exceeded");
   }
 
-  appendRecords(records: readonly ModelLiveRecord[], byteLimit = MAXIMUM_MODEL_ATTEMPT_BYTES + 4096): void {
+  appendRecords(records: readonly ModelLiveRecord[], byteLimit: number): void {
     for (const record of records) {
       if (!record || typeof record !== "object") {
         throw new Error("Invalid ModelLiveRecord entry");
@@ -160,7 +155,7 @@ class PrefixAccumulator {
       const kind = record.k;
       if (kind === "event_part" || kind === "text_part" || kind === "reasoning_part" || kind === "tool_args_part") {
         const index = kind === "event_part" ? undefined : record.i;
-        if ((kind !== "event_part" && !isValidU32(index)) || !isValidElapsed(record.t) ||
+        if ((kind !== "event_part" && !isValidU32(index)) || !isCounter(record.t) ||
             typeof record.s !== "string" || !record.s.length || typeof record.more !== "boolean") {
           throw new Error("Malformed live part record");
         }
@@ -193,7 +188,7 @@ class PrefixAccumulator {
         const gaps = record.dt ?? [];
         if (
           !isValidU32(record.i) ||
-          !isValidElapsed(record.t0) ||
+          !isCounter(record.t0) ||
           !Array.isArray(fragments) ||
           fragments.length === 0 ||
           !Array.isArray(gaps) ||
@@ -213,13 +208,14 @@ class PrefixAccumulator {
           }
           if (idx > 0) {
             const gap = gaps[idx - 1];
-            if (!isValidElapsed(gap)) {
+            if (!isCounter(gap)) {
               throw new Error("Invalid delta timing gap");
             }
             elapsed += gap;
           }
           length += frag.length;
         }
+        if (!Number.isSafeInteger(elapsed)) throw new Error("Invalid delta timing gap");
         this.#charge(length, byteLimit);
         appendBlockDelta(this.#blocks, record.i, blockKind, blockKind === "tool_call" ? "" : fragments.join(""));
         this.#lastElapsed = elapsed;
@@ -228,7 +224,7 @@ class PrefixAccumulator {
       }
 
       if (kind === "event") {
-        if (!isValidElapsed(record.t)) {
+        if (!isCounter(record.t)) {
           throw new Error("Malformed structural model record");
         }
         if (record.t < this.#lastElapsed) {
@@ -304,156 +300,92 @@ export function decodeSettledAttempt(attempt: unknown, visible = true) {
   return message;
 }
 
-function sameIdentity(
-  a: Pick<ModelLivePage, "session_id" | "turn_id" | "effect_id" | "purpose">,
-  b: Pick<ModelLivePage, "session_id" | "turn_id" | "effect_id" | "purpose">,
-): boolean {
-  return (
-    a.session_id === b.session_id &&
-    a.turn_id === b.turn_id &&
-    a.effect_id === b.effect_id &&
-    a.purpose === b.purpose
-  );
+type LiveRevision = Omit<ModelLivePage, "records"> & { prefix: PrefixAccumulator };
+
+function validStatus(status: ModelLiveStatus) {
+  return status.state === "streaming" || status.state === "abandoned" ||
+    (status.state === "committed" && isCounter(status.fact_seq) && status.fact_seq > 0);
 }
 
-/**
- * Stateful `ModelLivePage` decoder enforcing exact page sequencing, revision monotonicity,
- * event-count continuity, and EOF completeness over pure-JSON pages.
- */
+function beginRevision(page: ModelLivePage, last?: LiveRevision): LiveRevision {
+  const {session_id, turn_id, effect_id, purpose, revision, count, events, offset, encoded_bytes, status} = page;
+  if (
+    typeof session_id !== "string" || !session_id ||
+    typeof turn_id !== "string" || !turn_id ||
+    typeof effect_id !== "string" || !effect_id ||
+    (purpose !== "conversation" && purpose !== "context_compaction") ||
+    !isCounter(revision) || !revision || !isCounter(events) ||
+    !isCounter(count) || !count || count > MAXIMUM_LIVE_PAGES ||
+    !isCounter(encoded_bytes) || !encoded_bytes || encoded_bytes > MAXIMUM_MODEL_ATTEMPT_BYTES + 4096 ||
+    !status || !validStatus(status)
+  ) {
+    throw new Error("Invalid ModelLivePage header");
+  }
+  const sameEffect = last && last.session_id === session_id && last.effect_id === effect_id;
+  if (sameEffect && revision <= last.revision) throw new Error("Non-monotonic model revision");
+  const sameAttempt = sameEffect && last.turn_id === turn_id && last.purpose === purpose;
+  if (sameAttempt && last.status.state !== "streaming") throw new Error("Post-terminal model revision");
+
+  let prefix: PrefixAccumulator;
+  if (!sameAttempt || (events === 0 && status.state !== "streaming")) {
+    if (offset !== 0) throw new Error("Fresh ModelLivePage snapshot must start at offset 0");
+    prefix = new PrefixAccumulator();
+  } else {
+    if (offset !== last.events) throw new Error("ModelLivePage offset continuity mismatch");
+    if (encoded_bytes < last.encoded_bytes) throw new Error("ModelLivePage encoded_bytes shrank within an active attempt");
+    prefix = last.prefix;
+  }
+  return {session_id, turn_id, effect_id, purpose, revision, index:0, offset, count, events, encoded_bytes, status, prefix};
+}
+
+/** The next page index reaches count only at a complete revision. */
 export class ModelLiveDecoder {
-  #header: Omit<ModelLivePage, "records"> | null = null;
-  #pages = 0;
-  #prefix = new PrefixAccumulator();
-  #last: {
-    session_id: string;
-    turn_id: string;
-    effect_id: string;
-    purpose: ModelEventPurpose;
-    revision: number;
-    encoded_bytes: number;
-    status: ModelLiveStatus;
-  } | null = null;
+  #current?: LiveRevision;
 
   resetForReconnect(): void {
-    this.#header = null;
-    this.#pages = 0;
-    this.#prefix = new PrefixAccumulator();
-    this.#last = null;
+    this.#current = undefined;
   }
 
   push(page: ModelLivePage): ModelLiveSnapshot | null {
-    const records = page.records ?? [];
-    if (
-      !Array.isArray(records) ||
-      page.revision <= 0 ||
-      page.count <= 0 ||
-      page.count > MAXIMUM_LIVE_PAGES ||
-      page.index !== this.#pages ||
-      typeof page.encoded_bytes !== "number" ||
-      page.encoded_bytes <= 0 ||
-      page.encoded_bytes > MAXIMUM_MODEL_ATTEMPT_BYTES + 4096 ||
-      typeof page.events !== "number" ||
-      page.events < 0 ||
-      (page.status.state === "committed" && page.status.fact_seq <= 0)
-    ) {
+    const {records = []} = page;
+    const last = this.#current;
+    const pending = last && last.index < last.count ? last : undefined;
+    if (!Array.isArray(records) || page.index !== (pending?.index ?? 0)) {
       throw new Error("Invalid ModelLivePage bounds or sequence");
     }
-
-    if (page.index === 0) {
-      const same = this.#last !== null && sameIdentity(this.#last, page);
-      if (same && this.#last !== null) {
-        if (this.#last.revision >= page.revision || this.#last.status.state !== "streaming") {
-          throw new Error("Non-monotonic revision or post-terminal update in ModelLiveDecoder");
-        }
-      }
-      const reset = !same || (page.events === 0 && page.status.state !== "streaming");
-      if (reset) {
-        if (page.offset !== 0) {
-          throw new Error("Fresh ModelLivePage snapshot must start at offset 0");
-        }
-        this.#prefix = new PrefixAccumulator();
-      } else {
-        if (page.offset !== this.#prefix.eventCount) {
-          throw new Error(
-            `ModelLivePage offset continuity mismatch: got ${page.offset}, expected ${this.#prefix.eventCount}`,
-          );
-        }
-        if (this.#last !== null && page.encoded_bytes < this.#last.encoded_bytes) {
-          throw new Error("ModelLivePage encoded_bytes shrank within an active attempt");
-        }
-      }
-    }
-
-    if (
-      this.#header !== null &&
-      (!sameIdentity(this.#header, page) ||
-        this.#header.revision !== page.revision ||
-        this.#header.offset !== page.offset ||
-        this.#header.count !== page.count ||
-        this.#header.events !== page.events ||
-        this.#header.encoded_bytes !== page.encoded_bytes ||
-        this.#header.status.state !== page.status.state ||
-        (this.#header.status.state === "committed" &&
-          page.status.state === "committed" &&
-          this.#header.status.fact_seq !== page.status.fact_seq))
-    ) {
+    const current = pending ?? beginRevision(page, last);
+    if (pending && (
+      current.session_id !== page.session_id || current.effect_id !== page.effect_id ||
+      current.turn_id !== page.turn_id || current.purpose !== page.purpose ||
+      current.revision !== page.revision || current.offset !== page.offset ||
+      current.count !== page.count || current.events !== page.events ||
+      current.encoded_bytes !== page.encoded_bytes || current.status.state !== page.status.state ||
+      (current.status.state === "committed" && page.status.state === "committed" &&
+        current.status.fact_seq !== page.status.fact_seq)
+    )) {
       throw new Error("Inconsistent multi-page ModelLivePage header");
     }
-    if (this.#header === null) {
-      this.#header = {
-        session_id: page.session_id,
-        turn_id: page.turn_id,
-        effect_id: page.effect_id,
-        purpose: page.purpose,
-        revision: page.revision,
-        index: 0,
-        offset: page.offset,
-        count: page.count,
-        events: page.events,
-        encoded_bytes: page.encoded_bytes,
-        status: page.status,
-      };
-    }
-    if (records.length === 0 && this.#header.count !== 1) {
+    if (!records.length && current.count !== 1) {
       throw new Error("Empty records page is only permitted on single-page snapshots");
     }
-
-    this.#prefix.appendRecords(records, this.#header.encoded_bytes);
-    this.#pages += 1;
-    if (this.#pages !== this.#header.count) {
-      return null;
-    }
-
-    const completedHeader = this.#header;
-    this.#header = null;
-    this.#pages = 0;
-
-    const snapshot: ModelLiveSnapshot = {
-      session_id: completedHeader.session_id,
-      turn_id: completedHeader.turn_id,
-      effect_id: completedHeader.effect_id,
-      purpose: completedHeader.purpose,
-      revision: completedHeader.revision,
-      eventCount: completedHeader.events,
-      blocks: this.#prefix.snapshotBlocks(completedHeader.events),
-      encodedBytes: completedHeader.encoded_bytes,
-      status: completedHeader.status,
+    current.prefix.appendRecords(records, current.encoded_bytes);
+    this.#current = current;
+    if (++current.index < current.count) return null;
+    return {
+      session_id: current.session_id,
+      turn_id: current.turn_id,
+      effect_id: current.effect_id,
+      purpose: current.purpose,
+      revision: current.revision,
+      eventCount: current.events,
+      blocks: current.prefix.snapshotBlocks(current.events),
+      encodedBytes: current.encoded_bytes,
+      status: current.status,
     };
-
-    this.#last = {
-      session_id: snapshot.session_id,
-      turn_id: snapshot.turn_id,
-      effect_id: snapshot.effect_id,
-      purpose: snapshot.purpose,
-      revision: snapshot.revision,
-      encoded_bytes: snapshot.encodedBytes,
-      status: snapshot.status,
-    };
-    return snapshot;
   }
 
   finish(): void {
-    if (this.#header !== null) {
+    if (this.#current && this.#current.index < this.#current.count) {
       throw new Error("Incomplete multi-page ModelLiveSnapshot at stream EOF");
     }
   }

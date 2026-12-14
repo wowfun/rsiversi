@@ -1983,15 +1983,24 @@ export class WorkbenchController {
           `/api/v2/${SESSION_API}/session/model-observe/5/stream`,
           { target, input: null },
           {
-            onItem: wrapper => {
-              if (seq !== this.#selectionSeq || wrapper.body.purpose !== "conversation") return;
-              const snapshot = liveDecoder.push(wrapper.body);
+            onItem: ({target: reply, body}, _json, binary) => {
+              if (seq !== this.#selectionSeq) return;
+              if (reply !== target || body.session_id !== target) throw Error("Model stream target mismatch");
+              if (binary.length) throw Error("Unexpected binary model data");
+              if (body.purpose === "context_compaction") return;
+              const snapshot = liveDecoder.push(body);
               if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.#observedFactSeq)) {
                 scheduleLiveFlush();
               }
             },
+            onEnd: () => {
+              if (seq !== this.#selectionSeq) return;
+              this.#stopModel = undefined;
+              liveDecoder.finish();
+            },
             onError: () => {
               if (seq !== this.#selectionSeq) return;
+              this.#stopModel = undefined;
               cancelQueuedLiveFrame();
               liveDecoder.resetForReconnect();
             },

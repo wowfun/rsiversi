@@ -154,10 +154,16 @@ once the selection fits the message limit.
 Prompt submission and cancellation remain available after first paint.
 After an uncertain submission, retrying unchanged text, attachments and frozen
 references reuses the original request, including delivery and model options.
-Replacing or removing a reference creates a fresh input. Live snapshots own their
-blocks. The decoder admits each live page
-against the declared encoded prefix size and event offset and checks the final
-page count and reservation before publishing a snapshot.
+Replacing or removing a reference creates a fresh input.
+
+Model observation accepts only the selected Session in both the reply target
+and the page. It displays conversation output only. A single header tracks
+page order and the last complete revision under the
+[Turn stream contract](../../../crates/rsi-agent/turn-protocol/README.md).
+The decoder checks the declared prefix bound and event offset before publishing
+a complete snapshot. Earlier snapshots retain their block values. A malformed
+page or incomplete EOF ends only that stream. Durable settlement remains
+available through Session observation.
 
 The mux retires an export subscription on completion, disconnect or handler
 failure. The export consumer owns cleanup of its file sink or native reservation.

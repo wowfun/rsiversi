@@ -40,7 +40,7 @@ test("the transcript hands off each live reply only when its own settlement arri
       offset: 0,
       status,
     });
-    live({body:page});
+    live({target:"s",body:page}, new Uint8Array(), new Uint8Array());
   }
   const idle = state();
   emit("background","context_compaction",1,{state:"streaming"},attempt.records);
@@ -58,6 +58,81 @@ test("the transcript hands off each live reply only when its own settlement arri
   assert.deepEqual(state().entries.map(e => e.effectId),["reply","a"]);
   assert.equal(state().activeSessionRunning,false);
   controller.dispose();
+});
+
+test("model observation binds both Session identifiers and checks EOF before retirement", async () => {
+  let model;
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {},
+    subscribe(path, _, handlers) {
+      if (path.includes("/model-observe/")) model = handlers;
+      return () => {};
+    },
+    async call(path) {
+      if (!path.includes("/session/conversation-history/")) return {body:[]};
+      return {target:"s",body:{durable_seq:0,durable_control_seq:0,running:false,entries:[]}};
+    },
+  });
+  await controller.selectSession("s");
+  const empty = new Uint8Array();
+  const [first, second] = buildModelLivePages({
+    revision:1, offset:0, status:{state:"streaming"}, eventCount:2,
+    pages:[[{k:"text", i:0, t0:0, s:["a"]}], [{k:"text", i:0, t0:1, s:["b"]}]],
+  });
+  const state = controller.store.getSnapshot;
+  try {
+    const deliver = (target, body, bytes = empty) => model.onItem({target,body},empty,bytes);
+    assert.throws(() => deliver("other", first), /target/i);
+    assert.throws(() => deliver("s", {...first, session_id:"other"}), /target/i);
+    assert.throws(() => deliver("s", first, Uint8Array.of(1)), /binary/i);
+    deliver("s", first);
+    assert.deepEqual(state().liveEntries, []);
+    assert.throws(() => model.onEnd(), /incomplete/i);
+    model.onError({kind:"disconnected"});
+    deliver("s", first);
+    deliver("s", second);
+    model.onEnd();
+    assert.equal(state().liveEntries[0].text, "ab");
+  } finally {
+    controller.dispose();
+  }
+});
+
+test("live revisions preserve the effect watermark across a change of Turn", () => {
+  const [page] = buildModelLivePages({
+    revision:2, offset:0, status:{state:"streaming"}, eventCount:1,
+    pages:[[{k:"text", i:0, t0:0, s:["x"]}]],
+  });
+  const decoder = new ModelLiveDecoder();
+  decoder.push(page);
+  assert.throws(() => decoder.push({...page, turn_id:"other", revision:1}), /revision/i);
+  decoder.resetForReconnect();
+  assert.equal(decoder.push({...page, turn_id:"other", revision:1}).blocks[0].text,"x");
+});
+
+test("an incomplete revision cannot mix headers, and committed streams are final", () => {
+  const [start, end] = buildModelLivePages({
+    revision:1, offset:0, status:{state:"committed", fact_seq:8}, eventCount:2,
+    pages:[[{k:"text", i:0, t0:0, s:["a"]}], [{k:"text", i:0, t0:1, s:["b"]}]],
+  });
+  const decoder = new ModelLiveDecoder();
+  assert.equal(decoder.push(start), null);
+  for (const patch of [{count:3}, {revision:2}, {status:{state:"committed",fact_seq:9}}]) {
+    assert.throws(() => decoder.push({...end,...patch}), /Inconsistent multi-page/);
+  }
+  assert.equal(decoder.push(end).blocks[0].text, "ab");
+  assert.throws(() => decoder.push({...start,revision:2}), /terminal/i);
+});
+
+test("model page headers reject invalid counters and terminal states", () => {
+  const [page] = buildModelLivePages({
+    revision:1, offset:0, status:{state:"streaming"}, eventCount:0, pages:[[]],
+  });
+  for (const patch of [
+    {revision:"1"}, {revision:0.5}, {count:1.5}, {status:{state:"lost"}},
+    {status:{state:"committed",fact_seq:"2"}}, {encoded_bytes:5000.5},
+    {records:null}, {turn_id:""}, {effect_id:7},
+  ]) assert.throws(() => new ModelLiveDecoder().push({...page,...patch}), /Invalid ModelLivePage/);
 });
 
 test("typed-array and legacy decoders accept only canonical padded base64", () => {
@@ -138,6 +213,7 @@ test("packed JSON model records enforce u32 indices, block types, and delta reco
     { k: "reasoning", i: 0, t0: 1, s: ["B"] },
   ], 2), /block type mismatch/i);
   assert.throws(() => read([{ k: "text", i: 0, t0: 0, dt: [1], s: ["A"] }]), /malformed/i);
+  assert.throws(() => read([{k:"text",i:0,t0:Number.MAX_SAFE_INTEGER,dt:[1],s:["x","y"]}],2), /timing/i);
   assert.throws(() => read([{ k: "text_part", i: 0, t: 0, s: "half", more: true }], 1), /unterminated/i);
 });
 
