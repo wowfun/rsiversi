@@ -173,6 +173,7 @@ async fn serial_and_parallel_results_invoke_settlement_once_per_effect() {
             callback.state.decode(&page.states[0].snapshot).unwrap(),
             expected as u64
         );
+        let cursors = stack.store.take_fact_read_cursors();
         let facts = stack
             .store
             .read_facts(
@@ -201,6 +202,11 @@ async fn serial_and_parallel_results_invoke_settlement_once_per_effect() {
             .unwrap()
             .records;
         for fact in results {
+            assert!(
+                !cursors.contains(&(fact.seq() - 1)),
+                "committed Tool result {} was fetched again: {cursors:?}",
+                fact.seq()
+            );
             assert!(controls.iter().any(|record|matches!(record.body(),rsi_agent_session_protocol::AgentControlRecordBody::DomainStateCommitted{commit} if commit.fact_span().is_some_and(|span|span.first_seq()==fact.seq() && span.count()==1))));
         }
         drop(lease);

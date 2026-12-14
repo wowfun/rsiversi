@@ -201,8 +201,11 @@ publication. Domain capture is a snapshot, not a revision lock: if another
 writer changes a proposed domain before settlement admission, the complete
 mixed mutation fails with a revision conflict. No result-only publication or
 callback retry can bypass this atomic boundary; retained Tool identity remains
-available for diagnosis and cleanup. A lost acknowledgement uses the same canonical request receipt,
-never another Tool invocation or callback execution. Goal and repeat-tool
+available for diagnosis and cleanup. A lost acknowledgement uses the same
+canonical request receipt, never another Tool invocation or callback execution.
+Publication callbacks and the incremental Context fold use the exact
+[Facts returned by the commit](../turn-protocol/README.md). A gap before the
+batch still requires synchronization through the claim-visible cursor. Goal and repeat-tool
 PostTool contributions remain after durable batch settlement.
 The domain-capture wait has a 30-second ceiling within the complete claim drive.
 After canonical publication, settlement observers receive the exact result Fact

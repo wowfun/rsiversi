@@ -575,10 +575,13 @@ async fn mixed_domain_mutations_bind_facts_revisions_generation_and_precommit_fa
         )
         .await
         .unwrap();
-    assert_eq!(first.control_seq(), 2);
-    assert_eq!(first.commit().fact_span().unwrap().first_seq(), 2);
+    assert_eq!(first.receipt.control_seq(), 2);
+    assert_eq!(first.receipt.commit().fact_span().unwrap().first_seq(), 2);
+    assert_eq!(first.facts.len(), 1);
+    assert_eq!(first.facts[0].seq(), 2);
+    assert_eq!(first.facts[0].body(), &run.step("initial"));
     assert_eq!(
-        first.commit().source(),
+        first.receipt.commit().source(),
         &rsi_agent_session_protocol::DomainMutationSource::Turn {
             turn_id: run.claim.turn_id().clone()
         }
@@ -646,7 +649,8 @@ async fn mixed_domain_mutations_bind_facts_revisions_generation_and_precommit_fa
         .commit_domains(&run.claim, run.mutation("second", 2, false, vec![]))
         .await
         .unwrap();
-    assert_eq!(second.control_seq(), 3);
+    assert_eq!(second.receipt.control_seq(), 3);
+    assert!(second.facts.is_empty());
     let usage = store
         .read_turn_domain_usage(run.claim.session_id(), run.claim.turn_id())
         .await
@@ -914,6 +918,59 @@ impl Clock for DomainClock {
     fn now_ms(&self) -> u64 {
         self.0.load(Ordering::Acquire)
     }
+}
+
+#[tokio::test]
+async fn domain_retry_replays_the_original_facts_across_store_pages() {
+    let clock = Arc::new(DomainClock(std::sync::atomic::AtomicU64::new(42)));
+    let memory = Arc::new(MemoryStore::new());
+    let store = Arc::new(FactReadRaceStore::new(memory.clone()));
+    let run = DomainRun::start_with_clock(store.clone(), clock.clone()).await;
+    let request = || {
+        run.mutation(
+            "two-facts",
+            1,
+            true,
+            vec![
+                run.step("initial"),
+                SessionFactBody::StepPrepared {
+                    turn_id: run.claim.turn_id().clone(),
+                    step_id: StepId::new("initial").unwrap(),
+                    names: vec![],
+                    prompt: None,
+                    application: None,
+                },
+            ],
+        )
+    };
+    let reads = store.read_attempts.load(Ordering::SeqCst);
+    let first = run
+        .kernel
+        .commit_domains(&run.claim, request())
+        .await
+        .unwrap();
+    assert_eq!(store.read_attempts.load(Ordering::SeqCst), reads);
+    assert_eq!(first.facts.len(), 2);
+    assert_eq!(first.facts[0].timestamp_ms(), 42);
+    let page = memory
+        .read_facts(
+            run.claim.session_id(),
+            first.facts[0].seq() - 1,
+            1,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    *store.fact_page_override.lock().unwrap() = Some(page);
+    clock.0.store(101, Ordering::Release);
+    let replay = run
+        .kernel
+        .commit_domains(&run.claim, request())
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+    assert_eq!(store.read_attempts.load(Ordering::SeqCst), reads + 2);
+    run.stop().await;
 }
 
 #[tokio::test]
@@ -1209,10 +1266,10 @@ async fn sqlite_domain_execution_reopens_with_a_new_codec_generation_and_exact_r
     assert!(handle.decode(&states[0].snapshot).unwrap());
     assert_eq!(
         kernel
-            .domain_request(&session, receipt.commit().request_id().unwrap())
+            .domain_request(&session, receipt.receipt.commit().request_id().unwrap())
             .await
             .unwrap(),
-        Some(receipt)
+        Some(receipt.receipt)
     );
     let workers = kernel.start_workers();
     kernel
@@ -2091,7 +2148,8 @@ async fn ending_waits_for_the_admitted_structured_conclusion() {
     store.release_agent_commit_before_apply();
     let receipt = settlement.await.unwrap().unwrap();
     let terminal = ending.await.unwrap();
-    let seq = receipt.commit().fact_span().unwrap().first_seq();
+    let seq = receipt.receipt.commit().fact_span().unwrap().first_seq();
+    assert_eq!(receipt.facts[0].seq(), seq);
     assert!(
         matches!(terminal.body(), SessionFactBody::TurnTerminal {
         outcome: TurnOutcome::Completed, result: Some(reference), ..

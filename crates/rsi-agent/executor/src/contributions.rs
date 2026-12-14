@@ -665,7 +665,6 @@ impl Driver {
                 Some(id) => id,
                 None => next_effect_id().map_err(fatal)?.into(),
             };
-            let expected_count = facts.len();
             let result = self
                 .turns
                 .commit_domains(
@@ -693,48 +692,14 @@ impl Driver {
                     {
                         return Err(turn_failure(error));
                     }
+                    self.sync_fold(claim, fold).await?;
                 }
-                Ok(receipt) => {
+                Ok(publication) => {
                     if !publications.is_empty() {
-                        let mut published = Vec::new();
-                        if let Some(span) = receipt.commit().fact_span() {
-                            if span.count() != u64::try_from(expected_count).map_err(fatal)? {
-                                return Err(fatal("contribution receipt Fact count mismatch"));
-                            }
-                            let mut cursor = span.first_seq() - 1;
-                            while published.len() < expected_count {
-                                let previous = cursor;
-                                let page = self
-                                    .turns
-                                    .read_facts(
-                                        claim,
-                                        cursor,
-                                        (expected_count - published.len()).min(256),
-                                    )
-                                    .await
-                                    .map_err(fatal)?;
-                                for fact in page.facts {
-                                    if fact.seq() != cursor + 1 {
-                                        return Err(fatal(
-                                            "contribution receipt Fact sequence mismatch",
-                                        ));
-                                    }
-                                    cursor = fact.seq();
-                                    published.push(fact);
-                                }
-                                if published.len() > expected_count {
-                                    return Err(fatal("contribution receipt crossed its span"));
-                                }
-                                if cursor == previous {
-                                    return Err(fatal("contribution receipt unavailable"));
-                                }
-                            }
-                        } else if expected_count != 0 {
-                            return Err(fatal("contribution receipt lacks its Facts"));
-                        }
+                        let receipt = publication.receipt;
                         let evidence = rsi_agent_composition_protocol::PublicationReceipt {
                             session_id: claim.session_id(),
-                            facts: &published,
+                            facts: &publication.facts,
                             domain_commit: Some((receipt.control_seq(), receipt.commit())),
                         };
                         if let Err(error) = super::tool_settlement::notify_publications(
@@ -754,9 +719,10 @@ impl Driver {
                             );
                         }
                     }
+                    self.ingest_publication(claim, fold, &publication.facts)
+                        .await?;
                 }
             }
-            self.sync_fold(claim, fold).await?;
         } else if !facts.is_empty() {
             self.publish(claim, fold, facts).await?;
         } else {

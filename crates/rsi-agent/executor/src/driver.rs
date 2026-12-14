@@ -1826,8 +1826,8 @@ impl Driver {
                     },
                 )
                 .await;
-            let receipt = match receipt {
-                Ok(receipt) => receipt,
+            let publication = match receipt {
+                Ok(publication) => publication,
                 Err(error) => {
                     // These errors are issued before a domain candidate can be installed.
                     // Other failures require canonical reconciliation, even when the same
@@ -1845,22 +1845,14 @@ impl Driver {
                     return Err(crate::execution_support::turn_failure(error));
                 }
             };
-            let span = receipt
-                .commit()
-                .fact_span()
-                .filter(|span| span.count() == 1)
-                .ok_or_else(|| fatal("Tool settlement receipt lacks its exact result span"))?;
-            let page = self
-                .turns
-                .read_facts(claim, span.first_seq() - 1, 1)
-                .await
-                .map_err(fatal)?;
-            let fact = page.facts.into_iter().next().filter(|fact| fact.seq() == span.first_seq()
-                && matches!(fact.body(), SessionFactBody::ToolResult { effect_id: actual, identity: exact, .. } if actual == effect_id && exact == identity))
-                .ok_or_else(|| fatal("Tool settlement receipt does not resolve to its exact result"))?;
-            self.sync_fold(claim, fold).await?;
-            committed_domains = Some(receipt);
-            fact
+            self.ingest_publication(claim, fold, &publication.facts)
+                .await?;
+            committed_domains = Some(publication.receipt);
+            publication
+                .facts
+                .into_iter()
+                .next()
+                .expect("one Tool result")
         };
         let evidence = rsi_agent_composition_protocol::PublicationReceipt {
             session_id: claim.session_id(),
@@ -2343,10 +2335,20 @@ impl Driver {
         )
         .await
         .map_err(execution_support::turn_failure)?;
-        let facts = receipt.facts();
+        self.ingest_publication(claim, fold, receipt.facts())
+            .await?;
+        Ok(receipt)
+    }
+
+    pub(super) async fn ingest_publication(
+        &self,
+        claim: &TurnClaim,
+        fold: &mut ModelContextState,
+        facts: &[Arc<SessionFact>],
+    ) -> std::result::Result<(), DriveFailure> {
         if facts
             .first()
-            .is_some_and(|fact| fact.seq() != fold.through_seq() + 1)
+            .is_none_or(|fact| fact.seq() != fold.through_seq() + 1)
         {
             self.sync_fold(claim, fold).await?;
         }
@@ -2357,7 +2359,7 @@ impl Driver {
             fold.ingest(ContextPage::Canonical(&facts[unapplied..]))
                 .map_err(|error| context_failure("context.incremental", &error))?;
         }
-        Ok(receipt)
+        Ok(())
     }
 
     pub(super) async fn publish_durable(

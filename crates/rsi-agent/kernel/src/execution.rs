@@ -1050,7 +1050,7 @@ impl TurnExecution for AgentKernel {
         &self,
         claim: &TurnClaim,
         mutation: rsi_agent_turn_protocol::DomainMutation,
-    ) -> TurnResult<rsi_agent_turn_protocol::DomainMutationReceipt> {
+    ) -> TurnResult<rsi_agent_turn_protocol::DomainPublication> {
         self.commit_turn_domains(claim, mutation, None).await
     }
 
@@ -1066,6 +1066,7 @@ impl TurnExecution for AgentKernel {
         }
         self.commit_turn_domains(caller.claim(), mutation, Some(caller))
             .await
+            .map(|publication| publication.receipt)
     }
 
     async fn publish(

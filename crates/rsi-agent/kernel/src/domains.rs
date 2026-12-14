@@ -2,7 +2,7 @@
 
 use super::*;
 use rsi_agent_session_protocol::{DomainStateCommit, DomainStateUpdate, MAXIMUM_SESSION_DOMAINS};
-use rsi_agent_turn_protocol::{DomainMutation, DomainMutationReceipt};
+use rsi_agent_turn_protocol::{DomainMutation, DomainMutationReceipt, DomainPublication};
 
 struct RetainedBytes {
     inner: Arc<KernelInner>,
@@ -44,7 +44,6 @@ struct Candidate {
     original_control_seq: u64,
     turn: TurnControl,
     facts: Vec<Arc<SessionFact>>,
-    control: AgentControlRecord,
 }
 
 impl AgentKernel {
@@ -54,7 +53,7 @@ impl AgentKernel {
         claim: &TurnClaim,
         mut request: DomainMutation,
         tool_caller: Option<&AgentCallerAuthority>,
-    ) -> TurnResult<DomainMutationReceipt> {
+    ) -> TurnResult<DomainPublication> {
         execution::validate_executor_fact_ownership(&request.facts)?;
         if request.proposals.is_empty()
             || request.proposals.len() > MAXIMUM_SESSION_DOMAINS
@@ -164,7 +163,8 @@ impl AgentKernel {
                 });
             }
             self.validate_agent_caller(&caller)?;
-            return Ok(existing);
+            drop(facts);
+            return self.replay_domain_publication(claim, existing).await;
         }
         let page = observation::read_domain_admission_bounded(&self.inner, claim.session_id())
             .await
@@ -250,28 +250,52 @@ impl AgentKernel {
             original_control_seq: page.watermarks().control_seq,
             turn: staged,
             facts: facts.into_iter().map(Arc::new).collect(),
-            control,
         };
         let kernel = self.clone();
         self.owned_commit(async move {
             let _admission = admission;
             // Quiescence waits for this tracked task before resetting the shared byte pool.
             let _retained = RetainedBytes::acquire(&kernel.inner, bytes)?;
-            kernel.commit_domain_candidate(candidate, lease).await
+            kernel
+                .commit_domain_candidate(candidate, control, lease)
+                .await
         })
         .await
+    }
+
+    async fn replay_domain_publication(
+        &self,
+        claim: &TurnClaim,
+        receipt: DomainMutationReceipt,
+    ) -> TurnResult<DomainPublication> {
+        let mut facts = Vec::new();
+        if let Some(span) = receipt.commit().fact_span() {
+            let count = usize::try_from(span.count()).expect("bounded domain Fact span");
+            facts.reserve(count);
+            let mut cursor = span.first_seq() - 1;
+            while facts.len() < count {
+                let page = self.read_facts(claim, cursor, count - facts.len()).await?;
+                if page.facts.is_empty() || page.through_seq != cursor + page.facts.len() as u64 {
+                    return Err(TurnError::Invariant(
+                        "domain receipt lost its contiguous Fact span".into(),
+                    ));
+                }
+                cursor = page.through_seq;
+                facts.extend(page.facts);
+            }
+        }
+        Ok(DomainPublication { receipt, facts })
     }
 
     async fn commit_domain_candidate(
         &self,
         candidate: Candidate,
+        control: AgentControlRecord,
         lease: mutation::AgentMutationLease,
-    ) -> TurnResult<DomainMutationReceipt> {
+    ) -> TurnResult<DomainPublication> {
         lease.validate(self, &candidate.caller)?;
-        let receipt = DomainMutationReceipt::new(
-            candidate.caller.session_id().clone(),
-            candidate.control.clone(),
-        )?;
+        let receipt =
+            DomainMutationReceipt::new(candidate.caller.session_id().clone(), control.clone())?;
         let result = self
             .inner
             .commit_agent(AtomicAgentCommit {
@@ -281,7 +305,7 @@ impl AgentKernel {
                     expected_control_seq: candidate.original_control_seq,
                     header: None,
                     facts: candidate.facts.clone(),
-                    controls: vec![candidate.control.clone()],
+                    controls: vec![control],
                 }],
                 required_active_activations: vec![],
                 quiescent_descendants_of: None,
@@ -312,18 +336,17 @@ impl AgentKernel {
                 }
             }
         }
-        if let Err(error) = self.install_domain_candidate(candidate, &lease) {
-            lease.fail_session(&error);
-            return Err(error);
-        }
-        Ok(receipt)
+        let facts = self
+            .install_domain_candidate(candidate, &lease)
+            .inspect_err(|error| lease.fail_session(error))?;
+        Ok(DomainPublication { receipt, facts })
     }
 
     fn install_domain_candidate(
         &self,
         candidate: Candidate,
         lease: &mutation::AgentMutationLease,
-    ) -> TurnResult<()> {
+    ) -> TurnResult<Vec<Arc<SessionFact>>> {
         lease.validate(self, &candidate.caller)?;
         let mut state = lock_state(&self.inner);
         let session = state
@@ -352,6 +375,6 @@ impl AgentKernel {
         self.inner
             .session_changes
             .committed(candidate.caller.session_id());
-        Ok(())
+        Ok(candidate.facts)
     }
 }

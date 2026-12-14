@@ -397,8 +397,10 @@ settlement diagnostics without Store I/O.
 `commit_domains` accepts exact-generation typed proposals and optional Fact
 bodies without a caller-selected source or charging category. Kernel assigns
 the claimed Turn, validates the mixed candidate and retains commit ownership.
-Its canonical receipt supports exact idempotent retry and read-only query after
-a lost acknowledgement. Opaque state/history reads do not require execution
+It returns the canonical receipt together with the exact ordered Facts in
+that receipt's span. An exact retry returns the original sequence numbers
+and timestamps. A domain-only request returns an empty Fact list. Read-only
+receipt queries after a lost acknowledgement remain independent of Fact reads. Opaque state/history reads do not require execution
 codecs. An indeterminate commit whose receipt also cannot be read closes Session
 execution until durable recovery establishes its state.
 

@@ -59,7 +59,7 @@ mod domain;
 pub use command::{SessionCommands, SessionCommandsContract};
 mod model_live;
 mod observation;
-pub use domain::{DomainMutation, DomainMutationReceipt, DomainReadGuard};
+pub use domain::{DomainMutation, DomainMutationReceipt, DomainPublication, DomainReadGuard};
 pub use model_live::*;
 pub use observation::{
     DEFAULT_MAXIMUM_RETAINED_OBSERVATION_BYTES, ObservationRetention, ObservedControl,
@@ -2019,7 +2019,7 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
         &self,
         claim: &TurnClaim,
         mutation: DomainMutation,
-    ) -> Result<DomainMutationReceipt> {
+    ) -> Result<DomainPublication> {
         let _ = (claim, mutation);
         Err(TurnError::Invalid(
             "domain mutation admission is unsupported".into(),

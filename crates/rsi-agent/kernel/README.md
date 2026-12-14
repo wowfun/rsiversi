@@ -397,8 +397,11 @@ admission. Read-only domain revision guards are checked under that same admissio
 without writing the guarded domains. An existing canonical receipt precedes those
 checks and remains authoritative. Per-request record/byte limits and retained
 memory reservations bound admission; there is no cumulative Turn allowance.
-A receipt binds the
-source, replacements and accompanying Fact bodies; same-ID changes conflict.
+A receipt binds the source, replacements and accompanying Fact bodies.
+Same-ID changes conflict. A successful new submission hands the caller the
+same immutable Facts as the atomic append after installing their watermarks.
+For an already committed request the Kernel reads only its original span
+through the claim, including when the span crosses a Store page boundary.
 An exact single ToolResult may accompany settlement proposals after cancellation
 while the claim's mutation gate remains open. Kernel still validates the active
 started Tool identity and every proposal; this exception cannot start effects,

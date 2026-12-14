@@ -4,8 +4,9 @@ use crate::{Result, TurnError};
 use rsi_agent_composition_protocol::ValidatedDomainProposal;
 use rsi_agent_session_protocol::{
     AgentControlRecord, AgentControlRecordBody, DomainIdentity, DomainRequestId, DomainRevision,
-    DomainStateCommit, SessionFactBody, SessionId,
+    DomainStateCommit, SessionFact, SessionFactBody, SessionId,
 };
+use std::sync::Arc;
 
 /// Read-only prerequisite checked under the same Session admission as a domain commit.
 #[derive(Clone, Debug)]
@@ -30,6 +31,15 @@ pub struct DomainMutation {
     pub proposals: Vec<ValidatedDomainProposal>,
     /// Optional ordered generated Facts committed atomically with the replacements.
     pub facts: Vec<SessionFactBody>,
+}
+
+/// One execution publication, including the original Facts on exact retries.
+#[derive(Debug, PartialEq)]
+pub struct DomainPublication {
+    /// Canonical request identity and durable control sequence.
+    pub receipt: DomainMutationReceipt,
+    /// The receipt's complete Fact span in source order, empty for a domain-only write.
+    pub facts: Vec<Arc<SessionFact>>,
 }
 
 /// Canonical committed request; no speculative receipt or separately persisted payload.
