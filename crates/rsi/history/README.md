@@ -17,10 +17,17 @@ cancel that worker. Undelivered frozen replies release their pending capture by
 identity. Lost workers or ambiguous shutdown
 return `OutcomeUnknown`; partial effects are never
 reported as a definitive pre-execution rejection. Retirement drains before releasing
-the lease. Each native batch admits at most 256 Facts and 16 MiB before body decoding.
+the lease. Each native Store window admits at most 256 Facts and 16 MiB before
+body decoding. Combined discovery and search use spare windows to finish
+longer native conversations in the same index transaction. The first window
+observes the target horizon. Subsequent reads stop once it is covered, at a
+derived document boundary or when the step must yield. One conversation
+publishes its accumulated documents and coverage together.
 Derived index documents additionally stop before an original when reaching 8192
-fields or 64 MiB of encoded metadata plus text. One bounded original is staged
-before this decision; it is retried by the next batch, never silently omitted.
+fields or 64 MiB of encoded metadata plus text. The batch takes ownership of
+exported text and keeps all fields of one original together. If they do not
+fit, their tentative entries are discarded and the next batch retries the
+whole original.
 External pages preserve their own 64-record/256-KiB bound and read at most 16 MiB
 through bounded windows. Explicit oversized-record and text omissions advance
 coverage without pretending the original was indexed. Only direct human text,

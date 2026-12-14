@@ -27,12 +27,14 @@ Query on the resulting authorized snapshot, returning Matches in a single IPC
 round-trip. Progress reads authorized coverage. A discovery pass consumes at
 most 4096 native/ACP metadata items. Workspace registration is checked for each
 source; discovery does not enumerate unrelated registered directories.
-Discover handles up to 512 metadata items and 256 pending sources per step.
-DiscoverQuery handles up to 4096 of each. Both read 256-item native Store
-pages and 64-item external pages, stop at 8 MiB of estimated metadata and
-yield after 16 MiB of derived documents between source windows. A step takes
-at most one window per pending source. Use the returned continuation for
-remaining windows. Machine speed does not select the indexed prefix.
+Discover handles up to 512 metadata items and one window for each of up to
+256 pending sources per step. DiscoverQuery handles up to 4096 metadata items
+and 4096 indexing windows. It reserves one window per pending source and can
+use spare windows for longer native conversations before returning results.
+External journals advance one page per source. Both operations read 256-item
+native Store pages and 64-item external pages, stop at 8 MiB of estimated
+metadata and yield after 16 MiB of derived documents between windows.
+Use the returned continuation for remaining work. Machine speed does not select the indexed prefix.
 Retained identities and continuations fit 2 MiB. Admitted work retains its permit through actual settlement
 under the 30-second request deadline. End-of-scan is not an atomic Host snapshot.
 Coverage separates discovery progress and limits from source indexed/observed

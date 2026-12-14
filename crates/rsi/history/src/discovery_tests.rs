@@ -838,13 +838,13 @@ async fn discover_query_indexes_and_searches_thousand_sessions_in_one_call() {
     assert_eq!(matches.len(), 1);
     assert!(next.is_none());
 
-    assert_one_window_per_source(&owner, &store, &stop).await;
+    assert_long_conversation_search(&owner, &store, &stop).await;
     owner.close().await;
     references.close().await;
     assert!(runtime.shutdown().await.is_clean());
 }
 
-async fn assert_one_window_per_source(
+async fn assert_long_conversation_search(
     owner: &ProductHistorySearch,
     store: &MemoryStore,
     stop: &CancellationToken,
@@ -852,7 +852,7 @@ async fn assert_one_window_per_source(
     let session_id = SessionId::new("dq-0001").unwrap();
     let mut last = TurnId::new("turn").unwrap();
     let mut facts = Vec::new();
-    for n in 1..=129 {
+    for n in 1..=260 {
         let seq = 2 * n;
         let end = SessionFactBody::TurnTerminal {
             turn_id: last,
@@ -882,33 +882,25 @@ async fn assert_one_window_per_source(
     )
     .await
     .unwrap();
-    let discover = |after| {
-        owner.execute_query(
+    // A late match in a longer conversation uses spare indexing windows.
+    let Reply::Matches {
+        progress, matches, ..
+    } = owner
+        .execute_query(
             HistoryAuthority::Caller(CallOrigin::Local),
             Request::DiscoverQuery {
                 scope: QueryScope::AccessibleHost,
-                query: "next-window-129".into(),
-                after,
+                query: "next-window-260".into(),
+                after: None,
             },
             stop,
         )
-    };
-    let Reply::Matches {
-        progress, matches, ..
-    } = discover(None).await.unwrap()
-    else {
-        panic!("matches")
-    };
-    assert_eq!(progress.pending_sources, 1);
-    assert!(matches.is_empty());
-    let Reply::Matches {
-        progress, matches, ..
-    } = discover(Some(progress.continuation.unwrap()))
         .await
         .unwrap()
     else {
         panic!("matches")
     };
+    assert!(progress.continuation.is_none());
     assert_eq!(progress.pending_sources, 0);
     assert_eq!(matches.len(), 1);
 }

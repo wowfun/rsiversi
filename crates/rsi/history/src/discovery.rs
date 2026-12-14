@@ -6,7 +6,9 @@ use crate::authority::Principal;
 use rsi_agent_session_protocol::{
     MAXIMUM_REFERENCE_SCAN_BYTES, ReferenceBinding, ReferenceSource, SessionId,
 };
-use rsi_agent_store_protocol::MAXIMUM_ACCESS_SESSIONS;
+use rsi_agent_store_protocol::{
+    MAXIMUM_ACCESS_SESSIONS, MAXIMUM_STORE_WINDOW_FACTS, StoreHistoryWindow,
+};
 use rsi_conversation::ConversationIdentity;
 use rsi_history_api::{QueryProgress, QueryScope, SourceCoverage};
 use rsi_workspace_protocol::WorkspaceKey;
@@ -471,6 +473,48 @@ impl ProductHistorySearch {
         rsi_history_api::validate_reply(&request, &reply)?;
         Ok(reply)
     }
+
+    async fn native_index_batch(
+        &self,
+        owner: &source::Source,
+        session: &SessionId,
+        mut window: StoreHistoryWindow,
+        spare: &mut usize,
+        remaining: usize,
+        stop: &CancellationToken,
+    ) -> Result<source::Batch> {
+        let target = window.durable_seq;
+        let mut batch = source::Batch::default();
+        loop {
+            batch.append_native(&owner.identity, &window)?;
+            if batch.through >= target
+                || *spare == 0
+                || batch.retained >= remaining
+                || batch.through < window.through_seq
+            {
+                return Ok(batch);
+            }
+            check(stop)?;
+            if owner.protection.is_cancelled() {
+                return Err(ApiError::Unauthorized);
+            }
+            *spare -= 1;
+            window = self
+                .store
+                .read_history_fact_windows(
+                    &[(session.clone(), batch.through)],
+                    MAXIMUM_STORE_WINDOW_FACTS,
+                    MAXIMUM_REFERENCE_SCAN_BYTES,
+                )
+                .await
+                .map_err(invalid)?
+                .pop()
+                .expect("nonempty history selection")
+                .map_err(invalid)?;
+            check(stop)?;
+        }
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "One bounded scan shares metadata quotas and fair indexing across three source families."
@@ -696,6 +740,12 @@ impl ProductHistorySearch {
                 })
                 .take(max_index_sources)
                 .collect();
+            // Keep a window for each source before spending spare work on longer histories.
+            let mut spare = if full_slice {
+                PASS_SOURCES - pending_indices.len()
+            } else {
+                0
+            };
             let mut last_index = None;
             let mut windows = Vec::new().into_iter();
             for (position, &idx) in pending_indices.iter().enumerate() {
@@ -706,11 +756,15 @@ impl ProductHistorySearch {
                 let source_owner = &owners[idx];
                 let previous = &sources[idx].1.coverage;
                 let batch = match &source_owner.identity {
-                    ReferenceSource::Native { .. } => {
+                    ReferenceSource::Native { binding } => {
                         if windows.len() == 0 {
                             let mut requests = Vec::new();
-                            for &next in pending_indices[position..].iter().take(MAXIMUM_ACCESS_SESSIONS) {
-                                let ReferenceSource::Native { binding } = &owners[next].identity else {
+                            for &next in pending_indices[position..]
+                                .iter()
+                                .take(MAXIMUM_ACCESS_SESSIONS)
+                            {
+                                let ReferenceSource::Native { binding } = &owners[next].identity
+                                else {
                                     break;
                                 };
                                 requests.push((
@@ -718,18 +772,32 @@ impl ProductHistorySearch {
                                     rsi_history_api::decimal(&sources[next].1.coverage.indexed_through)?,
                                 ));
                             }
-                            windows = self.store
-                                .read_history_fact_windows(&requests, 256, MAXIMUM_REFERENCE_SCAN_BYTES)
+                            windows = self
+                                .store
+                                .read_history_fact_windows(
+                                    &requests,
+                                    MAXIMUM_STORE_WINDOW_FACTS,
+                                    MAXIMUM_REFERENCE_SCAN_BYTES,
+                                )
                                 .await
                                 .map_err(invalid)?
                                 .into_iter();
                             check(stop)?;
                         }
-                        windows.next().expect("Store returned a prefix for a nonempty request")
-                            .map_err(invalid)
-                            .and_then(|window| {
-                                source::build_native_batch(&source_owner.identity, &window)
-                            })
+                        match windows.next().expect("nonempty history selection") {
+                            Ok(window) => {
+                                self.native_index_batch(
+                                    source_owner,
+                                    &binding.session_id,
+                                    window,
+                                    &mut spare,
+                                    MAXIMUM_REFERENCE_SCAN_BYTES - indexed_bytes,
+                                    stop,
+                                )
+                                .await
+                            }
+                            Err(error) => Err(invalid(error)),
+                        }
                     }
                     ReferenceSource::Observed { .. } => {
                         self.batch(

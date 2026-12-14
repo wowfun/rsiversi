@@ -29,37 +29,6 @@ pub(super) fn format_coordinates_label(
     label[..label.floor_char_boundary(label.len().min(512))].to_owned()
 }
 
-pub(super) fn build_native_batch(
-    identity: &ReferenceSource,
-    window: &rsi_agent_store_protocol::StoreHistoryWindow,
-) -> Result<Batch> {
-    let mut batch = Batch {
-        documents: Vec::new(),
-        through: window.through_seq,
-        horizon: window.durable_seq,
-        omissions: 0,
-        has_more: window.through_seq < window.durable_seq,
-        retained: 0,
-    };
-    for fact in &window.facts {
-        let texts = rsi_agent_references::reference_texts(fact);
-        let fields = texts
-            .iter()
-            .map(|field| (field.record.clone(), field.text.as_ref()));
-        if !batch.append_original(identity, fields, fact.encoded_len())? {
-            batch.through = fact.seq() - 1;
-            batch.has_more = true;
-            break;
-        }
-    }
-    batch.omissions += window
-        .omitted
-        .iter()
-        .filter(|record| record.seq <= batch.through)
-        .count() as u64;
-    Ok(batch)
-}
-
 pub(super) struct Source {
     pub identity: ReferenceSource,
     pub coordinates: rsi_workspace_protocol::ExecutionCoordinates,
@@ -74,6 +43,7 @@ pub(super) struct Document {
     pub metadata_json: String,
     pub text: String,
 }
+#[derive(Default)]
 pub(super) struct Batch {
     pub documents: Vec<Document>,
     pub through: u64,
@@ -83,36 +53,62 @@ pub(super) struct Batch {
     pub retained: usize,
 }
 impl Batch {
-    fn append_original<'a>(
+    pub(super) fn append_native(
+        &mut self,
+        identity: &ReferenceSource,
+        window: &rsi_agent_store_protocol::StoreHistoryWindow,
+    ) -> Result<()> {
+        self.through = window.through_seq;
+        self.horizon = window.durable_seq;
+        self.has_more = self.through < self.horizon;
+        for fact in &window.facts {
+            let fields = rsi_agent_references::reference_texts(fact)
+                .into_iter()
+                .map(|field| (field.record, field.text));
+            if !self.append_original(identity, fields, fact.encoded_len())? {
+                self.through = fact.seq() - 1;
+                self.has_more = true;
+                break;
+            }
+        }
+        self.omissions += window
+            .omitted
+            .iter()
+            .filter(|record| record.seq <= self.through)
+            .count() as u64;
+        Ok(())
+    }
+
+    fn append_original<T: AsRef<str> + Into<String>>(
         &mut self,
         source: &ReferenceSource,
-        fields: impl Iterator<Item = (ReferenceRecord, &'a str)>,
+        fields: impl Iterator<Item = (ReferenceRecord, T)>,
         encoded: usize,
     ) -> Result<bool> {
-        let mut documents = Vec::new();
+        let start = self.documents.len();
         let mut bytes = 0;
         let mut omissions = 0;
         for (record, text) in fields {
-            if text.is_empty() {
+            if text.as_ref().is_empty() {
                 continue;
             }
-            if text.len() > MAXIMUM_REFERENCE_TEXT_BYTES || record.validate().is_err() {
+            if text.as_ref().len() > MAXIMUM_REFERENCE_TEXT_BYTES || record.validate().is_err() {
                 omissions += 1;
                 continue;
             }
             let document = document(source, record, text, self.horizon, encoded)?;
             bytes += document.metadata_json.len() + document.text.len() + 128;
-            documents.push(document);
+            self.documents.push(document);
         }
-        if bytes > 64 * 1024 * 1024 || documents.len() > 8192 {
-            return Err(invalid("one original exceeds the derived indexing budget"));
-        }
-        if self.retained + bytes > 64 * 1024 * 1024 || self.documents.len() + documents.len() > 8192
-        {
+        if self.retained + bytes > 64 * 1024 * 1024 || self.documents.len() > 8192 {
+            let fields = self.documents.len() - start;
+            self.documents.truncate(start);
+            if bytes > 64 * 1024 * 1024 || fields > 8192 {
+                return Err(invalid("one original exceeds the derived indexing budget"));
+            }
             return Ok(false);
         }
         self.retained += bytes;
-        self.documents.extend(documents);
         self.omissions += omissions;
         Ok(true)
     }
@@ -121,10 +117,11 @@ impl Batch {
 pub(super) fn document(
     source: &ReferenceSource,
     record: ReferenceRecord,
-    text: &str,
+    text: impl Into<String>,
     through: u64,
     encoded: usize,
 ) -> Result<Document> {
+    let text = text.into();
     let selection = ReferenceSelection {
         record,
         through_seq: through,
@@ -136,7 +133,7 @@ pub(super) fn document(
     let metadata_json = serde_json::to_string(&(source, selection)).map_err(invalid)?;
     Ok(Document {
         metadata_json,
-        text: text.into(),
+        text,
     })
 }
 fn observed(source: &ReferenceSource) -> Result<(ConversationId, u64)> {
@@ -490,12 +487,9 @@ impl ProductHistorySearch {
         stop: &CancellationToken,
     ) -> Result<Batch> {
         let mut batch = Batch {
-            documents: Vec::new(),
             through: after,
             horizon: after,
-            omissions: 0,
-            has_more: false,
-            retained: 0,
+            ..Batch::default()
         };
         match &source.identity {
             ReferenceSource::Native { binding } => {
@@ -516,7 +510,7 @@ impl ProductHistorySearch {
                     .await
                     .map_err(invalid)?;
                 check(stop)?;
-                batch = build_native_batch(&source.identity, &window.into())?;
+                batch.append_native(&source.identity, &window.into())?;
             }
             ReferenceSource::Observed { .. } => {
                 let (id, epoch) = observed(&source.identity)?;
