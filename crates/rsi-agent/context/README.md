@@ -295,9 +295,12 @@ Remainder measurement borrows turns with no removed messages; turns changed by
 selection own their retained subset. Selection limits count encoded coordinates
 and source bindings directly. Summary requests serialize borrowed selected
 messages, rebuilding only messages whose provider-private blocks must be removed.
-The pruning view borrows Turn identities and unchanged messages. It checks
-pairing across the conversation and retains only units with Tool results for
-the pruning pass. The latest complete unit keeps its full result. Compaction
+The pruning view borrows unchanged Turns. It checks pairing across the
+conversation and retains only units with Tool results for the pruning pass.
+A changed Turn copies the gaps between replacements and the final suffix.
+It never clones the original contents of a replaced result. UTF-8 byte bounds
+settle short and very long outputs without counting every code point.
+Only the head and tail boundaries need character offsets in long outputs. The latest complete unit keeps its full result. Compaction
 measures candidate units in conversation order and charges the source binding
 once per selected Turn, including when protected messages separate its ranges. The
 frozen plan owns its selected coordinates. Only tail protection and a smaller

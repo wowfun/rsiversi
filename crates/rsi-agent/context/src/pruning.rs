@@ -104,22 +104,33 @@ pub(crate) fn project<'a, 'b>(
         }
         projected.insert(id, Cow::Borrowed(messages));
     }
-    for (turn, unit, batches) in tool_units {
-        let prune = mode == PruneMode::CanonicalPruned
-            && unit.complete
-            && Some((turn, unit.first)) != latest;
+    for units in tool_units.chunk_by(|a, b| a.0 == b.0) {
+        let (turn, _, batches) = units[0];
         let messages = projected.get_mut(turn).expect("captured Turn");
-        for index in unit.first + 1..unit.first + unit.count {
-            let spills = match messages[index].content() {
-                [MessageContent::ToolResult { call_id, .. }] => batches
-                    .get(&unit.first)
-                    .and_then(|batch| batch.calls.get(call_id))
-                    .map_or(&[][..], |call| call.spills.as_slice()),
-                _ => &[],
-            };
-            if let Some(pruned) = prune_message(&messages[index], spills, prune)? {
-                messages.to_mut()[index] = pruned;
+        let mut changed = None;
+        for (_, unit, _) in units {
+            let prune = mode == PruneMode::CanonicalPruned
+                && unit.complete
+                && Some((turn, unit.first)) != latest;
+            let calls = batches.get(&unit.first);
+            for index in unit.first + 1..unit.first + unit.count {
+                let message = &messages[index];
+                let spills = match message.content() {
+                    [MessageContent::ToolResult { call_id, .. }] => calls
+                        .and_then(|batch| batch.calls.get(call_id))
+                        .map_or(&[][..], |call| call.spills.as_slice()),
+                    _ => &[],
+                };
+                if let Some(pruned) = prune_message(message, spills, prune)? {
+                    let next = changed.get_or_insert_with(|| Vec::with_capacity(messages.len()));
+                    next.extend_from_slice(&messages[next.len()..index]);
+                    next.push(pruned);
+                }
             }
+        }
+        if let Some(mut next) = changed {
+            next.extend_from_slice(&messages[next.len()..]);
+            *messages = Cow::Owned(next);
         }
     }
     Ok(projected)
@@ -140,63 +151,66 @@ fn prune_message(
     else {
         return Ok(None);
     };
-    if !prune && spills.is_empty() {
+    let mut blocks = if prune && let Some(pruned) = prune_content(content) {
+        pruned
+    } else if spills.is_empty() {
         return Ok(None);
-    }
-    let lengths: Vec<_> = content
-        .iter()
-        .map(|block| match block {
-            MessageContent::Text { text } if prune => text.chars().count(),
-            _ => 0,
-        })
-        .collect();
-    let length: usize = lengths.iter().sum();
-    if length <= THRESHOLD {
-        if spills.is_empty() {
-            return Ok(None);
-        }
-        let mut blocks = content.clone();
-        append_spill_notices(&mut blocks, spills);
-        return Message::tool_result(call_id, blocks, *is_error)
-            .map(Some)
-            .map_err(|error| ContextError::Invalid(error.to_string()));
-    }
-    let tail_start = length - TAIL;
-    let mut position = 0;
-    let mut marked = false;
-    let mut blocks = Vec::new();
-    for (block, length) in content.iter().zip(lengths) {
-        let MessageContent::Text { text } = block else {
-            blocks.push(block.clone());
-            continue;
-        };
-        let head = HEAD.saturating_sub(position).min(length);
-        let tail = (position + length).saturating_sub(tail_start).min(length);
-        let head_end = text
-            .char_indices()
-            .nth(head)
-            .map_or(text.len(), |(at, _)| at);
-        let tail_begin = text
-            .char_indices()
-            .rev()
-            .nth(tail.saturating_sub(1))
-            .filter(|_| tail > 0)
-            .map_or(text.len(), |(at, _)| at);
-        let mut retained = String::from(&text[..head_end]);
-        if head + tail < length && !marked {
-            retained.push_str(MARKER);
-            marked = true;
-        }
-        retained.push_str(&text[tail_begin..]);
-        position += length;
-        if !retained.is_empty() {
-            blocks.push(MessageContent::Text { text: retained });
-        }
-    }
+    } else {
+        content.clone()
+    };
     append_spill_notices(&mut blocks, spills);
     Message::tool_result(call_id, blocks, *is_error)
         .map(Some)
         .map_err(|error| ContextError::Invalid(error.to_string()))
+}
+
+fn prune_content(content: &[MessageContent]) -> Option<Vec<MessageContent>> {
+    let texts = content
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| match block {
+            MessageContent::Text { text } => Some((index, text)),
+            _ => None,
+        });
+    let bytes: usize = texts.clone().map(|(_, text)| text.len()).sum();
+    if bytes <= THRESHOLD
+        || (bytes <= THRESHOLD * char::MAX_LEN_UTF8
+            && texts
+                .clone()
+                .map(|(_, text)| text.chars().count())
+                .sum::<usize>()
+                <= THRESHOLD)
+    {
+        return None;
+    }
+    let points =
+        texts.flat_map(|(index, text)| text.char_indices().map(move |(offset, _)| (index, offset)));
+    let (first, head_end) = points.clone().nth(HEAD)?;
+    let (last, tail_start) = points.rev().nth(TAIL - 1)?;
+    let mut blocks = Vec::with_capacity(content.len());
+    for (index, block) in content.iter().enumerate() {
+        if (first..=last).contains(&index)
+            && let MessageContent::Text { text } = block
+        {
+            let tail = if index == last {
+                &text[tail_start..]
+            } else {
+                ""
+            };
+            if index == first {
+                blocks.push(MessageContent::Text {
+                    text: [&text[..head_end], MARKER, tail].concat(),
+                });
+            } else if index == last {
+                blocks.push(MessageContent::Text {
+                    text: tail.to_owned(),
+                });
+            }
+        } else {
+            blocks.push(block.clone());
+        }
+    }
+    Some(blocks)
 }
 
 pub(super) fn append_spill_notices(
@@ -303,15 +317,18 @@ mod tests {
     }
 
     fn batch(text: String) -> Vec<Message> {
+        named_batch("call", text)
+    }
+    fn named_batch(id: &str, text: String) -> Vec<Message> {
         vec![
             Message::assistant(vec![MessageContent::ToolCall(ToolCall {
-                id: "call".into(),
+                id: id.into(),
                 name: "read".into(),
                 arguments: "{}".into(),
                 kind: ToolCallKind::Function,
             })])
             .unwrap(),
-            Message::tool_result("call", vec![MessageContent::Text { text }], true).unwrap(),
+            Message::tool_result(id, vec![MessageContent::Text { text }], true).unwrap(),
         ]
     }
 
@@ -341,6 +358,29 @@ mod tests {
         let pending = project([(&id, long.as_slice()), (&tail, &long[..1])]).unwrap();
         assert!(matches!(pending[&id], Cow::Borrowed(_)));
         assert_eq!(pending[&tail].as_ref(), &long[..1]);
+    }
+
+    #[test]
+    fn separated_replacements_keep_gaps_and_the_last_complete_unit_in_place() {
+        let id = TurnKey::new(
+            &rsi_agent_session_protocol::SessionId::new("fixture").unwrap(),
+            &rsi_agent_session_protocol::TurnId::new("turn").unwrap(),
+        );
+        let mut messages = vec![Message::user_text("first").unwrap()];
+        messages.extend(named_batch("a", "x".repeat(THRESHOLD + 1)));
+        messages.extend(named_batch("b", "middle".into()));
+        messages.extend(named_batch("c", "🌑".repeat(THRESHOLD + 1)));
+        messages.extend(named_batch("d", "z".repeat(THRESHOLD + 1)));
+
+        let projected = project([(&id, messages.as_slice())]).unwrap();
+        let mut expected = messages.clone();
+        for (index, call, ch) in [(2, "a", "x"), (6, "c", "🌑")] {
+            let text = format!("{}{MARKER}{}", ch.repeat(HEAD), ch.repeat(TAIL));
+            expected[index] =
+                Message::tool_result(call, vec![MessageContent::Text { text }], true).unwrap();
+            assert_ne!(messages[index], expected[index]);
+        }
+        assert_eq!(projected[&id].as_ref(), expected);
     }
 
     #[test]
