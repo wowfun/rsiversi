@@ -115,10 +115,71 @@ test("session commands reconcile lost receipts and keep the exact invocation whe
   controller.dispose();
 });
 
+test("a navigation reply supplies connection ownership until disconnect, including for a paired device", async t => {
+  let notify;
+  let managed = true;
+  let navigation = true;
+  const reads = [];
+  const mux = {
+    connected:true, close() {}, subscribe() { return () => {}; },
+    onStatusChange(fn) { notify = fn; return () => {}; },
+    async call(path, req, signal) {
+      if (path.endsWith("/navigation/query/5/read")) {
+        if (!navigation) throw Error("Navigation offline");
+        return {entries:[], metadata_revision:"0", next:null, can_archive:managed};
+      }
+      if (path.endsWith("/navigation/pinned/5/read")) return {entries:[], metadata_revision:"0"};
+      if (path.endsWith("/session/is-host-owner/1/read")) {
+        const read = Promise.withResolvers();
+        reads.push({target:req.target, signal, resolve:read.resolve});
+        return read.promise;
+      }
+      return {};
+    },
+  };
+  const controller = new WorkbenchController(mux);
+  t.after(() => controller.dispose());
+  const first = observeSession(controller, "first");
+  const second = observeSession(controller, "second");
+  t.after(() => { first.dispose(); second.dispose(); });
+  await controller.refreshRecentSessions();
+  first.setScope("draft");
+  first.requestOwner();
+  assert.equal(first.owner.getSnapshot(), true);
+  assert.equal(reads.length, 0);
+  first.setScope("published");
+  assert.equal(first.owner.getSnapshot(), true);
+  mux.connected = false;
+  notify(false);
+  assert.equal(first.owner.getSnapshot(), null);
+  assert.equal(controller.store.getSnapshot().canArchive, false);
+  navigation = false;
+  mux.connected = true;
+  notify(true);
+  second.setScope("published");
+  first.requestOwner();
+  second.requestOwner();
+  assert.equal(reads.length, 1);
+  mux.connected = false;
+  notify(false);
+  assert(reads[0].signal.aborted);
+  navigation = true;
+  managed = false;
+  mux.connected = true;
+  notify(true);
+  await new Promise(resolve => setImmediate(resolve));
+  reads[0].resolve({body:true});
+  await Promise.resolve();
+  second.requestOwner();
+  assert.equal(second.owner.getSnapshot(), false);
+  assert.equal(first.owner.getSnapshot(), false);
+  assert.equal(reads.length, 1);
+});
+
 test("Team mode follows the shared projection stream, ignores fact-only updates and clears on disconnect", () => {
   let stream;
   let subscriptions = 0;
-  const observed = observeSession({
+  const observed = observeSession({mux:{
     subscribe(path, {target}, callbacks) {
       assert.match(path, /surface-observe/);
       assert.equal(target, "root");
@@ -126,7 +187,7 @@ test("Team mode follows the shared projection stream, ignores fact-only updates 
       subscriptions++;
       return () => {};
     },
-  }, "root");
+  }}, "root");
   observed.setScope("published");
   const emit = (control_seq, fact_seq, value) => stream.onItem({source:"projections",body:{
     cursor:{kind:"durable",control_seq,fact_seq},

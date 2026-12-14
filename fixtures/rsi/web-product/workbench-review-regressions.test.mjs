@@ -284,7 +284,7 @@ const mockMux = {
   connected: true,
   hostEpoch: "ep_chromium",
   deviceId: "dev_chromium",
-  onStatusChange() { return () => {}; },
+  onStatusChange(listener) { this.status = listener; return () => {}; },
   async connect() {},
   close() {},
   async ensureHostEpoch() { return "ep_chromium"; },
@@ -474,8 +474,9 @@ const mockMux = {
     if (path.endsWith("/navigation/query/5/read")) {
       if (req.filter.query === "") {
         const entry = (session, title, workspace, path) => ({session, metadata:{title}, workspace, path, location:{kind:"local"}, last_activity_ms:"100"});
-        if (req.after) return {entries: [entry("sess_older", "A conversation from last week", wsA, "/repo/a")], next:null};
-        return {entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b"),
+        const can_archive = window.__E2E__?.owner !== false;
+        if (req.after) return {can_archive, entries: [entry("sess_older", "A conversation from last week", wsA, "/repo/a")], next:null};
+        return {can_archive, entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b"),
           ...Array.from({length:6}, (_,i) => ({...entry("extra_b_"+i, i < 2 ? null : "Issue "+i, wsB, "/repo/b"), blank:i === 0}))], next:{token:"sidebar-cut"}};
       }
       if (req.filter.query === "delayed") return new Promise(resolve => {
@@ -1359,6 +1360,7 @@ window.__E2E__ = {
       const row = action('select-reminder');
       await row.getByText('Send the review notes').waitFor();
       assert.match(await row.innerText(), /0 9 \* \* 1-5 · America\/New_York/);
+      await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:false})));
       await row.focus();
       assert(await action('reminder-options').isHidden());
       await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:true})));
@@ -2020,7 +2022,12 @@ window.__E2E__ = {
     await sendPlan(false);
     assert(await planOutlet.isHidden());
     assert(await prompt.evaluate(el => el === document.activeElement));
-    const setConnected = connected => page.evaluate(value => window.__E2E__.controller.store.setState(s => ({...s,connected:value})), connected);
+    assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith('/session/is-host-owner/1/read')).length), 0);
+    const setConnected = connected => page.evaluate(value => {
+      const {mux} = window.__E2E__.controller;
+      mux.connected = value;
+      mux.status(value);
+    }, connected);
     await setConnected(false);
     await page.evaluate(() => { window.__E2E__.owner = false; });
     await setConnected(true);
@@ -3239,7 +3246,7 @@ window.__E2E__ = {
     const olderSessions = page.locator('[data-action="page-sessions"]');
     await olderSessions.focus();
     await olderSessions.press('Enter');
-    const olderSession = page.getByRole('button', {name:'A conversation from last week'});
+    const olderSession = page.getByRole('button', {name:'A conversation from last week', exact:true});
     await olderSession.waitFor();
     assert.equal(await olderSession.evaluate(el => el === document.activeElement), true);
     assert.equal(await olderSessions.count(), 0);

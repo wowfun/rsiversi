@@ -1498,7 +1498,7 @@ export function mountWorkbenchApp(
     if ((observations?.target ?? null) !== sessionId) {
       unsubscribeObservations?.();
       observations?.dispose();
-      observations = sessionId ? observeSession(controller.mux, sessionId) : undefined;
+      observations = sessionId ? observeSession(controller, sessionId) : undefined;
       if (observations) {
         const stopJobs = observations.jobs.subscribe(updateJobCount);
         const stopPlan = observations.plan.subscribe(updatePlanMode);

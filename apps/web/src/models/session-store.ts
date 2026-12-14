@@ -892,6 +892,7 @@ export class WorkbenchController {
   readonly mux: MuxClient;
   readonly setup: SetupController;
   readonly preferences: ReturnType<typeof clientPreferences>;
+  readonly hostOwner = createStore<boolean | null>(null);
   readonly store = createStore<WorkbenchModelState>({
     connected: false,
     workspaces: [],
@@ -937,6 +938,7 @@ export class WorkbenchController {
   #workspacePluginWatch?: { stop?: () => void };
   #prefillSeq = 0;
   #recentRead?: AbortController;
+  #ownerRead?: AbortController;
   #reviewRead?: AbortController;
   #recordedReviewTurn?: string;
   #directoryRevision?: string | null;
@@ -995,9 +997,14 @@ export class WorkbenchController {
     this.store.setState(s => ({
       ...s,
       connected,
+      canArchive: connected && s.canArchive,
       liveSurfaces: connected ? s.liveSurfaces : [],
     }));
     if (!connected) {
+      this.#recentRead?.abort();
+      this.#ownerRead?.abort();
+      this.#ownerRead = undefined;
+      this.hostOwner.setState(null);
       this.preferences.disconnect();
       this.#wasDisconnected = true;
       this.#clearAttachmentPreviews();
@@ -1006,6 +1013,7 @@ export class WorkbenchController {
       this.preferences.connect();
       const { activeSessionId } = this.store.getSnapshot();
       this.#watchWorkspacePlugins();
+      if (this.#wasDisconnected) void this.refreshRecentSessions();
       if (this.#wasDisconnected && activeSessionId) {
         void this.#attachSession(activeSessionId);
         for (const tab of this.#terminals) {
@@ -1444,6 +1452,16 @@ export class WorkbenchController {
     return page;
   }
 
+  requestHostOwner(target: string): void {
+    if (this.#ownerRead || this.hostOwner.getSnapshot() !== null) return;
+    const read = new AbortController();
+    this.#ownerRead = read;
+    void this.mux.call<{body:boolean}>(`/api/v2/${SESSION_API}/session/is-host-owner/1/read`,
+      {target, input:null}, read.signal).then(reply => {
+        if (!read.signal.aborted && this.hostOwner.getSnapshot() === null) this.hostOwner.setState(reply.body);
+      }).catch(() => {}).finally(() => { if (this.#ownerRead === read) this.#ownerRead = undefined; });
+  }
+
   async refreshRecentSessions(page: "first" | "next" = "first", limit?: number): Promise<void> {
     const after = page === "next" ? this.store.getSnapshot().recentNext : null;
     if (page === "next" && (!after || this.#recentRead)) return;
@@ -1456,6 +1474,7 @@ export class WorkbenchController {
         this.mux, "", after, read.signal, false, pageLimit,
       );
       if (read.signal.aborted) return;
+      this.hostOwner.setState(can_archive === true);
       this.#directoryRevision = after && this.#directoryRevision !== metadata_revision ? null : metadata_revision;
       const rows = new Map<string, SessionSummaryItem>();
       if (after) {
@@ -3918,6 +3937,8 @@ export class WorkbenchController {
 
   dispose(): void {
     if (typeof window !== "undefined") window.removeEventListener("pagehide", this.#leaveDocument);
+    this.#recentRead?.abort();
+    this.#ownerRead?.abort();
     this.preferences.disconnect();
     this.#clearTerminals();
     this.#terminalScreenListeners.clear();

@@ -1,8 +1,7 @@
 import type { PermissionPolicy } from "./setup-store.ts";
-import type { MuxClient } from "../kernel/mux-client.ts";
 import { t } from "../kernel/i18n.ts";
 import { createStore } from "../kernel/store.ts";
-import { SESSION_API, sameCommandRevision, type CommandRevisionWire } from "./session-store.ts";
+import { SESSION_API, sameCommandRevision, type CommandRevisionWire, type WorkbenchController } from "./session-store.ts";
 
 export interface Subagent {
   sessionId: string;
@@ -85,14 +84,13 @@ type Frame = {source:"projections";body:ProjectionFrame;stopped?:false}
   | {source:"background_jobs";body:Job[];stopped?:false}
   | {source:"projections" | "background_jobs";stopped:true};
 
-export function observeSession(mux: MuxClient, target: string) {
+export function observeSession(controller: WorkbenchController, target: string) {
+  const {mux, hostOwner:owner} = controller;
   const jobs = createStore<Roster | null>(null);
   const plan = createStore<CommandRevisionWire | null>(null);
   const goal = createStore<ProjectedGoal | null>(null);
   const team = createStore<ProjectedTeam | null>(null);
   const permission = createStore<ProjectedPermission | null>(null);
-  const owner = createStore<boolean | null>(null);
-  let ownerRead: AbortController | undefined;
   let scope: Scope = null;
   let unsubscribe: (() => void) | undefined;
   const failJobs = (error: string) => jobs.setState({active:[], finished:[], error});
@@ -107,18 +105,9 @@ export function observeSession(mux: MuxClient, target: string) {
     unsubscribe = undefined;
     jobs.setState(null);
     clearProjections();
-    ownerRead?.abort();
-    ownerRead = undefined;
-    owner.setState(null);
   }
   function requestOwner() {
-    if (!scope || ownerRead || owner.getSnapshot() !== null) return;
-    const read = new AbortController();
-    ownerRead = read;
-    void mux.call<{body:boolean}>(`/api/v2/${SESSION_API}/session/is-host-owner/1/read`,
-      {target, input:null}, read.signal).then(reply => {
-        if (!read.signal.aborted) owner.setState(reply.body);
-      }).catch(() => {}).finally(() => { if (ownerRead === read) ownerRead = undefined; });
+    if (scope) controller.requestHostOwner(target);
   }
   function connect() {
     disconnect();
