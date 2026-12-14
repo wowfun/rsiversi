@@ -1,7 +1,7 @@
 import { tabList } from "../primitives/tab-list.ts";
 import { mountPluginProfile } from "./plugin-profile.ts";
 import { mountPackageMarket } from "./plugin-market.ts";
-import { dismissCredentialEditors } from "./plugin-configuration.ts";
+import { dismissCredentialEditors, pluginControls } from "./plugin-configuration.ts";
 import { mountPluginSettings, pluginPages, type PluginPage } from "./plugin-settings.ts";
 import { localeStore, t } from "../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../kernel/slots.ts";
@@ -196,14 +196,20 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const heading = doc.createElement("h2");
   const shortcuts = doc.createElement("div");
   shortcuts.className = "rsi-plugin-shortcuts";
-  const status = doc.createElement("details");
-  status.className = "rsi-plugin-status";
-  const summary = doc.createElement("summary");
-  const inventory = doc.createElement("div");
+  const {element, button} = pluginControls(doc);
+  const status = element("details", "", "rsi-plugin-status");
+  const summary = element("summary");
+  const toolbar = element("div", "", "rsi-inline-row");
+  const refresh = button("", () => void loadInventory(installedPage?.offset ?? 0));
+  const feedback = element("span", "", "rsi-muted-note");
+  feedback.setAttribute("role", "status");
+  toolbar.append(refresh, feedback);
+  const inventory = element("div");
   inventory.tabIndex = -1;
-  status.append(summary, inventory);
+  const pages = element("div", "", "rsi-plugin-pages rsi-inline-row");
+  status.append(summary, toolbar, inventory);
   status.addEventListener("toggle", () => {
-    if (status.open && !inventory.hasChildNodes()) void loadInventory(0);
+    if (status.open && !installedPage) void loadInventory(0);
   });
   const detail = doc.createElement("div");
   detail.className = "rsi-plugin-detail";
@@ -259,63 +265,53 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     inventory.replaceChildren();
     inventory.dataset.section = "host-plugins";
     inventory.dataset.offset = String(page.offset);
-    if (!page.total) {
-      const empty = doc.createElement("p");
-      empty.textContent = t("plugins.empty");
-      inventory.append(empty);
-    }
+    if (!page.plugins.length) inventory.append(element("p", t(page.total ? "plugins.emptyPage" : "plugins.empty")));
     for (const row of page.plugins) {
-      const line = doc.createElement("div");
-      line.className = "rsi-card-header";
-      const label = doc.createElement("span");
+      const line = element("div", "", "rsi-card-header");
       const plugin = row.desired_plugin ?? row.observed?.plugin;
-      label.textContent = plugin && plugin !== row.instance ? row.instance + " (" + plugin + ")" : row.instance;
-      const status = doc.createElement("span");
+      const name = plugin && plugin !== row.instance ? row.instance + " (" + plugin + ")" : row.instance;
       const state = row.observed?.state ?? (row.enabled ? "unobserved" : "disabled");
-      status.className = state === "active" ? "rsi-pill is-ok" : "rsi-pill";
-      status.textContent = t("plugin.state." + state);
-      line.append(label, status);
+      line.append(element("span", name), element("span", t("plugin.state." + state),
+        state === "active" ? "rsi-pill is-ok" : "rsi-pill"));
       inventory.append(line);
     }
-    const pages = doc.createElement("div");
-    pages.className = "rsi-plugin-pages";
-    function pageButton(label: string, offset: number) {
-      const button = doc.createElement("button");
-      button.type = "button";
-      button.className = "rsi-btn";
-      button.textContent = t(label);
-      button.addEventListener("click", () => void loadInventory(offset, true));
-      pages.append(button);
-    }
-    if (page.offset) pageButton("page.previous", Math.max(0, page.offset - HOST_PLUGIN_PAGE_SIZE));
-    if (page.next_offset !== null) pageButton("page.next", page.next_offset);
+    pages.replaceChildren();
+    if (page.offset) pages.append(button(t("page.previous"),
+      () => void loadInventory(Math.max(0, page.offset - HOST_PLUGIN_PAGE_SIZE))));
+    const next = page.next_offset;
+    if (next !== null) pages.append(button(t("page.next"), () => void loadInventory(next)));
     if (pages.childElementCount) inventory.append(pages);
   }
 
-  async function loadInventory(offset: number, moveFocus = false) {
-    installedPage = null;
-    delete inventory.dataset.offset;
-    const loading = doc.createElement("p");
-    loading.setAttribute("role", "status");
-    loading.textContent = t("plugin.state.loading");
-    inventory.replaceChildren(loading);
-    if (moveFocus) inventory.focus();
+  let inventoryMessage = "";
+  function showMessage(key: string) {
+    inventoryMessage = key;
+    feedback.textContent = key ? t(key) : "";
+    for (const control of status.querySelectorAll("button")) {
+      control.ariaDisabled = key === "plugin.state.loading" ? "true" : null;
+    }
+  }
+
+  async function loadInventory(offset: number) {
+    if (inventoryMessage === "plugin.state.loading") return;
+    const controls = installedPage && installedPage.offset !== offset ? pages : toolbar;
+    if (feedback.parentNode !== controls) controls.append(feedback);
+    showMessage("plugin.state.loading");
+    let page: HostPluginPage;
     try {
-      const page = await controller.setup.readHostPlugins(offset);
-      if (!loading.isConnected) return;
-      installedPage = page;
-      showInventory(page);
-      if (moveFocus) inventory.scrollIntoView({block: "start"});
-    } catch (error) {
-      if (!loading.isConnected) return;
-      loading.setAttribute("role", "alert");
-      loading.textContent = error instanceof Error ? error.message : String(error);
-      const retry = doc.createElement("button");
-      retry.type = "button";
-      retry.className = "rsi-btn";
-      retry.textContent = t("feedback.retry");
-      retry.addEventListener("click", () => void loadInventory(offset, true));
-      inventory.append(retry);
+      page = await controller.setup.readHostPlugins(offset);
+    } catch {
+      showMessage(installedPage ? "plugins.stale" : "plugins.readFailed");
+      return;
+    }
+    if (!status.isConnected) return;
+    const moveFocus = pages.contains(doc.activeElement);
+    installedPage = page;
+    showInventory(page);
+    showMessage("");
+    if (moveFocus) {
+      inventory.focus();
+      inventory.scrollIntoView({block: "start"});
     }
   }
 
@@ -401,6 +397,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
     back.title = t("plugins.back");
     heading.textContent = t("pluginSettings.title");
     summary.textContent = t("settings.plugins.hostInventory");
+    refresh.textContent = t("tasks.refresh");
     for (const {page, label, hint} of entries) {
       label.textContent = t("pluginSettings." + page);
       hint.textContent = t("pluginSettings." + page + ".summary");
@@ -429,6 +426,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const stopLocale = localeStore.subscribe(() => {
     labels();
     if (installedPage) showInventory(installedPage);
+    toolbar.append(feedback);
+    showMessage(inventoryMessage);
     updateWorkspace();
   });
   return {

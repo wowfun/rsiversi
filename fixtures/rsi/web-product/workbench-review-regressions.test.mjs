@@ -624,9 +624,12 @@ const mockMux = {
     }
     if (path.includes("configuration/plugins/3")) {
       const start = req.offset;
+      const result = await window.__E2E__.inventoryRead?.promise;
+      if (result === "fail") throw new Error("internal plugin failure");
+      if (result === "shrunk") return {offset:start, next_offset:null, total:1, plugins:[]};
       const size = Math.min(req.limit, 33 - start);
       return {offset:start, next_offset: start + size < 33 ? start + size : null, total:33,
-        plugins:Array.from({length:size}, (_,i) => ({instance:"fixture-" + (start+i),
+        plugins:Array.from({length:size}, (_,i) => ({instance:(result === "changed" ? "new-" : "fixture-") + (start+i),
           desired_plugin:"rsi.fixture",enabled:true,observed:{plugin:"rsi.fixture",state:"active"}}))};
     }
     if (path.includes("providers/read/1")) {
@@ -6213,10 +6216,26 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await page.evaluate(() => window.__detailCtx.isActionValid()),false);
     assert(await openDiagnostics.evaluate(el => el === document.activeElement));
     await page.evaluate(() => window.__E2E__.app.slots.discardGeneration("settings@1"));
+    const host = main.locator('.rsi-plugin-status');
+    const reload = host.getByRole('button', {name:locale === 'en' ? 'Refresh' : '刷新'});
+    const previousPage = host.getByRole('button', {name:locale === 'en' ? 'Previous page' : '上一页'});
+    const holdRead = () => page.evaluate(() => { window.__E2E__.inventoryRead = Promise.withResolvers(); });
+    const releaseRead = result => page.evaluate(result => {
+      window.__E2E__.inventoryRead.resolve(result);
+      delete window.__E2E__.inventoryRead;
+    }, result);
     const inventory = main.locator('summary').filter({hasText:locale === 'en' ? 'Host plugin status' : '宿主插件运行状态'});
+    const message = host.getByRole('status');
+    const stale = message.filter({hasText:locale === 'en' ? 'Showing' : '仍显示'});
+    await holdRead();
     await inventory.press('Enter');
-    await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
+    await message.filter({hasText:locale === 'en' ? 'Loading' : '加载中'}).waitFor();
+    await releaseRead('fail');
+    await message.filter({hasText:locale === 'en' ? 'Select Refresh' : '刷新重试'}).waitFor();
     assert.equal(await inventoryReads(), unopened + 1);
+    await reload.press('Enter');
+    await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
+    assert.equal(await inventoryReads(), unopened + 2);
     await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).waitFor();
     await page.getByText('fixture-31 (rsi.fixture)', {exact:true}).scrollIntoViewIfNeeded();
     assert.ok(await page.locator('[data-action="close-plugins"]').evaluate(el => {
@@ -6230,9 +6249,40 @@ async function checkPlugins(page, locale, compact) {
     await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor({state:'hidden'});
     await inventory.press('Enter');
     await page.getByText('fixture-32 (rsi.fixture)', {exact:true}).waitFor();
-    assert.equal(await inventoryReads(), unopened + 2);
-    await page.getByRole('button', {name: locale === 'en' ? 'Previous page' : '上一页'}).click();
-    await page.getByText('fixture-0 (rsi.fixture)', {exact:true}).waitFor();
+    assert.equal(await inventoryReads(), unopened + 3);
+    await holdRead();
+    await reload.press('Enter', {timeout:3000});
+    assert(await reload.isDisabled());
+    assert(await previousPage.isDisabled());
+    await previousPage.evaluate(el => el.click());
+    await reload.evaluate(el => el.click());
+    assert.equal(await inventoryReads(), unopened + 4);
+    const oldRow = host.getByText('fixture-32 (rsi.fixture)', {exact:true});
+    assert(await oldRow.isVisible());
+    await releaseRead('fail');
+    await stale.waitFor();
+    assert(await oldRow.isVisible());
+    assert(await reload.evaluate(el => el === document.activeElement));
+    if (process.env.RSI_WEB_REPORT) await main.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      "plugin-refresh-"+locale+(compact ? "-touch":"-desktop")+".png")});
+    await holdRead();
+    await reload.press('Space');
+    await releaseRead('changed');
+    await host.getByText('new-32 (rsi.fixture)', {exact:true}).waitFor();
+    assert.equal(await inventoryReads(), unopened + 5);
+    assert.equal(await message.textContent(), '');
+    await holdRead();
+    await previousPage.press('Enter');
+    await releaseRead('fail');
+    await stale.waitFor();
+    assert(await previousPage.evaluate(el => el === document.activeElement));
+    assert(await host.getByText('new-32 (rsi.fixture)', {exact:true}).isVisible());
+    await holdRead();
+    await reload.press('Enter');
+    await releaseRead('shrunk');
+    await host.getByText(locale === 'en' ? 'No plugins left on this page.' : '此页已经没有插件。').waitFor();
+    await holdRead();
+    await previousPage.press('Enter');
     const installed = page.getByRole('tab', {name: locale === 'en' ? 'Installed' : '已安装', exact:true});
     const operations = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
       /\/settings\/read\/|\/profile-leaves\/catalog\/|\/workspace-plugins\/list\/|\/package-market\//.test(call.path)).length);
@@ -6247,6 +6297,10 @@ async function checkPlugins(page, locale, compact) {
     assert.equal(await operations(), beforeNavigation);
     await discover.press('Enter');
     assert.equal(await discover.getAttribute('aria-selected'), 'true');
+    await releaseRead('ok');
+    await host.locator('[data-offset="0"]').waitFor({state:'attached'});
+    assert(await discover.evaluate(el => el === document.activeElement));
+    assert.equal(await inventoryReads(), unopened + 8);
     const market = page.locator('#rsi-plugins-discover');
     const retry = market.getByRole('button', {name: locale === 'en' ? 'Refresh' : '刷新'});
     await retry.click({timeout:3000});

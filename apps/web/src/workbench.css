@@ -4401,7 +4401,8 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 #rsi-plugins-profile > footer { display: flex; align-items: center; gap: 12px; }
 #rsi-plugins-profile > footer p { margin: 0; flex: 1; overflow-wrap: anywhere; }
 #rsi-plugins-profile > footer button { flex: none; }
-.rsi-plugin-pages { display: flex; gap: 8px; margin-top: 16px; }
+.rsi-plugin-pages { margin-top: 16px; }
+.rsi-plugin-status button[aria-disabled="true"] { opacity: .6; cursor: progress; }
 .rsi-market-header, .rsi-market-review footer {
   display: flex;
   align-items: center;

@@ -1225,7 +1225,11 @@ Installed leads with built-in settings. Each row names its control and
 describes what the user can change. Host plugin status is a disclosure.
 Opening Plugins or a settings page does not query the Host inventory.
 Expanding the disclosure reads its first page on demand. Collapsing it and
-returning in the same workspace preserves the current page.
+returning in the same workspace preserves the current page. Refresh reads
+that page again. Keep the last successful rows visible while refreshing or
+paging and on failure. Show progress or a localized error alongside the
+controls. Only one read runs at a time. After turning a page, focus the
+list only if focus is still on the paging controls.
 The plugin tab list wraps when its labels cannot fit a narrow window.
 Arrow keys, Home and End only move focus. Enter, Space or a click selects
 the page. Passing through a tab never starts a Host request, dismisses a
