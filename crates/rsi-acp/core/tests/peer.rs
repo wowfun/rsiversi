@@ -329,6 +329,56 @@ async fn reply_exposes_exact_preceding_update_horizon_before_consumer_drain() {
 }
 
 #[tokio::test]
+async fn frame_limit_excludes_only_the_delimiter() {
+    let (peer, mut reader, _writer) = connection();
+    let port = peer.handle();
+    let syntax = json!({"jsonrpc":"2.0","method":"probe","params":{"text":""}});
+    let length = rsi_acp_protocol::MAX_FRAME_BYTES - serde_json::to_vec(&syntax).unwrap().len();
+    let oversized = json!({"text":"x".repeat(length + 1)});
+    assert_eq!(port.notify("probe", &oversized).await, Err(Error::Protocol));
+    let exact = json!({"text":"x".repeat(length)});
+    let (sent, received) = tokio::join!(port.notify("probe", &exact), line(&mut reader));
+    sent.unwrap();
+    assert_eq!(received["params"]["text"].as_str().unwrap().len(), length);
+    peer.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn notifications_and_replies_preserve_id_and_payload_shape() {
+    let (mut peer, mut reader, mut writer) = connection();
+    let port = peer.handle();
+    let params = json!({"text":"a\"b\n路径","items":[null, 42]});
+    port.notify("session/update", &params).await.unwrap();
+    assert_eq!(
+        line(&mut reader).await,
+        json!({"jsonrpc":"2.0","method":"session/update","params":params})
+    );
+    let error = json!({"code":-32601,"message":"unknown"});
+    for (id, outcome, expected) in [
+        (
+            RequestId::String("1".into()),
+            Ok(&Value::Null),
+            json!({"jsonrpc":"2.0","id":"1","result": null}),
+        ),
+        (
+            RequestId::Integer(1),
+            Err(&error),
+            json!({"jsonrpc":"2.0","id":1,"error":error}),
+        ),
+    ] {
+        send(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":id,"method":"probe","params":{}}),
+        )
+        .await;
+        peer.next().await.unwrap();
+        port.respond(&id, outcome).await.unwrap();
+        assert_eq!(line(&mut reader).await, expected);
+    }
+    peer.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn locally_rejected_response_keeps_the_exact_incoming_request() {
     let (mut peer, mut reader, mut writer) = connection();
     let port = peer.handle();

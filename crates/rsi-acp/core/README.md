@@ -12,8 +12,14 @@ retention cannot spend the capacity needed for permission replies or cancellatio
 Incoming saturation retires the peer; it cannot block response correlation behind
 unconsumed notifications. Local frame, byte or write-queue admission failure is
 inert before dispatch. Once a request is queued, cancellation means unknown delivery.
-Outbound envelopes are assembled from validated in-process values and encoded once
-under the frame byte bound; only external bytes use the untrusted-input decoder.
+Outbound envelopes borrow the method, request parameters and reply values
+while encoding directly into the bounded frame. The queue owns the encoded
+bytes through flush. It retains neither the input tree nor a second copy.
+Notifications omit the request ID. A reply preserves the ID type and carries
+exactly one of result or error, even for a null result. A large string fragment
+can reserve room for the remaining JSON syntax and LF. Spare vector capacity
+does not increase the frame or direction limits. Only external bytes
+use the untrusted-input decoder.
 
 Writes are serialized and acknowledged only after flush. `try_respond`
 synchronously admits an exact reply and returns

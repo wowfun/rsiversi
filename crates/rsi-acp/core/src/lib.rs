@@ -10,7 +10,7 @@ use rsi_acp_protocol::{
     FrameDecoder, MAX_DIRECTION_BYTES, MAX_FRAME_BYTES, MAX_PENDING, Message, RequestId,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc, Mutex,
@@ -76,6 +76,28 @@ struct PendingResponse {
     discard_late_reply: bool,
 }
 type Pending = BTreeMap<RequestId, PendingResponse>;
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Envelope<'a> {
+    Call {
+        jsonrpc: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<i64>,
+        method: &'a str,
+        params: &'a Value,
+    },
+    Success {
+        jsonrpc: &'static str,
+        id: &'a RequestId,
+        result: &'a Value,
+    },
+    Failure {
+        jsonrpc: &'static str,
+        id: &'a RequestId,
+        error: &'a Value,
+    },
+}
+
 enum Write {
     Frame {
         bytes: Vec<u8>,
@@ -201,9 +223,12 @@ impl PeerHandle {
             complete: false,
             retain: false,
         };
-        let flushed = match self
-            .queue(&json!({"jsonrpc":"2.0", "id":number, "method":method, "params":params}))
-        {
+        let flushed = match self.queue(&Envelope::Call {
+            jsonrpc: "2.0",
+            id: Some(number),
+            method,
+            params,
+        }) {
             Ok(flushed) => flushed,
             Err(error) => {
                 guard.complete = true;
@@ -226,8 +251,13 @@ impl PeerHandle {
 
     /// Sends a notification and waits for its serialized flush.
     pub async fn notify(&self, method: &str, params: &Value) -> Result<(), Error> {
-        self.send(&json!({"jsonrpc":"2.0", "method":method, "params":params}))
-            .await
+        let flushed = self.queue(&Envelope::Call {
+            jsonrpc: "2.0",
+            id: None,
+            method,
+            params,
+        })?;
+        self.flushed(flushed).await
     }
 
     /// Responds to an exact peer request and waits for the flush boundary.
@@ -254,10 +284,19 @@ impl PeerHandle {
             if !incoming.contains(id) {
                 return Err(self.retire(Error::Protocol));
             }
-            let receive = match result {
-                Ok(value) => self.queue(&json!({"jsonrpc":"2.0","id":id,"result":value})),
-                Err(error) => self.queue(&json!({"jsonrpc":"2.0","id":id,"error":error})),
-            }?;
+            let reply = match result {
+                Ok(result) => Envelope::Success {
+                    jsonrpc: "2.0",
+                    id,
+                    result,
+                },
+                Err(error) => Envelope::Failure {
+                    jsonrpc: "2.0",
+                    id,
+                    error,
+                },
+            };
+            let receive = self.queue(&reply)?;
             incoming.remove(id);
             receive
         };
@@ -285,10 +324,6 @@ impl PeerHandle {
             slot.send(Write::Drain(send));
         }
         tokio::select! { biased; () = self.stop.cancelled() => Err(Error::Closed), result = receive => result.map_err(|_| Error::Closed) }
-    }
-
-    async fn send(&self, value: &impl Serialize) -> Result<(), Error> {
-        self.flushed(self.queue(value)?).await
     }
 
     fn queue(&self, value: &impl Serialize) -> Result<oneshot::Receiver<()>, Error> {
@@ -578,8 +613,13 @@ async fn write_loop(
 struct BoundedFrame(Vec<u8>);
 impl std::io::Write for BoundedFrame {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if self.0.len().saturating_add(bytes.len()) > MAX_FRAME_BYTES {
+        if bytes.len() > MAX_FRAME_BYTES - self.0.len() {
             return Err(std::io::Error::other("ACP frame bound"));
+        }
+        // Leave space after a large string so the closing syntax and LF do not
+        // immediately double the allocation. Small frames use the same initial room.
+        if bytes.len() > self.0.capacity() {
+            self.0.reserve(bytes.len() + 128);
         }
         self.0.extend_from_slice(bytes);
         Ok(bytes.len())
@@ -592,6 +632,7 @@ impl std::io::Write for BoundedFrame {
 #[cfg(test)]
 mod drain_tests {
     use super::*;
+    use serde_json::json;
     use std::future::Future as _;
 
     #[derive(Debug)]
