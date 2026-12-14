@@ -840,7 +840,7 @@ fn workspace_id() -> WorkspaceId {
     WorkspaceId::parse("a".repeat(64)).unwrap()
 }
 
-fn shared_blank(path: &Path, id: impl Into<String>) -> rsi_session_protocol::BlankSession {
+fn shared_blank(path: &Path, id: &str) -> rsi_session_protocol::BlankSession {
     let path = rsi_workspace_protocol::canonical_native_path(path.canonicalize().unwrap());
     rsi_session_protocol::BlankSession {
         workspace: None,

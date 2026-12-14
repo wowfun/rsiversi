@@ -7,7 +7,7 @@ async fn explicit_release_rejects_construction_and_expires_escaped_draft_handles
     let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(true);
     let service = service(directory.path(), preparation.clone());
-    let input = request(directory.path(), "explicit-release");
+    let input = request("explicit-release");
     let creating = tokio::spawn({
         let service = service.clone();
         let input = input.clone();
@@ -45,7 +45,7 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
     let service = service(directory.path(), preparation.clone());
     let mut waiters = Vec::new();
     for index in 0..64 {
-        let input = request(directory.path(), format!("device-draft-{index}"));
+        let input = request(&format!("device-draft-{index}"));
         let service = service.clone();
         waiters.push(tokio::spawn(async move {
             service.create_from(input, device(1)).await
@@ -54,9 +54,7 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
     }
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 64);
     assert!(matches!(
-        service
-            .create_from(request(directory.path(), "over-device"), device(1))
-            .await,
+        service.create_from(request("over-device"), device(1)).await,
         Err(SessionError::Capacity)
     ));
     for waiter in waiters {
@@ -64,12 +62,10 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
         assert!(waiter.await.unwrap_err().is_cancelled());
     }
     assert!(matches!(
-        service
-            .create_from(request(directory.path(), "still-full"), device(1))
-            .await,
+        service.create_from(request("still-full"), device(1)).await,
         Err(SessionError::Capacity)
     ));
-    let first = request(directory.path(), "device-draft-0");
+    let first = request("device-draft-0");
     let peer = tokio::spawn({
         let service = service.clone();
         let first = first.clone();
@@ -77,7 +73,7 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
     });
     let separate = tokio::spawn({
         let service = service.clone();
-        let input = request(directory.path(), "other-device");
+        let input = request("other-device");
         async move { service.create_from(input, device(2)).await }
     });
     preparation.entered.acquire().await.unwrap().forget();
@@ -118,9 +114,7 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
         Err(SessionError::DraftConflict { .. })
     ));
     assert!(matches!(
-        service
-            .create_from(request(directory.path(), "ready-full"), device(1))
-            .await,
+        service.create_from(request("ready-full"), device(1)).await,
         Err(SessionError::Capacity)
     ));
     tokio::time::advance(std::time::Duration::from_mins(61)).await;
@@ -132,7 +126,7 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
     ));
     preparation.release.as_ref().unwrap().add_permits(1);
     service
-        .create_from(request(directory.path(), "after-device-expiry"), device(1))
+        .create_from(request("after-device-expiry"), device(1))
         .await
         .unwrap();
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 66);
@@ -229,7 +223,7 @@ async fn shared_blank_restores_its_selected_preset_for_another_authorized_device
         })
         .await
         .unwrap();
-    let private = request(directory.path(), "private");
+    let private = request("private");
     first.create_from(private.clone(), device(1)).await.unwrap();
     first.stop().await.unwrap();
     let cold = start();
@@ -254,7 +248,7 @@ async fn shared_blank_restores_its_selected_preset_for_another_authorized_device
     cold.stop().await.unwrap();
 }
 
-fn request(_path: &Path, id: impl Into<String>) -> CreateSession {
+fn request(id: &str) -> CreateSession {
     CreateSession {
         fork: None,
         workspace_id: workspace_id(),
@@ -318,26 +312,26 @@ async fn full_device_reclaims_only_unused_shared_preparations() {
     let dir = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(false);
     let service = service(dir.path(), preparation.clone());
-    let create = |id: String| {
+    let create = |id: &str| {
         service.create_shared_blank(
             shared_blank(dir.path(), id),
             device(1),
             DraftClaim::JoinIdentical,
         )
     };
-    let private = request(dir.path(), "private");
+    let private = request("private");
     service
         .create_from(private.clone(), device(1))
         .await
         .unwrap();
-    let live = create("live".into()).await.unwrap();
-    let retained = create("retained".into())
+    let live = create("live").await.unwrap();
+    let retained = create("retained")
         .await
         .unwrap()
         .retain_draft()
         .unwrap()
         .unwrap();
-    let changed = create("changed".into()).await.unwrap();
+    let changed = create("changed").await.unwrap();
     let selected = service
         .attach(&SessionId::new("changed").unwrap())
         .await
@@ -351,16 +345,13 @@ async fn full_device_reclaims_only_unused_shared_preparations() {
     drop(changed);
     let mut handles = Vec::new();
     for n in 0..60 {
-        handles.push(create(format!("catalog-{n:02}")).await.unwrap());
+        handles.push(create(&format!("catalog-{n:02}")).await.unwrap());
     }
     let saved = handles[0].header().await.unwrap();
-    assert!(matches!(
-        create("extra".into()).await,
-        Err(SessionError::Capacity)
-    ));
+    assert!(matches!(create("extra").await, Err(SessionError::Capacity)));
     drop(handles);
     for n in 0..12 {
-        create(format!("extra-{n:02}")).await.unwrap();
+        create(&format!("extra-{n:02}")).await.unwrap();
     }
     assert_eq!(preparation.leases.load(Ordering::SeqCst), 64);
     assert!(retained.is_active());
@@ -400,7 +391,7 @@ async fn concurrent_creates_keep_one_preparation_after_the_first_waiter_is_dropp
     let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(true);
     let service = service(directory.path(), preparation.clone());
-    let request = request(directory.path(), "concurrent-draft");
+    let request = request("concurrent-draft");
     let first = tokio::spawn({
         let service = service.clone();
         let request = request.clone();
@@ -447,7 +438,7 @@ async fn capacity_precedes_preparation_and_idle_sweep_releases_pins_held_by_loca
     let mut first = None;
     for index in 0..1024 {
         let handle = service
-            .create(request(directory.path(), format!("draft-{index}")))
+            .create(request(&format!("draft-{index}")))
             .await
             .unwrap();
         if index == 0 {
@@ -456,7 +447,7 @@ async fn capacity_precedes_preparation_and_idle_sweep_releases_pins_held_by_loca
     }
     assert_eq!(preparation.leases.load(Ordering::SeqCst), 1024);
     assert!(matches!(
-        service.create(request(directory.path(), "overflow")).await,
+        service.create(request("overflow")).await,
         Err(SessionError::Capacity)
     ));
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 1024);
@@ -470,10 +461,7 @@ async fn capacity_precedes_preparation_and_idle_sweep_releases_pins_held_by_loca
         1,
         "only the active draft renews"
     );
-    let after = service
-        .create(request(directory.path(), "after-expiry"))
-        .await
-        .unwrap();
+    let after = service.create(request("after-expiry")).await.unwrap();
     assert_eq!(preparation.leases.load(Ordering::SeqCst), 2);
     tokio::time::advance(std::time::Duration::from_mins(61)).await;
     tokio::task::yield_now().await;
@@ -490,10 +478,7 @@ async fn capacity_precedes_preparation_and_idle_sweep_releases_pins_held_by_loca
         after.header().await,
         Err(SessionError::NotFound(_))
     ));
-    service
-        .create(request(directory.path(), "draft-0"))
-        .await
-        .unwrap();
+    service.create(request("draft-0")).await.unwrap();
     assert!(
         matches!(first.header().await, Err(SessionError::NotFound(_))),
         "a new lease cannot revive an old handle"
@@ -521,10 +506,7 @@ async fn an_active_operation_owns_its_pin_until_completion_then_gets_a_fresh_idl
         Arc::new(UnavailableMedia),
         approvals.clone(),
     );
-    let handle = service
-        .create(request(directory.path(), "active-draft"))
-        .await
-        .unwrap();
+    let handle = service.create(request("active-draft")).await.unwrap();
     let gate = approvals.pending.lock().await;
     let mut pending = Box::pin(handle.pending_approvals());
     assert!(futures_util::poll!(&mut pending).is_pending());
@@ -547,7 +529,7 @@ async fn failed_preparation_releases_its_reserved_slot_for_the_next_attempt() {
     for index in 0..1025 {
         assert!(matches!(
             service
-                .create(request(directory.path(), format!("failed-{index}")))
+                .create(request(&format!("failed-{index}")))
                 .await,
             Err(SessionError::Invalid(message)) if message.contains("missing-preset") && message.contains("unavailable")
         ));
@@ -560,7 +542,7 @@ async fn retirement_cancels_owned_preparation_and_rejects_later_admission() {
     let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(true);
     let service = service(directory.path(), preparation.clone());
-    let request = request(directory.path(), "retiring-draft");
+    let request = request("retiring-draft");
     let waiter = tokio::spawn({
         let service = service.clone();
         let request = request.clone();
@@ -587,16 +569,14 @@ async fn hung_preparation_expires_its_waiters_and_releases_device_capacity() {
     let mut waiters = Vec::new();
     for index in 0..64 {
         let service = service.clone();
-        let input = request(directory.path(), format!("hung-{index}"));
+        let input = request(&format!("hung-{index}"));
         waiters.push(tokio::spawn(async move {
             service.create_from(input, device(1)).await
         }));
         preparation.entered.acquire().await.unwrap().forget();
     }
     assert!(matches!(
-        service
-            .create_from(request(directory.path(), "full"), device(1))
-            .await,
+        service.create_from(request("full"), device(1)).await,
         Err(SessionError::Capacity)
     ));
     tokio::time::advance(std::time::Duration::from_mins(61)).await;
@@ -609,7 +589,7 @@ async fn hung_preparation_expires_its_waiters_and_releases_device_capacity() {
     }
     preparation.release.as_ref().unwrap().add_permits(1);
     service
-        .create_from(request(directory.path(), "hung-0"), device(1))
+        .create_from(request("hung-0"), device(1))
         .await
         .unwrap();
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 65);
@@ -662,7 +642,7 @@ async fn fresh_reads_reconcile_competing_publications_without_submitting() {
                 Arc::new(NoApprovalControl),
             );
             let handle = service
-                .create(request(directory.path(), "published-elsewhere"))
+                .create(request("published-elsewhere"))
                 .await
                 .unwrap();
             let draft = handle.header().await.unwrap();
@@ -750,7 +730,6 @@ async fn fresh_reads_reconcile_competing_publications_without_submitting() {
 
 #[tokio::test]
 async fn stop_during_fresh_publication_keeps_the_active_lease_until_io_finishes() {
-    let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(false);
     let gate = Arc::new(Semaphore::new(0));
     let workspace = Arc::new(RejectingWorkspace {
@@ -772,10 +751,7 @@ async fn stop_during_fresh_publication_keeps_the_active_lease_until_io_finishes(
         Arc::new(UnavailableMedia),
         Arc::new(NoApprovalControl),
     );
-    let handle = service
-        .create(request(directory.path(), "stop-active"))
-        .await
-        .unwrap();
+    let handle = service.create(request("stop-active")).await.unwrap();
     let work = tokio::spawn(submit_text(handle.clone(), "blocked", "input"));
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while workspace.registrations.load(Ordering::Acquire) == 0 {
@@ -846,7 +822,7 @@ async fn workspace_read_lease_holds_actual_draft_only_until_finite_read_ends() {
     let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(false);
     let service = service(directory.path(), preparation.clone());
-    let input = request(directory.path(), "read-draft");
+    let input = request("read-draft");
     let handle = service.create(input).await.unwrap();
     let header = handle.header().await.unwrap();
     let target = header.session_id().clone();
@@ -882,10 +858,7 @@ async fn idle_read_fence_allows_immediate_draft_release_without_waiting_for_expi
     use rsi_session_protocol::{DraftRelease, SessionDraftControl as _, SessionReads as _};
     let directory = tempfile::tempdir().unwrap();
     let service = service(directory.path(), Preparation::new(false));
-    let handle = service
-        .create(request(directory.path(), "idle-fence"))
-        .await
-        .unwrap();
+    let handle = service.create(request("idle-fence")).await.unwrap();
     let header = handle.header().await.unwrap();
     let target = header.session_id().clone();
     let read = service
@@ -913,10 +886,7 @@ async fn workspace_read_binding_rejects_missing_session_and_service_retirement_c
     let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(false);
     let service = service(directory.path(), preparation);
-    let handle = service
-        .create(request(directory.path(), "bound-read"))
-        .await
-        .unwrap();
+    let handle = service.create(request("bound-read")).await.unwrap();
     let header = handle.header().await.unwrap();
     let missing = SessionId::new("missing-read").unwrap();
     assert!(matches!(
@@ -947,7 +917,7 @@ async fn shared_draft_state_does_not_share_the_first_callers_authority() {
     let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(false);
     let service = service(directory.path(), preparation.clone());
-    let input = request(directory.path(), "caller-bound-draft");
+    let input = request("caller-bound-draft");
     let origin = device(1);
     let rsi_api_protocol::CallOrigin::Device(first_device) = &origin else {
         unreachable!()
@@ -1003,15 +973,13 @@ async fn absent_workflow_runtime_gates_default_and_switch_before_generation_prep
     let preparation = Preparation::new(false);
     let service = service(dir.path(), Arc::new(WorkflowDefault(preparation.clone())));
     assert!(matches!(
-        service
-            .create(request(dir.path(), "workflow-default"))
-            .await,
+        service.create(request("workflow-default")).await,
         Err(SessionError::WorkflowUnavailable(
             rsi_session_protocol::WorkflowRuntimeKind::Absent
         ))
     ));
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 0);
-    let mut input = request(dir.path(), "explicit-standard");
+    let mut input = request("explicit-standard");
     input.agent_preset_id = Some(AgentPresetId::new("standard").unwrap());
     let handle = service.create(input).await.unwrap();
     assert_eq!(preparation.calls.load(Ordering::SeqCst), 1);
@@ -1071,7 +1039,7 @@ async fn enumerating_device_drafts_is_private_and_does_not_renew_the_idle_lease(
     let rsi_api_protocol::CallOrigin::Device(other) = device(2) else {
         unreachable!()
     };
-    let source = request(directory.path(), "blank");
+    let source = request("blank");
     let workspace = source.workspace_id.clone();
     let creating = tokio::spawn({
         let service = service.clone();
