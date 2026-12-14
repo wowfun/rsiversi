@@ -1383,8 +1383,10 @@ composer in place. The row aligns with the transcript's reading column,
 including the scrollbar gutter. Compact controls preserve a 44px touch
 target and keep the context percentage visible. In narrow touch Chat the
 editor, actions and readings use three adjacent rows of non-overlapping
-targets. The rounded surface includes the space above the readings. Attachment
-and Send show a smaller circle inside their full hit areas. The bottom edge
+targets. The rounded surface and its focus ring stop before the readings.
+Tapping unused space between action groups or the padding of the composer
+focuses the prompt without opening an adjacent control. Attachment and
+Send show a smaller circle inside their full hit areas. The bottom edge
 of the transcript fades as content scrolls toward the composer. End padding
 and focus clearance leave the final item fully visible. Empty draft sessions
 retain the larger centered layout.

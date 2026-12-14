@@ -1961,18 +1961,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-/* The card and its focus ring surround the visible controls independently
-   of the larger touch targets above and below them. */
-.rsi-composer::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  border-radius: inherit;
-  corner-shape: inherit;
   background: var(--rsi-surface-layer-2);
   box-shadow: var(--rsi-elevation-soft);
 }
@@ -2116,7 +2104,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-composer-bar .rsi-composer-group:empty { display: none; }
 .rsi-composer-bar .rsi-composer-group:last-child { margin-inline-start: auto; justify-content: flex-end; }
 
-.rsi-composer:has(.rsi-composer-input:focus-visible)::before {
+.rsi-composer:has(.rsi-composer-input:focus-visible) {
   outline: 2px solid var(--rsi-accent);
   outline-offset: 1px;
 }
@@ -2334,13 +2322,11 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     margin-block-end: 0;
     padding-block: 0;
     gap: 0;
-    &::before { inset-block: 2px -14px; }
     & > :not(.rsi-composer-input, .rsi-composer-bar) { margin-block: 4px; }
     & .rsi-composer-input { padding-top: 14px; }
   }
   .rsi-stat-dock {
     margin-block-end: env(safe-area-inset-bottom);
-    & :is(.rsi-stat, .rsi-context-meter-pill) { padding-block: 14px 0; }
   }
   .rsi-transcript[aria-labelledby="rsi-tab-chat"] {
     scroll-padding-block-end: 16px;
@@ -3454,7 +3440,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 }
 
 @media (forced-colors: active) {
-  .rsi-composer::before, .rsi-entry-user .rsi-entry-body { outline: 1px solid CanvasText; }
+  .rsi-composer, .rsi-entry-user .rsi-entry-body { outline: 1px solid CanvasText; }
 }
 
 .rsi-remote { max-width: 720px; overflow-wrap: anywhere; container-type: inline-size; }

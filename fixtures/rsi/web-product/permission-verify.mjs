@@ -87,7 +87,7 @@ try {
   async function hintContrast() {
     const colors = await page.locator('textarea[name="prompt"]').evaluate(input => [
       getComputedStyle(input,'::placeholder').color,
-      getComputedStyle(input.closest('.rsi-composer'),'::before').backgroundColor,
+      getComputedStyle(input.closest('.rsi-composer')).backgroundColor,
     ]);
     const contrast = colorContrast(...colors);
     assert.ok(contrast >= 4.5,String(contrast));
@@ -220,11 +220,20 @@ try {
   const sendBox = await send.boundingBox();
   assert.ok(sendBox.y - input.bottom <= 1 && contextControl.meter.y - sendBox.y - sendBox.height <= 1,
     'no extra rows or padding between touch targets');
-  await prompt.focus();
+  const gap = await bar.evaluate(row => {
+    const left = row.firstElementChild.getBoundingClientRect();
+    const right = row.lastElementChild.getBoundingClientRect();
+    const form = row.closest('form');
+    const card = form.getBoundingClientRect();
+    return {x:(left.right + right.left)/2, y:card.bottom - 4};
+  });
+  await page.touchscreen.tap(gap.x, gap.y);
+  assert.ok(await prompt.evaluate(node => node === document.activeElement),
+    'tapping the lower card edge between action groups focuses the composer');
   await prompt.press('Tab');
   await page.keyboard.press('Shift+Tab');
   assert.ok(await prompt.evaluate(node => node === document.activeElement && node.matches(':focus-visible') &&
-    getComputedStyle(node.closest('.rsi-composer'),'::before').outlineStyle === 'solid'));
+    getComputedStyle(node.closest('.rsi-composer')).outlineStyle === 'solid'));
   await page.screenshot({path:join(report,'composer-restored.png')});
   await page.setViewportSize({width:320,height:418});
   await prompt.fill('Review an example\n'.repeat(24));

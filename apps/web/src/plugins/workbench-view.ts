@@ -595,6 +595,11 @@ export function mountWorkbenchApp(
 
   rightComposerActions.append(modelButton, modelMenu, stopBtn, sendBtn, alternateSend);
   composerControls.append(leftComposerActions, rightComposerActions);
+  composerForm.addEventListener("click", event => {
+    if (event.target === composerForm || event.target === composerControls) {
+      promptInput.focus({preventScroll:true});
+    }
+  });
 
   let recalledSeq: number | undefined;
   let replacingPrompt = false;
