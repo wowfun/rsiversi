@@ -20,13 +20,13 @@ async function selectCards(compact) {
   fixture.version = 'a'.repeat(64);
   let view = {revision:0,state:{producers:{}}};
   mux.call = async (path, req, signal) => {
-    if (path.endsWith('/conversation-history/10/read') && req.target === 'cards') {
+    if (path.endsWith('/conversation-history/11/read') && req.target === 'cards') {
       return {target:req.target,body:{is_root:true,durable_control_seq:0,durable_seq:16,running:false,
         last_terminal_turn:'two',turn_usage:{one:turn,two:turn},entries:[
-          {role:'user',text:'When should I check the garden?',turn_id:'one',id:'q1',fact_seq:1},
-          {role:'assistant',text:answer(page),turn_id:'one',id:'a1',fact_seq:4},
-          {role:'user',text:'How can I keep track?',turn_id:'two',id:'q2',fact_seq:6},
-          {role:'assistant',text:answer(recommendation),turn_id:'two',id:'a2',fact_seq:8},
+          {role:'user',text:'When should I check the garden?',turn_id:'one',fact_seq:1},
+          {role:'assistant',text:answer(page),turn_id:'one',effect_id:'a1',fact_seq:4},
+          {role:'user',text:'How can I keep track?',turn_id:'two',fact_seq:6},
+          {role:'assistant',text:answer(recommendation),turn_id:'two',effect_id:'a2',fact_seq:8},
         ]}};
     }
     if (path.endsWith('/plugin-records/1/read')) {

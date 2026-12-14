@@ -31,6 +31,7 @@ export type ModelLiveRecord =
   | { k: "event"; t: number; e: Record<string, unknown> };
 
 export interface ModelLivePage {
+  after_seq?: number;
   session_id: string;
   turn_id: string;
   effect_id: string;
@@ -58,6 +59,8 @@ interface ModelBlock {
 }
 
 export interface ModelLiveSnapshot {
+  id: string;
+  after_seq: number;
   session_id: string;
   turn_id: string;
   effect_id: string;
@@ -313,11 +316,19 @@ export function decodeSettledAttempt(attempt: unknown, visible = true) {
   return message;
 }
 
-type LiveRevision = Omit<ModelLivePage, "records"> & { prefix: PrefixAccumulator };
+export function assistantEntryId(turnId: string, effectId: string): string {
+  return `assistant-${turnId}/${effectId}`;
+}
+
+type LiveRevision = Omit<ModelLivePage, "records" | "after_seq"> & {
+  id: string;
+  after_seq: number;
+  prefix: PrefixAccumulator;
+};
 
 function validStatus(status: ModelLiveStatus) {
   return status.state === "streaming" || status.state === "abandoned" ||
-    (status.state === "committed" && isCounter(status.fact_seq) && status.fact_seq > 0);
+    (status.state === "committed" && isCounter(status.fact_seq));
 }
 
 function beginRevision(page: ModelLivePage, last?: LiveRevision): LiveRevision {
@@ -334,11 +345,20 @@ function beginRevision(page: ModelLivePage, last?: LiveRevision): LiveRevision {
   ) {
     throw new Error("Invalid ModelLivePage header");
   }
-  const sameEffect = last && last.session_id === session_id && last.effect_id === effect_id;
+  const sameEffect = last && last.session_id === session_id && last.turn_id === turn_id && last.effect_id === effect_id;
   if (sameEffect && revision <= last.revision) throw new Error("Non-monotonic model revision");
-  const sameAttempt = sameEffect && last.turn_id === turn_id && last.purpose === purpose;
-  if (sameAttempt && last.status.state !== "streaming") throw new Error("Post-terminal model revision");
-
+  const sameAttempt = sameEffect && last.purpose === purpose;
+  let after_seq: number;
+  if (sameAttempt) {
+    if (last.status.state !== "streaming") throw new Error("Post-terminal model revision");
+    if (page.after_seq !== undefined) throw new Error("Repeated model Fact boundary");
+    after_seq = last.after_seq;
+  } else {
+    if (!isCounter(page.after_seq)) throw new Error("Invalid model Fact boundary");
+    after_seq = page.after_seq;
+  }
+  if (status.state === "committed" && status.fact_seq <= after_seq) throw new Error("Invalid model Fact boundary");
+  const id = sameEffect ? last.id : assistantEntryId(turn_id, effect_id);
   let prefix: PrefixAccumulator;
   if (!sameAttempt || (events === 0 && status.state !== "streaming")) {
     if (offset !== 0) throw new Error("Fresh ModelLivePage snapshot must start at offset 0");
@@ -348,7 +368,7 @@ function beginRevision(page: ModelLivePage, last?: LiveRevision): LiveRevision {
     if (encoded_bytes < last.encoded_bytes) throw new Error("ModelLivePage encoded_bytes shrank within an active attempt");
     prefix = last.prefix;
   }
-  return {session_id, turn_id, effect_id, purpose, revision, index:0, offset, count, events, encoded_bytes, status, prefix};
+  return {id, after_seq, session_id, turn_id, effect_id, purpose, revision, index:0, offset, count, events, encoded_bytes, status, prefix};
 }
 
 /** The next page index reaches count only at a complete revision. */
@@ -368,7 +388,7 @@ export class ModelLiveDecoder {
     }
     const current = pending ?? beginRevision(page, last);
     if (pending && (
-      current.session_id !== page.session_id || current.effect_id !== page.effect_id ||
+      page.after_seq !== undefined || current.session_id !== page.session_id || current.effect_id !== page.effect_id ||
       current.turn_id !== page.turn_id || current.purpose !== page.purpose ||
       current.revision !== page.revision || current.offset !== page.offset ||
       current.count !== page.count || current.events !== page.events ||
@@ -385,6 +405,8 @@ export class ModelLiveDecoder {
     this.#current = current;
     if (++current.index < current.count) return null;
     return {
+      id: current.id,
+      after_seq: current.after_seq,
       session_id: current.session_id,
       turn_id: current.turn_id,
       effect_id: current.effect_id,
@@ -421,28 +443,32 @@ interface LiveMessage {
  * uncommitted live output.
  */
 export class LiveTurnReconciler {
-  readonly #settledEffects = new Set<string>();
-  readonly #liveByEffect = new Map<string, LiveMessage>();
+  readonly #live = new Map<string, LiveMessage>();
+  #lastSettledSeq: number;
+
+  constructor(lastSettledSeq = 0) {
+    this.#lastSettledSeq = lastSettledSeq;
+  }
 
   /** Apply a conversation snapshot. Only a visible change needs publication. */
   applyLiveSnapshot(snapshot: ModelLiveSnapshot, observedFactSeq: number): boolean {
-    const { effect_id, status } = snapshot;
+    const { id, effect_id, status } = snapshot;
     if (
       status.state === "abandoned" ||
-      this.#settledEffects.has(effect_id) ||
+      snapshot.after_seq < this.#lastSettledSeq ||
       (status.state === "committed" && status.fact_seq <= observedFactSeq)
     ) {
-      return this.#liveByEffect.delete(effect_id);
+      return this.#live.delete(id);
     }
     if (status.state === "committed" && snapshot.eventCount === 0) return false;
     const {text, reasoning} = snapshot.content;
-    const previous = this.#liveByEffect.get(effect_id);
+    const previous = this.#live.get(id);
     // A reasoning delta can leave a long, rebuilt answer equal. Check growth before comparing its text.
-    if (previous && previous.turnId === snapshot.turn_id &&
+    if (previous &&
         previous.reasoning.length === reasoning.length &&
         previous.text === text && previous.reasoning === reasoning) return false;
-    this.#liveByEffect.set(effect_id, {
-      id: `assistant-${effect_id}`,
+    this.#live.set(id, {
+      id,
       role: "assistant",
       streaming: true,
       effectId: effect_id,
@@ -453,12 +479,12 @@ export class LiveTurnReconciler {
     return true;
   }
 
-  markDurableSettled(effectId: string): boolean {
-    this.#settledEffects.add(effectId);
-    return this.#liveByEffect.delete(effectId);
+  markDurableSettled(id: string, seq: number): boolean {
+    this.#lastSettledSeq = seq;
+    return this.#live.delete(id);
   }
 
   visibleLiveMessages(): LiveMessage[] {
-    return Array.from(this.#liveByEffect.values());
+    return Array.from(this.#live.values());
   }
 }

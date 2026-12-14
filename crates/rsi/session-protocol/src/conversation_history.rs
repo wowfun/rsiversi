@@ -74,22 +74,18 @@ impl ImportedRow {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationEntryView {
-    /// Stable display entry identifier (`user-<seq>`, `assistant-<effect_id>`, `tool-<seq>`).
-    pub id: String,
     /// Display role.
     pub role: ConversationEntryRole,
     /// Historical source when this is not a local interaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<ImportedRow>,
-    /// Owning Turn identifier when present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub turn_id: Option<String>,
+    /// Owning Turn, including the derived Turn of an imported exchange.
+    pub turn_id: TurnId,
     /// Owning effect identifier for assistant and tool entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect_id: Option<String>,
     /// Authoritative local Fact sequence.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fact_seq: Option<u64>,
+    pub fact_seq: u64,
     /// Exact paired Tool intent, when present on this page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent_seq: Option<u64>,
@@ -249,9 +245,9 @@ pub struct ConversationHistoryPage {
     /// Adjacent pages can contain different parts of one Turn.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub turn_usage: BTreeMap<TurnId, ConversationTurnUsage>,
-    /// Settled conversation-purpose model effect IDs in this page for live reconciliation.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settled_effects: Vec<String>,
+    /// Last conversation settlement in the scanned window, including invisible attempts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_settled_seq: Option<u64>,
     /// Tool intents in this page whose matching `ToolResult` was not in this same page.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmatched_tool_intents: Vec<ConversationToolIntentView>,
@@ -349,14 +345,13 @@ pub fn project_conversation_window(
 }
 
 impl ConversationEntryView {
-    fn at(id: String, role: ConversationEntryRole, turn: &TurnId, seq: u64) -> Self {
+    fn at(role: ConversationEntryRole, turn: &TurnId, seq: u64) -> Self {
         Self {
-            id,
             role,
             imported: None,
-            fact_seq: Some(seq),
+            fact_seq: seq,
             intent_seq: None,
-            turn_id: Some(turn.as_str().to_owned()),
+            turn_id: turn.clone(),
             effect_id: None,
             timestamp_ms: None,
             message_id: None,
@@ -376,12 +371,7 @@ impl ConversationEntryView {
         Self {
             timestamp_ms: Some(ms),
             text,
-            ..Self::at(
-                format!("user-{seq}"),
-                ConversationEntryRole::User,
-                turn,
-                seq,
-            )
+            ..Self::at(ConversationEntryRole::User, turn, seq)
         }
     }
 
@@ -424,12 +414,7 @@ impl ConversationEntryView {
                 attempt.terminal(),
                 rsi_ai_protocol::LanguageEvent::Failed { .. }
             ),
-            ..Self::at(
-                format!("assistant-{effect}"),
-                ConversationEntryRole::Assistant,
-                turn,
-                seq,
-            )
+            ..Self::at(ConversationEntryRole::Assistant, turn, seq)
         })
     }
 }
@@ -529,12 +514,7 @@ impl ToolIntent {
             },
             is_error: result.is_error,
             tool_result: Some(result),
-            ..ConversationEntryView::at(
-                format!("tool-{seq}"),
-                ConversationEntryRole::Tool,
-                turn,
-                seq,
-            )
+            ..ConversationEntryView::at(ConversationEntryRole::Tool, turn, seq)
         }
     }
 }
@@ -558,7 +538,7 @@ fn project_facts(
         running: false,
         last_terminal_turn: None,
         turn_usage: BTreeMap::new(),
-        settled_effects: Vec::new(),
+        last_settled_seq: None,
         unmatched_tool_intents: Vec::new(),
         entries: Vec::new(),
     };
@@ -596,7 +576,6 @@ impl ConversationHistoryPage {
                             reasoning,
                             is_error: source != ImportedRow::Answer,
                             ..ConversationEntryView::at(
-                                format!("imported-{seq}"),
                                 ConversationEntryRole::Assistant,
                                 &turn,
                                 seq,
@@ -638,7 +617,7 @@ impl ConversationHistoryPage {
                 } => {
                     if purpose == ModelEventPurpose::Conversation {
                         let effect = effect_id.as_str();
-                        self.settled_effects.push(effect.to_owned());
+                        self.last_settled_seq = Some(seq);
                         self.entries.extend(ConversationEntryView::answer(
                             &turn_id, seq, ms, effect, &attempt,
                         ));
@@ -738,14 +717,14 @@ mod tests {
         })
         .collect();
         let page = project_facts(true, 1, 6, 5, None, facts);
-        assert!(!page.running && page.turn_usage.is_empty() && page.settled_effects.is_empty());
+        assert!(!page.running && page.turn_usage.is_empty() && page.last_settled_seq.is_none());
         let rows = page.entries;
         assert_eq!(rows.len(), 9);
         assert!(rows.iter().all(|entry| entry.effect_id.is_none()));
         assert_eq!(rows[0].timestamp_ms, Some(1));
         assert_eq!(rows[1].timestamp_ms, Some(2));
         assert_eq!(rows[0].fact_seq, rows[1].fact_seq);
-        assert_ne!(rows[0].id, rows[1].id);
+        assert_ne!(rows[0].role, rows[1].role);
         assert_eq!(rows[1].reasoning.as_deref(), Some("thought"));
         assert_eq!(rows[2].text, "question 2");
         assert_eq!(rows[3].text, "question 3");
@@ -834,7 +813,20 @@ mod tests {
         let page = project_facts(true, 0, 7, 6, None, facts);
         assert_eq!(page.entries.len(), 2);
         assert_eq!(page.entries[1].text, "answer");
-        assert_eq!(page.settled_effects, ["answer"]);
+        assert_eq!(page.entries[1].turn_id, turn_id);
+        assert_eq!(page.entries[1].effect_id.as_deref(), Some("answer"));
+        let wire = serde_json::to_value(&page).unwrap();
+        assert!(
+            wire["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row.get("id").is_none())
+        );
+        assert!(wire.get("settled_effects").is_none());
+        assert_eq!(first.last_settled_seq, None);
+        assert_eq!(last.last_settled_seq, Some(5));
+        assert_eq!(page.last_settled_seq, Some(5));
         let row = &page.turn_usage[&turn_id];
         assert_eq!(
             row.tokens,
@@ -1018,7 +1010,7 @@ mod tests {
                 ordinal,
             })
         };
-        assert_eq!((entry.intent_seq, entry.fact_seq), (Some(1), Some(3)));
+        assert_eq!((entry.intent_seq, entry.fact_seq), (Some(1), 3));
         assert_eq!(entry.subcall, origin(1));
         assert!(entry.is_error);
         assert_eq!(entry.tool_name.as_deref(), Some("read_file"));

@@ -83,7 +83,7 @@ mod tests {
             running: false,
             last_terminal_turn: None,
             turn_usage: Default::default(),
-            settled_effects: vec![],
+            last_settled_seq: None,
             unmatched_tool_intents: vec![],
             entries: vec![],
         });

@@ -86,6 +86,7 @@ fn model_prefix_before_started_is_replayed_once_when_start_arrives() {
     let model = CliEvent::Model {
         snapshot: pool
             .retain_model(Arc::new(ModelLiveSnapshot {
+                after_seq: 0,
                 session_id: session_id.clone(),
                 turn_id: turn_id.clone(),
                 effect_id: effect_id.clone(),
@@ -211,6 +212,7 @@ fn pending_model_credit_is_released_by_settlement_or_terminal() {
                 &CliEvent::Model {
                     snapshot: pool
                         .retain_model(Arc::new(ModelLiveSnapshot {
+                            after_seq: 0,
                             session_id: session_id.clone(),
                             turn_id: turn_id.clone(),
                             effect_id: effect_id.clone(),

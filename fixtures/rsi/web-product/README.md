@@ -121,7 +121,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   configures the DeepSeek deployment in Settings and submits through the
   mounted composer. It waits for the saved default model and checks that live
   model observation delivers packed conversation records in JSON, including
-  text deltas, without a binary attachment. It follows the subscription's mux
+  text deltas and the first page's accepted Fact head, without a binary
+  attachment. It reports aggregate counts only. It follows the subscription's mux
   ID so unrelated traffic cannot satisfy the check.
   It verifies the resulting file bytes, assistant response,
   absence of fixture-provider traffic and sign-out.

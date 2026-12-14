@@ -13,6 +13,7 @@ import { createStore } from "../kernel/store.ts";
 import { t } from "../kernel/i18n.ts";
 import { publishFileAttachment, type PublishedFileRef } from "../kernel/streaming-upload.ts";
 import {
+  assistantEntryId,
   LiveTurnReconciler,
   ModelLiveDecoder,
   decodeSettledAttempt,
@@ -504,7 +505,7 @@ export interface WorkbenchModelState {
   lastError: string | null;
 }
 
-export const SESSION_API = "rsi-session-api/70";
+export const SESSION_API = "rsi-session-api/71";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const WORKSPACE_PLUGINS_API = "rsi-workspace-plugins-api/2";
 const WORKSPACE_API = "rsi-workspace-api/6";
@@ -556,7 +557,7 @@ function projectConversationFact(
   factWrapper: Record<string, unknown>,
   turnUsage: TurnUsageWindow,
   toolIntentsByEffect: Map<string, ToolIntentSummary>,
-): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; turnId?: string; messageId?: string; settledEffect?: string; entry?: ConversationEntry } {
+): { sawTurnAccepted: boolean; sawTurnTerminal: boolean; kind: string; turnId?: string; messageId?: string; settledId?: string; entry?: ConversationEntry } {
   const seq = Number(factWrapper.seq ?? 0);
   const factBody = (factWrapper.body ?? factWrapper) as Record<string, unknown>;
   const kind = String(factBody.type ?? "");
@@ -564,7 +565,7 @@ function projectConversationFact(
 
   let entry: ConversationEntry | undefined;
   let messageId: string | undefined;
-  let settledEffect: string | undefined;
+  let settledId: string | undefined;
   let sawTurnAccepted = kind === "message_turn_accepted" || kind === "turn_accepted";
   let sawTurnTerminal = false;
 
@@ -616,17 +617,17 @@ function projectConversationFact(
     }
   } else if (kind === "model_started" && turnId) {
     turnUsage.start(turnId);
-  } else if (kind === "model_attempt_settled" && typeof factBody.effect_id === "string") {
+  } else if (kind === "model_attempt_settled" && turnId && typeof factBody.effect_id === "string") {
     const visible = factBody.purpose === "conversation";
-    if (visible) settledEffect = factBody.effect_id;
+    if (visible) settledId = assistantEntryId(turnId, factBody.effect_id);
     const decoded = decodeSettledAttempt(factBody.attempt, visible);
     if (turnId) turnUsage.settle(turnId, decoded.usage);
-    if (decoded.text || decoded.reasoning) {
+    if (settledId && (decoded.text || decoded.reasoning)) {
       entry = {
-        id: `assistant-${settledEffect}`,
+        id: settledId,
         role: "assistant",
         turnId,
-        effectId: settledEffect,
+        effectId: factBody.effect_id,
         factSeq: seq,
         text: decoded.text,
         ...(decoded.failed && { isError: true }),
@@ -681,7 +682,7 @@ function projectConversationFact(
   if (entry && entry.role !== "tool" && typeof factWrapper.timestamp_ms === "number") {
     entry.timestampMs = factWrapper.timestamp_ms;
   }
-  return { sawTurnAccepted, sawTurnTerminal, kind, turnId, messageId, settledEffect, entry };
+  return { sawTurnAccepted, sawTurnTerminal, kind, turnId, messageId, settledId, entry };
 }
 
 export function stripTerminalAnsiChunk(
@@ -866,7 +867,7 @@ interface HistoryPageSnapshot {
   queue: InputQueue;
   coordinates?: WorkspaceCoordinates;
   entries: Array<{ messageId?: string; entry: ConversationEntry }>;
-  settledEffects: string[];
+  lastSettledSeq: number;
   turnUsage?: TurnUsagePage;
   isRoot: boolean;
   unmatchedToolIntents: Array<ToolIntentSummary & {effect_id:string}>;
@@ -1816,7 +1817,6 @@ export class WorkbenchController {
     const attachAbort = new AbortController();
     this.#attachAbort = attachAbort;
     const liveDecoder = new ModelLiveDecoder();
-    const reconciler = new LiveTurnReconciler();
 
     const snap = this.store.getSnapshot();
     const sameSession = sessionId === snap.activeSessionId;
@@ -1847,7 +1847,6 @@ export class WorkbenchController {
     const history = (page: HistoryPageSnapshot, label: ConversationLabel | undefined) => {
       const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
       this.#includePageUsage(page);
-      for (const id of page.settledEffects) reconciler.markDurableSettled(id);
       if (page.durableControlSeq > 0) this.#observeControlRevision(page.durableControlSeq);
       const entries = page.entries.map(({entry, messageId}) => {
         if (pending?.length && messageId) {
@@ -1952,6 +1951,7 @@ export class WorkbenchController {
             onEnd: resumeWithLists,
           },
         );
+        const reconciler = new LiveTurnReconciler(page.lastSettledSeq);
         const flushLiveEntries = () => {
           if (seq !== this.#selectionSeq) return;
           this.#liveFrame = undefined;
@@ -1962,7 +1962,7 @@ export class WorkbenchController {
           }));
         };
         this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
-          `/api/v2/${SESSION_API}/session/model-observe/5/stream`,
+          `/api/v2/${SESSION_API}/session/model-observe/6/stream`,
           { target, input: null },
           {
             onItem: ({target: reply, body}, _json, binary) => {
@@ -2018,7 +2018,7 @@ export class WorkbenchController {
                   void this.refreshInteractions(sessionId, seq);
                 }
                 const { entry } = signals;
-                const retired = signals.settledEffect !== undefined && reconciler.markDurableSettled(signals.settledEffect);
+                const retired = signals.settledId !== undefined && reconciler.markDurableSettled(signals.settledId, fact.seq);
                 if (published || entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
                   if (retired) this.#cancelLiveFrame();
                   if (signals.sawTurnTerminal) {
@@ -2156,13 +2156,12 @@ export class WorkbenchController {
     options?: {limit:number; includeInherited:boolean},
   ): Promise<HistoryPageSnapshot> {
     type WireEntry = {
-      id: string;
       role: "user" | "assistant" | "tool";
       imported?: ImportedRow;
-      turn_id?: string;
+      turn_id: string;
       effect_id?: string;
       subcall?: ConversationSubcall;
-      fact_seq?: number;
+      fact_seq: number;
       intent_seq?: number;
       timestamp_ms?: number;
       message_id?: string;
@@ -2181,7 +2180,7 @@ export class WorkbenchController {
       has_inherited?: boolean;
       body: {
         entries: WireEntry[];
-        settled_effects?: string[];
+        last_settled_seq?: number;
         turn_usage?: TurnUsagePage;
         is_root: boolean;
         unmatched_tool_intents?: HistoryPageSnapshot["unmatchedToolIntents"];
@@ -2195,7 +2194,7 @@ export class WorkbenchController {
       };
     };
     const reply = await this.mux.call<Reply>(
-      `/api/v2/${SESSION_API}/session/conversation-history/10/read`,
+      `/api/v2/${SESSION_API}/session/conversation-history/11/read`,
       {
         target: sessionId,
         input: {
@@ -2212,7 +2211,7 @@ export class WorkbenchController {
     }
     const {
       entries,
-      settled_effects = [],
+      last_settled_seq = 0,
       unmatched_tool_intents = [],
       running = false,
       last_terminal_turn,
@@ -2224,6 +2223,7 @@ export class WorkbenchController {
       !Array.isArray(entries) ||
       !Number.isSafeInteger(durable_seq) ||
       durable_seq < 0 ||
+      !Number.isSafeInteger(last_settled_seq) || last_settled_seq < 0 || last_settled_seq > durable_seq ||
       !Number.isSafeInteger(durable_control_seq) ||
       durable_control_seq < 0 ||
       (nextCursor !== null &&
@@ -2238,14 +2238,15 @@ export class WorkbenchController {
       entries: entries.map(row => ({
         messageId: row.message_id,
         entry: {
-          id: row.id,
+          id: row.role !== "assistant" ? `${row.role}-${row.fact_seq}`
+            : row.effect_id ? assistantEntryId(row.turn_id, row.effect_id) : `imported-${row.fact_seq}`,
           role: row.role,
           ...(row.imported && { imported:row.imported }),
           text: row.text,
-          ...(row.turn_id !== undefined && { turnId: row.turn_id }),
+          turnId: row.turn_id,
           ...(row.effect_id !== undefined && { effectId: row.effect_id }),
           ...(row.subcall !== undefined && { subcall: row.subcall }),
-          ...(row.fact_seq !== undefined && { factSeq: row.fact_seq }),
+          factSeq: row.fact_seq,
           ...(row.intent_seq !== undefined && { intentSeq: row.intent_seq }),
           ...(row.timestamp_ms !== undefined && { timestampMs: row.timestamp_ms }),
           ...(row.prompt_text !== undefined && { promptText: row.prompt_text }),
@@ -2259,7 +2260,7 @@ export class WorkbenchController {
       })),
       turnUsage: reply.body.turn_usage,
       isRoot: reply.body.is_root === true,
-      settledEffects: Array.isArray(settled_effects) ? settled_effects : [],
+      lastSettledSeq: last_settled_seq,
       unmatchedToolIntents: Array.isArray(unmatched_tool_intents) ? unmatched_tool_intents : [],
       queue: restoredQueue(reply.body.pending, reply.body.inbox_paused),
       running: Boolean(running),

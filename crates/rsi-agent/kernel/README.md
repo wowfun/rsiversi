@@ -208,8 +208,9 @@ immediately (discarded speculative turn-staging clones never invalidate them).
 Evidence accumulates within the
 Session protocol's per-attempt bound, and snapshots share immutable blocks.
 Store, Context and observer payload credits remain independent.
-Transient notifications carry Session, Turn, effect and revision separately
-from durable cursors. Snapshot pages are at most 256 KiB and bind one revision;
+At lease admission the same claim validation also captures the accepted
+Fact head for [model observation](../turn-protocol/README.md). It includes
+pending Facts. It grants no claim or durability authority. Snapshot pages are at most 256 KiB and bind one revision;
 slow consumers resynchronize instead of stalling execution. Settlement is
 announced as durable only after its atomic Fact commit. Abandonment is explicit.
 

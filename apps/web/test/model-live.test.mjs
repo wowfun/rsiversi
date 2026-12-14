@@ -25,8 +25,8 @@ test("the transcript hands off each live reply only when its own settlement arri
     async call(path) {
       if (!path.includes("/session/conversation-history/")) return {body:[]};
       return {target:"s",body:{durable_seq:2,durable_control_seq:0,running:false,
-        settled_effects:["reply"],
-        entries:[{id:"assistant-reply",role:"assistant",turn_id:"t",effect_id:"reply",fact_seq:2,text:"界🦀"}]}};
+        last_settled_seq:2,
+        entries:[{role:"assistant",turn_id:"t",effect_id:"reply",fact_seq:2,text:"界🦀"}]}};
     },
   });
   await controller.selectSession("s");
@@ -35,6 +35,7 @@ test("the transcript hands off each live reply only when its own settlement arri
   function emit(effect_id, purpose, revision, status, records) {
     const [page] = buildModelLivePages({
       session_id:"s", turn_id:"t", effect_id, purpose, revision,
+      after_seq: revision === 1 ? ({a:2,b:3}[effect_id] ?? 0) : undefined,
       pages: records.length ? [records] : [[]],
       eventCount: records.length ? 4 : 0,
       offset: 0,
@@ -43,6 +44,8 @@ test("the transcript hands off each live reply only when its own settlement arri
     live({target:"s",body:page}, new Uint8Array(), new Uint8Array());
   }
   const idle = state();
+  emit("reply","conversation",1,{state:"streaming"},attempt.records);
+  assert.equal(state(),idle);
   emit("background","context_compaction",1,{state:"streaming"},attempt.records);
   assert.equal(state(),idle);
   for (const [id, seq] of [["a",3],["b",4]]) {
@@ -56,8 +59,35 @@ test("the transcript hands off each live reply only when its own settlement arri
   observe({body:{kind:"fact",durable_fact_seq:4,fact:settled(4,"b","conversation",{v:2,retain_context:false,records:[]})}});
   assert.deepEqual(state().liveEntries,[]);
   assert.deepEqual(state().entries.map(e => e.effectId),["reply","a"]);
+  assert.deepEqual(state().entries.map(e => e.id),["assistant-t/reply","assistant-t/a"]);
   assert.equal(state().activeSessionRunning,false);
+  emit("a","conversation",1,{state:"streaming"},attempt.records);
+  assert.deepEqual(state().liveEntries,[]);
   controller.dispose();
+});
+
+test("history derives distinct keys for imported rows and model effects scoped to different Turns", async () => {
+  const entries = [
+    {role:"user",turn_id:"imported-1",fact_seq:1,imported:"question",text:"Question"},
+    {role:"assistant",turn_id:"imported-1",fact_seq:1,imported:"answer",text:"Answer"},
+    {role:"assistant",turn_id:"first",effect_id:"shared",fact_seq:3,text:"First"},
+    {role:"tool",turn_id:"first",effect_id:"command",fact_seq:4,text:""},
+    {role:"assistant",turn_id:"second",effect_id:"shared",fact_seq:7,text:"Second"},
+  ];
+  const controller = new WorkbenchController({
+    connected:false,onStatusChange:()=>()=>{}, close(){},
+    async call(path) {
+      if (!path.includes("/session/conversation-history/")) return {body:[]};
+      return {target:"s",body:{durable_seq:7,durable_control_seq:0,last_settled_seq:7,running:false,entries}};
+    },
+  });
+  try {
+    await controller.selectSession("s");
+    assert.deepEqual(controller.store.getSnapshot().entries.map(e=>e.id),
+      ["user-1","imported-1","assistant-first/shared","tool-4","assistant-second/shared"]);
+  } finally {
+    controller.dispose();
+  }
 });
 
 test("model observation binds both Session identifiers and checks EOF before retirement", async () => {
@@ -98,16 +128,55 @@ test("model observation binds both Session identifiers and checks EOF before ret
   }
 });
 
-test("live revisions preserve the effect watermark across a change of Turn", () => {
+test("a different Turn can reuse the model effect and start at revision one", () => {
   const [page] = buildModelLivePages({
-    revision:2, offset:0, status:{state:"streaming"}, eventCount:1,
+    revision:2, after_seq:1, offset:0, status:{state:"streaming"}, eventCount:1,
     pages:[[{k:"text", i:0, t0:0, s:["x"]}]],
   });
   const decoder = new ModelLiveDecoder();
   decoder.push(page);
+  const next = decoder.push({...page, turn_id:"other", revision:1});
+  assert.equal(next.content.text,"x");
   assert.throws(() => decoder.push({...page, turn_id:"other", revision:1}), /revision/i);
   decoder.resetForReconnect();
   assert.equal(decoder.push({...page, turn_id:"other", revision:1}).content.text,"x");
+});
+
+test("only the first page carries the accepted Fact head, including on reconnect", () => {
+  const [page] = buildModelLivePages({
+    revision:7, after_seq:8, offset:0, status:{state:"streaming"}, eventCount:1,
+    pages:[[{k:"text",i:0,t0:0,s:["A"]}]],
+  });
+  const decoder = new ModelLiveDecoder();
+  for (const after_seq of [undefined, -1, 1.5, "1", Number.MAX_SAFE_INTEGER+1]) {
+    assert.throws(() => decoder.push({...page, after_seq}), /Fact boundary/i);
+  }
+  assert.throws(() => decoder.push({...page,status:{state:"committed",fact_seq:8}}), /Fact boundary/i);
+  const first = decoder.push(page);
+  const update = {...page,revision:8,offset:1,events:2};
+  assert.throws(() => decoder.push(update), /Fact boundary/i);
+  const next = decoder.push({...update,after_seq:undefined});
+  assert.equal(next.after_seq,8);
+  assert.equal(next.content.text,"AA");
+  decoder.resetForReconnect();
+  assert.deepEqual(decoder.push(page),first);
+});
+
+test("settling an old Turn leaves the new Turn's reply with the same effect in place", () => {
+  const live = new LiveTurnReconciler(4);
+  const decoder = new ModelLiveDecoder();
+  const reply = (turn_id, after_seq) => buildModelLivePages({
+    turn_id, effect_id:"shared", revision:1, after_seq, offset:0,
+    status:{state:"streaming"}, eventCount:1, pages:[[{k:"text",i:0,t0:0,s:[turn_id]}]],
+  })[0];
+  for (const [turn, after] of [["old",4],["new",6]]) {
+    assert.equal(live.applyLiveSnapshot(decoder.push(reply(turn,after)),4),true);
+  }
+  assert.deepEqual(live.visibleLiveMessages().map(row=>row.id),["assistant-old/shared","assistant-new/shared"]);
+  assert.equal(live.markDurableSettled("assistant-old/shared",6),true);
+  decoder.resetForReconnect();
+  assert.equal(live.applyLiveSnapshot(decoder.push(reply("old",4)),6),false);
+  assert.deepEqual(live.visibleLiveMessages().map(row=>row.text),["new"]);
 });
 
 test("an incomplete revision cannot mix headers, and committed streams are final", () => {
@@ -117,7 +186,7 @@ test("an incomplete revision cannot mix headers, and committed streams are final
   });
   const decoder = new ModelLiveDecoder();
   assert.equal(decoder.push(start), null);
-  for (const patch of [{count:3}, {revision:2}, {status:{state:"committed",fact_seq:9}}]) {
+  for (const patch of [{after_seq:0},{count:3}, {revision:2}, {status:{state:"committed",fact_seq:9}}]) {
     assert.throws(() => decoder.push({...end,...patch}), /Inconsistent multi-page/);
   }
   assert.equal(decoder.push(end).content.text, "ab");
@@ -172,7 +241,7 @@ test("a Turn terminal cannot cancel a queued abandonment or the next live reply"
         },
         cancelAnimationFrame(id) { queued.delete(id); },
       });
-      deliver({...page, revision:2, status:{state:"abandoned"}, events:0, records:[]});
+      deliver({...page, revision:2, after_seq:undefined, status:{state:"abandoned"}, events:0, records:[]});
       if (nextTurn) deliver({...page, turn_id:"next", effect_id:"other"});
       assert.equal(queued.size, 1);
       if (mode === "error") model.onError({kind:"disconnected"});
@@ -221,6 +290,7 @@ function buildModelLivePages({
   offset,
   status,
   encoded_bytes,
+  after_seq = revision === 1 ? 0 : undefined,
 }) {
   const list = pages.length ? pages : [[]];
   const computedBytes = encoded_bytes ?? Math.max(
@@ -228,6 +298,7 @@ function buildModelLivePages({
     4139 + list.reduce((sum, records) => sum + JSON.stringify(records).length, 0),
   );
   return list.map((records, index) => ({
+    ...(index === 0 && after_seq !== undefined ? {after_seq} : {}),
     session_id,
     turn_id,
     effect_id,
@@ -310,7 +381,7 @@ test("live token accounting advances over arguments without retaining them as tr
   const snapshot = decoder.push(page);
   assert.equal(snapshot.eventCount, 4);
   assert.deepEqual(snapshot.content, {text:"",reasoning:""});
-  assert.throws(() => decoder.push({...page,revision:2,offset:4,events:5,encoded_bytes:page.encoded_bytes+50,
+  assert.throws(() => decoder.push({...page,revision:2,after_seq:undefined,offset:4,events:5,encoded_bytes:page.encoded_bytes+50,
     records:[{k:"tool_args",i:0,t0:20,s:["late"]}]}), /after block end/);
 });
 
@@ -329,22 +400,22 @@ test("argument updates reuse the transcript and do not republish visible replies
   const first = decoder.push(opening);
   assert.equal(live.applyLiveSnapshot(first, 0), true);
   const initial = live.visibleLiveMessages()[0];
-  const next = decoder.push({...opening, revision:2, offset:4, events:5, encoded_bytes:5100,
+  const next = decoder.push({...opening, revision:2, after_seq:undefined, offset:4, events:5, encoded_bytes:5100,
     records:[{k:"tool_args",i:1,t0:4,s:["private argument"]}]});
   assert.equal(next.eventCount,5);
   assert.equal(live.applyLiveSnapshot(next, 0), false);
   assert.equal(live.visibleLiveMessages()[0], initial);
   assert.deepEqual(first.content,{text:"Checking",reasoning:""});
   assert.equal(next.content,first.content);
-  const status = decoder.push({...opening,revision:3,offset:5,events:7,encoded_bytes:5200,
+  const status = decoder.push({...opening,revision:3,after_seq:undefined,offset:5,events:7,encoded_bytes:5200,
     records:[{k:"event",t:5,e:{type:"content_finished",index:1}},{k:"event",t:6,e:{type:"usage"}}]});
   assert.equal(status.content,first.content);
-  const after = decoder.push({...opening, revision:4, offset:7, events:8, encoded_bytes:5300,
+  const after = decoder.push({...opening, revision:4, after_seq:undefined, offset:7, events:8, encoded_bytes:5300,
     records:[{k:"text",i:2,t0:7,s:[" now"]}]});
   assert.equal(first.content.text,"Checking");
   assert.equal(live.applyLiveSnapshot(after, 0), true);
   assert.equal(live.visibleLiveMessages()[0].text, "Checking now");
-  assert.throws(() => decoder.push({...opening, revision:5, offset:8, events:9, encoded_bytes:5400,
+  assert.throws(() => decoder.push({...opening, revision:5, after_seq:undefined, offset:8, events:9, encoded_bytes:5400,
     records:[{k:"text",i:0,t0:8,s:["late"]}]}), /after block end/);
 });
 
@@ -374,7 +445,7 @@ test("settled and live transcripts project mixed blocks in index order", () => {
   const first = decoder.push(page);
   reconciler.applyLiveSnapshot(first, 0);
   assert.deepEqual(reconciler.visibleLiveMessages(), [
-    { id: "assistant-e", role: "assistant", streaming: true, effectId: "e", turnId: "t", ...expected },
+    { id: "assistant-t/e", role: "assistant", streaming: true, effectId: "e", turnId: "t", ...expected },
   ]);
   const suffix = [
     {k:"text",i:0,t0:1,s:["middle "]},
@@ -383,7 +454,7 @@ test("settled and live transcripts project mixed blocks in index order", () => {
     {k:"text",i:3,t0:4,s:["third "]},
   ];
   const all = [...records, ...suffix];
-  const next = decoder.push({...page,revision:2,offset:records.length,events:all.length,
+  const next = decoder.push({...page,revision:2,after_seq:undefined,offset:records.length,events:all.length,
     encoded_bytes:page.encoded_bytes+500,records:suffix});
   assert.deepEqual(next.content,{text:"first middle third second last",reasoning:"why?"});
   assert.deepEqual(next.content,decodeSettledAttempt({v:2,records:all}));
@@ -424,7 +495,7 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
   reconciler.applyLiveSnapshot(snap1, 0);
   assert.deepEqual(reconciler.visibleLiveMessages(), [
     {
-      id: `assistant-${effect_id}`,
+      id: `assistant-${turn_id}/${effect_id}`,
       role: "assistant",
       streaming: true,
       effectId: effect_id,
@@ -474,6 +545,7 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
     turn_id,
     effect_id,
     revision: 3,
+    after_seq: 1,
     pages: [[]],
     eventCount: 0,
     offset: 0,
@@ -485,7 +557,7 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
   const lateSubscriber = new LiveTurnReconciler();
   lateSubscriber.applyLiveSnapshot(markerSnapshot, 19);
   assert.deepEqual(lateSubscriber.visibleLiveMessages(), []);
-  handoff.markDurableSettled(effect_id);
+  handoff.markDurableSettled(snap2.id, 19);
   assert.deepEqual(handoff.visibleLiveMessages(), []);
 
   // 3. Revision 3: Status-only transition to `Committed { fact_seq: 19 }` (0 new records, offset === 8).
@@ -511,7 +583,7 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
   assert.equal(reconciler.visibleLiveMessages()[0]?.text, expectedFullText);
 
   // Once durable history delivers seq 19, live snapshot retires atomically (ZERO ghosting!).
-  reconciler.markDurableSettled(effect_id);
+  reconciler.markDurableSettled(snap3.id, 19);
   assert.equal(
     reconciler.visibleLiveMessages().length,
     0,
@@ -526,6 +598,7 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
     turn_id: "turn-2",
     effect_id: abandonedEffect,
     revision: 1,
+    after_seq: 19,
     pages: [[
       { k: "event", t: 1, e: { type: "content_started", index: 0, content: { type: "text" } } },
       { k: "text", i: 0, t0: 4, s: ["Transient retry partial..."] },

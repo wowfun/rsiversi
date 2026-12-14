@@ -49,6 +49,8 @@ provider-private state and internal compaction. Oversized wire records fail the
 operation explicitly; they are not silently omitted. Text and ResourceLink
 prompt blocks become native text; links remain references and grant no filesystem
 authority. Only allow-once and reject-once are offered for native approvals.
+Prompt delivery binds the [live model cursor](../../rsi-agent/turn-protocol/README.md)
+to the Turn and effect of the durable start. A matching settlement ends delivery.
 
 Session setup and model configuration return complete configOptions. The product
 SessionOwner supplies the bounded model directory and exact selection command;

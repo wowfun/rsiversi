@@ -201,7 +201,8 @@ with no source references until settlement. Because the streams can arrive in
 either order, the reducer retains at most one additional bounded candidate ahead
 of its ModelStarted Fact. That exact Fact makes the candidate visible without
 waiting for another model delta; history backfills cannot admit stale candidates.
-Committed history replaces the preview by exact effect and original content index;
+Start, update and settlement identify a model by Turn and effect.
+Committed history replaces the preview by that pair and original content index;
 abandoned previews and candidates are discarded.
 
 Session timing is an ordered, bounded reduction alongside token usage. It retains

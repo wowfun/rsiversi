@@ -55,7 +55,7 @@ async function timeConversation(page, row, ready, readPage) {
 }
 
 async function nativeHistory(page, target, before) {
-  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 10, 'read',
+  const response = await rsiApi(page, protocols.session, 'session', 'conversation-history', 11, 'read',
     { target, input: { before: before ?? null, limit: 128, include_inherited: false } });
   assert.equal(response.status, 200);
   assert.equal(response.body.target, target);

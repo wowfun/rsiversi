@@ -264,6 +264,8 @@ async fn settlement_and_live_commit_require_exact_started_identity_and_durable_s
     let mut live = kernel
         .open_model_attempt(&claim, effect.clone(), ModelEventPurpose::Conversation)
         .unwrap();
+    let after = stream.next().await.unwrap().unwrap().as_ref().after_seq;
+    assert!(after >= claim.accepted_seq());
     assert_eq!(live.elapsed_ms(), 0);
     assert!(live.started().is_err());
     assert!(
@@ -429,6 +431,9 @@ async fn settlement_and_live_commit_require_exact_started_identity_and_durable_s
         ModelLiveStatus::Committed { fact_seq: seq }
     );
     assert_eq!(committed.as_ref().prefix.event_count(), 0);
+    assert_eq!(committed.as_ref().after_seq, after);
+    assert_eq!(preview.as_ref().after_seq, after);
+    assert!(after < seq);
     assert_eq!(preview.as_ref().prefix.event_count(), 2);
     assert_eq!(preview.as_ref().status, ModelLiveStatus::Streaming);
     assert!(

@@ -652,6 +652,7 @@ mod tests {
                     )
                     .unwrap();
                 state.transcript.model(&ModelLiveSnapshot {
+                    after_seq: 0,
                     session_id: state.header.session_id().clone(),
                     turn_id: turn.clone(),
                     effect_id: effect.clone(),

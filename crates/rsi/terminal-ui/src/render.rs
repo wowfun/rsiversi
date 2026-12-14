@@ -1311,6 +1311,7 @@ mod tests {
             )
             .unwrap();
         let text = rsi_agent_turn_protocol::ModelLiveSnapshot {
+            after_seq: 0,
             session_id: rsi_agent_session_protocol::SessionId::new("session").unwrap(),
             turn_id: TurnId::new("turn").unwrap(),
             effect_id: EffectId::new("effect").unwrap(),

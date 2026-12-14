@@ -27,6 +27,7 @@ fn frames() -> Vec<(Value, Vec<u8>)> {
             )
             .unwrap();
         let value = ModelLiveSnapshot {
+            after_seq: 0,
             session_id: header().session_id().clone(),
             turn_id: TurnId::new("turn").unwrap(),
             effect_id: EffectId::new("model").unwrap(),
@@ -101,18 +102,23 @@ async fn remote_live_delta_gap_and_partial_eof_fail_closed_and_release_credits()
 }
 
 #[tokio::test]
-async fn changing_the_turn_does_not_rewind_a_live_effect_revision() {
+async fn only_another_turn_can_restart_a_live_effect_revision() {
     let (remote, client, handle) = fixture().await;
     let mut values = frames();
     let mut replay = values.clone();
     for (page, _) in &mut replay {
         page["body"]["turn_id"] = json!("another-turn");
     }
+    values.extend(replay.clone());
     values.extend(replay);
     stream_frames(&remote, values);
     let mut stream = handle.observe_models().await.unwrap();
-    for revision in 1..=3 {
-        assert_eq!(stream.next().await.unwrap().unwrap().revision, revision);
+    for turn in ["turn", "another-turn"] {
+        for revision in 1..=3 {
+            let next = stream.next().await.unwrap().unwrap();
+            assert_eq!(next.turn_id.as_str(), turn);
+            assert_eq!(next.revision, revision);
+        }
     }
     assert!(stream.next().await.unwrap().is_err());
     drop(stream);

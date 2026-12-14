@@ -19,7 +19,7 @@ const browserName=process.env.RSI_WEB_BROWSER??'chromium';
 assert(['chromium','firefox'].includes(browserName),'Unknown live browser');
 const browser=await ({chromium,firefox})[browserName].launch(launchBrowserOptions());let service,page;
 const errors=[],networkFailures=[];let omittedNetworkFailures=0;const started=Date.now();
-const modelStream = {pages:0, records:0, text_records:0};
+const modelStream = {pages:0, records:0, text_records:0, fact_heads:0};
 const startup = {calls:0, settings_detail_reads:0};
 try {
   service=await startService({binary,assets:process.env.RSI_WEB_ASSETS,report,deepseekKey:key,networkProxy:process.env.RSI_LIVE_PROXY,configure:async({config})=>{
@@ -118,6 +118,7 @@ try {
   const file=join(service.workspace,'milestone.txt');assert((await lstat(file)).isFile());
   const bytes=await readFile(file);assert.equal(bytes.toString(),'rsi-live-ok\n');
   assert.equal(service.provider.requests.length,0,'live scenario must not use the fixture provider');
+  assert(modelStream.fact_heads > 0, 'Expected an accepted Fact head on the live conversation subscription');
   assert(modelStream.text_records > 0, 'Expected packed text records on the live conversation subscription');
   const referencePath = 'references/cost-$&-账单.txt';
   const referenceDir = join(service.workspace, 'references');

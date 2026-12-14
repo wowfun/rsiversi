@@ -39,6 +39,8 @@ pub struct ModelLiveSnapshot {
     pub effect_id: EffectId,
     /// Projection scope.
     pub purpose: ModelEventPurpose,
+    /// Accepted Session Fact head at admission, before this attempt's settlement.
+    pub after_seq: u64,
     /// Monotonic revision within this effect.
     pub revision: u64,
     /// Original events and timing.
@@ -85,6 +87,9 @@ pub struct ModelLivePage {
     pub effect_id: EffectId,
     /// Projection scope.
     pub purpose: ModelEventPurpose,
+    /// Present only on the first page for this attempt on this connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_seq: Option<u64>,
     /// Immutable snapshot identity within the attempt.
     pub revision: u64,
     /// Zero-based page offset.
@@ -107,10 +112,12 @@ pub struct ModelLivePage {
 impl ModelLiveSnapshot {
     /// Splits a frozen prefix into pure-JSON pages leaving framing headroom within 256 KiB.
     pub fn pages(&self) -> impl Iterator<Item = ModelLivePage> + '_ {
-        self.pages_from(0)
+        self.pages_from(None)
     }
 
-    fn pages_from(&self, offset: u64) -> impl Iterator<Item = ModelLivePage> + '_ {
+    fn pages_from(&self, previous: Option<u64>) -> impl Iterator<Item = ModelLivePage> + '_ {
+        let events = self.prefix.event_count();
+        let offset = previous.filter(|n| *n <= events).unwrap_or(0);
         let mut raw_pages = self.prefix.live_pages_after(offset);
         if raw_pages.is_empty() {
             raw_pages.push(Vec::new());
@@ -125,10 +132,11 @@ impl ModelLiveSnapshot {
                 effect_id: self.effect_id.clone(),
                 purpose: self.purpose,
                 revision: self.revision,
+                after_seq: (previous.is_none() && index == 0).then_some(self.after_seq),
                 index,
                 offset,
                 count,
-                events: self.prefix.event_count(),
+                events,
                 encoded_bytes: self.encoded_len(),
                 status: self.status.clone(),
                 records,
@@ -149,14 +157,14 @@ impl ModelLiveEncoder {
         snapshot: &'a ModelLiveSnapshot,
     ) -> impl Iterator<Item = ModelLivePage> + 'a {
         let events = snapshot.prefix.event_count();
-        let offset = match &mut self.last {
+        let previous = match &mut self.last {
             Some((session, turn, effect, purpose, previous))
                 if *session == snapshot.session_id
                     && *turn == snapshot.turn_id
                     && *effect == snapshot.effect_id
                     && *purpose == snapshot.purpose =>
             {
-                std::mem::replace(previous, events)
+                Some(std::mem::replace(previous, events))
             }
             _ => {
                 self.last = Some((
@@ -166,17 +174,17 @@ impl ModelLiveEncoder {
                     snapshot.purpose,
                     events,
                 ));
-                0
+                None
             }
         };
-        snapshot.pages_from(if offset <= events { offset } else { 0 })
+        snapshot.pages_from(previous)
     }
 }
 
 /// One bounded, ordered snapshot decode; incomplete EOF is a protocol failure.
 #[derive(Debug, Default)]
 pub struct ModelLiveDecoder {
-    pending: Option<(ModelLivePage, ModelObservationReservation)>,
+    pending: Option<(ModelLivePage, u64, ModelObservationReservation)>,
     prefix: ModelPrefixDecoder,
     last: Option<ObservedModel>,
 }
@@ -194,29 +202,37 @@ impl ModelLiveDecoder {
         if records.is_empty() && page.count != 1 {
             return Err(invalid());
         }
-        let (mut header, reservation) = if let Some((expected, reservation)) = self.pending.take() {
+        let (mut header, after_seq, reservation) = if let Some((expected, after_seq, reservation)) =
+            self.pending.take()
+        {
             if page != expected {
                 return Err(invalid());
             }
-            (expected, reservation)
+            (expected, after_seq, reservation)
         } else {
             if page.index != 0
                 || page.revision == 0
                 || page.count == 0
                 || page.count > MAXIMUM_LIVE_PAGES
-                || matches!(page.status, ModelLiveStatus::Committed { fact_seq: 0 })
             {
                 return Err(invalid());
             }
             let effect = self.last.as_ref().filter(|last| {
-                last.session_id == page.session_id && last.effect_id == page.effect_id
+                last.session_id == page.session_id
+                    && last.turn_id == page.turn_id
+                    && last.effect_id == page.effect_id
             });
             if effect.is_some_and(|last| last.revision >= page.revision) {
                 return Err(invalid());
             }
-            let attempt =
-                effect.filter(|last| last.turn_id == page.turn_id && last.purpose == page.purpose);
-            if attempt.is_some_and(|last| last.status != ModelLiveStatus::Streaming) {
+            let attempt = effect.filter(|last| last.purpose == page.purpose);
+            let after_seq = match (attempt, page.after_seq.take()) {
+                (Some(last), None) if last.status == ModelLiveStatus::Streaming => last.after_seq,
+                (None, Some(seq)) => seq,
+                _ => return Err(invalid()),
+            };
+            if matches!(page.status, ModelLiveStatus::Committed { fact_seq } if fact_seq <= after_seq)
+            {
                 return Err(invalid());
             }
             if attempt.is_none() || (page.events == 0 && page.status != ModelLiveStatus::Streaming)
@@ -229,7 +245,7 @@ impl ModelLiveDecoder {
                 return Err(invalid());
             }
             let reservation = pool.reserve_model_decode(page.encoded_bytes)?;
-            (page, reservation)
+            (page, after_seq, reservation)
         };
 
         self.prefix
@@ -237,7 +253,7 @@ impl ModelLiveDecoder {
             .map_err(|_| invalid())?;
         header.index += 1;
         if header.index < header.count {
-            self.pending = Some((header, reservation));
+            self.pending = Some((header, after_seq, reservation));
             return Ok(None);
         }
         let snapshot = reservation.retain(ModelLiveSnapshot {
@@ -245,6 +261,7 @@ impl ModelLiveDecoder {
             turn_id: header.turn_id,
             effect_id: header.effect_id,
             purpose: header.purpose,
+            after_seq,
             revision: header.revision,
             prefix: self.prefix.prefix(header.events).map_err(|_| invalid())?,
             status: header.status,
@@ -302,6 +319,7 @@ mod tests {
             turn_id: TurnId::new("turn").unwrap(),
             effect_id: EffectId::new("effect").unwrap(),
             purpose: ModelEventPurpose::Conversation,
+            after_seq: 7,
             revision: 3,
             prefix,
             status: ModelLiveStatus::Streaming,
@@ -443,7 +461,7 @@ mod tests {
         for (session, turn, effect, purpose, revision) in [
             ("a", "a", "a", Conversation, 1),
             ("b", "a", "a", Conversation, 1),
-            ("b", "b", "a", Conversation, 3),
+            ("b", "b", "a", Conversation, 1),
             ("b", "b", "b", Conversation, 1),
             ("b", "b", "b", ContextCompaction, 3),
         ] {
@@ -455,12 +473,14 @@ mod tests {
             value.status = ModelLiveStatus::Streaming;
             let page = encoder.pages(&value).next().unwrap();
             assert_eq!(page.offset, 0);
+            assert_eq!(page.after_seq, Some(value.after_seq));
             assert_eq!(decoder.push(&pool, page).unwrap().as_deref(), Some(&value));
 
             value.revision += 1;
             value.status = ModelLiveStatus::Abandoned;
             let page = encoder.pages(&value).next().unwrap();
             assert_eq!(page.offset, 1);
+            assert_eq!(page.after_seq, None);
             assert_eq!(decoder.push(&pool, page).unwrap().as_deref(), Some(&value));
         }
         value.revision += 1;
@@ -469,6 +489,38 @@ mod tests {
                 .push(&pool, encoder.pages(&value).next().unwrap())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_connection_binds_one_fact_head_before_settlement() {
+        let pool = ObservationRetention::default();
+        let value = snapshot();
+        let pages = value.pages().collect::<Vec<_>>();
+        assert!(pages.len() > 1);
+        for (i, page) in pages.iter().enumerate() {
+            assert_eq!(page.after_seq, (i == 0).then_some(value.after_seq));
+            assert_eq!(
+                serde_json::to_value(page)
+                    .unwrap()
+                    .get("after_seq")
+                    .is_some(),
+                i == 0
+            );
+        }
+        let mut first = pages[0].clone();
+        first.after_seq = None;
+        assert!(ModelLiveDecoder::default().push(&pool, first).is_err());
+        let mut decoder = ModelLiveDecoder::default();
+        assert!(decoder.push(&pool, pages[0].clone()).unwrap().is_none());
+        let mut second = pages[1].clone();
+        second.after_seq = Some(value.after_seq);
+        assert!(decoder.push(&pool, second).is_err());
+        let mut committed = pages[0].clone();
+        committed.status = ModelLiveStatus::Committed {
+            fact_seq: value.after_seq,
+        };
+        assert!(ModelLiveDecoder::default().push(&pool, committed).is_err());
+        assert_eq!(pool.retained_bytes(), 0);
     }
 
     #[test]

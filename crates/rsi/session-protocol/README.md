@@ -82,6 +82,13 @@ visible text still labels each attachment inline. Plain prompt text excludes
 those labels. Bracketed text is never an attachment reference. The display
 projection does not grant access to the underlying files.
 
+Every visible row carries its Turn and Fact sequence. A local model
+reply also carries its Turn-scoped effect. An imported exchange's two
+rows share one Fact and have distinct roles. Clients derive display keys
+from these fields. Conversation history includes the sequence of the last conversation settlement in the scanned
+window, even for an empty reply. Only the initial tail initializes live
+reconciliation. Loading earlier pages never changes that watermark.
+
 The latest conversation page carries pending Human queue slots and the pause
 flag from its Store window. A slot retains its original order across edits.
 These are pending inputs until the model-visible claim. A metadata-only page

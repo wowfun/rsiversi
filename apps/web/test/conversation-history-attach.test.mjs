@@ -69,7 +69,7 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
         durable_seq: 42,
         durable_control_seq: 7,
         running: false,
-        entries: [{ id: "user-41", role: "user", turn_id: "t-c", fact_seq: 41, text: "Final C" }],
+        entries: [{ role: "user", turn_id: "t-c", fact_seq: 41, text: "Final C" }],
       },
     });
     // Late replies from A and B resolve after C.
@@ -79,7 +79,7 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
         durable_seq: 10,
         durable_control_seq: 1,
         running: false,
-        entries: [{ id: "user-1", role: "user", turn_id: "t-a", fact_seq: 1, text: "Stale A" }],
+        entries: [{ role: "user", turn_id: "t-a", fact_seq: 1, text: "Stale A" }],
       },
     });
     resolvers.get("sess_b")({
@@ -88,7 +88,7 @@ test("rapid A->B->C session switch aborts superseded history calls and cancels d
         durable_seq: 20,
         durable_control_seq: 2,
         running: false,
-        entries: [{ id: "user-2", role: "user", turn_id: "t-b", fact_seq: 2, text: "Stale B" }],
+        entries: [{ role: "user", turn_id: "t-b", fact_seq: 2, text: "Stale B" }],
       },
     });
 
@@ -137,7 +137,7 @@ test("post-paint deferred subscriptions replay from snapshot watermarks with sin
               durable_control_seq: 12,
               running: true,
               entries: [
-                { id: "user-99", role: "user", turn_id: "turn-10", fact_seq: 99, text: "Question 10" },
+                { role: "user", turn_id: "turn-10", fact_seq: 99, text: "Question 10" },
               ],
             },
           };

@@ -752,8 +752,8 @@ impl Transcript {
             }
             return;
         }
-        let admitted = if let SessionFactBody::ModelStarted { effect_id, .. } = fact.body() {
-            self.live_model.started(fact.seq(), effect_id)
+        let admitted = if let SessionFactBody::ModelStarted { turn_id, effect_id } = fact.body() {
+            self.live_model.started(fact.seq(), turn_id, effect_id)
         } else {
             false
         };
@@ -790,7 +790,7 @@ impl Transcript {
             attempt,
         } = fact.body()
         {
-            self.live_model.settle(fact.seq(), effect_id);
+            self.live_model.settle(fact.seq(), turn_id, effect_id);
             let preview = rsi_conversation::model_previews(attempt, WINDOW, MAX_TEXT);
             for part in preview.blocks() {
                 let (role, title) = if *purpose
@@ -1431,6 +1431,7 @@ mod tests {
             )
             .unwrap();
         let mut snapshot = ModelLiveSnapshot {
+            after_seq: 0,
             session_id: SessionId::new("session").unwrap(),
             turn_id: turn.clone(),
             effect_id: effect.clone(),

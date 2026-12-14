@@ -1,5 +1,6 @@
 //! Bounded semantic model blocks shared by durable and live renderers.
 use crate::{FactField, FieldWindow};
+use rsi_agent_session_protocol::{EffectId, TurnId};
 use rsi_ai_protocol::{ContentDelta, ContentStart, LanguageEvent};
 use std::collections::BTreeMap;
 
@@ -158,29 +159,34 @@ pub fn compaction_preview(
 pub struct LiveModelPreview {
     current: Option<LivePreview>,
     pending: Option<LivePreview>,
-    expected: Option<rsi_agent_session_protocol::EffectId>,
+    expected: Option<(TurnId, EffectId)>,
     fact_seq: u64,
 }
 #[derive(Clone, Debug)]
 struct LivePreview {
-    turn: rsi_agent_session_protocol::TurnId,
-    effect: rsi_agent_session_protocol::EffectId,
+    turn: TurnId,
+    effect: EffectId,
     purpose: rsi_agent_session_protocol::ModelEventPurpose,
     revision: u64,
     cursor: rsi_agent_session_protocol::ModelEventCursor,
     state: ModelPreviewState,
 }
+impl LivePreview {
+    fn matches(&self, turn: &TurnId, effect: &EffectId) -> bool {
+        self.turn == *turn && self.effect == *effect
+    }
+}
 impl LiveModelPreview {
     /// Admits only the newest durable started attempt; history backfills are inert.
     /// Returns whether an already received candidate became visible.
-    pub fn started(&mut self, seq: u64, effect: &rsi_agent_session_protocol::EffectId) -> bool {
+    pub fn started(&mut self, seq: u64, turn: &TurnId, effect: &EffectId) -> bool {
         if seq > self.fact_seq {
             self.fact_seq = seq;
-            self.expected = Some(effect.clone());
+            self.expected = Some((turn.clone(), effect.clone()));
             if self
                 .pending
                 .as_ref()
-                .is_some_and(|pending| &pending.effect == effect)
+                .is_some_and(|pending| pending.matches(turn, effect))
             {
                 self.current = self.pending.take();
                 return true;
@@ -199,7 +205,12 @@ impl LiveModelPreview {
         maximum_total: usize,
     ) -> rsi_agent_session_protocol::Result<bool> {
         use rsi_agent_turn_protocol::ModelLiveStatus;
-        let admitted = self.expected.as_ref() == Some(&snapshot.effect_id);
+        let turn = &snapshot.turn_id;
+        let effect = &snapshot.effect_id;
+        let admitted = self
+            .expected
+            .as_ref()
+            .is_some_and(|(t, e)| t == turn && e == effect);
         let slot = if admitted {
             &mut self.current
         } else {
@@ -208,7 +219,7 @@ impl LiveModelPreview {
         if matches!(snapshot.status, ModelLiveStatus::Abandoned) {
             let removed = slot
                 .as_ref()
-                .is_some_and(|value| value.effect == snapshot.effect_id);
+                .is_some_and(|value| value.matches(turn, effect));
             if removed {
                 *slot = None;
             }
@@ -218,7 +229,7 @@ impl LiveModelPreview {
             if self
                 .pending
                 .as_ref()
-                .is_some_and(|value| value.effect == snapshot.effect_id)
+                .is_some_and(|value| value.matches(turn, effect))
             {
                 self.pending = None;
             }
@@ -226,7 +237,7 @@ impl LiveModelPreview {
         }
         if slot
             .as_ref()
-            .is_none_or(|current| current.effect != snapshot.effect_id)
+            .is_none_or(|current| !current.matches(turn, effect))
         {
             *slot = Some(LivePreview {
                 turn: snapshot.turn_id.clone(),
@@ -251,7 +262,7 @@ impl LiveModelPreview {
         Ok(admitted)
     }
     /// Removes only the matching transient projection once its durable Fact is available.
-    pub fn settle(&mut self, seq: u64, effect: &rsi_agent_session_protocol::EffectId) {
+    pub fn settle(&mut self, seq: u64, turn: &TurnId, effect: &EffectId) {
         if seq > self.fact_seq {
             self.fact_seq = seq;
             self.expected = None;
@@ -259,14 +270,14 @@ impl LiveModelPreview {
         if self
             .current
             .as_ref()
-            .is_some_and(|current| &current.effect == effect)
+            .is_some_and(|current| current.matches(turn, effect))
         {
             self.current = None;
         }
         if self
             .pending
             .as_ref()
-            .is_some_and(|pending| &pending.effect == effect)
+            .is_some_and(|pending| pending.matches(turn, effect))
         {
             self.pending = None;
         }
@@ -275,8 +286,8 @@ impl LiveModelPreview {
     pub fn view(
         &self,
     ) -> Option<(
-        &rsi_agent_session_protocol::TurnId,
-        &rsi_agent_session_protocol::EffectId,
+        &TurnId,
+        &EffectId,
         rsi_agent_session_protocol::ModelEventPurpose,
         &ModelPreviewState,
     )> {
@@ -320,6 +331,7 @@ mod tests {
             )
             .unwrap();
         ModelLiveSnapshot {
+            after_seq: 0,
             session_id: SessionId::new("session").unwrap(),
             turn_id: TurnId::new("turn").unwrap(),
             effect_id: EffectId::new(effect).unwrap(),
@@ -331,12 +343,31 @@ mod tests {
     }
 
     #[test]
+    fn same_effect_in_another_turn_cannot_take_or_remove_a_preview() {
+        let a = snapshot("shared", "first");
+        let mut b = snapshot("shared", "second");
+        b.turn_id = TurnId::new("other").unwrap();
+        let mut live = LiveModelPreview::default();
+        live.started(1, &a.turn_id, &a.effect_id);
+        assert!(live.update(&a, 32, 32).unwrap());
+        assert!(!live.update(&b, 32, 32).unwrap());
+        assert_eq!(live.view().unwrap().0, &a.turn_id);
+        live.settle(2, &a.turn_id, &a.effect_id);
+        assert!(live.started(3, &b.turn_id, &b.effect_id));
+        live.settle(2, &a.turn_id, &a.effect_id);
+        assert_eq!(
+            live.view().unwrap().3.blocks().next().unwrap().window.text,
+            "second"
+        );
+    }
+
+    #[test]
     fn prefix_before_started_is_visible_without_another_model_delta() {
         let a = snapshot("a", "Waiting for native fixture release.");
         let mut live = LiveModelPreview::default();
         assert!(!live.update(&a, 1024, 2048).unwrap());
         assert!(live.view().is_none());
-        live.started(2, &a.effect_id);
+        live.started(2, &a.turn_id, &a.effect_id);
         assert_eq!(
             live.view().unwrap().3.blocks().next().unwrap().window.text,
             "Waiting for native fixture release."
@@ -350,14 +381,14 @@ mod tests {
         let mut live = LiveModelPreview::default();
         live.update(&a, 10, 10).unwrap();
         live.update(&b, 10, 10).unwrap();
-        assert!(!live.started(1, &a.effect_id));
+        assert!(!live.started(1, &a.turn_id, &a.effect_id));
         assert!(live.view().is_none());
-        assert!(live.started(2, &b.effect_id));
+        assert!(live.started(2, &b.turn_id, &b.effect_id));
         assert_eq!(
             live.view().unwrap().3.blocks().next().unwrap().window.text,
             "界🦀界"
         );
-        live.settle(3, &b.effect_id);
+        live.settle(3, &b.turn_id, &b.effect_id);
         for status in [
             ModelLiveStatus::Abandoned,
             ModelLiveStatus::Committed { fact_seq: 6 },
@@ -367,7 +398,7 @@ mod tests {
             candidate.update(&b, 10, 10).unwrap();
             b.status = status;
             candidate.update(&b, 10, 10).unwrap();
-            assert!(!candidate.started(2, &b.effect_id));
+            assert!(!candidate.started(2, &b.turn_id, &b.effect_id));
             assert!(candidate.view().is_none());
         }
     }
@@ -378,19 +409,19 @@ mod tests {
         let b = snapshot("b", "second");
         let mut live = LiveModelPreview::default();
         assert!(!live.update(&a, 1024, 2048).unwrap());
-        assert!(live.started(2, &a.effect_id));
+        assert!(live.started(2, &a.turn_id, &a.effect_id));
         assert!(!live.update(&a, 1024, 2048).unwrap());
-        live.settle(3, &a.effect_id);
-        live.started(5, &b.effect_id);
+        live.settle(3, &a.turn_id, &a.effect_id);
+        live.started(5, &b.turn_id, &b.effect_id);
         assert!(live.update(&b, 1024, 2048).unwrap());
-        live.started(2, &a.effect_id);
-        live.settle(3, &a.effect_id);
+        live.started(2, &a.turn_id, &a.effect_id);
+        live.settle(3, &a.turn_id, &a.effect_id);
         assert!(!live.update(&a, 1024, 2048).unwrap());
         assert_eq!(
             live.view().unwrap().3.blocks().next().unwrap().window.text,
             "second"
         );
-        live.settle(6, &b.effect_id);
+        live.settle(6, &b.turn_id, &b.effect_id);
         assert!(!live.update(&b, 1024, 2048).unwrap());
         assert!(live.view().is_none());
     }
@@ -399,7 +430,7 @@ mod tests {
     fn slow_reader_resync_bounds_unicode_and_abandonment_clears_transient_output() {
         let mut value = snapshot("a", &"界🦀".repeat(200));
         let mut live = LiveModelPreview::default();
-        live.started(2, &value.effect_id);
+        live.started(2, &value.turn_id, &value.effect_id);
         assert!(live.update(&value, 10, 10).unwrap());
         let block = live.view().unwrap().3.blocks().next().unwrap();
         assert_eq!(block.window.text, "界🦀界");

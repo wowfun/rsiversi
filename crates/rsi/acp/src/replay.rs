@@ -336,6 +336,7 @@ mod tests {
                 )
                 .unwrap();
             let live = ModelLiveSnapshot {
+                after_seq: 0,
                 session_id: SessionId::new("session").unwrap(),
                 turn_id: turn.clone(),
                 effect_id: effect.clone(),

@@ -135,8 +135,14 @@ dispatch. The Kernel owns its clock. Dropping the lease allows that Session to
 open its next stream. One executor owns the mutable elapsed clock. Publication
 moves the immutable prefix into the snapshot shared by all observers, including
 when an observer holds an older revision.
-`observe_models` is a separate coalescing stream: revisions are local to an effect,
-never durable cursors. Each delivered snapshot retains observation byte credits;
+`observe_models` is a separate coalescing stream. A revision belongs to
+one effect within one Turn in one Session. Opening a publisher records the
+accepted Fact head as `after_seq`. A conversation attempt follows every
+previous conversation settlement and precedes its own. The receiving
+connection gets this value on the first page of each attempt, including
+on late subscription. Later pages and revisions inherit it. A received
+conversation settlement beyond that head supersedes the prefix, even if the
+two streams arrive out of order. Neither value advances a durable cursor. Each delivered snapshot retains observation byte credits;
 slow readers receive the latest complete prefix. Snapshot pages carry incremental
 typed UTF-8 JSON `ModelLiveRecord` entries directly inside `ModelLivePage` (no
 binary attachment), are at most 256 KiB including identity and framing, and anchor

@@ -483,7 +483,7 @@ test("text and binary diff pages agree at the UTF-8 line limit", () => {
 });
 
 test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainError on open streams", async () => {
-  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/70/session/recent/11/read" });
+  const header = encodeJsonPayload({ path: "/api/v2/rsi-session-api/71/session/recent/11/read" });
   const body = encodeJsonPayload({ limit: 25 });
   const encoded = encodeMuxFrame(MuxFrameKind.OpenCall, 42, header, body);
   const decoded = decodeMuxFrame(encoded);
@@ -525,7 +525,7 @@ test("MuxClient binary frame codec round-trips headers and surfaces ReplyDomainE
     assert.equal(client.diagnostics, undefined);
     client.diagnostics = new LocalDiagnostics();
     let seenErr = null;
-    client.subscribe("/api/v2/rsi-session-api/70/session/observe/10/stream", {}, {
+    client.subscribe("/api/v2/rsi-session-api/71/session/observe/10/stream", {}, {
       onItem: () => {},
       onError: err => {
         seenErr = err;
@@ -647,10 +647,9 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
             durable_control_seq: 0,
             durable_seq: 5,
             running: false,
-            settled_effects: ["eff-1"],
+            last_settled_seq: 5,
             entries: [
               {
-                id: "user-2",
                 role: "user",
                 turn_id: "t-1",
                 fact_seq: 2,
@@ -658,7 +657,6 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
                 text: "Claimed user text",
               },
               {
-                id: "assistant-eff-1",
                 role: "assistant",
                 turn_id: "t-1",
                 effect_id: "eff-1",
@@ -749,7 +747,7 @@ test("WorkbenchController keeps Session permissions, selection fencing, FileRef 
       durable_control_seq: 0,
       durable_seq: 1,
       running: false,
-      entries: [{ id: "user-1", role: "user", turn_id: "ta", fact_seq: 1, text: "STALE FROM A" }],
+      entries: [{ role: "user", turn_id: "ta", fact_seq: 1, text: "STALE FROM A" }],
     },
   });
   await pA;
@@ -1180,7 +1178,7 @@ test("a lost submit receipt recovers the accepted conversation in one history re
           return {target:"session", body:{
             durable_control_seq: 0,
             durable_seq:1, running:true,
-            entries:[{id:"user-1", role:"user", fact_seq:1, message_id:messageId, text:"Accepted once"}],
+            entries:[{turn_id:"claimed", role:"user", fact_seq:1, message_id:messageId, text:"Accepted once"}],
           }};
         }
         return {body:null};
@@ -1817,7 +1815,7 @@ test("workspace selection uses a ready history page without publishing an interm
       calls.push(request);
       return {target:request.target, body:{
         durable_seq:1, durable_control_seq:0, running:false,
-        entries:[{id:"restored",role:"user",text:"hello",fact_seq:1}],
+        entries:[{turn_id:"restored",role:"user",text:"hello",fact_seq:1}],
       }};
     },
   });
@@ -1856,7 +1854,7 @@ test("opening history rejects an unrelated reply before mounting data or subscri
     });
     await controller.selectSession("session");
     assert.equal(requests.length, 1);
-    assert.match(requests[0], /\/session\/conversation-history\/10\/read$/);
+    assert.match(requests[0], /\/session\/conversation-history\/11\/read$/);
     assert.match(controller.store.getSnapshot().lastError, /history target mismatch/);
     assert.deepEqual(controller.store.getSnapshot().entries, []);
   }
@@ -1879,9 +1877,9 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
     async call(path, req) {
       if (!path.includes("/session/conversation-history/")) return {entries:[]};
       if (req.input.before === null) return page(req.target, req.target === "parent" ? [
-        {id:"user-10",role:"user",turn_id:"running",fact_seq:10,text:"running"},
-        {id:"assistant-e",role:"assistant",turn_id:"running",effect_id:"e",fact_seq:11,text:"partial"},
-      ] : [], req.target === "parent", {running:req.target === "parent", settled_effects:req.target === "parent" ? ["e"] : []});
+        {role:"user",turn_id:"running",fact_seq:10,text:"running"},
+        {role:"assistant",turn_id:"running",effect_id:"e",fact_seq:11,text:"partial"},
+      ] : [], req.target === "parent", {running:req.target === "parent", last_settled_seq:req.target === "parent" ? 11 : undefined});
       olderReads.push(req.input.before);
       return older.promise;
     },
@@ -2091,7 +2089,7 @@ test("recorded value reads bind the paired local facts and stop at the attachmen
       }
       if (path.includes("/session/conversation-history/")) return {target:request.target, body:{
         durable_seq:3,durable_control_seq:1,running:true,entries:[
-          {role:"tool", id:"tool-3", text:"", fact_seq:3, intent_seq:1, tool_name:"echo"},
+          {role:"tool", turn_id:"turn", text:"", fact_seq:3, intent_seq:1, tool_name:"echo"},
         ],
       }};
       return {};
@@ -2131,8 +2129,8 @@ test("earlier history joins split turns and tools without losing a concurrent li
       if (input.before === null) {
         assert.equal(target, "session");
         return {target:bound, body: {durable_control_seq:0, durable_seq: 5, next_before_seq: 3, running: false, last_terminal_turn: "turn-a", entries: [
-          {id:"user-3", role:"user", turn_id:"turn-a", fact_seq:3, message_id:"follow-up", text:"newer claim"},
-          {id:"tool-4", role:"tool", turn_id:"turn-a", effect_id:"effect-a", fact_seq:4, text:"", tool_name:"tool", tool_result:{}},
+          { role:"user", turn_id:"turn-a", fact_seq:3, message_id:"follow-up", text:"newer claim"},
+          { role:"tool", turn_id:"turn-a", effect_id:"effect-a", fact_seq:4, text:"", tool_name:"tool", tool_result:{}},
         ]}};
       }
       assert.deepEqual(target,bound);
@@ -2150,7 +2148,7 @@ test("earlier history joins split turns and tools without losing a concurrent li
     ...s.entries, {id:"new-turn", role:"user", turnId:"turn-b", text:"arrived during paging"},
   ]}));
   finishEarlier({target:bound, body: {durable_control_seq:0, durable_seq:6, running:false, entries:[
-    {id:"user-1", role:"user", turn_id:"turn-a", fact_seq:1, text:"original prompt"},
+    { role:"user", turn_id:"turn-a", fact_seq:1, text:"original prompt"},
   ], unmatched_tool_intents:[{intent_seq:2,effect_id:"effect-a", name:"read_file", subcall:{parent_effect_id:"parent",ordinal:2}}]}});
   await pending;
   assert.deepEqual(controller.store.getSnapshot().entries.find(entry => entry.effectId === "effect-a").subcall, {parent_effect_id:"parent",ordinal:2});

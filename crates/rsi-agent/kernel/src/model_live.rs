@@ -40,6 +40,7 @@ struct Lease {
     effect_id: EffectId,
     purpose: ModelEventPurpose,
     revision: u64,
+    after_seq: u64,
     events: u64,
     began: Option<u64>,
     fences: Option<(Arc<AtomicBool>, Arc<AtomicBool>)>,
@@ -67,6 +68,7 @@ impl Lease {
                 turn_id: self.claim.turn_id().clone(),
                 effect_id: self.effect_id.clone(),
                 purpose: self.purpose,
+                after_seq: self.after_seq,
                 revision: self.revision,
                 prefix,
                 status,
@@ -126,9 +128,6 @@ impl ModelAttemptLease for Lease {
         self.elapsed
     }
     fn publish(&mut self, prefix: ModelAttemptPrefix) -> TurnResult<()> {
-        if self.began.is_none() {
-            return Err(TurnError::Invalid("model clock has not started".into()));
-        }
         self.validate_started_lock_free()?;
         if prefix.event_count() < self.events || self.committed {
             return Err(TurnError::Invalid(
@@ -184,7 +183,13 @@ pub(super) fn open(
     effect_id: EffectId,
     purpose: ModelEventPurpose,
 ) -> TurnResult<Box<dyn ModelAttemptLease>> {
-    kernel.validate_claim(&lock_state(&kernel.inner), claim)?;
+    let after_seq = {
+        let state = lock_state(&kernel.inner);
+        kernel.validate_claim(&state, claim)?;
+        state.sessions[claim.session_id()]
+            .live_seq()
+            .map_err(turn_kernel_error)?
+    };
     let channel = kernel.inner.model_live.channel(claim.session_id());
     if channel.publishing.swap(true, Ordering::AcqRel) {
         return Err(TurnError::Invalid(
@@ -198,6 +203,7 @@ pub(super) fn open(
         effect_id,
         purpose,
         revision: 0,
+        after_seq,
         events: 0,
         began: None,
         fences: None,

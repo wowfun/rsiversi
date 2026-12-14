@@ -99,14 +99,15 @@ Purge previews include UncertainWork for missing native settlement evidence.
 The decoder bounds total refusal evidence by the Store protocol limit and checks
 selected identities and uniqueness, without mirroring a per-target server count.
 
-`session/model-observe` v5 carries incremental packed UTF-8 JSON `ModelLiveRecord`
+`session/model-observe` v6 carries incremental packed UTF-8 JSON `ModelLiveRecord`
 entries inline in `ModelLivePage.records` with no binary attachment, so `rsi-mux-v2`
 delivers live model deltas as pure WebSocket Text frames.
-`session/surface-observe` v5 uses the same pure-JSON model update payload.
+`session/surface-observe` v6 uses the same pure-JSON model update payload.
 Both operations support [split structural events](../../rsi-agent/session-protocol/README.md)
 so a provider replay extension can use the full language protocol bound.
 A status-only page has an empty `records` array. A connection starts at event offset
-zero. Subsequent revisions append at the previous prefix's exact event count (`offset`).
+zero. The first page for each attempt supplies the [Turn protocol's
+`after_seq`](../../rsi-agent/turn-protocol/README.md). Subsequent revisions append at the previous prefix's exact event count (`offset`).
 A new attempt or an empty terminal status resets that prefix. Each complete API item
 is at most 256 KiB; metadata fixes Session, Turn, effect, revision, page count and
 event count across all pages. Clients reject gaps, mixed revisions, unexpected binary
@@ -144,20 +145,20 @@ labels and 1,024-byte JSON previews. The raw JSON window includes at most
 
 The durable format follows the [Agent Session protocol](../../rsi-agent/session-protocol/README.md).
 API operations negotiate their own versions:
-create v12; recent v11; inspect, draft-snapshot and select-preset v10;
-attach and observe v9. Draft responses include the exact held command-input
+create v12; recent v11; inspect, draft-snapshot, select-preset and observe v10;
+attach v9. Draft responses include the exact held command-input
 batch, bounded by 256 KiB in addition to the Header and envelope. Clients validate
 the batch's Command provenance, first-Step delivery, identity and ordering.
 read-summary v1. Create admits an optional fork selection before an accepted Turn
 or through a completed Turn, using the existing typed `ForkPoint`. Its
 clients verify the returned Header's exact immutable history binding.
 `history` v11 accepts a Session ID and optional cursor and returns the
-authoritative raw `SessionFact` page. `conversation-history` v10 accepts a
+authoritative raw `SessionFact` page. `conversation-history` v11 accepts a
 Session ID, optional backward cursor, limit, and optional `include_coordinates`
 / `include_inherited` flags, returning a bounded server-derived conversation
-projection (`entries` with assembled visible text, optional ordered [file
+projection (`entries` with Turn, Fact sequence, assembled visible text, optional ordered [file
 references](../session-protocol/README.md), reasoning, tool results and
-historical `ui_mount` surface summaries, `settled_effects`, `running`,
+historical `ui_mount` surface summaries, optional `last_settled_seq`, `running`,
 `last_terminal_turn`, `before_seq`, optional `next_before_seq`, and exact `(durable_seq,
 durable_control_seq)` watermarks) without sending raw step snapshots or Base64
 `ModelAttemptSettled` chunks to Chat views. Follow `next_before_seq` to

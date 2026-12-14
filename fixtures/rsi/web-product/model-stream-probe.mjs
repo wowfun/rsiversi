@@ -11,13 +11,19 @@ export function observeModelSocket(totals, onCall) {
     assert(page.effect_id && page.encoded_bytes > 0);
     const records = page.records ?? [];
     assert(Array.isArray(records));
+    if (Object.hasOwn(page, 'after_seq')) {
+      assert.equal(page.index, 0);
+      assert.equal(page.offset, 0);
+      assert(Number.isSafeInteger(page.after_seq) && page.after_seq >= 0);
+      totals.fact_heads++;
+    }
     totals.pages++;
     totals.records += records.length;
     totals.text_records += records.filter(record => record.k === 'text' || record.k === 'text_part').length;
   }
   return observeJsonStream(path => {
     onCall(path);
-    return path.endsWith('/session/model-observe/5/stream');
+    return path.endsWith('/session/model-observe/6/stream');
   }, observePage);
 }
 

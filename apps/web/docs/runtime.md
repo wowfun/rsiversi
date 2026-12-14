@@ -109,14 +109,19 @@ Live model updates travel as pure JSON `ModelLivePage` envelopes (`records`, no 
 attachments) over `rsi-mux-v2` WebSocket Text frames, eliminating browser `TextDecoder`,
 Base64, and varint parsing while appending UTF-8 text and reasoning directly
 to indexed blocks. Tool argument fragments advance the live cursor without
-retaining a second copy for display. The conversation uses the same
-`assistant-<effect_id>` entry ID during streaming, settlement and history
-replay. The streaming flag controls which actions are available. A settled
+retaining a second copy for display. Streaming, settlement and history replay derive the same reply ID
+`assistant-<turn_id>/<effect_id>`. The separator is outside the Agent
+identity alphabet. A [history row](../../../crates/rsi/session-protocol/README.md)
+for a user, Tool or imported reply uses `user-`, `tool-` or `imported-`
+followed by its Fact sequence.
+The latest conversation settlement sequence retires stale prefixes by
+comparison with the publisher's accepted Fact head. Each visible preview
+remains until its own settlement or abandonment arrives. The streaming flag controls which actions are available. A settled
 attempt outside the transcript
 needs only its usage record. Oversized structural events arrive as contiguous
 `event_part` records. Only their complete JSON text is parsed and admitted at
 the original event boundary. Initial conversation opens and earlier-page loads request the
-server-derived [`session/conversation-history/10/read`](../../../crates/rsi/session-api/README.md)
+server-derived [`session/conversation-history/11/read`](../../../crates/rsi/session-api/README.md)
 projection so opening a saved session performs zero main-thread transcript
 decoding. The selected attachment merges Turn usage at the same cut as its
 transcript. Earlier pages can complete a partial Turn. Live settlements

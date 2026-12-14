@@ -753,7 +753,7 @@ const mockMux = {
         {task_name:"Review", parent_session_id:"sess_a", status:{session_id:"sess_child_1"}},
       ]}}};
     }
-    if (path.includes("session/conversation-history/10") && req.target === "sess_child_1") {
+    if (path.includes("session/conversation-history/11") && req.target === "sess_child_1") {
       if (req.input.limit !== 32 || req.input.include_inherited !== false) throw Error("Unexpected child history request");
       if (window.__E2E__.holdChildHistory) {
         await new Promise(resolve => signal.addEventListener("abort", () => {
@@ -761,12 +761,12 @@ const mockMux = {
         },{once:true}));
       }
       const initial = req.input.before === null;
-      const entry = initial ? {id:"reply",role:"assistant",text:"Review **complete**",fact_seq:2}
-        : {id:"request",role:"user",text:"Review the notes",fact_seq:1};
+      const entry = initial ? {turn_id:"child",effect_id:"reply",role:"assistant",text:"Review **complete**",fact_seq:2}
+        : {turn_id:"child",role:"user",text:"Review the notes",fact_seq:1};
       return {target:req.target,body:{is_root:false,entries:[entry],durable_seq:2,durable_control_seq:10,
         next_before_seq:initial ? 2 : null}};
     }
-    if (path.includes("session/conversation-history/10")) {
+    if (path.includes("session/conversation-history/11")) {
       const target = req.target;
       if (target === "remote-review" || target === "late-local-files") {
         await new Promise(resolve => { window.__E2E__.releaseReviewHistory = resolve; });
@@ -776,10 +776,10 @@ const mockMux = {
       }
       if (target === "usage-fixture") {
         return {target,body:{is_root:true,durable_control_seq:0,durable_seq:16,running:false,last_terminal_turn:"two",entries:[
-          {id:"user-1",role:"user",turn_id:"one",text:"Find the smallest file."},
-          {id:"assistant-1",role:"assistant",turn_id:"one",text:"The smallest file is notes.txt."},
-          {id:"user-2",role:"user",turn_id:"two",text:"How long is it?"},
-          {id:"assistant-2",role:"assistant",turn_id:"two",text:"The file is 24 bytes long."},
+          {fact_seq:1,role:"user",turn_id:"one",text:"Find the smallest file."},
+          {fact_seq:5,effect_id:"a",role:"assistant",turn_id:"one",text:"The smallest file is notes.txt."},
+          {fact_seq:8,role:"user",turn_id:"two",text:"How long is it?"},
+          {fact_seq:15,effect_id:"a",role:"assistant",turn_id:"two",text:"The file is 24 bytes long."},
         ],turn_usage:{
           one:{admitted_ms:undefined,end:{status:"completed",at_ms:1234},started:0,settled:1},
           two:{admitted_ms:0,end:{status:"completed",at_ms:1234},started:1,settled:1,tokens:{input_tokens:100,output_tokens:20,cache_read_tokens:80,reasoning_tokens:4}},
@@ -789,7 +789,7 @@ const mockMux = {
         const start = req.input.before === null ? 33 : 1;
         if (req.input.before !== null && req.input.before !== 33) throw Error("Unexpected history cursor");
         return {target,body:{is_root:true,durable_control_seq:0, durable_seq:64, next_before_seq:start === 33 ? 33 : null, running:false, entries:Array.from({length:32}, (_, i) => ({
-          id:"user-" + (start + i), role:"user", turn_id:"t-" + (start + i), fact_seq:start + i, text:"Message " + (start + i),
+          role:"user", turn_id:"t-" + (start + i), fact_seq:start + i, text:"Message " + (start + i),
         }))}};
       }
       return {target,body:{is_root:true,durable_control_seq:0, durable_seq:0, running:false, entries:[]}};
@@ -2003,7 +2003,7 @@ window.__E2E__ = {
 
     const jobStreamCounts = await page.evaluate(() => {
       const {controller, streams} = window.__E2E__;
-      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/5/stream')).map(s => s.req.input.sources);
+      const count = () => [...streams.values()].filter(s => s.path.endsWith('/session/surface-observe/6/stream')).map(s => s.req.input.sources);
       const previous = controller.store.getSnapshot();
       controller.store.setState(s => ({...s,activeSummary:{...s.activeSummary,draftKind:'local'}}));
       const draft = count();
@@ -2017,7 +2017,7 @@ window.__E2E__ = {
     assert.deepEqual(jobStreamCounts, [[8],[40],[],[40]]);
     const sendPlan = (enabled, cursor = {kind:'durable',control_seq:12,fact_seq:99}) =>
       page.evaluate(({enabled,cursor}) => {
-        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/5/stream'));
+        const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/6/stream'));
         stream.handlers.onItem({target:stream.req.target,source:'projections',body:{cursor,entries:[
           {producer:'rsi.plan-policy.view',content:{kind:'value',value:{enabled}}}]}});
       }, {enabled,cursor});
@@ -2078,7 +2078,7 @@ window.__E2E__ = {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/execute-command/')).req.input.command), 'rsi.plan-policy.command');
     const goalRegion = page.getByRole('region', {name:locale === 'en' ? 'Goal' : '目标',exact:true});
     const goalOpen = async (value, control_seq) => page.evaluate(({value,control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/5/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/6/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:99}, entries:[{producer:'rsi.goal.view',content:{kind:'value',value:{goal:value}}}]}});
     }, {value,control_seq});
@@ -2140,7 +2140,7 @@ window.__E2E__ = {
     assert(await goalRegion.isHidden());
     assert.equal(await goalStreams(),0);
     const emitJobs = rows => page.evaluate(items => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/5/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/6/stream'));
       if (stream.req.input.sources !== 40) throw new Error('Expected a shared projection and job subscription');
       stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
     }, rows);
@@ -2154,7 +2154,7 @@ window.__E2E__ = {
     await badge.press('Enter');
     assert.equal(await page.locator('[data-section="background-jobs"]').evaluate(el => el === document.activeElement), true);
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s =>
-      s.path.endsWith('/session/surface-observe/5/stream') && s.req.input.sources === 40).length), 1);
+      s.path.endsWith('/session/surface-observe/6/stream') && s.req.input.sources === 40).length), 1);
     const workflows = page.getByRole('region', {name:locale === 'en' ? 'Conversation workflows' : '会话工作流'});
     await workflows.getByText('Workflow history is unavailable').waitFor();
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/scheduled-tasks-observe/')).length), 0);
@@ -2265,7 +2265,7 @@ window.__E2E__ = {
     assert.equal(await jobs.getByRole('listitem').count(), 5);
     assert.equal(await countOutputs(), 0);
     await page.evaluate(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.endsWith('/session/surface-observe/5/stream')).handlers.onError(new Error('Job service interrupted')));
+      s.path.endsWith('/session/surface-observe/6/stream')).handlers.onError(new Error('Job service interrupted')));
     await jobs.getByText('Job service interrupted').waitFor();
     await jobs.getByRole('button', {name:locale === 'en' ? 'Retry' : '重试'}).click();
     await emitJobs([savedJob]);
@@ -2667,7 +2667,7 @@ window.__E2E__ = {
     // Switching to built-in Files tab disposes the right-dock plugin cleanly once!
     await chooseConversationAction(page, 'button[data-dock-tab="terminal"]');
     assert.deepEqual(await page.evaluate(() => [...window.__E2E__.streams.values()]
-      .filter(s => s.path.endsWith('/session/surface-observe/5/stream'))
+      .filter(s => s.path.endsWith('/session/surface-observe/6/stream'))
       .map(s => [s.req.target, s.req.input.sources])), [['sess_a', 40]]);
     const command = page.locator('input[name="terminal-command"]');
     await command.fill('echo unfinished');
@@ -2766,7 +2766,7 @@ window.__E2E__ = {
     await findFile.waitFor();
     assert(await findFile.evaluate(el => document.activeElement === el));
     const projectPermission = (sandbox, control_seq) => page.evaluate(({sandbox, control_seq}) => {
-      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/5/stream'));
+      const stream = [...window.__E2E__.streams.values()].find(s => s.path.endsWith('/session/surface-observe/6/stream'));
       stream.handlers.onItem({target:stream.req.target,source:'projections',body:{
         cursor:{kind:'durable',control_seq,fact_seq:101},entries:[
           {producer:'rsi.permission.view',content:{kind:'value',value:{sandbox,preset:sandbox,approval:'ask'}}}]}});
@@ -5473,7 +5473,7 @@ async function checkUsageControls(context, origin, locale) {
     assert.equal(await turn.count(),1);
     assert.match(await turn.getAttribute('aria-label'), /120/);
     assert.equal(await turn.getAttribute('title'), await turn.getAttribute('aria-label'));
-    assert.equal(await turn.evaluate(node => node.closest('.rsi-entry-actions')?.parentElement.dataset.entryId), 'assistant-2');
+    assert.equal(await turn.evaluate(node => node.closest('.rsi-entry-actions')?.parentElement.dataset.entryId), 'assistant-two/a');
     assert.equal(await turn.locator('span').isVisible(), false);
     await page.setViewportSize({width:1440, height:900});
     await turn.locator('span').waitFor();
@@ -6098,18 +6098,19 @@ async function checkStreamingMarkdown(page) {
     const controlMutations = controls.takeRecords().length;
     controls.disconnect();
     if (divider() !== separator) throw Error("Streaming replaced the inherited history separator");
-    const {LiveTurnReconciler} = await import('/document/assets/models/model-live.js');
+    const {assistantEntryId, LiveTurnReconciler} = await import('/document/assets/models/model-live.js');
     const entries = store.getSnapshot().entries;
     for (const [effect, final] of [['kept',prefix], ['revised','Final replacement']]) {
       const live = new LiveTurnReconciler();
-      live.applyLiveSnapshot({effect_id:effect,turn_id:'turn',status:{state:'streaming'},content:{text:prefix,reasoning:''}},0);
+      const id = assistantEntryId('turn',effect);
+      live.applyLiveSnapshot({id, after_seq:1, effect_id:effect,turn_id:'turn',status:{state:'streaming'},content:{text:prefix,reasoning:''}},0);
       store.setState(state => ({...state, entries:[], liveEntries:live.visibleLiveMessages()}));
       const button = document.querySelector('.rsi-entry-assistant .rsi-md-codebar button');
       button.focus();
       store.setState(state => ({...state,liveEntries:[],entries:[
-        {id:'assistant-'+effect,role:'assistant',turnId:'turn',effectId:effect,text:final,factSeq:3},
+        {id,role:'assistant',turnId:'turn',effectId:effect,text:final,factSeq:3},
       ]}));
-      const row = document.querySelector('[data-entry-id="assistant-'+effect+'"]');
+      const row = document.querySelector('[data-entry-id="'+id+'"]');
       if (!row.querySelector('.rsi-entry-actions')) throw Error('Missing settled reply actions');
       if (final === prefix && document.activeElement !== button) throw Error('Settlement replaced the focused Copy button');
       if (final !== prefix && (button.isConnected || row.querySelector('.rsi-entry-body').textContent !== final))
