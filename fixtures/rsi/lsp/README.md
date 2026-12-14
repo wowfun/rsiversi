@@ -21,7 +21,13 @@ results and repeats a read rejected with LSP ContentModified (-32801). Other
 query errors still fail immediately; the product does not replay queries.
 
 `prepare.py` checks the exact native rust-analyzer version, creates an isolated
-Rust project, and appends explicit language and UI Host leaves. Browser and
+Rust project, and appends explicit language and UI Host leaves. The 1.97.0
+toolchain reports commit prefix `2d8144b` on Linux and `2d8144b7` on Windows,
+both dated 2026-07-07. The fixture writes UTF-8 source with LF on both systems,
+uses a private home and Cargo directory, and searches only the selected
+toolchain and system binaries. Windows includes the system root and points
+the child user profile at the private home. The Host uses its usual read-only
+sandbox for queries. Browser and
 desktop scenarios open Service extensions from an attached conversation,
 choose Code intelligence and query the pinned provider through the
 authenticated standard view. The result must open the actual UTF-16 location
