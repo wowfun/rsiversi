@@ -29,6 +29,8 @@ isolated temporary Service Host homes in Chromium.
   The browser test opens a new Session in a nested working directory. Its
   topbar launches that directory with the shared local application catalog
   before any reload. Settings checks document availability separately.
+  General also reopens while a theme save is pending. Its default permission
+  must reflect the Agent settings, including after a model-only edit.
   Verify a keyboard handoff with no path, uncertain outcomes, single
   dispatch, focus and retirement of the old button.
 

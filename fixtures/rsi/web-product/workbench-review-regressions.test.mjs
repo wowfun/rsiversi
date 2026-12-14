@@ -205,10 +205,17 @@ const scheduleGroup = {position:{session_id:"sess_a"}, archived:false, exhausted
   {rule:{id:"hold",prompt:"Paused review",active:false,consumed:false,due_ms:1885554000000,recurrence:{kind:"every",interval_ms:3600000}},executing:false},
   {rule:{id:"once",prompt:"Remind me once",active:false,consumed:true,recurrence:{kind:"once"}},executing:false},
 ]};
-let composerSettings = {scope_id:"c".repeat(32), revision:0,
-  value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}};
+const settings = {
+  "rsi.client": {scope_id:"c".repeat(32), revision:0,
+  value:{web:{submit_key:"enter", busy_submit:"queue"},appearance:{theme:"system",content_font_size:14,code_font_size:11,terminal_font_size:13,text_font_family:"",code_font_family:"",terminal_font_family:""}}},
+  "rsi.agent-presets": {scope_id:"a".repeat(32), revision:1, value:{default:"standard"}},
+  "rsi.agent": {scope_id:"f".repeat(32), revision:3, value:{
+    sandbox:"workspace-write",
+    default_model:{deployment:"deepseek-prod", model:"deepseek-reasoner"},
+    default_reasoning_effort:"high",
+  }},
+};
 let graduateCollision = true;
-let presetSettings = {scope_id:"a".repeat(32), revision:1, value:{default:"standard"}};
 let exportMode = "valid_33mib";
 
 const existingDeployment = {
@@ -564,7 +571,7 @@ const mockMux = {
       return { allowed: true };
     }
     if (path.includes("agent-presets/list/2")) {
-      const {scope_id, revision, value} = presetSettings;
+      const {scope_id, revision, value} = settings["rsi.agent-presets"];
       return {default:value.default, version:{scope_id, revision},presets:[
         {id:"standard",name:"Standard",description:null,source:"system",broken:null},
         {id:"notes",name:"Notebook",description:"For taking notes",source:"user",broken:null},
@@ -658,32 +665,16 @@ const mockMux = {
         provider_family: "deepseek",
       };
     }
-    if (path.includes("settings/read/1")) {
-      if (req.namespace === "rsi.agent-presets") return presetSettings;
-      return {
-        scope_id: "f".repeat(32),
-        revision: 3,
-        value: {
-          default_model: { deployment: "deepseek-prod", model: "deepseek-reasoner" },
-          default_reasoning_effort: "high",
-        },
-      };
-    }
+    if (path.includes("settings/read/1")) return settings[req.namespace];
     if (path.includes("settings/set_fields/2")) {
-      if (req.namespace === "rsi.agent-presets") {
-        if (req.expected.revision !== presetSettings.revision || req.expected.scope_id !== presetSettings.scope_id)
-          throw new MuxCallError("domain", "conflict", {code:"conflict"});
-        presetSettings = {...presetSettings, revision:presetSettings.revision + 1, value:req.fields};
-        return presetSettings;
-      }
-      if (req.namespace === "rsi.client") {
-        if (req.fields.theme && window.__E2E__.themeWrite) await window.__E2E__.themeWrite.promise;
-        const value = composerSettings.value;
-        const patch = req.parent ? {[req.parent]:{...value[req.parent],...req.fields}} : req.fields;
-        composerSettings = {...composerSettings, revision:composerSettings.revision + 1, value:{...value,...patch}};
-        return composerSettings;
-      }
-      return { scope_id: "f".repeat(32), revision: 4, value: req.fields };
+      if (req.fields.theme && window.__E2E__.themeWrite) await window.__E2E__.themeWrite.promise;
+      const {scope_id, revision, value} = settings[req.namespace];
+      if (req.expected.revision !== revision || req.expected.scope_id !== scope_id)
+        throw new MuxCallError("domain", "conflict", {code:"conflict"});
+      const patch = req.parent ? {[req.parent]:{...value[req.parent],...req.fields}} : req.fields;
+      const next = {scope_id, revision:revision+1, value:{...value,...patch}};
+      settings[req.namespace] = next;
+      return next;
     }
     if (path.includes("session/model-selection/1")) {
       return { body: {
@@ -839,7 +830,7 @@ const mockMux = {
       if (window.holdCatalog) window.publishCatalog = publish;
       else queueMicrotask(publish);
     }
-    if (path.includes("settings/observe/")) queueMicrotask(() => handlers.onItem(composerSettings));
+    if (path.includes("settings/observe/")) queueMicrotask(() => handlers.onItem(settings[req.namespace]));
     if (path.includes("workspace-plugins/observe")) queueMicrotask(() => handlers.onItem(workspaceInventory(req.workspace_id)));
     return () => streams.delete(key);
   },
@@ -3954,6 +3945,7 @@ async function checkSettingsSections(page, name) {
   await opener.click();
   assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
   assert(await dialog.locator('#rsi-theme-'+theme).isChecked());
+  assert.equal(await dialog.locator('#rsi-setting-display-default_permission').inputValue(), 'workspace-write');
   if (process.env.RSI_WEB_REPORT) await dialog.screenshot({
     path:join(process.env.RSI_WEB_REPORT,'theme-pending-'+await page.locator('html').getAttribute('lang')+'.png'),
   });
