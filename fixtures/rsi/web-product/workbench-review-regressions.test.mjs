@@ -5777,6 +5777,22 @@ async function checkTrajectoryWindow(page) {
   assert.equal(await record.getAttribute('aria-expanded'),'true');
   assert(await tool.evaluate(el => el.open));
   await tool.getByText('Group A tool result',{exact:true}).waitFor();
+  const live = page.locator('[data-entry-id=tail-test]');
+  const update = text => page.evaluate(text => {
+    const store = window.__E2E__.controller.store;
+    store.setState(s => ({...s,liveEntries:text ? [
+      {id:'tail-test',role:'assistant',streaming:true,text},
+    ] : []}));
+  }, text);
+  await update('Group A draft');
+  assert.equal(await records.count(),131);
+  await update('Group A final');
+  assert.match(await live.textContent(),/Group A final/);
+  await update('Group B hidden');
+  assert.equal(await live.count(),0);
+  assert.equal(await records.count(),130);
+  assert(await tool.evaluate(el => el.open));
+  await update('');
   await filter.fill('');
   assert(await records.count() < 100);
   await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,entries:[],viewMode:'chat'})));

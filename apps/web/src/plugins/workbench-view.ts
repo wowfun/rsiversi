@@ -571,7 +571,7 @@ export function mountWorkbenchApp(
   const syncActiveTurnFromScroll = () => {
     if (!turnOutline.nav.offsetWidth) return;
     const row = durableRows.itemAtViewportOffset(24);
-    if (row) turnOutline.setActiveTurn(row.kind === "turn-tail" ? row.tail.turnNumber : row.turnNumber);
+    if (row && "kind" in row) turnOutline.setActiveTurn(row.kind === "turn-tail" ? row.tail.turnNumber : row.turnNumber);
   };
   const scheduleActiveTurn = () => {
     if (turnOutline.nav.hidden || turnScrollRaf !== null) return;
@@ -2256,6 +2256,7 @@ export function mountWorkbenchApp(
     };
   };
 
+  type TranscriptItem = FoldedChatItem | ConversationEntry;
   const makeTranscriptRows = (history: "current" | "inherited") => {
     const ownHistory = history === "current";
     const root = doc.createElement("div");
@@ -2270,7 +2271,7 @@ export function mountWorkbenchApp(
     let liveSource: ConversationEntry[] | undefined;
     let replies: Extract<FoldedChatItem, {kind:"entry"}>[] = [];
     let previousFoldRev = -1;
-    let historyItems: readonly FoldedChatItem[] = [];
+    let historyItems: readonly TranscriptItem[] = [];
     let activeLocale = localeStore.getSnapshot();
     let activeQuery: RegExp | undefined;
     let lastRunning = false;
@@ -2359,15 +2360,11 @@ export function mountWorkbenchApp(
     const projectItems = (
       entries: ConversationEntry[],
       mode: "chat" | "trajectory",
-    ): readonly FoldedChatItem[] => {
+    ): readonly TranscriptItem[] => {
       if (mode === "trajectory") {
         lastTurns = [];
-        const items: FoldedChatItem[] = [];
-        for (const entry of entries) {
-          if (activeQuery && !matchesTrajectory(entry, activeQuery)) continue;
-          items.push({kind:"entry", key:entry.id, turnNumber:0, entry, showReasoning:true});
-        }
-        return items;
+        const query = activeQuery;
+        return query ? entries.filter(entry => matchesTrajectory(entry, query)) : entries;
       }
       lastTurns = assembleConversationTurns(entries);
       const detailed = ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
@@ -2433,21 +2430,20 @@ export function mountWorkbenchApp(
     };
 
     const coarsePointer = window.matchMedia("(pointer: coarse)");
-    const virtualList = createVirtualList<FoldedChatItem, "chat" | "trajectory">({
+    const virtualList = createVirtualList<TranscriptItem, "chat" | "trajectory">({
       doc,
       scrollPort: transcript,
       host: root,
-      getKey: item => item.key,
+      getKey: item => "kind" in item ? item.key : item.id,
       estimateHeight: (item, mode) => {
+        if (mode === "trajectory" || !("kind" in item)) return 37;
         if (item.kind === "action-card") return 150;
         if (item.kind === "turn-tail") return item.tail.files ? 100 : 32;
         if (item.kind === "tool-fold") return 34;
         if (item.kind === "turn-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
-        return mode === "trajectory"
-          ? 37
-          : item.entry.role === "user"
-            ? 84
-            : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);
+        return item.entry.role === "user"
+          ? 84
+          : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);
       },
       getGap: mode => (mode === "trajectory" ? 0 : coarsePointer.matches ? 8 : 16),
       overscanPx: mode => (mode === "trajectory" ? 220 : 600),
@@ -2467,22 +2463,29 @@ export function mountWorkbenchApp(
           }
         }
       },
-      renderItem: (item, existingEl, mode) => {
-        if (item.kind === "action-card") return actionCards.render(item.card, existingEl);
-        if (item.kind === "turn-tail") {
-          const row = existingEl ?? doc.createElement("div");
-          if (!existingEl) {
-            const actions = doc.createElement("div");
-            actions.className = "rsi-entry-actions";
-            row.append(actions);
+      renderItem: (source, existingEl, mode) => {
+        const projected = "kind" in source;
+        if (projected) {
+          if (source.kind === "action-card") return actionCards.render(source.card, existingEl);
+          if (source.kind === "turn-tail") {
+            const row = existingEl ?? doc.createElement("div");
+            if (!existingEl) {
+              const actions = doc.createElement("div");
+              actions.className = "rsi-entry-actions";
+              row.append(actions);
+            }
+            renderTurnTail(row.lastElementChild as HTMLElement, source.tail);
+            return row;
           }
-          renderTurnTail(row.lastElementChild as HTMLElement, item.tail);
-          return row;
+          if (source.kind === "turn-fold" || source.kind === "tool-fold") {
+            return renderTurnFoldEl(source, existingEl);
+          }
         }
-        if (item.kind === "turn-fold" || item.kind === "tool-fold") {
-          return renderTurnFoldEl(item, existingEl);
-        }
-        const entry = item.entry;
+        const entry = projected ? source.entry : source;
+        const item = projected ? source : undefined;
+        const turnNumber = item?.turnNumber ?? 0;
+        const showReasoning = item?.showReasoning ?? true;
+        const displayText = item?.displayText;
         const existing = reconciledEntries.get(entry.id);
         const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry};
         const el = row.el;
@@ -2495,7 +2498,7 @@ export function mountWorkbenchApp(
           const rowModeChanged = existing.renderedMode !== mode;
           const displayView = controller.preferences.displayStore.getSnapshot().transcript_view;
           const reasoningChanged = Boolean(entry.reasoning) && (
-            existing.showReasoning !== item.showReasoning
+            existing.showReasoning !== showReasoning
             || (mode === "chat" && existing.reasoningDisplayView !== displayView)
           );
           const needsHydrate = mode === "chat" && !existing.hydrated;
@@ -2503,15 +2506,15 @@ export function mountWorkbenchApp(
             mode === "chat" &&
             existing.hydrated &&
             existing.entry === entry &&
-            existing.displayText === item.displayText &&
+            existing.displayText === displayText &&
             !rowLocaleChanged &&
             !rowModeChanged &&
             reasoningChanged
           ) {
-            syncReasoningInPlace(existing, item.showReasoning, displayView, item.turnNumber);
+            syncReasoningInPlace(existing, showReasoning, displayView, turnNumber);
           } else if (
             existing.entry !== entry ||
-            existing.displayText !== item.displayText ||
+            existing.displayText !== displayText ||
             reasoningChanged ||
             rowLocaleChanged ||
             needsHydrate ||
@@ -2522,9 +2525,9 @@ export function mountWorkbenchApp(
               entry,
               mode,
               rowLocaleChanged,
-              item.showReasoning,
-              item.turnNumber,
-              item.displayText,
+              showReasoning,
+              turnNumber,
+              displayText,
             );
           } else if (
             rowModeChanged &&
@@ -2535,10 +2538,10 @@ export function mountWorkbenchApp(
           }
           existing.renderedMode = mode;
         } else {
-          buildOrUpdateArticle(row, entry, mode, false, item.showReasoning, item.turnNumber, item.displayText);
+          buildOrUpdateArticle(row, entry, mode, false, showReasoning, turnNumber, displayText);
           reconciledEntries.set(entry.id, row);
         }
-        const outcome = item.outcome && entry.turnId && ownHistory
+        const outcome = item?.outcome && entry.turnId && ownHistory
           ? turnOutcome(controller.turnResult(entry.turnId)) : undefined;
         if (outcome) {
           const status = row.outcome ??= doc.createElement("div");
@@ -2548,16 +2551,16 @@ export function mountWorkbenchApp(
             status.textContent = outcome;
           }
           if (!status.parentNode) {
-            if (item.outcome === "after") el.append(status);
+            if (item?.outcome === "after") el.append(status);
             else el.prepend(status);
           }
         } else if (row.outcome) {
           row.outcome.remove();
           row.outcome = undefined;
         }
-        if (row.actions) renderTurnTail(row.actions, item.tail);
+        if (row.actions) renderTurnTail(row.actions, item?.tail);
         if (entry.role === "tool") {
-          el.classList.toggle("rsi-subcall", item.nested === true);
+          el.classList.toggle("rsi-subcall", item?.nested === true);
           row.tool?.setMounted(true);
         }
         return el;

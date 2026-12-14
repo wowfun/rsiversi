@@ -135,7 +135,10 @@ and enforce the complete client composition contract:
     with `contain: layout style paint` on `.rsi-session-flat-row`, `68 px`
     (`2 × 34 px`) flat-list overscan, and a bounded `<= 96` pool in
     `workspace-browser.ts`).
-    Collapsed Trajectory rows render lightweight summary toggles (preserving
+    Trajectory passes durable messages directly to the virtual list, keeping
+    the original array when unfiltered and only references to matching
+    entries when filtered. Chat folds and the mutable live tail stay
+    separate. Collapsed Trajectory rows render lightweight summary toggles (preserving
     unmasked user prefixes and rendered Markdown previews) and hydrate full
     message bodies and action bars lazily when expanded or switched to Chat. It
     keeps per-mode measured height maps updated in batched `ResizeObserver`
