@@ -119,7 +119,9 @@ Touch layouts give message actions a 44px target and reduce adjacent
 spacing. The virtual list uses the same gap as the displayed rows.
 
 While an assistant reply streams in Chat, completed Markdown blocks retain their
-DOM nodes and keyboard focus. A replacement snapshot may revise earlier text.
+DOM nodes and keyboard focus through settlement. The final text updates the
+same body, with message actions added after it. A replacement snapshot or
+settlement may revise earlier text.
 Reasoning updates with the same visible text leave the message body untouched.
 Fenced code groups its language label and copy button in a header above the
 snippet. Once the opening line ends, the source and Copy control stay mounted
@@ -399,7 +401,9 @@ When an unfiltered transcript exceeds 160 rows, Chat and Trajectory virtualize
 the list with dynamic per-mode measured heights and exact flex-gap spacer math
 so only the visible viewport window plus overscan mounts at a time. Opening a
 conversation or switching views near the bottom synchronously mounts the tail
-window at the scroll bottom; switching views or prepending earlier history in
+window at the scroll bottom. A reader within 25 CSS pixels of the end follows
+incoming text through large updates. Moving farther up releases that position
+until the reader returns. Switching views or prepending earlier history in
 the middle preserves the top visible anchor row and pixel offset. A keyed
 jump aligns its row to the viewport start when there is enough content below
 it. Changes to estimated heights above the anchor move the render window and
@@ -409,6 +413,8 @@ in-flight history page request without mutating selection or UI state until the
 click commits. Rows holding
 keyboard focus, an active pointer drag, or a non-collapsed text selection remain
 pinned while scrolling, and Up/Down arrows step across adjacent virtualized rows.
+After a language change, scrolling keeps already translated controls mounted
+while their rows remain in view.
 Turn and subcall disclosure elements live with their mounted rows. After
 an unmount the transcript retains the user's choice without retaining
 those controls.
@@ -518,7 +524,10 @@ The conversation opens at its latest fact page. Load earlier messages reads
 the preceding page and preserves the reader's position, selected session
 and live turn. Only sessions with inherited history mount a separate list
 and separator for it. Streaming a reply leaves the history controls and
-any inherited history separator in place. An older tool intent can name a result on the following page.
+any inherited history separator in place. Active replies follow the current
+history in its virtual list. Text changes in Chat update the mounted reply
+without rebuilding the history projection. An older tool intent can name a
+result on the following page.
 Matching a conversation to the workspace selector uses its registered
 identity or its original directory on the same execution target. A working
 directory change affects the displayed path. Equal path strings on different

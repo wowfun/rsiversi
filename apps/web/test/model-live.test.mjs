@@ -205,7 +205,7 @@ test("settled and live transcripts project mixed blocks in index order", () => {
   const reconciler = new LiveTurnReconciler();
   reconciler.applyLiveSnapshot(new ModelLiveDecoder().push(page), 0);
   assert.deepEqual(reconciler.visibleLiveMessages(), [
-    { id: "live-e", role: "assistant", streaming: true, effectId: "e", turnId: "t", ...expected },
+    { id: "assistant-e", role: "assistant", streaming: true, effectId: "e", turnId: "t", ...expected },
   ]);
 });
 
@@ -243,7 +243,7 @@ test("ModelLiveDecoder reassembles multi-page part splits, incremental event off
   reconciler.applyLiveSnapshot(snap1, 0);
   assert.deepEqual(reconciler.visibleLiveMessages(), [
     {
-      id: `live-${effect_id}`,
+      id: `assistant-${effect_id}`,
       role: "assistant",
       streaming: true,
       effectId: effect_id,

@@ -189,6 +189,17 @@ test("VirtualList keeps <=160 items unvirtualized and virtualizes >160 items wit
   assert.equal(vlist.getTotalHeight(), expectedTotal);
   assert.equal(scrollPort.scrollHeight, expectedTotal, "rendered spacer + mounted rows + flex gaps must match exact total height");
 
+  const end = scrollPort.scrollHeight - scrollPort.clientHeight;
+  scrollPort.scrollTop = end - 26;
+  scrollPort.dispatch("scroll");
+  assert.equal(vlist.isPinnedToEnd(), false, "leave the reader at an earlier line");
+  scrollPort.scrollTop = end - 25;
+  scrollPort.dispatch("scroll");
+  assert.equal(vlist.isPinnedToEnd(), true, "returning to the end resumes following");
+  vlist.measureKey("row-479", 2100);
+  assert.equal(scrollPort.scrollTop, scrollPort.scrollHeight);
+  vlist.measureKey("row-479", 100);
+
   // Spacer helper boundary check: empty range => 0, single item => h, k items => sum(h) + (k - 1) * gap.
   const h = new Float64Array([50, 70, 90]);
   const off = new Float64Array([0, 66, 152, 242]);

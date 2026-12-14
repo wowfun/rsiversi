@@ -491,7 +491,7 @@ export class LiveTurnReconciler {
     }
     if (status.state === "committed" && snapshot.eventCount === 0) return false;
     const message: LiveMessage = {
-      id: `live-${effect_id}`,
+      id: `assistant-${effect_id}`,
       role: "assistant",
       streaming: true,
       effectId: effect_id,

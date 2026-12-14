@@ -4820,7 +4820,7 @@ async function checkWorkDetails(page, locale) {
   const panel = page.locator('[data-action=toggle-session-panel]');
   const previous = await page.evaluate(() => {
     const {store, preferences} = window.__E2E__.controller;
-    const {entries, viewMode, activeSessionRunning} = store.getSnapshot();
+    const {entries, liveEntries, viewMode, activeSessionRunning} = store.getSnapshot();
     const display = preferences.displayStore.getSnapshot();
     preferences.setDisplay('transcript_view', 'detailed');
     store.setState(s => ({...s, viewMode:'chat', activeSessionRunning:true, entries:[
@@ -4829,7 +4829,7 @@ async function checkWorkDetails(page, locale) {
       {role:'tool',id:'notes',text:'Contents',toolName:'read'},
       {role:'assistant',id:'answer',text:'Ready.'},
     ].map(entry => ({...entry,turnId:'inspect'}))}));
-    return {entries, viewMode, activeSessionRunning, display};
+    return {entries, liveEntries, viewMode, activeSessionRunning, display};
   });
   const initiallyOpen = await panel.getAttribute('aria-expanded') === 'true';
   const button = mode => page.locator('[data-fold-mode="'+mode+'"]');
@@ -4918,6 +4918,7 @@ async function checkWorkDetails(page, locale) {
     await page.locator('[data-entry-id=explain]').waitFor();
 
     await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,
+      liveEntries:[{role:'assistant',id:'assistant-current',effectId:'current',turnId:'now',streaming:true,text:'Start'}],
       entries:Array.from({length:200}, (_,i) => [
         {role:'user',id:'ask-'+i,turnId:'work-'+i,text:'Prompt '+i},
         {role:'assistant',id:'reply-'+i,turnId:'work-'+i,text:'Reply '+i,reasoning:'Inspect '+i},
@@ -4929,8 +4930,42 @@ async function checkWorkDetails(page, locale) {
     await transcript.evaluate(el => el.scrollTop = 0);
     await top.press('Enter');
     const original = await top.elementHandle();
+    const reply = page.locator('[data-entry-id=assistant-current]');
+    await reply.waitFor({state:'detached'});
+    const update = text => page.evaluate(value => window.__E2E__.controller.store.setState(s => ({
+      ...s,liveEntries:[{...s.liveEntries[0],text:value}],
+    })), text);
+    await update('Updated offscreen');
+    assert(await top.isVisible());
     await transcript.evaluate(el => { el.focus(); el.scrollTop = el.scrollHeight; });
     await bottom.waitFor();
+    await reply.getByText('Updated offscreen').waitFor();
+    const retained = await transcript.evaluate(async el => {
+      const {setLocale,localeStore} = await import('/document/assets/kernel/i18n.js');
+      const original = localeStore.getSnapshot();
+      const settle = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+      setLocale(original === 'en' ? 'zh-CN' : 'en');
+      try {
+        await settle();
+        const copy = el.querySelector('[data-entry-id=reply-198] .rsi-entry-actions button');
+        copy.focus({preventScroll:true});
+        el.scrollTop -= 490;
+        await settle();
+        return document.activeElement === copy;
+      } finally {
+        setLocale(original);
+        el.focus();
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    assert(retained, 'scrolling replaced a translated control in a mounted reply');
+    const atEnd = () => page.waitForFunction(() => {
+      const el = document.querySelector('.rsi-transcript');
+      return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
+    });
+    await atEnd();
+    await update('Updated offscreen\n\n' + 'Another paragraph\n\n'.repeat(48));
+    await atEnd();
     await top.waitFor({state:'detached'});
     await transcript.evaluate(el => el.scrollTop = 0);
     await top.waitFor();
@@ -5375,7 +5410,24 @@ async function checkStreamingMarkdown(page) {
     const controlMutations = controls.takeRecords().length;
     controls.disconnect();
     if (divider() !== separator) throw Error("Streaming replaced the inherited history separator");
-    store.setState(state => ({...state, liveEntries:[], inheritedEntries:[]}));
+    const {LiveTurnReconciler} = await import('/document/assets/models/model-live.js');
+    const entries = store.getSnapshot().entries;
+    for (const [effect, final] of [['kept',prefix], ['revised','Final replacement']]) {
+      const live = new LiveTurnReconciler();
+      live.applyLiveSnapshot({effect_id:effect,turn_id:'turn',status:{state:'streaming'},blocks:[{kind:'text',text:prefix}]},0);
+      store.setState(state => ({...state, entries:[], liveEntries:live.visibleLiveMessages()}));
+      const button = document.querySelector('.rsi-entry-assistant .rsi-md-codebar button');
+      button.focus();
+      store.setState(state => ({...state,liveEntries:[],entries:[
+        {id:'assistant-'+effect,role:'assistant',turnId:'turn',effectId:effect,text:final,factSeq:3},
+      ]}));
+      const row = document.querySelector('[data-entry-id="assistant-'+effect+'"]');
+      if (!row.querySelector('.rsi-entry-actions')) throw Error('Missing settled reply actions');
+      if (final === prefix && document.activeElement !== button) throw Error('Settlement replaced the focused Copy button');
+      if (final !== prefix && (button.isConnected || row.querySelector('.rsi-entry-body').textContent !== final))
+        throw Error('Settlement kept obsolete text');
+    }
+    store.setState(state => ({...state, entries, liveEntries:[], inheritedEntries:[]}));
     if (divider() || document.querySelector('[data-entry-id="parent"]')) throw Error("Inherited rows outlived their session");
     return {replaced, focused, copied, sameAfterReasoning, mismatch, reset, fenceStable, tableResult, ended, invalid, endsAtQuote, controlMutations};
   });

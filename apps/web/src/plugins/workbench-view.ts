@@ -72,7 +72,7 @@ import { mountTerminalPane } from "../features/terminal/terminal-pane.ts";
 import { icon, type WorkbenchIcon } from "../primitives/icon.ts";
 import { bindInputModality } from "../primitives/input-modality.ts";
 import { bindInspectorDrag, createInspectorDivider, createSplitDivider } from "../primitives/inspector-divider.ts";
-import { createVirtualList, type VirtualListAnchor } from "../primitives/virtual-list.ts";
+import { createVirtualList, nearListEnd, type VirtualListAnchor } from "../primitives/virtual-list.ts";
 import { DesktopBridgeClient } from "../kernel/desktop-bridge.ts";
 import {
   BUILTIN_RIGHT_DOCK_TABS,
@@ -2072,6 +2072,15 @@ export function mountWorkbenchApp(
     return details;
   }
 
+  function createMessageBody(row: TranscriptRow) {
+    const body = doc.createElement("div");
+    body.className = "rsi-entry-body";
+    body.dataset.textInteractionSource = "true";
+    row.bodyEl = body;
+    row.el.append(body);
+    return body;
+  }
+
   const buildOrUpdateArticle = (
     row: TranscriptRow,
     entry: ConversationEntry,
@@ -2089,10 +2098,13 @@ export function mountWorkbenchApp(
     row.showReasoning = showReasoning;
     row.renderedMode = viewMode;
     row.renderedLocale = localeStore.getSnapshot();
-    const streaming = viewMode === "chat" && entry.role === "assistant" && entry.streaming && !entry.previewOnly;
-    if (row.stream && streaming && !localeChanged && prevTurnId === entry.turnId) {
-      row.stream(entry.text);
-      return;
+    const chatReply = viewMode === "chat" && entry.role === "assistant" && !entry.previewOnly;
+    const streaming = chatReply && entry.streaming;
+    let streamedBody: HTMLElement | undefined;
+    if (row.stream && chatReply && !localeChanged && prevTurnId === entry.turnId) {
+      row.stream(displayText ?? entry.text);
+      if (streaming) return;
+      streamedBody = row.bodyEl;
     }
     const article = row.el;
     article.className = `rsi-entry rsi-entry-${entry.role}`;
@@ -2111,12 +2123,8 @@ export function mountWorkbenchApp(
     if (streaming) {
       row.hydrated = true;
       row.detailsEl = undefined;
-      const body = doc.createElement("div");
-      body.className = "rsi-entry-body";
-      body.dataset.textInteractionSource = "true";
-      row.bodyEl = body;
-      article.replaceChildren(body);
-      row.stream = streamMarkdown(body, copyText);
+      article.replaceChildren();
+      row.stream = streamMarkdown(createMessageBody(row), copyText);
       row.stream(entry.text);
       return;
     }
@@ -2144,7 +2152,7 @@ export function mountWorkbenchApp(
     const focusedAction = article.contains(doc.activeElement)
       ? (doc.activeElement as HTMLElement).dataset.messageAction : undefined;
     const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
-    article.replaceChildren();
+    if (!streamedBody) article.replaceChildren();
 
     row.detailsEl = undefined;
     if (entry.imported === "question" && viewMode === "chat") {
@@ -2158,14 +2166,10 @@ export function mountWorkbenchApp(
       row.reasoningDisplayView = controller.preferences.displayStore.getSnapshot().transcript_view;
       details.open = viewMode === "chat" ? row.reasoningDisplayView === "verbose" : wasOpen;
       row.detailsEl = details;
-      article.append(details);
+      article.insertBefore(details, streamedBody ?? null);
     }
 
-    const body = doc.createElement("div");
-    body.className = "rsi-entry-body";
-    body.dataset.textInteractionSource = "true";
-    row.bodyEl = body;
-    article.appendChild(body);
+    const body = streamedBody ?? createMessageBody(row);
     if (entry.role === "user") {
       const { quotes, body: userText } = viewMode === "chat"
         ? splitLeadingBlockquotes(entry.text)
@@ -2212,7 +2216,7 @@ export function mountWorkbenchApp(
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
     } else if (entry.imported && entry.isError) {
       body.textContent = t(`history.${entry.imported}`);
-    } else {
+    } else if (!streamedBody) {
       renderSafeMarkdown(body, displayText ?? entry.text, copyText);
     }
 
@@ -2269,23 +2273,29 @@ export function mountWorkbenchApp(
     };
   };
 
-  const makeTranscriptRows = (rowOptions: { enableFolding?: boolean; ownHistory?: boolean } = {}) => {
-    const enableFolding = rowOptions.enableFolding === true;
+  function filterRow(el: HTMLElement, entry: ConversationEntry, query?: RegExp) {
+    const hidden = query !== undefined && !matchesTrajectory(entry, query);
+    if (el.hidden !== hidden) el.hidden = hidden;
+    return hidden ? 0 : 1;
+  }
+
+  const makeTranscriptRows = (history: "current" | "inherited") => {
+    const ownHistory = history === "current";
     const root = doc.createElement("div");
     root.className = "rsi-transcript-rows";
     const MAX_RETAINED_ROWS = 96;
+    const threshold = 160;
     const reconciledEntries = new Map<string, TranscriptRow>();
     const clearRows = () => {
       for (const row of reconciledEntries.values()) row.tool?.setMounted(false);
       reconciledEntries.clear();
     };
     let previous: ConversationEntry[] | undefined;
-    let previousQuery: RegExp | undefined;
+    let liveSource: ConversationEntry[] | undefined;
+    let replies: Extract<FoldedChatItem, {kind:"entry"}>[] = [];
     let previousFoldRev = -1;
     let visible = 0;
     let activeLocale = localeStore.getSnapshot();
-    let activeLocaleChanged = false;
-    let activeModeChanged = false;
     let activeQuery: RegExp | undefined;
     let lastRunning = false;
     const tails = new WeakMap<HTMLElement, {tail: TurnTail; session: string | null; locale: LocaleCode}>();
@@ -2384,28 +2394,11 @@ export function mountWorkbenchApp(
           showReasoning: true,
         }));
       }
-      if (!enableFolding) {
-        lastTurns = [];
-        return entries
-          .filter(e => e.role !== "tool" && !(e.role === "assistant" && !e.text.trim() && !e.streaming))
-          .map(entry => ({
-            kind: "entry",
-            key: entry.id,
-            turnNumber: 0,
-            entry,
-            showReasoning: false,
-          }));
-      }
       lastTurns = assembleConversationTurns(entries);
-      const detailed = rowOptions.ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
+      const detailed = ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
       return projectFoldedChatItems(lastTurns, currentFoldingPolicy(), manualDisclosures, lastRunning,
         detailed ? turn => controller.turnUsage(turn) : undefined,
-        rowOptions.ownHistory ? turn => controller.canOfferAction(turn) : undefined);
-    };
-
-    const filterRow = (el: HTMLElement, entry: ConversationEntry, query?: RegExp) => {
-      el.hidden = query !== undefined && !matchesTrajectory(entry, query);
-      return el.hidden ? 0 : 1;
+        ownHistory ? turn => controller.canOfferAction(turn) : undefined);
     };
 
     const renderTurnFoldEl = (
@@ -2414,7 +2407,7 @@ export function mountWorkbenchApp(
     ): HTMLElement => {
       const turn = item.kind === "turn-fold" ? item : undefined;
       const disclosureKey = turn?.turnKey ?? item.key;
-      const result = turn?.turnId && rowOptions.ownHistory ? controller.turnResult(turn.turnId) : undefined;
+      const result = turn?.turnId && ownHistory ? controller.turnResult(turn.turnId) : undefined;
       const outcome = turnOutcome(result);
       const summary = item.kind === "tool-fold"
         ? t(item.count === 1 ? "tool.oneSubcall" : "tool.subcalls", {count: item.count})
@@ -2482,7 +2475,7 @@ export function mountWorkbenchApp(
             : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);
       },
       getGap: mode => (mode === "trajectory" ? 0 : coarsePointer.matches ? 8 : 16),
-      threshold: 160,
+      threshold,
       overscanPx: mode => (mode === "trajectory" ? 220 : 600),
       getFocusTarget: el =>
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
@@ -2519,8 +2512,8 @@ export function mountWorkbenchApp(
         if (existing) {
           reconciledEntries.delete(entry.id);
           reconciledEntries.set(entry.id, existing);
-          const rowLocaleChanged = activeLocaleChanged || existing.renderedLocale !== activeLocale;
-          const rowModeChanged = activeModeChanged || existing.renderedMode !== mode;
+          const rowLocaleChanged = existing.renderedLocale !== activeLocale;
+          const rowModeChanged = existing.renderedMode !== mode;
           const displayView = controller.preferences.displayStore.getSnapshot().transcript_view;
           const reasoningChanged = Boolean(entry.reasoning) && (
             existing.showReasoning !== item.showReasoning
@@ -2555,7 +2548,6 @@ export function mountWorkbenchApp(
               item.turnNumber,
               item.displayText,
             );
-            existing.entry = entry;
           } else if (
             rowModeChanged &&
             mode === "trajectory" &&
@@ -2564,12 +2556,11 @@ export function mountWorkbenchApp(
             addRecordToggle(existing, entry);
           }
           existing.renderedMode = mode;
-          existing.renderedLocale = activeLocale;
         } else {
-          buildOrUpdateArticle(row, entry, mode, activeLocaleChanged, false, item.showReasoning, item.turnNumber, item.displayText);
+          buildOrUpdateArticle(row, entry, mode, false, false, item.showReasoning, item.turnNumber, item.displayText);
           reconciledEntries.set(entry.id, row);
         }
-        const outcome = item.outcome && entry.turnId && rowOptions.ownHistory
+        const outcome = item.outcome && entry.turnId && ownHistory
           ? turnOutcome(controller.turnResult(entry.turnId)) : undefined;
         if (outcome) {
           const status = row.outcome ??= doc.createElement("div");
@@ -2605,46 +2596,55 @@ export function mountWorkbenchApp(
         query?: RegExp,
         layoutOpts?: { anchorToEnd?: boolean; anchor?: VirtualListAnchor | null; resetMeasurements?: boolean },
       ) {
-        const filterChanged = previousQuery !== query;
+        const filterChanged = activeQuery !== query;
         const state = controller.store.getSnapshot();
-        const running = !!rowOptions.ownHistory && state.activeSessionRunning
+        const running = ownHistory && state.activeSessionRunning
           && entries.at(-1)?.turnId !== state.lastTerminalTurn;
-        const foldChanged = enableFolding && mode === "chat" && (previousFoldRev !== foldRevision || lastRunning !== running);
+        const foldChanged = mode === "chat" && (previousFoldRev !== foldRevision || lastRunning !== running);
         lastRunning = running;
-        previousQuery = query;
         if (layoutOpts?.resetMeasurements) {
           virtualList.clearMeasurements();
           clearRows();
         }
         activeLocale = localeStore.getSnapshot();
-        if (previous === entries && !modeChanged && !localeChanged && !foldChanged) {
-          if (filterChanged) {
-            activeLocaleChanged = false;
-            activeModeChanged = false;
-            activeQuery = query;
-            if (virtualList.isVirtualized() || (query === undefined && entries.length > 160)) {
-              const items = projectItems(entries, mode);
-              virtualList.update(items, mode, {
-                disableVirtualization: query !== undefined,
-                anchorToEnd: layoutOpts?.anchorToEnd,
-                anchor: layoutOpts?.anchor,
-              });
-              visible = query
-                ? items.reduce((acc, item) => acc + (item.kind === "entry" && matchesTrajectory(item.entry, query) ? 1 : 0), 0)
-                : items.length;
-            } else {
+        const live = ownHistory ? state.liveEntries : undefined;
+        const sameHistory = previous === entries && !modeChanged && !localeChanged && !foldChanged && !layoutOpts?.resetMeasurements;
+        if (sameHistory) {
+          if (live === liveSource) {
+            if (!filterChanged) return visible;
+            if (!virtualList.isVirtualized() && (query || entries.length + replies.length <= threshold)) {
               visible = 0;
-              for (const { el, entry } of reconciledEntries.values()) visible += filterRow(el, entry, query);
+              for (const {el, entry} of reconciledEntries.values()) {
+                if (el.parentNode) visible += filterRow(el, entry, query);
+              }
+              activeQuery = query;
+              return visible;
             }
+          } else if (mode === "chat" && live && live.length === replies.length && live.every((e, i) => e.id === replies[i]!.key)) {
+            // The list owns these tail items. Update even offscreen entries for their next mount.
+            liveSource = live;
+            for (let i = 0; i < replies.length; i++) {
+              const item = replies[i]!;
+              const entry = live[i]!;
+              if (entry === item.entry) continue;
+              item.entry = entry;
+              const row = reconciledEntries.get(entry.id);
+              if (row?.el.parentNode) buildOrUpdateArticle(row, entry, mode);
+            }
+            return visible;
           }
-          return visible;
+        }
+        if (live && (live !== liveSource || modeChanged)) {
+          liveSource = live;
+          replies = live.map(entry => ({
+            kind:"entry", key:entry.id, entry, turnNumber:0, showReasoning:mode === "trajectory",
+          }));
         }
         previous = entries;
         previousFoldRev = foldRevision;
-        activeLocaleChanged = localeChanged;
-        activeModeChanged = modeChanged;
         activeQuery = query;
-        const items = projectItems(entries, mode);
+        const historyItems = projectItems(entries, mode);
+        const items = replies.length ? historyItems.concat(replies) : historyItems;
         virtualList.update(items, mode, {
           disableVirtualization: query !== undefined,
           forceReRender: modeChanged || localeChanged || foldChanged,
@@ -2673,12 +2673,11 @@ export function mountWorkbenchApp(
       },
     };
   };
-  const durableRows = makeTranscriptRows({ enableFolding: true, ownHistory: true });
-  const liveRows = makeTranscriptRows({ enableFolding: false });
-  transcript.append(durableRows.root, liveRows.root);
+  const durableRows = makeTranscriptRows("current");
+  transcript.append(durableRows.root);
 
   function mountInheritedHistory() {
-    const rows = makeTranscriptRows({enableFolding:true});
+    const rows = makeTranscriptRows("inherited");
     const divider = doc.createElement("div");
     divider.className = "rsi-inherited-divider";
     divider.setAttribute("role", "separator");
@@ -2717,14 +2716,11 @@ export function mountWorkbenchApp(
     }
     const modeChanged = previousTranscriptMode !== state.viewMode;
     const localeChanged = previousTranscriptLocale !== locale;
-    const nearBottom =
-      !prepended &&
-      (durableRows.isVirtualized()
-        ? (foldOnly
-            ? durableRows.isPinnedToEnd()
-            : durableRows.isPinnedToEnd() || transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 160)
-        : transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight <= 160);
-    const anchorToEnd = !prepended && !trajectoryQuery && (pendingSessionOpenAnchor || nearBottom);
+    const anchorToEnd = !prepended && !trajectoryQuery && (
+      pendingSessionOpenAnchor || (durableRows.isVirtualized()
+        ? durableRows.isPinnedToEnd() || (!foldOnly && nearListEnd(transcript))
+        : nearListEnd(transcript))
+    );
     const virtualAnchor =
       !anchorToEnd && (prepended || (modeChanged && durableRows.isVirtualized()))
         ? durableRows.captureAnchor()
@@ -2774,17 +2770,7 @@ export function mountWorkbenchApp(
       trajectoryQuery,
       { anchorToEnd, anchor: virtualAnchor, resetMeasurements: sessionChanged },
     );
-    const live = foldOnly
-      ? state.liveEntries.length
-      : liveRows.render(
-          state.liveEntries,
-          state.viewMode,
-          modeChanged,
-          localeChanged,
-          trajectoryQuery,
-          { resetMeasurements: sessionChanged },
-        );
-    const matches = inherited + durable + live;
+    const matches = inherited + durable;
     if (matches > 0) pendingSessionOpenAnchor = false;
     const status = trajectoryQuery && !matches ? t("trajectory.noMatches") : "";
     if (filterStatus.textContent !== status) filterStatus.textContent = status;
@@ -3941,7 +3927,6 @@ export function mountWorkbenchApp(
       clocks.dispose();
       inheritedHistory?.rows.dispose();
       durableRows.dispose();
-      liveRows.dispose();
       historySearch?.dispose();
       workspaceBrowser.dispose();
       readingWidth.dispose();

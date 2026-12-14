@@ -46,6 +46,10 @@ const DEFAULT_THRESHOLD = 160;
 const DEFAULT_OVERSCAN_PX = 600;
 const FALLBACK_VIEWPORT_HEIGHT = 900;
 
+export function nearListEnd(port: HTMLElement): boolean {
+  return port.scrollHeight - port.scrollTop - port.clientHeight <= 25;
+}
+
 export function spacerHeightForRange(
   offsets: Float64Array,
   heights: Float64Array,
@@ -220,11 +224,7 @@ export function createVirtualList<T, M extends string = string>(
   const applyMeasuredBatch = (changes: ReadonlyArray<readonly [string, number]>) => {
     if (disposed || changes.length === 0) return;
     const modeHeights = ensureModeHeights(mode);
-    const hasScrollMetrics = scrollPort.scrollHeight > 0 || scrollPort.clientHeight > 0;
-    const nearBottom =
-      pinnedToEnd ||
-      (hasScrollMetrics &&
-        scrollPort.scrollHeight - scrollPort.scrollTop - scrollPort.clientHeight <= 160);
+    const nearBottom = pinnedToEnd || nearListEnd(scrollPort);
     const hostTop = nearBottom ? 0 : getHostTopOffset();
     const relScrollTop = nearBottom ? 0 : Math.max(0, scrollPort.scrollTop - hostTop);
     const firstVisible = nearBottom ? 0 : findIndexAtOffset(relScrollTop);
@@ -448,13 +448,8 @@ export function createVirtualList<T, M extends string = string>(
 
   const onScroll = () => {
     if (disposed) return;
-    if (
-      pinnedToEnd &&
-      scrollPort.scrollHeight - scrollPort.scrollTop - scrollPort.clientHeight > 160
-    ) {
-      pinnedToEnd = false;
-    }
     if (!virtualized) return;
+    pinnedToEnd = nearListEnd(scrollPort);
     reconcile(false);
   };
 
