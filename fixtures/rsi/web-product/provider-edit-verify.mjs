@@ -38,6 +38,13 @@ try {
     await page.locator('[data-settings-tab="models"]').click();
     await page.locator('[data-action="edit-provider-collaboration"]').click();
   }
+  const protocol = first.locator('#rsi-prov-protocol');
+  assert.equal(await protocol.inputValue(),'chat-completions');
+  assert.equal(await protocol.locator('option:checked').innerText(),'Chat Completions');
+  await protocol.selectOption('responses');
+  assert(await first.getByRole('combobox',{name:'Wire protocol · /responses',exact:true}).isVisible());
+  await protocol.selectOption('chat-completions');
+  assert(await first.getByRole('combobox',{name:'Wire protocol · /chat/completions',exact:true}).isVisible());
   const name = first.getByRole('textbox',{name:'Key name',exact:true});
   const secret = first.locator('#rsi-prov-secret');
   const clear = first.locator('[data-action="unset-credential"]');
@@ -115,6 +122,9 @@ try {
   assert.equal(await second.getByRole('textbox',{name:'模型标识 2',exact:true}).inputValue(),modelId);
   assert(await second.getByRole('button',{name:'移除模型 2',exact:true}).isVisible());
   assert.equal(await second.locator('.rsi-receipt-list > :first-child').innerText(),'已保存默认会话模型。');
+  const protocolZh = second.getByRole('combobox',{name:'传输协议 · /chat/completions',exact:true});
+  await protocolZh.evaluate(el => el.scrollIntoView({block:'center'}));
+  await second.screenshot({path:join(report,'provider-protocol-390.png')});
   await second.getByRole('textbox',{name:'模型标识 2',exact:true}).scrollIntoViewIfNeeded();
   await second.screenshot({path:join(report,'provider-model-editor-390.png')});
   assert(await second.locator('.rsi-settings-panel').evaluate(el => el.scrollWidth <= el.clientWidth));

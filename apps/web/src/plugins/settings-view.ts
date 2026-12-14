@@ -668,8 +668,8 @@ export function createSettingsDialogController(
         protoSelect.className = "rsi-select";
 
         for (const [val, label] of [
-          ["responses", "Stateless Responses (/responses)"],
-          ["chat-completions", "Chat Completions (/chat/completions)"],
+          ["responses", t("settings.models.responses")],
+          ["chat-completions", "Chat Completions"],
         ] as const) {
           const opt = doc.createElement("option");
           opt.value = val;
@@ -677,12 +677,18 @@ export function createSettingsDialogController(
           opt.selected = d.deepseekProtocol === val;
           protoSelect.appendChild(opt);
         }
+        const protocolField = makeField(doc, "rsi-prov-protocol", t("settings.models.protocol"), protoSelect);
+        const path = doc.createTextNode("");
+        protocolField.querySelector("label")!.append(" · ", path);
+        const updatePath = () => {
+          path.data = d.deepseekProtocol === "responses" ? "/responses" : "/chat/completions";
+        };
+        updatePath();
         protoSelect.addEventListener("change", () => {
-          d.deepseekProtocol = protoSelect.value as "chat-completions" | "responses";
+          d.deepseekProtocol = protoSelect.value as ProviderEditorDraft["deepseekProtocol"];
+          updatePath();
         });
-        secondGrid.appendChild(
-          makeField(doc, "rsi-prov-protocol", t("settings.models.protocol"), protoSelect),
-        );
+        secondGrid.appendChild(protocolField);
       } else if (d.provider === "openai-compatible") {
         const pathInput = doc.createElement("input");
         pathInput.type = "text";

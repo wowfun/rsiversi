@@ -1132,6 +1132,8 @@ The provider overview shows each deployment's endpoint and credential status.
 Model identifiers appear in the route selector and the deployment editor.
 Long identifiers fit within the settings panel at desktop and phone widths.
 Visible field labels also name the provider controls for assistive technology.
+The DeepSeek protocol picker shows the product names. The field label gives
+the selected request path, including on compact screens.
 Each model row identifies its numbered fields and removal action in the active
 language. Setup confirmations identify the completed action in that language.
 A provider form saves against the revision the operator opened. Refreshing
