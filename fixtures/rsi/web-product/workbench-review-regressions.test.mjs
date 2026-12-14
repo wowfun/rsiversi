@@ -994,6 +994,7 @@ window.__E2E__ = {
     await checkComposerSubmission(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
+    await checkTrajectoryWindow(page);
     await checkCodeBlockLayout(page);
     await checkReadingColumn(page);
     await checkTurnOutline(page, locale);
@@ -4964,7 +4965,16 @@ async function checkWorkDetails(page, locale) {
       return el.scrollHeight - el.scrollTop - el.clientHeight <= 1;
     });
     await atEnd();
-    await update('Updated offscreen\n\n' + 'Another paragraph\n\n'.repeat(48));
+    await transcript.evaluate(el => new Promise(done => {
+      el.addEventListener('scroll', () => done(), {once:true});
+      el.scrollTop -= 490;
+    }));
+    await transcript.evaluate(el => {
+      // Append before dispatch of the scroll event for the return to the bottom.
+      el.scrollTop = el.scrollHeight;
+      const text = 'Updated offscreen\n\n' + 'Another paragraph\n\n'.repeat(48);
+      window.__E2E__.controller.store.setState(s => ({...s,liveEntries:[{...s.liveEntries[0],text}]}));
+    });
     await atEnd();
     await top.waitFor({state:'detached'});
     await transcript.evaluate(el => el.scrollTop = 0);
@@ -5302,6 +5312,37 @@ https://operator:${password}@example.invalid  `;
   assert.equal(await copy.getAttribute('aria-label'), locale === 'en' ? 'Copied' : '已复制');
   assert(await copy.evaluate(el => el === document.activeElement && !!el.querySelector('[data-icon="check"]')));
   await page.locator('textarea[name="prompt"]').focus();
+}
+
+async function checkTrajectoryWindow(page) {
+  await page.evaluate(() => {
+    const entries = Array.from({length:300}, (_,i) => ({
+      id:'log-'+i, role:'assistant', text:(i < 130 ? 'Group A' : 'Group B')+' '+i,
+    }));
+    entries[1] = {id:'log-1', role:'tool', toolName:'read', text:'Group A tool result'};
+    const store = window.__E2E__.controller.store;
+    store.setState(s => ({...s,entries,liveEntries:[],viewMode:'trajectory'}));
+  });
+  const filter = page.locator('input[type=search][aria-controls=rsi-conversation-transcript]');
+  const records = page.locator('.rsi-transcript .rsi-entry');
+  await filter.fill('Group A');
+  assert.equal(await records.count(),130);
+  const record = page.locator('[data-entry-id=log-0] .rsi-record-toggle');
+  const tool = page.locator('[data-entry-id=log-1] .rsi-tool-result');
+  await record.click();
+  await tool.locator('summary').click();
+  const output = await tool.getByText('Group A tool result',{exact:true}).elementHandle();
+  await filter.fill('Group B');
+  assert(await records.count() < 100, 'a long filtered list keeps a virtual window');
+  assert.equal(await record.count(),0);
+  assert.equal(await output.evaluate(el => el.isConnected),false);
+  await filter.fill('Group A');
+  assert.equal(await record.getAttribute('aria-expanded'),'true');
+  assert(await tool.evaluate(el => el.open));
+  await tool.getByText('Group A tool result',{exact:true}).waitFor();
+  await filter.fill('');
+  assert(await records.count() < 100);
+  await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,entries:[],viewMode:'chat'})));
 }
 
 async function checkStreamingMarkdown(page) {

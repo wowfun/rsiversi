@@ -364,9 +364,11 @@ row, including steering messages delivered during the same turn. A claim
 replaces the optimistic row for its message ID. Runtime and plugin context
 are separate from human conversation input.
 Trajectory can filter the loaded records by message text, reasoning, tool name
-or textual tool output. Filtering is local to the open view. A new live record
-or an older page follows the active filter. Clearing it restores the rows and
-their disclosure state. Leaving Trajectory clears the query.
+or textual tool output. Filtering is local to the open view. The list receives
+only matches in their original order, including new live records and earlier
+pages. Filtering out an open tool releases its mounted output. Clearing the
+query restores the rows and their disclosure state. Leaving Trajectory clears
+the query.
 Trajectory presents message records in compact rows labelled by role. Activating
 a row reveals its full message and actions. Tool rows open their existing
 result disclosure. Expanded tool results use recorded output. Shell results
@@ -397,13 +399,14 @@ Left and Right switch views with wraparound. Home and End select the first
 and last views. Switching views keeps focus on the selected tab.
 Messages displayed the same way in both views retain their controls and
 the user's disclosure choices when the view changes.
-When an unfiltered transcript exceeds 160 rows, Chat and Trajectory virtualize
+When the displayed transcript exceeds 160 rows, Chat and Trajectory virtualize
 the list with dynamic per-mode measured heights and exact flex-gap spacer math
 so only the visible viewport window plus overscan mounts at a time. Opening a
 conversation or switching views near the bottom synchronously mounts the tail
 window at the scroll bottom. A reader within 25 CSS pixels of the end follows
 incoming text through large updates. Moving farther up releases that position
-until the reader returns. Switching views or prepending earlier history in
+until the reader returns. The current position before a text update decides
+whether to follow even if the scroll event has not arrived. Switching views or prepending earlier history in
 the middle preserves the top visible anchor row and pixel offset. A keyed
 jump aligns its row to the viewport start when there is enough content below
 it. Changes to estimated heights above the anchor move the render window and

@@ -6,7 +6,6 @@ export interface VirtualListAnchor {
 export interface VirtualListUpdateOptions {
   anchorToEnd?: boolean;
   anchor?: VirtualListAnchor | null;
-  disableVirtualization?: boolean;
   forceReRender?: boolean;
 }
 
@@ -96,7 +95,6 @@ export function createVirtualList<T, M extends string = string>(
   let offsets = new Float64Array(1);
   let totalHeight = 0;
   let virtualized = false;
-  let disableVirtualization = false;
   let windowStart = 0;
   let windowEnd = 0;
   let hasReconciledVirtualized = false;
@@ -547,7 +545,6 @@ export function createVirtualList<T, M extends string = string>(
       items = nextItems;
       mode = nextMode;
       gap = getGap(nextMode);
-      disableVirtualization = Boolean(opts.disableVirtualization);
       const frozen = Object.isFrozen(nextItems);
       let cached = frozen ? frozenKeyCache.get(nextItems) : undefined;
       if (!cached) {
@@ -564,8 +561,7 @@ export function createVirtualList<T, M extends string = string>(
       keys = cached.keys;
       keyToIndex = cached.keyToIndex;
 
-      const shouldVirtualize = !disableVirtualization && items.length > threshold;
-      virtualized = shouldVirtualize;
+      virtualized = items.length > threshold;
       if (heights.length !== items.length) {
         heights = new Float64Array(items.length);
         offsets = new Float64Array(items.length + 1);

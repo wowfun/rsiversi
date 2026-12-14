@@ -2000,6 +2000,7 @@ export function mountWorkbenchApp(
     activePanel?.showProfile?.();
   });
 
+  const expandedOnEviction = new WeakSet<ConversationEntry>();
   const addRecordToggle = (row: TranscriptRow, entry: ConversationEntry, toggle?: HTMLButtonElement) => {
     if (entry.role === "tool") return;
     const article = row.el;
@@ -2007,18 +2008,11 @@ export function mountWorkbenchApp(
       toggle = doc.createElement("button");
       toggle.className = "rsi-record-toggle";
       toggle.type = "button";
-      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-expanded", String(expandedOnEviction.delete(entry)));
       toggle.addEventListener("click", function () {
         const expand = this.getAttribute("aria-expanded") !== "true";
-        if (expand && !row.hydrated) {
-          buildOrUpdateArticle(row, row.entry, "trajectory", false, true);
-          const currentToggle = row.el.firstElementChild;
-          if (currentToggle instanceof HTMLButtonElement && currentToggle.className === "rsi-record-toggle") {
-            currentToggle.setAttribute("aria-expanded", "true");
-          }
-          return;
-        }
         this.setAttribute("aria-expanded", String(expand));
+        if (expand && !row.hydrated) buildOrUpdateArticle(row, row.entry, "trajectory");
       });
       toggle.append(doc.createElement("span"), doc.createElement("span"));
     }
@@ -2086,7 +2080,6 @@ export function mountWorkbenchApp(
     entry: ConversationEntry,
     viewMode: "chat" | "trajectory",
     localeChanged = false,
-    forceHydrate = false,
     showReasoning = false,
     turnNumber = 0,
     displayText?: string,
@@ -2131,9 +2124,8 @@ export function mountWorkbenchApp(
     row.stream = undefined;
     const record = article.firstElementChild;
     const toggle = record instanceof HTMLButtonElement && record.className === "rsi-record-toggle" ? record : undefined;
-    const toggleExpanded = toggle?.getAttribute("aria-expanded") === "true";
-
-    if (viewMode === "trajectory" && entry.role !== "tool" && !entry.streaming && !forceHydrate && !toggleExpanded) {
+    if (viewMode === "trajectory" && entry.role !== "tool" && !entry.streaming &&
+        !(toggle ? toggle.getAttribute("aria-expanded") === "true" : expandedOnEviction.has(entry))) {
       const toggleFocused = toggle !== undefined && toggle === doc.activeElement;
       row.hydrated = false;
       row.detailsEl = undefined;
@@ -2211,7 +2203,7 @@ export function mountWorkbenchApp(
     } else if (entry.role === "tool") {
       row.tool = createToolDisclosure(doc, entry,
         composition.handles["tool.call.toolview"], controller.recordedToolFor(entry));
-      row.tool.element.open = toolWasOpen;
+      row.tool.element.open = toolWasOpen || expandedOnEviction.delete(entry);
       body.append(row.tool.element);
       if (toolSummaryFocused) row.tool.element.querySelector("summary")?.focus({ preventScroll: true });
     } else if (entry.imported && entry.isError) {
@@ -2273,18 +2265,11 @@ export function mountWorkbenchApp(
     };
   };
 
-  function filterRow(el: HTMLElement, entry: ConversationEntry, query?: RegExp) {
-    const hidden = query !== undefined && !matchesTrajectory(entry, query);
-    if (el.hidden !== hidden) el.hidden = hidden;
-    return hidden ? 0 : 1;
-  }
-
   const makeTranscriptRows = (history: "current" | "inherited") => {
     const ownHistory = history === "current";
     const root = doc.createElement("div");
     root.className = "rsi-transcript-rows";
     const MAX_RETAINED_ROWS = 96;
-    const threshold = 160;
     const reconciledEntries = new Map<string, TranscriptRow>();
     const clearRows = () => {
       for (const row of reconciledEntries.values()) row.tool?.setMounted(false);
@@ -2294,7 +2279,7 @@ export function mountWorkbenchApp(
     let liveSource: ConversationEntry[] | undefined;
     let replies: Extract<FoldedChatItem, {kind:"entry"}>[] = [];
     let previousFoldRev = -1;
-    let visible = 0;
+    let historyItems: readonly FoldedChatItem[] = [];
     let activeLocale = localeStore.getSnapshot();
     let activeQuery: RegExp | undefined;
     let lastRunning = false;
@@ -2386,13 +2371,12 @@ export function mountWorkbenchApp(
     ): readonly FoldedChatItem[] => {
       if (mode === "trajectory") {
         lastTurns = [];
-        return entries.map(entry => ({
-          kind: "entry",
-          key: entry.id,
-          turnNumber: 0,
-          entry,
-          showReasoning: true,
-        }));
+        const items: FoldedChatItem[] = [];
+        for (const entry of entries) {
+          if (activeQuery && !matchesTrajectory(entry, activeQuery)) continue;
+          items.push({kind:"entry", key:entry.id, turnNumber:0, entry, showReasoning:true});
+        }
+        return items;
       }
       lastTurns = assembleConversationTurns(entries);
       const detailed = ownHistory && controller.preferences.displayStore.getSnapshot().performance_usage === "detailed";
@@ -2475,7 +2459,6 @@ export function mountWorkbenchApp(
             : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);
       },
       getGap: mode => (mode === "trajectory" ? 0 : coarsePointer.matches ? 8 : 16),
-      threshold,
       overscanPx: mode => (mode === "trajectory" ? 220 : 600),
       getFocusTarget: el =>
         el.querySelector<HTMLElement>(".rsi-record-toggle, .rsi-turn-fold-toggle, .rsi-tool-result > summary") ?? el,
@@ -2484,7 +2467,10 @@ export function mountWorkbenchApp(
         if (el.dataset.entryId) reconciledEntries.get(el.dataset.entryId)?.tool?.setMounted(false);
         if (reconciledEntries.size <= MAX_RETAINED_ROWS) return;
         for (const [k, r] of reconciledEntries) {
-          if (!r.el.isConnected) {
+          if (!r.el.parentNode) {
+            if (r.tool?.element.open || r.el.firstElementChild?.getAttribute("aria-expanded") === "true") {
+              expandedOnEviction.add(r.entry);
+            }
             reconciledEntries.delete(k);
             if (reconciledEntries.size <= MAX_RETAINED_ROWS) break;
           }
@@ -2510,8 +2496,10 @@ export function mountWorkbenchApp(
         const row: TranscriptRow = existing ?? {el:doc.createElement("article"), entry};
         const el = row.el;
         if (existing) {
-          reconciledEntries.delete(entry.id);
-          reconciledEntries.set(entry.id, existing);
+          if (!existingEl) {
+            reconciledEntries.delete(entry.id);
+            reconciledEntries.set(entry.id, existing);
+          }
           const rowLocaleChanged = existing.renderedLocale !== activeLocale;
           const rowModeChanged = existing.renderedMode !== mode;
           const displayView = controller.preferences.displayStore.getSnapshot().transcript_view;
@@ -2543,7 +2531,6 @@ export function mountWorkbenchApp(
               entry,
               mode,
               rowLocaleChanged,
-              needsHydrate,
               item.showReasoning,
               item.turnNumber,
               item.displayText,
@@ -2557,7 +2544,7 @@ export function mountWorkbenchApp(
           }
           existing.renderedMode = mode;
         } else {
-          buildOrUpdateArticle(row, entry, mode, false, false, item.showReasoning, item.turnNumber, item.displayText);
+          buildOrUpdateArticle(row, entry, mode, false, item.showReasoning, item.turnNumber, item.displayText);
           reconciledEntries.set(entry.id, row);
         }
         const outcome = item.outcome && entry.turnId && ownHistory
@@ -2582,7 +2569,6 @@ export function mountWorkbenchApp(
           el.classList.toggle("rsi-subcall", item.nested === true);
           row.tool?.setMounted(true);
         }
-        filterRow(el, entry, activeQuery);
         return el;
       },
     });
@@ -2608,58 +2594,43 @@ export function mountWorkbenchApp(
         }
         activeLocale = localeStore.getSnapshot();
         const live = ownHistory ? state.liveEntries : undefined;
-        const sameHistory = previous === entries && !modeChanged && !localeChanged && !foldChanged && !layoutOpts?.resetMeasurements;
-        if (sameHistory) {
-          if (live === liveSource) {
-            if (!filterChanged) return visible;
-            if (!virtualList.isVirtualized() && (query || entries.length + replies.length <= threshold)) {
-              visible = 0;
-              for (const {el, entry} of reconciledEntries.values()) {
-                if (el.parentNode) visible += filterRow(el, entry, query);
-              }
-              activeQuery = query;
-              return visible;
-            }
-          } else if (mode === "chat" && live && live.length === replies.length && live.every((e, i) => e.id === replies[i]!.key)) {
-            // The list owns these tail items. Update even offscreen entries for their next mount.
-            liveSource = live;
+        const historyChanged = previous !== entries || modeChanged || localeChanged || foldChanged
+          || filterChanged || layoutOpts?.resetMeasurements;
+        if (historyChanged) {
+          previous = entries;
+          previousFoldRev = foldRevision;
+          activeQuery = query;
+          historyItems = projectItems(entries, mode);
+        } else if (live === liveSource) {
+          return historyItems.length + replies.length;
+        }
+        if (live && (live !== liveSource || modeChanged || filterChanged)) {
+          liveSource = live;
+          const shown = query ? live.filter(entry => matchesTrajectory(entry, query)) : live;
+          if (!historyChanged && shown.length === replies.length && shown.every((entry, i) => entry.id === replies[i]!.key)) {
+            // Update the list's live tail, including offscreen records for their next mount.
             for (let i = 0; i < replies.length; i++) {
               const item = replies[i]!;
-              const entry = live[i]!;
+              const entry = shown[i]!;
               if (entry === item.entry) continue;
               item.entry = entry;
               const row = reconciledEntries.get(entry.id);
-              if (row?.el.parentNode) buildOrUpdateArticle(row, entry, mode);
+              if (row?.el.parentNode) buildOrUpdateArticle(row, entry, mode, false, item.showReasoning);
             }
-            return visible;
+            if (layoutOpts?.anchorToEnd && virtualList.isVirtualized()) transcript.scrollTop = transcript.scrollHeight;
+            return historyItems.length + replies.length;
           }
-        }
-        if (live && (live !== liveSource || modeChanged)) {
-          liveSource = live;
-          replies = live.map(entry => ({
+          replies = shown.map(entry => ({
             kind:"entry", key:entry.id, entry, turnNumber:0, showReasoning:mode === "trajectory",
           }));
         }
-        previous = entries;
-        previousFoldRev = foldRevision;
-        activeQuery = query;
-        const historyItems = projectItems(entries, mode);
         const items = replies.length ? historyItems.concat(replies) : historyItems;
         virtualList.update(items, mode, {
-          disableVirtualization: query !== undefined,
           forceReRender: modeChanged || localeChanged || foldChanged,
           anchorToEnd: layoutOpts?.anchorToEnd,
           anchor: layoutOpts?.anchor,
         });
-        if (!query) {
-          visible = items.length;
-        } else {
-          visible = 0;
-          for (const item of items) {
-            if (item.kind === "entry" && matchesTrajectory(item.entry, query)) visible++;
-          }
-        }
-        return visible;
+        return items.length;
       },
       getTurns: () => lastTurns,
       scrollToKey: virtualList.scrollToKey,
@@ -2717,9 +2688,8 @@ export function mountWorkbenchApp(
     const modeChanged = previousTranscriptMode !== state.viewMode;
     const localeChanged = previousTranscriptLocale !== locale;
     const anchorToEnd = !prepended && !trajectoryQuery && (
-      pendingSessionOpenAnchor || (durableRows.isVirtualized()
-        ? durableRows.isPinnedToEnd() || (!foldOnly && nearListEnd(transcript))
-        : nearListEnd(transcript))
+      pendingSessionOpenAnchor || (foldOnly && durableRows.isVirtualized()
+        ? durableRows.isPinnedToEnd() : nearListEnd(transcript))
     );
     const virtualAnchor =
       !anchorToEnd && (prepended || (modeChanged && durableRows.isVirtualized()))
