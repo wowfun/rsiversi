@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
+import { DESKTOP_BRIDGE_PROTOCOL, DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
 import {
   MAX_SANDBOX_MESSAGES_PER_SEC,
   MAX_SANDBOX_PORT_FRAME_BYTES,
@@ -180,7 +180,7 @@ test("DesktopBridgeClient enforces top-frame __RSI_DESKTOP_INVOKE__ closure and 
     assert.equal(topBridge.isDesktop, true);
     await topBridge.copyText("top-frame-secret-ok");
     assert.equal(invokedPayloads.length, 1);
-    assert.deepEqual(invokedPayloads[0].protocol, { name: "rsi.desktop.bridge", version: 10 });
+    assert.deepEqual(invokedPayloads[0].protocol, DESKTOP_BRIDGE_PROTOCOL);
     assert.equal(invokedPayloads[0].operation.kind, "clipboard");
 
     // Raw Tauri internals WITHOUT the injected top-frame closure must NOT claim Desktop authority!

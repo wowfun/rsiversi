@@ -1,5 +1,9 @@
 # RSI desktop product fixture
 
+Windows workbench checks exercise the application menu by keyboard, retain
+the selected composer text when Edit opens and dismiss the native popup.
+The system clipboard remains untouched by these checks.
+
 The isolated `--cold-workflow` scenario serves the
 [paired Desktop benchmark](../parity-bench/README.md). After seeding the
 active-workspace conversation and file, it closes the native window, stops

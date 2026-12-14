@@ -224,7 +224,7 @@ if args.workflows:
 workspace = args.report / 'workspace'
 workspace.mkdir()
 if args.sandbox_slice:
-    from native_bridge_v10 import prepare_sandbox
+    from native_bridge import prepare_sandbox
     prepare_sandbox(workspace, BRIDGE_PROTOCOL)
 if args.language:
     language_position = json.loads(
@@ -829,8 +829,8 @@ try:
         until(lambda: script("return document.querySelectorAll('iframe.rsi-sandbox-frame').length === 0"), 20)
         focus_connected = script("return Boolean(document.activeElement && document.activeElement.isConnected)")
         assert focus_connected is True
-        from native_bridge_v10 import verify_linux_v10
-        native_v10_result = verify_linux_v10(
+        from native_bridge import verify_linux_bridge
+        native_bridge_result = verify_linux_bridge(
             script, async_script, click, enter, chord, until, workspace, args.report, BRIDGE_PROTOCOL
         )
         sandbox_slice_result = {
@@ -840,7 +840,7 @@ try:
             'previewLazyMountedAndRefused': True,
             'tamperRevokedApprovalAndUnmounted': True,
             'focusConnectedAfterRevocation': focus_connected,
-            'nativeBridgeV10': native_v10_result,
+            'nativeBridge': native_bridge_result,
         }
         (args.report / 'sandbox-slice.json').write_text(json.dumps(sandbox_slice_result, indent=2))
 

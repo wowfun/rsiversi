@@ -1,3 +1,4 @@
+import { DESKTOP_BRIDGE_PROTOCOL } from "../src/kernel/desktop-bridge.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -20,7 +21,7 @@ function makeManifest(revision, modules, overrides = {}) {
     core_sha256: CORE_1,
     reload_required: false,
     trusted_inline_styles: false,
-    desktop_bridge: { name: "rsi.desktop.bridge", version: 10 },
+    desktop_bridge: DESKTOP_BRIDGE_PROTOCOL,
     modules,
     ...overrides,
   };

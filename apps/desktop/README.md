@@ -88,7 +88,14 @@ Window-manager close, Host listener loss, and the document’s Close action sett
 active workbench requests, then acknowledge native close. A failed document can acknowledge once cleanup settles; an unresponsive
 document reports a timeout and drains native work before exit.
 Clipboard text authority is write-only, with a 16 MiB UTF-8 bound matching the native bridge request limit.
-`rsi.desktop.bridge` v10 adds four top-frame-only native operations under the same CSPRNG token and `admits_root` gate: `pick_directory` (one active native OS folder chooser owned by `"main"`, cancelled cleanly on shutdown), `read_clipboard_image` (executed on a blocking worker thread so Linux GTK never deadlocks on main-thread clipboard reads, encoding bounded RGBA to `image/png`), and `start_window_drag` / `toggle_maximize` (paired with `[data-rsi-drag-region]` interactive-control avoidance on custom titlebars without granting separate Tauri window plugin permissions).
+The [Desktop bridge](../../crates/rsi/desktop-bridge/README.md) confines
+native operations to the admitted top frame. The folder picker, window commands
+and Edit menu target the window hosting that same WebView. Windows retains
+system window controls. Its workbench menu places native editing commands at the requested
+anchor on the main thread. The document receives no clipboard content or
+menu selection from this operation. Quit uses the same draft-draining
+request as closing the window. The window plugin remains unavailable to
+the document.
 Native OS file drag-and-drop events (`tauri::WindowEvent::DragDrop` on `"main"`) are verified against `admits_root` and forwarded only to the top-level document as bounded `rsi-native-file-drop` `CustomEvent` metadata (`<= 64` entries, `{ phase, position, entries }`) without reading file bytes or exposing child `iframe`s.
 
 The native build embeds `icons/icon.ico`; `icons/icon.png` contains the same

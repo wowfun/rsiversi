@@ -857,7 +857,12 @@ const removeInitialScratchpad = slots.forGeneration("ext.notes@1", "ext.notes").
 });
 
 const bridge = {
-  isDesktop: false,
+  isDesktop: window.__WindowsMenuTest === true,
+  async invoke(operation) {
+    const field = document.activeElement;
+    window.__WindowsMenuTest = {operation, editor:field.name, selection:[field.selectionStart, field.selectionEnd]};
+    return {};
+  },
   bindLifecycle: () => () => {},
   onBeforeClose: () => () => {},
   copyText: async value => { window.__E2E__.copied = value; },
@@ -957,11 +962,13 @@ window.__E2E__ = {
     const context = await browser.newContext({ locale, userAgent: webWinUa, viewport: { width: 390, height: 844 } });
     await checkSidebarBrowser(browser,serverOrigin,locale);
     await checkActionCards(context,serverOrigin,locale,false);
+    await checkWindowsMenus(context,serverOrigin,locale);
     const page = await context.newPage();
     page.on('pageerror', err => pageErrors.push(err.stack ?? err.message));
 
     await page.goto(`${serverOrigin}/workbench`);
     await page.waitForFunction(() => Boolean(window.__E2E__));
+    assert.equal(await page.locator('.rsi-window-bar').count(),0,'Windows Web keeps ordinary browser controls');
 
     await page.evaluate(() => {
       const source = [...window.__E2E__.streams.values()].find(s => s.path.includes("/interactions/"));
@@ -6082,4 +6089,78 @@ async function checkClosedReview(page, locale) {
     controller.clearError();
     controller.store.setState(s => ({...s, entries}));
   }, original);
+}
+
+async function checkWindowsMenus(context, origin, locale) {
+  const page = await context.newPage();
+  const en = locale === 'en';
+  try {
+    await page.addInitScript(() => { window.__WindowsMenuTest = true; });
+    await page.goto(origin + '/workbench');
+    await page.waitForFunction(() => !!window.__E2E__);
+    const bar = page.getByRole('menubar');
+    const application = bar.getByRole('menuitem',{name:en?'Application':'应用',exact:true});
+    const edit = bar.getByRole('menuitem',{name:en?'Edit':'编辑',exact:true});
+    const menu = page.locator('.rsi-application-menu');
+    await application.waitFor({timeout:3000});
+    const toggle = page.locator('[data-action=toggle-navigation]:visible');
+    assert.equal(await toggle.count(),1);
+    await toggle.click();
+    assert.equal(await toggle.count(),1);
+    assert.equal(await toggle.getAttribute('aria-expanded'),'true');
+    await toggle.click();
+    assert.equal(await toggle.getAttribute('aria-expanded'),'false');
+    await application.press('ArrowRight');
+    assert(await edit.evaluate(el => el === document.activeElement));
+    await edit.press('ArrowLeft');
+    await page.keyboard.press('ArrowDown');
+    await menu.waitFor();
+    assert.equal(await menu.getByRole('menuitem').count(),4);
+    await page.keyboard.press('End');
+    assert(await menu.getByRole('menuitem',{name:en?'Quit':'退出',exact:true}).evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Escape');
+    await menu.waitFor({state:'hidden'});
+    assert(await application.evaluate(el => el === document.activeElement));
+    const input = page.locator('textarea[name=prompt]');
+    await input.fill('abc def');
+    await input.evaluate(el => el.setSelectionRange(1,5));
+    await edit.click();
+    const editRect = await edit.boundingBox();
+    const result = await page.evaluate(() => window.__WindowsMenuTest);
+    assert.deepEqual(result, {operation:{kind:'edit_menu',x:Math.round(editRect.x),
+      y:Math.round(editRect.y + editRect.height),locale}, editor:'prompt',selection:[1,5]});
+    await input.evaluate(el => el.setSelectionRange(2,6));
+    await application.focus();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await page.evaluate(() => [document.activeElement.name, ...window.__WindowsMenuTest.selection]),
+      ['prompt',2,6]);
+    await application.click();
+    await page.emulateMedia({colorScheme:'dark'});
+    await page.locator('html[data-theme=dark]').waitFor();
+    const rect = await menu.boundingBox(), trigger = await application.boundingBox();
+    assert(Math.abs(rect.x - trigger.x) <= 1 && rect.x + rect.width <= 390);
+    assert(rect.y >= trigger.y + trigger.height && rect.y < 44 && rect.height > 120);
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'application-menu-dark-'+locale+'.png')});
+    await page.emulateMedia({colorScheme:'light'});
+    await page.locator('html[data-theme=light]').waitFor();
+    await page.setViewportSize({width:1440,height:900});
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'application-menu-'+locale+'.png')});
+    await menu.getByRole('menuitem',{name:en?'Settings':'设置',exact:true}).click();
+    await page.locator('.rsi-modal[open]').waitFor({timeout:3000});
+    await page.keyboard.press('Escape');
+    await page.locator('.rsi-modal[open]').waitFor({state:'hidden'});
+    assert(await application.evaluate(el => el === document.activeElement));
+    await application.click();
+    await menu.getByRole('menuitem',{name:en?'Keyboard shortcuts':'快捷键',exact:true}).click();
+    await page.locator('.rsi-shortcuts[open]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.rsi-shortcuts[open]').waitFor({state:'hidden'});
+    await application.click();
+    await menu.getByRole('menuitem',{name:en?'Quit':'退出',exact:true}).click();
+    assert.deepEqual(await page.evaluate(() => window.__WindowsMenuTest.operation),{kind:'request_close'});
+    assert.equal(await input.inputValue(),'abc def');
+  } finally {
+    await page.close();
+  }
 }

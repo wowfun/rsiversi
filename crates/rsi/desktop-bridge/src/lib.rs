@@ -45,6 +45,17 @@ pub struct Request {
     pub operation: Operation,
 }
 
+/// Available captions for the native Windows editing commands.
+#[derive(Debug, Deserialize, Serialize)]
+pub enum EditMenuLocale {
+    /// English.
+    #[serde(rename = "en")]
+    English,
+    /// Simplified Chinese.
+    #[serde(rename = "zh-CN")]
+    Chinese,
+}
+
 /// No variant accepts a native destination path.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -91,6 +102,15 @@ pub enum Operation {
     PickDirectory {},
     /// Reads bounded clipboard image data on a non-main blocking thread as PNG.
     ReadClipboardImage {},
+    /// Displays the native Windows Edit menu without accepting an item selection.
+    EditMenu {
+        /// Horizontal anchor in physical client pixels.
+        x: u16,
+        /// Vertical anchor in physical client pixels.
+        y: u16,
+        /// User interface language.
+        locale: EditMenuLocale,
+    },
     /// Initiates native window dragging from a non-interactive titlebar region.
     StartWindowDrag {},
     /// Toggles native main-window maximize state from a titlebar double-click.

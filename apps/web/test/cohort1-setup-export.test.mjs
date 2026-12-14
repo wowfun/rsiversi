@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
+import { DESKTOP_BRIDGE_PROTOCOL, DesktopBridgeClient } from "../src/kernel/desktop-bridge.ts";
 import {
   MuxCallError,
   MuxClient,
@@ -365,7 +365,7 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
       revision: "r1",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 10 },
+      desktop_bridge: DESKTOP_BRIDGE_PROTOCOL,
       modules: [
         {
           id: "dyn-plugin",
@@ -391,7 +391,7 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap & 3-arg CJS wor
       revision: "r2",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 10 },
+      desktop_bridge: DESKTOP_BRIDGE_PROTOCOL,
       modules: [],
     },
     () => {
@@ -1061,7 +1061,7 @@ test("session exports buffer Blob chunks synchronously and await native and brow
   globalThis.window = {
     __RSI_DESKTOP_INVOKE__: async rawPayload => {
       const parsed = JSON.parse(rawPayload);
-      assert.deepEqual(parsed.protocol, { name: "rsi.desktop.bridge", version: 10 });
+      assert.deepEqual(parsed.protocol, DESKTOP_BRIDGE_PROTOCOL);
       bridgeCalls.push(parsed.operation);
       if (parsed.operation.kind === "export_open") {
         return { token: validToken };

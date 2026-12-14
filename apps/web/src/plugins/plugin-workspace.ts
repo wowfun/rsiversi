@@ -163,7 +163,7 @@ const settingsIcons: Record<PluginPage, WorkbenchIcon> = {
 };
 
 export function mountPluginWorkspace(container: HTMLElement, controller: WorkbenchController,
-    navigation: HTMLButtonElement, close: () => void) {
+    navigation: HTMLButtonElement | null, close: () => void) {
   const doc = container.ownerDocument;
   const header = doc.createElement("header");
   const back = doc.createElement("button");
@@ -185,7 +185,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   notice.hidden = true;
   const content = doc.createElement("div");
   content.className = "rsi-plugins-content";
-  header.append(navigation, back, title, intro, bar);
+  if (navigation) header.append(navigation);
+  header.append(back, title, intro, bar);
   container.replaceChildren(header, notice, content);
 
   let stopProfile: (() => void) | undefined;
@@ -385,8 +386,10 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   function labels() {
     title.textContent = t("nav.plugins");
     intro.textContent = t("plugins.intro");
-    navigation.title = t("nav.toggle");
-    navigation.setAttribute("aria-label", navigation.title);
+    if (navigation) {
+      navigation.title = t("nav.toggle");
+      navigation.setAttribute("aria-label", navigation.title);
+    }
     back.setAttribute("aria-label", t("plugins.back"));
     back.title = t("plugins.back");
     heading.textContent = t("pluginSettings.title");

@@ -14,7 +14,7 @@ from active_memory import ActiveWorkspace
 from artifacts import native_artifacts
 from provider_input import LIVE_MARKER, live_prompt, live_receipt
 from diagnostics import record_failure, redact_evidence, run_cleanup
-from native_bridge_v10 import prepare_sandbox, seed_windows_clipboard_image
+from native_bridge import prepare_sandbox, seed_windows_clipboard_image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from live import live_limits, read_deepseek_key

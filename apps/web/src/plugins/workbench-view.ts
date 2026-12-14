@@ -4,6 +4,7 @@ import { renderPresentedFiles } from "../features/conversation/presented-files.t
 import { tabList } from "../primitives/tab-list.ts";
 import { createInteractionCards } from "./interaction-cards.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
+import { createWindowsMenu } from "./windows-menu.ts";
 import { workspaceSwitcher } from "./workspace-switcher.ts";
 import { agentPresetPicker } from "./agent-preset-picker.ts";
 import { registerRemoteSettings } from "./remote-settings.ts";
@@ -158,7 +159,7 @@ export function mountWorkbenchApp(
   if (browserFeatureEnabled) dock.resetBrowserTabs(loadBrowserCheckpoints(browserOrigin));
   const shortcuts = new ShortcutRegistry({ runtime: bridge.isDesktop ? "desktop" : "web" });
 
-  let settingsOpener: "configure-models" | "model-options" | "open-settings" = "open-settings";
+  let settingsOpener: "configure-models" | "model-options" | "open-settings" | "application-menu" = "open-settings";
   let modelScope: "session" | "turn" | "default" = "session";
 
   const shell = doc.createElement("div");
@@ -209,8 +210,6 @@ export function mountWorkbenchApp(
 
   const topbar = doc.createElement("header");
   topbar.className = "rsi-topbar";
-  topbar.dataset.rsiDragRegion = "deep";
-  const unsubTitlebarDrag = typeof bridge.bindTitlebarDrag === "function" ? bridge.bindTitlebarDrag(topbar) : () => {};
   const conversationHeading = doc.createElement("h1");
   conversationHeading.id = "rsi-conversation-heading";
   conversationHeading.dir = "auto";
@@ -1091,8 +1090,9 @@ export function mountWorkbenchApp(
     workspaceBrowser.updateSelection();
     renderRightDock();
     const close = () => showConversation(true);
-    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, navigationToggle(false), close)
-      : mountScheduleWorkspace(panelArea, controller, navigationToggle(false), close, startDraftWith, id => {
+    const toggle = windowsMenu ? null : navigationToggle(false);
+    const mounted = kind === "plugins" ? mountPluginWorkspace(panelArea, controller, toggle, close)
+      : mountScheduleWorkspace(panelArea, controller, toggle, close, startDraftWith, id => {
         showConversation();
         void controller.selectSession(id);
         promptInput.focus();
@@ -1169,8 +1169,8 @@ export function mountWorkbenchApp(
 
   const toggleNavigation = () => {
     dock.toggleLeft();
-    [...shell.querySelectorAll<HTMLButtonElement>('[data-action="toggle-navigation"]')]
-      .find(button => button.checkVisibility())?.focus();
+    (windowsMenu?.navigation ?? [...shell.querySelectorAll<HTMLButtonElement>('[data-action="toggle-navigation"]')]
+      .find(button => button.checkVisibility()))?.focus();
   };
   const navigationToggle = (expanded: boolean) => {
     const button = doc.createElement("button");
@@ -1186,6 +1186,15 @@ export function mountWorkbenchApp(
     return button;
   };
 
+  const windowsMenu = shortcuts.profile === "desktop:windows"
+    ? createWindowsMenu(doc, bridge, navigationToggle(dock.store.getSnapshot().leftOpen), startSession,
+        () => { settingsOpener = "application-menu"; settingsDialog.open(); }, toggleShortcuts,
+        () => controller.store.setState(s => ({...s, lastError:t("desktop.menuFailed")})))
+    : undefined;
+  if (windowsMenu) shell.prepend(windowsMenu.root);
+  const dragTarget = windowsMenu?.root ?? topbar;
+  dragTarget.dataset.rsiDragRegion = "deep";
+  const unsubTitlebarDrag = bridge.isDesktop ? bridge.bindTitlebarDrag?.(dragTarget) : undefined;
   const panels = sidebarPanels(doc, slots, () => openPanel("plugins"), () => openPanel("schedules"),
     () => startDraftWith(t("nav.pluginPrompt")), panelArea.id);
   const connBadge = doc.createElement("span");
@@ -1233,8 +1242,9 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     const dockState = dock.store.getSnapshot();
     if (!dockState.leftOpen) clearHistorySearch();
-    const rail = !dockState.isCompactViewport && !dockState.leftOpen;
-    leftAside.hidden = dockState.isCompactViewport && !dockState.leftOpen;
+    windowsMenu?.navigation.setAttribute("aria-expanded", String(dockState.leftOpen));
+    const rail = !windowsMenu && !dockState.isCompactViewport && !dockState.leftOpen;
+    leftAside.hidden = !dockState.leftOpen && !rail;
     leftAside.classList.toggle("is-rail", rail);
     panels.unmountActions();
     leftAside.replaceChildren();
@@ -1282,7 +1292,7 @@ export function mountWorkbenchApp(
     showConnection(state.connected);
     brandBar.append(sidebarMark.element, sidebarName.element, connBadge);
 
-    brandBar.append(navigationToggle(true));
+    if (!windowsMenu) brandBar.append(navigationToggle(true));
 
     const heading = doc.createElement("h2");
     heading.className = "rsi-section-label";
@@ -1574,7 +1584,7 @@ export function mountWorkbenchApp(
     tools.title = t(state.activeSessionId ? "view.moreActions" : "dock.tools");
     tools.setAttribute("aria-label", tools.title);
     tools.append(icon(doc, state.activeSessionId ? "more" : "sidebar"));
-    const showNavigation = dockState.isCompactViewport && !dockState.leftOpen;
+    const showNavigation = !windowsMenu && dockState.isCompactViewport && !dockState.leftOpen;
     if (state.activeSessionId) {
       const identity = doc.createElement("div");
       identity.className = "rsi-conversation-identity";
@@ -3466,6 +3476,7 @@ export function mountWorkbenchApp(
   });
 
   const unsubLocale = localeStore.subscribe(() => {
+    windowsMenu?.localize();
     leftAside.setAttribute("aria-label", t("nav.primaryNavigation"));
     rightAside.setAttribute("aria-label", t("nav.workspaceInspector"));
     for (const [index, file] of listedFiles.entries()) {
@@ -3905,7 +3916,7 @@ export function mountWorkbenchApp(
       heroMark.show(false);
       unmountRightPlugin();
       unsubKey();
-      unsubTitlebarDrag();
+      unsubTitlebarDrag?.();
       unsubNativeFileDrop();
       unsubBridge();
       unsubTheme();

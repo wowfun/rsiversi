@@ -1,11 +1,11 @@
 import { decodeBase64Strict } from "./base64.ts";
 
 /**
- * Native Desktop bridge client (`rsi.desktop.bridge` v10).
+ * Native Desktop bridge client (`rsi.desktop.bridge`).
  */
 export const DESKTOP_BRIDGE_PROTOCOL = {
   name: "rsi.desktop.bridge",
-  version: 10,
+  version: 11,
 } as const;
 
 const EXPORT_TOKEN_RE = /^[0-9a-fA-F]{64}$/;

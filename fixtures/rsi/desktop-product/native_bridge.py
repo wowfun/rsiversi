@@ -1,4 +1,4 @@
-"""Native Desktop bridge v10 verification helpers for Linux Xvfb and Windows Win32."""
+"""Native Desktop bridge verification helpers for Linux Xvfb and Windows Win32."""
 import base64
 import ctypes as C
 import json
@@ -57,8 +57,8 @@ def _assert_png_2x2(payload):
     return len(raw)
 
 
-def verify_linux_v10(script, async_script, click, enter, chord, until, workspace, report, protocol):
-    """Verify v10 pick_directory, read_clipboard_image, titlebar avoidance, and file drop on Linux Xvfb."""
+def verify_linux_bridge(script, async_script, click, enter, chord, until, workspace, report, protocol):
+    """Verify pick_directory, read_clipboard_image, titlebar avoidance, and file drop on Linux Xvfb."""
     from session_export import NativeKeys, WindowAttributes
 
     picked_target = (workspace / 'picked-dir').resolve()
@@ -109,10 +109,10 @@ def verify_linux_v10(script, async_script, click, enter, chord, until, workspace
         script(
             """
             const protocol = arguments[0];
-            window.__v10PickCancel = null;
+            window.__pickCancel = null;
             window.__RSI_DESKTOP_INVOKE__(JSON.stringify({protocol, operation: {kind: 'pick_directory'}}))
-              .then(v => { window.__v10PickCancel = {ok: true, value: v}; },
-                    e => { window.__v10PickCancel = {ok: false, error: String(e)}; });
+              .then(v => { window.__pickCancel = {ok: true, value: v}; },
+                    e => { window.__pickCancel = {ok: false, error: String(e)}; });
             return true;
             """,
             [protocol],
@@ -120,7 +120,7 @@ def verify_linux_v10(script, async_script, click, enter, chord, until, workspace
         until(lambda: find_dialog(b'Select workspace folder'), 20)
         keys.chord('Escape')
         until(lambda: find_dialog(b'Select workspace folder') is None, 15)
-        cancel_res = until(lambda: script('return window.__v10PickCancel'), 15)
+        cancel_res = until(lambda: script('return window.__pickCancel'), 15)
         assert cancel_res == {'ok': True, 'value': {'path': None}}, cancel_res
 
         # 2. Native pick_directory selection via Workspace Picker UI button -> selected directory
@@ -224,7 +224,7 @@ def verify_linux_v10(script, async_script, click, enter, chord, until, workspace
             'titlebarInteractiveAvoided': True,
             'nativeFileDropMention': dropped_prompt.strip(),
         }
-        (report / 'native-bridge-v10.json').write_text(json.dumps(result, indent=2))
+        (report / 'native-bridge.json').write_text(json.dumps(result, indent=2))
         return result
     finally:
         if clipboard_proc is not None:
@@ -259,7 +259,7 @@ def seed_windows_clipboard_image():
 
 def choose_windows_dialog(pid, kind, destination=None):
     """Cancel or choose a path in one native dialog owned by the fixture window."""
-    title = {'folder': 'Select workspace folder', 'export': 'Export session'}[kind]
+    title = {'folder': 'Select workspace folder', 'export': 'Export session', 'edit': None}[kind]
     user = C.windll.user32
     enum_callback = C.WINFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p)
     WM_COMMAND, WM_SETTEXT, WM_GETTEXT = 0x0111, 0x000C, 0x000D
@@ -281,7 +281,12 @@ def choose_windows_dialog(pid, kind, destination=None):
 
         @enum_callback
         def visit(hwnd, _):
-            if owned(hwnd) and class_name(hwnd) == '#32770':
+            if not owned(hwnd):
+                return True
+            if kind == 'edit':
+                if class_name(hwnd) == '#32768':
+                    matches.append(hwnd)
+            elif class_name(hwnd) == '#32770':
                 label = C.create_unicode_buffer(128)
                 user.GetWindowTextW(hwnd, label, len(label))
                 if label.value == title:
@@ -318,6 +323,16 @@ def choose_windows_dialog(pid, kind, destination=None):
         raise TimeoutError(reason)
 
     dialog = wait(matching_dialog, 'Native dialog did not open')
+    if kind == 'edit':
+        # Limit both inspection and dismissal to this fixture process's menu.
+        MN_GETHMENU, WM_KEYDOWN, VK_ESCAPE = 0x01E1, 0x0100, 0x1B
+        menu = user.SendMessageW(dialog, MN_GETHMENU, 0, 0)
+        count = user.GetMenuItemCount(menu)
+        if not user.PostMessageW(dialog, WM_KEYDOWN, VK_ESCAPE, 0):
+            raise RuntimeError('Failed to dismiss native Edit menu')
+        wait(lambda: not owned(dialog), 'Native Edit menu remained open')
+        assert count == 8, f'Expected six editing items and two separators, got {count} items'
+        return
     if destination:
         field = wait(name_field, 'No unique visible name field in the native dialog')
         value = C.create_unicode_buffer(len(destination) + 2)

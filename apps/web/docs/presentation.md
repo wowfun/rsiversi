@@ -965,6 +965,15 @@ Trajectory shows each completed tool by name and exposes its returned data
 in an expandable result. Expanding a result preserves the current scroll
 position and unrelated transcript updates preserve its open state.
 
+Windows Desktop places a 40-pixel application menu row above the workbench.
+Its sidebar toggle remains in place when navigation opens or closes.
+Application offers New Session, Settings, Keyboard Shortcuts and Quit.
+Edit preserves the active text selection on pointer activation or when focus
+moves from an editor into the bar by keyboard. It opens the system editing menu.
+Arrow keys move between the menu headings and through the application items.
+Escape dismisses a popup. Only the unoccupied background is draggable.
+The system title bar remains responsible for window controls.
+
 Keyboard shortcuts resolve against six explicit `(desktop|web):(macos|windows|linux)`
 profiles, using Command on Apple devices and Control elsewhere. Windows displays
 modifier keycaps separated by `+`, whereas Linux and macOS show adjacent keycaps

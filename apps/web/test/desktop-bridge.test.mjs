@@ -6,6 +6,12 @@ import {
   shouldInitiateTitlebarDrag,
 } from "../src/kernel/desktop-bridge.ts";
 
+import descriptor from "../../../crates/rsi/desktop-bridge/wire-contract.json" with { type: "json" };
+
+test("the native client declares the shared bridge version", () => {
+  assert.deepEqual(DESKTOP_BRIDGE_PROTOCOL, descriptor);
+});
+
 test("copying requires an actual clipboard write", async ctx => {
   ctx.mock.getter(globalThis, "navigator", () => ({}));
   const bridge = new DesktopBridgeClient();
@@ -27,7 +33,7 @@ function fakeElement(tagName, attrs = {}, parentNode = null) {
   };
 }
 
-test("DesktopBridgeClient v10 supports pickDirectory, readClipboardImage, window drag, native drops, and refuses child frames", async () => {
+test("DesktopBridgeClient supports pickDirectory, readClipboardImage, window drag, native drops, and refuses child frames", async () => {
   const origWindow = globalThis.window;
   const listeners = new Map();
   const invoked = [];
@@ -49,7 +55,6 @@ test("DesktopBridgeClient v10 supports pickDirectory, readClipboardImage, window
       __RSI_DESKTOP_INVOKE__: async raw => {
         const parsed = JSON.parse(raw);
         assert.deepEqual(parsed.protocol, DESKTOP_BRIDGE_PROTOCOL);
-        assert.equal(parsed.protocol.version, 10);
         invoked.push(parsed.operation);
         if (parsed.operation.kind === "pick_directory") {
           return invoked.length === 1 ? { path: null } : { path: "/tmp/workspace-a" };
@@ -101,7 +106,7 @@ test("DesktopBridgeClient v10 supports pickDirectory, readClipboardImage, window
     assert.equal(drops[0].entries[1].isDirectory, true);
     unsub();
 
-    // Child frame (`window !== window.top`) must refuse all v10 bridge calls.
+    // Child frame (`window !== window.top`) must refuse all bridge calls.
     globalThis.window = {
       top: topWin,
       __RSI_DESKTOP_INVOKE__: async () => {

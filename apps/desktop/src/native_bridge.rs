@@ -180,10 +180,46 @@ pub(super) fn admits_sidebar_browser_navigation(expected: &Url, actual: &Url) ->
         && actual.password().is_none()
 }
 
+#[cfg(windows)]
+async fn show_edit_menu(
+    webview: &Webview,
+    x: u16,
+    y: u16,
+    locale: rsi_desktop_bridge::EditMenuLocale,
+) -> Result<(), String> {
+    use rsi_desktop_bridge::EditMenuLocale;
+    use tauri::{PhysicalPosition, menu::MenuBuilder};
+
+    let window = webview.window();
+    let (done, closed) = oneshot::channel();
+    webview
+        .run_on_main_thread(move || {
+            let [undo, redo, cut, copy, paste, select_all] = match locale {
+                EditMenuLocale::English => ["Undo", "Redo", "Cut", "Copy", "Paste", "Select all"],
+                EditMenuLocale::Chinese => ["撤销", "重做", "剪切", "复制", "粘贴", "全选"],
+            };
+            let point = PhysicalPosition::new(i32::from(x), i32::from(y));
+            let result = MenuBuilder::new(&window)
+                .undo_with_text(undo)
+                .redo_with_text(redo)
+                .separator()
+                .cut_with_text(cut)
+                .copy_with_text(copy)
+                .paste_with_text(paste)
+                .separator()
+                .select_all_with_text(select_all)
+                .build()
+                .and_then(|menu| window.popup_menu_at(&menu, point));
+            let _ = done.send(result);
+        })
+        .map_err(crate::error)?;
+    closed.await.map_err(crate::error)?.map_err(crate::error)
+}
+
 #[tauri::command]
 #[expect(
     clippy::too_many_lines,
-    reason = "Dispatches the closed desktop bridge v10 operation table after one top-frame origin and CSPRNG token gate."
+    reason = "Dispatches the closed desktop bridge operation table after one top-frame origin and CSPRNG token gate."
 )]
 pub(super) async fn rsi_bridge(
     token: String,
@@ -191,7 +227,6 @@ pub(super) async fn rsi_bridge(
     webview: Webview,
     owner: tauri::State<'_, Arc<Bridge>>,
 ) -> Result<serde_json::Value, String> {
-    let owner = owner.inner().clone();
     // Tauri capabilities admit an Origin, not an invoking document path. Preview and
     // sandbox frames are isolated by their mandatory HTTP sandbox CSP (opaque Origin)
     // and further fenced by the top-frame CSPRNG bridge token verified before decoding.
@@ -243,9 +278,7 @@ pub(super) async fn rsi_bridge(
                 return Err("A native directory chooser is already open".into());
             }
             let _picker_guard = FlagGuard(&owner.directory_picker_busy);
-            let window = app
-                .get_webview_window("main")
-                .ok_or("Native window is closed")?;
+            let window = webview.window();
             let (selected, selection) = oneshot::channel();
             let mut dialog = app
                 .dialog()
@@ -282,39 +315,39 @@ pub(super) async fn rsi_bridge(
         Operation::ReadClipboardImage {} => {
             // Clipboard::read_image must never execute on the GTK main thread.
             let app_handle = app.clone();
-            let result = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
-                let Ok(image) = app_handle.clipboard().read_image() else {
-                    return Ok(serde_json::Value::Null);
-                };
-                let width = image.width();
-                let height = image.height();
-                let png = encode_rgba_png(width, height, image.rgba())?;
-                if png.len() > rsi_desktop_bridge::MAX_CLIPBOARD {
-                    return Err("Clipboard image exceeds 16 MiB".into());
-                }
-                let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
-                Ok(serde_json::json!({
-                    "media_type": "image/png",
-                    "base64": encoded,
-                    "width": width,
-                    "height": height,
-                }))
-            })
-            .await
-            .map_err(|_| "Native clipboard image task failed".to_owned())??;
+            let result =
+                tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+                    let Ok(image) = app_handle.clipboard().read_image() else {
+                        return Ok(serde_json::Value::Null);
+                    };
+                    let width = image.width();
+                    let height = image.height();
+                    let png = encode_rgba_png(width, height, image.rgba())?;
+                    if png.len() > rsi_desktop_bridge::MAX_CLIPBOARD {
+                        return Err("Clipboard image exceeds 16 MiB".into());
+                    }
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+                    Ok(serde_json::json!({
+                        "media_type": "image/png",
+                        "base64": encoded,
+                        "width": width,
+                        "height": height,
+                    }))
+                })
+                .await
+                .map_err(|_| "Native clipboard image task failed".to_owned())??;
             return Ok(result);
         }
+        #[cfg(windows)]
+        Operation::EditMenu { x, y, locale } => show_edit_menu(&webview, x, y, locale).await?,
+        #[cfg(not(windows))]
+        Operation::EditMenu { .. } => return Err("The Edit menu requires Windows".into()),
         Operation::StartWindowDrag {} => {
-            let window = app
-                .get_webview_window("main")
-                .ok_or("Native window is closed")?;
-            window.start_dragging().map_err(crate::error)?;
+            webview.window().start_dragging().map_err(crate::error)?;
             return Ok(serde_json::json!({ "ok": true }));
         }
         Operation::ToggleMaximize {} => {
-            let window = app
-                .get_webview_window("main")
-                .ok_or("Native window is closed")?;
+            let window = webview.window();
             if window.is_maximized().map_err(crate::error)? {
                 window.unmaximize().map_err(crate::error)?;
             } else {

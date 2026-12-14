@@ -1,3 +1,4 @@
+import { DESKTOP_BRIDGE_PROTOCOL } from "../src/kernel/desktop-bridge.ts";
 import { observeSession } from "../src/models/session-observations.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -514,7 +515,7 @@ test("GovernedModuleLoader boots fresh documents without reload and triggers rel
       revision: "rev-1",
       reload_required: false,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 10 },
+      desktop_bridge: DESKTOP_BRIDGE_PROTOCOL,
       modules: [],
     },
     () => {
@@ -528,7 +529,7 @@ test("GovernedModuleLoader boots fresh documents without reload and triggers rel
       revision: "rev-2",
       reload_required: true,
       trusted_inline_styles: false,
-      desktop_bridge: { name: "rsi.desktop.bridge", version: 10 },
+      desktop_bridge: DESKTOP_BRIDGE_PROTOCOL,
       modules: [],
     },
     () => {

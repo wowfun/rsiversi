@@ -199,7 +199,7 @@ async function checkChildFrame(page, src) {
 }
 
 function dialog(kind, destination) {
-  const script = fileURLToPath(new URL('native_bridge_v10.py', import.meta.url));
+  const script = fileURLToPath(new URL('native_bridge.py', import.meta.url));
   const args = [script, String(opts.browserPid), kind];
   if (destination) args.push(destination);
   return promisify(execFile)(opts.python, args, { timeout: 25000, windowsHide: true });
@@ -593,7 +593,7 @@ async function verifySession(page) {
       const focusConnected = await page.evaluate(() => Boolean(document.activeElement && document.activeElement.isConnected));
       if (!focusConnected) throw new Error('Focus left disconnected after sandbox revocation');
 
-      // Native Desktop bridge v10 top-frame proof (pick_directory cancel+select, titlebar avoidance, file drop).
+      // Native Desktop bridge top-frame proof (pick_directory cancel+select, titlebar avoidance, file drop).
       const [, pickCancel] = await Promise.all([dialog('folder'), page.evaluate(async (proto) => {
         try {
           const value = await window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'pick_directory' } }));
@@ -628,8 +628,24 @@ async function verifySession(page) {
       await page.keyboard.press('Escape');
       await page.locator('.rsi-workspace-picker').waitFor({ state: 'detached', timeout: 10000 });
 
-      const dragAttr = await page.evaluate(() => document.querySelector('.rsi-topbar')?.getAttribute('data-rsi-drag-region'));
-      if (dragAttr !== 'deep') throw new Error(`Expected .rsi-topbar[data-rsi-drag-region="deep"], got ${dragAttr}`);
+      const bar = page.locator('.rsi-window-bar[data-rsi-drag-region="deep"]');
+      const zh = await page.evaluate(() => document.documentElement.lang.startsWith('zh'));
+      const application = bar.getByRole('menuitem', {name:zh ? '应用' : 'Application', exact:true});
+      await application.press('Enter');
+      const menu = bar.getByRole('menu');
+      await menu.getByRole('menuitem', {name:zh ? '退出' : 'Quit', exact:true}).waitFor();
+      await page.screenshot({ path: join(reportDir, 'application-menu.png') });
+      await page.keyboard.press('Escape');
+      await menu.waitFor({state:'hidden'});
+      assert(await application.evaluate(b => document.activeElement === b));
+      const input = page.locator('textarea[name="prompt"]');
+      await input.fill('Native edit selection');
+      await input.evaluate(el => el.setSelectionRange(1, 6));
+      const edit = bar.getByRole('menuitem', {name:zh ? '编辑' : 'Edit', exact:true});
+      await Promise.all([dialog('edit'), edit.click()]);
+      await page.waitForFunction(() => document.querySelector('.rsi-window-bar [role="menubar"] [aria-expanded="true"]') === null);
+      assert.deepEqual(await input.evaluate(el =>
+        [document.activeElement === el, el.selectionStart, el.selectionEnd]), [true, 1, 6]);
       await page.locator('[data-action="conversation-actions"]').click();
       await page.locator('.rsi-topbar :popover-open').waitFor({ state: 'visible', timeout: 10000 });
       await page.keyboard.press('Escape');
@@ -660,7 +676,8 @@ async function verifySession(page) {
         previewReport, colors,
         tamperRevokedApprovalAndUnmounted: true,
         focusConnectedAfterRevocation: focusConnected,
-        nativeBridgeV10: {
+        nativeBridge: {
+          editMenuDismissed: true,
           protocolVersion: protocol.version,
           pickDirectoryCancelled: true,
           pickDirectorySelected: pickedActual,

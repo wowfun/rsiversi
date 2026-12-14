@@ -26,7 +26,14 @@ and returns `{ "media_type": "image/png", "base64": "...", "width": w, "height":
 `start_window_drag` and `toggle_maximize` initiate native main-window dragging or
 maximize toggling strictly for top-frame non-interactive titlebar regions.
 
-Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v10) and top-frame documents declare `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/10">`, invoked exclusively through the native host's top-frame CSPRNG token closure (`window.__RSI_DESKTOP_INVOKE__`).
+`edit_menu` opens the Windows main window's native editing menu at a client
+point in physical pixels (`x`, `y` as unsigned 16-bit coordinates). Its
+`locale` is `en` or `zh-CN`. It accepts no command, clipboard value or
+text selection. Only a user choosing a native item can activate an editing
+operation. The request completes when the popup closes. Other platforms
+reject the operation.
+
+Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v11) and top-frame documents declare `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/11">`, invoked exclusively through the native host's top-frame CSPRNG token closure (`window.__RSI_DESKTOP_INVOKE__`).
 Before window creation and listener readiness, Host Web control and Desktop check the descriptor retained with the actual
 Web bundle or reported by its supervised frontend and reject incompatible bundles or clients with an explicit reinstall diagnostic. Each call also checks both the token and protocol version.
 The shared conformance corpus exercises JavaScript encoding and Rust decoding.
