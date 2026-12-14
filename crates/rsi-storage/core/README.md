@@ -26,10 +26,9 @@ A backend opens an owned unit from a validated descriptor and returns its initia
 bounded snapshot. The unit retains the descriptor and medium state; it does not
 clone routing/layout declarations for each mutation. One backend reserves a unit
 name until its final lease is released. Domain close drains its queue and drops
-that unit; actual background I/O retains a lease through completion. JSON unit
-documents therefore leave memory when the owning unit closes, without a backend
-cache of historical domain names. Rust ownership supplies this lifetime rather
-than a second asynchronous unit-close protocol.
+that unit. Actual background I/O retains a lease through completion. Separate
+JSON documents leave memory on unit close. The [consolidated layout](../json/README.md)
+retains its shared document until backend withdrawal.
 
 A raw mutation batch contains at most 131,072 entries, twice the 65,536-record
 capacity. This admits deleting every old address and inserting a full replacement
@@ -42,10 +41,13 @@ cancelling a caller after dispatch does not release that slot. Opening reserves
 its unit name after acquiring the slot, so cancelled initialization can retry
 after the actual reader releases its lease. Disposal closes
 admission, drains accepted work, then withdraws registration. A registration guard
-closes admission even if its cleanup callback or future is dropped; withdrawal
-drops the registration outside the admission lock. The actual
-blocking worker retains registration until it finishes. Old handles stay
-unavailable. A replacement generation may open only after disposal completes.
+closes admission even if its cleanup callback or future is dropped. Checking
+local health and dispatching work do not lock the registration. Holding a slot
+alone does not admit work. Dispatch and close compete for the right to use the
+generation. If close wins, the slot cannot dispatch. If dispatch wins, the
+blocking worker retains registration until it finishes, including on panic.
+Only installation and final withdrawal access the registration lock. Its
+destructor runs outside that lock. Old handles stay unavailable. A replacement generation may open only after disposal completes.
 The slot bounds dispatched blocking work, not caller-owned futures or payloads.
 In-process callers bound their own outstanding requests; API owners apply their
 admission quotas before invoking storage. Draining does not impose a syscall

@@ -1,23 +1,30 @@
 use crate::{BackendLease, Result, StorageError};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU8, Ordering},
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
+
+// Only a slot holder can set ACTIVE. Close and completion may race. Whichever
+// observes the other transition withdraws the registration after the last I/O.
+const ACTIVE: u8 = 1;
+const CLOSED: u8 = 2;
+const RECOVERY_REQUIRED: u8 = 4;
 
 /// Owned serialization and generation health for blocking backend operations.
 #[derive(Debug, Default)]
 pub struct BackendOperations {
     slot: Arc<Mutex<()>>,
-    admission: std::sync::Mutex<Admission>,
-    recovery_required: AtomicBool,
+    state: AtomicU8,
+    registration: std::sync::Mutex<Option<BackendLease>>,
 }
 
-#[derive(Debug, Default)]
-struct Admission {
-    closed: bool,
-    active: bool,
-    registration: Option<BackendLease>,
+fn unavailable(state: u8) -> StorageError {
+    if state & RECOVERY_REQUIRED != 0 {
+        StorageError::RecoveryRequired
+    } else {
+        StorageError::BackendUnavailable("closed generation".into())
+    }
 }
 
 /// Withdraws a backend only after actual admitted work has finished.
@@ -41,58 +48,57 @@ impl BackendOperations {
     /// # Panics
     /// Panics if this generation already has a registration or is closed.
     pub fn retain_registration(self: &Arc<Self>, lease: BackendLease) -> BackendRegistration {
-        let mut admission = self
-            .admission
+        let mut registration = self
+            .registration
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(
-            admission.registration.is_none() && !admission.closed,
+            registration.is_none() && self.state.load(Ordering::Acquire) & CLOSED == 0,
             "backend registration already attached or closed"
         );
-        admission.registration = Some(lease);
+        *registration = Some(lease);
         BackendRegistration(Arc::clone(self))
     }
 
     fn close_admission(&self) {
-        let mut admission = self
-            .admission
+        let previous = self.state.fetch_or(CLOSED, Ordering::AcqRel);
+        if previous & (ACTIVE | CLOSED) == 0 {
+            self.withdraw();
+        }
+    }
+
+    fn withdraw(&self) {
+        let lease = self
+            .registration
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        admission.closed = true;
-        let registration = if admission.active {
-            None
-        } else {
-            admission.registration.take()
-        };
-        drop(admission);
-        drop(registration);
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(lease);
     }
 
     /// Checks local health, without accessing the durable medium.
     pub fn ensure_available(&self) -> Result<()> {
-        if self.recovery_required.load(Ordering::Acquire) {
-            Err(StorageError::RecoveryRequired)
-        } else if self
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .closed
-        {
-            Err(StorageError::BackendUnavailable("closed generation".into()))
-        } else {
+        let state = self.state.load(Ordering::Acquire);
+        if state & (CLOSED | RECOVERY_REQUIRED) == 0 {
             Ok(())
+        } else {
+            Err(unavailable(state))
         }
     }
 
     /// Acquires serialization before reserving resources belonging to one I/O
     /// operation. Dispatch rechecks generation admission after this acquisition.
     pub async fn acquire(self: &Arc<Self>) -> Result<BackendSlot> {
+        let slot = self.wait_slot().await?;
         self.ensure_available()?;
-        let slot = Arc::clone(&self.slot).lock_owned().await;
+        Ok(slot)
+    }
+
+    async fn wait_slot(self: &Arc<Self>) -> Result<BackendSlot> {
         self.ensure_available()?;
         Ok(BackendSlot {
             owner: Arc::clone(self),
-            slot,
+            _slot: Arc::clone(&self.slot).lock_owned().await,
         })
     }
 
@@ -102,7 +108,7 @@ impl BackendOperations {
         T: Send + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
-        self.acquire().await?.run(work).await
+        self.wait_slot().await?.run(work).await
     }
 
     /// Permanently closes admission and waits for the admitted worker to finish.
@@ -117,7 +123,7 @@ impl BackendOperations {
 #[derive(Debug)]
 pub struct BackendSlot {
     owner: Arc<BackendOperations>,
-    slot: OwnedMutexGuard<()>,
+    _slot: OwnedMutexGuard<()>,
 }
 impl BackendSlot {
     /// Dispatches one cancellation-owned blocking operation after checking health.
@@ -126,35 +132,19 @@ impl BackendSlot {
         T: Send + 'static,
         F: FnOnce() -> Result<T> + Send + 'static,
     {
-        {
-            let mut admission = self
-                .owner
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.owner.recovery_required.load(Ordering::Acquire) {
-                return Err(StorageError::RecoveryRequired);
-            }
-            if admission.closed {
-                return Err(StorageError::BackendUnavailable("closed generation".into()));
-            }
-            admission.active = true;
-        }
+        self.owner
+            .state
+            .compare_exchange(0, ACTIVE, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(unavailable)?;
         let completion = Completion {
-            owner: Arc::clone(&self.owner),
-            finished: false,
+            slot: self,
+            recovery_required: true,
         };
         tokio::task::spawn_blocking(move || {
-            let _slot = self.slot;
             let mut completion = completion;
             let result = work();
-            if result.as_ref().is_err_and(StorageError::requires_recovery) {
-                completion
-                    .owner
-                    .recovery_required
-                    .store(true, Ordering::Release);
-            }
-            completion.finished = true;
+            completion.recovery_required =
+                result.as_ref().is_err_and(StorageError::requires_recovery);
             result
         })
         .await
@@ -165,27 +155,20 @@ impl BackendSlot {
 }
 
 struct Completion {
-    owner: Arc<BackendOperations>,
-    finished: bool,
+    slot: BackendSlot,
+    recovery_required: bool,
 }
+
 impl Drop for Completion {
     fn drop(&mut self) {
-        if !self.finished {
-            self.owner.recovery_required.store(true, Ordering::Release);
+        let owner = &self.slot.owner;
+        if self.recovery_required {
+            owner.state.fetch_or(RECOVERY_REQUIRED, Ordering::Release);
         }
-        let mut admission = self
-            .owner
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        admission.active = false;
-        let registration = if admission.closed {
-            admission.registration.take()
-        } else {
-            None
-        };
-        drop(admission);
-        drop(registration);
+        let previous = owner.state.fetch_and(!ACTIVE, Ordering::AcqRel);
+        if previous & CLOSED != 0 {
+            owner.withdraw();
+        }
     }
 }
 
@@ -195,6 +178,7 @@ mod tests {
     use std::{
         future::Future,
         pin::pin,
+        sync::atomic::AtomicBool,
         task::{Context, Poll, Waker},
     };
 
@@ -206,7 +190,7 @@ mod tests {
         fn drop(&mut self) {
             if let Some((owner, unlocked)) = &self.drop_probe {
                 unlocked.store(
-                    owner.upgrade().unwrap().admission.try_lock().is_ok(),
+                    owner.upgrade().unwrap().registration.try_lock().is_ok(),
                     Ordering::SeqCst,
                 );
             }
@@ -223,6 +207,48 @@ mod tests {
         async fn open(&self, _: crate::UnitDescriptor) -> crate::Result<crate::OpenedUnit> {
             unreachable!()
         }
+    }
+
+    #[tokio::test]
+    async fn an_undispatched_slot_cannot_keep_or_reenter_a_closed_registration() {
+        use crate::StorageHub as _;
+        let hub = crate::Hub::new();
+        let owner = Arc::new(BackendOperations::default());
+        let registration = owner.retain_registration(
+            hub.register("pending", Arc::new(UnusedBackend::default()))
+                .unwrap(),
+        );
+        let slot = owner.acquire().await.unwrap();
+        drop(registration);
+        assert!(hub.resolve("pending").is_err());
+        assert!(matches!(
+            slot.run(|| -> Result<()> { panic!("dispatched after close") })
+                .await,
+            Err(StorageError::BackendUnavailable(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_failing_worker_outlives_withdrawal_and_keeps_its_recovery_error() {
+        use crate::StorageHub as _;
+        let hub = crate::Hub::new();
+        let owner = Arc::new(BackendOperations::default());
+        let registration = owner.retain_registration(
+            hub.register("active", Arc::new(UnusedBackend::default()))
+                .unwrap(),
+        );
+        let result = owner
+            .run(move || -> Result<()> {
+                drop(registration);
+                Err(StorageError::OutcomeUnknown("injected".into()))
+            })
+            .await;
+        assert!(matches!(result, Err(StorageError::OutcomeUnknown(_))));
+        assert_eq!(
+            owner.ensure_available(),
+            Err(StorageError::RecoveryRequired)
+        );
+        assert!(hub.resolve("active").is_err());
     }
 
     #[tokio::test]
@@ -273,7 +299,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn withdrawal_drops_the_backend_outside_admission_for_idle_and_active_owners() {
+    async fn withdrawal_drops_the_backend_outside_the_registration_lock() {
         use crate::StorageHub as _;
         for active in [false, true] {
             let hub = crate::Hub::new();
@@ -315,7 +341,7 @@ mod tests {
             }
             assert!(
                 unlocked.load(Ordering::SeqCst),
-                "backend destructor must be able to reenter admission"
+                "backend destructor must be able to reenter registration"
             );
         }
     }
