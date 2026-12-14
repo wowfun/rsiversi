@@ -79,12 +79,25 @@ export function compactSnippet(text: string, limit: number, continued = false): 
   return collapsed.slice(0, limit - 1).trimEnd().replace(/[\uD800-\uDBFF]$/u, "") + "…";
 }
 
-function firstReasoningLine(reasoning: string | undefined): string {
-  if (!reasoning) return "";
-  const start = reasoning.search(/\S/);
-  if (start < 0) return "";
-  const end = reasoning.indexOf("\n", start);
-  return compactSnippet(reasoning.slice(start, end < 0 ? undefined : end), 140);
+export function reasoningPreview(text: string, streaming = false): string {
+  let line = "";
+  if (streaming) {
+    // Walk back over complete lines in the most recent paragraph.
+    let end = text.lastIndexOf("\n");
+    while (end >= 0) {
+      const before = end ? text.lastIndexOf("\n", end - 1) : -1;
+      const part = text.slice(before + 1, end);
+      if (/\S/.test(part)) line = part;
+      else if (line) break;
+      end = before;
+    }
+  } else {
+    const start = text.search(/\S/);
+    if (start < 0) return "";
+    const end = text.indexOf("\n", start);
+    line = text.slice(start, end < 0 ? undefined : end);
+  }
+  return compactSnippet(line.replaceAll("**", ""), 140);
 }
 
 const singleArrayCache = new WeakMap<readonly ConversationEntry[], AssembledTurn[]>();
@@ -118,7 +131,7 @@ export function assembleConversationTurns(
     let hasTool = false;
     let presented: Map<string, PresentedFile> | undefined;
     let subcallsByEffect: Map<string, ConversationEntry[]> | undefined;
-    let reasoningPreview = "";
+    let preview = "";
     let stepCount = 0;
     let isStreaming = false;
     let hasError = false;
@@ -126,9 +139,9 @@ export function assembleConversationTurns(
     for (const item of current.body) {
       if (item.streaming) isStreaming = true;
       if (item.isError) hasError = true;
-      if (item.reasoning) {
+      if (item.reasoning && /\S/.test(item.reasoning)) {
         stepCount += 1;
-        if (!reasoningPreview) reasoningPreview = firstReasoningLine(item.reasoning);
+        if (!preview) preview = reasoningPreview(item.reasoning);
       }
       if (item.role === "tool") {
         hasTool = true;
@@ -177,7 +190,7 @@ export function assembleConversationTurns(
       hasTool,
       presentedFiles: presented && Array.from(presented.values()),
       card,
-      reasoningPreview,
+      reasoningPreview: preview,
       stepCount,
       isStreaming,
       hasError,

@@ -1040,6 +1040,7 @@ window.__E2E__ = {
     await checkComposerSubmission(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
+    await checkLiveReasoning(page, locale, false);
     await checkTrajectoryWindow(page);
     await checkCodeBlockLayout(page);
     await checkReadingColumn(page);
@@ -1055,6 +1056,7 @@ window.__E2E__ = {
       await touchPage.goto(`${serverOrigin}/workbench`);
       await touchPage.waitForFunction(() => Boolean(window.__E2E__));
       await checkDraftLabels(touchPage, locale);
+      await checkLiveReasoning(touchPage, locale, true);
       const longToken = 'ghp_' + 'x'.repeat(36);
       await touchPage.evaluate(text => {
         window.__E2E__.controller.store.setState(state => ({
@@ -5825,6 +5827,90 @@ async function checkTrajectoryWindow(page) {
   await filter.fill('');
   assert(await records.count() < 100);
   await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,entries:[],viewMode:'chat'})));
+}
+
+async function checkLiveReasoning(page, locale, touch) {
+  const viewport = page.viewportSize();
+  if (!touch) await page.setViewportSize({width:1440,height:900});
+  const original = await page.evaluateHandle(() => {
+    const {store, preferences} = window.__E2E__.controller;
+    const {entries,liveEntries,activeSessionRunning,viewMode} = store.getSnapshot();
+    const {transcript_view, collapse_timing} = preferences.displayStore.getSnapshot();
+    preferences.setDisplay("transcript_view","verbose");
+    preferences.setDisplay("collapse_timing","completion");
+    return {entries,liveEntries,activeSessionRunning,viewMode,transcript_view,collapse_timing};
+  });
+  const update = (reasoning,settled = false) => page.evaluate(({reasoning,settled}) => {
+    const reply = {id:"draft",turnId:"test-reasoning",role:"assistant",text:"Report ready.",reasoning};
+    window.__E2E__.controller.store.setState(s => ({
+      ...s,viewMode:"chat",activeSessionRunning:!settled,
+      entries:settled ? [reply] : [],liveEntries:settled ? [] : [{...reply,streaming:true}],
+    }));
+  }, {reasoning,settled});
+  const row = page.locator('[data-entry-id="draft"]');
+  const details = row.locator('.rsi-reasoning');
+  const summary = details.locator('summary');
+  const preview = summary.locator('span');
+  const body = details.locator('.rsi-reasoning-body');
+  try {
+    await update(" \n");
+    assert.equal(await details.count(),0);
+    await update("**Checking notes**");
+    assert.equal(await details.count(),1,"streaming reasoning must be available");
+    assert.equal(await summary.innerText(),locale === "en" ? "Reasoning" : "推理过程");
+    assert.equal(await body.count(),0);
+    await update("**Checking notes**\nFirst paragraph.\n\nNext");
+    assert.equal(await preview.innerText(),"Checking notes");
+    await update("**Checking notes**\nFirst paragraph.\n\nNext\nMore");
+    assert.equal(await preview.innerText(),"Next");
+    const target = await summary.boundingBox();
+    assert(target.height >= (touch ? 44 : 24));
+    const shot = async name => {
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+        'reasoning-'+name+'-'+locale+(touch ? '-touch' : '')+'.png')});
+    };
+    await shot('closed');
+    if (touch) await summary.tap();
+    else await summary.press("Enter");
+    await body.waitFor();
+    assert.equal(await body.locator("strong").innerText(), "Checking notes");
+    await summary.focus();
+    const control = await summary.elementHandle();
+    await update("**Corrected**\nNotes ready.");
+    assert.equal(await body.locator("strong").innerText(),"Corrected");
+    await page.evaluate(() => window.__E2E__.controller.preferences.setDisplay("transcript_view","detailed"));
+    await update("**Settled**\nThe report is ready.",true);
+    assert(await control.evaluate(el => document.activeElement === el),"settlement displaced reasoning focus");
+    assert.equal(await details.count(),1);
+    assert.equal(await body.locator("strong").innerText(),"Settled");
+    assert.equal(await row.locator(".rsi-entry-body").innerText(),"Report ready.");
+    assert.equal(await row.locator(".rsi-entry-actions").count(),1);
+    await shot('open');
+    await summary.press("Space");
+    await body.waitFor({state:"detached"});
+    assert.equal(await preview.innerText(),"Settled");
+    await page.evaluate(() => window.__E2E__.controller.preferences.setDisplay("transcript_view","compact"));
+    assert(await preview.isHidden());
+    await details.evaluate(el => {
+      el.open = true;
+      window.__E2E__.controller.store.setState(s => ({
+        ...s,entries:[{...s.entries[0],reasoning:undefined}],
+      }));
+    });
+    await page.waitForFunction(() => !document.querySelector('[data-entry-id="draft"] .rsi-reasoning'));
+    await update("   \n",true);
+    assert.equal(await details.count(),0);
+    assert.equal(await page.locator('[data-action="toggle-turn-fold"]').count(),0);
+  } finally {
+    await original.evaluate(({transcript_view,collapse_timing,...previous}) => {
+      const {store, preferences} = window.__E2E__.controller;
+      store.setState(s => ({...s,...previous}));
+      preferences.setDisplay("transcript_view",transcript_view);
+      preferences.setDisplay("collapse_timing",collapse_timing);
+    });
+    await original.dispose();
+    if (!touch) await page.setViewportSize(viewport);
+  }
 }
 
 async function checkStreamingMarkdown(page) {

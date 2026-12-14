@@ -129,7 +129,15 @@ While an assistant reply streams in Chat, completed Markdown blocks retain their
 DOM nodes and keyboard focus through settlement. The final text updates the
 same body, with message actions added after it. A replacement snapshot or
 settlement may revise earlier text.
-Reasoning updates with the same visible text leave the message body untouched.
+Chat and Trajectory offer a separate disclosure for nonblank reasoning
+provided with a message. It starts closed in every Work details mode.
+While the reply streams, its preview advances to a new paragraph only
+when the first line ends. A settled preview uses the first nonempty line,
+except in Compact. Opening the disclosure renders the full reasoning as
+Markdown. Closing it releases the rendered body. Reasoning updates with
+the same reply text leave the message body untouched. The disclosure
+retains keyboard focus through updates and settlement. Automatic folding
+keeps the enclosing work open when it would hide that focus.
 Fenced code groups its language label and copy button in a header above the
 snippet. Once the opening line ends, the source and Copy control stay mounted
 as the code arrives and when the fence closes. Copy uses the code displayed at

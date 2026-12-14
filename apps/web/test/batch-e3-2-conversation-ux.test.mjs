@@ -19,6 +19,7 @@ import {
 import {
   assembleConversationTurns,
   compactSnippet,
+  reasoningPreview,
   projectFoldedChatItems,
 } from "../src/features/conversation/process-folding.ts";
 import { createUserText } from "../src/features/secret-mask/user-message.ts";
@@ -1161,6 +1162,19 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   grandchild.querySelector("button").click();
   assert.deepEqual(opened, ["proof"]);
   panel.dispose();
+});
+
+test("reasoning previews ignore blank work and wait for completed paragraph headings", () => {
+  const text = "  **Read files**\r\nitem\n \t\r\nNext section";
+  assert.equal(reasoningPreview("heading", true), "");
+  assert.equal(reasoningPreview("heading", false), "heading");
+  assert.equal(reasoningPreview(text, true), "Read files");
+  assert.equal(reasoningPreview(text + "\r\nmore text\nlast\n", true), "Next section");
+  assert.equal(reasoningPreview(text + "\r\nmore", false), "Read files");
+  assert.equal(reasoningPreview("\r\n  \t\n", true), "");
+  assert.equal(reasoningPreview("a".repeat(300) + "\n", true).length, 140);
+  const [turn] = assembleConversationTurns([{id:"reply",role:"assistant",text:"Done",reasoning:" \r\n "}]);
+  assert.equal(turn.stepCount, 0);
 });
 
 test("work details distinguish running and historical groups and preserve every requested reply", () => {
