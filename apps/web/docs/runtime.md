@@ -161,9 +161,15 @@ and the page. It displays conversation output only. A single header tracks
 page order and the last complete revision under the
 [Turn stream contract](../../../crates/rsi-agent/turn-protocol/README.md).
 The decoder checks the declared prefix bound and event offset before publishing
-a complete snapshot. Earlier snapshots retain their block values. A malformed
-page or incomplete EOF ends only that stream. Durable settlement remains
-available through Session observation.
+a complete snapshot. Successive snapshots share unchanged read-only blocks.
+The first observation establishes a running reply. Later timing, usage or
+argument fragments with no visible change advance the decoder without
+republishing the transcript. A Turn terminal or stream error cannot
+cancel a queued update from a complete live revision. When the matching
+settlement arrives first, the same store write retires that preview and
+publishes the other pending updates. A malformed page or incomplete EOF
+ends only that stream. Durable settlement remains available through Session
+observation.
 
 The mux retires an export subscription on completion, disconnect or handler
 failure. The export consumer owns cleanup of its file sink or native reservation.

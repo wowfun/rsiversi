@@ -957,7 +957,7 @@ export class WorkbenchController {
   #toolIntentsByEffect = new Map<string, ToolIntentSummary>();
   #stopInteractions?: () => void;
   #stopModel?: () => void;
-  #cancelLiveFrame?: () => void;
+  #liveFrame?: number;
   #stopObservation?: () => void;
   #stopSurfaces?: () => void;
   #durableTurnRunning = false;
@@ -1952,32 +1952,14 @@ export class WorkbenchController {
             onEnd: resumeWithLists,
           },
         );
-        let pendingLiveFlush = false;
         const flushLiveEntries = () => {
-          pendingLiveFlush = false;
-          this.#cancelLiveFrame = undefined;
           if (seq !== this.#selectionSeq) return;
+          this.#liveFrame = undefined;
           const liveEntries = reconciler.visibleLiveMessages();
           this.store.setState(s => ({
             ...s, liveEntries,
             activeSessionRunning: this.#durableTurnRunning || liveEntries.length > 0,
           }));
-        };
-        const cancelQueuedLiveFrame = () => {
-          if (!pendingLiveFlush) return;
-          pendingLiveFlush = false;
-          this.#cancelLiveFrame?.();
-          this.#cancelLiveFrame = undefined;
-        };
-        const scheduleLiveFlush = () => {
-          if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-            if (pendingLiveFlush) return;
-            pendingLiveFlush = true;
-            const rafId = window.requestAnimationFrame(() => flushLiveEntries());
-            this.#cancelLiveFrame = () => window.cancelAnimationFrame(rafId);
-            return;
-          }
-          flushLiveEntries();
         };
         this.#stopModel = this.mux.subscribe<{ target: unknown; body: ModelLivePage }>(
           `/api/v2/${SESSION_API}/session/model-observe/5/stream`,
@@ -1990,7 +1972,8 @@ export class WorkbenchController {
               if (body.purpose === "context_compaction") return;
               const snapshot = liveDecoder.push(body);
               if (snapshot && reconciler.applyLiveSnapshot(snapshot, this.#observedFactSeq)) {
-                scheduleLiveFlush();
+                if (typeof window === "undefined") flushLiveEntries();
+                else this.#liveFrame ??= window.requestAnimationFrame(flushLiveEntries);
               }
             },
             onEnd: () => {
@@ -2001,7 +1984,6 @@ export class WorkbenchController {
             onError: () => {
               if (seq !== this.#selectionSeq) return;
               this.#stopModel = undefined;
-              cancelQueuedLiveFrame();
               liveDecoder.resetForReconnect();
             },
           },
@@ -2038,9 +2020,7 @@ export class WorkbenchController {
                 const { entry } = signals;
                 const retired = signals.settledEffect !== undefined && reconciler.markDurableSettled(signals.settledEffect);
                 if (published || entry || retired || signals.sawTurnTerminal || signals.sawTurnAccepted) {
-                  if (retired || signals.sawTurnTerminal) {
-                    cancelQueuedLiveFrame();
-                  }
+                  if (retired) this.#cancelLiveFrame();
                   if (signals.sawTurnTerminal) {
                     this.#durableTurnRunning = false;
                   } else if (signals.sawTurnAccepted) {
@@ -3943,6 +3923,12 @@ export class WorkbenchController {
     }
   }
 
+  #cancelLiveFrame(): void {
+    if (this.#liveFrame === undefined) return;
+    window.cancelAnimationFrame(this.#liveFrame);
+    this.#liveFrame = undefined;
+  }
+
   #disposeSessionStreams(): void {
     this.#durableTurnRunning = false;
     this.#observedFactSeq = 0;
@@ -3958,10 +3944,10 @@ export class WorkbenchController {
     this.#recordedReviewTurn = undefined;
     this.#stopInteractions?.();
     this.#stopModel?.();
-    this.#cancelLiveFrame?.();
+    this.#cancelLiveFrame();
     this.#stopObservation?.();
     this.#stopSurfaces?.();
-    this.#stopInteractions = this.#stopModel = this.#cancelLiveFrame = this.#stopObservation = this.#stopSurfaces = undefined;
+    this.#stopInteractions = this.#stopModel = this.#stopObservation = this.#stopSurfaces = undefined;
   }
 
   dispose(): void {

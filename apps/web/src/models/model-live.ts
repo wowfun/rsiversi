@@ -46,10 +46,10 @@ export interface ModelLivePage {
 }
 
 export interface DecodedLiveBlock {
-  index: number;
-  kind: "text" | "reasoning" | "tool_call";
-  text: string;
-  finished: boolean;
+  readonly index: number;
+  readonly kind: "text" | "reasoning" | "tool_call";
+  readonly text: string;
+  readonly finished: boolean;
 }
 
 export interface ModelLiveSnapshot {
@@ -59,7 +59,7 @@ export interface ModelLiveSnapshot {
   purpose: ModelEventPurpose;
   revision: number;
   eventCount: number;
-  blocks: DecodedLiveBlock[];
+  blocks: readonly DecodedLiveBlock[];
   encodedBytes: number;
   status: ModelLiveStatus;
 }
@@ -93,7 +93,7 @@ function applyStructuralEvent(blocks: Map<number, DecodedLiveBlock>, event: Reco
     case "content_finished": {
       if (!isValidU32(event.index)) throw new Error("Malformed content finish");
       const existing = blocks.get(event.index);
-      if (existing) existing.finished = true;
+      if (existing) blocks.set(event.index, {...existing, finished:true});
       return;
     }
     case "content_delta":
@@ -118,10 +118,11 @@ function appendBlockDelta(
   const block = blocks.get(index);
   if (block) {
     if (block.kind !== kind) throw new Error("ContentDelta block type mismatch");
-    block.text += text;
-  } else {
-    blocks.set(index, { index, kind, text, finished: false });
+    if (block.finished) throw new Error("ContentDelta after block end");
+    if (!text) return;
+    text = block.text + text;
   }
+  blocks.set(index, { index, kind, text, finished:false });
 }
 
 interface ActivePart {
@@ -249,7 +250,7 @@ class PrefixAccumulator {
         `Model prefix event count mismatch: decoded ${this.#eventCount}, expected ${expectedEvents}`,
       );
     }
-    return Array.from(this.#blocks.values(), block => ({ ...block })).sort(byBlockIndex);
+    return Array.from(this.#blocks.values()).sort(byBlockIndex);
   }
 }
 
@@ -432,6 +433,9 @@ export class LiveTurnReconciler {
       reasoning: "",
     };
     appendTranscriptText(message, snapshot.blocks);
+    const previous = this.#liveByEffect.get(effect_id);
+    if (previous && previous.turnId === message.turnId &&
+        previous.text === message.text && previous.reasoning === message.reasoning) return false;
     this.#liveByEffect.set(effect_id, message);
     return true;
   }

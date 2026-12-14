@@ -135,6 +135,60 @@ test("model page headers reject invalid counters and terminal states", () => {
   ]) assert.throws(() => new ModelLiveDecoder().push({...page,...patch}), /Invalid ModelLivePage/);
 });
 
+test("a Turn terminal cannot cancel a queued abandonment or the next live reply", async () => {
+  const empty = new Uint8Array();
+  for (const mode of ["terminal", "next", "error"]) {
+    const nextTurn = mode === "next";
+    let model, observations;
+    const controller = new WorkbenchController({
+      connected:true, onStatusChange:() => () => {}, close() {},
+      subscribe(path, _, handlers) {
+        if (path.includes("/model-observe/")) model = handlers;
+        if (path.includes("/session/observe/")) observations = handlers;
+        return () => {};
+      },
+      async call(path) {
+        if (!path.includes("/session/conversation-history/")) return {body:[]};
+        return {target:"s",body:{durable_seq:0,durable_control_seq:0,running:true,entries:[]}};
+      },
+    });
+    await controller.selectSession("s");
+    const state = controller.store.getSnapshot;
+    const [page] = buildModelLivePages({
+      revision:1,offset:0,status:{state:"streaming"},eventCount:1,
+      pages:[[{k:"text",i:0,t0:0,s:["answer"]}]],
+    });
+    const deliver = body => model.onItem({target:"s",body},empty,empty);
+    deliver(page);
+    assert.equal(state().liveEntries[0].text, "answer");
+    const original = globalThis.window;
+    const queued = new Map();
+    try {
+      globalThis.window = Object.assign(new EventTarget(), {
+        requestAnimationFrame(callback) {
+          assert.equal(queued.size,0);
+          queued.set(0,callback);
+          return 0;
+        },
+        cancelAnimationFrame(id) { queued.delete(id); },
+      });
+      deliver({...page, revision:2, status:{state:"abandoned"}, events:0, records:[]});
+      if (nextTurn) deliver({...page, turn_id:"next", effect_id:"other"});
+      assert.equal(queued.size, 1);
+      if (mode === "error") model.onError({kind:"disconnected"});
+      observations.onItem({body:{kind:"fact", durable_fact_seq:1,
+        fact:{seq:1, type:"turn_terminal", turn_id:"t"}}});
+      for (const frame of queued.values()) frame();
+      assert.deepEqual(state().liveEntries.map(item => item.effectId),nextTurn ? ["other"] : []);
+      assert.equal(state().activeSessionRunning,nextTurn);
+    } finally {
+      controller.dispose();
+      if (original === undefined) delete globalThis.window;
+      else globalThis.window = original;
+    }
+  }
+});
+
 test("typed-array and legacy decoders accept only canonical padded base64", () => {
   function check() {
     for (const canonical of ["", "/w==", "//8=", "////", "AA==", "AAA=", "Qf/+AQ=="]) {
@@ -255,6 +309,39 @@ test("live token accounting advances over arguments without retaining them as tr
   const snapshot = new ModelLiveDecoder().push(page);
   assert.equal(snapshot.eventCount, 4);
   assert.deepEqual(snapshot.blocks, [{index:0,kind:"tool_call",text:"",finished:true}]);
+});
+
+test("argument updates keep previous blocks and do not republish visible replies", () => {
+  const decoder = new ModelLiveDecoder();
+  const live = new LiveTurnReconciler();
+  const [opening] = buildModelLivePages({
+    revision:1, offset:0, status:{state:"streaming"}, eventCount:4, encoded_bytes:5000,
+    pages:[[
+      {k:"event", t:0, e:{type:"content_started",index:0,content:{type:"text"}}},
+      {k:"text",i:0,t0:1,s:["Checking"]},
+      {k:"event",t:2,e:{type:"content_finished",index:0}},
+      {k:"event",t:3,e:{type:"content_started",index:1,content:{type:"tool_call"}}},
+    ]],
+  });
+  const first = decoder.push(opening);
+  assert.equal(live.applyLiveSnapshot(first, 0), true);
+  const initial = live.visibleLiveMessages()[0];
+  const next = decoder.push({...opening, revision:2, offset:4, events:5, encoded_bytes:5100,
+    records:[{k:"tool_args",i:1,t0:4,s:["private argument"]}]});
+  assert.equal(next.eventCount,5);
+  assert.equal(live.applyLiveSnapshot(next, 0), false);
+  assert.equal(live.visibleLiveMessages()[0], initial);
+  assert.equal(next.blocks[0],first.blocks[0]);
+  assert.equal(next.blocks[1],first.blocks[1]);
+  assert.equal(next.blocks[1].text,"");
+  const after = decoder.push({...opening, revision:3, offset:5, events:7, encoded_bytes:5200,
+    records:[{k:"event",t:5,e:{type:"content_finished",index:1}},{k:"text",i:2,t0:7,s:[" now"]}]});
+  assert.equal(after.blocks[1].finished,true);
+  assert.equal(first.blocks[1].finished,false);
+  assert.equal(live.applyLiveSnapshot(after, 0), true);
+  assert.equal(live.visibleLiveMessages()[0].text, "Checking now");
+  assert.throws(() => decoder.push({...opening, revision:4, offset:7, events:8, encoded_bytes:5300,
+    records:[{k:"text",i:0,t0:8,s:["late"]}]}), /after block end/);
 });
 
 test("settled and live transcripts project mixed blocks in index order", () => {
