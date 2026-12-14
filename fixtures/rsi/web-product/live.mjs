@@ -161,7 +161,8 @@ try {
   const answerId = await answer.getAttribute('data-entry-id');
   const fact = history.body.body.facts.find(f => {
     const body = f.body ?? f;
-    return body.type === 'model_attempt_settled' && 'assistant-' + body.effect_id === answerId;
+    return body.type === 'model_attempt_settled' && body.turn_id === humanClaims[0].body.turn_id &&
+      `assistant-${body.turn_id}/${body.effect_id}` === answerId;
   });
   assert(fact, 'Selected answer must have a durable fact');
   await answer.getByRole('button', {name:'Helpful',exact:true}).click();

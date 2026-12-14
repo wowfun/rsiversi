@@ -124,8 +124,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   text deltas and the first page's accepted Fact head, without a binary
   attachment. It reports aggregate counts only. It follows the subscription's mux
   ID so unrelated traffic cannot satisfy the check.
-  It verifies the resulting file bytes, assistant response,
-  absence of fixture-provider traffic and sign-out.
+  It binds the displayed answer to its settled Turn and effect, then
+  reads feedback by the exact Fact sequence. It verifies the resulting
+  file bytes, assistant response, absence of fixture-provider traffic
+  and sign-out.
 - The opt-in `live-action-cards.mjs` scenario requests a small Markdown
   page from the configured model. It checks the original answer text, a
   user-selected placement, a stale second client, restart and undo. The
