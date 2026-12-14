@@ -79,7 +79,7 @@ export async function seedWorkspace(page, corpus) {
 }
 
 export async function heldPreview(page, corpus) {
-  await editor(page).fill(corpus.prompt);
+  await fillReferenceSeed(editor(page),send(page),corpus.prompt);
   await send(page).click();
   await page.getByText(corpus.waiting,{exact:true}).last().waitFor();
   await stop(page).waitFor();

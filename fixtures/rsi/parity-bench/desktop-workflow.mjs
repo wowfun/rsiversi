@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { closeReferenceDesktop } from './shell-process.mjs';
 import { waitUntil } from '../web-product/service.mjs';
 import { acknowledgeDurableTurn } from './cold-turn.mjs';
 import {
@@ -32,8 +33,9 @@ async function shutdown() {
   const pid = await app.evaluate(() => process.pid);
   const sampler = fileURLToPath(new URL('../process_memory.py', import.meta.url));
   const child = Number(execFileSync(python, [sampler, String(pid), '--identify-child', hostEntry], {windowsHide:true}));
-  await app.close();
+  const closing = app;
   app = undefined;
+  await closeReferenceDesktop(closing);
   for (const processId of [pid,child]) {
     await waitUntil(() => {
       try { process.kill(processId,0); return false; }
@@ -59,6 +61,7 @@ try {
   await page.getByRole('button',{name:/^(Search sessions|搜索会话)$/}).click();
   await page.getByPlaceholder(/^(Search session names|搜索会话名称)$/).fill(corpus.seed);
   await page.getByRole('treeitem').filter({hasText:corpus.seed}).click();
+  await page.locator('[data-row-key='+JSON.stringify(session)+'][aria-selected="true"]').waitFor();
   await visible(corpus.answer);
   phase = 'held preview';
   const from = provider.requests.length;
@@ -87,5 +90,5 @@ try {
     provider.requests.map(p => p === corpus.prompt ? 'prompt' : p === corpus.seed ? 'seed' : 'auxiliary'));
   process.exitCode=1;
 } finally {
-  try { await app?.close(); } finally { await provider.close(); }
+  try { await closeReferenceDesktop(app); } finally { await provider.close(); }
 }

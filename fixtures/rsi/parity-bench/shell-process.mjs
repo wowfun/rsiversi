@@ -368,6 +368,29 @@ export function launchShell({ product, home, reference, binary, assets, environm
   return { child, ticket, homes, env, started, close, diagnostic: () => lastDiagnostic };
 }
 
+export async function closeReferenceDesktop(app) {
+  if (!app) return;
+  try {
+    await app.evaluate(({dialog}, prompts) => {
+      const show = dialog.showMessageBox;
+      dialog.showMessageBox = function (...args) {
+        const [box] = args;
+        if (args.length === 1 && box.buttons?.length === 2 &&
+            prompts.some(([title, quit, cancel]) =>
+              box.message === title && box.buttons[0] === quit && box.buttons[1] === cancel)) {
+          return Promise.resolve({response:0, checkboxChecked:false});
+        }
+        return show.apply(this, args);
+      };
+    }, [
+      ['Quit DeepSeek Harness?', 'Quit', 'Cancel'],
+      ['退出 DeepSeek Harness？', '退出', '取消'],
+    ]);
+  } finally {
+    await app.close();
+  }
+}
+
 export function referenceDesktopLaunch(reference, home, profile, locale) {
   const app = join(reference, 'apps', 'desktop');
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>

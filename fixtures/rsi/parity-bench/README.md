@@ -121,6 +121,14 @@ Locate the matching Host under the Electron main process, which can differ
 from the launcher's process on Windows. Exercise child matching and memory
 sampling on ready processes. The process sampler's `--identify-child`
 mode prints just that unique PID for a shutdown check without sampling memory.
+
+In the disposable reference Desktop, closing a window can keep the Host
+running. After measurement, request normal application quit. During teardown
+the driver answers the English or Chinese quit confirmation at Electron's
+dialog boundary. The reference still inspects pending work and performs its
+own cleanup. Other dialogs retain their native behavior. A simulated choice
+provides no evidence about operating-system dialog interaction.
+
 `--active-desktop-memory` measures those same families during the active Web
 workload. Both windows must display the seed answer, second streaming reply and
 identical file contents. Each provider must receive the seed and held prompts
@@ -266,7 +274,10 @@ two Desktop engines have no shared blank Chromium launch to subtract.
 Use the first native view as the target for each Electron workbench.
 Require the same viewport, display density, locale and resolved theme.
 Record time spent fitting the Electron window separately within the
-observed launch interval.
+observed launch interval. After search, the saved row must be selected and
+the saved answer visible. Wait for the editable draft to contain the entire
+held prompt and for Send to be available before clicking it once. A discarded
+draft may be filled again before submission. The interval includes readiness.
 Failure to finish either workflow fails `--all` independently.
 
 Use `--browser-operations` with the same release inputs to count browser

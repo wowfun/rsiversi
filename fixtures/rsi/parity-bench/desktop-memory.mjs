@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { closeReferenceDesktop } from './shell-process.mjs';
 import {
   prepareDesktop, desktopPage, fitDesktopView, selectWorkspace, electron, seedWorkspace, heldPreview, settle
 } from './desktop-workbench.mjs';
@@ -48,5 +49,5 @@ try {
   await writeFile(join(report,mode+'-family.json'),JSON.stringify({renderer:'Electron', version,
     workspace:selectedWorkspace, view:measuredView, memory_samples:samples, ...(corpus && {active_workspace:corpus})},null,2));
 } finally {
-  try { await app?.close(); } finally { await provider?.close(); }
+  try { await closeReferenceDesktop(app); } finally { await provider?.close(); }
 }
