@@ -1,4 +1,5 @@
 """Profile edits and the rendered WebKitGTK workbench."""
+from collections import Counter
 import json
 
 
@@ -11,11 +12,18 @@ def luminance(rgb):
     return .2126 * r + .7152 * g + .0722 * b
 
 
-def contrast(values):
-    return (max(values) + .05) / (min(values) + .05)
+def input_contrast(sample, text):
+    colors = Counter(sample)
+    background = luminance(colors.most_common(1)[0][0])
+
+    def ratio(color):
+        ink = luminance(color)
+        return (max(ink, background) + .05) / (min(ink, background) + .05)
+
+    return ratio(text), max(map(ratio, colors))
 
 
-def placeholder_contrast(path, bounds):
+def measure_input(path, bounds, text):
     import gi
     gi.require_version('GdkPixbuf', '2.0')
     from gi.repository import GdkPixbuf
@@ -29,8 +37,7 @@ def placeholder_contrast(path, bounds):
     offsets = (row * stride + col * channels
                for row in range(y + 4, y + min(28, height - 4))
                for col in range(x + 8, x + width - 20))
-    colors = {pixels[offset:offset + 3] for offset in offsets}
-    return contrast([luminance(color) for color in colors])
+    return input_contrast((pixels[offset:offset + 3] for offset in offsets), text)
 
 
 def appearance(script, click, enter, chord, until, theme, size=None):
@@ -62,14 +69,13 @@ def verify(script, click, enter, chord, until, screenshot, report, system_theme)
     for theme, size in [('dark', 17), ('light', 12), ('system', 14)]:
         resolved = appearance(script, click, enter, chord, until, theme, size)
         row = script(r"""
-            const composer = document.querySelector('.rsi-composer');
-            const input = composer.querySelector('textarea');
+            const input = document.querySelector('.rsi-composer textarea');
             const rect = input.getBoundingClientRect();
             const rgb = color => color.match(/\d+/g).slice(0,3).map(Number);
             return {
                 scheme: getComputedStyle(document.documentElement).colorScheme,
                 textSize: getComputedStyle(document.querySelector('.rsi-entry-body')).fontSize,
-                colors: [rgb(getComputedStyle(input).color), rgb(getComputedStyle(composer, '::before').backgroundColor)],
+                ink: rgb(getComputedStyle(input).color),
                 input: ['x','y','width','height'].map(key => Math.round(rect[key] * devicePixelRatio)),
                 focus: document.activeElement?.dataset.action
             };
@@ -77,8 +83,7 @@ def verify(script, click, enter, chord, until, screenshot, report, system_theme)
         assert row['scheme'] == resolved and row['textSize'] == f'{size}px', row
         capture = f'presentation-{theme}.png'
         screenshot(capture)
-        row['text'] = contrast([luminance(color) for color in row.pop('colors')])
-        row['placeholder'] = placeholder_contrast(report / capture, row.pop('input'))
+        row['text'], row['placeholder'] = measure_input(report / capture, row.pop('input'), row.pop('ink'))
         assert row['text'] >= 4.5 and row['placeholder'] >= 4.5, row
         assert row.get('focus') == 'open-settings', row
         if theme == 'system' and system_theme:

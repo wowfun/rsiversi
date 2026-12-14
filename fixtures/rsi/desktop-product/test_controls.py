@@ -7,6 +7,19 @@ from controls import FOCUS_INPUT, fill, click, file_has_bytes, configure_live_li
 
 
 class InputControlTest(unittest.TestCase):
+    def test_input_contrast_uses_the_same_painted_background_for_both_checks(self):
+        from presentation import input_contrast
+
+        black, white = (0, 0, 0), (255, 255, 255)
+        gray = (119, 119, 119)
+        for ink, surface in [(black, white), (white, black)]:
+            text, hint = input_contrast([surface, gray, surface, surface, ink], ink)
+            self.assertEqual((text, hint), (21, 21))
+        text, hint = input_contrast([white, gray, white], white)
+        self.assertEqual(text, 1)
+        self.assertLess(hint, 4.5)
+        self.assertGreater(hint, 4.4)
+
     def test_export_does_not_take_focus_back_from_a_closing_chooser(self):
         from session_export import verify
 

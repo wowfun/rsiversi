@@ -309,10 +309,12 @@ retains full provider requests.
 `--presentation` changes the Profile theme and conversation font size through
 Settings in WebKitGTK. It checks the rendered transcript size, resolved color
 scheme, input text contrast against the painted composer card and keyboard
-focus after dismissal. It measures
-placeholder contrast in the captured text area using GdkPixbuf (Python GI)
-after two animation frames. WebKit can report the input's own color for
-`::placeholder`.
+focus after dismissal. After two animation frames it reads the empty
+input's first line with GdkPixbuf (Python GI), excluding the border,
+focus ring and resize handle. The most frequent pixel gives the painted
+background for both the computed input foreground and the highest-contrast
+placeholder pixel. Both ratios must reach 4.5. WebKit can report the input's
+own color for `::placeholder`.
 `--system-theme light|dark` starts the isolated GTK application
 with the corresponding Adwaita palette; the presentation check then requires
 WebKit's system color-scheme query to match that native input. It changes no user
