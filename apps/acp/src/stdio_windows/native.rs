@@ -77,41 +77,11 @@ pub(super) fn pipe_mode(file: &File) -> io::Result<u32> {
     Ok(mode)
 }
 
-#[derive(Debug)]
-pub(super) struct ThreadControl(std::os::windows::io::OwnedHandle);
-impl ThreadControl {
-    pub(super) fn new(thread: &std::thread::JoinHandle<()>) -> io::Result<Self> {
-        // SAFETY: The pseudo handle is borrowed. The join handle keeps this
-        // exact native thread alive while SAME_ACCESS duplication is performed.
-        let process = unsafe { GetCurrentProcess() };
-        let mut duplicate = std::ptr::null_mut();
-        // SAFETY: Live borrowed handles and writable output remain valid. The
-        // duplicate is non-inheritable and cannot target a recycled thread ID.
-        if unsafe {
-            DuplicateHandle(
-                process,
-                thread.as_raw_handle(),
-                process,
-                &raw mut duplicate,
-                0,
-                0,
-                2,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: Success transfers exactly one new thread handle.
-        Ok(Self(unsafe {
-            std::os::windows::io::OwnedHandle::from_raw_handle(duplicate)
-        }))
-    }
-    pub(super) fn cancel(&self) {
-        // SAFETY: This owned handle names only the admitted I/O worker. A race
-        // with entry into ReadFile/WriteFile is handled by repeated cancellation
-        // until its actual thread join, never by a numeric thread ID.
-        unsafe {
-            CancelSynchronousIo(self.0.as_raw_handle());
-        }
+pub(super) fn cancel(thread: &std::thread::JoinHandle<()>) {
+    // SAFETY: The borrowed join handle keeps this exact worker's handle
+    // live. The exclusive pipe lease prevents a later operation from
+    // starting while cancellation retries the race with native I/O entry.
+    unsafe {
+        CancelSynchronousIo(thread.as_raw_handle());
     }
 }

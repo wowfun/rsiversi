@@ -1,9 +1,9 @@
 //! Cancellable Windows stdio; only the native module contains syscalls.
 use async_trait::async_trait;
 use rsi_acp::Transport;
+use std::fs::File;
 #[cfg(test)]
 use std::time::Duration;
-use std::{fs::File, sync::Arc};
 use tokio::io::AsyncWriteExt as _;
 #[allow(unsafe_code)]
 #[path = "stdio_windows/native.rs"]
@@ -13,7 +13,7 @@ mod workers;
 
 #[derive(Debug)]
 enum Io {
-    Pipe(Arc<workers::Pipe>),
+    Pipe(workers::Pipe),
     File(tokio::sync::Mutex<Option<tokio::fs::File>>),
 }
 fn descriptor(file: File, input: bool) -> std::io::Result<Io> {
@@ -21,7 +21,7 @@ fn descriptor(file: File, input: bool) -> std::io::Result<Io> {
         1 if file.metadata()?.is_file() => Ok(Io::File(tokio::sync::Mutex::new(Some(
             tokio::fs::File::from_std(file),
         )))),
-        3 => Ok(Io::Pipe(workers::Pipe::new(file, input))),
+        3 => workers::Pipe::new(file, input).map(Io::Pipe),
         _ => Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
             "ACP stdio requires native pipes or regular disk files",
@@ -159,6 +159,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn consecutive_frames_keep_chunk_order_and_read_reuses_the_pipe() {
+        use std::io::Read as _;
+        let (input, mut writer) = std::io::pipe().unwrap();
+        let (mut reader, output) = std::io::pipe().unwrap();
+        let transport = Stdio {
+            input: descriptor(File::from(OwnedHandle::from(input)), true).unwrap(),
+            output: descriptor(File::from(OwnedHandle::from(output)), false).unwrap(),
+        };
+        let size = rsi_acp::MAX_CHUNK_BYTES + 7;
+        let drain = std::thread::spawn(move || {
+            let mut received = vec![0; size * 2];
+            reader.read_exact(&mut received).unwrap();
+            received
+        });
+        let first = vec![1; size];
+        let second = vec![2; size];
+        let (a, b) = tokio::join!(transport.write(&first), transport.write(&second));
+        a.unwrap();
+        b.unwrap();
+        let received = drain.join().unwrap();
+        let (a, b) = received.split_at(size);
+        assert!((a == first && b == second) || (a == second && b == first));
+        let mut bytes = Vec::new();
+        for value in 0..16u32 {
+            writer.write_all(&value.to_le_bytes()).unwrap();
+            bytes = transport.read(bytes).await.unwrap();
+            assert_eq!(bytes, value.to_le_bytes());
+        }
+        transport.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_full_native_output_pipe_can_be_cancelled_and_closed() {
         let (input, _writer) = std::io::pipe().unwrap();
         let (_reader, output) = std::io::pipe().unwrap();
@@ -172,6 +204,7 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(transport.write(b"later").await.is_err());
         tokio::time::timeout(Duration::from_millis(100), transport.close())
             .await
             .unwrap()

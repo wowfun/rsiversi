@@ -14,12 +14,15 @@ stderr. The Service backend is supplied through a Local contract, and
 Application retirement joins protocol cleanup.
 
 Windows duplicates non-inheritable stdio handles without expanding inherited
-access rights or changing pipe modes. Pipe I/O uses individually owned native
-workers with `CancelSynchronousIo` and thread joins. A read completed before
-cancellation retains its bytes for the next reader; cancellation during native
-`ReadFile` can discard partial input. Cancelled writes close the transport
-because an accepted frame prefix cannot be replayed. Close cancels and joins
-every actual worker, including operations whose caller disappeared. No
+access rights or changing pipe modes. Each pipe owns one synchronous
+worker. One request and its reply hold the pipe until completion. The
+worker signals completion directly. Only cancellation retries
+`CancelSynchronousIo`, retaining exclusive access until the reply so that
+it cannot affect a subsequent operation. A completed read survives caller
+cancellation. Cancellation inside `ReadFile` may discard partial input.
+A write holds the pipe across all chunks. Cancelling it retires output
+because an accepted frame prefix cannot be replayed. Close interrupts
+pending work, waits for its receipt and joins the worker. No
 uninterruptible Tokio global stdin worker is created.
 Redirected disk handles use owned file I/O and drain outstanding work on close.
 Console/device stdio is refused; ACP launches use pipes or regular files. Ctrl-C
