@@ -44,7 +44,7 @@ function mountHistory(host: HTMLElement, controller: WorkbenchController, parent
       const page = await controller.readChildHistory(parent, target, earlier ? before : null, signal);
       if (signal.aborted) return;
       const rows = doc.createDocumentFragment();
-      for (const { entry } of page.entries) {
+      for (const entry of page.entries) {
         const row = doc.createElement("li");
         if (entry.role === "tool") {
           const disclosure = createToolDisclosure(doc, entry);

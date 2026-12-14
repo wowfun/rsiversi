@@ -863,10 +863,53 @@ class ComposerDraft {
   }
 }
 
+interface HistoryEntryWire {
+  role: "user" | "assistant" | "tool";
+  imported?: ImportedRow;
+  turn_id: string;
+  effect_id?: string;
+  subcall?: ConversationSubcall;
+  fact_seq: number;
+  intent_seq?: number;
+  timestamp_ms?: number;
+  message_id?: string;
+  text: string;
+  prompt_text?: string;
+  files?: PublishedFileRef[];
+  reasoning?: string;
+  tool_name?: string;
+  tool_result?: Record<string, unknown>;
+  historical_surface?: HistoricalSurfaceSummary;
+  is_error?: boolean;
+}
+
+function historyEntry(row: HistoryEntryWire): ConversationEntry {
+  return {
+    id: row.role !== "assistant" ? `${row.role}-${row.fact_seq}`
+      : row.effect_id ? assistantEntryId(row.turn_id, row.effect_id) : `imported-${row.fact_seq}`,
+    role: row.role,
+    ...(row.imported && { imported:row.imported }),
+    text: row.text,
+    turnId: row.turn_id,
+    ...(row.effect_id !== undefined && { effectId: row.effect_id }),
+    ...(row.subcall !== undefined && { subcall: row.subcall }),
+    factSeq: row.fact_seq,
+    ...(row.intent_seq !== undefined && { intentSeq: row.intent_seq }),
+    ...(row.timestamp_ms !== undefined && { timestampMs: row.timestamp_ms }),
+    ...(row.prompt_text !== undefined && { promptText: row.prompt_text }),
+    ...(row.files && {files:row.files}),
+    ...(row.reasoning !== undefined && { reasoning: row.reasoning }),
+    ...(row.tool_name !== undefined && { toolName: row.tool_name }),
+    ...(row.tool_result !== undefined && { toolResult: row.tool_result }),
+    ...(row.historical_surface !== undefined && { historicalSurface: row.historical_surface }),
+    ...(row.is_error && { isError: true }),
+  };
+}
+
 interface HistoryPageSnapshot {
   queue: InputQueue;
   coordinates?: WorkspaceCoordinates;
-  entries: Array<{ messageId?: string; entry: ConversationEntry }>;
+  entries: HistoryEntryWire[];
   lastSettledSeq: number;
   turnUsage?: TurnUsagePage;
   isRoot: boolean;
@@ -1848,12 +1891,13 @@ export class WorkbenchController {
       const pending = bindingPending ? this.store.getSnapshot().entries.slice() : undefined;
       this.#includePageUsage(page);
       if (page.durableControlSeq > 0) this.#observeControlRevision(page.durableControlSeq);
-      const entries = page.entries.map(({entry, messageId}) => {
-        if (pending?.length && messageId) {
-          const index = pending.findIndex(row => row.id === `optimistic-${messageId}`);
+      const entries = page.entries.map(row => {
+        if (pending?.length && row.message_id) {
+          const id = `optimistic-${row.message_id}`;
+          const index = pending.findIndex(item => item.id === id);
           if (index >= 0) pending.splice(index, 1);
         }
-        return entry;
+        return historyEntry(row);
       });
       let running = page.running;
       if (pending?.length) {
@@ -2145,7 +2189,8 @@ export class WorkbenchController {
       if (!body?.tree.descendants.some(row => row.status.session_id === target)) throw new Error(t("childChat.outsideTree"));
     }
     const child = typeof target === "string" ? target : target.sessionId;
-    return this.#readHistoryPage(child, before, false, signal, {limit:32, includeInherited:false});
+    const page = await this.#readHistoryPage(child, before, false, signal, {limit:32, includeInherited:false});
+    return {before:page.before, entries:page.entries.map(historyEntry)};
   }
 
   async #readHistoryPage(
@@ -2155,31 +2200,12 @@ export class WorkbenchController {
     signal?: AbortSignal,
     options?: {limit:number; includeInherited:boolean},
   ): Promise<HistoryPageSnapshot> {
-    type WireEntry = {
-      role: "user" | "assistant" | "tool";
-      imported?: ImportedRow;
-      turn_id: string;
-      effect_id?: string;
-      subcall?: ConversationSubcall;
-      fact_seq: number;
-      intent_seq?: number;
-      timestamp_ms?: number;
-      message_id?: string;
-      text: string;
-      prompt_text?: string;
-      files?: PublishedFileRef[];
-      reasoning?: string;
-      tool_name?: string;
-      tool_result?: Record<string, unknown>;
-      historical_surface?: HistoricalSurfaceSummary;
-      is_error?: boolean;
-    };
     type Reply = {
       target: string;
       coordinates?: WorkspaceCoordinates;
       has_inherited?: boolean;
       body: {
-        entries: WireEntry[];
+        entries: HistoryEntryWire[];
         last_settled_seq?: number;
         turn_usage?: TurnUsagePage;
         is_root: boolean;
@@ -2235,29 +2261,7 @@ export class WorkbenchController {
     }
     return {
       coordinates: reply.coordinates,
-      entries: entries.map(row => ({
-        messageId: row.message_id,
-        entry: {
-          id: row.role !== "assistant" ? `${row.role}-${row.fact_seq}`
-            : row.effect_id ? assistantEntryId(row.turn_id, row.effect_id) : `imported-${row.fact_seq}`,
-          role: row.role,
-          ...(row.imported && { imported:row.imported }),
-          text: row.text,
-          turnId: row.turn_id,
-          ...(row.effect_id !== undefined && { effectId: row.effect_id }),
-          ...(row.subcall !== undefined && { subcall: row.subcall }),
-          factSeq: row.fact_seq,
-          ...(row.intent_seq !== undefined && { intentSeq: row.intent_seq }),
-          ...(row.timestamp_ms !== undefined && { timestampMs: row.timestamp_ms }),
-          ...(row.prompt_text !== undefined && { promptText: row.prompt_text }),
-          ...(row.files && {files:row.files}),
-          ...(row.reasoning !== undefined && { reasoning: row.reasoning }),
-          ...(row.tool_name !== undefined && { toolName: row.tool_name }),
-          ...(row.tool_result !== undefined && { toolResult: row.tool_result }),
-          ...(row.historical_surface !== undefined && { historicalSurface: row.historical_surface }),
-          ...(row.is_error && { isError: true }),
-        } as ConversationEntry,
-      })),
+      entries,
       turnUsage: reply.body.turn_usage,
       isRoot: reply.body.is_root === true,
       lastSettledSeq: last_settled_seq,
@@ -2305,7 +2309,7 @@ export class WorkbenchController {
       const page = await this.#readHistoryPage(activeSessionId, earlierHistoryBefore, false, this.#attachAbort?.signal);
       if (selection !== this.#selectionSeq) return;
       this.#includePageUsage(page);
-      const older: ConversationEntry[] = page.entries.map(item => item.entry);
+      const older = page.entries.map(historyEntry);
       const intents = new Map(page.unmatchedToolIntents.map(intent => [intent.effect_id, intent]));
       this.store.setState(s => {
         const merged = intents.size === 0

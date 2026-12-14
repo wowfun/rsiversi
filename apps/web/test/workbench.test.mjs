@@ -1887,8 +1887,12 @@ test("forking the latest ended turn ignores unfinished attempts and stops on a s
   controller.createSession = async (_, fork) => { forks.push(fork); return "child"; };
   await controller.selectSession("parent");
   const pending = controller.forkLatestTurn();
-  older.resolve(page("parent", [], false, {last_terminal_turn:"latest"}));
+  let projected = 0;
+  older.resolve(page("parent", [
+    {role:"user",turn_id:"latest",fact_seq:4,get text() { projected++; return "prior"; }},
+  ], false, {last_terminal_turn:"latest"}));
   assert.equal(await pending,"child");
+  assert.equal(projected,0,"a fork lookup reads the cursor without projecting unused messages");
   assert.deepEqual(forks[0],{source_session_id:"parent",point:{kind:"through_turn",turn_id:"latest"},turns:"all"});
   observe({body:{kind:"fact",durable_fact_seq:13,fact:terminal(13,"running")}});
   await controller.forkLatestTurn();
