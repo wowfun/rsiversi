@@ -192,7 +192,11 @@ is an error; sibling names such as `appsfoo/` are not application paths.
 
 `verify-architecture` also enforces external zero-coupling across tracked source,
 dependency manifests, wire/persistence contracts, CSS custom properties, and
-optional built Web asset directories (`RSI_VERIFY_BUNDLE_DIR`). It splits
+optional built Web asset directories (`RSI_VERIFY_BUNDLE_DIR`). For a tracked
+symbolic link the source scan checks the path and the link's literal target
+text without opening the target. A regular text checkout of that link gets
+the same checks. The Cargo manifest traversal above keeps its own directory
+resolution rules. The coupling check splits
 identifiers along camelCase, PascalCase, acronym, snake_case, kebab-case, digit,
 and punctuation boundaries, rejecting any forbidden external coupling subword
 without false positives on ordinary English words. For Source Map v3 `.map`

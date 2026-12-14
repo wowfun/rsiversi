@@ -124,13 +124,12 @@ fn walk_plain(base: &Path, current: &Path, out: &mut Vec<String>) -> Result<(), 
             continue;
         }
         let path = entry.path();
-        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.is_dir() {
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if kind.is_dir() {
             walk_plain(base, &path, out)?;
-        } else if meta.is_file() {
+        } else if kind.is_file() {
             let rel = path
                 .strip_prefix(base)
                 .map_err(|e| e.to_string())?
@@ -206,6 +205,7 @@ const MAX_BUNDLE_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 
 fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
     use std::io::Read as _;
+    let mut bytes = Vec::new();
     for rel in collect_scan_files(root)? {
         if is_coupling_exempt(&rel) {
             continue;
@@ -220,15 +220,21 @@ fn check_external_coupling(root: &Path, errors: &mut Vec<String>) -> Result<(), 
             continue;
         }
         let full = root.join(&rel);
-        let file = fs::File::open(&full).map_err(|e| {
-            format!("{rel}: failed to open tracked file for architecture scan: {e}")
-        })?;
-        let mut bytes = Vec::new();
-        file.take(MAX_ARCHITECTURE_SCAN_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| {
-                format!("{rel}: failed to read tracked file for architecture scan: {e}")
+        bytes.clear();
+        if full.is_symlink() {
+            let target = fs::read_link(&full)
+                .map_err(|e| format!("{rel}: failed to read tracked link: {e}"))?;
+            bytes.extend_from_slice(target.as_os_str().as_encoded_bytes());
+        } else {
+            let file = fs::File::open(&full).map_err(|e| {
+                format!("{rel}: failed to open tracked file for architecture scan: {e}")
             })?;
+            file.take(MAX_ARCHITECTURE_SCAN_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| {
+                    format!("{rel}: failed to read tracked file for architecture scan: {e}")
+                })?;
+        }
         if bytes.len() as u64 > MAX_ARCHITECTURE_SCAN_BYTES {
             errors.push(format!(
                 "{rel}: tracked text source exceeds 4 MiB architecture scan ceiling"
@@ -269,6 +275,7 @@ fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Result<(), Strin
     let mut files = Vec::new();
     walk_plain(bundle, bundle, &mut files)?;
     files.sort();
+    let mut bytes = Vec::new();
     for rel in files {
         if rel.ends_with("THIRD_PARTY_NOTICES.md") || is_binary_asset_path(&rel) {
             continue;
@@ -282,7 +289,7 @@ fn check_bundle_dir(bundle: &Path, errors: &mut Vec<String>) -> Result<(), Strin
         let full = bundle.join(&rel);
         let file = fs::File::open(&full)
             .map_err(|e| format!("bundle/{rel}: failed to open bundle asset: {e}"))?;
-        let mut bytes = Vec::new();
+        bytes.clear();
         file.take(MAX_BUNDLE_SCAN_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| format!("bundle/{rel}: failed to read bundle asset: {e}"))?;
@@ -786,6 +793,43 @@ mod tests {
                 .contains("points from crates to apps")
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn tracked_links_are_scanned_as_text_even_when_targets_are_missing_or_local() {
+        use std::{os::unix::fs::symlink, process::Command};
+
+        let root = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .current_dir(root.path())
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        fs::create_dir(root.path().join("local")).unwrap();
+        fs::write(root.path().join("local/ignored"), "dsh_gateway").unwrap();
+        symlink("local", root.path().join("directory")).unwrap();
+        symlink("local/ignored", root.path().join("file")).unwrap();
+        symlink("missing", root.path().join("absent")).unwrap();
+        git(&["add", "--", "directory", "file", "absent"]);
+        let mut errors = Vec::new();
+        check_external_coupling(root.path(), &mut errors).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+
+        symlink("bad/dsh_gateway", root.path().join("bad-link")).unwrap();
+        git(&["add", "--", "bad-link"]);
+        check_external_coupling(root.path(), &mut errors).unwrap();
+        assert_eq!(
+            errors,
+            ["bad-link:1: unallowlisted external coupling token `dsh`"]
+        );
+    }
+
     #[test]
     fn rejects_unallowlisted_dsh_or_cordis_coupling_and_permits_allowlist() {
         assert!(is_coupling_exempt("fixtures/rsi/parity-bench/run.py"));
