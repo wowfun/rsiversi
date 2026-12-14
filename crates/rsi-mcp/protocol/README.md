@@ -7,6 +7,20 @@ owner-local `rsi.mcp` references. Stdio programs and working directories are abs
 with explicit argv and non-ambient environment. Configuration and request values
 are bounded before execution; no annotation changes authorization.
 
+The complete typed configuration fits 256 KiB of compact JSON. The
+[bounded Session serializer](../../rsi-agent/session-protocol/README.md)
+measures it directly. Configuration contains no arbitrary JSON subtrees.
+Its fixed-depth shape fits the Domain structural limits within that byte
+bound. Counting field syntax and separators, each value has at least five
+bytes of representation on average except for argument strings and
+one-byte tool names. Arguments can be two bytes short at most 256 times
+per server. Unique tool names can be one byte short at most 128 times per
+server. Even at 64 servers this permits fewer than 61,000 values.
+
+URI template arguments admit at most 64 KiB of compact JSON. Expansion
+reads the admitted scalars, ordered lists and sorted maps directly. The
+4,096 byte URI limit applies to the expanded and escaped output.
+
 An HTTP transport can name a public OAuth client through `oauth` with
 `authorization_endpoint`, `token_endpoint`, `client_id` and optional `scope`.
 The operator selects these endpoints and a dedicated MCP credential slot.

@@ -3,6 +3,15 @@ use rsi_agent_session_protocol::{
 };
 
 #[test]
+fn bounded_measurement_stops_at_the_compact_wire_limit() {
+    use rsi_agent_session_protocol::bounded_compact_json_len;
+    let value = serde_json::json!({"quoted": ["\u{1}", "\\", "\"", "🌲"]});
+    let size = serde_json::to_vec(&value).unwrap().len();
+    assert_eq!(bounded_compact_json_len(&value, size).unwrap(), size);
+    assert!(bounded_compact_json_len(&value, size - 1).is_err());
+}
+
+#[test]
 fn aggregate_domain_references_are_rejected_before_publication() {
     use rsi_agent_session_protocol::*;
     let updates = (0..3)

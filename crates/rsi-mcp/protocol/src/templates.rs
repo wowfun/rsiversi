@@ -1,7 +1,10 @@
 //! Complete template discovery and bounded server-owned URI expansion.
 
 use crate::{Result, name};
-use iri_string::template::UriTemplateStr;
+use iri_string::template::{
+    UriTemplateStr,
+    context::{Context, Visitor},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,14 +25,21 @@ pub enum TemplateParameter {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TemplateParameters(BTreeMap<String, TemplateParameter>);
 
+impl Context for &TemplateParameters {
+    fn visit<V: Visitor>(&self, visitor: V) -> V::Result {
+        match self.0.get(visitor.var_name().as_str()) {
+            None => visitor.visit_undefined(),
+            Some(TemplateParameter::String(text)) => visitor.visit_string(text),
+            Some(TemplateParameter::List(items)) => visitor.visit_list_direct(items),
+            Some(TemplateParameter::Map(entries)) => visitor.visit_assoc_direct(entries),
+        }
+    }
+}
+
 impl TemplateParameters {
     /// Validates untrusted tool input independently of the tool's JSON schema.
     pub fn from_value(value: Value) -> Result<Self> {
-        if serde_json::to_vec(&value)
-            .map_err(|_| "Invalid template parameters")?
-            .len()
-            > 65536
-        {
+        if rsi_agent_session_protocol::bounded_compact_json_len(&value, 65536).is_err() {
             return Err("MCP template parameters exceed 64 KiB".into());
         }
         let values: BTreeMap<String, TemplateParameter> = serde_json::from_value(value)
@@ -143,30 +153,21 @@ impl McpResourceTemplate {
     /// Expands only declared variables with URI escaping into at most 4096 bytes.
     /// The returned URI is data for this MCP server, never a local Files path.
     pub fn expand(&self, parameters: &TemplateParameters) -> Result<String> {
-        use iri_string::{
-            spec::UriSpec,
-            template::simple_context::{SimpleContext, Value as ContextValue},
-        };
+        use iri_string::spec::UriSpec;
         let template =
             UriTemplateStr::new(&self.uri_template).map_err(|_| "Invalid MCP resource template")?;
         let declared = template
             .variables()
             .map(|name| name.as_str())
             .collect::<BTreeSet<_>>();
-        let mut context = SimpleContext::new();
-        for (key, value) in &parameters.0 {
-            if !declared.contains(key.as_str()) {
-                return Err("Undeclared MCP template parameter".into());
-            }
-            let value = match value {
-                TemplateParameter::String(value) => ContextValue::String(value.clone()),
-                TemplateParameter::List(value) => ContextValue::List(value.clone()),
-                TemplateParameter::Map(value) => {
-                    ContextValue::Assoc(value.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                }
-            };
-            context.insert(key, value);
+        if parameters
+            .0
+            .keys()
+            .any(|key| !declared.contains(key.as_str()))
+        {
+            return Err("Undeclared MCP template parameter".into());
         }
+        let mut context = parameters;
         let mut output = BoundedUri(String::new());
         template
             .expand_dynamic::<UriSpec, _, _>(&mut output, &mut context)

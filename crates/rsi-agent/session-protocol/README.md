@@ -67,8 +67,8 @@ Headers restored from one compact template. The wire value stays a UTF-8
 string. Independently decoded settings own independent text. Header admission
 trusts immutable settings and protection scopes already checked on construction
 or decode. It checks their relationships with other fields and the combined
-encoding limit. A Header's fingerprint covers its exact canonical JSON and
-excludes the in-memory cache.
+encoding limit. A Header's
+fingerprint covers its exact canonical JSON and excludes the in-memory cache.
 Header clones share one immutable value. `SessionHeader::fingerprint()`
 borrows its lowercase hexadecimal SHA-256. The first reader streams the
 already admitted canonical representation into the digest. Concurrent readers
@@ -109,6 +109,11 @@ argument editing. It does not change the command's typed execution arguments or
 grant dispatch authority. Every producer supplies the field; consumers never
 infer it from a name or description.
 
+The compact JSON length helper can stop at a caller-specified byte limit.
+It measures the serializer's UTF-8 output including escapes, without
+allocating the encoded document. A byte length alone establishes no
+schema, nesting or publication authority.
+
 Domain control records have a 2 MiB complete encoded bound, including command
 inputs, invocation arguments, removals and the control envelope. SQLite Domain
 reads use that same protocol bound. A Domain commit admits at most 1,024 distinct
@@ -136,8 +141,8 @@ after Header/persona. Omission retains the current Step's tagged value. Empty as
 sections clear the full system prompt; empty appended sections retain Header/persona.
 Step start/end resets the value to empty append mode. Tool selection and application
 capture remain explicit on every preparation independently of prompt equality.
-An unsupported Header version takes precedence over obsolete field errors,
-regardless of key order. The current format checks the typed fields
+Header decoding reports an unsupported format before interpreting obsolete
+fields, regardless of key order. The current format checks the typed fields
 directly, including unknown or repeated fields in nested settings. No saved-state
 migration is performed implicitly.
 

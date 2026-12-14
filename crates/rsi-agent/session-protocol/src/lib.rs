@@ -3481,7 +3481,14 @@ impl SessionFact {
 pub fn compact_json_len(value: &(impl Serialize + ?Sized)) -> Result<usize> {
     bounded_compact_json_len(value, usize::MAX)
 }
-fn bounded_compact_json_len(value: &(impl Serialize + ?Sized), maximum: usize) -> Result<usize> {
+/// Measures compact JSON without a buffer, stopping at the first write beyond the limit.
+///
+/// # Errors
+/// Returns an encoding error for oversized or unserializable input.
+pub fn bounded_compact_json_len(
+    value: &(impl Serialize + ?Sized),
+    maximum: usize,
+) -> Result<usize> {
     struct Counter {
         bytes: usize,
         maximum: usize,

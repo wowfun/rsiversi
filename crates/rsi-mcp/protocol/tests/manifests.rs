@@ -1,5 +1,32 @@
 use rsi_mcp_protocol::*;
 use serde_json::json;
+#[test]
+fn compact_configuration_limit_includes_arguments_and_escaping() {
+    use rsi_agent_session_protocol::{DomainStateValue, MAXIMUM_DOMAIN_STATE_BYTES};
+    let path = std::env::current_exe().unwrap();
+    let mut config:McpConfig=serde_json::from_value(json!({"servers": (0..4).map(|i|json!({
+        "id": format!("local-{i}"),
+        "transport":{"kind":"stdio","program":path,"cwd":path.parent().unwrap(),"arguments":["\"".repeat(20_000)]}
+    })).collect::<Vec<_>>()})).unwrap();
+    let remaining = MAXIMUM_DOMAIN_STATE_BYTES - serde_json::to_vec(&config).unwrap().len();
+    for i in 0..4 {
+        let TransportConfig::Stdio { arguments, .. } = &mut config.servers[i].transport else {
+            unreachable!()
+        };
+        arguments[0].push_str(&"x".repeat(remaining / 4 + usize::from(i < remaining % 4)));
+    }
+    assert_eq!(
+        DomainStateValue::encode(&config).unwrap().encoded_len(),
+        MAXIMUM_DOMAIN_STATE_BYTES
+    );
+    config.validate().unwrap();
+    let TransportConfig::Stdio { arguments, .. } = &mut config.servers[0].transport else {
+        unreachable!()
+    };
+    arguments[0].push('x');
+    assert!(config.validate().is_err());
+}
+
 fn server(id: &str) -> ServerManifest {
     ServerManifest {
         templates: rsi_mcp_protocol::TemplateCatalog::Disabled,

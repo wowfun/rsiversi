@@ -54,6 +54,28 @@ fn rfc6570_uri_operators_lists_maps_prefixes_and_missing_values() {
 }
 
 #[test]
+fn exact_parameter_limit_and_reused_expansion_preserve_order() {
+    let mut values = json!({"values":vec!["a".repeat(4093);16]});
+    let extra = serde_json::to_vec(&values).unwrap().len() - 65536;
+    values["values"][0] = "a".repeat(4093 - extra).into();
+    assert_eq!(serde_json::to_vec(&values).unwrap().len(), 65536);
+    assert!(TemplateParameters::from_value(values.clone()).is_ok());
+    values["values"][0] = "a".repeat(4094 - extra).into();
+    assert!(TemplateParameters::from_value(values).is_err());
+    let args = TemplateParameters::from_value(
+        json!({"s":"a b","map":{"z":"last","a":"first"},"seq":["b","a"]}),
+    )
+    .unwrap();
+    let t = template("fixture:{s}{?map*,seq}");
+    for _ in 0..2 {
+        assert_eq!(
+            t.expand(&args).unwrap(),
+            "fixture:a%20b?a=first&z=last&seq=b,a"
+        );
+    }
+}
+
+#[test]
 fn unknown_names_types_leaf_and_encoded_budgets_are_rejected() {
     for value in [
         json!({"a":true}),

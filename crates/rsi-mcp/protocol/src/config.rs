@@ -175,7 +175,12 @@ impl McpConfig {
                 return Err("An OAuth connector needs its own credential slot".into());
             }
         }
-        if rsi_agent_session_protocol::DomainStateValue::encode(self).is_err() {
+        if rsi_agent_session_protocol::bounded_compact_json_len(
+            self,
+            rsi_agent_session_protocol::MAXIMUM_DOMAIN_STATE_BYTES,
+        )
+        .is_err()
+        {
             return Err("MCP configuration exceeds 256 KiB".into());
         }
         Ok(())
