@@ -1714,16 +1714,20 @@ pub struct SessionHeader {
     data: std::sync::Arc<HeaderData>,
 }
 
-#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(inline)]
 struct HeaderData {
+    #[serde(default)]
+    #[schemars(!default)]
     format_version: u32,
     session_id: SessionId,
     created_at_ms: u64,
     coordinates: ExecutionCoordinates,
     #[serde(
         skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "deserialize_creation_cwd",
         serialize_with = "serialize_creation_cwd"
     )]
     #[schemars(with = "Option<String>")]
@@ -1744,6 +1748,15 @@ struct HeaderData {
     cached_fingerprint: CachedFingerprint,
     #[serde(skip)]
     encoded_len: usize,
+}
+
+fn deserialize_creation_cwd<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<ExecutionCoordinates>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|path| ExecutionCoordinates::new(ExecutionLocation::Local, path))
+        .transpose()
+        .map_err(serde::de::Error::custom)
 }
 
 #[allow(clippy::ref_option)]
@@ -1778,96 +1791,42 @@ impl<'de> Deserialize<'de> for SessionHeader {
         #[derive(Deserialize)]
         struct WireHeader {
             format_version: u32,
-            session_id: Option<serde_json::Value>,
-            created_at_ms: Option<serde_json::Value>,
-            coordinates: Option<serde_json::Value>,
-            creation_cwd: Option<serde_json::Value>,
-            agent_preset_id: Option<serde_json::Value>,
-            settings: Option<serde_json::Value>,
-            protection: Option<SessionProtectionScope>,
-            fork_origin: Option<serde_json::Value>,
-            execution_owner: Option<serde_json::Value>,
-            delegation_policy: Option<serde_json::Value>,
-            spawn_role: Option<serde_json::Value>,
-            initial_output: Option<serde_json::Value>,
-            #[serde(flatten)]
-            #[expect(
-                clippy::zero_sized_map_values,
-                reason = "Serde flatten requires a map; discard values and reject names after checking the version"
-            )]
-            unknown: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+            #[serde(flatten, deserialize_with = "read_fields")]
+            fields: std::result::Result<HeaderData, String>,
         }
 
+        // Defer field errors until we can give an unsupported version priority.
+        fn read_fields<'de, D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> std::result::Result<std::result::Result<HeaderData, String>, D::Error> {
+            struct Fields;
+            impl<'de> serde::de::Visitor<'de> for Fields {
+                type Value = std::result::Result<HeaderData, String>;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("Session Header fields")
+                }
+
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    map: A,
+                ) -> std::result::Result<Self::Value, A::Error> {
+                    let fields = serde::de::value::MapAccessDeserializer::new(map);
+                    Ok(HeaderData::deserialize(fields).map_err(|error| error.to_string()))
+                }
+            }
+            deserializer.deserialize_map(Fields)
+        }
         let wire = WireHeader::deserialize(deserializer)?;
         if wire.format_version != SESSION_FORMAT_VERSION {
             return Err(serde::de::Error::custom(SessionError::UnsupportedFormat(
                 wire.format_version,
             )));
         }
-        if let Some(field) = wire.unknown.keys().next() {
-            return Err(serde::de::Error::custom(format!(
-                "unknown Session Header field `{field}`"
-            )));
-        }
-        let data = HeaderData {
-            format_version: wire.format_version,
-            session_id: decode_header_field(wire.session_id, "session_id")?,
-            created_at_ms: decode_header_field(wire.created_at_ms, "created_at_ms")?,
-            coordinates: decode_header_field(wire.coordinates, "coordinates")?,
-            creation_cwd: wire
-                .creation_cwd
-                .map(|value| {
-                    let path = serde_json::from_value::<String>(value)
-                        .map_err(serde::de::Error::custom)?;
-                    ExecutionCoordinates::new(ExecutionLocation::Local, path)
-                        .map_err(serde::de::Error::custom)
-                })
-                .transpose()?,
-            agent_preset_id: decode_header_field(wire.agent_preset_id, "agent_preset_id")?,
-            settings: decode_header_field(wire.settings, "settings")?,
-            protection: wire.protection,
-            fork_origin: wire
-                .fork_origin
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(serde::de::Error::custom)?,
-            execution_owner: wire
-                .execution_owner
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(serde::de::Error::custom)?,
-            delegation_policy: wire
-                .delegation_policy
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(serde::de::Error::custom)?,
-            spawn_role: wire
-                .spawn_role
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(serde::de::Error::custom)?,
-            initial_output: wire
-                .initial_output
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(serde::de::Error::custom)?,
-            cached_fingerprint: CachedFingerprint::default(),
-            encoded_len: 0,
-        };
+        let mut data = wire.fields.map_err(serde::de::Error::custom)?;
+        data.format_version = wire.format_version;
         Self::checked(data).map_err(serde::de::Error::custom)
     }
-}
-
-fn decode_header_field<T, E>(
-    value: Option<serde_json::Value>,
-    name: &'static str,
-) -> std::result::Result<T, E>
-where
-    T: serde::de::DeserializeOwned,
-    E: serde::de::Error,
-{
-    let value = value.ok_or_else(|| E::missing_field(name))?;
-    serde_json::from_value(value).map_err(E::custom)
 }
 
 impl HeaderData {

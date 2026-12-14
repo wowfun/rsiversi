@@ -665,6 +665,15 @@ fn header_round_trips_and_rejects_old_format_or_noncanonical_path() {
         header
     );
 
+    let duplicate = serde_json::to_string(&header)
+        .unwrap()
+        .replace(r#""settings":{"#, r#""settings":{"settings_id":"shadow","#);
+    let error = serde_json::from_str::<SessionHeader>(&duplicate).unwrap_err();
+    assert!(
+        error.to_string().contains("duplicate field `settings_id`"),
+        "{error}"
+    );
+
     let mut previous = serde_json::to_value(&header).unwrap();
     previous["format_version"] = json!(14);
     assert!(

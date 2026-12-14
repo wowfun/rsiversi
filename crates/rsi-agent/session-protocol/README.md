@@ -67,8 +67,8 @@ Headers restored from one compact template. The wire value stays a UTF-8
 string. Independently decoded settings own independent text. Header admission
 trusts immutable settings and protection scopes already checked on construction
 or decode. It checks their relationships with other fields and the combined
-encoding limit. A Header's
-fingerprint covers its exact canonical JSON and excludes the in-memory cache.
+encoding limit. A Header's fingerprint covers its exact canonical JSON and
+excludes the in-memory cache.
 Header clones share one immutable value. `SessionHeader::fingerprint()`
 borrows its lowercase hexadecimal SHA-256. The first reader streams the
 already admitted canonical representation into the digest. Concurrent readers
@@ -136,8 +136,10 @@ after Header/persona. Omission retains the current Step's tagged value. Empty as
 sections clear the full system prompt; empty appended sections retain Header/persona.
 Step start/end resets the value to empty append mode. Tool selection and application
 capture remain explicit on every preparation independently of prompt equality.
-Unsupported durable formats are rejected explicitly rather than reinterpreted or
-reset. No saved-state migration is performed implicitly.
+An unsupported Header version takes precedence over obsolete field errors,
+regardless of key order. The current format checks the typed fields
+directly, including unknown or repeated fields in nested settings. No saved-state
+migration is performed implicitly.
 
 `TurnOutcome::Blocked` records an input-preparation rejection. It is distinct from
 cancellation, provider failure and successful completion; no provider request is
