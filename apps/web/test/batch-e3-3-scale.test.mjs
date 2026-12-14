@@ -774,38 +774,45 @@ test("process folding switches Compact <-> Standard <-> Verbose in-place without
     assert.ok(getFold()?.querySelector(".rsi-turn-fold-preview"), "standard mode shows reasoning preview on fold row");
     assert(!getDetails(), "folded standard mode hides inline reasoning details");
 
-    // Manually expand turn in Standard mode -> details mounted closed (open === false), body preserved.
     getFold().querySelector("button.rsi-turn-fold-toggle").click();
-    assert.strictEqual(getBody(), initialBody, "manual expand in standard must preserve .rsi-entry-body");
-    assert.ok(getDetails(), "expanded standard mode mounts reasoning disclosure");
-    assert.equal(getDetails().open, false, "expanded standard mode keeps reasoning collapsed");
+    assert.strictEqual(getBody(), initialBody, "manual expansion preserves the answer");
+    const reasoning = getDetails();
+    assert.ok(reasoning);
+    assert.equal(reasoning.open, false);
 
-    // Switch Standard -> Verbose: details opens in-place without replacing .rsi-entry-body.
     controller.preferences.setDisplay("transcript_view", "verbose");
-    assert.strictEqual(getBody(), initialBody, "Standard -> Verbose must preserve .rsi-entry-body DOM node");
-    assert.equal(getFold(), null, "verbose mode hides turn fold wrapper");
-    assert.ok(getDetails());
-    assert.equal(getDetails().open, true, "verbose mode opens reasoning disclosure");
+    assert.strictEqual(getBody(), initialBody);
+    assert.equal(getFold(), null, "Verbose removes the turn group");
+    assert.strictEqual(getDetails(), reasoning);
+    assert.equal(reasoning.open, false, "changing work details leaves reasoning closed");
+    assert.equal(reasoning.querySelector(".rsi-reasoning-body"), null);
 
-    // Switch Verbose -> Standard (manual disclosure retained): details collapses back to open === false in-place!
+    reasoning.open = true;
+    reasoning.dispatchEvent({ type: "toggle" });
+    const markdown = reasoning.querySelector(".rsi-reasoning-body");
+    assert.ok(markdown);
     controller.preferences.setDisplay("transcript_view", "standard");
-    assert.strictEqual(getBody(), initialBody, "Verbose -> Standard must preserve .rsi-entry-body DOM node");
-    assert.ok(getDetails());
-    assert.equal(getDetails().open, false, "Verbose -> Standard must collapse reasoning disclosure back to false");
+    assert.strictEqual(getBody(), initialBody);
+    assert.strictEqual(getDetails(), reasoning);
+    assert.equal(reasoning.open, true, "the reader's choice survives a mode change");
+    assert.strictEqual(reasoning.querySelector(".rsi-reasoning-body"), markdown);
 
     // The open group still offers its reasoning, without a preview on the fold row.
     controller.preferences.setDisplay("transcript_view", "compact");
     assert.strictEqual(getBody(), initialBody, "Standard -> Compact must preserve .rsi-entry-body DOM node");
-    assert.equal(getDetails()?.open, false);
+    assert.strictEqual(getDetails(), reasoning);
+    assert.equal(reasoning.open, true);
     assert(!getFold()?.querySelector(".rsi-turn-fold-preview"));
     getFold().querySelector("button").click();
     assert(!getDetails(), "closing the Compact group hides the reasoning body");
 
-    // Verbose ignores the manual collapse.
+    // A newly mounted disclosure starts closed even in Verbose.
     controller.preferences.setDisplay("transcript_view", "verbose");
     assert.strictEqual(getBody(), initialBody, "Compact -> Verbose must preserve .rsi-entry-body DOM node");
     assert.ok(getDetails());
-    assert.equal(getDetails().open, true);
+    assert.notStrictEqual(getDetails(), reasoning);
+    assert.equal(getDetails().open, false);
+    assert.equal(getDetails().querySelector(".rsi-reasoning-body"), null);
   } finally {
     view?.dispose();
     controller.preferences.setDisplay("transcript_view", "standard");
