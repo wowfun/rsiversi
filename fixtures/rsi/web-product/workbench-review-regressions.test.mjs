@@ -1209,20 +1209,7 @@ window.__E2E__ = {
       await prompt.fill('');
       assert.equal((await prompt.boundingBox()).height, initialHeight);
       await touchPage.setViewportSize({width:390,height:844});
-      const trigger = touchPage.locator('[data-action="model-options"]');
-      await trigger.focus();
-      await trigger.press('Enter');
-      const menu = touchPage.locator('.rsi-model-menu:popover-open');
-      await menu.waitFor();
-      assert(await menu.evaluate(element => {
-        const {x, y, width, height} = element.getBoundingClientRect();
-        const center = document.elementFromPoint(x + width / 2, y + height / 2);
-        return x >= 0 && y >= 0 && x + width <= innerWidth && y + height <= innerHeight
-          && element.contains(center);
-      }));
-      await touchPage.keyboard.press('Escape');
-      await menu.waitFor({state:'hidden'});
-      assert(await trigger.evaluate(element => document.activeElement === element));
+      await checkModelMenuPlacement(touchPage, locale, 'touch');
     } finally { await touch.close(); }
     if (process.env.RSI_WEB_REPORT) {
       await mkdir(process.env.RSI_WEB_REPORT, { recursive: true });
@@ -6497,6 +6484,34 @@ async function checkClosedReview(page, locale) {
   }, original);
 }
 
+async function checkModelMenuPlacement(page, locale, mode) {
+  const trigger = page.locator('[data-action="model-options"]');
+  await trigger.press('Enter');
+  const menu = page.locator('.rsi-model-menu:popover-open');
+  await menu.waitFor();
+  for (const [width, height] of [[390,844], [320,390], [900,606], [390,844]]) {
+    await page.setViewportSize({width,height});
+    const edges = await menu.evaluate(async element => {
+      await new Promise(requestAnimationFrame);
+      const bar = document.querySelector('.rsi-window-bar');
+      const {left, top, right, bottom, width, height} = element.getBoundingClientRect();
+      return {
+        gap: [left, top - (bar?.getBoundingClientRect().bottom ?? 0), innerWidth - right, innerHeight - bottom],
+        fits: element.scrollWidth === element.clientWidth,
+        reachable: element.contains(document.elementFromPoint(left + width / 2, top + height / 2)),
+      };
+    });
+    assert(edges.fits && edges.reachable && edges.gap.every(edge => edge >= 11.5),
+      JSON.stringify({locale,mode,width,height,...edges}));
+    if (width === 320 && process.env.RSI_WEB_REPORT) {
+      await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'model-menu-'+mode+'-'+locale+'.png')});
+    }
+  }
+  await page.keyboard.press('Escape');
+  await menu.waitFor({state:'hidden'});
+  assert(await trigger.evaluate(element => document.activeElement === element));
+}
+
 async function checkWindowsMenus(context, origin, locale) {
   const page = await context.newPage();
   const en = locale === 'en';
@@ -6504,6 +6519,7 @@ async function checkWindowsMenus(context, origin, locale) {
     await page.addInitScript(() => { window.__WindowsMenuTest = true; });
     await page.goto(origin + '/workbench');
     await page.waitForFunction(() => !!window.__E2E__);
+    await checkModelMenuPlacement(page, locale, 'windows');
     const bar = page.getByRole('menubar');
     const application = bar.getByRole('menuitem',{name:en?'Application':'应用',exact:true});
     const edit = bar.getByRole('menuitem',{name:en?'Edit':'编辑',exact:true});

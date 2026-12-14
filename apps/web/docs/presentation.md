@@ -1124,6 +1124,13 @@ Opening it explains the Host's reason and offers the current catalog choices.
 The stored selection is preserved until a replacement is chosen. A single-Turn
 override shows its own route and efforts. Option elements exist only while
 the model menu is open.
+
+The model menu follows its trigger as the composer moves. It prefers the
+space above the button and keeps a 12 CSS pixel window inset. A short or
+narrow viewport can place it across the available area below the Desktop
+menu bar. The card scrolls internally. Resizing leaves the current picker
+open and Escape returns focus to the trigger.
+
 Opening Models reads the provider deployments and requests credential status
 once for the distinct provider and slot pairs on the page. An empty list
 opens the DeepSeek editor with its default slot. With configured providers,

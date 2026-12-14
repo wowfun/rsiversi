@@ -2125,17 +2125,44 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   padding: 16px;
   box-shadow: 0 8px 24px #0002;
 }
+.rsi-model-menu {
+  --menu-top: calc(12px + var(--rsi-window-bar-height, 0px));
+  inset: var(--menu-top) 12px 12px;
+  margin: auto;
+  max-height: min(360px, 100dvh - var(--menu-top) - 12px);
+}
 @supports (position-area: top) {
-  :is(.rsi-model-menu, .rsi-preset-menu, .rsi-workspace-menu) {
+  .rsi-model-menu {
     inset: auto;
     position-anchor: --model-trigger;
-    position-area: top span-right;
-    position-try-fallbacks: flip-inline, flip-block;
-    margin-bottom: 4px;
+    position-area: top span-left;
+    margin: var(--menu-top) 0 8px 12px;
+    align-self: safe end;
+    justify-self: safe end;
+    min-height: min(152px, 100dvh - var(--menu-top) - 12px);
+    max-height: min(360px, 100% - var(--menu-top) - 8px);
+    position-try-fallbacks: flip-inline, --model-window, flip-block, --model-window flip-block, --model-viewport;
   }
-  .rsi-preset-menu, .rsi-workspace-menu { position-area: bottom span-right; margin: 4px 0; }
+  .rsi-preset-menu, .rsi-workspace-menu {
+    inset: auto;
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-inline, flip-block;
+    margin: 4px 0;
+  }
   .rsi-preset-menu { position-anchor: --agent-preset; }
   .rsi-workspace-menu { position-anchor: --workspace-chip; }
+}
+@position-try --model-window {
+  position-area: top span-all;
+  margin: var(--menu-top) 12px 8px;
+  justify-self: anchor-center;
+}
+@position-try --model-viewport {
+  position-area: span-all;
+  margin: var(--menu-top) 12px 12px;
+  align-self: safe start;
+  justify-self: safe center;
+  max-height: min(360px, 100dvh - var(--menu-top) - 12px);
 }
 .rsi-workspace-menu:popover-open {
   display: flex;
