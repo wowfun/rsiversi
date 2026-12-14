@@ -22,6 +22,11 @@ convertible to `SmolStr`. Wire and schema values remain strings. Decoding and
 direct construction apply the same nonempty ASCII grammar and
 `MAXIMUM_AGENT_IDENTIFIER_BYTES` bound.
 
+A Tool settlement uses its Effect ID as the domain request ID. A staged
+BeforeStep uses its request ID as the external effect ID. These identities
+convert directly, preserving the same text. Neither identifies an authorized
+caller without the owning Session and execution context.
+
 A single plain-text message between agents, including the first delegated task,
 uses the same nonempty, safe UTF-8 bound as an agent mailbox text block
 (`MAXIMUM_AGENT_MESSAGE_BYTES`). Direct human and application messages use the

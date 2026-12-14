@@ -23,6 +23,14 @@ fn identifiers_keep_their_wire_text_without_copying_long_names() {
 }
 
 #[test]
+fn a_staged_effect_and_its_domain_request_keep_one_identity() {
+    let effect = EffectId::new("effect-0123456789abcdef-1").unwrap();
+    let request = DomainRequestId::from(effect.clone());
+    assert!(std::ptr::eq(effect.as_str(), request.as_str()));
+    assert_eq!(EffectId::from(request), effect);
+}
+
+#[test]
 fn cancellation_fact_preserves_hook_text_and_native_diagnostics() {
     for reason in [
         json!({"kind":"hook","reason":format!("  插件\n{}", "大".repeat(4096))}),

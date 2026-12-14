@@ -257,6 +257,18 @@ string_identity!(DomainRequestId, "domain request");
 string_identity!(ContributionId, "contribution");
 string_identity!(PluginProducerId, "plugin producer");
 
+impl From<EffectId> for DomainRequestId {
+    fn from(effect: EffectId) -> Self {
+        Self(effect.0)
+    }
+}
+
+impl From<DomainRequestId> for EffectId {
+    fn from(request: DomainRequestId) -> Self {
+        Self(request.0)
+    }
+}
+
 /// Stable path from an Agent-tree root to one descendant.
 #[derive(schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]

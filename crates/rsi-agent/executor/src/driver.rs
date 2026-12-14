@@ -1812,8 +1812,7 @@ impl Driver {
                 .next()
                 .expect("one Tool result")
         } else {
-            let request_id = rsi_agent_session_protocol::DomainRequestId::new(effect_id.as_str())
-                .map_err(fatal)?;
+            let request_id = effect_id.clone().into();
             let receipt = self
                 .turns
                 .commit_domains(

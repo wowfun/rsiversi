@@ -78,7 +78,7 @@ impl BeforeStepContributor for AgentAdapter {
     ) -> ContributionResult<BeforeStepOutput> {
         let header = &context.captured.header;
         let session = header.session_id();
-        let effect = EffectId::new(context.request_id.as_str()).map_err(invalid)?;
+        let effect = EffectId::from(context.request_id.clone());
         let lane = self.staging_lane(session).map_err(invalid)?;
         let _staging = tokio::select! {
             () = cancellation.cancelled() => return Err(ContributionError::Closed),

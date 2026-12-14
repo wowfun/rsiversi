@@ -72,6 +72,11 @@ The captured application's system guidance precedes preset contribution sections
 in that same `StepPrepared` publication. Provider retries reuse it; the next
 capture replaces it. No application guidance is retained from an unavailable
 capture. The shared Step instruction capacity includes all producers.
+BeforeStep callbacks share one request identity allocated before invocation.
+A stage without such callbacks allocates an identity only if it commits a
+domain proposal. [Session protocol](../session-protocol/README.md) defines
+how a request identifies a staged effect.
+
 Application capture shares the BeforeStep stage's deadline, including model
 selection and subsequent callbacks. It has no shorter discovery-only timeout
 that can discard a valid asynchronous prompt assembly.

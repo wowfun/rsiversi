@@ -377,9 +377,12 @@ impl Driver {
                 .visit_definitions(&mut |definition| offered.push(definition.name().to_owned()));
             offered.sort_unstable();
         }
-        let mut mutation = None;
         let mut batch = ContributionBatch::default();
-        let mut request_id = None;
+        let request_id = prepares_tools
+            .then(next_effect_id)
+            .transpose()
+            .map_err(fatal)?
+            .map(DomainRequestId::from);
         let mut filters = Vec::new();
         let mut publications = Vec::new();
         let mut instructions = if stage == ContributionStage::BeforeStep {
@@ -403,8 +406,6 @@ impl Driver {
             &[]
         };
         if let StepSnapshot::Callbacks(context) = &snapshot {
-            let id =
-                DomainRequestId::new(next_effect_id().map_err(fatal)?.as_str()).map_err(fatal)?;
             for entry in entries.iter().filter(|entry| entry.stage() == stage) {
                 if previous
                     .as_ref()
@@ -430,7 +431,9 @@ impl Driver {
                                             previous_input_at_ms,
                                             previous: previous.as_ref(),
                                             captured: context,
-                                            request_id: &id,
+                                            request_id: request_id
+                                                .as_ref()
+                                                .expect("BeforeStep reserves a request identity"),
                                             tools: &offered,
                                         },
                                         run.token.clone(),
@@ -515,7 +518,6 @@ impl Driver {
                     ));
                 }
             }
-            request_id = Some(id);
         }
         if !filters.is_empty() {
             offered.retain(|name| filters.iter().all(|filter| filter.admits(name)));
@@ -599,12 +601,6 @@ impl Driver {
             }
         }
         let (mut facts, proposals) = batch.into_parts();
-        if !proposals.is_empty() {
-            mutation = Some((
-                request_id.expect("contributor proposals have request identity"),
-                proposals,
-            ));
-        }
         let selected = record_tools.then_some(offered);
         let mut reject_input = false;
         let mut empty = false;
@@ -655,7 +651,7 @@ impl Driver {
                 decision,
             });
         }
-        if !publications.is_empty() && mutation.is_none() {
+        if !publications.is_empty() && proposals.is_empty() {
             return Err(failed(
                 "contribution.output",
                 "staged publication requires a domain proposal",
@@ -664,7 +660,11 @@ impl Driver {
         // Close captured readers before entering the mutation boundary. Never rerun callbacks
         // in response to a commit acknowledgement failure.
         drop((snapshot, run));
-        if let Some((request_id, proposals)) = mutation {
+        if !proposals.is_empty() {
+            let request_id = match request_id {
+                Some(id) => id,
+                None => next_effect_id().map_err(fatal)?.into(),
+            };
             let expected_count = facts.len();
             let result = self
                 .turns

@@ -44,6 +44,8 @@ Loading precedes business execution: a disconnect during `agent.load.*` is an
 execution-preparation failure, not an uncertain Tool effect. Generation validation
 still reports a closed connection as unavailable rather than incompatible state.
 Its effect identity, arguments and prepared journal form one settlement candidate.
+Reconciliation uses the [same operation identity](../../rsi-agent/session-protocol/README.md)
+for the external effect and the domain receipt.
 The pure settlement callback freezes the final result after the admitted native
 around chain, including Spill retention. Repeated settlement must match that
 same final result and identity. Executor's publication observer verifies the exact

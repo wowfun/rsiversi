@@ -414,8 +414,7 @@ impl AgentAdapter {
         Ok(())
     }
     async fn reconcile(&self, operation: &Pending) -> rsi_tools_protocol::Result<()> {
-        let request = rsi_agent_session_protocol::DomainRequestId::new(operation.effect.as_str())
-            .map_err(tool_error)?;
+        let request = operation.effect.clone().into();
         if let Some(record) = self
             .store
             .read_domain_request(&operation.session, &request)
@@ -511,8 +510,7 @@ impl AgentAdapter {
         if boundary.terminal().is_none() {
             return Err(ToolError::OutcomeUnknown);
         }
-        let request = rsi_agent_session_protocol::DomainRequestId::new(prior.effect.as_str())
-            .map_err(tool_error)?;
+        let request = prior.effect.clone().into();
         if self
             .store
             .read_domain_request(session, &request)
