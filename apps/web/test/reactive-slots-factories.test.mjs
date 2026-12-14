@@ -536,6 +536,174 @@ test("SlotRegistry enforces all 5 slot kinds (single, list, keyed, chain w/ over
   oMaybe.dispose();
 });
 
+test("a peer registration preserves the selected control until its owner, winner or Session changes", () => {
+  const doc = createMiniDocument();
+  for (const slot of ["conversation.chat.node", "conversation.approval.detail"]) {
+    const slots = new SlotRegistry();
+    slots.setActiveSession("first");
+    const host = doc.createElement("div");
+    const mounted = [];
+    const register = (id, key, order) => slots.register({
+      id, key, order, slot, pluginId: "test",
+      render(el, ctx) {
+        mounted.push(ctx);
+        el.textContent = id;
+      },
+    });
+    const drop = register("primary", "tool", 1);
+    const outlet = slots.mountSlotOutlet(host, slot, {entryKey: "tool"});
+    const first = host.childNodes[0];
+    const removePeer = register("peer", "other", slot === "conversation.chat.node" ? 0 : 2);
+    removePeer();
+    assert.equal(mounted.length, 1);
+    assert.equal(host.childNodes[0], first);
+    assert(mounted[0].isActionValid());
+    const restore = register("preferred", "tool", 0);
+    assert.equal(host.textContent, "preferred");
+    assert(!mounted[0].isActionValid());
+    restore();
+    assert.equal(host.textContent, "primary");
+    slots.setActiveSession("second");
+    assert(!mounted[2].isActionValid());
+    assert.equal(mounted[3].sessionId, "second");
+    outlet.update({props: {status: "ready"}});
+    assert(!mounted[3].isActionValid());
+    assert.equal(mounted[4].props.status, "ready");
+    drop();
+    assert(!mounted[4].isActionValid());
+    assert.equal(host.childNodes.length, 0);
+    outlet.dispose();
+  }
+});
+
+test("installing a sibling from inside the winning render does not remount the winner", () => {
+  const slots = new SlotRegistry();
+  const slot = "contextMenu.icon";
+  let renders = 0;
+  slots.register({
+    slot, key: "main", pluginId: "menu", id: "main", order: 0,
+    render() {
+      if (++renders > 1) return;
+      return slots.register({slot, key: "peer", pluginId: "menu", id: "peer", order: 0, render() {}});
+    },
+  });
+  const outlet = slots.mountSlotOutlet(createMiniDocument().createElement("span"), slot, {entryKey: "main"});
+  assert.equal(renders, 1);
+  assert.equal(slots.contributionsFor(slot).length, 2);
+  outlet.dispose();
+  assert.equal(slots.contributionsFor(slot).length, 1);
+});
+
+test("a generation discarded from inside a render cannot reclaim the outlet on return", () => {
+  const doc = createMiniDocument();
+  for (const slot of ["sidebar.brand.name", "sidebar.panellist", "contextMenu.icon"]) {
+    const slots = new SlotRegistry();
+    const host = doc.createElement("div");
+    let disposed = 0;
+    let current;
+    slots.forGeneration("one", "sample").register({
+      id: "first", slot, order: 0, key: "icon",
+      render(el, ctx) {
+        current = ctx.isActionValid;
+        slots.discardGeneration("one");
+        el.textContent = "removed";
+        return () => { disposed++; };
+      },
+    });
+    const outlet = slots.mountSlotOutlet(host, slot, {
+      entryKey: "icon", fallback: new MiniText(doc, "default"),
+    });
+    assert.equal(host.textContent, "default");
+    assert.equal(disposed, 1);
+    assert(!current());
+    outlet.dispose();
+  }
+});
+
+test("list fallback is replaced by the first matching entry and restored on removal", () => {
+  const doc = createMiniDocument();
+  const slots = new SlotRegistry();
+  const slot = "sidebar.footer.action";
+  const host = doc.createElement("div");
+  const fallback = new MiniText(doc, "empty");
+  const outlet = slots.mountSlotOutlet(host, slot, {only: "edit", fallback});
+  assert.equal(host.textContent, "empty");
+  const remove = slots.register({
+    slot, id: "edit", pluginId: "editor", order: 0, render(el) { el.textContent = "Edit"; },
+  });
+  assert.equal(host.textContent, "Edit");
+  assert.equal(fallback.parentNode, null);
+  remove();
+  assert.equal(host.firstChild, fallback);
+  outlet.dispose();
+});
+
+test("a list renderer that moves to another Session releases the outgoing action", () => {
+  const slots = new SlotRegistry();
+  slots.setActiveSession("one");
+  const slot = "conversation.hero.options";
+  const host = createMiniDocument().createElement("div");
+  const renders = [];
+  slots.register({
+    slot, id: "switch", pluginId: "test", order: 0,
+    render(el, ctx) {
+      renders.push(ctx);
+      if (ctx.sessionId === "one") slots.setActiveSession("two");
+      el.textContent = ctx.sessionId;
+    },
+  });
+  const outlet = slots.mountSlotOutlet(host, slot);
+  assert.equal(host.textContent, "two");
+  assert(!renders[0].isActionValid());
+  assert(renders[1].isActionValid());
+  outlet.dispose();
+  assert(!renders[1].isActionValid());
+});
+
+test("a pending Session notification cannot clear a reused outlet after disposal", () => {
+  const slots = new SlotRegistry();
+  slots.setActiveSession("first");
+  const doc = createMiniDocument();
+  const host = doc.createElement("div");
+  const stop = slots.subscribeSession(() => {
+    outlet.dispose();
+    host.textContent = "new owner";
+  });
+  const outlet = slots.mountSlotOutlet(host, "conversation.chat.node", {entryKey: "text"});
+  slots.setActiveSession("second");
+  assert.equal(host.textContent, "new owner");
+  stop();
+});
+
+test("a declaration retired by its own render leaves no mounted actions or subscriptions", () => {
+  const doc = createMiniDocument();
+  for (const duringFirstMount of [true, false]) {
+    const slots = new SlotRegistry();
+    const key = "sidebar.brand.name";
+    const owner = slots.declareSlot(key);
+    const host = doc.createElement("div");
+    const lifecycle = [];
+    let action;
+    const register = () => slots.register({id: "close", slot: key, order: 0, pluginId: "self", render(el, ctx) {
+      lifecycle.push("render");
+      action = ctx.isActionValid;
+      owner.dispose();
+      el.textContent = "released";
+      return () => lifecycle.push("dispose");
+    }});
+    if (duringFirstMount) register();
+    const outlet = owner.mountOutlet(host);
+    if (!duringFirstMount) register();
+    assert.equal(action(), false);
+    assert.equal(host.childNodes.length, 0);
+    assert.throws(() => outlet.update({}), StaleAuthorizationError);
+    assert.throws(() => outlet.show(true), StaleAuthorizationError);
+    register();
+    outlet.dispose();
+    assert.deepEqual(lifecycle, ["render", "dispose"]);
+  }
+});
+
 test("SlotRegistry enforces children ownership (SlotOwnershipError / StaleAuthorizationError) and slots.inject declaration lifetime", () => {
   const doc = createMiniDocument();
   const slots = new SlotRegistry();

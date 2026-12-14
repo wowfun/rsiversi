@@ -60,9 +60,13 @@ and enforce the complete client composition contract:
     and abdicates to the next-lower-priority entry or owner `fallback`.
   - `list`: mounts all matching entries in deterministic order (`only` filter
     supported), preserving unchanged sibling DOM, focus, and state across peer
-    changes.
+    changes. Owner fallback content is present only while the filtered
+    list is empty. All siblings belong to the Session that began the render.
   - `keyed`: dispatches by `entryKey` with priority ordering and crash
     abdication to lower-priority entries for that key or `fallback`.
+    Both `single` and `keyed` preserve the current control and its focus
+    when an unrelated registration changes. An explicit owner update,
+    Session scope change or replacement winner retires the previous mount.
   - `chain`: evaluates entries in priority order via optional
     `select(context) => boolean` (default `true`); first accepting non-throwing
     entry wins, otherwise renders `fallback`. With `overlay: true` (used by
@@ -81,7 +85,9 @@ and enforce the complete client composition contract:
 - **`children` ownership and `slots.inject`**: declaring child slots claims
   exclusive render authorization (`SlotOwnershipError` on duplicate active claim
   or unauthorized render; `StaleAuthorizationError` on render after owner
-  disposal). `slots.inject(name, setup)` runs immediately when `name` is
+  disposal). An owner can retire during a render. Its descendants, actions
+  and subscriptions must be released before the mount returns.
+  `slots.inject(name, setup)` runs immediately when `name` is
   already declared or waits until declaration, automatically disposing created
   registrations and cleanups when either the target declaration or contributor
   generation ends, and re-running if `name` is re-declared while the contributor

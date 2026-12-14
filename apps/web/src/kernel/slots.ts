@@ -315,56 +315,15 @@ export class SlotRegistry {
       }
     }
 
-    const handle: SlotAuthorityHandle = {
+    return {
       name,
       spec,
       get active() {
         return record.active;
       },
-      mountOutlet: (element: HTMLElement, options?: SlotOutletOptions): SlotOutletController => {
-        if (!record.active) {
-          throw new StaleAuthorizationError(
-            name,
-            `Owner "${ownerId}" authorization for slot "${name}" has been disposed`,
-          );
-        }
-        const outlet = this.#createOutlet(element, name, record.spec, options);
-        record.mountedOutlets.add(outlet);
-        const rawDispose = outlet.dispose.bind(outlet);
-        const wrapped: SlotOutletController = {
-          element: outlet.element,
-          update(next) {
-            if (!record.active) {
-              throw new StaleAuthorizationError(
-                name,
-                `Owner "${ownerId}" authorization for slot "${name}" has been disposed`,
-              );
-            }
-            outlet.update(next);
-          },
-          show(visible, nextProps) {
-            if (visible && !record.active) {
-              throw new StaleAuthorizationError(
-                name,
-                `Owner "${ownerId}" authorization for slot "${name}" has been disposed`,
-              );
-            }
-            outlet.show(visible, nextProps);
-          },
-          dispose() {
-            record.mountedOutlets.delete(wrapped);
-            rawDispose();
-          },
-        };
-        record.mountedOutlets.delete(outlet);
-        record.mountedOutlets.add(wrapped);
-        return wrapped;
-      },
-      dispose: () => {
-        this.#disposeDeclaration(record);
-      },
+      mountOutlet: (element, options) => this.#createOutlet(element, name, spec, options, record),
+      dispose: () => this.#disposeDeclaration(record),
     };
-    return handle;
   }
 
   #disposeDeclaration(record: SlotDeclarationRecord): void {
@@ -373,10 +332,7 @@ export class SlotRegistry {
     if (this.#declarations.get(record.name) === record) {
       this.#declarations.delete(record.name);
     }
-    for (const outlet of [...record.mountedOutlets]) {
-      outlet.dispose();
-    }
-    record.mountedOutlets.clear();
+    for (const outlet of record.mountedOutlets) outlet.dispose();
     for (const cleanup of [...record.activeInjectCleanups]) {
       try {
         cleanup();
@@ -701,7 +657,17 @@ export class SlotRegistry {
     name: SlotName,
     spec: SlotSpec,
     initialOptions?: SlotOutletOptions,
+    owner?: SlotDeclarationRecord,
   ): SlotOutletController {
+    function requireOwner() {
+      if (owner && !owner.active) {
+        throw new StaleAuthorizationError(
+          name,
+          `Owner "${owner.ownerId}" authorization for slot "${name}" has been disposed`,
+        );
+      }
+    }
+    requireOwner();
     const doc = element.ownerDocument ?? document;
     const tag = spec.inline ? "span" : "div";
     element.dataset.slot = name;
@@ -715,10 +681,12 @@ export class SlotRegistry {
     let unsubSession: (() => void) | undefined;
 
     // For `list` kind: preserve mounted peer hosts across sibling updates.
-    const listMounted = new Map<
+    const listMounted = spec.kind === "list" ? new Map<
       RegisteredSlotContribution,
-      { host: HTMLElement; dispose: () => void; sessionEpoch: number }
-    >();
+      { host: HTMLElement; dispose: () => void }
+    >() : undefined;
+    let listEpoch = 0;
+    let winner: RegisteredSlotContribution | undefined;
     // For `single` / `keyed` / `chain` / `hoc`: active teardown callback.
     let singleCleanup: (() => void) | undefined;
     let overlayFallbackHost: HTMLElement | undefined;
@@ -726,50 +694,41 @@ export class SlotRegistry {
     const effectiveScope = (): SlotScope => opts.scope ?? spec.scope;
 
     const clearAll = () => {
-      for (const [, entry] of listMounted) {
-        entry.dispose();
-        entry.host.remove();
+      if (listMounted) {
+        for (const entry of listMounted.values()) entry.dispose();
+        listMounted.clear();
       }
-      listMounted.clear();
-      if (singleCleanup) {
-        const fn = singleCleanup;
-        singleCleanup = undefined;
-        fn();
-      }
+      winner = undefined;
+      singleCleanup?.();
+      singleCleanup = undefined;
       overlayFallbackHost = undefined;
       element.replaceChildren();
     };
 
     const renderFallback = (target: HTMLElement) => {
       const node = resolveFallbackNode(opts.fallback);
-      target.replaceChildren();
-      if (node) target.append(node);
+      if (!node) target.replaceChildren();
+      else if (node !== target.firstChild || node.nextSibling) target.replaceChildren(node);
     };
 
-    const tryMountSingle = (
-      candidates: readonly RegisteredSlotContribution[],
-      scope: SlotScope,
-      checkSelect: boolean,
-    ): { mounted: boolean; cleanup?: () => void; host?: HTMLElement } => {
-      for (const item of candidates) {
-        const host = doc.createElement(tag);
-        const capturedEpoch = this.#sessionEpoch;
-        if (checkSelect && item.select) {
-          let accepted = false;
+    const elect = (entries: readonly RegisteredSlotContribution[], scope: SlotScope) => {
+      for (const item of entries) {
+        if (spec.kind === "keyed" && item.key !== opts.entryKey) continue;
+        if (spec.kind === "chain" && item.select) {
+          const capturedEpoch = this.#sessionEpoch;
           try {
-            accepted = Boolean(
-              item.select({
-                sessionId: scope === "root" ? null : this.#activeSessionId,
-                instanceId: opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`,
-                isActionValid: () => scope === "root" || this.#sessionEpoch === capturedEpoch,
-                props: opts.props,
-              }),
-            );
+            if (!item.select({
+              sessionId: scope === "root" ? null : this.#activeSessionId,
+              instanceId: opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`,
+              isActionValid: () => scope === "root" || this.#sessionEpoch === capturedEpoch,
+              props: opts.props,
+            })) continue;
           } catch {
-            accepted = false;
+            continue;
           }
-          if (!accepted) continue;
         }
+        const host = doc.createElement(tag);
+        winner = item;
         const mounted = this.#mountContributionRaw(
           item,
           host,
@@ -777,25 +736,16 @@ export class SlotRegistry {
           opts.props,
           scope,
         );
-        if (mounted.ok) {
-          return { mounted: true, cleanup: mounted.dispose, host };
-        }
+        if (mounted.ok) return { dispose: mounted.dispose, host };
+        winner = undefined;
         // Crash abdication: discard failed host and try next-lower-priority candidate.
         mounted.dispose();
       }
-      return { mounted: false };
     };
 
     const render = () => {
-      if (disposed) return;
-      if (!visible) {
-        clearAll();
-        element.hidden = true;
-        return;
-      }
-
       const scope = effectiveScope();
-      if (scope === "session" && this.#activeSessionId === null) {
+      if (disposed || !visible || (scope === "session" && this.#activeSessionId === null)) {
         clearAll();
         element.hidden = true;
         return;
@@ -803,27 +753,26 @@ export class SlotRegistry {
 
       const entries = this.contributionsFor(name);
 
-      if (spec.kind === "list") {
+      if (listMounted) {
         const filtered = opts.only ? entries.filter(e => e.id === opts.only) : entries;
-        const retained = new Set(filtered);
-        for (const [item, prev] of listMounted) {
-          if (retained.has(item) && (scope === "root" || prev.sessionEpoch === this.#sessionEpoch)) {
-            continue;
-          }
-          listMounted.delete(item);
-          prev.dispose();
-          prev.host.remove();
-        }
-        if (filtered.length === 0) {
-          const fb = resolveFallbackNode(opts.fallback);
-          element.replaceChildren();
-          if (fb) {
-            element.append(fb);
-            element.hidden = false;
-          } else {
-            element.hidden = true;
-          }
+        const epoch = scope === "root" ? 0 : this.#sessionEpoch;
+        if (listMounted.size && (listEpoch !== epoch || !filtered.length)) clearAll();
+        listEpoch = epoch;
+        if (!filtered.length) {
+          renderFallback(element);
+          element.hidden = element.childNodes.length === 0;
           return;
+        }
+        if (listMounted.size) {
+          const retained = new Set(filtered);
+          for (const [item, prev] of listMounted) {
+            if (retained.has(item)) continue;
+            listMounted.delete(item);
+            prev.dispose();
+            prev.host.remove();
+          }
+        } else if (element.firstChild) {
+          element.replaceChildren();
         }
         element.hidden = false;
         let cursor: ChildNode | null = element.firstChild;
@@ -842,91 +791,43 @@ export class SlotRegistry {
             opts.props,
             scope,
           );
-          listMounted.set(item, { host, dispose: cleanup, sessionEpoch: this.#sessionEpoch });
+          listMounted.set(item, { host, dispose: cleanup });
         }
         return;
       }
 
-      if (spec.kind === "single" || spec.kind === "keyed") {
-        if (singleCleanup) {
-          singleCleanup();
-          singleCleanup = undefined;
-        }
-        const candidates =
-          spec.kind === "keyed"
-            ? entries.filter(e => e.key === opts.entryKey)
-            : entries;
-        const res = tryMountSingle(candidates, scope, false);
-        if (res.mounted && res.host && res.cleanup) {
-          element.replaceChildren(res.host);
-          element.hidden = false;
-          singleCleanup = res.cleanup;
-        } else {
-          renderFallback(element);
-          element.hidden = element.childNodes.length === 0;
-        }
-        return;
-      }
+      singleCleanup?.();
+      singleCleanup = undefined;
+      winner = undefined;
 
-      if (spec.kind === "chain") {
-        if (opts.overlay) {
+      if (spec.kind !== "hoc") {
+        if (spec.kind === "chain" && opts.overlay) {
           if (!overlayFallbackHost) {
             overlayFallbackHost = doc.createElement(tag);
             overlayFallbackHost.dataset.slotRole = "fallback";
             renderFallback(overlayFallbackHost);
             element.replaceChildren(overlayFallbackHost);
           }
-          if (singleCleanup) {
-            singleCleanup();
-            singleCleanup = undefined;
-          }
-          // Remove any previous active layer host while keeping overlayFallbackHost mounted!
-          for (const child of [...element.childNodes]) {
-            if (child !== overlayFallbackHost) child.remove();
-          }
-          if (opts.fallbackOnly) {
-            overlayFallbackHost.hidden = false;
-            element.hidden = false;
-            return;
-          }
-          const res = tryMountSingle(entries, scope, true);
-          if (res.mounted && res.host && res.cleanup) {
-            overlayFallbackHost.hidden = true;
-            element.append(res.host);
-            singleCleanup = res.cleanup;
-          } else {
-            overlayFallbackHost.hidden = false;
-          }
-          element.hidden = false;
-          return;
+          overlayFallbackHost.nextSibling?.remove();
+        } else {
+          overlayFallbackHost = undefined;
         }
 
-        if (singleCleanup) {
-          singleCleanup();
-          singleCleanup = undefined;
-        }
-        if (opts.fallbackOnly) {
-          renderFallback(element);
-          element.hidden = element.childNodes.length === 0;
-          return;
-        }
-        const res = tryMountSingle(entries, scope, true);
-        if (res.mounted && res.host && res.cleanup) {
-          element.replaceChildren(res.host);
-          element.hidden = false;
-          singleCleanup = res.cleanup;
+        const next = spec.kind === "chain" && opts.fallbackOnly ? undefined : elect(entries, scope);
+        singleCleanup = next?.dispose;
+        if (overlayFallbackHost) {
+          overlayFallbackHost.hidden = Boolean(next);
+          if (next) element.append(next.host);
+        } else if (next) {
+          element.replaceChildren(next.host);
         } else {
           renderFallback(element);
-          element.hidden = element.childNodes.length === 0;
         }
+        element.hidden = element.childNodes.length === 0;
         return;
       }
 
-      // `hoc`: wildcard layers + exact-key layers (exact key overrides wildcard for same `id`).
-      if (singleCleanup) {
-        singleCleanup();
-        singleCleanup = undefined;
-      }
+      // Exact keys override wildcard layers with the same id.
       const byId = new Map<string, RegisteredSlotContribution>();
       for (const item of entries) {
         const isWildcard = item.key === undefined;
@@ -993,54 +894,80 @@ export class SlotRegistry {
       };
     };
 
-    const ensureSubscriptions = () => {
-      unsubSlot ??= this.subscribe(name, render);
-      if (effectiveScope() !== "root") {
-        unsubSession ??= this.subscribeSession(render);
+    // A render or its cleanup can synchronously change the registry. Finish
+    // collecting the current disposers before reconciling the new state.
+    let rendering = false;
+    let pending = false;
+    const refresh = () => {
+      pending = true;
+      if (rendering) return;
+      rendering = true;
+      try {
+        while (pending) {
+          pending = false;
+          render();
+        }
+      } finally {
+        rendering = false;
       }
     };
 
-    const stopSubscriptions = () => {
-      unsubSlot?.();
-      unsubSlot = undefined;
-      unsubSession?.();
-      unsubSession = undefined;
+    // A notification may have captured this listener just before unsubscribe.
+    const onSession = () => {
+      if (unsubSession) refresh();
+    };
+    const onEntries = () => {
+      if (!unsubSlot) return;
+      if (spec.kind === "single" || spec.kind === "keyed") {
+        const entries = this.contributionsFor(name);
+        const head = spec.kind === "single" ? entries[0] : entries.find(e => e.key === opts.entryKey);
+        if (head === winner) return;
+      }
+      refresh();
     };
 
-    ensureSubscriptions();
-    render();
+    const sync = () => {
+      if (visible && !disposed) {
+        unsubSlot ??= this.subscribe(name, onEntries);
+      } else {
+        unsubSlot?.();
+        unsubSlot = undefined;
+      }
+      if (visible && !disposed && effectiveScope() !== "root") {
+        unsubSession ??= this.subscribeSession(onSession);
+      } else {
+        unsubSession?.();
+        unsubSession = undefined;
+      }
+      refresh();
+    };
 
-    return {
+    const outlet: SlotOutletController = {
       element,
       update(next) {
+        requireOwner();
         if (disposed) return;
         opts = { ...opts, ...next };
         element.dataset.slotScope = effectiveScope();
-        if (visible) {
-          ensureSubscriptions();
-          render();
-        }
+        if (visible) sync();
       },
       show(nextVisible, nextProps) {
+        if (nextVisible) requireOwner();
         if (disposed) return;
         if (nextProps !== undefined) opts = { ...opts, props: nextProps };
         visible = nextVisible;
-        if (visible) {
-          ensureSubscriptions();
-          render();
-        } else {
-          stopSubscriptions();
-          clearAll();
-          element.hidden = true;
-        }
+        sync();
       },
       dispose() {
         if (disposed) return;
         disposed = true;
-        stopSubscriptions();
-        clearAll();
+        owner?.mountedOutlets.delete(outlet);
+        sync();
       },
     };
+    owner?.mountedOutlets.add(outlet);
+    sync();
+    return outlet;
   }
 
   #mountContributionRaw(
@@ -1054,10 +981,11 @@ export class SlotRegistry {
     const capturedEpoch = this.#sessionEpoch;
     let disposed = false;
     let cleanup: void | (() => void);
-    const ownedHandles: SlotAuthorityHandle[] = [];
+    let ownedHandles: SlotAuthorityHandle[] | undefined;
     let authorizedSlots: Partial<Record<SlotName, SlotAuthorityHandle>> | undefined;
 
     if (contribution.children) {
+      ownedHandles = [];
       authorizedSlots = {};
       try {
         for (const [childName, childSpec] of Object.entries(contribution.children) as [
@@ -1092,10 +1020,10 @@ export class SlotRegistry {
     const dispose = () => {
       if (disposed) return;
       disposed = true;
-      for (let i = ownedHandles.length - 1; i >= 0; i -= 1) {
-        ownedHandles[i]!.dispose();
+      if (ownedHandles) {
+        for (let i = ownedHandles.length - 1; i >= 0; i -= 1) ownedHandles[i]!.dispose();
+        ownedHandles = undefined;
       }
-      ownedHandles.length = 0;
       if (typeof cleanup === "function") {
         try {
           cleanup();
@@ -1110,10 +1038,10 @@ export class SlotRegistry {
       cleanup = contribution.render(container, context);
       return { ok: true, dispose };
     } catch (err) {
-      for (let i = ownedHandles.length - 1; i >= 0; i -= 1) {
-        ownedHandles[i]!.dispose();
+      if (ownedHandles) {
+        for (let i = ownedHandles.length - 1; i >= 0; i -= 1) ownedHandles[i]!.dispose();
+        ownedHandles = undefined;
       }
-      ownedHandles.length = 0;
       return { ok: false, error: err, dispose };
     }
   }
