@@ -6,6 +6,23 @@ use rsi_tools_protocol::{ToolContent, ToolResult, ToolResultIdentity};
 use serde_json::json;
 
 #[test]
+fn identifiers_keep_their_wire_text_without_copying_long_names() {
+    let name = "x".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES);
+    let id = SessionId::new(&name).unwrap();
+    let wire = serde_json::to_string(&id).unwrap();
+    assert_eq!(wire, serde_json::to_string(&name).unwrap());
+    let restored = serde_json::from_str::<SessionId>(&wire).unwrap();
+    assert_eq!(restored, id);
+    let cloned = restored.clone();
+    assert!(std::ptr::eq(restored.as_str(), cloned.as_str()));
+
+    for invalid in ["", "bad/name", "é", &format!("{name}x")] {
+        assert!(SessionId::new(invalid).is_err());
+        assert!(serde_json::from_value::<SessionId>(json!(invalid)).is_err());
+    }
+}
+
+#[test]
 fn cancellation_fact_preserves_hook_text_and_native_diagnostics() {
     for reason in [
         json!({"kind":"hook","reason":format!("  插件\n{}", "大".repeat(4096))}),

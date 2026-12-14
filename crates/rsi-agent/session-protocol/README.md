@@ -15,6 +15,13 @@ typed value's Rust `Hash` representation into SHA-256. These bytes never cross
 a process or persistence boundary. Durable identities keep their specified
 encodings.
 
+Session, Turn and Effect IDs and the other identifiers defined by
+`string_identity!` carry immutable text. Clones keep short names inline and
+share longer names without a new buffer. Their constructors accept text
+convertible to `SmolStr`. Wire and schema values remain strings. Decoding and
+direct construction apply the same nonempty ASCII grammar and
+`MAXIMUM_AGENT_IDENTIFIER_BYTES` bound.
+
 A single plain-text message between agents, including the first delegated task,
 uses the same nonempty, safe UTF-8 bound as an agent mailbox text block
 (`MAXIMUM_AGENT_MESSAGE_BYTES`). Direct human and application messages use the

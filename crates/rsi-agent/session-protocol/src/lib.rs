@@ -14,6 +14,7 @@ use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{ToolCall, ToolResult, ToolResultIdentity};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use smol_str::SmolStr;
 use std::fmt;
 use thiserror::Error;
 
@@ -204,21 +205,20 @@ macro_rules! string_identity {
             schemars::JsonSchema, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
         )]
         #[serde(transparent)]
-        pub struct $name(String);
+        pub struct $name(#[schemars(with = "String")] SmolStr);
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
             where
                 D: serde::Deserializer<'de>,
             {
-                let value = String::deserialize(deserializer)?;
-                Self::new(value).map_err(serde::de::Error::custom)
+                Self::new(SmolStr::deserialize(deserializer)?).map_err(serde::de::Error::custom)
             }
         }
 
         impl $name {
             #[doc = concat!("Creates a validated ", $kind, " identity.")]
-            pub fn new(value: impl Into<String>) -> Result<Self> {
+            pub fn new(value: impl Into<SmolStr>) -> Result<Self> {
                 let value = value.into();
                 validate_identifier($kind, &value)?;
                 Ok(Self(value))
@@ -2528,7 +2528,7 @@ pub enum ImportedReply {
 impl TurnId {
     /// Groups one imported Fact for conversation readers without an execution identity.
     pub fn imported(seq: u64) -> Self {
-        Self(format!("imported-{seq}"))
+        Self(smol_str::format_smolstr!("imported-{seq}"))
     }
 }
 
