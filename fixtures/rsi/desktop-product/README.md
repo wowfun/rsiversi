@@ -1,5 +1,15 @@
 # RSI desktop product fixture
 
+The isolated `--cold-workflow` scenario serves the
+[paired Desktop benchmark](../parity-bench/README.md). After seeding the
+active-workspace conversation and file, it closes the native window, stops
+the resident Host and starts both again twice. The measured launch opens
+the original session and finds it by title, holds a reply while checking
+the file preview, and reports visible settlement and durable history.
+The last launch reopens the original conversation with the complete turn.
+A missing durable terminal, repeated prompt or changed session fails the
+scenario. It uses the local provider only.
+
 The optional `--idle-memory` scenario samples the mounted, empty native workbench
 with its workspace selected. It records the application and its descendant
 WebView processes together with the separate resident Host. The fixture records

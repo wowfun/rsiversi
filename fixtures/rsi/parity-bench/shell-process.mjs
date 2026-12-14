@@ -22,6 +22,9 @@ export async function configureReferenceWorkspace(home, options = {}) {
     '  config:',
     '    documentsDirectory: ' + JSON.stringify(join(home, 'Documents')),
   ];
+  if (options.locale) {
+    lines.push('- id: locale', '  config:', '    preference: ' + JSON.stringify(options.locale));
+  }
   if (options.theme) {
     lines.push('- id: ui-theme', '  config:', '    preference: ' + JSON.stringify(options.theme));
   }

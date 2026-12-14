@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { startService, waitUntil } from '../web-product/service.mjs';
-import { liveTurnTerminal } from '../web-product/evidence.mjs';
-import { chooseConversationAction, launchBrowserOptions, readSessionHistory, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
+import { acknowledgeDurableTurn } from './cold-turn.mjs';
+import { chooseConversationAction, launchBrowserOptions, registerWorkspace, waitForWorkbench } from '../web-product/workbench-browser.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { observeBrowserOperations, readBrowserCalls } from './browser-operations.mjs';
 import { fillReferenceSeed } from './idle-workbench.mjs';
@@ -107,34 +107,6 @@ async function restartProduct(beginTiming = false) {
   shell = launchReference();
   if (beginTiming) started = shell.started;
   return shell.ticket;
-}
-
-async function acknowledgeDurableTurn() {
-  if (native) {
-    let sequence;
-    await waitUntil(async () => {
-      const history = await readSessionHistory(page, session);
-      const facts = history.facts.map(fact => ({...(fact.body ?? fact), seq:fact.seq}));
-      const terminal = liveTurnTerminal(facts, prompt, 0);
-      if (!terminal) return false;
-      assert.equal(terminal.outcome.status, 'completed');
-      assert(terminal.seq <= history.durable_seq);
-      sequence = terminal.seq;
-      return true;
-    }, 'durable terminal for the submitted turn');
-    return {source:'session/history', terminal_seq:sequence};
-  }
-  assert(session.startsWith('session:'));
-  const acknowledgement = await page.evaluate(async id => {
-    const url = new URL('api/session.export', document.baseURI);
-    url.searchParams.set('sessionId', id);
-    url.searchParams.set('includeDescendants', 'false');
-    const response = await fetch(url, {method:'HEAD'});
-    return {status:response.status, type:response.headers.get('content-type')};
-  }, session.slice('session:'.length));
-  assert.equal(acknowledgement.status, 200);
-  assert.equal(acknowledgement.type, 'application/zip');
-  return {source:'session.export', ...acknowledgement};
 }
 
 await mkdir(report,{recursive:true});
@@ -237,7 +209,7 @@ try {
   let durable;
   if (!operations && !measuringMemory) {
     phase = 'durable acknowledgement';
-    durable = await acknowledgeDurableTurn();
+    durable = await acknowledgeDurableTurn(page,native,session,prompt);
     await mark('durable');
   }
   if (process.argv.includes('--screenshots')) await page.screenshot({path:join(report,'preview.png')});

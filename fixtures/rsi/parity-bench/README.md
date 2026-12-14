@@ -117,6 +117,10 @@ show the selected default workspace and an empty composer at the same viewport,
 language, resolved color scheme and display density. The reference starts with
 the matching appearance preference in its isolated Host configuration. The sampler includes the resident Host in both
 families. Supply sibling core and desktop executables from the same build.
+Locate the matching Host under the Electron main process, which can differ
+from the launcher's process on Windows. Exercise child matching and memory
+sampling on ready processes. The process sampler's `--identify-child`
+mode prints just that unique PID for a shutdown check without sampling memory.
 `--active-desktop-memory` measures those same families during the active Web
 workload. Both windows must display the seed answer, second streaming reply and
 identical file contents. Each provider must receive the seed and held prompts
@@ -250,6 +254,20 @@ Both median ratios must reach 50. A separate browser-only launch per pair measur
 Chromium startup through creation of the same blank page. The report compares its
 median to one fiftieth of each reference milestone. Operating-system file caches
 are shared across runs.
+
+Use `--desktop-workflow` to measure those two cold milestones separately
+for the native Desktop and Electron. It uses the same corpus, three
+alternating pairs, the 50× target at each endpoint, and a third launch
+per sample to verify the saved conversation. Both application families
+must stop between launches, including the resident Host. No time from
+seeding, the stop or final readback counts towards the ratio. Report
+native window automation overhead as part of the observed path. The
+two Desktop engines have no shared blank Chromium launch to subtract.
+Use the first native view as the target for each Electron workbench.
+Require the same viewport, display density, locale and resolved theme.
+Record time spent fitting the Electron window separately within the
+observed launch interval.
+Failure to finish either workflow fails `--all` independently.
 
 Use `--browser-operations` with the same release inputs to count browser
 API calls between milestones. The first interval begins at initialization

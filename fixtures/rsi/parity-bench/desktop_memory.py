@@ -10,20 +10,25 @@ import tempfile
 from process_family import family_comparison
 
 
-def benchmark(directory, reference, binary, assets, screenshots, active=False):
-    mode = "active" if active else "idle"
+def desktop_command(directory, binary, assets, scenario):
     windows = sys.platform == "win32"
     if not windows and not sys.platform.startswith("linux"):
-        raise ValueError("Desktop memory sampling requires Linux or Windows")
+        raise ValueError("Desktop comparison requires Linux or Windows")
     prefix = [] if windows else ["xvfb-run", "-a", "-s", "-screen 0 1920x1200x24"]
     verify = directory.parent / "desktop-product" / ("verify_windows.py" if windows else "verify.py")
-    native = [sys.executable, str(verify), f"--{mode}-memory", "--binary",
+    native = [sys.executable, str(verify), scenario, "--binary",
               str(binary.with_name("rsi-desktop" + binary.suffix)), "--assets", str(assets)]
     if not windows:
         driver = shutil.which("WebKitWebDriver")
         if not driver:
             raise FileNotFoundError("WebKitWebDriver")
         native.extend(["--driver", driver])
+    return prefix, native
+
+
+def benchmark(directory, reference, binary, assets, screenshots, active=False):
+    mode = "active" if active else "idle"
+    prefix, native = desktop_command(directory, binary, assets, f"--{mode}-memory")
 
     runs = {}
     with tempfile.TemporaryDirectory(prefix="rsi-desktop-bench-") as temporary:

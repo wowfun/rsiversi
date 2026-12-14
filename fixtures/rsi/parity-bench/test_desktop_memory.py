@@ -9,34 +9,33 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from process_memory import find_child, windows_families
 
 
+def ready_process(stack, *arguments):
+    child = stack.enter_context(subprocess.Popen(
+        [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read(1)", *arguments],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+    if child.stdout.readline().strip() != b"ready":
+        raise RuntimeError("fixture process failed to start")
+    return child.pid
+
+
 @unittest.skipUnless(sys.platform == "win32" or sys.platform.startswith("linux"), "native sampler")
 class DesktopProcessTests(unittest.TestCase):
     def test_host_is_the_unique_matching_child_of_the_measured_application(self):
         marker = "fixture-resident-desktop-host"
         with ExitStack() as stack:
-            def launch(argument):
-                child = stack.enter_context(subprocess.Popen(
-                    [sys.executable, "-c", "import time; time.sleep(60)", argument]))
-                stack.callback(child.kill)
-                return child.pid
-
-            launch("fixture-other-process")
+            ready_process(stack, "fixture-other-process")
             with self.assertRaisesRegex(RuntimeError, "found 0"):
                 find_child(os.getpid(), marker)
-            host = launch(marker)
+            host = ready_process(stack, marker)
             self.assertEqual(find_child(os.getpid(), marker), host)
-            launch(marker)
+            ready_process(stack, marker)
             with self.assertRaisesRegex(RuntimeError, "found 2"):
                 find_child(os.getpid(), marker)
 
     @unittest.skipUnless(sys.platform == "win32", "requires Windows PerfProc")
     def test_live_private_working_sets_include_both_launched_roots(self):
         with ExitStack() as stack:
-            roots = []
-            for _ in range(2):
-                process = stack.enter_context(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]))
-                stack.callback(process.kill)
-                roots.append(process.pid)
+            roots = [ready_process(stack) for _ in range(2)]
             sample, = windows_families(roots, roots[0], 1)
             self.assertGreaterEqual(sample["processes"], 2)
             self.assertGreater(sample["bytes"], sample["browser_bytes"])

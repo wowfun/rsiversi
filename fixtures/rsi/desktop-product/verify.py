@@ -34,6 +34,7 @@ parser.add_argument('--restart', action='store_true')
 scenario = parser.add_mutually_exclusive_group()
 scenario.add_argument('--idle-memory', action='store_true')
 scenario.add_argument('--active-memory', action='store_true')
+scenario.add_argument('--cold-workflow', action='store_true')
 parser.add_argument('--host-loss', action='store_true')
 parser.add_argument('--reload', action='store_true')
 parser.add_argument('--automation-fixture', type=Path)
@@ -72,7 +73,7 @@ if args.profiles and not args.profile_probe:
     parser.error('--profiles requires --profile-probe for explicit Local grant setup')
 if bool(args.live_env_file) != bool(args.live_model):
     parser.error('live mode requires both an authorized environment file and a model')
-if args.live_env_file and any((args.queue, args.plan_review, args.typed_results, args.attention,
+if args.live_env_file and any((args.cold_workflow, args.active_memory, args.queue, args.plan_review, args.typed_results, args.attention,
                                args.workflows, args.tasks, args.external, args.workspace_review, args.language)):
     parser.error('live mode has its own prompt and cannot run a scripted scenario')
 if args.dock and not args.terminals:
@@ -86,7 +87,7 @@ secret = read_deepseek_key(args.live_env_file) if args.live_env_file else None
 limits = live_limits() if args.live_env_file else None
 args.report.mkdir(parents=True, exist_ok=False)
 requests = []
-active_workspace = ActiveWorkspace() if args.active_memory else None
+active_workspace = ActiveWorkspace() if args.active_memory or args.cold_workflow else None
 if args.tasks:
     from tasks import FILE, ProviderControl, check_reminder, verify as verify_tasks
     task_provider = ProviderControl()
@@ -327,13 +328,15 @@ try:
             return None
     until(ready)
     phase = 'webview-startup'
-    result = call(
-        'POST',
-        '/session',
-        {'capabilities': {'alwaysMatch': {'pageLoadStrategy': 'normal', 'webkitgtk:browserOptions': {'binary': str(args.binary.resolve()), 'args': desktop_arguments}}}},
-    )
-    session = result['sessionId']
-    root = f'/session/{session}'
+    def start_window():
+        options = {'binary': str(args.binary.resolve()), 'args': desktop_arguments}
+        result = call('POST', '/session', {
+            'capabilities': {'alwaysMatch': {'pageLoadStrategy': 'normal', 'webkitgtk:browserOptions': options}},
+        })
+        key = result['sessionId']
+        return key, f'/session/{key}', result['capabilities']
+
+    session, root, capabilities = start_window()
     phase = 'product-scenario'
 
     def script(source, arguments=None):
@@ -361,6 +364,9 @@ try:
             const done = arguments[0];
             requestAnimationFrame(() => requestAnimationFrame(() => done(true)));
         """)
+
+    def desktop_view():
+        return script('return {width:innerWidth,height:innerHeight,density:devicePixelRatio,locale:document.documentElement.lang,theme:document.documentElement.dataset.theme}')
 
     def resize_window(width, height):
         call('POST', root + '/window/rect', {'width': width, 'height': height})
@@ -439,6 +445,35 @@ try:
 
             send(case['seed'])
             until(lambda: shown(case['answer']) and not streaming())
+            if args.cold_workflow:
+                from cold_launch import durable_turn, stop_host
+
+                def cold_start(completed):
+                    request_document_close()
+                    until(lambda: (args.report / 'webdriver.log').read_text().count(
+                        'desktop: cleanup completed with status 0') == completed, 45)
+                    call('DELETE', root)
+                    stop_host(companion, homes, env, daemon)
+                    return time.perf_counter(), start_daemon()
+
+                def open_seed():
+                    wait_workbench()
+                    click(f'.rsi-session-item[data-session-id="{saved}"]')
+                    until(lambda: shown(case['answer']))
+
+                saved = until(lambda: script(
+                    "return document.querySelector('.rsi-session-item[aria-current=page]')?.dataset.sessionId"))
+                phase = 'cold-launch'
+                started, daemon = cold_start(1)
+                daemon_metadata = until(lambda: daemon_ready(daemon_metadata['host_epoch']))
+                session, root, capabilities = start_window()
+                open_seed()
+                click('[data-action="search-history"]')
+                enter('search.rsi-history-search [role=searchbox]', case['seed'])
+                click(f'search.rsi-history-search [data-session-id="{saved}"]')
+                until(lambda: shown(case['answer']) and not script(
+                    "return !!document.querySelector('search.rsi-history-search [role=searchbox]:focus')"))
+
             send(case['prompt'])
             until(lambda: shown(case['waiting']) and streaming())
             click('[data-action="conversation-actions"]')
@@ -451,9 +486,36 @@ try:
                 until(lambda: script("return document.querySelector('pre')?.textContent") == case['contents'])
             finally:
                 call('POST', root + '/frame', {'id': None})
+        if args.cold_workflow:
+            assert streaming() and shown(case['waiting'])
+            active_workspace.release.set()
+            until(lambda: shown(case['released']) and not streaming())
+            settled = time.perf_counter()
+            sequence = until(lambda: durable_turn(async_script, daemon_metadata['host_epoch'], saved, case['prompt']))
+            durable = time.perf_counter()
+            view = desktop_view()
+            screenshot('settled.png')
+            phase = 'cold-reopen'
+            _, daemon = cold_start(2)
+            daemon_metadata = until(lambda: daemon_ready(daemon_metadata['host_epoch']))
+            session, root, capabilities = start_window()
+            open_seed()
+            until(lambda: shown(case['waiting']) and shown(case['released']) and not streaming())
+            assert script("return document.querySelector('.rsi-transcript').textContent.includes(arguments[0])", [case['prompt']])
+            active_workspace.verify_turns()
+            screenshot('reopened.png')
+            (args.report / 'workflow.json').write_text(json.dumps({
+                'renderer': 'WebKitGTK', 'view': view,
+                'times': {'settled': (settled - started) * 1000, 'durable': (durable - started) * 1000},
+                'durable': {'source': 'session/history', 'terminal_seq': sequence, 'reopened': True},
+            }))
+            request_document_close()
+            until(lambda: (args.report / 'webdriver.log').read_text().count(
+                'desktop: cleanup completed with status 0') == 3, 45)
+            raise SystemExit(0)
         desktop_pid = find_child(process.pid, str(args.binary.resolve()))
         samples = sample_family([desktop_pid, daemon.pid], desktop_pid)
-        view = script('return {width:innerWidth,height:innerHeight,density:devicePixelRatio,locale:document.documentElement.lang,theme:document.documentElement.dataset.theme}')
+        view = desktop_view()
         screenshot(f'{mode}-desktop.png')
         if active_workspace:
             assert streaming() and shown(case['waiting'])
@@ -873,13 +935,7 @@ try:
             retired = daemon_metadata['host_epoch']
             daemon = start_daemon()
             daemon_metadata = until(lambda: daemon_ready(retired))
-        result = call(
-            'POST',
-            '/session',
-            {'capabilities': {'alwaysMatch': {'webkitgtk:browserOptions': {'binary': str(args.binary.resolve()), 'args': desktop_arguments}}}},
-        )
-        session = result['sessionId']
-        root = f'/session/{session}'
+        session, root, capabilities = start_window()
         reopen_conversation()
         if args.host_loss:
             assert script("""return document.querySelector('textarea[name="prompt"]').value === '' &&
@@ -934,7 +990,7 @@ try:
 
     report = {
         'ok': True,
-        'capabilities': result['capabilities'],
+        'capabilities': capabilities,
         'requests': requests,
         'live': live_result,
         'action_cards': args.action_cards,

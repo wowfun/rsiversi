@@ -92,6 +92,10 @@ if __name__ == "__main__":
     owner = parser.add_mutually_exclusive_group(required=True)
     owner.add_argument("--hosts", type=int, nargs="+")
     owner.add_argument("--host-child")
+    owner.add_argument("--identify-child")
     args = parser.parse_args()
+    if args.identify_child:
+        print(find_child(args.browser, args.identify_child))
+        sys.exit(0)
     hosts = args.hosts or [find_child(args.browser, args.host_child)]
     print(json.dumps(sample_family([args.browser, *hosts], args.browser)))

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { probe } from './sandbox-probe.mjs';
+import { acknowledgeDurableTurn } from '../parity-bench/cold-turn.mjs';
 import { join } from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -66,62 +67,112 @@ async function checkActionCard(page, reopened) {
     await page.screenshot({path:join(reportDir,'card-undone.png')});
   }
 }
-async function measureMemory(page) {
+async function seedWorkspace(page, corpus, stop) {
   const workspace = page.locator('[data-action="select-blank-workspace"] option:checked');
   await page.locator('textarea[name="prompt"]').waitFor();
   await page.waitForFunction(() => !!document.querySelector('[data-action="select-blank-workspace"]')?.value);
-  let label = (await workspace.textContent()).trim();
+  // Keep the one test workspace used by the paired reference. Its files live
+  // under the fixture report, independent of the Windows account's Documents.
+  const initialWorkspace = await workspace.getAttribute('value');
+  await page.locator('[data-action="add-workspace"]').click();
+  await page.locator('.rsi-workspace-picker input[name="directory"]').fill(opts.workspace);
+  await page.locator('.rsi-workspace-picker button[type="submit"]').click();
+  await page.locator('.rsi-workspace-picker').waitFor({state:'detached'});
+  const added = page.locator('[data-action="select-workspace"]').filter({hasText:/^workspace$/});
+  await added.waitFor();
+  const registered = await added.getAttribute('data-workspace-id');
+  if (!initialWorkspace || !registered || initialWorkspace === registered) throw Error('Expected a separate fixture workspace');
+  const removed = await rsiApi(page, protocols.workspace, 'workspace', 'delete', 6, 'mutation', {id:initialWorkspace});
+  if (removed.status !== 200 || removed.body !== true) throw Error('Unable to retire initial fixture registration');
+  await page.reload();
+  await page.locator('[data-action="select-workspace"][data-workspace-id="'+registered+'"]').click();
+  await sendText(page,corpus.seed);
+  await page.getByText(corpus.answer,{exact:true}).last().waitFor();
+  await stop.waitFor({state:'hidden'});
+}
+
+async function sendText(page, text) {
+  await page.locator('textarea[name="prompt"]').fill(text);
+  await page.locator('[data-action="send-prompt"]').click();
+}
+
+async function heldPreview(page, corpus, stop) {
+  await sendText(page,corpus.prompt);
+  await page.getByText(corpus.waiting,{exact:true}).last().waitFor();
+  await stop.waitFor();
+  await page.locator('[data-action="conversation-actions"]').click();
+  await page.locator('.rsi-topbar :popover-open [data-dock-tab="files"]').click();
+  await page.getByRole('button',{name:corpus.file,exact:true}).click();
+  const text = await page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre').textContent();
+  if (text !== corpus.contents) throw Error('Opened preview differs from corpus');
+}
+
+async function settle(page, corpus, stop) {
+  if (!await stop.isVisible()) throw Error('Reply ended during sampling');
+  if (await page.locator('.rsi-session-item[data-session-id]').count() !== 1) throw Error('Expected one conversation');
+  const released = await fetch(opts.releaseUrl, {method:'POST'});
+  if (!released.ok) throw Error('Fixture provider failed to release the reply');
+  await page.getByText(corpus.released,{exact:false}).last().waitFor();
+  await stop.waitFor({state:'hidden'});
+}
+
+const desktopView = page => page.evaluate(() => ({width:innerWidth,height:innerHeight,density:devicePixelRatio,
+    locale:document.documentElement.lang,theme:document.documentElement.dataset.theme}));
+
+async function measureMemory(page) {
   const corpus = opts.activeCase;
   const stop = page.locator('[data-action="stop-turn"]');
+  let label;
   if (corpus) {
-    // Keep the one test workspace used by the paired reference. Its files live
-    // under the fixture report, independent of the Windows account's Documents.
-    const initialWorkspace = await workspace.getAttribute('value');
-    await page.locator('[data-action="add-workspace"]').click();
-    await page.locator('.rsi-workspace-picker input[name="directory"]').fill(opts.workspace);
-    await page.locator('.rsi-workspace-picker button[type="submit"]').click();
-    await page.locator('.rsi-workspace-picker').waitFor({state:'detached'});
-    const added = page.locator('[data-action="select-workspace"]').filter({hasText:/^workspace$/});
-    await added.waitFor();
-    const registered = await added.getAttribute('data-workspace-id');
-    if (!initialWorkspace || !registered || initialWorkspace === registered) throw Error('Expected a separate fixture workspace');
-    const removed = await rsiApi(page, protocols.workspace, 'workspace', 'delete', 6, 'mutation', {id:initialWorkspace});
-    if (removed.status !== 200 || removed.body !== true) throw Error('Unable to retire initial fixture registration');
-    await page.reload();
-    await page.locator('[data-action="select-workspace"][data-workspace-id="'+registered+'"]').click();
+    await seedWorkspace(page,corpus,stop);
     label = opts.workspace.split(/[\\/]/).at(-1);
-    const send = async text => {
-      await page.locator('textarea[name="prompt"]').fill(text);
-      await page.locator('[data-action="send-prompt"]').click();
-    };
-    await send(corpus.seed);
-    await page.getByText(corpus.answer,{exact:true}).last().waitFor();
-    await stop.waitFor({state:'hidden'});
-    await send(corpus.prompt);
-    await page.getByText(corpus.waiting,{exact:true}).last().waitFor();
-    await stop.waitFor();
-    await page.locator('[data-action="conversation-actions"]').click();
-    await page.locator('.rsi-topbar :popover-open [data-dock-tab="files"]').click();
-    await page.getByRole('button',{name:corpus.file,exact:true}).click();
-    const text = await page.locator('.rsi-file-preview').frameLocator('iframe').locator('pre').textContent();
-    if (text !== corpus.contents) throw Error('Opened preview differs from corpus');
+    await heldPreview(page,corpus,stop);
+  } else {
+    await page.waitForFunction(() => !!document.querySelector('[data-action="select-blank-workspace"]')?.value);
+    label = (await page.locator('[data-action="select-blank-workspace"] option:checked').textContent()).trim();
   }
   const sampler = fileURLToPath(new URL('../process_memory.py', import.meta.url));
   const samples = JSON.parse(execFileSync(opts.python,
     [sampler, String(opts.browserPid), '--hosts', String(opts.hostPid)], {encoding:'utf8', windowsHide:true}));
   await page.screenshot({path:join(reportDir, mode+'-desktop.png')});
-  const view = await page.evaluate(() => ({width:innerWidth,height:innerHeight,density:devicePixelRatio,
-    locale:document.documentElement.lang,theme:document.documentElement.dataset.theme}));
-  if (corpus) {
-    if (!await stop.isVisible()) throw Error('Reply ended during sampling');
-    if (await page.locator('.rsi-session-item[data-session-id]').count() !== 1) throw Error('Expected one conversation');
-    const released = await fetch(opts.releaseUrl, {method:'POST'});
-    if (!released.ok) throw Error('Fixture provider failed to release the reply');
-    await page.getByText(corpus.released,{exact:false}).last().waitFor();
-    await stop.waitFor({state:'hidden'});
-  }
+  const view = await desktopView(page);
+  if (corpus) await settle(page,corpus,stop);
   return {renderer:'WebView2', workspace:label, view, memory_samples:samples,
     ...(corpus && {active_workspace:corpus})};
+}
+
+async function coldWorkflow(page) {
+  const corpus = opts.activeCase;
+  const stop = page.locator('[data-action="stop-turn"]');
+  if (mode === 'cold-seed') {
+    await seedWorkspace(page,corpus,stop);
+    const sessionId = await page.locator('.rsi-session-item[aria-current=page]').getAttribute('data-session-id');
+    assert(sessionId);
+    return {sessionId};
+  }
+  await page.locator('.rsi-session-item[data-session-id="'+sessionIdArg+'"]').click();
+  await page.getByText(corpus.answer,{exact:true}).last().waitFor();
+  if (mode === 'cold-reopen') {
+    await page.getByText(corpus.prompt,{exact:true}).last().waitFor();
+    await page.getByText(corpus.waiting,{exact:false}).last().waitFor();
+    await page.getByText(corpus.released,{exact:false}).last().waitFor();
+    await stop.waitFor({state:'hidden'});
+    await page.screenshot({path:join(reportDir,'reopened.png')});
+    return {reopened:true};
+  }
+  await page.locator('[data-action="search-history"]').click();
+  const search = page.locator('search.rsi-history-search');
+  await search.getByRole('searchbox').fill(corpus.seed);
+  await search.locator('[data-session-id="'+sessionIdArg+'"]').click();
+  await page.getByText(corpus.answer,{exact:true}).last().waitFor();
+  await heldPreview(page,corpus,stop);
+  await settle(page,corpus,stop);
+  const elapsed = () => performance.timeOrigin + performance.now() - opts.started;
+  const times = {settled:elapsed()};
+  const durable = await acknowledgeDurableTurn(page,true,sessionIdArg,corpus.prompt);
+  times.durable = elapsed();
+  await page.screenshot({path:join(reportDir,'settled.png')});
+  return {renderer:'WebView2',view:await desktopView(page),times,durable};
 }
 
 async function checkChildFrame(page, src) {
@@ -690,7 +741,7 @@ async function verifySession(page) {
 const browser = await connectWithRetry(cdp);
 try {
   const page = await findWorkbenchPage(browser);
-  const summary = ['idle', 'active'].includes(mode) ? await measureMemory(page) : await verifySession(page);
+  const summary = mode.startsWith('cold-') ? await coldWorkflow(page) : ['idle', 'active'].includes(mode) ? await measureMemory(page) : await verifySession(page);
   await page.evaluate((proto) => {
     setTimeout(() => {
       window.__RSI_DESKTOP_INVOKE__(JSON.stringify({ protocol: proto, operation: { kind: 'request_close' } }));

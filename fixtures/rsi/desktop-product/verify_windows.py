@@ -57,6 +57,7 @@ def main():
     scenario.add_argument('--chat-import', action='store_true')
     scenario.add_argument('--idle-memory', action='store_true')
     scenario.add_argument('--active-memory', action='store_true')
+    scenario.add_argument('--cold-workflow', action='store_true')
     parser.add_argument('--sandbox-slice', action='store_true')
     parser.add_argument('--export', action='store_true')
     parser.add_argument('--clipboard', action='store_true',
@@ -68,8 +69,8 @@ def main():
 
     if args.chat_import:
         from chat_archive import archive
-    if args.live_env_file and (args.typed_results or args.attention or args.workflows or args.tasks):
-        parser.error('catalog, attention, workflows and tasks require their deterministic providers')
+    if args.live_env_file and (args.typed_results or args.attention or args.workflows or args.tasks or args.active_memory or args.cold_workflow):
+        parser.error('live mode cannot run a scripted scenario')
     if args.typed_results:
         import typed_results
     elif args.attention:
@@ -84,7 +85,7 @@ def main():
     limits = live_limits() if args.live_env_file else None
     args.report.mkdir(parents=True, exist_ok=False)
     requests = []
-    active_workspace = ActiveWorkspace() if args.active_memory else None
+    active_workspace = ActiveWorkspace() if args.active_memory or args.cold_workflow else None
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -214,7 +215,11 @@ def main():
         artifacts = native_artifacts(args.binary, args.assets)
         (args.report / 'native-artifacts.json').write_text(json.dumps(artifacts, indent=2), encoding='utf-8')
 
-        daemon = subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'], env=env, stdout=daemon_log, stderr=subprocess.STDOUT)
+        def start_daemon():
+            return subprocess.Popen([str(companion), *homes, '--watch', 'host', 'serve'], env=env,
+                                    stdout=daemon_log, stderr=subprocess.STDOUT)
+
+        daemon = start_daemon()
 
         def daemon_ready():
             assert daemon.poll() is None, f'paired daemon exited during startup: {daemon.returncode}'
@@ -229,7 +234,7 @@ def main():
 
         daemon_metadata = until(daemon_ready)
 
-        def run_desktop_session(mode, session_id='', expected_origin=''):
+        def run_desktop_session(mode, session_id='', expected_origin='', *, started=None):
             nonlocal desktop_proc
             cdp_port = free_port()
             child_env = dict(env)
@@ -253,13 +258,14 @@ def main():
                 seed_windows_clipboard_image()
             spec = {
                 'mode': mode,
+                'started': started,
                 'browserPid': desktop_proc.pid,
                 'python': sys.executable,
                 'hostPid': daemon.pid,
                 'export': args.export and mode == 'first',
                 'clipboard': args.clipboard and mode == 'first',
                 **({'activeCase': active_workspace.case, 'releaseUrl': f'http://127.0.0.1:{provider.server_port}/fixture/release'}
-                   if mode == 'active' else {}),
+                   if active_workspace else {}),
                 'cdp': f'http://127.0.0.1:{cdp_port}',
                 'report': str(args.report.resolve()),
                 'workspace': str(dirs['workspace'].resolve()),
@@ -303,6 +309,25 @@ def main():
             return result
 
         phase = 'first-session'
+        if args.cold_workflow:
+            from cold_launch import stop_host
+
+            seed = run_desktop_session('cold-seed')
+            for phase in ('cold-measure', 'cold-reopen'):
+                stop_host(companion, homes, env, daemon)
+                # WebView2's CDP driver reports against the same system clock.
+                started = time.time_ns() / 1_000_000
+                daemon = start_daemon()
+                previous = daemon_metadata['host_epoch']
+                daemon_metadata = until(daemon_ready)
+                assert daemon_metadata['host_epoch'] != previous
+                result = run_desktop_session(phase, seed['sessionId'], started=started)
+                if phase == 'cold-measure':
+                    receipt = result
+            active_workspace.verify_turns()
+            receipt['durable']['reopened'] = result['reopened']
+            (args.report / 'workflow.json').write_text(json.dumps(receipt), encoding='utf-8')
+            return
         if args.idle_memory or active_workspace:
             mode = 'active' if active_workspace else 'idle'
             first = run_desktop_session(mode)

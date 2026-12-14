@@ -52,16 +52,31 @@ def benchmark(directory, reference, binary, assets, screenshots, *, browser_oper
     return {**report, **disks, "os_page_cache": "shared", "passed": report["passed"] and disks["disk_backed"]}
 
 
-def evaluate_cold(runs):
+def evaluate_milestones(runs):
     timings = {milestone: paired_timing({name: [sample["times"].get(milestone) for sample in samples]
                                          for name, samples in runs.items()}, 3, 50)
                for milestone in ("settled", "durable")}
-    driver = sample_median([sample["times"].get("driver") for sample in runs["native"]], 3)
     limits = {name: timing["median_ms"]["reference"] / 50 if timing["median_ms"]["reference"] else None
               for name, timing in timings.items()}
     reopened = all(run.get("durable", {}).get("reopened") is True for samples in runs.values() for run in samples)
-    return {"workload": "cold_workflow", "platform": sys.platform, "runs": runs,
-            **timings["settled"], "milestones": timings, "reopened": reopened,
-            "driver_median_ms": driver, "reference_target_ms": limits,
-            "driver_exceeds_target": {name: driver > limit if driver and limit else None for name, limit in limits.items()},
-            "passed": driver is not None and reopened and all(timing["passed"] for timing in timings.values())}
+    native = (run.get("durable", {}) for run in runs["native"])
+    reference = (run.get("durable", {}) for run in runs["reference"])
+    acknowledged = (all(turn.get("source") == "session/history" and turn.get("terminal_seq", 0) > 0
+                        for turn in native)
+                    and all(turn.get("source") == "session.export" and turn.get("status") == 200
+                            and turn.get("type") == "application/zip" for turn in reference))
+    ordered = (all(timing["ratio"] is not None for timing in timings.values())
+               and all(run["times"]["settled"] <= run["times"]["durable"]
+                       for samples in runs.values() for run in samples))
+    return {"platform": sys.platform, "runs": runs, **timings["settled"], "milestones": timings,
+            "reopened": reopened, "acknowledged": acknowledged, "ordered": ordered, "reference_target_ms": limits,
+            "passed": ordered and reopened and acknowledged and all(timing["passed"] for timing in timings.values())}
+
+
+def evaluate_cold(runs):
+    report = evaluate_milestones(runs)
+    driver = sample_median([sample["times"].get("driver") for sample in runs["native"]], 3)
+    return {"workload": "cold_workflow", **report, "driver_median_ms": driver,
+            "driver_exceeds_target": {name: driver > limit if driver and limit else None
+                                      for name, limit in report["reference_target_ms"].items()},
+            "passed": driver is not None and report["passed"]}

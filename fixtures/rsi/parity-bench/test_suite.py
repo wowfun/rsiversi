@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cold_workflow import evaluate_cold
+from cold_workflow import evaluate_cold, evaluate_milestones
 from paired_evidence import CEREMONY_CATEGORIES, paired_timing
 from process_family import browser_diagnostics, family_comparison
 from suite import LIFECYCLE_OWNERS, MEMORY_CASES, REQUIRED_SURFACES, WORKLOADS, run_all
@@ -25,17 +25,36 @@ def complete_case(name, _captures):
 
 class SuiteTest(unittest.TestCase):
     def test_cold_workflow_requires_both_durable_timing_and_reopen(self):
-        def run(settled, durable):
-            return {"times": {"driver": 2, "settled": settled, "durable": durable}, "durable": {"reopened": True}}
-        runs = {"native": [run(1, 2) for _ in range(3)], "reference": [run(80, 90) for _ in range(3)]}
+        runs = {
+            "native": [{"times": {"driver": 2, "settled": 1, "durable": 2},
+                        "durable": {"source": "session/history", "terminal_seq": 22, "reopened": True}}
+                       for _ in range(3)],
+            "reference": [{"times": {"settled": 80, "durable": 90},
+                           "durable": {"source": "session.export", "status": 200,
+                                       "type": "application/zip", "reopened": True}}
+                          for _ in range(3)],
+        }
         report = evaluate_cold(runs)
         self.assertTrue(report["milestones"]["settled"]["passed"])
         self.assertTrue(report["driver_exceeds_target"]["durable"])
         self.assertFalse(report["passed"])
-        runs["reference"] = [run(80, 110) for _ in range(3)]
+        for sample in runs["reference"]:
+            sample["times"]["durable"] = 110
         self.assertTrue(evaluate_cold(runs)["passed"])
-        runs["native"][0]["durable"]["reopened"] = False
+        for sample in runs["native"]:
+            del sample["times"]["driver"]
         self.assertFalse(evaluate_cold(runs)["passed"])
+        self.assertTrue(evaluate_milestones(runs)["passed"])
+        for product, section, field, value in (
+            ("native", "times", "settled", 3),
+            ("native", "durable", "terminal_seq", 0),
+            ("reference", "durable", "status", 404),
+            ("reference", "durable", "reopened", False),
+        ):
+            with self.subTest(field=field), patch.dict(runs[product][0][section], {field: value}):
+                self.assertFalse(evaluate_milestones(runs)["passed"])
+        runs["reference"].pop()
+        self.assertFalse(evaluate_milestones(runs)["passed"])
 
     def test_browser_floor_overlap_and_sampled_peak_have_independent_verdicts(self):
         def sample(values, host):
