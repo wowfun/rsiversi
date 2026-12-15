@@ -801,8 +801,14 @@ or settled tab preserves its Host grid and scrolls when space runs out.
 On touchscreens the tab actions, shell chooser and command controls
 offer at least 44 pixels in each dimension. The command hint and
 sandbox labels have at least 4.5 to 1 text contrast. The tab strip scrolls
-independently of the shell chooser. In a short window the grid shrinks
-before the command field leaves the pane. The toolbar shows
+independently of the shell chooser. In a phone drawer without a split,
+the shell tabs, Add, panel options and Close share one row. Panel options
+opens the same inspector tabs and the shell picker for new tabs. Opening
+the options focuses the current inspector tab. Activating that tab or
+pressing Escape dismisses the options and restores focus to the button.
+Changing the shell affects only new tabs. Resizing preserves the terminal and command field.
+In a short window the grid shrinks before the command field leaves the
+pane. The toolbar shows
 execution-target (`Local` vs `SSH`) and actual OS sandbox badges
 (explicitly distinguishing unconfined current-user permissions from restricted
 `Bubblewrap` sandboxes), a

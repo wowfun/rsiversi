@@ -2823,14 +2823,42 @@ window.__E2E__ = {
           small:controls.filter(el => el.offsetWidth < 44 || el.offsetHeight < 44).map(el => el.className),
           overflow:pane.scrollWidth - pane.clientWidth,
           rows:pane.querySelector(".rsi-terminal-view").clientHeight,
+          firstRow:pane.querySelector(".rsi-terminal-view").getBoundingClientRect().top,
+          actions:["new-terminal-tab", "close-inspector", "terminal-options"].map(name =>
+            pane.querySelector('[data-action="' + name + '"]')?.getBoundingClientRect().top),
           bottom:pane.querySelector("form").getBoundingClientRect().bottom,
         };
       });
       assert.deepEqual(layout.small,[]);
       assert.equal(layout.overflow,0);
       assert(layout.rows >= 18 && layout.bottom <= 360, JSON.stringify(layout));
+      assert(layout.firstRow <= 92 && layout.actions.every(y => y === layout.actions[0]), JSON.stringify(layout));
     }
+    assert(await command.evaluate(input => document.activeElement === input));
+    const options = terminalPane.getByRole("button", {name:locale === "en" ? "Panel options" : "面板选项"});
+    await options.press("Enter");
+    const current = terminalPane.getByRole("tab",{selected:true});
+    assert.equal(await current.getAttribute("data-dock-strip-tab"), "terminal");
+    assert(await current.evaluate(tab => tab === document.activeElement));
+    await terminalPane.locator("select").waitFor();
+    await current.press("ArrowLeft");
+    assert.equal(await terminalPane.locator('[role="tab"]:focus').getAttribute("data-dock-strip-tab"),"review");
+    await page.keyboard.press("Escape");
+    await current.waitFor({state:"hidden"});
+    assert(await options.evaluate(button => button === document.activeElement));
+    await options.click();
+    await current.click();
+    await current.waitFor({state:"hidden"});
+    assert(await options.evaluate(button => button === document.activeElement));
+    await options.click();
+    const shellPicker = terminalPane.getByRole("combobox", {name:locale === "en" ? "Shell for new tabs" : "新标签页的 Shell"});
+    await shellPicker.selectOption("zsh");
+    await page.keyboard.press("Escape");
+    await command.focus();
     await page.setViewportSize(beforeTerminalResize);
+    await terminalPane.locator("select").waitFor();
+    await options.waitFor({state:"hidden"});
+    assert.equal(await shellPicker.inputValue(), "zsh");
     assert.equal(await command.inputValue(),'echo unfinished');
     assert(await command.evaluate(input => document.activeElement === input));
     await page.locator('[data-action="new-terminal-tab"]').click();

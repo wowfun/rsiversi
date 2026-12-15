@@ -13,6 +13,8 @@ import {
 import { createTerminalViewport, type TerminalViewport } from "./vt100.ts";
 
 export interface TerminalPaneHandle {
+  readonly tabBar: HTMLElement;
+  readonly shellSelect: HTMLSelectElement;
   sync(): void;
   fit(): { cols: number; rows: number } | undefined;
   dispose(): void;
@@ -343,6 +345,8 @@ export function mountTerminalPane(
   sync();
 
   return {
+    tabBar,
+    shellSelect,
     sync,
     fit: viewport.measure,
     dispose() {

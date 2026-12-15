@@ -1957,13 +1957,13 @@ export function mountWorkbenchApp(
     errorBanner.append(msg, dismissBtn);
   };
 
-  const iconButton = (glyph: WorkbenchIcon, label: string, invoke: () => void) => {
+  const iconButton = (glyph: WorkbenchIcon, label: string, invoke?: () => void) => {
     const button = doc.createElement("button");
     button.type = "button";
     button.title = label;
     button.setAttribute("aria-label", label);
     button.append(icon(doc, glyph));
-    button.addEventListener("click", invoke);
+    if (invoke) button.addEventListener("click", invoke);
     return button;
   };
 
@@ -2790,6 +2790,7 @@ export function mountWorkbenchApp(
 
   let readPane: {
     tab: "files" | "tasks" | "terminal";
+    layout?: (compact: boolean) => void;
     openFile?: (file: WorkspaceFileSelection) => Promise<void>;
     syncFiles?: () => void;
     dispose: () => void; sync?: () => void; fit?: () => { cols: number; rows: number } | undefined; focusFiles?: () => void;
@@ -2829,7 +2830,10 @@ export function mountWorkbenchApp(
       btn.textContent = truncateDockTabTitle(label);
       if (btn.textContent !== label) btn.setAttribute("aria-label", label);
       btn.addEventListener("click", event => {
-        if (isSelected) return;
+        if (isSelected) {
+          strip.closest<HTMLElement>("[popover]")?.hidePopover();
+          return;
+        }
         dock.selectRightTab(tab);
         if (event.detail === 0) doc.getElementById("rsi-inspector-selected")?.focus();
         activateInspectorTab(tab, true);
@@ -3244,8 +3248,39 @@ export function mountWorkbenchApp(
       renderReviewPane(content, closeBtn, state);
     } else if (activeBuiltinTab === "terminal") {
       const pane = mountTerminalPane(content, controller);
+      const shellActions = pane.shellSelect.parentElement!;
+      let options: HTMLButtonElement | undefined;
       readPane = {
         tab: "terminal",
+        layout(compact) {
+          if (compact === !!options) return;
+          const strip = header.querySelector<HTMLElement>(".rsi-dock-tablist")!;
+          if (options) {
+            shellActions.prepend(pane.shellSelect);
+            strip.querySelector("[autofocus]")?.removeAttribute("autofocus");
+            options.popoverTargetElement?.remove();
+            options.replaceWith(strip);
+            options = undefined;
+            content.before(header);
+          } else {
+            const panel = doc.createElement("div");
+            panel.popover = "auto";
+            panel.className = "rsi-terminal-options";
+            panel.addEventListener("beforetoggle", event => {
+              if (event.newState === "open") {
+                panel.querySelector('[aria-selected="true"]')?.setAttribute("autofocus", "");
+              }
+            });
+            const label = doc.createElement("label");
+            label.append(t("terminal.chooseShell"), pane.shellSelect);
+            options = iconButton("more", t("dock.options"));
+            options.dataset.action = "terminal-options";
+            options.popoverTargetElement = panel;
+            strip.replaceWith(options, panel);
+            panel.append(strip, label);
+            pane.tabBar.append(header);
+          }
+        },
         sync: pane.sync,
         fit: pane.fit,
         dispose: pane.dispose,
@@ -3259,6 +3294,7 @@ export function mountWorkbenchApp(
     }
 
     rightAside.replaceChildren(header, content);
+    readPane?.layout?.(dockState.isCompactViewport && !dockState.secondaryTab);
   }
 
   const stopOwner = controller.hostOwner.subscribe(() => {
@@ -3489,6 +3525,9 @@ export function mountWorkbenchApp(
       renderRightDock();
     } else {
       if (tabsChanged) refreshDockTabs(next);
+      if (secondaryChanged || next.isCompactViewport !== prevDock.isCompactViewport) {
+        readPane?.layout?.(next.isCompactViewport && !next.secondaryTab);
+      }
       if (secondaryChanged) {
         clearSecondary();
         updateDockAction("split", next.secondaryTab !== null);

@@ -2112,7 +2112,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
 .rsi-composer-input:focus-visible { outline: none; }
 
 .rsi-model-trigger { anchor-name: --model-trigger; max-width: 24ch; }
-:is(.rsi-model-menu, .rsi-permission-menu, .rsi-preset-menu, .rsi-workspace-menu) {
+:is(.rsi-model-menu, .rsi-permission-menu, .rsi-preset-menu, .rsi-workspace-menu, .rsi-terminal-options) {
   position: fixed;
   width: min(320px, 100vw - 24px);
   overflow-y: auto;
@@ -2123,7 +2123,7 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   padding: 16px;
   box-shadow: 0 8px 24px #0002;
 }
-.rsi-model-menu, .rsi-permission-menu, .rsi-preset-menu, .rsi-workspace-menu, .rsi-stat-popup:popover-open {
+.rsi-model-menu, .rsi-permission-menu, .rsi-preset-menu, .rsi-workspace-menu, .rsi-terminal-options, .rsi-stat-popup:popover-open {
   --menu-top: calc(12px + var(--rsi-window-bar-height, 0px));
   inset: var(--menu-top) 12px 12px;
   margin: auto;
@@ -2651,6 +2651,29 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
   .rsi-terminal-pane .rsi-terminal-shell-select { max-width: 108px; }
   .rsi-terminal-form input { font-size: 16px; }
 }
+.rsi-terminal-tabbar:has(> .rsi-dock-header) {
+  flex-wrap: nowrap;
+  padding-block: 2px;
+  gap: 2px;
+}
+.rsi-terminal-tabbar > .rsi-dock-header {
+  padding: 0;
+  border: 0;
+}
+.rsi-terminal-tabbar:has(> .rsi-dock-header) .rsi-terminal-tab.is-active {
+  background: none;
+}
+.rsi-terminal-tabbar:has(> .rsi-dock-header) .rsi-terminal-tab-btn[aria-pressed="true"] {
+  background: var(--rsi-surface-muted);
+  font-weight: 600;
+}
+.rsi-terminal-options label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+.rsi-terminal-options label:has([hidden]) { display: none; }
 .rsi-terminal-meta {
   align-items: center;
   flex-wrap: wrap;
