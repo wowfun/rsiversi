@@ -732,6 +732,8 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
         &child,
         2,
         vec![
+            intent("child-call", evidence()),
+            answer("child-call", "child response"),
             SessionFactBody::TurnTerminal {
                 turn_id: turn(),
                 outcome: TurnOutcome::Completed,
@@ -789,7 +791,33 @@ async fn inherits_frozen_ancestor_intervals_only_for_full_selections() {
             vec![accepted("grandchild own"), prepared(turn(), &[1])],
         )
         .await;
-        let text = collect(store.clone(), grandchild, options("m", ExportFormat::Json)).await;
+        let reads = store.activity_read_counts().2;
+        let text = collect(
+            store.clone(),
+            grandchild,
+            options("m,lpr", ExportFormat::Json),
+        )
+        .await;
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let request = &value["last_provider_request"];
+        assert_eq!(request["effect_id"], "child-call");
+        assert_eq!(
+            store.activity_read_counts().2 - reads,
+            2 + usize::from(inherits_ancestor)
+        );
+        if inherits_ancestor {
+            assert_eq!(
+                request["availability"], "available",
+                "{}",
+                request["detail"]
+            );
+            let messages = request["request"]["messages"].to_string();
+            assert!(messages.contains("parent inherited") && messages.contains("child own"));
+            assert!(!messages.contains("grandchild own") && !messages.contains("child response"));
+        } else {
+            assert_eq!(request["reason"], "semantic_reconstruction_unavailable");
+            assert!(request.get("request").is_none());
+        }
         assert_eq!(text.contains("parent inherited"), inherits_ancestor);
         assert!(text.contains("child own") && text.contains("grandchild own"));
         assert!(!text.contains("nested excluded") && !text.contains("not inherited"));

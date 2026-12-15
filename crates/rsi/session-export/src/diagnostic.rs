@@ -286,6 +286,18 @@ async fn reconstruct(
         ));
     }
     let header = latest.interval.header;
+    let seed = if header.history_origin().is_some() {
+        let end = cut
+            .inherited
+            .iter()
+            .position(|row| row.source.session_id() == header.session_id())
+            .ok_or_else(|| {
+                invalid("inherited request requires an ancestor outside the selected export")
+            })?;
+        &cut.inherited[..=end]
+    } else {
+        &[]
+    };
     let builder = DefaultContextBuilder::default();
     let mut cursor = builder
         .open(ContextInit {
@@ -296,14 +308,8 @@ async fn reconstruct(
             checkpoint: None,
         })
         .map_err(context_error)?;
-    // Only the exported Session's authenticated inherited chain may be consulted.
-    if header.history_origin().is_some() {
-        if header.session_id() != cut.header.session_id() {
-            return Err(invalid(
-                "inherited request requires an ancestor outside the selected export",
-            ));
-        }
-        for row in &cut.inherited {
+    if !seed.is_empty() {
+        for row in seed {
             cursor
                 .ingest(ContextPage::ForkSource(&row.source))
                 .map_err(context_error)?;
