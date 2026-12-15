@@ -1637,7 +1637,7 @@ impl StandardComposition {
                     ProfileEntry::new(
                         "rsi.service.lifecycle",
                         "rsi.service.lifecycle",
-                        json!({"launch_key": launch_key}),
+                        Value::Null,
                     ),
                     ProfileEntry::new("rsi.service.acp", "rsi.service.acp", Value::Null),
                     ProfileEntry::new(

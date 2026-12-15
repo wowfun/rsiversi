@@ -381,13 +381,7 @@ async fn lifecycle_is_independent_from_product_compatibility_and_fences_the_epoc
         LifecycleOperation, request_lifecycle,
     };
     let (_directory, runtime, paths) = fixture().await;
-    let listener = apply(
-        &runtime,
-        "lifecycle",
-        LifecycleFactory,
-        json!({"launch_key": LAUNCH}),
-    )
-    .await;
+    let listener = apply(&runtime, "lifecycle", LifecycleFactory, Value::Null).await;
     assert_eq!(listener.snapshot().state, FiberState::Active);
     let description = runtime
         .root()
@@ -405,6 +399,22 @@ async fn lifecycle_is_independent_from_product_compatibility_and_fences_the_epoc
         .root()
         .lookup_local::<rsi_service_host::ServiceOwnerContract>()
         .unwrap();
+    owner_lease.publish(&owner).unwrap();
+    let identity = paths.read_lifecycle_identity().unwrap().unwrap();
+    let mut replacement = owner.clone();
+    replacement.process_start_token = "1".into();
+    std::fs::write(
+        paths.owner_metadata(),
+        serde_json::to_vec(&replacement).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        request_lifecycle(&owner, LifecycleOperation::Status)
+            .await
+            .unwrap()
+            .owner,
+        identity
+    );
     owner_lease.publish(&owner).unwrap();
     let mut future: Value =
         serde_json::from_slice(&std::fs::read(paths.owner_metadata()).unwrap()).unwrap();
@@ -429,6 +439,7 @@ async fn lifecycle_is_independent_from_product_compatibility_and_fences_the_epoc
         .unwrap();
     assert!(!status.stopping);
     assert_eq!(status.epoch, owner.host_epoch);
+    assert_eq!(status.owner, identity);
     let control = runtime
         .root()
         .lookup_local::<LifecycleControlContract>()

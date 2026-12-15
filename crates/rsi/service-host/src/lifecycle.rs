@@ -1,6 +1,6 @@
 use crate::{HostOwnerMetadata, HostOwnerMode, ServiceHostError, ServiceOwnerContract};
 use async_trait::async_trait;
-use rsi_api_protocol::{ConnectionDescriptionContract, HostEpoch};
+use rsi_api_protocol::{HostEpoch, HostGenerationContract};
 use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
@@ -121,33 +121,29 @@ impl LocalContract for LifecycleControlContract {
 /// Ordinary plugin owning the independent lifecycle endpoint.
 #[derive(Clone, Debug, Default)]
 pub struct LifecycleFactory;
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    launch_key: String,
-}
 
 #[async_trait]
 impl PluginFactory for LifecycleFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
-        let config: Config = serde_json::from_value(desired.clone()).map_err(activation)?;
-        crate::owner::validate_launch_key(&config.launch_key).map_err(activation)?;
-        Ok(PreparedActivation::with_state(desired.clone(), config, 128)
+        if !desired.is_null() {
+            return Err(MetaError::InvalidInput(
+                "lifecycle configuration must be null".into(),
+            ));
+        }
+        Ok(PreparedActivation::new(ConfigValue::Null)
             .requiring_local::<ServiceOwnerContract>()
-            .requiring_local::<ConnectionDescriptionContract>())
+            .requiring_local::<HostGenerationContract>())
     }
-    async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let config = plan.take_state::<Config>()?;
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let owner = plan.local::<ServiceOwnerContract>()?;
-        let description = plan.local::<ConnectionDescriptionContract>()?;
-        let metadata = HostOwnerMetadata::current(
-            HostOwnerMode::Daemon,
-            config.launch_key,
-            description.host_epoch.clone(),
-            description.endpoint_id.clone(),
-            Some(owner.paths().socket().into()),
-        )
-        .map_err(activation)?;
+        let identity = LifecycleIdentity {
+            pid: std::process::id(),
+            process_start_token: crate::owner::current_process_start_token().map_err(activation)?,
+            mode: HostOwnerMode::Daemon,
+            host_epoch: (*plan.local::<HostGenerationContract>()?).clone(),
+            home_authority: Some(owner.paths().home_authority().map_err(activation)?),
+            socket_path: Some(owner.paths().socket().into()),
+        };
         let paths = owner.paths().lifecycle();
         #[cfg(unix)]
         let (listener, publication) =
@@ -188,25 +184,12 @@ impl PluginFactory for LifecycleFactory {
                 if tasks.len() == 32 {
                     continue;
                 }
-                let paths = owner.paths().clone();
-                let fallback = metadata.clone();
+                let identity = identity.clone();
                 let control = observed.clone();
                 tasks.spawn(async move {
-                    let metadata = tokio::task::spawn_blocking(move || {
-                        paths
-                            .read_metadata()
-                            .ok()
-                            .flatten()
-                            .filter(|active| active.host_epoch == fallback.host_epoch)
-                            .unwrap_or(fallback)
-                    })
-                    .await;
-                    let Ok(metadata) = metadata else {
-                        return;
-                    };
                     let _ = tokio::time::timeout(
                         EXCHANGE_TIMEOUT,
-                        exchange(stream, &metadata, &control),
+                        exchange(stream, identity, &control),
                     )
                     .await;
                 });
@@ -236,11 +219,11 @@ impl PluginFactory for LifecycleFactory {
 
 async fn exchange(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
-    metadata: &HostOwnerMetadata,
+    owner: LifecycleIdentity,
     control: &LifecycleControl,
 ) -> Result<(), ServiceHostError> {
     let request: Request = read_frame(&mut stream).await?;
-    if request.version != 1 || request.epoch != metadata.host_epoch {
+    if request.version != 1 || request.epoch != owner.host_epoch {
         return Err(ServiceHostError::Invalid(
             "lifecycle generation or version differs".into(),
         ));
@@ -248,9 +231,9 @@ async fn exchange(
     let stop = matches!(request.operation, LifecycleOperation::Stop);
     let response = LifecycleStatus {
         version: 1,
-        epoch: metadata.host_epoch.clone(),
+        epoch: owner.host_epoch.clone(),
         stopping: control.0.is_cancelled() || stop,
-        owner: metadata.into(),
+        owner,
     };
     // Once authenticated and admitted, shutdown does not depend on delivery.
     // Keep a guard so a failed write still settles the explicit request.
@@ -273,7 +256,6 @@ pub async fn request_lifecycle_identity(
     owner: &LifecycleIdentity,
     operation: LifecycleOperation,
 ) -> Result<LifecycleStatus, ServiceHostError> {
-    owner.validate()?;
     if owner.mode != HostOwnerMode::Daemon || !owner.is_current()? {
         return Err(ServiceHostError::Invalid(
             "lifecycle owner is no longer current".into(),

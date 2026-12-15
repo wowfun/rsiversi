@@ -337,8 +337,9 @@ The standard service Profile installs an API registry, persistent service identi
 connection negotiation and the domain endpoint plugins. Identity uses the same
 exclusive native owner lease as process startup. Direct library startup acquires
 that lease during activation; daemon/embedded selection injects its existing lease
-and fresh epoch. These runtime values do not change the frozen catalog or launch
-preview. EndpointId persists in Base Storage independently of Session history.
+and fresh epoch. The daemon Lifecycle plugin takes these two local contracts
+with null config, independently of product connection negotiation. Runtime
+values do not change the frozen catalog or launch preview. EndpointId persists in Base Storage independently of Session history.
 The Service also owns an isolated UI registry, Session contributions and the
 authenticated UI API. Its explicit Session binder creates ordinary child Profiles
 from semantic Session scopes; no request can name a Context or Local contract key.

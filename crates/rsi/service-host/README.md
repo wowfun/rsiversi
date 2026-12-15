@@ -181,8 +181,11 @@ the same native peer-authentication boundary, a 16 KiB length-prefixed JSON fram
 a three-second exchange deadline and at most 32 concurrent connections.
 Outbound encoding rejects excess JSON while measuring it, before allocating
 the encoded payload or writing the length prefix.
-`LifecycleFactory` is an ordinary plugin; it publishes a read-only stop-request
-signal to the process owner. Acknowledging stop precedes cancellation of the
+`LifecycleFactory` accepts null config. Activation binds the listener to the
+leased Service owner, its HostGeneration and the current native process.
+Each reply uses that identity for the listener's lifetime. The discovery file
+is client input only. The plugin publishes a read-only stop-request signal to
+the process owner. Acknowledging stop precedes cancellation of the
 Service lifetime. Client disconnection does not itself request shutdown.
 Lifecycle discovery reads a fixed bounded identity projection from `owner.json`:
 PID, process start token, HostEpoch, mode, endpoint and canonical home authority.

@@ -140,14 +140,10 @@ impl HostOwnerMetadata {
         endpoint_id: EndpointId,
         socket_path: Option<PathBuf>,
     ) -> Result<Self, ServiceHostError> {
-        #[cfg(any(target_os = "linux", windows))]
-        let process_start_token = current_process_start_token()?;
-        #[cfg(not(any(target_os = "linux", windows)))]
-        let process_start_token = current_process_start_token();
         let metadata = Self {
             format: 4,
             pid: std::process::id(),
-            process_start_token,
+            process_start_token: current_process_start_token()?,
             mode,
             launch_key: launch_key.into(),
             home_authority: None,
@@ -819,14 +815,14 @@ pub enum ServiceHostError {
 }
 
 #[cfg(target_os = "linux")]
-fn current_process_start_token() -> Result<String, ServiceHostError> {
+pub(crate) fn current_process_start_token() -> Result<String, ServiceHostError> {
     live_process_start_token(std::process::id())?.ok_or_else(|| {
         ServiceHostError::Io("current process disappeared while reading its start token".into())
     })
 }
 
 #[cfg(windows)]
-fn current_process_start_token() -> Result<String, ServiceHostError> {
+pub(crate) fn current_process_start_token() -> Result<String, ServiceHostError> {
     Ok(rsi_process_native::ProcessHandle::open(std::process::id())
         .map_err(io_error)?
         .identity()
@@ -835,8 +831,8 @@ fn current_process_start_token() -> Result<String, ServiceHostError> {
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-fn current_process_start_token() -> String {
-    format!("process-{}", std::process::id())
+pub(crate) fn current_process_start_token() -> Result<String, ServiceHostError> {
+    Ok(format!("process-{}", std::process::id()))
 }
 
 #[cfg(target_os = "linux")]
