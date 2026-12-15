@@ -662,17 +662,8 @@ export function mountWorkspaceFiles(
   }
 
   async function open(file: WorkspaceFileSelection & {button?: HTMLButtonElement}, forceReload = false) {
-    const replacing = Boolean(selected);
-    const viewerWasHidden =
-      viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
-    const needsReveal = !replacing || viewerWasHidden;
-    const sameFile = selected?.path === file.path;
-    if (selected && !sameFile && !viewerPool.has(selected.path)) stopPreviewWatch(selected.path);
-    selected?.button?.removeAttribute("aria-current");
-    selected = file;
-    file.button?.setAttribute("aria-current", "true");
-    openInApp.refresh();
-
+    const {path, name} = file;
+    const needsReveal = !selected || viewer.hidden || doc.defaultView?.getComputedStyle(viewer).visibility === "hidden";
     let revealed = false;
     const revealLayout = () => {
       if (revealed) return;
@@ -687,13 +678,18 @@ export function mountWorkspaceFiles(
       }
     };
 
-    if (sameFile && !forceReload) {
+    selected?.button?.removeAttribute("aria-current");
+    file.button?.setAttribute("aria-current", "true");
+    if (selected?.path === path && !forceReload && (readTask || displayed === path)) {
+      selected.button = file.button;
       revealLayout();
       return;
     }
+    if (selected && selected.path !== path && !viewerPool.has(selected.path)) stopPreviewWatch(selected.path);
+    selected = file;
+    openInApp.refresh();
     readTask?.abort();
     if (viewerFrame?.html) teardownFrame();
-    const {path, name} = file;
     heading.textContent = name;
     heading.title = name;
     const view = ensureFrame();

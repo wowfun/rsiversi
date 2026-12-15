@@ -292,6 +292,7 @@ const mockMux = {
   async callRaw(path, req) {
     if (path.endsWith("/files/document/2/read") || path.endsWith("/files/workspace-image/1/read")) {
       rpcLog.push({ path, req });
+      if (window.__E2E__.failFileRead) throw new Error("File read interrupted");
       const image = path.endsWith("/workspace-image/1/read");
       return {
         jsonBytes: new TextEncoder().encode(JSON.stringify(image ? "image/svg+xml" : "text/plain")),
@@ -2859,10 +2860,14 @@ window.__E2E__ = {
     await page.waitForFunction(() => window.__E2E__.fileWatches.size === 1);
     assert.deepEqual(await watchPaths(), ['']);
     await docs.click();
-    await notes.click();
     const preview = page.locator('.rsi-file-preview');
     const frame = preview.frameLocator('iframe');
+    const documentReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(call =>
+      call.path.endsWith('/files/document/2/read')).length);
+    const beforePreview = await documentReads();
+    await notes.evaluate(button => { button.click(); button.click(); });
     await frame.locator('pre').waitFor();
+    assert.equal(await documentReads(), beforePreview + 1);
     assert.equal(await frame.locator('pre').textContent(), '<strong>Workspace 文本</strong>');
     assert.equal(await frame.locator('strong').count(), 0);
     assert.equal(await preview.locator('iframe').evaluate(f => f.contentDocument), null);
@@ -3029,11 +3034,38 @@ window.__E2E__ = {
     assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
     assert.equal(await fileReads(), firstReads + 5);
     assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/icon.svg', 'docs/notes.txt']);
+    const cachedDisplays = await notes.evaluate(async button => {
+      const viewer = document.querySelector('.rsi-file-viewer iframe');
+      let count = 0;
+      const changes = new MutationObserver(records => { count += records.length; });
+      changes.observe(viewer, {attributeFilter:['title']});
+      button.click();
+      button.click();
+      await new Promise(requestAnimationFrame);
+      changes.disconnect();
+      return count;
+    });
+    assert.equal(cachedDisplays, 1, 'one title update when switching back to a cached file');
+    await frame.locator('pre').waitFor();
+    await iconFile.click();
+    await frame.locator('img').waitFor();
     await page.evaluate(() => [...window.__E2E__.fileWatches].find(w => w.input.path === 'docs/notes.txt').invalidate());
     assert.deepEqual(await watchPaths(), ['', 'docs', 'docs/icon.svg']);
     assert.equal(await fileReads(), firstReads + 5);
     await closeFile.click();
     assert.equal(await iconFile.evaluate(el => document.activeElement === el), true);
+    const beforeFailure = await documentReads();
+    await page.evaluate(() => { window.__E2E__.failFileRead = true; });
+    await notes.click();
+    await preview.getByRole('status').filter({hasText:'File read interrupted'}).waitFor();
+    await page.evaluate(() => { window.__E2E__.failFileRead = false; });
+    await toggleFiles.click();
+    await notes.press('Enter');
+    await frame.locator('pre').waitFor();
+    assert.equal(await frame.locator('pre').textContent(), '<strong>Workspace 文本</strong>');
+    assert.equal(await documentReads(), beforeFailure + 2);
+    await closeFile.click();
+    assert(await notes.evaluate(el => document.activeElement === el));
     await page.evaluate(() => {
       for (const watch of window.__E2E__.fileWatches) watch.disconnect();
       window.__E2E__.controller.store.setState(s => ({...s, connected:false}));

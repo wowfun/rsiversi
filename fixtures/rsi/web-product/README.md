@@ -169,6 +169,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     pager is exercised after scrolling to the bottom of a long page.
   - The workbench regression checks duplicate workspace titles, path and title
     search, keyboard and touch selection, and switching back to unsent drafts.
+    Selecting a file twice during one read must display its contents with
+    one request. Repeated selection of a cached file must update the
+    viewer title once. A failed read must be retryable from the navigator.
     Synthetic streaming replies exercise blank reasoning, completed preview
     lines, keyboard disclosure, corrected content and focus through settlement
     on narrow and wide screens. A delayed default preset change tests radio
