@@ -2,7 +2,7 @@ import { chatImportRow } from "./chat-import.ts";
 import type { LocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { deviceLocale, localeStore, t, type LocaleCode } from "../kernel/i18n.ts";
 import type { SlotName, SlotRegistry } from "../kernel/slots.ts";
-import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, FONT_FAMILIES, fontFamilies, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
+import { FONT_FAMILY_INPUT_LENGTH, FONT_SIZES, FONT_FAMILIES, fontFamilies, type Appearance, type FontFamilyKey, type FontSizeKey } from "../kernel/theme.ts";
 import { PERMISSION_PRESETS, confirmFullAccess } from "../features/composer/permission-presets.ts";
 import { icon } from "../primitives/icon.ts";
 import { slotList } from "./slot-list.ts";
@@ -97,7 +97,10 @@ function documentAction(host: HTMLElement, launcher: LocalLauncher) {
   };
 }
 
-export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButtonElement, controller: WorkbenchController, launcher: LocalLauncher) {
+export function registerGeneralSettings(
+  slots: SlotRegistry, shortcuts: HTMLButtonElement, openShortcuts: () => void,
+  controller: WorkbenchController, launcher: LocalLauncher,
+) {
   const builtins = slots.forGeneration("rsi.settings.general", "rsi.settings.general");
   function group(id: string, order: number, label: string, items: SlotName) {
     return builtins.register({slot:"settings.general.group", id, order, render(host) {
@@ -148,7 +151,9 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
       text.append(settingLabel(doc.createElement("span"), "shortcuts.title"), description);
       settingLabel(shortcuts, "shortcuts.edit");
       shortcuts.setAttribute("aria-describedby", description.id);
+      shortcuts.onclick = openShortcuts;
       host.append(text, shortcuts);
+      return () => { shortcuts.onclick = null; };
     }}),
   ];
   function displaySelectSetting<K extends keyof DisplayPreferences>(
@@ -160,10 +165,11 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
     options: readonly (readonly [DisplayPreferences[K], string])[],
   ) {
     return builtins.register({slot:"settings.general.group.display.item", id, order, render(host) {
-      const {field, sync} = buildDisplaySelectField(host.ownerDocument, key, titleKey, descKey, options, controller);
+      const {field, select, sync} = buildDisplaySelectField(host.ownerDocument, key, titleKey, descKey, options, controller);
       host.append(field);
       sync();
-      return controller.preferences.displayStore.subscribe(sync);
+      const stop = controller.preferences.displayStore.subscribe(sync);
+      return () => { select.onchange = null; stop(); };
     }});
   }
   function composerSetting<K extends keyof ComposerKeys>(key: K, values: ComposerKeys[K][], order: number) {
@@ -198,7 +204,7 @@ export function registerGeneralSettings(slots: SlotRegistry, shortcuts: HTMLButt
       sync();
       const preference = controller.preferences.store.subscribe(sync);
       const access = controller.setup.store.subscribe(sync);
-      return () => { preference(); access(); };
+      return () => { select.onchange = null; preference(); access(); };
     }});
   }
   const version = shortcuts.ownerDocument.documentElement.dataset.rsiVersion;
@@ -243,7 +249,7 @@ function languageRow(host: HTMLElement, controller: WorkbenchController) {
   sync();
   const preferences = controller.preferences.store.subscribe(sync);
   const access = controller.setup.store.subscribe(sync);
-  return () => { preferences(); access(); };
+  return () => { langSelect.onchange = null; preferences(); access(); };
 }
 
 function appearanceRow(host: HTMLElement, controller: WorkbenchController) {
@@ -260,10 +266,13 @@ function appearanceRow(host: HTMLElement, controller: WorkbenchController) {
     radio.type = "radio";
     radio.name = "rsi-theme";
     radio.id = "rsi-theme-" + pref;
-    radio.addEventListener("change", () => { void controller.preferences.setTheme(pref); });
+    radio.value = pref;
     label.append(radio, icon(doc, pref), settingLabel(doc.createElement("span"), `settings.theme.${pref}`));
     choices.append(label);
   }
+  themes.onchange = event => {
+    void controller.preferences.setTheme((event.target as HTMLInputElement).value as Appearance["theme"]);
+  };
   themes.append(legend, choices);
   host.append(themes);
   function sync() {
@@ -275,7 +284,7 @@ function appearanceRow(host: HTMLElement, controller: WorkbenchController) {
   sync();
   const preference = controller.preferences.store.subscribe(sync);
   const access = controller.setup.store.subscribe(sync);
-  return () => { preference(); access(); };
+  return () => { themes.onchange = null; preference(); access(); };
 }
 
 function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
@@ -326,14 +335,14 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
     input.max = String(spec.max);
     input.defaultValue = String(settings[spec.field]);
     input.readOnly = locked;
-    input.addEventListener("change", async () => {
+    input.onchange = async () => {
       const draft = input.value;
       const size = input.valueAsNumber;
       if (!input.readOnly && Number.isInteger(size) && size >= spec.min && size <= spec.max) {
         await controller.preferences.save("appearance", spec.field, size);
       }
       if (input.value === draft) input.valueAsNumber = controller.preferences.store.getSnapshot().appearance[spec.field];
-    });
+    };
     const description = doc.createElement("small");
     description.id = input.id + "-help";
     settingLabel(description, "settings." + key + ".help");
@@ -388,7 +397,12 @@ function fontSizeRow(host: HTMLElement, controller: WorkbenchController) {
   };
   const preference = controller.preferences.store.subscribe(sync);
   const access = controller.setup.store.subscribe(sync);
-  return () => { preference(); access(); };
+  return () => {
+    toggle.onclick = null;
+    for (const input of fields.values()) input.onblur = input.onkeydown = input.onchange = null;
+    preference();
+    access();
+  };
 }
 
 function preferenceSelect(
@@ -461,7 +475,7 @@ function permissionRow(host: HTMLElement, controller: WorkbenchController) {
   };
   sync();
   const unsubscribe = setup.store.subscribe(sync);
-  return () => { unsubscribe(); dialog?.remove(); };
+  return () => { select.onchange = null; unsubscribe(); dialog?.remove(); };
 }
 
 function buildDisplaySelectField<K extends keyof DisplayPreferences>(
@@ -481,7 +495,7 @@ function buildDisplaySelectField<K extends keyof DisplayPreferences>(
     if (chosen !== undefined) controller.preferences.setDisplay(key, chosen);
     sync();
   };
-  return {field, sync};
+  return {field, select, sync};
 }
 
 function transcriptViewRows(host: HTMLElement, controller: WorkbenchController) {
@@ -504,5 +518,9 @@ function transcriptViewRows(host: HTMLElement, controller: WorkbenchController) 
     repliesRow.field.hidden = controller.preferences.displayStore.getSnapshot().transcript_view === "verbose";
   };
   sync();
-  return controller.preferences.displayStore.subscribe(sync);
+  const stop = controller.preferences.displayStore.subscribe(sync);
+  return () => {
+    viewRow.select.onchange = collapseRow.select.onchange = repliesRow.select.onchange = null;
+    stop();
+  };
 }

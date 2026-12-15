@@ -1321,6 +1321,9 @@ icons. Labels wrap between words. The standard tabs and Plugins fit at 390 CSS
 pixels. In narrower windows or with extra sections the navigation scrolls
 horizontally to reveal the focused tab or action. Hit targets are at least
 44 CSS pixels tall with four CSS pixels between them.
+Closing Settings releases its navigation actions. Leaving General releases its
+preference controls. Retained controls cannot open another panel or change a
+preference after release. A save already sent can still complete.
 The Plugins button follows the tab list in Settings. Tab reaches it and
 Enter or Space opens the Installed page. Arrow keys stay within the settings
 tabs. Plugins also opens a main-panel workspace from the sidebar or rail.

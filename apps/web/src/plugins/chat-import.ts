@@ -205,6 +205,9 @@ function mount(host: HTMLElement, controller: WorkbenchController, limits: ChatI
   render();
   const unsubscribe = localeStore.subscribe(render);
   return () => {
+    choose.onclick = cancel.onclick = submit.onclick = null;
+    input.onchange = workspace.onchange = null;
+    host.ondragover = host.ondrop = null;
     unsubscribe();
     if (worker) stop();
   };

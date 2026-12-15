@@ -4489,6 +4489,8 @@ async function checkSettingsSections(page, name) {
   const general = dialog.getByRole('tab').first();
   const close = dialog.locator('[data-action="close-settings"]');
   assert(await general.evaluate(el => el === document.activeElement), 'opening Settings focuses its selected tab');
+  const priorView = await dialog.locator('#rsi-setting-display-transcript_view').elementHandle();
+  const priorLink = await dialog.locator('[data-slot="settings.navigation.action"] button').elementHandle();
   await page.keyboard.press('ArrowDown');
   assert(await dialog.getByRole('tab').nth(1).evaluate(el => el === document.activeElement && el.ariaSelected === 'true'));
   await page.keyboard.press('Home');
@@ -4988,6 +4990,20 @@ async function checkSettingsSections(page, name) {
   assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
     c.path.endsWith('/directory-picker/open-settings/1/mutation')).length), 2, 'the retired action must not dispatch');
   await originalDocument.dispose();
+  assert.deepEqual(await page.evaluate(([view, link]) => {
+    const {displayStore} = window.__E2E__.controller.preferences;
+    const before = displayStore.getSnapshot();
+    view.selectedIndex = [...view.options].findIndex(option => option.value !== before.transcript_view);
+    view.dispatchEvent(new Event('change', {bubbles:true}));
+    link.click();
+    return {
+      detached:!link.isConnected && !view.isConnected,
+      viewChanged:displayStore.getSnapshot().transcript_view !== before.transcript_view,
+      pluginsOpened:!!document.querySelector('#rsi-plugins-installed'),
+    };
+  }, [priorView, priorLink]), {detached:true, viewChanged:false, pluginsOpened:false});
+  await priorView.dispose();
+  await priorLink.dispose();
   assert.equal(await page.evaluate(() => window.__settingsProbe.cleanups), 3);
   await page.evaluate(() => window.__E2E__.app.slots.discardGeneration('notebook@1'));
 }

@@ -18,9 +18,10 @@ export function registerPluginSettingsLink(slots: SlotRegistry, open: () => void
       button.type = "button";
       const label = doc.createTextNode(t("nav.plugins"));
       button.append(icon(doc, "plugins"), label);
-      button.addEventListener("click", open);
+      button.onclick = open;
       host.append(button);
-      return localeStore.subscribe(() => { label.data = t("nav.plugins"); });
+      const stop = localeStore.subscribe(() => { label.data = t("nav.plugins"); });
+      return () => { button.onclick = null; stop(); };
     },
   });
 }
